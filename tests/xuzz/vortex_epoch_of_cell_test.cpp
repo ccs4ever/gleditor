@@ -439,9 +439,8 @@ std::string artifactNaming(const OpcodeKind kind) {
 constexpr mesh::EvaluationBudget meshBudget{1'000'000, 100'000, 100, 1'000'000};
 
 TEST(VortexEpochOfCellTest, ADecodedArtifactNamingItIsRefusedByName) {
-  const auto result =
-      mesh::evaluate(mesh::Frontend::Vortex,
-                     artifactNaming(OpcodeKind::EpochOfCell), meshBudget);
+  const auto result = mesh::evaluateArtifact(
+      artifactNaming(OpcodeKind::EpochOfCell), meshBudget);
   ASSERT_FALSE(result);
   EXPECT_NE(result.error().find("does not support EpochOfCell"),
             std::string::npos)
@@ -451,8 +450,8 @@ TEST(VortexEpochOfCellTest, ADecodedArtifactNamingItIsRefusedByName) {
 TEST(VortexEpochOfCellTest, TheMeshDecodeCeilingStopsAfterIt) {
   const auto beyond = static_cast<OpcodeKind>(
       static_cast<std::int64_t>(zigzag::vortex::opcodeCount));
-  const auto result = mesh::evaluate(mesh::Frontend::Vortex,
-                                     artifactNaming(beyond), meshBudget);
+  const auto result =
+      mesh::evaluateArtifact(artifactNaming(beyond), meshBudget);
   ASSERT_FALSE(result);
   EXPECT_NE(result.error().find("Unknown Vortex artifact opcode"),
             std::string::npos)

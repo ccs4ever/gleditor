@@ -17,6 +17,7 @@
 #include "../support/scratch_dir.hpp"
 #include "../support/vortex_result_probe.hpp"
 #include "common/ui/vortex_host.hpp"
+#include "common/xanadu/frontend_runner.hpp"
 #include "common/xanadu/multi_store.hpp"
 #include "common/xanadu/store.hpp"
 #include "common/xanadu/user_permascroll.hpp"
@@ -461,7 +462,7 @@ TEST(VQLStructuralFrameTest, HostAndMeshVquerySourceRoutesExecuteShapeFrames) {
       "identity(7)");
   ASSERT_TRUE(hostResult) << hostResult.error().message;
 
-  const auto meshResult = zigzag::vortex::mesh::evaluate(
+  const auto meshResult = xanadu::frontend_runner::evaluate(
       zigzag::vortex::mesh::Frontend::Vquery,
       "def pure identity($value: Int { .: $self: Int }): Int := $self; "
       "identity(7)",

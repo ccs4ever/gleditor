@@ -2,10 +2,7 @@
 
 #include "common/xanadu/bencode.hpp"
 #include "common/xanadu/provenance.hpp"
-#include "common/xanadu/source_budget.hpp"
-#include "common/xanadu/vlace/lexer.hpp"
-#include "common/xanadu/vpl/lexer.hpp"
-#include "common/xanadu/vprolog/lexer.hpp"
+
 #include <bit>
 #include <charconv>
 #include <cmath>
@@ -14,51 +11,28 @@
 #include <set>
 #include <stdexcept>
 #include <tuple>
-#include <unordered_map>
 #include <unordered_set>
 
-#include "common/xanadu/vlace/compiler.hpp"
-#include "common/xanadu/vlace/parser.hpp"
-#include "common/xanadu/vlace/types.hpp"
-#include "common/xanadu/vpl/execution.hpp"
-#include "common/xanadu/vprolog/compiler.hpp"
-#include "common/xanadu/vprolog/parser.hpp"
-#include "common/xanadu/vql/execution.hpp"
-#include "common/xanadu/vql/vql_engine.hpp"
-
 namespace zigzag::vortex::mesh {
-namespace vpl     = xanadu::vpl;
-namespace vql     = xanadu::vql;
-namespace vprolog = xanadu::vprolog;
-namespace vlace   = xanadu::vlace;
 namespace {
 
-template <class Lexer>
-std::expected<void, std::string> checkTokens(std::string_view source,
+// The bytes and zero checks are the core's; a source route's token count is
+// its own front end's (SourceFrontend::checkSyntax), so the runtime includes
+// no tokenizer.
+std::expected<void, std::string> checkSource(const SourceRoutes &routes,
+                                             Frontend frontend,
+                                             std::string_view source,
                                              SyntaxLimits limits) {
-  return xanadu::checkTokenBudget<Lexer>(
-      source, {.tokens = limits.tokens, .nesting = limits.nesting});
-}
-
-std::expected<void, std::string>
-checkSource(Frontend frontend, std::string_view source, SyntaxLimits limits) {
-  if (source.size() > limits.bytes || !limits.tokens || !limits.nesting)
+  const bool artifact = frontend == Frontend::Vortex;
+  if (source.size() > limits.bytes || !limits.nesting ||
+      !(artifact ? limits.artifactNodes : limits.tokens))
     return std::unexpected("Source parsing budget exhausted");
-  // The token count is the front end's own; VQL's check lives with its lexer,
-  // so the runtime does not include the front end's tokenizer.
-  switch (frontend) {
-  case Frontend::Vpl:
-    return checkTokens<vpl::Lexer>(source, limits);
-  case Frontend::Vquery:
-    return vql::checkSourceSyntax(source, limits.tokens, limits.nesting);
-  case Frontend::Vprolog:
-    return checkTokens<vprolog::Lexer>(source, limits);
-  case Frontend::Vlace:
-    return checkTokens<vlace::Lexer>(source, limits);
-  case Frontend::Vortex:
-    return {};
-  }
-  return std::unexpected("Unknown frontend");
+  if (artifact) return {};
+  const auto *route = routes.find(frontend);
+  if (!route)
+    return std::unexpected("No source route is installed for frontend " +
+                           std::to_string(static_cast<int>(frontend)));
+  return route->checkSyntax(source, limits);
 }
 
 using Wire = xanadu::bencode::Value;
@@ -66,12 +40,12 @@ using Wire = xanadu::bencode::Value;
 // The decoder is recursive; scan its complete token/depth cost without
 // allocating a Value tree first. Byte strings are skipped as opaque payloads.
 void artifactPreflight(std::string_view bytes, SyntaxLimits limits) {
-  if (bytes.size() > limits.bytes || !limits.tokens || !limits.nesting)
+  if (bytes.size() > limits.bytes || !limits.artifactNodes || !limits.nesting)
     throw std::runtime_error("Vortex artifact decode budget exhausted");
   const auto tokenLimit =
-      limits.tokens > std::numeric_limits<std::size_t>::max() / 32
+      limits.artifactNodes > std::numeric_limits<std::size_t>::max() / 32
           ? std::numeric_limits<std::size_t>::max()
-          : limits.tokens * 32;
+          : limits.artifactNodes * 32;
   std::size_t tokens = 0, depth = 0;
   for (std::size_t at = 0; at < bytes.size();) {
     if (++tokens > tokenLimit)
@@ -147,10 +121,10 @@ std::vector<std::size_t> ordinals(const Wire &value) {
 bool pureOpcode(OpcodeKind opcode) { return opcodeInfo(opcode).meshRunnable; }
 
 void validateProgram(const VortexProgram &program, SyntaxLimits limits) {
-  if (program.cells.empty() || program.cells.size() > limits.tokens ||
+  if (program.cells.empty() || program.cells.size() > limits.artifactNodes ||
       program.instructions.empty() ||
-      program.instructions.size() > limits.tokens ||
-      program.outputs.size() > limits.tokens)
+      program.instructions.size() > limits.artifactNodes ||
+      program.outputs.size() > limits.artifactNodes)
     throw std::runtime_error(
         "Vortex artifact cell/instruction budget exhausted");
   const auto cellIndex = [&](std::size_t cell) {
@@ -165,7 +139,7 @@ void validateProgram(const VortexProgram &program, SyntaxLimits limits) {
   std::set<std::size_t> instructions;
   std::size_t edges = 0;
   const auto charge = [&] {
-    if (++edges > limits.tokens)
+    if (++edges > limits.artifactNodes)
       throw std::runtime_error("Vortex artifact edge budget exhausted");
   };
   for (const auto &instruction : program.instructions) {
@@ -339,7 +313,8 @@ VortexProgram decodeProgram(std::string_view bytes, SyntaxLimits limits) {
   dictionary(value, 4);
   const auto &cells        = required(value, "cells").asList();
   const auto &instructions = required(value, "instructions").asList();
-  if (cells.size() > limits.tokens || instructions.size() > limits.tokens)
+  if (cells.size() > limits.artifactNodes ||
+      instructions.size() > limits.artifactNodes)
     throw std::runtime_error(
         "Vortex artifact cell/instruction budget exhausted");
   VortexProgram program;
@@ -422,56 +397,6 @@ VortexProgram decodeProgram(std::string_view bytes, SyntaxLimits limits) {
 CellRef scalar(ArenaManifold &arena, const CellValue &value) {
   return makeValueCell(arena, value);
 }
-
-struct ResultBuilder {
-  ArenaManifold &arena;
-  CellRef root;
-  DimRef items{arena.makeCell("d.mesh.items")};
-  DimRef value{arena.makeCell("d.mesh.value")};
-  DimRef count{arena.makeCell("d.mesh.count")};
-  DimRef relocation{arena.makeCell("d.mesh.relocation")};
-  DimRef arguments{arena.makeCell("d.mesh.arguments")};
-  DimRef next{arena.makeCell("d.mesh.next")};
-  std::size_t itemCount{0};
-
-  void link(CellRef from, DimRef dim, CellRef to) {
-    expectWritten(arena.link(from, dim, DimVector::POS, to));
-  }
-  void linkValue(CellRef from, CellRef target) {
-    if (!arena.contains(target))
-      throw std::runtime_error("Result value target is absent");
-    arena.consumeWork();
-    const auto wrapper = arena.makeCell();
-    arena.consumeWork();
-    const auto marker = arena.makeCell("cell");
-    arena.consumeWork();
-    expectWritten(
-        arena.setValueBits(wrapper, xanadu::ValueKind::OpHandle, target));
-    link(wrapper, relocation, marker);
-    link(from, value, wrapper);
-  }
-  void append(CellRef &tail, CellRef cell) {
-    if (itemCount >=
-        static_cast<std::size_t>(std::numeric_limits<std::int64_t>::max()))
-      throw std::runtime_error("Result item count is not representable");
-    appendToRank(tail, cell);
-    ++itemCount;
-  }
-  void appendNested(CellRef &tail, CellRef cell) { appendToRank(tail, cell); }
-  void finish() {
-    const auto countCell =
-        arena.makeScalarCell(static_cast<std::int64_t>(itemCount));
-    link(root, count, countCell);
-  }
-
-private:
-  void appendToRank(CellRef &tail, CellRef cell) {
-    auto record = arena.makeCell();
-    link(tail, items, record);
-    linkValue(record, cell);
-    tail = record;
-  }
-};
 
 // Refuse undefined integer arithmetic before entering the existing VM. The
 // VM also accepts numeric text/bools, so match its conversions at this
@@ -691,165 +616,72 @@ void executeProgram(ResultBuilder &builder, WorkerContext &context,
   }
 }
 
-std::optional<CellRef> vplCell(ResultBuilder &builder, const vpl::VplView &view,
-                               CellRef metadata, std::size_t depth = 0) {
-  auto &arena = builder.arena;
-  arena.consumeWork();
-  if (depth >= 64)
-    throw std::runtime_error("VPL enclosure nesting budget exhausted");
-  if (view.isEnclosed()) {
-    if (!view.enclosedView())
-      throw std::runtime_error("VPL enclosure has no value");
-    auto box      = arena.makeCell("vpl:enclosed");
-    auto enclosed = arena.makeCell("d.mesh.enclosed");
-    auto nested   = arena.makeCell("vpl:view");
-    builder.link(box, enclosed, nested);
-    auto value = vplCell(builder, *view.enclosedView(), nested, depth + 1);
-    if (value) builder.linkValue(nested, *value);
-    return box;
-  }
-  // The wire carries an origin, directions and extents and no reversed flag,
-  // so a reversed view is exported as the unreversed walk that reads the same
-  // cells in the same order (origin at the far end, axis flipped). A ragged
-  // array may have none; that is refused by name rather than exported wrong.
-  std::optional<vpl::VplView> walked;
-  if (!view.reversed().empty()) {
-    walked = view.walkable(arena);
-    if (!walked)
-      throw std::runtime_error(
-          "VPL mesh export of a reversed ragged array is unsupported");
-  }
-  const vpl::VplView &shown = walked ? *walked : view;
-  if (!shown.axes().empty()) {
-    auto axes        = arena.makeCell("d.mesh.axes");
-    auto dimension   = arena.makeCell("d.mesh.axis");
-    auto extent      = arena.makeCell("d.mesh.extent");
-    auto direction   = arena.makeCell("d.mesh.direction");
-    CellRef axisTail = metadata;
-    for (std::size_t i = 0; i < shown.axes().size(); ++i) {
-      auto axis = arena.makeCell();
-      builder.link(axisTail, axes, axis);
-      builder.link(axis, dimension, shown.axes()[i].dim);
-      builder.link(axis, direction,
-                   arena.makeScalarCell(shown.axes()[i].dir == DimVector::POS));
-      if (i < shown.extents().size())
-        builder.link(axis, extent,
-                     arena.makeScalarCell(
-                         static_cast<std::int64_t>(shown.extents()[i])));
-      axisTail = axis;
-    }
-  }
-  if (shown.isScalar()) {
-    if (shown.isString()) return arena.makeCell(shown.scalarString());
-    if (shown.isFloat()) return arena.makeScalarCell(shown.scalarFloat());
-    return arena.makeScalarCell(shown.scalarInt());
-  }
-  return shown.origin();
-}
-
-// Resolution rolls the arena back after each solution, so retaining a CellRef
-// from the callback would retain a dangling name. Capture values before undo.
-struct LogicValue {
-  CellValue value;
-  std::vector<LogicValue> arguments;
-};
-LogicValue captureLogic(vprolog::Compiler &compiler, CellRef ref,
-                        std::unordered_set<CellRef> &active, std::size_t &cells,
-                        std::size_t limit) {
-  auto &arena = compiler.core().arena();
-  arena.consumeWork();
-  if (++cells > limit || active.size() >= 512)
-    throw std::runtime_error("Prolog result cell budget exhausted");
-  const auto dereferenced = compiler.stdlib().deref(ref);
-  if (!dereferenced) {
-    throw std::runtime_error("Prolog result refers to an invalid cell");
-  }
-  ref = *dereferenced;
-  if (!active.insert(ref).second)
-    throw std::runtime_error("Cyclic Prolog result is not portable");
-  LogicValue result{.value     = compiler.core().render(ref).value(),
-                    .arguments = {}};
-  const auto args = compiler.stdlib().argumentsOf(ref);
-  if (!args.empty()) {
-    const auto functor = compiler.stdlib().functorOf(ref);
-    if (!functor) {
-      throw std::runtime_error("Prolog result has an invalid functor cell");
-    }
-    result.value = *functor;
-    for (auto arg : args)
-      result.arguments.push_back(
-          captureLogic(compiler, arg, active, cells, limit));
-  }
-  active.erase(ref);
-  return result;
-}
-CellRef materializeLogic(ResultBuilder &builder, const LogicValue &v) {
-  auto root    = scalar(builder.arena, v.value);
-  CellRef tail = root;
-  for (const auto &arg : v.arguments) {
-    auto record = builder.arena.makeCell();
-    builder.link(tail, builder.arguments, record);
-    builder.linkValue(record, materializeLogic(builder, arg));
-    tail = record;
-  }
-  return root;
-}
-
-CellRef materializeLace(ResultBuilder &builder, vlace::Compiler &compiler,
-                        vlace::ValuePtr raw,
-                        std::unordered_map<const vlace::Value *, CellRef> &seen,
-                        std::size_t depth = 0) {
-  builder.arena.consumeWork();
-  if (depth >= 512)
-    throw std::runtime_error("Vlace result nesting budget exhausted");
-  auto forced = compiler.forceValue(std::move(raw));
-  if (!forced) throw std::runtime_error(forced.error().detail);
-  const auto &v = *forced;
-  if (!v) throw std::runtime_error("Empty Vlace result");
-  if (auto found = seen.find(v.get()); found != seen.end())
-    return found->second;
-  using Kind = vlace::Value::Kind;
-  switch (v->kind) {
-  case Kind::Int:
-    return builder.arena.makeScalarCell(v->i);
-  case Kind::Float:
-    return builder.arena.makeScalarCell(v->f);
-  case Kind::Str:
-    return builder.arena.makeCell(v->s);
-  case Kind::Bool:
-    return builder.arena.makeScalarCell(v->b);
-  case Kind::Ctor: {
-    if (v->args.size() != v->ctorArity || v->tag.starts_with("IO."))
-      throw std::runtime_error(
-          "Effect or partial constructor is not a portable result");
-    auto root = builder.arena.makeCell(v->tag);
-    seen.emplace(v.get(), root);
-    if ((v->tag == "Cell" || v->tag == "Dim") && v->args.size() == 1) {
-      auto ref = compiler.forceValue(v->args.front());
-      if (!ref || (*ref)->kind != Kind::Int || (*ref)->i < 0 ||
-          static_cast<std::uint64_t>((*ref)->i) >
-              std::numeric_limits<CellRef>::max() ||
-          !builder.arena.contains(static_cast<CellRef>((*ref)->i)))
-        throw std::runtime_error("Invalid Vlace cell capability in result");
-      builder.linkValue(root, static_cast<CellRef>((*ref)->i));
-      return root;
-    }
-    CellRef tail = root;
-    for (const auto &arg : v->args) {
-      auto record = builder.arena.makeCell();
-      builder.link(tail, builder.arguments, record);
-      builder.linkValue(
-          record, materializeLace(builder, compiler, arg, seen, depth + 1));
-      tail = record;
-    }
-    return root;
-  }
-  default:
-    throw std::runtime_error(
-        "Function or native value is not a portable result");
-  }
-}
 } // namespace
+
+SyntaxLimits syntaxLimitsFor(const RuntimeLimits &limits) {
+  return {.artifactNodes = limits.meshMaxArtifactNodes};
+}
+
+ResultBuilder::ResultBuilder(ArenaManifold &arena, CellRef root)
+    : arena_(arena), root_(root), items_(arena.makeCell("d.mesh.items")),
+      value_(arena.makeCell("d.mesh.value")),
+      count_(arena.makeCell("d.mesh.count")),
+      relocation_(arena.makeCell("d.mesh.relocation")),
+      arguments_(arena.makeCell("d.mesh.arguments")),
+      next_(arena.makeCell("d.mesh.next")) {}
+
+void ResultBuilder::link(CellRef from, DimRef dim, CellRef to) {
+  expectWritten(arena_.link(from, dim, DimVector::POS, to));
+}
+void ResultBuilder::linkValue(CellRef from, CellRef target) {
+  if (!arena_.contains(target))
+    throw std::runtime_error("Result value target is absent");
+  arena_.consumeWork();
+  const auto wrapper = arena_.makeCell();
+  arena_.consumeWork();
+  const auto marker = arena_.makeCell("cell");
+  arena_.consumeWork();
+  expectWritten(
+      arena_.setValueBits(wrapper, xanadu::ValueKind::OpHandle, target));
+  link(wrapper, relocation_, marker);
+  link(from, value_, wrapper);
+}
+void ResultBuilder::append(CellRef &tail, CellRef cell) {
+  if (itemCount_ >=
+      static_cast<std::size_t>(std::numeric_limits<std::int64_t>::max()))
+    throw std::runtime_error("Result item count is not representable");
+  appendToRank(tail, cell);
+  ++itemCount_;
+}
+void ResultBuilder::appendNested(CellRef &tail, CellRef cell) {
+  appendToRank(tail, cell);
+}
+void ResultBuilder::finish() {
+  const auto countCell =
+      arena_.makeScalarCell(static_cast<std::int64_t>(itemCount_));
+  link(root_, count_, countCell);
+}
+void ResultBuilder::appendToRank(CellRef &tail, CellRef cell) {
+  auto record = arena_.makeCell();
+  link(tail, items_, record);
+  linkValue(record, cell);
+  tail = record;
+}
+
+SourceRoutes *
+SourceRoutes::install(Frontend frontend,
+                      std::shared_ptr<const SourceFrontend> route) {
+  if (frontend == Frontend::Vortex)
+    throw std::invalid_argument(
+        "the sealed-artifact route is the mesh core's own");
+  if (!route) throw std::invalid_argument("a source route is required");
+  routes_.insert_or_assign(frontend, std::move(route));
+  return this;
+}
+const SourceFrontend *SourceRoutes::find(Frontend frontend) const {
+  const auto found = routes_.find(frontend);
+  return found == routes_.end() ? nullptr : found->second.get();
+}
 
 std::expected<std::string, std::string>
 sealVortexProgram(const VortexProgram &program, SyntaxLimits limits) {
@@ -870,14 +702,14 @@ sealVortexProgram(const VortexProgram &program, SyntaxLimits limits) {
 }
 
 std::expected<EvaluatedValue, std::string>
-evaluate(Frontend frontend, std::string_view source, EvaluationBudget budget,
-         const Manifold *snapshot, const xanadu::SpanReader *reader,
-         SyntaxLimits syntax) {
+evaluate(const SourceRoutes &routes, Frontend frontend, std::string_view source,
+         EvaluationBudget budget, const Manifold *snapshot,
+         const xanadu::SpanReader *reader, SyntaxLimits syntax) {
   if (!budget.maxCycles || !budget.maxCells || !budget.maxSolutions ||
       !budget.maxOutputBytes || budget.maxCells >= ephemeralBit)
     return std::unexpected(
         "Evaluation budgets must be positive and representable");
-  if (auto valid = checkSource(frontend, source, syntax); !valid)
+  if (auto valid = checkSource(routes, frontend, source, syntax); !valid)
     return std::unexpected(valid.error());
   try {
     auto context = std::make_unique<WorkerContext>(snapshot, reader);
@@ -890,98 +722,14 @@ evaluate(Frontend frontend, std::string_view source, EvaluationBudget budget,
     auto root = arena.makeCell("mesh:result/v2");
     ResultBuilder builder{arena, root};
     CellRef tail = root;
-    switch (frontend) {
-    case Frontend::Vpl: {
-      vpl::Executor executor(context->core, context->vm);
-      auto execution = executor.execute(source, budget.maxCycles);
-      if (!execution) throw std::runtime_error(execution.error().message);
-      if (auto value = vplCell(builder, execution->view, root))
-        builder.append(tail, *value);
-      break;
-    }
-    case Frontend::Vquery: {
-      vql::VQLEngine engine(context->core);
-      vql::QueryExecutor executor(engine, context->vm,
-                                  {.mode      = vql::QueryExecutionMode::Vortex,
-                                   .maxCycles = budget.maxCycles});
-      const auto execution = executor.execute(source);
-      if (!execution) throw std::runtime_error(execution.error().message);
-      for (auto value : *execution) builder.append(tail, value);
-      break;
-    }
-    case Frontend::Vprolog: {
-      vprolog::Parser parser(source);
-      auto program = parser.parseProgram();
-      vprolog::Compiler compiler(context->core);
-      compiler.compileProgram(program);
-      struct Binding {
-        std::string name;
-        LogicValue value;
-      };
-      std::vector<std::vector<Binding>> solutions;
-      std::size_t capturedCells = 0;
-      bool queried              = false;
-      for (const auto &clause : program.clauses) {
-        if (!clause.isQuery) continue;
-        queried    = true;
-        auto query = compiler.compileQuery(clause);
-        compiler.stdlib().setLogicCycleBudget(budget.maxCycles);
-        compiler.stdlib().solve(
-            query.goals,
-            [&](const LogicSolution &solution) {
-              if (solutions.size() >= budget.maxSolutions)
-                throw std::runtime_error("Prolog solution budget exhausted");
-              auto &row = solutions.emplace_back();
-              for (const auto &[name, ref] : query.variables) {
-                std::unordered_set<CellRef> active;
-                const auto bound = solution.varMap.find(ref);
-                row.push_back({name, captureLogic(compiler,
-                                                  bound == solution.varMap.end()
-                                                      ? ref
-                                                      : bound->second,
-                                                  active, capturedCells,
-                                                  budget.maxCells)});
-              }
-              return true;
-            },
-            compiler.customPredicates(), budget.maxSolutions + 1);
-      }
-      if (!queried)
-        throw std::runtime_error(
-            "Prolog remote program requires an explicit query");
-      for (const auto &row : solutions) {
-        auto solution       = arena.makeCell("solution");
-        CellRef bindingTail = solution;
-        for (const auto &binding : row) {
-          auto record = arena.makeCell(binding.name);
-          builder.appendNested(bindingTail, record);
-          builder.linkValue(record, materializeLogic(builder, binding.value));
-        }
-        builder.append(tail, solution);
-      }
-      break;
-    }
-    case Frontend::Vlace: {
-      vlace::Parser parser(source);
-      auto program = parser.parseProgram();
-      if (!program) throw std::runtime_error(program.error().detail);
-      vlace::TypeChecker checker;
-      auto type = checker.checkProgram(*program);
-      if (!type) throw std::runtime_error(type.error().detail);
-      vlace::Compiler compiler(context->core, context->vm);
-      auto value = compiler.evaluateProgram(*program);
-      if (!value) throw std::runtime_error(value.error().detail);
-      std::unordered_map<const vlace::Value *, CellRef> seen;
-      builder.append(tail, materializeLace(builder, compiler, *value, seen));
-      break;
-    }
-    case Frontend::Vortex: {
-      auto artifactLimits   = syntax;
-      artifactLimits.tokens = std::min(artifactLimits.tokens, budget.maxCells);
-      auto program          = decodeProgram(source, artifactLimits);
+    if (frontend == Frontend::Vortex) {
+      auto artifactLimits = syntax;
+      artifactLimits.artifactNodes =
+          std::min(artifactLimits.artifactNodes, budget.maxCells);
+      auto program = decodeProgram(source, artifactLimits);
       executeProgram(builder, *context, program, tail, budget);
-      break;
-    }
+    } else {
+      routes.find(frontend)->evaluate(*context, builder, tail, source, budget);
     }
     builder.finish();
     // Count the complete graph, including base spans and dimension labels,
@@ -1017,5 +765,13 @@ evaluate(Frontend frontend, std::string_view source, EvaluationBudget budget,
   } catch (const std::exception &error) {
     return std::unexpected(std::string(error.what()));
   }
+}
+
+std::expected<EvaluatedValue, std::string>
+evaluateArtifact(std::string_view bytes, EvaluationBudget budget,
+                 const Manifold *snapshot, const xanadu::SpanReader *reader,
+                 SyntaxLimits syntax) {
+  return evaluate(SourceRoutes{}, Frontend::Vortex, bytes, budget, snapshot,
+                  reader, syntax);
 }
 } // namespace zigzag::vortex::mesh

@@ -15,6 +15,7 @@
 #include <vector>
 
 #include "../support/scratch_dir.hpp"
+#include "common/xanadu/frontend_runner.hpp"
 #include "common/xanadu/store.hpp"
 #include "common/xanadu/user_permascroll.hpp"
 #include "common/xanadu/vortex/mesh_evaluator.hpp"
@@ -96,7 +97,8 @@ std::vector<CellRef> orderedWrappers(const ArenaManifold &arena, CellRef root) {
 }
 
 TEST(MeshResultTest, RepeatedNamedRestRowsKeepMultiplicityAndIdentity) {
-  auto result = evaluate(Frontend::Vquery, repeatedNamedRest, budget);
+  auto result = xanadu::frontend_runner::evaluate(Frontend::Vquery,
+                                                  repeatedNamedRest, budget);
   ASSERT_TRUE(result) << result.error();
 
   auto cells = readResultCells(*result);
@@ -125,10 +127,11 @@ TEST(MeshResultTest, RepeatedNamedRestRowsKeepMultiplicityAndIdentity) {
 
 TEST(MeshResultTest,
      IntegerIntegralDoubleAndCanonicalZeroKeepExactTypesAndBits) {
-  auto result = evaluate(Frontend::Vquery,
-                         "let $values := \\(...$rest) $rest; "
-                         "return $values(4, 4.0, -0.0)",
-                         budget);
+  auto result =
+      xanadu::frontend_runner::evaluate(Frontend::Vquery,
+                                        "let $values := \\(...$rest) $rest; "
+                                        "return $values(4, 4.0, -0.0)",
+                                        budget);
   ASSERT_TRUE(result) << result.error();
   auto cells = readResultCells(*result);
   ASSERT_TRUE(cells) << cells.error();
@@ -146,7 +149,8 @@ TEST(MeshResultTest,
 }
 
 TEST(MeshResultTest, EmptyRowsAndCommonFrontendsUseTheVersionedProducer) {
-  auto empty = evaluate(Frontend::Vprolog, "answer(1). ?- answer(2).", budget);
+  auto empty = xanadu::frontend_runner::evaluate(
+      Frontend::Vprolog, "answer(1). ?- answer(2).", budget);
   ASSERT_TRUE(empty) << empty.error();
   auto noCells = readResultCells(*empty);
   ASSERT_TRUE(noCells) << noCells.error();
@@ -172,7 +176,8 @@ TEST(MeshResultTest, EmptyRowsAndCommonFrontendsUseTheVersionedProducer) {
       std::pair{Frontend::Vlace, std::string_view{"1 + 2"}}};
   for (const auto &[frontend, source] : sources) {
     SCOPED_TRACE(source);
-    auto evaluated = evaluate(frontend, source, budget);
+    auto evaluated =
+        xanadu::frontend_runner::evaluate(frontend, source, budget);
     ASSERT_TRUE(evaluated) << evaluated.error();
     auto rows = readResultCells(*evaluated);
     ASSERT_TRUE(rows) << rows.error();
@@ -192,7 +197,7 @@ TEST(MeshResultTest, EmptyRowsAndCommonFrontendsUseTheVersionedProducer) {
                         .outputs      = {{4}}};
   auto artifact = sealVortexProgram(program);
   ASSERT_TRUE(artifact) << artifact.error();
-  auto vortex = evaluate(Frontend::Vortex, *artifact, budget);
+  auto vortex = evaluateArtifact(*artifact, budget);
   ASSERT_TRUE(vortex) << vortex.error();
   auto vortexRows = readResultCells(*vortex);
   ASSERT_TRUE(vortexRows) << vortexRows.error();
@@ -201,8 +206,8 @@ TEST(MeshResultTest, EmptyRowsAndCommonFrontendsUseTheVersionedProducer) {
 }
 
 TEST(MeshResultTest, SharedVlaceConstructorArgumentsKeepBothOccurrences) {
-  auto result = evaluate(Frontend::Vlace,
-                         "let shared = (1, 2) in (shared, shared)", budget);
+  auto result = xanadu::frontend_runner::evaluate(
+      Frontend::Vlace, "let shared = (1, 2) in (shared, shared)", budget);
   ASSERT_TRUE(result) << result.error();
   auto rows = readResultCells(*result);
   ASSERT_TRUE(rows) << rows.error();
@@ -252,7 +257,8 @@ TEST(MeshResultTest, SharedVlaceConstructorArgumentsKeepBothOccurrences) {
 }
 
 TEST(MeshResultTest, OneOccurrenceUnwrapDoesNotRecurseIntoMarkedReferents) {
-  auto result = evaluate(Frontend::Vquery, repeatedNamedRest, budget);
+  auto result = xanadu::frontend_runner::evaluate(Frontend::Vquery,
+                                                  repeatedNamedRest, budget);
   ASSERT_TRUE(result) << result.error();
   auto rows = readResultCells(*result);
   ASSERT_TRUE(rows) << rows.error();
@@ -281,7 +287,8 @@ TEST(MeshResultTest, OneOccurrenceUnwrapDoesNotRecurseIntoMarkedReferents) {
 
 TEST(MeshResultTest,
      OldRootBadWrappersCyclesAndMetadataBudgetsRefuseWholeGraph) {
-  auto result = evaluate(Frontend::Vquery, repeatedNamedRest, budget);
+  auto result = xanadu::frontend_runner::evaluate(Frontend::Vquery,
+                                                  repeatedNamedRest, budget);
   ASSERT_TRUE(result) << result.error();
   auto &arena = result->context->arena;
   auto rows   = readResultCells(*result);
@@ -325,7 +332,8 @@ TEST(MeshResultTest,
                                  std::numeric_limits<CellRef>::max()));
   expectDecodeError(*result, "value wrapper target is absent");
 
-  auto fresh = evaluate(Frontend::Vquery, repeatedNamedRest, budget);
+  auto fresh = xanadu::frontend_runner::evaluate(Frontend::Vquery,
+                                                 repeatedNamedRest, budget);
   ASSERT_TRUE(fresh) << fresh.error();
   auto freshWrappers = orderedWrappers(fresh->context->arena, fresh->root);
   ASSERT_EQ(freshWrappers.size(), 3U);
@@ -341,7 +349,8 @@ TEST(MeshResultTest,
       fresh->context->arena.link(*last, *items, DimVector::POS, fresh->root));
   expectDecodeError(*fresh, "malformed item rank origin");
 
-  auto duplicate = evaluate(Frontend::Vquery, repeatedNamedRest, budget);
+  auto duplicate = xanadu::frontend_runner::evaluate(Frontend::Vquery,
+                                                     repeatedNamedRest, budget);
   ASSERT_TRUE(duplicate) << duplicate.error();
   const auto duplicateItems = dimensionByName(duplicate->context->arena,
                                               duplicate->root, "d.mesh.items");
@@ -353,7 +362,8 @@ TEST(MeshResultTest,
       duplicate->root, duplicateDimension, DimVector::POS, extraRecord));
   expectDecodeError(*duplicate, "duplicate schema dimension");
 
-  auto limited = evaluate(Frontend::Vquery, repeatedNamedRest, budget);
+  auto limited = xanadu::frontend_runner::evaluate(Frontend::Vquery,
+                                                   repeatedNamedRest, budget);
   ASSERT_TRUE(limited) << limited.error();
   ResultReadLimits limits;
   limits.maxItems = 2;
@@ -373,8 +383,8 @@ TEST(MeshResultTest,
   EXPECT_NE(tooMuchText.error().find("metadata text budget"),
             std::string::npos);
 
-  auto malformedCountRank =
-      evaluate(Frontend::Vquery, repeatedNamedRest, budget);
+  auto malformedCountRank = xanadu::frontend_runner::evaluate(
+      Frontend::Vquery, repeatedNamedRest, budget);
   ASSERT_TRUE(malformedCountRank) << malformedCountRank.error();
   auto &countRankArena = malformedCountRank->context->arena;
   const auto countDimension =
@@ -388,8 +398,8 @@ TEST(MeshResultTest,
                                   extraCountCell));
   expectDecodeError(*malformedCountRank, "missing or malformed item count");
 
-  auto malformedWrapperRank =
-      evaluate(Frontend::Vquery, repeatedNamedRest, budget);
+  auto malformedWrapperRank = xanadu::frontend_runner::evaluate(
+      Frontend::Vquery, repeatedNamedRest, budget);
   ASSERT_TRUE(malformedWrapperRank) << malformedWrapperRank.error();
   auto &wrapperRankArena = malformedWrapperRank->context->arena;
   const auto firstWrapper =
@@ -409,7 +419,8 @@ TEST(MeshResultTest,
   expectDecodeError(*malformedWrapperRank,
                     "row must have one value occurrence");
 
-  auto malformedCount = evaluate(Frontend::Vquery, repeatedNamedRest, budget);
+  auto malformedCount = xanadu::frontend_runner::evaluate(
+      Frontend::Vquery, repeatedNamedRest, budget);
   ASSERT_TRUE(malformedCount) << malformedCount.error();
   auto &countArena = malformedCount->context->arena;
   auto count = linkedByName(countArena, malformedCount->root, "d.mesh.count");
@@ -417,8 +428,8 @@ TEST(MeshResultTest,
   ASSERT_TRUE(countArena.setValueBits(*count, xanadu::ValueKind::Double, 3));
   expectDecodeError(*malformedCount, "item count limit or type failure");
 
-  auto zeroCountWithRows =
-      evaluate(Frontend::Vquery, repeatedNamedRest, budget);
+  auto zeroCountWithRows = xanadu::frontend_runner::evaluate(
+      Frontend::Vquery, repeatedNamedRest, budget);
   ASSERT_TRUE(zeroCountWithRows) << zeroCountWithRows.error();
   auto &zeroArena = zeroCountWithRows->context->arena;
   const auto zeroCount =
@@ -427,7 +438,8 @@ TEST(MeshResultTest,
   ASSERT_TRUE(zeroArena.setValueBits(*zeroCount, xanadu::ValueKind::Int64, 0));
   expectDecodeError(*zeroCountWithRows, "rows exceed declared item count");
 
-  auto absentCount = evaluate(Frontend::Vquery, repeatedNamedRest, budget);
+  auto absentCount = xanadu::frontend_runner::evaluate(
+      Frontend::Vquery, repeatedNamedRest, budget);
   ASSERT_TRUE(absentCount) << absentCount.error();
   std::optional<DimRef> absentCountDimension;
   for (const auto &edge :
@@ -439,7 +451,8 @@ TEST(MeshResultTest,
       absentCount->root, *absentCountDimension, DimVector::POS));
   expectDecodeError(*absentCount, "missing or malformed item count");
 
-  auto missingRank = evaluate(Frontend::Vquery, repeatedNamedRest, budget);
+  auto missingRank = xanadu::frontend_runner::evaluate(
+      Frontend::Vquery, repeatedNamedRest, budget);
   ASSERT_TRUE(missingRank) << missingRank.error();
   std::optional<DimRef> itemsDimension;
   for (const auto &edge :
@@ -451,7 +464,8 @@ TEST(MeshResultTest,
       missingRank->root, *itemsDimension, DimVector::POS));
   expectDecodeError(*missingRank, "item rank is shorter than declared");
 
-  auto truncated = evaluate(Frontend::Vquery, repeatedNamedRest, budget);
+  auto truncated = xanadu::frontend_runner::evaluate(Frontend::Vquery,
+                                                     repeatedNamedRest, budget);
   ASSERT_TRUE(truncated) << truncated.error();
   const auto truncatedItems = dimensionByName(truncated->context->arena,
                                               truncated->root, "d.mesh.items");
@@ -477,20 +491,20 @@ TEST(MeshResultTest,
   auto version              = source.sliceGenesis({});
   auto snapshot             = source.rebuildManifold(version);
   const auto operationCount = source.opRecords().size();
-  auto complete =
-      evaluate(Frontend::Vquery, repeatedNamedRest, budget, &snapshot, &source);
+  auto complete             = xanadu::frontend_runner::evaluate(
+      Frontend::Vquery, repeatedNamedRest, budget, &snapshot, &source);
   ASSERT_TRUE(complete) << complete.error();
   const auto neededCells = complete->context->arena.cellCount();
   ASSERT_GT(neededCells, 1U);
   auto tooSmall     = budget;
   tooSmall.maxCells = neededCells - 1;
-  auto failed       = evaluate(Frontend::Vquery, repeatedNamedRest, tooSmall,
-                               &snapshot, &source);
+  auto failed       = xanadu::frontend_runner::evaluate(
+      Frontend::Vquery, repeatedNamedRest, tooSmall, &snapshot, &source);
   ASSERT_FALSE(failed);
   EXPECT_EQ(source.opRecords().size(), operationCount);
 
-  auto retry =
-      evaluate(Frontend::Vquery, repeatedNamedRest, budget, &snapshot, &source);
+  auto retry = xanadu::frontend_runner::evaluate(
+      Frontend::Vquery, repeatedNamedRest, budget, &snapshot, &source);
   ASSERT_TRUE(retry) << retry.error();
   auto rows = readResultCells(*retry);
   ASSERT_TRUE(rows) << rows.error();

@@ -15,6 +15,7 @@
 #include "../support/scratch_dir.hpp"
 #include "../support/vortex_result_probe.hpp"
 #include "common/ui/vortex_host.hpp"
+#include "common/xanadu/frontend_runner.hpp"
 #include "common/xanadu/multi_store.hpp"
 #include "common/xanadu/store.hpp"
 #include "common/xanadu/user_permascroll.hpp"
@@ -394,15 +395,15 @@ TEST(VQLCaptureFrameTest, HostAndMeshRoutesUseCallerFreeCapturePorts) {
   ASSERT_TRUE(hostResult) << hostResult.error().message;
   EXPECT_EQ(*hostResult, (std::vector<CellRef>{outside}));
 
-  namespace mesh = zigzag::vortex::mesh;
-  const auto meshResult =
-      mesh::evaluate(mesh::Frontend::Vquery,
-                     "def pure read(): Cell := $outside; "
-                     "let $outside := %\"meshcaller\"; read()",
-                     {.maxCycles      = 10000,
-                      .maxCells       = 10000,
-                      .maxSolutions   = 16,
-                      .maxOutputBytes = 1024 * 1024});
+  namespace mesh        = zigzag::vortex::mesh;
+  const auto meshResult = xanadu::frontend_runner::evaluate(
+      mesh::Frontend::Vquery,
+      "def pure read(): Cell := $outside; "
+      "let $outside := %\"meshcaller\"; read()",
+      {.maxCycles      = 10000,
+       .maxCells       = 10000,
+       .maxSolutions   = 16,
+       .maxOutputBytes = 1024 * 1024});
   ASSERT_TRUE(meshResult) << meshResult.error();
   auto &arena        = meshResult->context->arena;
   const auto decoded = zigzag::vortex::mesh::readResultCells(*meshResult);

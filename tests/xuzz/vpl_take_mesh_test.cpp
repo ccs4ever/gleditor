@@ -10,6 +10,7 @@
 #include <string>
 #include <vector>
 
+#include "common/xanadu/frontend_runner.hpp"
 #include "common/xanadu/store.hpp"
 #include "common/xanadu/vortex/mesh_evaluator.hpp"
 #include "common/xanadu/vortex/mesh_result.hpp"
@@ -52,7 +53,8 @@ std::vector<std::int64_t> readBack(const EvaluatedValue &result) {
 using Values = std::vector<std::int64_t>;
 
 Values exported(const std::string &source) {
-  const auto result = evaluate(Frontend::Vpl, source, budget);
+  const auto result =
+      xanadu::frontend_runner::evaluate(Frontend::Vpl, source, budget);
   if (!result) throw std::runtime_error(result.error());
   return readBack(*result);
 }

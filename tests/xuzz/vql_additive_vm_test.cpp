@@ -19,6 +19,7 @@
 #include "../support/scratch_dir.hpp"
 #include "../support/vortex_result_probe.hpp"
 #include "common/ui/vortex_host.hpp"
+#include "common/xanadu/frontend_runner.hpp"
 #include "common/xanadu/multi_store.hpp"
 #include "common/xanadu/scalar.hpp"
 #include "common/xanadu/store.hpp"
@@ -558,7 +559,7 @@ TEST(VQLAdditiveVMTest, HostMeshAndSealedVortexRoutesExecuteNativeAdd) {
   ASSERT_EQ(hostResult->size(), 1u);
   EXPECT_EQ(host.core().arena().asInt64(hostResult->front()), 42);
 
-  const auto meshResult = zigzag::vortex::mesh::evaluate(
+  const auto meshResult = xanadu::frontend_runner::evaluate(
       zigzag::vortex::mesh::Frontend::Vquery, source,
       {.maxCycles      = 10000,
        .maxCells       = 10000,
@@ -584,11 +585,11 @@ TEST(VQLAdditiveVMTest, HostMeshAndSealedVortexRoutesExecuteNativeAdd) {
       .outputs      = {{4}}};
   const auto sealed = mesh::sealVortexProgram(program);
   ASSERT_TRUE(sealed) << sealed.error();
-  const auto artifact = mesh::evaluate(mesh::Frontend::Vortex, *sealed,
-                                       {.maxCycles      = 10000,
-                                        .maxCells       = 10000,
-                                        .maxSolutions   = 16,
-                                        .maxOutputBytes = 1024 * 1024});
+  const auto artifact =
+      mesh::evaluateArtifact(*sealed, {.maxCycles      = 10000,
+                                       .maxCells       = 10000,
+                                       .maxSolutions   = 16,
+                                       .maxOutputBytes = 1024 * 1024});
   ASSERT_TRUE(artifact) << artifact.error();
   auto &artifactArena        = artifact->context->arena;
   const auto artifactOutputs = mesh::readResultCells(*artifact);

@@ -316,8 +316,9 @@ FutureScheduler::execute(const ImmutableJob &job) {
       empty = std::make_unique<xanadu::Store>(options_.permascroll);
       store = empty.get();
     }
-    auto answer = evaluate(job.frontend, program.text, job.budget,
-                           base ? base->manifold.get() : nullptr, store);
+    auto answer =
+        evaluate(options_.sources, job.frontend, program.text, job.budget,
+                 base ? base->manifold.get() : nullptr, store, options_.syntax);
     if (!answer) return std::unexpected(answer.error());
     auto result = publishValue(
         *store, job.parent, answer->context->arena, answer->root, options_.keys,

@@ -175,7 +175,7 @@ TEST(VortexCallLimitsTest, EachDefaultIsTheLimitItInherits) {
   EXPECT_EQ(limits.callMaxFuel,
             10 * static_cast<std::uint64_t>(
                      xanadu::settings::kVortexLogicMaxCyclesDefault));
-  EXPECT_EQ(limits.meshMaxArtifactNodes, mesh::SyntaxLimits{}.tokens);
+  EXPECT_EQ(limits.meshMaxArtifactNodes, mesh::SyntaxLimits{}.artifactNodes);
 }
 
 TEST(VortexCallLimitsTest, AHostReadsTheLimitsFromItsStoreAndAppliesThem) {
@@ -205,6 +205,50 @@ TEST(VortexCallLimitsTest, AHostReadsTheLimitsFromItsStoreAndAppliesThem) {
   host.loadConfigFromStore(store);
   EXPECT_EQ(host.stdlib().callCycleBudget(), 7U);
   EXPECT_EQ(host.stdlib().goalIterationBound(), 3U);
+}
+
+TEST(VortexCallLimitsTest, TheMeshArtifactSettingBoundsTheEvaluator) {
+  // vortex.mesh.max_artifact_nodes reaches the mesh evaluator through
+  // syntaxLimitsFor: a five-cell artifact passes the default and is refused
+  // under a four-node cap read from the store.
+  xanadu::Store store;
+  store.setSystem(true);
+  auto head = xanadu::initializeSystemStoreGenesis(
+      store, xanadu::SystemDocKind::Settings);
+  xanadu::SettingSpec spec;
+  spec.name  = std::string{xanadu::settings::kVortexMeshMaxArtifactNodes};
+  spec.notes = "test";
+  spec.schemas.push_back({{"integer"}, {std::int64_t{4}}});
+  head = xanadu::ensureSetting(store, head, spec);
+  store.repointCurrentVersion(head);
+  const auto config = VortexHostConfig::fromStore(store);
+  ASSERT_EQ(config.runtimeLimits.meshMaxArtifactNodes, 4U);
+
+  const mesh::VortexProgram addition{
+      .cells        = {{},
+                       {},
+                       {CellValue{std::int64_t{20}}, {}},
+                       {CellValue{std::int64_t{22}}, {}},
+                       {}},
+      .instructions = {{0, OpcodeKind::Add, {2, 3}, {4}, 1},
+                       {1, OpcodeKind::Halt, {}, {}, {}}},
+      .entry        = 0,
+      .outputs      = {{4}}};
+  const auto sealed = mesh::sealVortexProgram(addition);
+  ASSERT_TRUE(sealed) << sealed.error();
+  constexpr mesh::EvaluationBudget budget{10'000, 10'000, 1, 1 << 20};
+  const auto capped = mesh::syntaxLimitsFor(config.runtimeLimits);
+  EXPECT_EQ(capped.artifactNodes, 4U);
+  EXPECT_EQ(capped.tokens, mesh::SyntaxLimits{}.tokens);
+  const auto refused =
+      mesh::evaluateArtifact(*sealed, budget, nullptr, nullptr, capped);
+  ASSERT_FALSE(refused);
+  EXPECT_NE(refused.error().find("budget exhausted"), std::string::npos)
+      << refused.error();
+  EXPECT_TRUE(mesh::evaluateArtifact(
+      *sealed, budget, nullptr, nullptr,
+      mesh::syntaxLimitsFor(VortexHostConfig{}.runtimeLimits)));
+  EXPECT_FALSE(mesh::sealVortexProgram(addition, capped));
 }
 
 } // namespace

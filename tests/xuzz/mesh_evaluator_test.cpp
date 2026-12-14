@@ -6,6 +6,7 @@
 #include <stdexcept>
 #include <string>
 
+#include "common/xanadu/frontend_runner.hpp"
 #include "common/xanadu/store.hpp"
 #include "common/xanadu/vortex/mesh_evaluator.hpp"
 #include "common/xanadu/vortex/mesh_result.hpp"
@@ -42,9 +43,9 @@ TEST(MeshEvaluatorTest, AllFrontendsUsePrivateOwnedContexts) {
   };
   for (auto [frontend, source] : programs) {
     SCOPED_TRACE(source);
-    auto first = evaluate(frontend, source, budget);
+    auto first = xanadu::frontend_runner::evaluate(frontend, source, budget);
     ASSERT_TRUE(first) << first.error();
-    auto second = evaluate(frontend, source, budget);
+    auto second = xanadu::frontend_runner::evaluate(frontend, source, budget);
     ASSERT_TRUE(second) << second.error();
     EXPECT_NE(first->context.get(), second->context.get());
     auto value = firstValue(*first);
@@ -57,7 +58,8 @@ TEST(MeshEvaluatorTest, AllFrontendsUsePrivateOwnedContexts) {
 }
 
 TEST(MeshEvaluatorTest, VplPreservesArrayTopologyAndAxes) {
-  auto result = evaluate(Frontend::Vpl, "3 ⍳ d.1", budget);
+  auto result =
+      xanadu::frontend_runner::evaluate(Frontend::Vpl, "3 ⍳ d.1", budget);
   ASSERT_TRUE(result) << result.error();
   auto &arena = result->context->arena;
   auto axis   = along(arena, result->root, "d.mesh.axes");
@@ -74,9 +76,9 @@ TEST(MeshEvaluatorTest, VplPreservesArrayTopologyAndAxes) {
 }
 
 TEST(MeshEvaluatorTest, PrologKeepsSolutionsAfterBacktracking) {
-  auto result =
-      evaluate(Frontend::Vprolog,
-               "answer(pair(1, 2)). answer(pair(3, 4)). ?- answer(X).", budget);
+  auto result = xanadu::frontend_runner::evaluate(
+      Frontend::Vprolog,
+      "answer(pair(1, 2)). answer(pair(3, 4)). ?- answer(X).", budget);
   ASSERT_TRUE(result) << result.error();
   const auto &arena    = result->context->arena;
   const auto solutions = readResultCells(*result);
@@ -96,7 +98,8 @@ TEST(MeshEvaluatorTest, PrologKeepsSolutionsAfterBacktracking) {
 }
 
 TEST(MeshEvaluatorTest, VlacePreservesConstructorFields) {
-  auto result = evaluate(Frontend::Vlace, "(1, True, \"three\")", budget);
+  auto result = xanadu::frontend_runner::evaluate(
+      Frontend::Vlace, "(1, True, \"three\")", budget);
   ASSERT_TRUE(result) << result.error();
   const auto &arena = result->context->arena;
   auto tuple        = firstValue(*result);
@@ -114,13 +117,13 @@ TEST(MeshEvaluatorTest, SnapshotWritesStayPrivate) {
   auto version  = store.sliceGenesis({});
   auto snapshot = store.rebuildManifold(version);
   auto count    = snapshot.cells().size();
-  auto result   = evaluate(Frontend::Vquery, "##/d.remote%\"private\"", budget,
-                           &snapshot, &store);
+  auto result   = xanadu::frontend_runner::evaluate(
+      Frontend::Vquery, "##/d.remote%\"private\"", budget, &snapshot, &store);
   ASSERT_TRUE(result) << result.error();
   EXPECT_EQ(snapshot.cells().size(), count);
   EXPECT_FALSE(snapshot.dimensionNamed("d.remote", store));
-  auto again =
-      evaluate(Frontend::Vquery, "##/d.remote", budget, &snapshot, &store);
+  auto again = xanadu::frontend_runner::evaluate(
+      Frontend::Vquery, "##/d.remote", budget, &snapshot, &store);
   ASSERT_TRUE(again) << again.error();
   EXPECT_EQ(firstValue(*again), noCell);
 }
@@ -128,16 +131,19 @@ TEST(MeshEvaluatorTest, SnapshotWritesStayPrivate) {
 TEST(MeshEvaluatorTest, MalformedProgramsAndEmptyBudgetsRefuse) {
   for (auto frontend :
        {Frontend::Vpl, Frontend::Vquery, Frontend::Vprolog, Frontend::Vlace}) {
-    EXPECT_FALSE(evaluate(frontend, "(", budget));
-    EXPECT_FALSE(evaluate(frontend, "1", EvaluationBudget{0, 100, 1, 100}));
-    EXPECT_FALSE(evaluate(frontend, "1", EvaluationBudget{100, 1, 1, 100}));
+    EXPECT_FALSE(xanadu::frontend_runner::evaluate(frontend, "(", budget));
+    EXPECT_FALSE(xanadu::frontend_runner::evaluate(
+        frontend, "1", EvaluationBudget{0, 100, 1, 100}));
+    EXPECT_FALSE(xanadu::frontend_runner::evaluate(
+        frontend, "1", EvaluationBudget{100, 1, 1, 100}));
   }
 }
 
 TEST(MeshEvaluatorTest, RecursiveEvaluationConsumesFuel) {
   auto limited      = budget;
   limited.maxCycles = 50'000;
-  auto result = evaluate(Frontend::Vlace, "loop x = loop x ; loop 0", limited);
+  auto result       = xanadu::frontend_runner::evaluate(
+      Frontend::Vlace, "loop x = loop x ; loop 0", limited);
   ASSERT_FALSE(result);
   EXPECT_NE(result.error().find("budget"), std::string::npos) << result.error();
 }
@@ -145,25 +151,30 @@ TEST(MeshEvaluatorTest, RecursiveEvaluationConsumesFuel) {
 TEST(MeshEvaluatorTest, OutputAndSolutionsAreBounded) {
   auto limited           = budget;
   limited.maxOutputBytes = 10;
-  EXPECT_FALSE(evaluate(Frontend::Vlace, "\"a long string result\"", limited));
+  EXPECT_FALSE(xanadu::frontend_runner::evaluate(
+      Frontend::Vlace, "\"a long string result\"", limited));
   limited              = budget;
   limited.maxSolutions = 1;
-  EXPECT_FALSE(evaluate(Frontend::Vprolog, "p(1). p(2). ?- p(X).", limited));
+  EXPECT_FALSE(xanadu::frontend_runner::evaluate(
+      Frontend::Vprolog, "p(1). p(2). ?- p(X).", limited));
 }
 
 TEST(MeshEvaluatorTest, ParsingIsBoundedBeforeRecursiveLanguageConsumers) {
   const std::string deep(2000, '(');
   for (auto frontend :
        {Frontend::Vpl, Frontend::Vquery, Frontend::Vprolog, Frontend::Vlace}) {
-    EXPECT_FALSE(
-        evaluate(frontend, deep + "1" + std::string(2000, ')'), budget));
-    EXPECT_FALSE(evaluate(frontend, std::string(3000, 'a') + "(", budget));
+    EXPECT_FALSE(xanadu::frontend_runner::evaluate(
+        frontend, deep + "1" + std::string(2000, ')'), budget));
+    EXPECT_FALSE(xanadu::frontend_runner::evaluate(
+        frontend, std::string(3000, 'a') + "(", budget));
   }
-  EXPECT_TRUE(evaluate(Frontend::Vlace, "\"(a string)\"", budget));
+  EXPECT_TRUE(xanadu::frontend_runner::evaluate(Frontend::Vlace,
+                                                "\"(a string)\"", budget));
 }
 
 TEST(MeshEvaluatorTest, VplEnclosuresKeepTheNestedArrayTopology) {
-  auto result = evaluate(Frontend::Vpl, "⊂ 3 ⍳ d.1", budget);
+  auto result =
+      xanadu::frontend_runner::evaluate(Frontend::Vpl, "⊂ 3 ⍳ d.1", budget);
   ASSERT_TRUE(result) << result.error();
   auto &arena = result->context->arena;
   auto box    = firstValue(*result);
@@ -180,20 +191,36 @@ TEST(MeshEvaluatorTest, VplEnclosuresKeepTheNestedArrayTopology) {
 }
 
 TEST(MeshEvaluatorTest, RemoteEffectsAndFunctionsRefuse) {
-  EXPECT_FALSE(evaluate(Frontend::Vpl, "⎕ 3", budget));
-  EXPECT_FALSE(evaluate(Frontend::Vlace, "putStrLn \"remote\"", budget));
-  EXPECT_FALSE(evaluate(Frontend::Vlace, "fn x => x", budget));
-  EXPECT_FALSE(evaluate(Frontend::Vortex, "arbitrary source", budget));
+  EXPECT_FALSE(xanadu::frontend_runner::evaluate(Frontend::Vpl, "⎕ 3", budget));
+  EXPECT_FALSE(xanadu::frontend_runner::evaluate(
+      Frontend::Vlace, "putStrLn \"remote\"", budget));
+  EXPECT_FALSE(
+      xanadu::frontend_runner::evaluate(Frontend::Vlace, "fn x => x", budget));
+  EXPECT_FALSE(evaluateArtifact("arbitrary source", budget));
 }
 
 TEST(MeshEvaluatorTest, VquerySourceBudgetRunsThroughTheFrontend) {
-  const auto ok = evaluate(Frontend::Vquery, "##/d.remote%\"three\"", budget);
+  const auto ok = xanadu::frontend_runner::evaluate(
+      Frontend::Vquery, "##/d.remote%\"three\"", budget);
   ASSERT_TRUE(ok) << ok.error();
-  const auto tight = evaluate(
+  const auto tight = xanadu::frontend_runner::evaluate(
       Frontend::Vquery, "##/d.remote%\"three\"", budget, nullptr, nullptr,
       SyntaxLimits{.bytes = 1024 * 1024, .tokens = 2, .nesting = 64});
   ASSERT_FALSE(tight);
   EXPECT_NE(tight.error().find("token budget"), std::string::npos);
+}
+
+TEST(MeshEvaluatorTest, ASourceRouteKeepsTheParserTokenBound) {
+  // The artifact cap does not bound a source; its route's token count does.
+  EXPECT_TRUE(xanadu::frontend_runner::evaluate(
+      Frontend::Vpl, "1 + 2", budget, nullptr, nullptr,
+      SyntaxLimits{.artifactNodes = 1}));
+  const auto tight =
+      xanadu::frontend_runner::evaluate(Frontend::Vpl, "1 + 2", budget, nullptr,
+                                        nullptr, SyntaxLimits{.tokens = 2});
+  ASSERT_FALSE(tight);
+  EXPECT_NE(tight.error().find("token budget"), std::string::npos)
+      << tight.error();
 }
 
 TEST(MeshEvaluatorTest, TheEvaluatorDoesNotIncludeTheVqlLexer) {
