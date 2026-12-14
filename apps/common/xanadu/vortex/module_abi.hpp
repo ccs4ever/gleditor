@@ -521,6 +521,18 @@ struct ContextOptions {
 struct InstanceOptions {
   BudgetLimit budget; ///< bounds the image imports and initializers (§6.7)
 };
+/// With replaceExistingPath the `base` handle is consumed (§6.7, §7.14).
+struct PublishOptions {
+  bool replaceExistingPath{false};
+};
+struct PublishResult {
+  ModuleSetHandle set;
+  bool oldGenerationCollected{false};
+};
+/// Dependencies resolve in `against`, else in the context's current set.
+struct LinkOptions {
+  std::optional<ModuleSetHandle> against;
+};
 enum class ScopeEnd : std::uint8_t { Commit, Rollback };
 /// A sub-ceiling that each call inside takes the smaller of with its own.
 struct ScopeOptions {
@@ -571,6 +583,23 @@ struct Invocation {
 // -- Runtime, scopes, context (§7.2, §7.5)
 // -------------------------------------
 
+struct PullOptions {
+  BudgetLimit budget;
+  std::stop_token cancellation;
+};
+/// One value for a generator. A Reference in it lives until the next pull or
+/// close of the stream (§7.3).
+struct Item {
+  std::vector<OwnedValue> values;
+};
+struct End {};
+using StreamOutcome = std::variant<Item, End, Cancelled, Failed>;
+struct StreamPull {
+  StreamOutcome outcome;
+  Usage usage;
+};
+enum class CloseMode : std::uint8_t { Abandon, Commit };
+
 /// Move-only owner of one LIFO scope entry (§7.5). The destructor ends it
 /// with Commit, and with Rollback when Commit is refused above an open
 /// stream; code that must see a failure calls end() itself.
@@ -616,12 +645,31 @@ public:
                                              const ExportKey &key) noexcept;
   /// Registry-only, so legal at any time (§7.14).
   [[nodiscard]] RetentionInfo retention() const noexcept;
+  /// Publishes @p modules (built by ModuleBuilder::finish) with one link each,
+  /// after collecting, and returns the new snapshot. With replaceExistingPath
+  /// @p base is consumed and the old generation at each path is retired first
+  /// when nothing names it (§7.14). OpenScope while a scope is open.
+  [[nodiscard]] Result<PublishResult>
+  publish(std::optional<ModuleSetHandle> base,
+          std::span<const ModuleHandle> modules,
+          const PublishOptions &options) noexcept;
+  /// One plain unlink. DependentsLive, writing nothing, while a live
+  /// published module depends on @p module. Older snapshots are untouched.
+  [[nodiscard]] Result<ModuleSetHandle> retire(ModuleSetHandle base,
+                                               const ModuleId &module) noexcept;
+  [[nodiscard]] Result<ExportInfo> describe(ModuleSetHandle set,
+                                            const SymbolRef &symbol) noexcept;
+  [[nodiscard]] Result<ModuleInfo> inspect(ModuleHandle module) noexcept;
 
   // -- instances ----------------------------------------------------------
   [[nodiscard]] Result<InstanceHandle>
   instantiate(ModuleSetHandle set, const ModuleId &module,
               const InstanceOptions &options) noexcept;
-  /// Rejects new activations of the instance.
+  /// Registry-only: a non-owning handle for a member of the root's
+  /// dependency closure, valid until the root's unload (§6.7).
+  [[nodiscard]] Result<InstanceHandle>
+  dependencyInstance(InstanceHandle root, const ModuleId &module) noexcept;
+  /// Rejects new activations of the instance and of its closure.
   [[nodiscard]] Result<void> drain(InstanceHandle instance) noexcept;
   /// OpenScope while any scope or stream is open.
   [[nodiscard]] Result<void> unload(InstanceHandle instance) noexcept;
@@ -635,6 +683,18 @@ public:
                                             InstanceHandle instance) noexcept;
   [[nodiscard]] Invocation invoke(CallScope &scope,
                                   const CallRequest &request) noexcept;
+  /// A Data export: a scalar or text by value, or a copy of its cell tree in
+  /// the scope's cells (§7.3), never an alias into the module.
+  [[nodiscard]] Result<OwnedValue> readExport(CallScope &scope,
+                                              SymbolHandle symbol,
+                                              InstanceHandle instance) noexcept;
+  /// The stream must be the innermost entry (§7.5).
+  [[nodiscard]] StreamPull pull(StreamHandle stream,
+                                const PullOptions &options) noexcept;
+  /// Runs no write scan (§6.4). Succeeds once; a second close is
+  /// InvalidHandle.
+  [[nodiscard]] Result<void> close(StreamHandle stream,
+                                   CloseMode mode) noexcept;
 
   // -- values -------------------------------------------------------------
   /// Valid until the scope ends; the scope must be innermost.
@@ -652,10 +712,14 @@ public:
   [[nodiscard]] Result<OwnedValue> copyValue(const Value &value) noexcept;
 
   /// Releases any handle this context issued; a second release is
-  /// InvalidHandle and never a crash.
+  /// InvalidHandle and never a crash. A StreamHandle is closed with Abandon,
+  /// so it follows the innermost rule (§7.5).
   template <class Tag>
   [[nodiscard]] Result<void> release(OpaqueHandle<Tag> handle) noexcept {
-    return releaseBits(handle.bits_, kindOf<Tag>());
+    if constexpr (std::is_same_v<Tag, StreamTag>)
+      return close(handle, CloseMode::Abandon);
+    else
+      return releaseBits(handle.bits_, kindOf<Tag>());
   }
 
   struct Impl;
@@ -725,13 +789,24 @@ public:
   [[nodiscard]] Result<std::unique_ptr<Context>>
   createContext(const ContextOptions &options) noexcept;
   [[nodiscard]] const RuntimeLimits &limits() const noexcept { return limits_; }
+  /// Registers the schema of a frontend payload namespace (§6.2): a module
+  /// whose required payload block names an unregistered namespace, or a
+  /// higher version, is refused at finish. Call before creating contexts.
+  Runtime *registerPayloadSchema(std::string namespaceId,
+                                 std::uint32_t version);
   ~Runtime();
   Runtime(const Runtime &)            = delete;
   Runtime &operator=(const Runtime &) = delete;
 
+  /// The per-ContextBase write ranges of base-resident generations (§6.4),
+  /// built once under a std::once_flag and shared by its contexts, and the
+  /// payload schemas. Engine-side: defined in module_runtime.cpp.
+  struct Shared;
+
 private:
-  explicit Runtime(const RuntimeLimits &limits) noexcept : limits_(limits) {}
+  explicit Runtime(const RuntimeLimits &limits);
   RuntimeLimits limits_;
+  std::unique_ptr<Shared> shared_;
 };
 
 } // namespace zigzag::vortex::abi

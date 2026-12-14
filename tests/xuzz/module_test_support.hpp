@@ -75,7 +75,7 @@ inline ModuleBuilder oneRoutine(Engine &engine, const std::string &path,
 
 inline Result<ModuleClosure>
 walk(Engine &engine, const CellRef module,
-     const std::size_t maxCells = kDefaultMaxClosureCells) {
+     const std::size_t maxCells = RuntimeLimits{}.moduleMaxClosureCells) {
   const auto dims = dimensionRank(engine.core);
   return walkModuleClosure(engine.arena, nullptr,
                            {.module     = module,

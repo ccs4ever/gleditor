@@ -8,6 +8,7 @@
 #include <bit>
 #include <cstdint>
 #include <ranges>
+#include <span>
 #include <string_view>
 #include <tuple>
 #include <unordered_map>
@@ -51,6 +52,22 @@ public:
   ClosureWalker(const Source &source, const xanadu::SpanReader *reader,
                 const ClosureWalkRequest &request)
       : source_(source), reader_(reader), request_(request) {}
+
+  /// The partial walk (§6.4): from @p roots below the module, with the two
+  /// extra boundaries, numbering nothing for a digest.
+  Result<std::vector<CellRef>>
+  runPartial(const std::span<const CellRef> roots) {
+    for (const CellRef dim : request_.dimensions)
+      dimensionNames_.emplace(dim, textOf(source_, reader_, dim));
+    if (auto named = nameDimensions(); !named)
+      return std::unexpected(named.error());
+    if (auto ops = readOpEnumeration(); !ops)
+      return std::unexpected(ops.error());
+    partial_ = true;
+    for (const CellRef root : roots) partialRoots_.emplace_back(root, "root");
+    if (auto walked = walk(); !walked) return std::unexpected(walked.error());
+    return visit_;
+  }
 
   Result<ModuleClosure> run() {
     for (const CellRef dim : request_.dimensions)
@@ -378,18 +395,20 @@ private:
   // Depth first from the roots, numbering each cell on its first visit, with
   // an explicit stack because a +d.step chain may be as long as the bound.
   Result<void> walk() {
-    std::vector<std::pair<CellRef, std::string>> roots;
-    for (auto at = along(request_.module, symbols_, DimVector::POS); at;
-         at      = along(*at, symbols_, DimVector::POS)) {
-      if (roots.size() > request_.maxCells) break;
-      roots.emplace_back(*at, "d.symbols");
-    }
-    for (const ModuleDim dim :
-         {ModuleDim::Definition, ModuleDim::Ops, ModuleDim::Payload})
-      if (const auto head = field(request_.module, dim))
-        roots.emplace_back(
-            *head,
-            std::string(kModuleDimensionNames[static_cast<std::size_t>(dim)]));
+    std::vector<std::pair<CellRef, std::string>> roots = partialRoots_;
+    if (!partial_)
+      for (auto at = along(request_.module, symbols_, DimVector::POS); at;
+           at      = along(*at, symbols_, DimVector::POS)) {
+        if (roots.size() > request_.maxCells) break;
+        roots.emplace_back(*at, "d.symbols");
+      }
+    if (!partial_)
+      for (const ModuleDim dim :
+           {ModuleDim::Definition, ModuleDim::Ops, ModuleDim::Payload})
+        if (const auto head = field(request_.module, dim))
+          roots.emplace_back(
+              *head, std::string(
+                         kModuleDimensionNames[static_cast<std::size_t>(dim)]));
 
     std::vector<std::pair<CellRef, std::string>> stack(roots.rbegin(),
                                                        roots.rend());
@@ -413,6 +432,12 @@ private:
       for (const Edge &edge : *edges) {
         const CellRef to = edge.neighbour;
         if (to == request_.module || isDimension(to)) continue;
+        // A partial walk takes no sibling export: it does not follow the
+        // symbol rank, nor an entry's back edge to the symbol that exports it.
+        if (partial_ && edge.dimension == "d.symbols") continue;
+        if (partial_ && edge.dimension == "d.values" &&
+            edge.direction == DimVector::NEG && field(to, ModuleDim::Kind))
+          continue;
         if (isHome(to))
           return std::unexpected(
               fault(FaultKind::Unresolved,
@@ -508,6 +533,8 @@ private:
   std::unordered_set<CellRef> ops_;
   std::vector<CellRef> manifestCells_;
   std::vector<CellRef> visit_;
+  bool partial_{false};
+  std::vector<std::pair<CellRef, std::string>> partialRoots_;
   std::unordered_map<CellRef, std::uint32_t> index_;
   std::unordered_map<CellRef, std::string> roles_;
 };
@@ -524,6 +551,20 @@ Result<ModuleClosure> walkModuleClosure(const ArenaManifold &source,
                                         const xanadu::SpanReader *reader,
                                         const ClosureWalkRequest &request) {
   return ClosureWalker<ArenaManifold>(source, reader, request).run();
+}
+
+Result<std::vector<CellRef>>
+walkPartialClosure(const Manifold &source, const xanadu::SpanReader &reader,
+                   const ClosureWalkRequest &request,
+                   const std::span<const CellRef> roots) {
+  return ClosureWalker<Manifold>(source, &reader, request).runPartial(roots);
+}
+
+Result<std::vector<CellRef>> walkPartialClosure(
+    const ArenaManifold &source, const xanadu::SpanReader *reader,
+    const ClosureWalkRequest &request, const std::span<const CellRef> roots) {
+  return ClosureWalker<ArenaManifold>(source, reader, request)
+      .runPartial(roots);
 }
 
 } // namespace zigzag::vortex::abi
