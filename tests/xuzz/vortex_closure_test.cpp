@@ -1287,6 +1287,42 @@ TEST(VortexClosureTest, FailedCreationDoesNotPublishHandleAndCanRetry) {
   EXPECT_TRUE(h.vm.closureValue(*h.vm.resultCell(cursor, handle)));
 }
 
+// PR-19: the two lifetime creation caps are budget stops, typed with no
+// dimension, and CreateClosure forwards the fault from makeClosureValue.
+TEST(VortexClosureTest, TheLifetimeCreationCapsAreTypedBudgetStops) {
+  for (const bool environmentCap : {false, true}) {
+    Harness h;
+    const auto descriptor = h.streamFrame();
+    const auto create     = h.makeClosure(descriptor, h.arena.makeCell("c"),
+                                          h.arena.makeCell("handle"));
+    const auto cursor     = h.cursor(create);
+    auto limits           = h.vm.closureLimits();
+    if (environmentCap)
+      limits.maxEnvironmentCellsCreated = 0;
+    else
+      limits.maxValuesCreated = 0;
+    h.vm.setClosureLimits(limits);
+    const auto refused = h.vm.step(cursor);
+    ASSERT_FALSE(refused.success);
+    EXPECT_TRUE(refused.budgetExhausted()) << refused.errorMessage;
+    EXPECT_FALSE(refused.budgetDimension().has_value());
+  }
+}
+
+TEST(VortexClosureTest, ACellStopWhileMintingAClosureKeepsItsDimension) {
+  Harness h;
+  const auto descriptor = h.streamFrame();
+  const std::vector<std::vector<CellRef>> captures{{h.arena.makeCell("c")}};
+  // The descriptor reads and the capture checks mint nothing; the value's
+  // root is the first cell minted, and the ceiling refuses it.
+  h.arena.setCellCeiling(static_cast<std::uint32_t>(h.arena.cellCount()));
+  const auto spent = h.vm.makeClosureValue(descriptor, captures);
+  ASSERT_FALSE(spent.has_value());
+  ASSERT_TRUE(spent.error().fault.has_value()) << spent.error().message;
+  EXPECT_EQ(spent.error().fault->kind, FaultKind::Budget);
+  EXPECT_EQ(spent.error().fault->dimension, zigzag::BudgetDimension::Cells);
+}
+
 TEST(VortexClosureTest, ChoiceBacktrackingRestoresClosureAndApplyResults) {
   Harness h;
   const auto descriptor     = h.streamFrame();

@@ -222,8 +222,7 @@ TEST(ProjectTopologyTest, ABudgetRefusalLeavesTheSourceUntouched) {
 TEST(ProjectTopologyTest, AllocationLimitIsRefusedBeforeAnythingIsMinted) {
   Fixture f;
   const auto head = f.chain(f.x, {"a", "b", "c"});
-  f.arena.setAllocationLimitForTesting(
-      static_cast<std::uint32_t>(f.arena.cellCount() + 2));
+  f.arena.setCellCeiling(static_cast<std::uint32_t>(f.arena.cellCount() + 2));
   const auto before = f.arena.cellCount();
   const std::array subjects{head};
   const auto copied = copyTopology(
@@ -434,7 +433,7 @@ TEST(ProjectTopologyOpcodeTest,
     auto &arena        = coordinator.arena();
     const auto textDim = engine.resolveDimension("d.text");
     const auto before  = arena.cellCount();
-    arena.setAllocationLimitForTesting(static_cast<std::uint32_t>(before + 1));
+    arena.setCellCeiling(static_cast<std::uint32_t>(before + 1));
     const std::array subjects{home.front()};
     const auto copied = copyTopology(
         arena, subjects,

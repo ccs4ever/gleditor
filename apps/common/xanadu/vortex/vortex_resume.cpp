@@ -22,7 +22,7 @@ bool isResumeScalar(const CellValue &value) {
 }
 
 ExecutionResult resumeFailure(const CellRef opcode, std::string message,
-                              std::optional<FaultKind> fault = std::nullopt) {
+                              std::optional<FaultCause> fault = std::nullopt) {
   return {.success       = false,
           .failingClause = opcode,
           .errorMessage  = std::move(message),

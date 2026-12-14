@@ -3,6 +3,7 @@
  * @brief Sovereign system xanadocs managing runtime parameters.
  */
 #include "common/xanadu/system_docs.hpp"
+#include "common/xanadu/vortex/runtime_limits.hpp"
 #include "common/xanadu/vortex/shape_limits.hpp"
 
 #include <algorithm>
@@ -847,6 +848,107 @@ std::vector<SettingSpec> defaultSettingSpecs(const SystemDocKind kind) {
          .schemas =
              {{.expectedTypes = {"integer"},
                .defaultValues = {settings::kVortexLogicMaxCyclesDefault}}}},
+        {.name = std::string(settings::kVortexModuleMaxClosureCells),
+         .notes =
+             "Role: the most cells one module's closure walk and promotion "
+             "may copy (unit: cells); a module that needs more is refused. "
+             "The walk and the copy are linear in cells",
+         .schemas =
+             {{.expectedTypes = {"integer"},
+               .defaultValues = {static_cast<std::int64_t>(
+                   zigzag::vortex::RuntimeLimits{}.moduleMaxClosureCells)}}}},
+        {.name = std::string(settings::kVortexModuleMaxManifestBytes),
+         .notes =
+             "Role: the largest module manifest read (unit: bytes); bounds "
+             "decoding before anything is allocated",
+         .schemas =
+             {{.expectedTypes = {"integer"},
+               .defaultValues = {static_cast<std::int64_t>(
+                   zigzag::vortex::RuntimeLimits{}.moduleMaxManifestBytes)}}}},
+        {.name = std::string(settings::kVortexModuleMaxDescriptorRecords),
+         .notes =
+             "Role: the most descriptor records one module may carry (unit: "
+             "records); bounds the preflight work per module",
+         .schemas = {{.expectedTypes = {"integer"},
+                      .defaultValues = {static_cast<std::int64_t>(
+                          zigzag::vortex::RuntimeLimits{}
+                              .moduleMaxDescriptorRecords)}}}},
+        {.name  = std::string(settings::kVortexModuleMaxDependencies),
+         .notes = "Role: the most modules one module may depend on (unit: "
+                  "modules); preflight is one id lookup per dependency",
+         .schemas =
+             {{.expectedTypes = {"integer"},
+               .defaultValues = {static_cast<std::int64_t>(
+                   zigzag::vortex::RuntimeLimits{}.moduleMaxDependencies)}}}},
+        {.name = std::string(settings::kVortexAbiMaxHandles),
+         .notes =
+             "Role: live handle slots per module ABI context (unit: slots); "
+             "16 bytes per slot, 16 MiB at the default",
+         .schemas = {{.expectedTypes = {"integer"},
+                      .defaultValues = {static_cast<std::int64_t>(
+                          zigzag::vortex::RuntimeLimits{}.abiMaxHandles)}}}},
+        {.name  = std::string(settings::kVortexAbiMaxScopeDepth),
+         .notes = "Role: open scopes and streams per module ABI context (unit: "
+                  "LIFO entries); each holds one choice-point snapshot and one "
+                  "pooled cursor",
+         .schemas = {{.expectedTypes = {"integer"},
+                      .defaultValues = {static_cast<std::int64_t>(
+                          zigzag::vortex::RuntimeLimits{}.abiMaxScopeDepth)}}}},
+        {.name    = std::string(settings::kVortexAbiReclaimCells),
+         .notes   = "Role: cells a module ABI context may mint after its last "
+                    "collection before it collects again (unit: cells); a "
+                    "collection costs O(cells + links)",
+         .schemas = {{.expectedTypes = {"integer"},
+                      .defaultValues = {static_cast<std::int64_t>(
+                          zigzag::vortex::RuntimeLimits{}.abiReclaimCells)}}}},
+        {.name    = std::string(settings::kVortexCallMaxFuel),
+         .notes   = "Role: arena work one top-level module ABI call may spend "
+                    "before it stops with a budget fault (unit: fuel)",
+         .schemas = {{.expectedTypes = {"integer"},
+                      .defaultValues = {static_cast<std::int64_t>(
+                          zigzag::vortex::RuntimeLimits{}.callMaxFuel)}}}},
+        {.name  = std::string(settings::kVortexCallMaxCells),
+         .notes = "Role: cells one module ABI call may mint above the count at "
+                  "its entry (unit: cells)",
+         .schemas = {{.expectedTypes = {"integer"},
+                      .defaultValues = {static_cast<std::int64_t>(
+                          zigzag::vortex::RuntimeLimits{}.callMaxCells)}}}},
+        {.name = std::string(settings::kVortexCallMaxScratchBytes),
+         .notes =
+             "Role: scratch text one module ABI call may add (unit: bytes)",
+         .schemas =
+             {{.expectedTypes = {"integer"},
+               .defaultValues = {static_cast<std::int64_t>(
+                   zigzag::vortex::RuntimeLimits{}.callMaxScratchBytes)}}}},
+        {.name  = std::string(settings::kVortexCallMaxDepth),
+         .notes = "Role: activation frames one module ABI call may nest (unit: "
+                  "frames); a logic query runs under the raised logic limits "
+                  "instead",
+         .schemas = {{.expectedTypes = {"integer"},
+                      .defaultValues = {static_cast<std::int64_t>(
+                          zigzag::vortex::RuntimeLimits{}.callMaxDepth)}}}},
+        {.name    = std::string(settings::kVortexCallMaxCycles),
+         .notes   = "Role: VM steps one host call of a Vortex routine may take "
+                    "before it stops with a budget fault (unit: VM steps)",
+         .schemas = {{.expectedTypes = {"integer"},
+                      .defaultValues = {static_cast<std::int64_t>(
+                          zigzag::vortex::RuntimeLimits{}.callMaxCycles)}}}},
+        {.name  = std::string(settings::kVortexGoalMaxIterations),
+         .notes = "Role: how many times one std:goal while or until loop "
+                  "re-enters its condition (unit: iterations)",
+         .schemas =
+             {{.expectedTypes = {"integer"},
+               .defaultValues = {static_cast<std::int64_t>(
+                   zigzag::vortex::RuntimeLimits{}.goalMaxIterations)}}}},
+        {.name = std::string(settings::kVortexMeshMaxArtifactNodes),
+         .notes =
+             "Role: the most cells, and the most instructions, one sealed "
+             "mesh artifact may hold (unit: nodes); decode memory is linear "
+             "in nodes",
+         .schemas =
+             {{.expectedTypes = {"integer"},
+               .defaultValues = {static_cast<std::int64_t>(
+                   zigzag::vortex::RuntimeLimits{}.meshMaxArtifactNodes)}}}},
         {.name    = std::string(settings::kVqlShapeMaxRules),
          .notes   = "Most rules one expanded VQL shape may hold, counting the "
                     "rules of shapes it names; a larger shape is refused",

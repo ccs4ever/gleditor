@@ -180,6 +180,69 @@ TEST_F(ArenaReclaimTest, AnOlderCellLinkingIntoTheTailRefuses) {
   EXPECT_EQ(arena.cellCount(), before);
 }
 
+// PR-21: a caller that owns every holder below the floor takes the older
+// cell's link as a root; the link survives and is renamed with its target.
+TEST_F(ArenaReclaimTest, OwnedOlderLinksMakeTheirTargetsRoots) {
+  const auto older = arena.makeCell("older");
+  const auto floor = static_cast<std::uint32_t>(arena.cellCount());
+  (void)arena.makeCell("dead");
+  const auto tail = arena.makeCell("tail");
+  const auto leaf = arena.makeCell("leaf");
+  ASSERT_TRUE(arena.link(older, rank, DimVector::POS, tail));
+  ASSERT_TRUE(arena.link(tail, side, DimVector::POS, leaf));
+  const auto before = arena.cellCount();
+
+  const auto done =
+      arena.reclaim(floor, std::vector<CellRef>{}, namedByNothing, anyMayMove,
+                    zigzag::ReclaimOptions{.olderLinksOwned = true});
+  ASSERT_TRUE(done.has_value());
+  EXPECT_EQ(done->cellsAfter, before - 1);
+  ASSERT_TRUE(done->moved.contains(tail));
+  const auto renamed = arena.linked(older, rank, DimVector::POS);
+  ASSERT_TRUE(renamed);
+  EXPECT_EQ(*renamed, done->moved.at(tail));
+  EXPECT_EQ(arena.textOf(*renamed), "tail");
+  // What the target reaches survives too, as from any root.
+  const auto reached = arena.linked(*renamed, side, DimVector::POS);
+  ASSERT_TRUE(reached);
+  EXPECT_EQ(arena.textOf(*reached), "leaf");
+}
+
+TEST_F(ArenaReclaimTest, AnOwnedOlderReferenceValueFollowsItsTarget) {
+  const auto holder = arena.makeCell("holder");
+  const auto floor  = static_cast<std::uint32_t>(arena.cellCount());
+  (void)arena.makeCell("dead");
+  const auto tail = arena.makeCell("tail");
+  ASSERT_TRUE(arena.setValueBits(holder, xanadu::ValueKind::OpHandle,
+                                 static_cast<std::uint64_t>(tail)));
+  ASSERT_FALSE(
+      arena.reclaim(floor, std::vector<CellRef>{}, namedByNothing, anyMayMove));
+
+  const auto done =
+      arena.reclaim(floor, std::vector<CellRef>{}, namedByNothing, anyMayMove,
+                    zigzag::ReclaimOptions{.olderLinksOwned = true});
+  ASSERT_TRUE(done.has_value());
+  ASSERT_TRUE(done->moved.contains(tail));
+  const auto target = arena.handleTarget(holder);
+  ASSERT_TRUE(target);
+  EXPECT_EQ(*target, done->moved.at(tail));
+  EXPECT_EQ(arena.textOf(*target), "tail");
+}
+
+TEST_F(ArenaReclaimTest, OwnedOlderLinksStillRespectAnUnmovableCell) {
+  const auto older = arena.makeCell("older");
+  const auto floor = static_cast<std::uint32_t>(arena.cellCount());
+  const auto tail  = arena.makeCell("tail");
+  ASSERT_TRUE(arena.link(older, rank, DimVector::POS, tail));
+  const auto done = arena.reclaim(
+      floor, std::vector<CellRef>{}, namedByNothing,
+      [&](const CellRef cell) { return cell != tail; },
+      zigzag::ReclaimOptions{.olderLinksOwned = true});
+  ASSERT_FALSE(done.has_value());
+  EXPECT_EQ(done.error().reason, zigzag::ReclaimRefusal::Unmovable);
+  EXPECT_EQ(done.error().cell, tail);
+}
+
 TEST_F(ArenaReclaimTest, ACellThatMustKeepItsNumberRefuses) {
   const auto root = arena.makeCell("root");
   (void)arena.makeCell("dead");

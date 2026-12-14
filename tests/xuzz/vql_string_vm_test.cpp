@@ -452,16 +452,14 @@ TEST(VQLStringVMTest, BoxScalarBudgetFailureDoesNotAllocateOrReplaceOutput) {
   EXPECT_EQ(h.arena.asInt64(*initialBox), 42);
 
   h.arena.setExecutionLimits(1000, 1000, 1000);
-  h.arena.setAllocationLimitForTesting(
-      static_cast<std::uint32_t>(h.arena.cells().size()));
+  h.arena.setCellCeiling(static_cast<std::uint32_t>(h.arena.cells().size()));
   const auto allocationRefused = h.vm.step(cursor);
   EXPECT_FALSE(allocationRefused.success);
   EXPECT_EQ(h.arena.cells().size(), boxedCellCount);
   EXPECT_EQ(h.vm.cellReferenceOf(output), initialBox);
   EXPECT_EQ(h.arena.asInt64(*initialBox), 42);
 
-  h.arena.setAllocationLimitForTesting(
-      std::numeric_limits<std::uint32_t>::max());
+  h.arena.setCellCeiling(std::numeric_limits<std::uint32_t>::max());
   const auto retried = h.vm.step(cursor);
   ASSERT_TRUE(retried.success) << retried.errorMessage;
   EXPECT_GT(h.arena.cells().size(), boxedCellCount);

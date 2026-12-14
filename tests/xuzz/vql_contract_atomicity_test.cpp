@@ -182,8 +182,7 @@ TEST(VQLContractAtomicityTest, AllocationFailureAfterFirstDefaultCanRetry) {
   const auto program = h.compile(
       "Cell { +d.first: $first: Int := 1, +d.second: $second: Int := 2 }");
   const auto before = h.snapshot();
-  h.arena.setAllocationLimitForTesting(
-      static_cast<std::uint32_t>(before.cellCount + 1));
+  h.arena.setCellCeiling(static_cast<std::uint32_t>(before.cellCount + 1));
   const auto failed = h.vm.step(program.cursor);
   EXPECT_FALSE(failed.success);
   EXPECT_NE(failed.errorMessage.find("cannot allocate"), std::string::npos);
@@ -191,7 +190,7 @@ TEST(VQLContractAtomicityTest, AllocationFailureAfterFirstDefaultCanRetry) {
   for (const auto capture : program.captures)
     EXPECT_TRUE(h.vm.resultCells(capture).empty());
 
-  h.arena.setAllocationLimitForTesting(before.cellCount + 100);
+  h.arena.setCellCeiling(before.cellCount + 100);
   const auto retried = h.vm.step(program.cursor);
   ASSERT_TRUE(retried.success) << retried.errorMessage;
   EXPECT_EQ(h.arena.asBool(*program.matched), true);

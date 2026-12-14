@@ -281,6 +281,34 @@ inline constexpr std::string_view kVortexLogicMaxCycles =
     "vortex.logic_max_cycles";
 inline constexpr std::int64_t kVortexLogicMaxCyclesDefault = 10'000'000;
 
+// Module ABI limits (design/vortex-module-abi.md §7.8). Their defaults are
+// zigzag::vortex::RuntimeLimits (vortex/runtime_limits.hpp).
+inline constexpr std::string_view kVortexModuleMaxClosureCells =
+    "vortex.module.max_closure_cells";
+inline constexpr std::string_view kVortexModuleMaxManifestBytes =
+    "vortex.module.max_manifest_bytes";
+inline constexpr std::string_view kVortexModuleMaxDescriptorRecords =
+    "vortex.module.max_descriptor_records";
+inline constexpr std::string_view kVortexModuleMaxDependencies =
+    "vortex.module.max_dependencies";
+inline constexpr std::string_view kVortexAbiMaxHandles =
+    "vortex.abi.max_handles";
+inline constexpr std::string_view kVortexAbiMaxScopeDepth =
+    "vortex.abi.max_scope_depth";
+inline constexpr std::string_view kVortexAbiReclaimCells =
+    "vortex.abi.reclaim_cells";
+inline constexpr std::string_view kVortexCallMaxFuel  = "vortex.call.max_fuel";
+inline constexpr std::string_view kVortexCallMaxCells = "vortex.call.max_cells";
+inline constexpr std::string_view kVortexCallMaxScratchBytes =
+    "vortex.call.max_scratch_bytes";
+inline constexpr std::string_view kVortexCallMaxDepth = "vortex.call.max_depth";
+inline constexpr std::string_view kVortexCallMaxCycles =
+    "vortex.call.max_cycles";
+inline constexpr std::string_view kVortexGoalMaxIterations =
+    "vortex.goal.max_iterations";
+inline constexpr std::string_view kVortexMeshMaxArtifactNodes =
+    "vortex.mesh.max_artifact_nodes";
+
 // VQL shape ceilings (vql/shape_limits.hpp holds the defaults)
 inline constexpr std::string_view kVqlShapeMaxRules = "vql.shape.max_rules";
 inline constexpr std::string_view kVqlShapeMaxDepth = "vql.shape.max_depth";

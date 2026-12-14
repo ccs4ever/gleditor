@@ -27,6 +27,7 @@
 #include <variant>
 #include <vector>
 
+#include "common/xanadu/vortex/fault_kind.hpp"
 #include "common/xanadu/zigzag/arena_manifold.hpp"
 #include "common/xanadu/zigzag/budget_exhausted.hpp"
 #include "common/xanadu/zigzag/cell_views.hpp"
@@ -244,39 +245,52 @@ roleName(const SystemRole role) noexcept {
   return {};
 }
 
-enum class ContractViolationKind : std::uint8_t {
-  None,
-  Precondition,
-  Postcondition,
-  /// P15 (design/vagent-metaprogramming.md §6.5/M10): the write funnel
-  /// refused a program-value write aimed at an opcodeMap_-registered
-  /// cell's clone master — kind immutability, which no trail could
-  /// undo because the map is not arena state.
-  KindImmutability,
-};
+/// The fault a refusal carries: its kind and, for a Budget fault, the counter
+/// that ran out where the site said (nullopt: it did not).
+struct FaultCause {
+  FaultKind kind;
+  std::optional<BudgetDimension> dimension;
 
-/// What kind of refusal stopped a run, for consumers that must react to the
-/// kind rather than to the words in errorMessage.
-enum class FaultKind : std::uint8_t {
-  /// A cycle, work, byte, depth or count budget ran out.
-  Budget,
-  /// A contract refused: ExecutionResult::contractViolation says which.
-  Contract,
+  // Implicit, so a site that has only a kind (a contract refusal, an untyped
+  // budget) still writes `.fault = FaultKind::Budget`.
+  constexpr FaultCause(
+      const FaultKind faultKind,
+      const std::optional<BudgetDimension> budget = std::nullopt) noexcept
+      : kind(faultKind), dimension(budget) {}
+
+  friend constexpr bool operator==(const FaultCause &,
+                                   const FaultCause &) noexcept = default;
+  friend constexpr bool operator==(const FaultCause &cause,
+                                   const FaultKind faultKind) noexcept {
+    return cause.kind == faultKind;
+  }
 };
 
 /// A refusal on its way to becoming an ExecutionResult: the words for display
 /// and, separately, the kind a consumer may dispatch on.
 struct Refusal {
   std::string message;
-  std::optional<FaultKind> fault;
+  std::optional<FaultCause> fault;
 };
 
-/// The fault a caught exception stands for: Budget for a BudgetExhausted,
-/// none for anything else.
-[[nodiscard]] inline std::optional<FaultKind>
+/// VortexStdLib::call (and, later, every module ABI entry) refused because the
+/// VM is executing a step: a service that calls back into the VM is stoppable
+/// only where the VM holds the depth (module ABI §7.9, PR-14).
+class ReentrancyRefused : public std::runtime_error {
+public:
+  using std::runtime_error::runtime_error;
+};
+
+/// The fault a caught exception stands for: Budget, with the dimension the
+/// throw site named, for a BudgetExhausted; Reentrancy for a
+/// ReentrancyRefused; none for anything else.
+[[nodiscard]] inline std::optional<FaultCause>
 faultOf(const std::exception &cause) noexcept {
-  if (dynamic_cast<const zigzag::BudgetExhausted *>(&cause) != nullptr)
-    return FaultKind::Budget;
+  if (const auto *budget =
+          dynamic_cast<const zigzag::BudgetExhausted *>(&cause))
+    return FaultCause{FaultKind::Budget, budget->dimension()};
+  if (dynamic_cast<const ReentrancyRefused *>(&cause) != nullptr)
+    return FaultCause{FaultKind::Reentrancy};
   return std::nullopt;
 }
 
@@ -287,13 +301,20 @@ struct ExecutionResult {
   /// For display only; no consumer may classify a failure by its text.
   std::string errorMessage;
   /// Set by the site that refused, because a message cannot be dispatched on:
-  /// wording changes, and a front end that sniffs it breaks silently.
-  std::optional<FaultKind> fault;
+  /// wording changes, and a front end that sniffs it breaks silently. A Budget
+  /// fault carries the dimension where its site named one.
+  std::optional<FaultCause> fault;
+  /// run() stopped because its stop token was requested. Cancellation is not a
+  /// fault kind: the module ABI turns this into its Cancelled outcome.
+  bool stopped{false};
+  /// VM steps run() charged before it returned, surcharges included. Zero for
+  /// a result that did not come from run().
+  std::uint64_t steps{0};
 
   /// The kind of refusal, whether it was stored in @c fault or implied by a
   /// contract violation.
   [[nodiscard]] std::optional<FaultKind> faultKind() const noexcept {
-    if (fault) return fault;
+    if (fault) return fault->kind;
     if (contractViolation != ContractViolationKind::None)
       return FaultKind::Contract;
     return std::nullopt;
@@ -303,14 +324,22 @@ struct ExecutionResult {
     return faultKind() == FaultKind::Budget;
   }
 
-  /// A failed result whose cause is a spent budget.
+  /// The counter a Budget fault ran out of, when its site said.
+  [[nodiscard]] std::optional<BudgetDimension>
+  budgetDimension() const noexcept {
+    return fault && fault->kind == FaultKind::Budget ? fault->dimension
+                                                     : std::nullopt;
+  }
+
+  /// A failed result whose cause is a spent budget. @p dimension is required
+  /// so every stop says whether it knows its counter.
   [[nodiscard]] static ExecutionResult
-  budgetFailure(std::string message,
+  budgetFailure(std::string message, std::optional<BudgetDimension> dimension,
                 std::optional<CellRef> clause = std::nullopt) {
     return {.success       = false,
             .failingClause = clause,
             .errorMessage  = std::move(message),
-            .fault         = FaultKind::Budget};
+            .fault         = FaultCause{FaultKind::Budget, dimension}};
   }
 
   /// A failed result carrying @p refusal's words and kind.
@@ -324,15 +353,16 @@ struct ExecutionResult {
 
   /// Marks this failure as a spent budget. Chains, so a failing site reads
   /// `return fail("... limit exceeded").spentBudget();`.
-  ExecutionResult &&spentBudget() && noexcept {
-    fault = FaultKind::Budget;
+  ExecutionResult &&spentBudget(const std::optional<BudgetDimension> dimension =
+                                    std::nullopt) && noexcept {
+    fault = FaultCause{FaultKind::Budget, dimension};
     return std::move(*this);
   }
 
   /// Types a failure built from a caught exception: a BudgetExhausted becomes
   /// a Budget fault; anything else stays untyped.
   ExecutionResult &&causedBy(const std::exception &cause) && noexcept {
-    if (const auto kind = faultOf(cause)) fault = kind;
+    if (const auto kind = faultOf(cause)) fault = *kind;
     return std::move(*this);
   }
 };

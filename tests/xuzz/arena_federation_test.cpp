@@ -1009,7 +1009,7 @@ TEST(ArenaFederationTest,
   const auto retryRefs  = retry.dimensionNamed("d.store-refs");
   ASSERT_TRUE(retryRefs);
   const auto retryCount = retry.cellCount();
-  retry.setAllocationLimitForTesting(static_cast<std::uint32_t>(retryCount));
+  retry.setCellCeiling(static_cast<std::uint32_t>(retryCount));
 
   EXPECT_THROW((void)retry.proxyFor(retrySpace, 42), std::runtime_error);
 
@@ -1020,8 +1020,7 @@ TEST(ArenaFederationTest,
   retry.forEachProxy(retrySpace,
                      [&](const CellRef, const CellRef) { retryProxyCount++; });
   EXPECT_EQ(retryProxyCount, 0U);
-  retry.setAllocationLimitForTesting(
-      static_cast<std::uint32_t>(retryCount + 1));
+  retry.setCellCeiling(static_cast<std::uint32_t>(retryCount + 1));
   const CellRef proxy = retry.proxyFor(retrySpace, 42);
 
   EXPECT_EQ(retry.proxyFor(retrySpace, 42), proxy);
@@ -1083,8 +1082,7 @@ TEST(ArenaFederationTest,
   const CellRef proxyA   = arena.proxyFor(space, foreign.cells[0]);
   const CellRef proxyC   = arena.proxyFor(space, foreign.cells[2]);
   const auto cellsBefore = arena.cellCount();
-  arena.setAllocationLimitForTesting(
-      static_cast<std::uint32_t>(cellsBefore + 1));
+  arena.setCellCeiling(static_cast<std::uint32_t>(cellsBefore + 1));
 
   EXPECT_THROW((void)arena.link(proxyA, dim, DimVector::POS, proxyC),
                std::runtime_error);
@@ -1255,8 +1253,7 @@ TEST(ArenaFederationTest, ProxyFactoryRejectsReservedZeroForeignIndex) {
 
 TEST(ArenaFederationTest, AMintAtTheRefCeilingIsRefused) {
   ArenaManifold arena;
-  arena.setAllocationLimitForTesting(
-      static_cast<std::uint32_t>(arena.cellCount() + 1));
+  arena.setCellCeiling(static_cast<std::uint32_t>(arena.cellCount() + 1));
 
   EXPECT_NO_THROW({ arena.makeCell("first"); });
   try {
