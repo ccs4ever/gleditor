@@ -112,14 +112,16 @@ jobs:
     # when GLEDITOR_ENABLE_VULKAN is set). SDL_image and giflib are optional
     # to the build but not to the tests: PDF figure extraction encodes through
     # SDL_image and the animated-GIF test writes its input with giflib, so
-    # both jobs install them, each with its own SDL_image. fonts-dejavu-core
-    # is named because the 26.04 image no longer ships it, and the glyph and
-    # layout tests measure fontconfig's "Sans", which needs to be the same
-    # font everywhere. The GL and GLES entry points are resolved at runtime
-    # through SDL, so no GL library is linked; libgl-dev is still needed for
-    # GL/glcorearb.h. mesa-vulkan-drivers provides lavapipe, a software Vulkan
-    # device, and the validation layers catch API misuse that would otherwise only
-    # show up as a blank window.
+    # both jobs install them, each with its own SDL_image. The Noto fonts are
+    # named because the glyph and layout tests measure what fontconfig's
+    # "Sans" and "Monospace" draw, and their expected sizes were taken with
+    # Noto: under DejaVu, which is all the 26.04 image offers otherwise,
+    # several store and link panel labels no longer fit their rows. The GL
+    # and GLES entry points are resolved at runtime through SDL, so no GL
+    # library is linked; libgl-dev is still needed for GL/glcorearb.h.
+    # mesa-vulkan-drivers provides lavapipe, a software Vulkan device, and the
+    # validation layers catch API misuse that would otherwise only show up as
+    # a blank window.
     - name: packages
       run: |
         set -eu
@@ -141,7 +143,7 @@ jobs:
         sudo apt-get install -y \
           ${{ matrix.sdl == 3 && 'libsdl3-dev libsdl3-image-dev' || 'libsdl2-dev' }} \
           ${{ matrix.sdl == 2 && 'libsdl2-image-dev' || '' }} \
-          libgif-dev fonts-dejavu-core \
+          libgif-dev fonts-noto-core fonts-noto-cjk fonts-noto-mono \
           libglm-dev libfreetype-dev libharfbuzz-dev \
           libfribidi-dev libunibreak-dev libfontconfig-dev \
           libgl-dev libgl1-mesa-dev libglu1-mesa-dev \
