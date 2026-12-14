@@ -15,6 +15,7 @@
 
 #include "common/xanadu/vagent/compiler.hpp"
 #include "common/xanadu/vagent/fragment.hpp"
+#include "common/xanadu/vagent/genesis.hpp"
 #include "common/xanadu/vagent/parser.hpp"
 #include "common/xanadu/zigzag/cell_views.hpp"
 
@@ -60,12 +61,12 @@ struct P15Harness {
   // The image record's d.image-ops record shape — used to hand-build
   // the malformed-record refusal arm.
   CellRef imageOpsRecord(CellRef owner, CellRef value) {
+    const auto ops    = fragmentRecordDims(core).imageOps;
     const auto record = arena.makeCell();
     zigzag::expectWritten(
         arena.link(record, core.dims().values, Posward, value));
     zigzag::expectWritten(
-        arena.link(zigzag::rankTail(arena, owner, core.dims().imageOps),
-                   core.dims().imageOps, Posward, record));
+        arena.link(zigzag::rankTail(arena, owner, ops), ops, Posward, record));
     return record;
   }
 };
@@ -336,7 +337,7 @@ TEST(VagentP15Test, RegisterProgramImageRepopulatesAFreshContext) {
   EXPECT_EQ(fault, WriteFault::None);
 
   // The pass: exactly the recorded enumeration re-registers.
-  const auto registered = fresh.registerProgramImage(*record);
+  const auto registered = registerProgramImage(h.core, fresh, *record);
   ASSERT_TRUE(registered.has_value()) << registered.error();
   EXPECT_EQ(*registered, h.compiler.programOps().size());
   for (const auto op : h.compiler.programOps()) {
@@ -389,19 +390,20 @@ TEST(VagentP15Test, RegisterProgramImageNamesMalformedRecords) {
   P15Harness h;
   zigzag::vortex::VortexVM fresh{h.core};
   // Not an arena cell at all.
-  EXPECT_FALSE(fresh
-                   .registerProgramImage(
-                       static_cast<CellRef>(h.arena.cellCount() + 1000))
-                   .has_value());
+  EXPECT_FALSE(
+      registerProgramImage(h.core, fresh,
+                           static_cast<CellRef>(h.arena.cellCount() + 1000))
+          .has_value());
   // A record carrying no "ops" rank.
-  EXPECT_FALSE(fresh.registerProgramImage(h.arena.makeCell()).has_value());
+  EXPECT_FALSE(
+      registerProgramImage(h.core, fresh, h.arena.makeCell()).has_value());
   // An "ops" rank whose member is not an int64 position.
   const CellRef image   = h.arena.makeCell();
   const CellRef opsHead = h.arena.makeCell();
   zigzag::expectWritten(h.arena.link(opsHead, h.core.dims().step, Posward,
                                      h.arena.makeCell("text, not a position")));
   h.imageOpsRecord(image, opsHead);
-  EXPECT_FALSE(fresh.registerProgramImage(image).has_value());
+  EXPECT_FALSE(registerProgramImage(h.core, fresh, image).has_value());
 }
 
 } // namespace

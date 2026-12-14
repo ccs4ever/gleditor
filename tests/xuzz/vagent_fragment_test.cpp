@@ -100,7 +100,7 @@ struct FragmentHarness {
   // d.fragment-param rank.
   std::optional<CellRef> paramValue(CellRef descriptor, std::string_view name) {
     for (const auto record :
-         zigzag::rankAfter(arena, descriptor, core.dims().fragmentParam)) {
+         zigzag::rankAfter(arena, descriptor, fragmentRecordDims(core).param)) {
       const auto label = arena.linked(record, core.dims().name, Posward);
       if (label && arena.textOf(*label) == name)
         return arena.linked(record, core.dims().values, Posward);
@@ -285,13 +285,15 @@ agent MetaUser {
   ASSERT_TRUE(resultType);
   EXPECT_EQ(h.arena.textOf(*resultType), "Int");
   EXPECT_TRUE(h.fieldValue(*descriptor, dims.fragmentProduced).has_value());
-  const auto pure = h.fieldValue(*descriptor, dims.fragmentPure);
+  const auto pure = h.fieldValue(*descriptor, fragmentRecordDims(h.core).pure);
   ASSERT_TRUE(pure);
   EXPECT_EQ(h.arena.asBool(*pure).value_or(false), true);
-  const auto closed = h.fieldValue(*descriptor, dims.fragmentClosed);
+  const auto closed =
+      h.fieldValue(*descriptor, fragmentRecordDims(h.core).closed);
   ASSERT_TRUE(closed);
   EXPECT_EQ(h.arena.asBool(*closed).value_or(false), true);
-  const auto arity = h.fieldValue(*descriptor, dims.fragmentArity);
+  const auto arity =
+      h.fieldValue(*descriptor, fragmentRecordDims(h.core).arity);
   ASSERT_TRUE(arity);
   EXPECT_EQ(h.arena.asInt64(*arity).value_or(-1), 1);
   // The per-parameter d.fragment-param record: +d.name → type name.
@@ -672,11 +674,13 @@ agent MetaUser {
 
   const auto record = finalizeProgramImage(h.compiler);
   ASSERT_TRUE(record.has_value());
-  const auto floor = h.fieldValue(*record, h.core.dims().imageFloor);
+  const auto floor =
+      h.fieldValue(*record, fragmentRecordDims(h.core).imageFloor);
   ASSERT_TRUE(floor);
   EXPECT_EQ(h.arena.asInt64(*floor).value_or(-1),
             static_cast<std::int64_t>(h.compiler.imageFloor()));
-  const auto opsHead = h.fieldValue(*record, h.core.dims().imageOps);
+  const auto opsHead =
+      h.fieldValue(*record, fragmentRecordDims(h.core).imageOps);
   ASSERT_TRUE(opsHead);
   EXPECT_EQ(std::ranges::distance(
                 zigzag::rankAfter(h.arena, *record, h.core.dims().vars)),

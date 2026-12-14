@@ -42,6 +42,7 @@
 #include <vector>
 
 #include "common/xanadu/vagent/p16.hpp"
+#include "common/xanadu/vagent/records.hpp"
 #include "common/xanadu/vortex/vortex_core.hpp"
 #include "common/xanadu/vortex/vortex_vm.hpp"
 #include "common/xanadu/zigzag/arena_manifold.hpp"
@@ -108,6 +109,8 @@ struct MetaDimensions {
   /// along its verb's dim *is* the verb, so replay dispatches on which dim
   /// the patch leaves by and never on a verb's spelling.
   std::array<DimRef, 5> patchVerb{noCell, noCell, noCell, noCell, noCell};
+  /// VAgent's fragment descriptor and image fields (records.hpp).
+  FragmentRecordDims fragment{};
 };
 
 /// The five durable verbs a `d.patch` record can carry. Order is the index

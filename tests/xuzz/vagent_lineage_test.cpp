@@ -126,6 +126,10 @@ TEST(VagentLineageTest, VocabularyCoversFixedListsAndSessionMints) {
   for (const auto name : kMetaDimensionNames) {
     EXPECT_TRUE(names.contains(std::string{name})) << name;
   }
+  for (const auto name : kFragmentRecordDimensionNames) {
+    EXPECT_TRUE(names.contains(std::string{name})) << name;
+  }
+  EXPECT_TRUE(names.contains(std::string{zigzag::vortex::scanDimensionName}));
   for (const auto name : kAgentDimensionNames) {
     EXPECT_TRUE(names.contains(std::string{name})) << name;
   }
@@ -1338,7 +1342,8 @@ TEST(VagentLineageTest, MemberDefCallBindsTheCalleeHeadItself) {
   EXPECT_TRUE(
       a0.linked(*head, ctx.core.findOrMintDimension("d.entry"), Posward));
 
-  const auto opsRecord = a0.linked(image->imageRecord, dims.imageOps, Posward);
+  const auto opsRecord = a0.linked(
+      image->imageRecord, fragmentRecordDims(ctx.core).imageOps, Posward);
   ASSERT_TRUE(opsRecord.has_value());
   const auto opsHead = a0.linked(*opsRecord, dims.values, Posward);
   ASSERT_TRUE(opsHead.has_value());

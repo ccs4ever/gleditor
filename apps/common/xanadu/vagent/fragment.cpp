@@ -113,11 +113,12 @@ struct RecordEmitter {
 
 FragmentDims mintFragmentDims(VortexCore &core) {
   FragmentDims dims;
-  dims.entry  = core.findOrMintDimension("d.entry");
-  dims.refs   = core.findOrMintDimension("d.refs");
-  dims.ref    = core.findOrMintDimension("d.ref");
-  dims.recipe = core.findOrMintDimension("d.recipe");
-  dims.refFor = core.findOrMintDimension("d.refFor");
+  dims.entry   = core.findOrMintDimension("d.entry");
+  dims.refs    = core.findOrMintDimension("d.refs");
+  dims.ref     = core.findOrMintDimension("d.ref");
+  dims.recipe  = core.findOrMintDimension("d.recipe");
+  dims.refFor  = core.findOrMintDimension("d.refFor");
+  dims.records = fragmentRecordDims(core);
   return dims;
 }
 
@@ -296,21 +297,22 @@ compileFragment(const Expr &literal, const FragmentContext &context,
         aCell(arena.makeCell(typeName(info->second.result)));
     aLink(resultRecord, dims.name, resultType, "d.name");
     field(dims.fragmentProduced, body->produced, "d.fragment-produced");
-    field(dims.fragmentPure, aCell(arena.makeScalarCell(info->second.pure)),
-          "d.fragment-pure");
-    field(dims.fragmentClosed, aCell(arena.makeScalarCell(info->second.closed)),
-          "d.fragment-closed");
-    field(dims.fragmentArity,
+    field(fdims.records.pure, aCell(arena.makeScalarCell(info->second.pure)),
+          fragmentPureDimensionName);
+    field(fdims.records.closed,
+          aCell(arena.makeScalarCell(info->second.closed)),
+          fragmentClosedDimensionName);
+    field(fdims.records.arity,
           aCell(arena.makeScalarCell(
               static_cast<std::int64_t>(effectiveParams.size()))),
-          "d.fragment-arity");
+          fragmentArityDimensionName);
     for (const auto &parameter : effectiveParams) {
       // The parameter's name is a cell on the record's +d.name; the
       // record's +d.values is the type name. The dim says "parameter
       // type", the name cell says which one.
-      const auto rec = field(dims.fragmentParam,
+      const auto rec = field(fdims.records.param,
                              aCell(arena.makeCell(typeName(parameter.type))),
-                             "d.fragment-param");
+                             fragmentParamDimensionName);
       aLink(rec, dims.name, aCell(arena.makeCell(parameter.name)), "d.name");
     }
 
@@ -443,11 +445,12 @@ compileFragment(const Expr &literal, const FragmentContext &context,
 
 std::optional<CellRef> finalizeProgramImage(const Compiler &compiler) {
   if (compiler.programOps().empty()) return std::nullopt;
-  auto &arena      = compiler.core().arena();
-  const auto &dims = compiler.core().dims();
-  const auto image = arena.makeCell();
+  auto &arena       = compiler.core().arena();
+  const auto &dims  = compiler.core().dims();
+  const auto fields = fragmentRecordDims(compiler.core());
+  const auto image  = arena.makeCell();
   recordOn(
-      arena, image, dims.imageFloor, dims.values,
+      arena, image, fields.imageFloor, dims.values,
       arena.makeScalarCell(static_cast<std::int64_t>(compiler.imageFloor())));
   const auto opsHead = arena.makeCell();
   CellRef tail       = zigzag::noCell;
@@ -461,7 +464,7 @@ std::optional<CellRef> finalizeProgramImage(const Compiler &compiler) {
       zigzag::expectWritten(arena.link(tail, dims.step, DimVector::POS, cell));
     tail = cell;
   }
-  recordOn(arena, image, dims.imageOps, dims.values, opsHead);
+  recordOn(arena, image, fields.imageOps, dims.values, opsHead);
   return image;
 }
 

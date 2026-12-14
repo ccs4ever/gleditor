@@ -22,7 +22,7 @@
  *  - `(b)` the `ensureDimension` find-or-mint sweep over the dim *name*
  *    surface (filed name → canonical cell, unfiled → one arena mint)
  *    plus P15's opcode re-registration off the recorded instruction
- *    enumeration (`VortexVM::registerProgramImage`), never a value
+ *    enumeration (`registerProgramImage`, below), never a value
  *    scan. Filing onto the kept store's `d.dims` rank is the plumbing's
  *    pre-fold job — by the time this runs the base is already pinned.
  *  - `(c)` the bind set — `mintMetaBindSet` over the bound roots plus
@@ -128,6 +128,16 @@ struct GenesisOutcome {
 [[nodiscard]] std::expected<void, std::string>
 verifyLineageBand(const xanadu::Store &lineage, const xanadu::Store &received,
                   std::uint32_t extent);
+
+/// P15's programRef bind-record half: walks @p imageRecord's +d.image-ops
+/// record (fragment.cpp's finalizeProgramImage shape) for its +d.step-chained
+/// rank of reference cells naming the ops in mint order, then registers them
+/// through VortexVM::registerProgramOps. The image format is VAgent's, so the
+/// walk is too; the VM keeps only the generic registration. It reads and
+/// never mints: an arena with no d.image-ops holds no image record.
+[[nodiscard]] std::expected<std::size_t, std::string>
+registerProgramImage(const VortexCore &core, VortexVM &vm,
+                     zigzag::CellRef imageRecord);
 
 /// The full `(a)`–`(e)` ceremony over a fresh context. `arena` must
 /// overlay the fold of `received`'s current head (the plumbing's

@@ -3410,7 +3410,8 @@ TEST(VagentExecutorTest, MemberHeadsKeepOwnerOffTheCallerBindableChain) {
   for (const auto head : image->heads) {
     const auto descriptor = arena.linked(head, dims.values, DimVector::POS);
     if (!descriptor) continue;
-    auto full = names(fragmentParameters(arena, dims, *descriptor));
+    auto full = names(fragmentParameters(
+        arena, fragmentRecordDims(h.ctx.core).param, *descriptor));
     std::vector<CellRef> grab;
     for (auto cell = arena.linked(*descriptor, dims.grab, DimVector::POS); cell;
          cell      = arena.linked(*cell, dims.step, DimVector::POS))

@@ -54,6 +54,8 @@ std::vector<std::string_view> filedNames() {
   std::vector<std::string_view> out;
   for (const auto name : kGenesisDimensionNames) out.push_back(name);
   for (const auto name : kMetaDimensionNames) out.push_back(name);
+  for (const auto name : kFragmentRecordDimensionNames) out.push_back(name);
+  out.push_back(zigzag::vortex::scanDimensionName);
   for (const auto name : kAgentDimensionNames) out.push_back(name);
   return out;
 }

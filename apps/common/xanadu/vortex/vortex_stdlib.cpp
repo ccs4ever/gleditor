@@ -47,7 +47,8 @@ std::optional<CellRef> chainCells(ArenaManifold &arena,
 } // namespace
 
 VortexStdLib::VortexStdLib(VortexCore &core, VortexVM &vm)
-    : core_(core), vm_(vm) {
+    : core_(core), vm_(vm),
+      scanDim_(core.findOrMintDimension(scanDimensionName)) {
   bootstrap();
   bootstrapCells_ = core_.arena().cellCount();
 }
@@ -2404,7 +2405,7 @@ void VortexStdLib::buildGoalModule(abi::ModuleInstaller &mod) {
     // Push the cursor onto home's +d.scan rank (New links the bound output
     // cell posward of its anchor).
     core_.bindInput(push, core_.home());
-    core_.bindInput(push, core_.dims().scan);
+    core_.bindInput(push, scanDim_);
     core_.bindInput(push, one);
     core_.bindOutput(push, scanCursorCell);
     // &pos := 1 (Icon positions are 1-based).
@@ -2658,8 +2659,8 @@ std::optional<CellRef> VortexStdLib::scanPush(const CellRef subject) {
   const CellRef cursor =
       core_.arena().makeScalarCell(static_cast<std::int64_t>(1));
   zigzag::expectWritten(core_.arena().link(
-      zigzag::rankTail(core_.arena(), core_.home(), core_.dims().scan),
-      core_.dims().scan, DimVector::POS, cursor));
+      zigzag::rankTail(core_.arena(), core_.home(), scanDim_), scanDim_,
+      DimVector::POS, cursor));
   zigzag::expectWritten(
       core_.arena().link(cursor, core_.dims().grab, DimVector::POS, subject));
   return cursor;
@@ -2670,23 +2671,20 @@ void VortexStdLib::scanPop(const CellRef cursor) {
     return;
   }
   const auto prev =
-      zigzag::step(core_.arena(), cursor, core_.dims().scan, DimVector::NEG);
+      zigzag::step(core_.arena(), cursor, scanDim_, DimVector::NEG);
   const auto next =
-      zigzag::step(core_.arena(), cursor, core_.dims().scan, DimVector::POS);
-  zigzag::expectWritten(
-      core_.arena().unlink(cursor, core_.dims().scan, DimVector::NEG));
-  zigzag::expectWritten(
-      core_.arena().unlink(cursor, core_.dims().scan, DimVector::POS));
+      zigzag::step(core_.arena(), cursor, scanDim_, DimVector::POS);
+  zigzag::expectWritten(core_.arena().unlink(cursor, scanDim_, DimVector::NEG));
+  zigzag::expectWritten(core_.arena().unlink(cursor, scanDim_, DimVector::POS));
   // Heal the gap so the enclosing scan's cursor is reachable again.
   if (prev.has_value() && next.has_value()) {
     zigzag::expectWritten(
-        core_.arena().link(*prev, core_.dims().scan, DimVector::POS, *next));
+        core_.arena().link(*prev, scanDim_, DimVector::POS, *next));
   }
 }
 
 std::optional<CellRef> VortexStdLib::scanCursor() const {
-  const CellRef tail =
-      zigzag::rankTail(core_.arena(), core_.home(), core_.dims().scan);
+  const CellRef tail = zigzag::rankTail(core_.arena(), core_.home(), scanDim_);
   return tail != core_.home() ? std::optional<CellRef>{tail} : std::nullopt;
 }
 

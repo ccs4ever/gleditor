@@ -359,7 +359,7 @@ refuses an out-of-range value with `FaultKind::Malformed` and `RefusalReason::Ma
 | service record    | `M +d.module.service`, then `+d.step`                            | Text: service id. `+d.module.min-version` Int64. `+d.module.required` Bool.                                                                                                                    |
 | extension record  | `M +d.module.extension`, then `+d.step`                          | Text: extension id. `+d.module.required` Bool. A required id a runtime lacks refuses as `FaultKind::Unsupported` with `ExtensionDetail`.                                                       |
 | definition table  | `M +d.module.definition`, then `+d.step`                         | One reference cell per definition; `DefinitionRef` is its zero-based rank position. A definition is any cell the module's exports, yield points, and defaults name by position.                |
-| op enumeration    | `M +d.module.ops`; record `+d.values` head; `+d.step`            | One reference cell per instruction cell, mirroring `d.image-ops` (`V/vortex_vm.cpp:312-343`). Built lazily for an installer-owned module (§7.10).                                              |
+| op enumeration    | `M +d.module.ops`; record `+d.values` head; `+d.step`            | One reference cell per instruction cell, mirroring `d.image-ops` (VAgent's `registerProgramImage`, `X/vagent/genesis.cpp`). Built lazily for an installer-owned module (§7.10).                |
 | symbol `S`        | `M +d.symbols` rank (existing)                                   | Text: export name (functor for a predicate).                                                                                                                                                   |
 | entry             | `S +d.values`                                                    | The definition's entry cell, or a per-export reference cell when the definition has several exports.                                                                                           |
 | arity             | `S +d.module.arity`                                              | Int64 scalar, predicates only.                                                                                                                                                                 |
@@ -3523,6 +3523,23 @@ to 9 only if the persisted core-genesis shape changes. If it does, `X/segmented_
 gets the version-9 history entry, the refusal test goes beside the existing version check
 (`X/segmented_ops_spool.cpp:75-79`), and every binary fixture regenerates in the same commit. If the
 shape is unchanged, there is no bump.
+
+As landed, the shape is unchanged and the format stays at 8. Core genesis no longer mints `d.scan`
+(now `VortexStdLib`'s `scanDim_`), `d.fragment-pure`, `d.fragment-closed`, `d.fragment-arity`,
+`d.fragment-param`, `d.image-floor`, or `d.image-ops` (VAgent's `FragmentRecordDims`,
+`X/vagent/records.hpp`), and `registerProgramImage` moved from the VM to `X/vagent/genesis.cpp`. No
+VQL-, VLACE-, or Vicon-only dimension was left in genesis besides `d.scan`. None of this reaches a
+store: `promote` never follows `d.dims` and files each promoted dimension by name at the
+destination's rank tail, a store's own genesis is `sliceGenesis`, and VAgent's lineage-filing sweep
+(`dimensionVocabulary`) files the same set of names as before, so `kLineageShapeVersion` stays too.
+The evidence is the fixtures: regenerated with a build carrying the change, all 18 stores under
+`tests/samples/` give `store-dump --section=ops` output identical to the committed ones, and only
+the header's version moved, so the fixtures were not regenerated. The in-arena genesis is smaller,
+so `tests/samples/vortex/group_opcode_transcript.txt` was regenerated. The same card fixed genesis
+over a base that already names some core dimensions: it chained the rest off the reused base
+dimension, overwriting that dimension's posward `d.dims` link and hiding the base's later dimensions
+from the rank. Genesis now appends after the whole base rank, and OAF-14's widened `dimensionRank`
+walk is back to the plain rank.
 
 ### OAF-3 and OAF-8 — details beyond the table
 

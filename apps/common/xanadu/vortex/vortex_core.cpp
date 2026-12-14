@@ -19,17 +19,17 @@ namespace zigzag::vortex {
 
 VortexCore::VortexCore(ArenaManifold &arena) : arena_(arena) { initGenesis(); }
 
-CellRef VortexCore::mintNamedDimension(std::string_view name,
-                                       CellRef &lastDimCell,
+CellRef VortexCore::mintNamedDimension(std::string_view name, CellRef &rankTail,
                                        const DimRef dimsDim) {
-  if (const auto existing = baseDimensionNamed(name)) {
-    lastDimCell = *existing;
-    return *existing;
-  }
+  // A dimension the base already names is reused where it sits, and the tail
+  // stays where it was: chaining the next mint off a base dimension would
+  // overwrite that dimension's own posward link and cut every base dimension
+  // after it out of the rank.
+  if (const auto existing = baseDimensionNamed(name)) return *existing;
   CellRef dimCell = arena_.makeCell(name);
   zigzag::expectWritten(
-      arena_.link(lastDimCell, dimsDim, DimVector::POS, dimCell));
-  lastDimCell = dimCell;
+      arena_.link(rankTail, dimsDim, DimVector::POS, dimCell));
+  rankTail = dimCell;
   return dimCell;
 }
 
@@ -60,9 +60,10 @@ void VortexCore::initGenesis() {
     return minted;
   }();
 
-  CellRef lastDim = dimsDim;
-  const auto mint = [&](const std::string_view name) {
-    return mintNamedDimension(name, lastDim, dimsDim);
+  // New dimensions append after whatever the base's rank already holds.
+  CellRef rankTail = zigzag::rankTail(arena_, dimsDim, dimsDim);
+  const auto mint  = [&](const std::string_view name) {
+    return mintNamedDimension(name, rankTail, dimsDim);
   };
   const DimRef grab           = mint("d.grab");
   const DimRef step           = mint("d.step");
@@ -79,12 +80,8 @@ void VortexCore::initGenesis() {
   const DimRef name           = mint("d.name");
   const DimRef stdlib         = mint("d.stdlib");
   const DimRef clause         = mint("d.clause");
-  // d.scan is the one dimension vicon adds: a scanning cursor is a cell on
-  // it, so minting is the same MakeCell-plus-SetLink genesis every system
-  // dimension gets -- data, not a name the core learns (spec section 8.1).
-  const DimRef scan   = mint("d.scan");
-  const DimRef stores = mint("d.stores");
-  const DimRef role   = mint("d.role");
+  const DimRef stores         = mint("d.stores");
+  const DimRef role           = mint("d.role");
   // A stored cell that is absent is marked by a self-link along this one, so
   // the arena is told which dimension to read before any reload resolves a
   // value (section 28, G9 part 2).
@@ -94,16 +91,10 @@ void VortexCore::initGenesis() {
   // so every Vlog construction finds them rather than looking by name.
   const DimRef open    = mint("d.open");
   const DimRef varName = mint("d.var-name");
-  // Fragment descriptor/image records are found by these dims, not by a
-  // text key on d.vars (card FD).
+  // RunResume's dynamic-fragment result protocol. A frontend's other
+  // fragment and image fields are its own dimensions, minted by the frontend.
   const DimRef fragmentResult   = mint("d.fragment-result");
   const DimRef fragmentProduced = mint("d.fragment-produced");
-  const DimRef fragmentPure     = mint("d.fragment-pure");
-  const DimRef fragmentClosed   = mint("d.fragment-closed");
-  const DimRef fragmentArity    = mint("d.fragment-arity");
-  const DimRef fragmentParam    = mint("d.fragment-param");
-  const DimRef imageFloor       = mint("d.image-floor");
-  const DimRef imageOps         = mint("d.image-ops");
   const DimRef runtimeObjectClaim =
       mint(zigzag::runtimeObjectClaimDimensionName);
 
@@ -122,10 +113,8 @@ void VortexCore::initGenesis() {
 
   dims_.emplace(grab, step, spin, stack, contract, clone, cursors, cache, vars,
                 symbols, values, pinningCursors, name, role, dimsDim, stdlib,
-                clause, scan, stores, absent, open, varName, fragmentResult,
-                fragmentProduced, fragmentPure, fragmentClosed, fragmentArity,
-                fragmentParam, imageFloor, imageOps,
-                std::optional<DimRef>{runtimeObjectClaim});
+                clause, stores, absent, open, varName, fragmentResult,
+                fragmentProduced, std::optional<DimRef>{runtimeObjectClaim});
 }
 
 CellRef VortexCore::mintDimension(std::string_view name) {
@@ -169,19 +158,12 @@ DimRef VortexCore::resolveDimension(const std::string_view name) {
       {"d.dims", &SystemDimensions::dims},
       {"d.stdlib", &SystemDimensions::stdlib},
       {"d.clause", &SystemDimensions::clause},
-      {"d.scan", &SystemDimensions::scan},
       {"d.stores", &SystemDimensions::stores},
       {zigzag::absentDimensionName, &SystemDimensions::absent},
       {"d.open", &SystemDimensions::open},
       {"d.var-name", &SystemDimensions::varName},
       {"d.fragment-result", &SystemDimensions::fragmentResult},
       {"d.fragment-produced", &SystemDimensions::fragmentProduced},
-      {"d.fragment-pure", &SystemDimensions::fragmentPure},
-      {"d.fragment-closed", &SystemDimensions::fragmentClosed},
-      {"d.fragment-arity", &SystemDimensions::fragmentArity},
-      {"d.fragment-param", &SystemDimensions::fragmentParam},
-      {"d.image-floor", &SystemDimensions::imageFloor},
-      {"d.image-ops", &SystemDimensions::imageOps},
   };
   for (const auto &[fixedName, member] : kFixed) {
     if (name == fixedName) return dims().*member;

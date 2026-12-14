@@ -108,6 +108,7 @@ mintMetaBindSet(zigzag::ArenaManifold &arena, VortexCore &core,
                       kPatchVerbDimNames[verb]));
     binds.dims.patchVerb[verb] = dim;
   }
+  binds.dims.fragment = fragmentRecordDims(core);
 
   // §6.1: the opcode enum's integers arrive as bound data cells, not
   // prelude literals — same for the arity table and the impure-kind
@@ -722,7 +723,7 @@ std::optional<CellRef> MetaRuntime::descriptorField(CellRef descriptor,
 std::vector<CellRef> MetaRuntime::parameterCells(CellRef descriptor) const {
   // The full declared signature, a member head's trailing `$owner`
   // included: the executor binds every parameter itself.
-  return fragmentParameters(arena(), core_.dims(), descriptor);
+  return fragmentParameters(arena(), binds_.dims.fragment.param, descriptor);
 }
 
 MetaRunOutcome MetaRuntime::runFragment(CellRef head,
@@ -765,7 +766,8 @@ MetaRunOutcome MetaRuntime::runFragment(CellRef head,
             "descriptor lacks result/produced cells"};
 
   const auto params = parameterCells(*descriptor);
-  if (const auto arityRecord = descriptorField(*descriptor, dims.fragmentArity))
+  if (const auto arityRecord =
+          descriptorField(*descriptor, binds_.dims.fragment.arity))
     if (const auto arityCell = arena.linked(*arityRecord, dims.values, Posward))
       if (const auto declared = arena.asInt64(*arityCell);
           declared && *declared != static_cast<std::int64_t>(params.size()))
@@ -1795,7 +1797,7 @@ MetaRuntime::MetaSignature MetaRuntime::signatureOf(CellRef head) const {
     if (type) sig.resultType = arena().textOf(*type);
   }
   if (const auto pure =
-          descriptorField(*descriptor, core_.dims().fragmentPure)) {
+          descriptorField(*descriptor, binds_.dims.fragment.pure)) {
     const auto flag = arena().linked(*pure, core_.dims().values, Posward);
     if (flag)
       sig.pure = arena().asBool(*flag).value_or(false) ||
