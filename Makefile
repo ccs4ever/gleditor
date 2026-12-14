@@ -1935,9 +1935,14 @@ $(OBJDIR)/%.o: %.cpp
 # the build with "No rule to make target".
 # Dependencies must include this file itself: adding an include through an
 # existing header otherwise leaves that new transitive dependency undiscovered.
+# -MG lists a header that is not installed instead of failing on it. Every
+# goal reads every .dep file, so without it building the editor alone would
+# still need the Xanadu apps' headers (blake3.h, the ngtcp2 OpenSSL backend)
+# on a system that cannot have them, such as Ubuntu 24.04. A source that
+# really includes a missing header still fails, when it is compiled.
 $(OBJDIR)/%.dep: %.cpp Makefile
 	set -e; $(RM) -f $@; \
-	$(REAL_CXX) -MM -MP $(CXXFLAGS) $< > $@.$$$$; \
+	$(REAL_CXX) -MM -MP -MG $(CXXFLAGS) $< > $@.$$$$; \
 	$(SED) 's,^\($(*F)\)\.o[ :]*,$(OBJDIR)/$*.o $(OBJDIR)/$*.j $@ : ,' < $@.$$$$ > $@; \
 	$(RM) -f $@.$$$$
 
