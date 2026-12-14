@@ -326,7 +326,16 @@ TEST_F(VQLCompilerTest, DisassemblyFormatting) {
 }
 
 TEST_F(VQLCompilerTest, ExportToStorePersistence) {
-  VQLCompiler compiler(*core, *vm);
+  // The query names home, which promotion keeps only as the destination's
+  // own home, so the module compiles over the store it is exported to.
+  auto permascroll = std::make_shared<UserPermascroll>();
+  Store store(permascroll);
+  std::ignore         = store.sliceGenesis(MicroversionId{});
+  const auto manifold = store.rebuildManifold(store.primaryCurrentVersion());
+  zigzag::ArenaManifold overStore(&manifold, store);
+  VortexCore storeCore(overStore);
+  VortexVM storeVm(storeCore);
+  VQLCompiler compiler(storeCore, storeVm);
 
   CompilationOptions opts;
   opts.module = CompilationOptions::ModuleBuild{
@@ -338,15 +347,18 @@ TEST_F(VQLCompilerTest, ExportToStorePersistence) {
   const auto built = result.module->build();
   ASSERT_TRUE(built) << built.error().message;
 
-  auto permascroll = std::make_shared<UserPermascroll>();
-  Store store(permascroll);
-
   const auto exported =
-      zigzag::vortex::abi::exportModule(*core, built->module, store, {});
+      zigzag::vortex::abi::exportModule(storeCore, built->module, store, {});
   ASSERT_TRUE(exported) << exported.error().message;
   EXPECT_FALSE(exported->version.isZero());
   EXPECT_EQ(exported->id, built->id);
   EXPECT_TRUE(store.homeCell().has_value());
+  // The module is filed on the store's own d.stdlib rank.
+  const auto fold  = store.rebuildManifold(exported->version);
+  const auto filed = zigzag::vortex::abi::storeModuleRank(fold, store);
+  ASSERT_EQ(filed.size(), 1U);
+  EXPECT_EQ(fold.textOf(filed.front(), store), "std:test_mod");
+  EXPECT_EQ(store.primaryCurrentVersion(), exported->version);
 
   // Save to temporary directory and verify reloading
   std::string tempDir =
@@ -362,6 +374,12 @@ TEST_F(VQLCompilerTest, ExportToStorePersistence) {
   Store reloaded(permascroll);
   EXPECT_NO_THROW(reloaded.load(tempDir));
   EXPECT_EQ(reloaded.homeCell().value(), store.homeCell().value());
+  ASSERT_TRUE(reloaded.structureHead());
+  const auto again = reloaded.rebuildManifold(*reloaded.structureHead());
+  EXPECT_EQ(zigzag::vortex::abi::storeModuleRank(again, reloaded).size(), 1U);
+  const auto current =
+      reloaded.rebuildManifold(reloaded.primaryCurrentVersion());
+  EXPECT_EQ(zigzag::vortex::abi::storeModuleRank(current, reloaded).size(), 1U);
 
   std::filesystem::remove_all(tempDir);
 }

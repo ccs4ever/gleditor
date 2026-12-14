@@ -13,6 +13,7 @@
 #include <fstream>
 #include <iostream>
 #include <memory>
+#include <optional>
 #include <stdexcept>
 #include <string>
 #include <vector>
@@ -125,13 +126,35 @@ int main(int argc, char *argv[]) {
     std::cout << xanadu::vql::AsciiVisualizer::renderAST(ast) << "\n";
   }
 
-  zigzag::ArenaManifold arena;
-  zigzag::vortex::VortexCore core(arena);
+  const auto outPath    = program.get<std::string>("--output");
+  const auto modulePath = program.get<std::string>("--module");
+  auto permascroll      = std::make_shared<xanadu::UserPermascroll>();
+  xanadu::Store store(permascroll);
+  // A module's code names home, which promotion keeps only as the store's
+  // own home, so a module bound for a store compiles over that store.
+  std::optional<zigzag::Manifold> fold;
+  if (!outPath.empty()) try {
+      std::filesystem::create_directories(outPath);
+      if (std::filesystem::exists(outPath + "/ops.nodes")) store.load(outPath);
+      if (!modulePath.empty()) {
+        if (!store.homeCell())
+          std::ignore = store.sliceGenesis(store.allVersions().empty()
+                                               ? xanadu::MicroversionId{}
+                                               : store.primaryCurrentVersion());
+        fold = store.rebuildManifold(store.primaryCurrentVersion());
+      }
+    } catch (const std::exception &error) {
+      std::cerr << "Export failed: " << error.what() << "\n";
+      return 1;
+    }
+  const auto arena =
+      fold ? std::make_unique<zigzag::ArenaManifold>(&*fold, store)
+           : std::make_unique<zigzag::ArenaManifold>();
+  zigzag::vortex::VortexCore core(*arena);
   zigzag::vortex::VortexVM vm(core);
   xanadu::vql::VQLCompiler compiler(core, vm);
 
   xanadu::vql::CompilationOptions options;
-  const auto modulePath = program.get<std::string>("--module");
   if (!modulePath.empty())
     options.module = xanadu::vql::CompilationOptions::ModuleBuild{
         .path        = modulePath,
@@ -150,15 +173,8 @@ int main(int argc, char *argv[]) {
     std::cout << result.disassembly << "\n";
   }
 
-  auto outPath = program.get<std::string>("--output");
   try {
     if (!outPath.empty()) {
-      std::filesystem::create_directories(outPath);
-      auto permascroll = std::make_shared<xanadu::UserPermascroll>();
-      xanadu::Store store(permascroll);
-      if (std::filesystem::exists(outPath + "/ops.nodes")) {
-        store.load(outPath);
-      }
       if (result.module) {
         const auto built = result.module->build();
         if (!built)

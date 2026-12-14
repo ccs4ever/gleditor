@@ -4251,6 +4251,11 @@ The code corrects this document in these places:
 - **In-place compilation does not stay flat.** Compiling a VQL module in the context's arena and
   publishing with `replaceExistingPath` declines every collection as `Unmovable`: the new module's
   closure descriptors sit above the old region and cannot move. Hence retire before publish.
+- **A module that names home promotes only from an arena over the store.** Every VQL `main` names
+  home (its default context), and promote maps a reference to the source's home onto the
+  destination's only when the arena has a store-backed home (`ArenaManifold::homeCell`). From a
+  base-less arena, `exportModule` refuses it as `Unresolved` (`UnvouchedReference`), so `vqueryc`
+  and `vplc` compile a module bound for a store over that store.
 - **The Stream-port limit stands.** OAF-15's exports work at the first call depth; the nested case
   still fails as `Internal` (§11.1), and no VM change was made.
 - **Not done here.** Source-level imports (OAF-23) remain deferred, so "missing imports and
