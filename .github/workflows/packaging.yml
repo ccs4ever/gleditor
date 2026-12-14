@@ -358,6 +358,10 @@ jobs:
         want gmime gmime3 gmime
         want lmdb lmdb
         want libtorrent-rasterbar libtorrent-rasterbar rb-libtorrent
+        # The headers, not just boost-libs: libtorrent's byteswap.hpp reads
+        # its byte order from boost/predef, and without it fails with
+        # "unknown endian" (the same split Arch has; see its PKGBUILD).
+        want boost boost
         want poppler poppler
         want libmagic file libmagic
         want vlc vlc libvlc
@@ -394,13 +398,6 @@ jobs:
         unzip -q accesskit-c.zip -d "$RUNNER_TEMP"
         echo "ACCESSKIT_DIR=$RUNNER_TEMP/accesskit-c-$version" >> "$GITHUB_ENV"
         ls "$RUNNER_TEMP/accesskit-c-$version/lib/windows/x86_64/mingw/shared"
-
-    - name: TEMP endian probe
-      run: |
-        make build//apps/common/xanadu/author_catalog.dep CXX="c++ -H" GLEDITOR_SDL=3 \
-          > probe.txt 2>&1 || true
-        grep -nE "endian|predef|byteswap|sys/param|winsock|libtorrent/config" probe.txt | head -60
-        grep -n "error" probe.txt | head
 
     - name: build and bundle
       run: ./packaging/windows/build-msys2.sh
@@ -642,6 +639,26 @@ jobs:
     # Pinned rather than tracking the latest release: a build that changes
     # what it links because somebody else tagged something is not a build
     # anybody can reproduce.
+    # Homebrew has no libvlc formula, only the VLC app as a cask, which
+    # carries the headers and dylibs but no pkg-config file. This writes one
+    # pointing into the app, with an rpath so the built binaries find it.
+    - name: libvlc from the VLC app
+      run: |
+        set -eu
+        brew install --cask vlc
+        vlc=/Applications/VLC.app/Contents/MacOS
+        test -f "$vlc/include/vlc/vlc.h"
+        mkdir -p "$RUNNER_TEMP/pkgconfig"
+        cat > "$RUNNER_TEMP/pkgconfig/libvlc.pc" <<PC
+        prefix=$vlc
+        Name: libvlc
+        Description: libvlc from VLC.app
+        Version: 3.0
+        Cflags: -I\${prefix}/include
+        Libs: -L\${prefix}/lib -lvlc -Wl,-rpath,\${prefix}/lib
+        PC
+        echo "VLC_PKG_CONFIG=$RUNNER_TEMP/pkgconfig" >> "$GITHUB_ENV"
+
     - name: fetch accesskit-c
       run: |
         set -eu
@@ -669,6 +686,7 @@ jobs:
         brew_prefix=$(brew --prefix)
         openssl_prefix=$(brew --prefix openssl@3)
         export PKG_CONFIG_PATH="$brew_prefix/lib/pkgconfig:$openssl_prefix/lib/pkgconfig"
+        PKG_CONFIG_PATH="$PKG_CONFIG_PATH:$VLC_PKG_CONFIG"
         export CPATH="$brew_prefix/include:$openssl_prefix/include"
         export LIBRARY_PATH="$brew_prefix/lib:$openssl_prefix/lib"
         # macOS has no nproc (that is GNU coreutils); sysctl is what asks
@@ -686,6 +704,7 @@ jobs:
 
     - name: install it
       run: |
+        export PKG_CONFIG_PATH="$VLC_PKG_CONFIG:${PKG_CONFIG_PATH:-}"
         gmake install \
           DESTDIR="$PWD/stage" \
           prefix=/usr/local \
