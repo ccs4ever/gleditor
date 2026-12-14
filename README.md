@@ -4,7 +4,7 @@ A GPU-rendered text editor library, a plain editor, and `xuzz` — one applicati
 documents and ZigZag spaces — with query and language tools over their shared store. The project
 uses C++23, GNU Make, and pkg-config; there is no CMake build.
 
-[![C/C++ CI][ci-badge]][ci-workflow]
+[![C/C++ CI][ci-badge]][ci-workflow] [![Ubuntu][ubuntu-badge]][ubuntu-workflow]
 
 The project is under active development. The [design notes](design/) explain architectural
 decisions; [AGENTS.md](AGENTS.md) is the contributor runbook.
@@ -65,10 +65,10 @@ MIME parsing, draft serialization) wants LibEtPan and GMime 3 and probes for the
 without them those adapters compile refusing stubs and the rest of the tree builds normally.
 `GLEDITOR_MAIL=1` makes them required, `GLEDITOR_MAIL=0` skips the probes entirely. `gnupg` is
 needed at run time for signed publication. For Ubuntu, the
-[CI build job's apt package list](.github/workflows/c-cpp.yml#L134) is a tested Linux dependency
-set; other distributions use their equivalent library and tool packages. Native external-source
-adapters require libcurl with asynchronous DNS support; an unsupported resolver is refused
-explicitly.
+[CI build job's apt package list](.github/workflows/ubuntu.yml#L105) is a tested Linux dependency
+set for 26.04 (24.04 lacks what the Xanadu apps need); other distributions use their equivalent
+library and tool packages. Native external-source adapters require libcurl with asynchronous DNS
+support; an unsupported resolver is refused explicitly.
 
 ```sh
 make -j$(nproc) lib       # shared library
@@ -210,3 +210,5 @@ The repository includes the GNU General Public License version 3; see [LICENSE](
 
 [ci-badge]: https://github.com/ccs4ever/gleditor/actions/workflows/c-cpp.yml/badge.svg
 [ci-workflow]: https://github.com/ccs4ever/gleditor/actions/workflows/c-cpp.yml
+[ubuntu-badge]: https://github.com/ccs4ever/gleditor/actions/workflows/ubuntu.yml/badge.svg
+[ubuntu-workflow]: https://github.com/ccs4ever/gleditor/actions/workflows/ubuntu.yml

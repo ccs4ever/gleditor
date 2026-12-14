@@ -1587,7 +1587,7 @@ doc-check: doc
 GIT_LS := git ls-files --cached --others --exclude-standard
 CXX_FORMAT_FILES = $(shell $(GIT_LS) '*.cpp' '*.hpp' '*.h' '*.glsl' | grep -v '^thirdparty/')
 SH_FORMAT_FILES  = $(shell $(GIT_LS) '*.sh' | grep -v '^thirdparty/')
-YAML_FORMAT_FILES = .github/workflows/c-cpp.yml .github/workflows/packaging.yml .github/dependabot.yml
+YAML_FORMAT_FILES = .github/workflows/c-cpp.yml .github/workflows/ubuntu.yml .github/workflows/packaging.yml .github/dependabot.yml
 MD_FORMAT_FILES  = $(shell $(GIT_LS) '*.md' | grep -v '^thirdparty/')
 
 CLANG_FORMAT_MAJOR := 19

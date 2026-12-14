@@ -1,0 +1,255 @@
+name: Ubuntu
+
+# Builds and tests on the two Ubuntu LTS releases, and the network path across
+# separate network stacks. Formatting, linting and the Nix checks are in
+# c-cpp.yml; the distribution packages are in packaging.yml.
+
+on:
+  push:
+    branches: ["main"]
+  pull_request:
+    branches: ["main"]
+
+jobs:
+  build:
+
+    runs-on: ubuntu-${{ matrix.ubuntu }}
+
+    # SDL3 is what the code is written against; SDL2 is what most distributions
+    # still ship. Both are built and tested, as parallel jobs, so a change that
+    # only compiles against one of them fails here rather than on someone's
+    # machine. fail-fast is off because which of the two broke is the useful
+    # part of the answer.
+    #
+    # Both LTS releases are built. 26.04 has everything the Makefile asks for,
+    # so it builds and tests all of it. 24.04 has no SDL3, no libblake3 and an
+    # ngtcp2 too old for the OpenSSL crypto backend, all three of which the
+    # Xanadu apps need, so there it is the editor that is built and tested,
+    # against SDL2. `xanadu` is what tells the steps below which of the two a
+    # job is.
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+        - ubuntu: '26.04'
+          sdl: 2
+          xanadu: true
+        - ubuntu: '26.04'
+          sdl: 3
+          xanadu: true
+        - ubuntu: '24.04'
+          sdl: 2
+          xanadu: false
+
+    name: build (Ubuntu ${{ matrix.ubuntu }}, SDL${{ matrix.sdl }})
+
+    steps:
+    - uses: actions/checkout@v7
+      with:
+        submodules: recursive
+    - name: update apt
+      run: sudo apt-get update
+    # apt on the hosted runners is configured to delete each .deb as soon as it
+    # is unpacked, so there is nothing to cache until it is told otherwise.
+    - name: keep downloaded packages
+      # yamllint disable-line rule:line-length
+      run: echo 'Binary::apt::APT::Keep-Downloaded-Packages "true";' | sudo tee /etc/apt/apt.conf.d/99keep-downloads
+    # Cached under the runner's home rather than /var/cache/apt/archives:
+    # actions/cache restores as the runner user and cannot write into a
+    # root-owned directory. The package step copies between the two.
+    #
+    # The key covers this file, so editing the package list starts a fresh
+    # cache. A stale entry is not a correctness problem either way -- apt
+    # verifies what it finds and downloads whatever is missing or superseded.
+    - name: package cache
+      uses: actions/cache@v6
+      with:
+        path: ~/apt-archives
+        # yamllint disable-line rule:line-length
+        key: apt-${{ matrix.ubuntu }}-sdl${{ matrix.sdl }}-${{ hashFiles('.github/workflows/ubuntu.yml') }}
+        restore-keys: apt-${{ matrix.ubuntu }}-sdl${{ matrix.sdl }}-
+    # PKGS in the Makefile is: freetype2 harfbuzz fribidi libunibreak fontconfig
+    # poppler-cpp poppler libmagic libvlc openssl spdlog <sdl2|sdl3> gl (+ vulkan
+    # when GLEDITOR_ENABLE_VULKAN is set). SDL_image and giflib are optional
+    # to the build but not to the tests: PDF figure extraction encodes through
+    # SDL_image and the animated-GIF test writes its input with giflib, so
+    # both jobs install them, each with its own SDL_image. The Noto fonts are
+    # named because the glyph and layout tests measure what fontconfig's
+    # "Sans" and "Monospace" draw, and their expected sizes were taken with
+    # Noto: under DejaVu, which is all the 26.04 image offers otherwise,
+    # several store and link panel labels no longer fit their rows. The GL
+    # and GLES entry points are resolved at runtime through SDL, so no GL
+    # library is linked; libgl-dev is still needed for GL/glcorearb.h.
+    # mesa-vulkan-drivers provides lavapipe, a software Vulkan device, and the
+    # validation layers catch API misuse that would otherwise only show up as
+    # a blank window.
+    - name: packages
+      run: |
+        set -eu
+        # Seed apt's archive from the cache before resolving. Anything already
+        # present is not fetched again.
+        sudo mkdir -p /var/cache/apt/archives
+        if [ -d ~/apt-archives ]; then
+          sudo cp -n ~/apt-archives/*.deb /var/cache/apt/archives/ 2>/dev/null || true
+        fi
+
+        # Everything in the Makefile's PKGS and XUDU_PKGS comes from the
+        # 26.04 archive, SDL3, libblake3 and ngtcp2_crypto_ossl included;
+        # the last two only on the jobs that build the Xanadu apps.
+        # libpoppler-private-dev carries OutputDev.h/PDFDoc.h/GfxState.h,
+        # which text_source.cpp includes on top of poppler-cpp. libcurl is
+        # the GnuTLS flavour because libetpan-dev depends on it and it
+        # conflicts with libcurl4-openssl-dev; both provide the same
+        # libcurl.pc. libpq-dev / libsystemd-dev activate the PG and journald
+        # lens backends (Makefile probes), so the real halves compile in CI.
+        sudo apt-get install -y \
+          ${{ matrix.sdl == 3 && 'libsdl3-dev libsdl3-image-dev' || 'libsdl2-dev' }} \
+          ${{ matrix.sdl == 2 && 'libsdl2-image-dev' || '' }} \
+          libgif-dev fonts-noto-core fonts-noto-cjk fonts-noto-mono \
+          libglm-dev libfreetype-dev libharfbuzz-dev \
+          libfribidi-dev libunibreak-dev libfontconfig-dev \
+          libgl-dev libgl1-mesa-dev libglu1-mesa-dev \
+          libvulkan-dev glslang-tools \
+          mesa-vulkan-drivers vulkan-validationlayers \
+          libpoppler-dev libpoppler-cpp-dev libpoppler-private-dev \
+          libmagic-dev libvlc-dev \
+          libsqlite3-dev libzstd-dev libzmq3-dev \
+          ${{ matrix.xanadu && 'libblake3-dev libngtcp2-dev libngtcp2-crypto-ossl-dev' || '' }} \
+          libpq-dev libsystemd-dev \
+          libgmock-dev libgtest-dev \
+          libtorrent-rasterbar-dev libcurl4-gnutls-dev \
+          libgmime-3.0-dev libetpan-dev libssl-dev liblmdb-dev libspdlog-dev gnupg \
+          xvfb \
+          clang libclang-rt-dev make
+
+        # autoclean drops .debs the archive no longer offers, so the cache does
+        # not accumulate superseded versions run after run.
+        sudo apt-get autoclean -y
+        mkdir -p ~/apt-archives
+        sudo cp -f /var/cache/apt/archives/*.deb ~/apt-archives/ 2>/dev/null || true
+        sudo chown -R "$(id -u):$(id -g)" ~/apt-archives
+        echo "cached $(ls ~/apt-archives | wc -l) packages, $(du -sh ~/apt-archives | cut -f1)"
+    # AccessKit's Linux backend is AT-SPI, so the screen-reader path is as
+    # real here as it is in the Windows and macOS packaging jobs -- and it is
+    # the only job that compiles src/a11y/platform_accesskit.cpp on Linux at
+    # all. No distribution packages accesskit-c; the release archive already
+    # holds lib/linux/<arch>/shared, so unpacking it is the whole install.
+    # Pinned to the version packaging.yml pins, so all three platforms link
+    # the same bindings.
+    - name: fetch accesskit-c
+      run: |
+        set -eu
+        version=0.22.3
+        curl -sSfL -o accesskit-c.zip \
+          "https://github.com/AccessKit/accesskit-c/releases/download/$version/accesskit-c-$version.zip"
+        unzip -q accesskit-c.zip -d "$RUNNER_TEMP"
+        echo "ACCESSKIT_DIR=$RUNNER_TEMP/accesskit-c-$version" >> "$GITHUB_ENV"
+        echo "GLEDITOR_ENABLE_A11Y=1" >> "$GITHUB_ENV"
+        ls "$RUNNER_TEMP/accesskit-c-$version/lib/linux/x86_64/shared"
+    # GLEDITOR_SDL is set explicitly rather than left to the Makefile's probe:
+    # "whichever is installed" would silently make both jobs build the same
+    # thing if a runner image ever gained the other one.
+    - name: make
+      run: |
+        make -j$(nproc) GLEDITOR_SDL=${{ matrix.sdl }} GLEDITOR_ENABLE_VULKAN=1 \
+          ${{ !matrix.xanadu && 'gleditor gleditor_test' || '' }}
+    # test/all rather than test: `make test` leaves the network suites out so
+    # that the tests a person runs after every change stay quick, and the pull
+    # request checks are where they are not left out.
+    # SDL_VIDEODRIVER is forced rather than left to SDL's own probing: with no
+    # DISPLAY, SDL2 happens to fall through to a driver backed by the runner's
+    # DRM render node and gets a real GL context, but SDL3 does not -- it
+    # picks "dummy", which has no GL support, and every E2EBinaryOrchestration
+    # test that launches xudu to screenshot fails with "SDL init failed: No
+    # available video device" (or, under dummy, "OpenGL support is ... not
+    # available in current SDL video driver"). "offscreen" gives a real GL
+    # context under both, verified locally to produce byte-identical output to
+    # whatever SDL2 was implicitly choosing -- so this is not a behaviour
+    # change for the SDL2 job, only a fix for the SDL3 one.
+    #
+    # Except that SDL2's offscreen driver has no Vulkan support, so the device
+    # tests that open a Vulkan window fail there. The SDL2 job runs under Xvfb
+    # with SDL's X11 driver instead, which gives lavapipe a real surface and
+    # llvmpipe a real GL context. The end-to-end tests that launch xudu still
+    # ask for offscreen themselves, so their screenshots are unchanged.
+    #
+    # Where the Xanadu apps are not built, the editor's own suite is what is
+    # left to run: test/all would build them.
+    - name: make test
+      env:
+        SDL_VIDEODRIVER: ${{ matrix.sdl == 2 && 'x11' || 'offscreen' }}
+      run: |
+        if [ "${{ matrix.sdl }}" = 2 ]; then
+          set -- xvfb-run -a -s "-screen 0 1024x768x24"
+        fi
+        if [ "${{ matrix.xanadu }}" = true ]; then
+          "$@" make -j"$(nproc)" GLEDITOR_SDL=${{ matrix.sdl }} GLEDITOR_ENABLE_VULKAN=1 test/all
+        else
+          "$@" ./build/gleditor_test
+        fi
+    - name: C++26 fallback compatibility
+      if: matrix.sdl == 2 && matrix.xanadu
+      env:
+        SDL_VIDEODRIVER: x11
+        SDL_AUDIODRIVER: dummy
+        LIBGL_ALWAYS_SOFTWARE: 1
+        XDG_DATA_HOME: ${{ github.workspace }}/build/xdg/data
+        XDG_CONFIG_HOME: ${{ github.workspace }}/build/xdg/config
+        XDG_CACHE_HOME: ${{ github.workspace }}/build/xdg/cache
+      run: |
+        make -j$(nproc) GLEDITOR_SDL=2 GLEDITOR_ENABLE_VULKAN=1 \
+          GLEDITOR_CPP26_FORCE_FALLBACK=1 xudu gleditor_test xuzz_test zigzag_test
+        # Whole suites, not a filter: optional references now carry the
+        # manifold's slot lookup, page lookup and most engine finds, so the
+        # fallback path is exercised by nearly every test.
+        # Under Xvfb for the same reason as the test step above: these are
+        # SDL2 builds, and SDL2's offscreen driver cannot open a Vulkan window.
+        xvfb-run -a -s "-screen 0 1024x768x24" ./build/gleditor_test
+        xvfb-run -a -s "-screen 0 1024x768x24" ./build/xuzz_test
+        xvfb-run -a -s "-screen 0 1024x768x24" ./build/zigzag_test
+    # Render the sample document through each backend and require that they
+    # agree. A backend that silently stops drawing still exits zero, so the
+    # comparison -- not the exit code -- is what actually proves it works.
+    #
+    # Its last section runs the end-to-end suite, which needs xudu.
+    - name: backend parity
+      if: matrix.xanadu
+      run: xvfb-run -a -s "-screen 0 1024x768x24" ./tools/compare-backends.sh
+      env:
+        LIBGL_ALWAYS_SOFTWARE: "1"
+        GALLIUM_DRIVER: llvmpipe
+
+  # The network path, with the two peers on separate network stacks. Its own
+  # job because it needs root and packages the build jobs do not, and because a
+  # flake in a network test should not be able to obscure whether the code
+  # compiles.
+  swarm:
+    runs-on: ubuntu-26.04
+    steps:
+    - uses: actions/checkout@v7
+      with:
+        submodules: recursive
+    - name: install dependencies
+      run: |
+        sudo apt-get update -q
+        sudo apt-get install -y -q --no-install-recommends \
+          libglm-dev libfreetype-dev libharfbuzz-dev \
+          libfribidi-dev libunibreak-dev libfontconfig-dev \
+          libsdl2-dev libsdl2-image-dev \
+          libgl-dev libgmock-dev pkg-config \
+          libpoppler-dev libpoppler-cpp-dev libpoppler-private-dev \
+          libmagic-dev libvlc-dev libzstd-dev libzmq3-dev libblake3-dev \
+          libngtcp2-dev libngtcp2-crypto-ossl-dev \
+          libtorrent-rasterbar-dev libcurl4-gnutls-dev libsqlite3-dev \
+          libgmime-3.0-dev libetpan-dev libssl-dev liblmdb-dev libspdlog-dev iproute2
+    - name: build
+      run: make -j$(nproc) GLEDITOR_SDL=2 xuzz_test xudu-swarm-peer
+    # Fails rather than skips if libtorrent went missing: this job exists to
+    # exercise the swarm, so a silent skip would be the failure it is meant to
+    # catch.
+    - name: check the swarm was compiled in
+      run: |
+        ./build/xuzz_test --gtest_filter=SwarmTest.* --gtest_list_tests > /dev/null
+        pkg-config --exists libtorrent-rasterbar
+    - name: swarm tests across network namespaces
+      run: sudo tools/swarm-netns-test.sh
