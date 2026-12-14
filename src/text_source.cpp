@@ -22,12 +22,17 @@
 // unstable API -- and the installed core is already at soversion 162, so
 // this interface churns; an owner who upgrades poppler should expect to fix
 // this file.
+// These headers come in through -I, not -isystem, so -Werror applies to them;
+// older releases (poppler 24.02 on Ubuntu 24.04) leave parameters unused there.
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Wunused-parameter"
 #include <GfxState.h>
 #include <Object.h>
 #include <OutputDev.h>
 #include <PDFDoc.h>
 #include <Stream.h>
 #include <goo/GooString.h>
+#pragma GCC diagnostic pop
 #include <poppler-version.h>
 
 #ifdef GLEDITOR_HAVE_SDL_IMAGE
