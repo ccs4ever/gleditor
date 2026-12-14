@@ -735,6 +735,25 @@ struct Context::Impl : std::enable_shared_from_this<Context::Impl> {
     return usage;
   }
 
+  /// Puts the owner's limits back when the code between arm() and restore()
+  /// throws, as a cell-ceiling or fuel stop in C++ minting does: without it
+  /// the call's ceiling stays armed and every later mint of the context
+  /// meets it (§7.8).
+  struct Unwind {
+    Impl &impl;
+    const Armed &armed;
+    Entry *scope;
+    int pending{std::uncaught_exceptions()};
+    Unwind(Impl &owner, const Armed &limits, Entry *entry) noexcept
+        : impl(owner), armed(limits), scope(entry) {}
+    Unwind(const Unwind &)            = delete;
+    Unwind &operator=(const Unwind &) = delete;
+    ~Unwind() {
+      if (std::uncaught_exceptions() > pending)
+        impl.restore(armed, impl.sample(armed, 0), scope);
+    }
+  };
+
   void restore(const Armed &armed, const Usage &usage, Entry *scope) {
     arena().setCellCeiling(armed.ceiling);
     arena().setScratchLimit(armed.scratchLimit);
@@ -2220,6 +2239,7 @@ Context::instantiate(const ModuleSetHandle set, const ModuleId &module,
     const auto pin = impl.arena().cellCount();
     std::unordered_map<ModuleId, std::shared_ptr<InstanceBody>> made;
     std::vector<ModuleId> visiting;
+    const Impl::Unwind unwind{impl, armed, nullptr};
     auto body = impl.instantiateBody(*snapshot, found->second, made, visiting);
     const auto used = impl.sample(armed, 0);
     impl.restore(armed, used, nullptr);
@@ -2324,6 +2344,10 @@ Result<void> Context::unload(const InstanceHandle instance) noexcept {
           *other->root == rootBits)
         impl.retire(index, SlotEnd::Expired);
     impl.retire(unpackHandle(rootBits).slot, SlotEnd::Expired);
+    // The stack is empty here, and the context collects whenever it is
+    // empty past the trigger (§7.14): without this, a host that only
+    // instantiates and unloads never reaches a collection.
+    impl.maybeCollect(false);
     return {};
   });
 }
@@ -2583,7 +2607,8 @@ Result<CellHandle> Context::makeScalar(CallScope &scope,
     if (impl.stack.back().serial != scope.serial_)
       return std::unexpected(
           fault(FaultKind::NotInnermost, "an entry sits above the scope"));
-    auto armed      = impl.arm(BudgetLimit{}, &impl.stack.back());
+    auto armed = impl.arm(BudgetLimit{}, &impl.stack.back());
+    const Impl::Unwind unwind{impl, armed, &impl.stack.back()};
     auto cell       = impl.mintValue(value);
     const auto used = impl.sample(armed, 0);
     impl.restore(armed, used, &impl.stack.back());
@@ -2599,7 +2624,8 @@ Result<CellHandle> Context::makeScalar(const Value &value) noexcept {
       return std::unexpected(std::move(*refusal));
     if (auto refusal = impl.openScopeRefusal("makeScalar"))
       return std::unexpected(std::move(*refusal));
-    auto armed      = impl.arm(BudgetLimit{}, nullptr);
+    auto armed = impl.arm(BudgetLimit{}, nullptr);
+    const Impl::Unwind unwind{impl, armed, nullptr};
     auto cell       = impl.mintValue(value);
     const auto used = impl.sample(armed, 0);
     impl.restore(armed, used, nullptr);
@@ -3223,7 +3249,8 @@ Result<OwnedValue> Context::readExport(CallScope &scope,
       if (!value) return impl.own(Absent{});
       return impl.fromCellValue(*value, scope.serial_);
     }
-    auto armed    = impl.arm(BudgetLimit{}, &impl.stack.back());
+    auto armed = impl.arm(BudgetLimit{}, &impl.stack.back());
+    const Impl::Unwind unwind{impl, armed, &impl.stack.back()};
     auto imported = importCells(impl.core(), impl.arena(), nullptr,
                                 {.order           = *tree,
                                  .dimensions      = dimensions,
@@ -3764,6 +3791,7 @@ Result<ModuleHandle> ModuleBuilder::finish(Context &context,
     CellRef module = built->module;
     std::vector<CellRef> cells;
     auto armed = impl.arm(BudgetLimit{}, nullptr);
+    const Context::Impl::Unwind unwind{impl, armed, nullptr};
     if (&source.arena() == &impl.arena()) {
       cells = closure->copySet;
     } else {
@@ -3865,7 +3893,8 @@ Context::verifyAndLink(const PackageView &package,
       return ContextAccess::handle<ModuleHandle>(*bits);
     }
 
-    auto armed    = impl.arm(BudgetLimit{}, nullptr);
+    auto armed = impl.arm(BudgetLimit{}, nullptr);
+    const Impl::Unwind unwind{impl, armed, nullptr};
     auto imported = importCells(impl.core(), loaded->manifold, *loaded->reader,
                                 {.order           = closure.copySet,
                                  .dimensions      = loaded->dimensions,

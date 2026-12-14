@@ -121,10 +121,11 @@ struct LibraryImportRefusal {
   std::optional<CellRef> target;
 };
 
-/// The routines call() runs natively instead of through their bindings. The
-/// routine's identity is its cell, registered when the cell is minted (the
-/// shape of VortexVM::opcodeMap_); the name below is the label written on the
-/// cell for display and for people who read the arena, never read back.
+/// The routines runHostRoutine runs natively instead of through their
+/// bindings. The routine's identity is its cell, registered when the cell is
+/// minted (the shape of VortexVM::opcodeMap_); the name below is the label
+/// written on the cell for display and for people who read the arena, never
+/// read back.
 enum class RoutineKind : std::uint8_t {
   ArrayIota,
   ArrayTally,
@@ -661,9 +662,9 @@ public:
   goalResults(CellRef entryOp, std::optional<CellRef> outCell, CellRef haltOp);
 
   /// The operand cells bound for routine @p entryOp: the argument cells
-  /// call() writes, in contract order. Empty for an unregistered op.
+  /// Context::invoke writes, in contract order. Empty for an unregistered op.
   [[nodiscard]] std::span<const CellRef> routineInputs(CellRef entryOp) const;
-  /// Its result cells (what call() and goal drivers read back).
+  /// Its result cells (what Context::invoke and goal drivers read back).
   [[nodiscard]] std::span<const CellRef> routineOutputs(CellRef entryOp) const;
 
   // -- d.scan: the &subject/&pos scanning environment (spec section 6.1) ------
