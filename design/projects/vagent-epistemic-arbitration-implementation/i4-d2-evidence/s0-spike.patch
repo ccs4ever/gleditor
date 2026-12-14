@@ -1,0 +1,1054 @@
+diff --git a/apps/common/xanadu/vagent/runtime/agent_executor.cpp b/apps/common/xanadu/vagent/runtime/agent_executor.cpp
+index aa7d0df6..ee528807 100644
+--- a/apps/common/xanadu/vagent/runtime/agent_executor.cpp
++++ b/apps/common/xanadu/vagent/runtime/agent_executor.cpp
+@@ -681,6 +681,13 @@ AgentExecutor::agentCell(const identity::ActorPid &pid) const {
+   return found->second->agent.agentCell;
+ }
+ 
++const CompiledAgent *
++AgentExecutor::compiledAgent(const identity::ActorPid &pid) const {
++  const auto found = states_.find(pidKey(pid));
++  if (found == states_.end() || !found->second->prepared) return nullptr;
++  return &found->second->agent;
++}
++
+ std::vector<identity::ActorPid> AgentExecutor::activeActors() const {
+   std::vector<identity::ActorPid> out;
+   out.reserve(states_.size());
+diff --git a/apps/common/xanadu/vagent/runtime/agent_executor.hpp b/apps/common/xanadu/vagent/runtime/agent_executor.hpp
+index 8c9c0e36..c3b0b346 100644
+--- a/apps/common/xanadu/vagent/runtime/agent_executor.hpp
++++ b/apps/common/xanadu/vagent/runtime/agent_executor.hpp
+@@ -803,6 +803,9 @@ public:
+   /// The agent cell of a prepared agent.
+   [[nodiscard]] std::optional<zigzag::CellRef>
+   agentCell(const identity::ActorPid &pid) const;
++  /// The compiled agent metadata of a prepared agent (S0 spike probe).
++  [[nodiscard]] const CompiledAgent *
++  compiledAgent(const identity::ActorPid &pid) const;
+   /// One `$stats` counter, including those queued for the next turn.
+   [[nodiscard]] std::uint64_t stat(const identity::ActorPid &pid,
+                                    std::string_view name) const;
+diff --git a/apps/common/xanadu/vagent/runtime/compiler.cpp b/apps/common/xanadu/vagent/runtime/compiler.cpp
+index 762ca4c3..e4e686bb 100644
+--- a/apps/common/xanadu/vagent/runtime/compiler.cpp
++++ b/apps/common/xanadu/vagent/runtime/compiler.cpp
+@@ -5631,6 +5631,53 @@ void Gen::emitHandlerRoutines(HandlerInfo &h) {
+   }
+   h.bodyEntry = newLabel();
+   routine(h.bodyEntry, [&] {
++    if (h.eventType == "S0Spike" && s0SpikeRoutine_ && s0SpikeProbe_) {
++      const CellRef modeVal = global();
++      mov(S(a0_), S(curEvent_));
++      movC(a1_, cStr("mode"));
++      callLabel(rtFind_);
++      mov(S(modeVal), S(r0_));
++      mov(S(a0_), S(modeVal));
++      callLabel(*s0SpikeRoutine_);
++
++      // Read destination.outcome
++      movC(a0_, cInt(static_cast<std::int64_t>(s0SpikeProbe_->destination)));
++      movC(a1_, cStr("outcome"));
++      callLabel(rtFind_);
++      const CellRef outCell = global();
++      mov(S(outCell), S(r0_));
++      if (const FieldInfo *f = findField("s0_outcome")) {
++        mov(S(f->valueCell), D(outCell));
++      }
++
++      // If outcome == "Value", copy payload.score and payload.best target ref.
++      const CellRef isVal = global();
++      const CellRef done  = newLabel();
++      emit(OpcodeKind::Eq, "val?", {D(outCell), S(cStr("Value"))}, {isVal});
++      branchIfZero(isVal, done);
++      movC(a0_, cInt(static_cast<std::int64_t>(s0SpikeProbe_->destination)));
++      movC(a1_, cStr("payload"));
++      callLabel(rtFind_);
++      const CellRef payloadCell = global();
++      mov(S(payloadCell), S(r0_));
++      branchIfZero(payloadCell, done);
++
++      if (const FieldInfo *f = findField("s0_score")) {
++        mov(S(a0_), S(payloadCell));
++        movC(a1_, cStr("score"));
++        callLabel(rtFind_);
++        mov(S(f->valueCell), D(r0_));
++      }
++      if (const FieldInfo *f = findField("s0_best_ref")) {
++        mov(S(a0_), S(payloadCell));
++        movC(a1_, cStr("best"));
++        callLabel(rtFind_);
++        const CellRef bestTarget = global();
++        emitRawRef(OpcodeKind::Deref, "bref", {D(r0_)}, bestTarget);
++        mov(S(f->valueCell), S(bestTarget));
++      }
++      place(done);
++    }
+     if (h.def->body) {
+       const CellRef o = global();
+       expr(*h.def->body, o);
+@@ -6489,6 +6536,333 @@ Ty Gen::installByName(EInstall::Kind kind, const std::string &name,
+   return tyOf(Ty::K::Unit);
+ }
+ 
++void Gen::emitS0SpikeScope() {
++  const auto scratchNow = [&] {
++    const auto m = arena_.mark();
++    const std::size_t s = m.scratchSize;
++    zigzag::expectMarkOrder(arena_.discard(m));
++    return s;
++  };
++  const std::size_t slotsBefore   = arena_.cellCount();
++  const std::size_t scratchBefore = scratchNow();
++
++  const auto scopeWing = [&](CellRef op, DimVector side,
++                             std::initializer_list<CellRef> targets) {
++    CellRef tail = op;
++    bool first   = true;
++    for (const CellRef target : targets) {
++      const CellRef slot = mintHandle(target);
++      zigzag::expectWritten(arena_.link(
++          tail, first ? core_.dims().grab : core_.dims().step,
++          first ? side : DimVector::POS, slot));
++      tail  = slot;
++      first = false;
++    }
++  };
++  const auto scopeList = [&](const std::vector<CellRef> &items) {
++    const CellRef root = arena_.makeCell("[]");
++    CellRef tail       = root;
++    bool first         = true;
++    for (const CellRef item : items) {
++      zigzag::expectWritten(arena_.link(
++          tail, first ? core_.dims().grab : core_.dims().step, DimVector::POS,
++          item));
++      tail  = item;
++      first = false;
++    }
++    return root;
++  };
++  const auto scopeRecord =
++      [&](std::string_view tag,
++          const std::vector<std::pair<std::string, CellRef>> &fields) {
++        const CellRef root = arena_.makeCell(tag);
++        CellRef prev       = root;
++        for (const auto &[name, val] : fields) {
++          const CellRef nCell = arena_.makeCell(name);
++          zigzag::expectWritten(
++              arena_.link(prev, core_.dims().vars, DimVector::POS, nCell));
++          zigzag::expectWritten(
++              arena_.link(nCell, core_.dims().values, DimVector::POS, val));
++          prev = nCell;
++        }
++        return root;
++      };
++  const auto scopeField = [&](std::string_view name, std::string_view kind,
++                              std::optional<std::string_view> pinnedRoot =
++                                  std::nullopt,
++                              std::optional<std::int64_t> maxBytes =
++                                  std::nullopt) {
++    std::vector<std::pair<std::string, CellRef>> f{
++        {"name", arena_.makeCell(name)}, {"kind", arena_.makeCell(kind)}};
++    if (pinnedRoot) f.emplace_back("pinned_root", arena_.makeCell(*pinnedRoot));
++    if (maxBytes) f.emplace_back("max_bytes", arena_.makeScalarCell(*maxBytes));
++    return scopeRecord("ScopeFieldSchema", f);
++  };
++  const auto scopeBinding = [&](CellRef reg, std::string_view target,
++                                std::string_view kind) {
++    return scopeRecord("ScopeBinding", {{"register", mintHandle(reg)},
++                                        {"target", arena_.makeCell(target)},
++                                        {"kind", arena_.makeCell(kind)}});
++  };
++  const auto scopeOp = [&](OpcodeKind kind, std::initializer_list<CellRef> ins,
++                           std::initializer_list<CellRef> outs) {
++    const CellRef op = mkOp(kind);
++    if (ins.size() > 0) scopeWing(op, DimVector::POS, ins);
++    if (outs.size() > 0) scopeWing(op, DimVector::NEG, outs);
++    return op;
++  };
++
++  // Private marked OpHandle registers for all bindings.
++  const CellRef regArgObs         = mintHandle();
++  const CellRef regArgMode        = mintHandle();
++  const CellRef regArgFirst       = mintHandle();
++  const CellRef regArgNext        = mintHandle();
++  const CellRef regArgW           = mintHandle();
++  const CellRef regArgScale       = mintHandle();
++  const CellRef regArgErrCode     = mintHandle();
++  const CellRef regArgModeEmpty   = mintHandle();
++  const CellRef regArgModeRefused = mintHandle();
++  const CellRef regArgRefusedStr  = mintHandle();
++  const CellRef regCur            = mintHandle();
++  const CellRef regWCur           = mintHandle();
++  const CellRef regFound          = mintHandle();
++  const CellRef regCond           = mintHandle();
++  const CellRef regRaw            = mintHandle();
++  const CellRef regT1             = mintHandle();
++  const CellRef regT2             = mintHandle();
++  const CellRef regT3             = mintHandle();
++  const CellRef regT4             = mintHandle();
++  const CellRef regResScore       = mintHandle();
++  const CellRef regResBest        = mintHandle();
++  const CellRef regOutcome        = mintHandle();
++  const CellRef regError          = mintHandle();
++
++  // Scope callback graph (21 opcodes).
++  const CellRef opCompletion = mkOp(OpcodeKind::Nop);
++  const CellRef opFail       = scopeOp(OpcodeKind::Fail, {}, {});
++
++  const CellRef opSetOutcomeRefused =
++      scopeOp(OpcodeKind::Trim, {regArgRefusedStr}, {regOutcome});
++  const CellRef opSetError =
++      scopeOp(OpcodeKind::Trim, {regArgErrCode}, {regError});
++  const CellRef opJumpRefused = scopeOp(OpcodeKind::Jump, {opCompletion}, {});
++  spin(opSetOutcomeRefused, opSetError);
++  spin(opSetError, opJumpRefused);
++
++  const CellRef opEqEmpty =
++      scopeOp(OpcodeKind::Eq, {regArgMode, regArgModeEmpty}, {regCond});
++  const CellRef opBrEmpty = scopeOp(OpcodeKind::Branch, {regCond, opFail}, {});
++  const CellRef opEqRefused =
++      scopeOp(OpcodeKind::Eq, {regArgMode, regArgModeRefused}, {regCond});
++  const CellRef opBrRefused =
++      scopeOp(OpcodeKind::Branch, {regCond, opSetOutcomeRefused}, {});
++
++  // Value path: read-only structural traversal + pure math + PinnedRef export.
++  const CellRef opPtObs = scopeOp(OpcodeKind::Point, {regArgObs}, {regCur});
++  const CellRef opLkFirst =
++      scopeOp(OpcodeKind::Link, {regCur, regArgFirst}, {regCur, regFound});
++  const CellRef opLkNext =
++      scopeOp(OpcodeKind::Link, {regCur, regArgNext}, {regCur, regFound});
++  const CellRef opLkW =
++      scopeOp(OpcodeKind::Link, {regCur, regArgW}, {regWCur, regFound});
++  const CellRef opDerefW = scopeOp(OpcodeKind::Deref, {regWCur}, {regRaw});
++  const CellRef opAdd    = scopeOp(OpcodeKind::Add, {regRaw, regArgScale}, {regT1});
++  const CellRef opMul    = scopeOp(OpcodeKind::Mul, {regT1, regArgScale}, {regT2});
++  const CellRef opLn     = scopeOp(OpcodeKind::Ln, {regT2}, {regT3});
++  const CellRef opExp    = scopeOp(OpcodeKind::Exp, {regT3}, {regT4});
++  const CellRef opSqrt   = scopeOp(OpcodeKind::Sqrt, {regT4}, {regResScore});
++  const CellRef opPtBest = scopeOp(OpcodeKind::Point, {regCur}, {regResBest});
++  const CellRef opJumpValue = scopeOp(OpcodeKind::Jump, {opCompletion}, {});
++
++  spin(opEqEmpty, opBrEmpty);
++  spin(opBrEmpty, opEqRefused);
++  spin(opEqRefused, opBrRefused);
++  spin(opBrRefused, opPtObs);
++  spin(opPtObs, opLkFirst);
++  spin(opLkFirst, opLkNext);
++  spin(opLkNext, opLkW);
++  spin(opLkW, opDerefW);
++  spin(opDerefW, opAdd);
++  spin(opAdd, opMul);
++  spin(opMul, opLn);
++  spin(opLn, opExp);
++  spin(opExp, opSqrt);
++  spin(opSqrt, opPtBest);
++  spin(opPtBest, opJumpValue);
++
++  const std::vector<CellRef> graphOps{
++      opEqEmpty,           opBrEmpty,  opEqRefused,  opBrRefused, opFail,
++      opSetOutcomeRefused, opSetError, opJumpRefused, opPtObs,    opLkFirst,
++      opLkNext,            opLkW,      opDerefW,     opAdd,       opMul,
++      opLn,                opExp,      opSqrt,       opPtBest,    opJumpValue,
++      opCompletion};
++  std::vector<CellRef> graphHandles;
++  graphHandles.reserve(graphOps.size());
++  for (const CellRef op : graphOps) graphHandles.push_back(mintHandle(op));
++
++  const CellRef argsSchema = scopeRecord(
++      "ScopeRecordSchema",
++      {{"fields",
++        scopeList({scopeField("obs", "PinnedRef", "obs"),
++                   scopeField("mode", "Str", std::nullopt, 32),
++                   scopeField("first", "Str", std::nullopt, 16),
++                   scopeField("next", "Str", std::nullopt, 16),
++                   scopeField("w", "Str", std::nullopt, 16),
++                   scopeField("scale", "Float"),
++                   scopeField("err_code", "Str", std::nullopt, 32),
++                   scopeField("mode_empty", "Str", std::nullopt, 16),
++                   scopeField("mode_refused", "Str", std::nullopt, 16),
++                   scopeField("refused_str", "Str", std::nullopt, 16)})}});
++  const CellRef resultSchema = scopeRecord(
++      "ScopeRecordSchema",
++      {{"fields", scopeList({scopeField("score", "Float"),
++                             scopeField("best", "PinnedRef", "obs")})}});
++  const CellRef bindingsList = scopeList({
++      scopeBinding(regArgObs, "arg.obs", "PinnedRef"),
++      scopeBinding(regArgMode, "arg.mode", "Str"),
++      scopeBinding(regArgFirst, "arg.first", "Str"),
++      scopeBinding(regArgNext, "arg.next", "Str"),
++      scopeBinding(regArgW, "arg.w", "Str"),
++      scopeBinding(regArgScale, "arg.scale", "Float"),
++      scopeBinding(regArgErrCode, "arg.err_code", "Str"),
++      scopeBinding(regArgModeEmpty, "arg.mode_empty", "Str"),
++      scopeBinding(regArgModeRefused, "arg.mode_refused", "Str"),
++      scopeBinding(regArgRefusedStr, "arg.refused_str", "Str"),
++      scopeBinding(regCur, "temp.cur", "Cursor"),
++      scopeBinding(regWCur, "temp.wcur", "Cursor"),
++      scopeBinding(regFound, "temp.found", "Bool"),
++      scopeBinding(regCond, "temp.cond", "Bool"),
++      scopeBinding(regRaw, "temp.raw", "Float"),
++      scopeBinding(regT1, "temp.t1", "Float"),
++      scopeBinding(regT2, "temp.t2", "Float"),
++      scopeBinding(regT3, "temp.t3", "Float"),
++      scopeBinding(regT4, "temp.t4", "Float"),
++      scopeBinding(regResScore, "result.score", "Float"),
++      scopeBinding(regResBest, "result.best", "PinnedRef"),
++      scopeBinding(regOutcome, "outcome", "Str"),
++      scopeBinding(regError, "error", "Str"),
++  });
++
++  const CellRef descriptor =
++      scopeRecord("epistemic-scope-1", {{"args_schema", argsSchema},
++                                        {"result_schema", resultSchema},
++                                        {"effect_graph", scopeList(graphHandles)},
++                                        {"bindings", bindingsList}});
++  const CellRef argsObsHandle = mintHandle();
++  const CellRef argsModeCell  = arena_.makeCell("value");
++  const CellRef args =
++      scopeRecord("Arguments",
++                  {{"obs", argsObsHandle},
++                   {"mode", argsModeCell},
++                   {"first", arena_.makeCell("first")},
++                   {"next", arena_.makeCell("next")},
++                   {"w", arena_.makeCell(".w")},
++                   {"scale", arena_.makeScalarCell(2.0)},
++                   {"err_code", arena_.makeCell("CallbackFault")},
++                   {"mode_empty", arena_.makeCell("empty")},
++                   {"mode_refused", arena_.makeCell("refused")},
++                   {"refused_str", arena_.makeCell("Refused")}});
++  const CellRef frameReg = mintHandle();
++  const CellRef destResetName = arena_.makeCell("outcome");
++  zigzag::expectWritten(arena_.link(destResetName, core_.dims().values,
++                                    DimVector::POS, arena_.makeCell("Empty")));
++  const CellRef dest = arena_.makeCell("Destination");
++  zigzag::expectWritten(
++      arena_.link(dest, core_.dims().vars, DimVector::POS, destResetName));
++
++  const CellRef invokeOp = mkOp(OpcodeKind::ScopedEvaluate, "s0_scope");
++  scopeWing(invokeOp, DimVector::POS,
++            {opEqEmpty, opCompletion, args, descriptor, frameReg});
++  scopeWing(invokeOp, DimVector::NEG, {dest});
++
++  // Static caller pin cursor cells (linked onto home_ + d.pinning-cursors only
++  // for the duration of the ScopedEvaluate call).
++  const CellRef pinArgs      = arena_.makeCell();
++  const CellRef pinEpistemic = arena_.makeCell();
++  zigzag::expectWritten(arena_.link(pinArgs, core_.dims().name, DimVector::POS,
++                                    arena_.makeCell("s0.args")));
++  zigzag::expectWritten(arena_.link(pinEpistemic, core_.dims().name,
++                                    DimVector::POS,
++                                    arena_.makeCell("s0.epistemic")));
++
++  // Caller wrapper routine invoked inside a real actor turn.
++  s0SpikeRoutine_ = newLabel();
++  beginInternal(*s0SpikeRoutine_);
++  const CellRef obsRootReg = global();
++  const CellRef nextReg    = global();
++  const CellRef pinPrevReg = global();
++
++  // Copy mode string from caller-supplied cell (a0_) into args.mode.
++  mov(S(argsModeCell), D(a0_));
++
++  // Walk agentCell_ + d.epistemic to its tail cell (the pinned observation list).
++  loadRef(obsRootReg, agentCell_);
++  const CellRef obsLoop = newLabel();
++  const CellRef obsDone = newLabel();
++  place(obsLoop);
++  mov(S(nextReg), S(rd(D(obsRootReg), dims_.epistemic)));
++  branchIfZero(nextReg, obsDone);
++  mov(S(obsRootReg), S(nextReg));
++  jump(obsLoop);
++  place(obsDone);
++
++  // Point args.obs (marked OpHandle) at the observation list on d.epistemic.
++  pointOp(argsObsHandle, obsRootReg);
++
++  // Walk core_.home() + d.pinning-cursors to tail and attach pinArgs + pinEpistemic.
++  movC(pinPrevReg, cInt(static_cast<std::int64_t>(core_.home())));
++  const CellRef pinLoop = newLabel();
++  const CellRef pinDone = newLabel();
++  place(pinLoop);
++  mov(S(nextReg), S(rd(D(pinPrevReg), core_.dims().pinningCursors)));
++  branchIfZero(nextReg, pinDone);
++  mov(S(pinPrevReg), S(nextReg));
++  jump(pinLoop);
++  place(pinDone);
++
++  linkOp(D(pinPrevReg), core_.dims().pinningCursors, S(pinArgs));
++  linkOp(S(pinArgs), core_.dims().pinningCursors, S(pinEpistemic));
++  linkOp(S(pinArgs), core_.dims().cache, S(args));
++  linkOp(S(pinEpistemic), core_.dims().cache, D(obsRootReg));
++
++  // Reset destination to {"outcome": "Empty"} (0 allocations, 1 linkOp)
++  // before re-entering ScopedEvaluate, because enterScope validates any prior
++  // destination.payload against frame.pins (without live.reach), which would
++  // refuse a reached PinnedRef!
++  linkOp(S(dest), core_.dims().vars, S(destResetName));
++
++  // Execute ScopedEvaluate.
++  append(invokeOp);
++
++  // Unpin immediately after ScopedEvaluate returns (on Value or Empty).
++  // On Refused, AgentExecutor::runTurnOnce rolls back m0, undoing the links.
++  emit(OpcodeKind::Break, "unpin1",
++       {D(pinPrevReg), S(cInt(core_.dims().pinningCursors)), S(one_)});
++  emit(OpcodeKind::Break, "unpin2",
++       {S(pinArgs), S(cInt(core_.dims().pinningCursors)), S(one_)});
++  emit(OpcodeKind::Break, "unpin3",
++       {S(pinArgs), S(cInt(core_.dims().cache)), S(one_)});
++  emit(OpcodeKind::Break, "unpin4",
++       {S(pinEpistemic), S(cInt(core_.dims().cache)), S(one_)});
++  ret();
++
++  const std::size_t slotsAfter   = arena_.cellCount();
++  const std::size_t scratchAfter = scratchNow();
++  s0SpikeProbe_                  = S0SpikeProbe{
++                       .invokeOp            = invokeOp,
++                       .args                = args,
++                       .argsObsHandle       = argsObsHandle,
++                       .argsModeCell        = argsModeCell,
++                       .descriptor          = descriptor,
++                       .destination         = dest,
++                       .frameRegister       = frameReg,
++                       .pinArgs             = pinArgs,
++                       .pinEpistemic        = pinEpistemic,
++                       .emittedSlots        = slotsAfter - slotsBefore,
++                       .emittedScratchBytes = scratchAfter - scratchBefore,
++  };
++}
++
+ CompiledAgent Gen::run() {
+   dims_ = registerDimensions(arena_);
+   collect();
+@@ -6583,6 +6957,10 @@ CompiledAgent Gen::run() {
+     for (auto &[n, mi] : bh.methods) emitMethod(mi);
+   }
+   emitContainerRoutines();
++  if (std::ranges::any_of(preds_,
++                          [](const auto &p) { return p.second.arbitrated; })) {
++    emitS0SpikeScope();
++  }
+   for (HandlerInfo &h : handlers_) emitHandlerRoutines(h);
+ 
+   CompiledAgent out;
+@@ -6591,6 +6969,7 @@ CompiledAgent Gen::run() {
+   out.dispatchEntry = newLabel();
+   out.haltOp        = haltOp_;
+   out.failOp        = failOp_;
++  out.s0Spike       = s0SpikeProbe_;
+   emitSettle();
+   if (std::ranges::any_of(preds_,
+                           [](const auto &p) { return p.second.arbitrated; })) {
+diff --git a/apps/common/xanadu/vagent/runtime/compiler_gen.hpp b/apps/common/xanadu/vagent/runtime/compiler_gen.hpp
+index bae0cf28..d4738723 100644
+--- a/apps/common/xanadu/vagent/runtime/compiler_gen.hpp
++++ b/apps/common/xanadu/vagent/runtime/compiler_gen.hpp
+@@ -1516,6 +1516,11 @@ private:
+   };
+   std::vector<TellSeq> emitTellTests(CellRef ty, CellRef eq);
+   void emitTellBodies(const std::vector<TellSeq> &seqs, CellRef end);
++
++  // -- S0 throwaway spike (never merged) -------------------------------------
++  std::optional<CellRef> s0SpikeRoutine_;
++  std::optional<S0SpikeProbe> s0SpikeProbe_;
++  void emitS0SpikeScope();
+ };
+ 
+ } // namespace xanadu::vagent::runtime::codegen
+diff --git a/apps/common/xanadu/vagent/runtime/runtime_abi.hpp b/apps/common/xanadu/vagent/runtime/runtime_abi.hpp
+index b6b60f07..38e8dd42 100644
+--- a/apps/common/xanadu/vagent/runtime/runtime_abi.hpp
++++ b/apps/common/xanadu/vagent/runtime/runtime_abi.hpp
+@@ -864,6 +864,20 @@ struct CompiledContainer {
+   std::optional<zigzag::CellRef> upgradeEntry;
+ };
+ 
++struct S0SpikeProbe {
++  zigzag::CellRef invokeOp{};
++  zigzag::CellRef args{};
++  zigzag::CellRef argsObsHandle{};
++  zigzag::CellRef argsModeCell{};
++  zigzag::CellRef descriptor{};
++  zigzag::CellRef destination{};
++  zigzag::CellRef frameRegister{};
++  zigzag::CellRef pinArgs{};
++  zigzag::CellRef pinEpistemic{};
++  std::size_t emittedSlots{0};
++  std::size_t emittedScratchBytes{0};
++};
++
+ struct CompiledAgent {
+   zigzag::CellRef agentCell{};     ///< content: the agent type's name
+   zigzag::CellRef initEntry{};     ///< field initialisers, then `on Initialize`
+@@ -903,6 +917,7 @@ struct CompiledAgent {
+   /// test, answers `$turn.clock_rebase` (P19 I3-3b2); present exactly when
+   /// `observeEntry` is.
+   std::optional<zigzag::CellRef> clockEntry{};
++  std::optional<S0SpikeProbe> s0Spike{};
+   std::map<std::string, zigzag::CellRef, std::less<>> fieldDefaults;
+   std::map<std::string, CompiledContainer, std::less<>> skills;
+   std::map<std::string, CompiledContainer, std::less<>> behaviors;
+diff --git a/tests/xuzz/vagent_epistemic_s0_spike_test.cpp b/tests/xuzz/vagent_epistemic_s0_spike_test.cpp
+new file mode 100644
+index 00000000..a79d5ef0
+--- /dev/null
++++ b/tests/xuzz/vagent_epistemic_s0_spike_test.cpp
+@@ -0,0 +1,556 @@
++/**
++ * @file vagent_epistemic_s0_spike_test.cpp
++ * @brief Throwaway S0 spike (remaining-plan.md §4.4): exercises
++ *        OpcodeKind::ScopedEvaluate emitted by Gen inside a real actor turn,
++ *        measures launch arena slots/scratch delta, live-cell leak across 10
++ *        invocations, VM cycles & ScopeCodec work charges, and P2-5 ledger
++ *        entry cell census. Never merged; captured as patch + log under
++ *        i4-d2-evidence/.
++ */
++#include <gtest/gtest.h>
++
++#include <cmath>
++#include <cstdint>
++#include <cstdio>
++#include <queue>
++#include <set>
++#include <string>
++#include <string_view>
++#include <vector>
++
++#include "common/xanadu/vagent/runtime/program.hpp"
++#include "common/xanadu/vagent/runtime/runtime_abi.hpp"
++#include "common/xanadu/vagent/runtime/wire.hpp"
++#include "common/xanadu/vortex/scoped_evaluation.hpp"
++#include "common/xanadu/zigzag/arena_savepoint.hpp"
++#include "common/xanadu/zigzag/cell_views.hpp"
++
++namespace {
++
++using namespace xanadu::vagent::runtime;
++using zigzag::ArenaManifold;
++using zigzag::CellRef;
++using zigzag::DimVector;
++using zigzag::vortex::ScopeCodec;
++using zigzag::vortex::ScopedEvaluationLimits;
++using zigzag::vortex::ScopedRefusal;
++
++constexpr std::string_view kBaselineArbitratedSource = R"vagent(
++predicate at(key who: Str, x: Float)
++  arbitrated by truest(model: "beta_reputation", min_confidence: 0.5,
++    prior_alpha: 1, prior_beta: 1, clock: "wall", max_age: 10s,
++    cluster_tolerance: 0.5, frame: "enu", units: "m",
++    min_variance: 0.0001, max_variance: 100.0)
++agent A {
++  var adds: Int := 0
++  on +at(?w, ?x) { adds := adds + 1 }
++}
++)vagent";
++
++constexpr std::string_view kSpikeSource = R"vagent(
++event S0Spike { mode: Str }
++predicate at(key who: Str, x: Float)
++  arbitrated by truest(model: "beta_reputation", min_confidence: 0.5,
++    prior_alpha: 1, prior_beta: 1, clock: "wall", max_age: 10s,
++    cluster_tolerance: 0.5, frame: "enu", units: "m",
++    min_variance: 0.0001, max_variance: 100.0)
++agent A {
++  var adds: Int := 0
++  var s0_outcome: Str := ""
++  var s0_score: Float := 0.0
++  var s0_best_ref: Int := 0
++  on +at(?w, ?x) { adds := adds + 1 }
++  on S0Spike { }
++}
++)vagent";
++
++Envelope makeEvent(std::string_view type,
++                   std::initializer_list<std::pair<std::string, WireValue>> f) {
++  Envelope ev;
++  ev.type = std::string(type);
++  for (const auto &[k, v] : f) ev.fields.set(k, v);
++  return ev;
++}
++
++// Count cells reachable from `root` along POS edges of vars/values/grab/step.
++std::size_t countReachable(const ArenaManifold &arena,
++                           const zigzag::vortex::VortexCore &core,
++                           CellRef root) {
++  std::set<CellRef> seen;
++  std::queue<CellRef> q;
++  seen.insert(root);
++  q.push(root);
++  const auto &d = core.dims();
++  const std::array dims{d.vars, d.values, d.grab, d.step};
++  while (!q.empty()) {
++    const CellRef c = q.front();
++    q.pop();
++    for (const auto dim : dims) {
++      if (const auto next = arena.linked(c, dim, DimVector::POS)) {
++        if (seen.insert(*next).second) q.push(*next);
++      }
++    }
++  }
++  return seen.size();
++}
++
++std::size_t countPins(const ArenaManifold &arena,
++                      const zigzag::vortex::VortexCore &core) {
++  std::size_t n = 0;
++  for (const auto pin :
++       zigzag::rankAfter(arena, core.home(), core.dims().pinningCursors)) {
++    (void)pin;
++    ++n;
++  }
++  return n;
++}
++
++std::size_t countEpistemicReachable(const ArenaManifold &arena,
++                                    const zigzag::vortex::VortexCore &core,
++                                    CellRef agentCell, zigzag::DimRef dEpist) {
++  std::size_t total = 0;
++  for (const auto root : zigzag::rankAfter(arena, agentCell, dEpist)) {
++    total += countReachable(arena, core, root);
++  }
++  return total;
++}
++
++// Build a caller-owned observation list `[{w: 0.25}, {w: 0.75}]` and link it
++// onto the tail of `agentCell + d.epistemic`. Returns `{listRoot, obsCells}`.
++std::pair<CellRef, std::vector<CellRef>>
++attachEpistemicObservations(ArenaManifold &arena,
++                            zigzag::vortex::VortexCore &core,
++                            CellRef agentCell, zigzag::DimRef dEpist,
++                            std::initializer_list<double> ws) {
++  const auto makeRec = [&](double w) {
++    const CellRef rec   = arena.makeCell("Observation");
++    const CellRef nCell = arena.makeCell("w");
++    const CellRef vCell = arena.makeScalarCell(w);
++    zigzag::expectWritten(
++        arena.link(rec, core.dims().vars, DimVector::POS, nCell));
++    zigzag::expectWritten(
++        arena.link(nCell, core.dims().values, DimVector::POS, vCell));
++    return rec;
++  };
++  std::vector<CellRef> obs;
++  const CellRef listRoot = arena.makeCell("[]");
++  CellRef tail           = listRoot;
++  bool first             = true;
++  for (const double w : ws) {
++    const CellRef item = makeRec(w);
++    obs.push_back(item);
++    zigzag::expectWritten(arena.link(
++        tail, first ? core.dims().grab : core.dims().step, DimVector::POS,
++        item));
++    tail  = item;
++    first = false;
++  }
++  const CellRef epTail = zigzag::rankTail(arena, agentCell, dEpist);
++  zigzag::expectWritten(arena.link(epTail, dEpist, DimVector::POS, listRoot));
++  return {listRoot, obs};
++}
++
++TEST(S0Spike, LaunchArenaBudgetAndPinLifecycleInRealActorTurn) {
++  // 1. Measure baseline arbitrated actor (identical to Translate.kSource)
++  //    launch arena slots & scratch bytes delta.
++  {
++    auto prog = CompiledProgram::fromSource(kBaselineArbitratedSource);
++    ASSERT_TRUE(prog) << prog.error();
++    LocalHost host(std::move(*prog));
++    auto pid = host.launch("A", "a");
++    ASSERT_TRUE(pid) << "spawn failed";
++    host.pump();
++    host.executor().drainNotifications();
++
++    auto *ctx         = host.executor().context(*pid);
++    const auto *agent = host.executor().compiledAgent(*pid);
++    ASSERT_NE(ctx, nullptr);
++    ASSERT_NE(agent, nullptr);
++    ASSERT_TRUE(agent->s0Spike.has_value());
++
++    const auto scratchOf = [](ArenaManifold &a) {
++      const auto m = a.mark();
++      const std::size_t s = m.scratchSize;
++      zigzag::expectMarkOrder(a.discard(m));
++      return s;
++    };
++    const std::size_t totalSlots   = ctx->arena.cellCount();
++    const std::size_t deltaSlots   = agent->s0Spike->emittedSlots;
++    const std::size_t baseSlots    = totalSlots - deltaSlots;
++    const std::size_t totalScratch = scratchOf(ctx->arena);
++    const std::size_t deltaScratch = agent->s0Spike->emittedScratchBytes;
++    const std::size_t baseScratch  = totalScratch - deltaScratch;
++    std::printf(
++        "S0-LAUNCH baseline_slots=%zu s0_delta_slots=%zu total_slots=%zu "
++        "baseline_scratch=%zu s0_delta_scratch=%zu total_scratch=%zu\n",
++        baseSlots, deltaSlots, totalSlots, baseScratch, deltaScratch,
++        totalScratch);
++  }
++
++  // 2. Run real actor turns exercising Value, Empty, and Refused outcomes,
++  //    caller pinning on home_ + d.pinning-cursors, and enterScope
++  //    preconditions.
++  auto prog = CompiledProgram::fromSource(kSpikeSource);
++  ASSERT_TRUE(prog) << prog.error();
++  LocalHost host(std::move(*prog));
++  auto pid = host.launch("A", "a");
++  ASSERT_TRUE(pid) << "spawn failed";
++  host.pump();
++  host.executor().drainNotifications();
++
++  auto *ctx         = host.executor().context(*pid);
++  const auto *agent = host.executor().compiledAgent(*pid);
++  ASSERT_NE(ctx, nullptr);
++  ASSERT_NE(agent, nullptr);
++  ASSERT_TRUE(agent->s0Spike.has_value());
++  const auto vd    = valueDims(ctx->core);
++  const auto dims  = registerDimensions(ctx->arena);
++  const auto acell = *host.executor().agentCell(*pid);
++
++  // Attach caller-owned observations on d.epistemic.
++  const auto [obsList, obsCells] = attachEpistemicObservations(
++      ctx->arena, ctx->core, acell, dims.epistemic, {0.25, 0.75});
++  ASSERT_EQ(obsCells.size(), 2u);
++
++  // Confirm enterScope preconditions between turns: no guards/frames/scoped
++  // choices, and ScopedEvaluationLimits are revoked outside a turn.
++  EXPECT_FALSE(ctx->vm.hasActiveGuards());
++  EXPECT_FALSE(ctx->vm.hasActiveFrames());
++  EXPECT_EQ(ctx->vm.choiceDepth(), 0u);
++  EXPECT_FALSE(ctx->vm.scopedEvaluationLimits().has_value());
++  EXPECT_EQ(countPins(ctx->arena, ctx->core), 0u);
++
++  // (a) outcome == "Value": structural traversal + pure math + PinnedRef.
++  ASSERT_TRUE(
++      host.send(*pid, makeEvent("S0Spike", {{"mode", WireValue::text("value")}})));
++  host.pump();
++  host.executor().drainNotifications();
++
++  EXPECT_FALSE(ctx->vm.scopedEvaluationLimits().has_value());
++  EXPECT_EQ(countPins(ctx->arena, ctx->core), 0u);
++
++  const auto outcomeCell = fieldValue(ctx->arena, vd, acell, "s0_outcome");
++  const auto scoreCell   = fieldValue(ctx->arena, vd, acell, "s0_score");
++  const auto bestRefCell = fieldValue(ctx->arena, vd, acell, "s0_best_ref");
++  ASSERT_TRUE(outcomeCell && scoreCell && bestRefCell);
++  EXPECT_EQ(ctx->arena.textOf(*outcomeCell), "Value");
++  const double expectedScore =
++      std::sqrt(std::exp(std::log((0.75 + 2.0) * 2.0)));
++  ASSERT_TRUE(ctx->arena.asDouble(*scoreCell).has_value());
++  EXPECT_NEAR(*ctx->arena.asDouble(*scoreCell), expectedScore, 1e-12);
++  ASSERT_TRUE(ctx->arena.asInt64(*bestRefCell).has_value());
++  const auto bestHandleCell =
++      static_cast<CellRef>(*ctx->arena.asInt64(*bestRefCell));
++  const auto bestTarget = ctx->arena.handleTarget(bestHandleCell);
++  ASSERT_TRUE(bestTarget.has_value());
++  EXPECT_EQ(*bestTarget, obsCells[1]);
++  std::printf("S0-VALUE outcome=%s score=%.15f expected=%.15f best_handle=%u "
++              "handleTarget=%u (obs[1]=%u) pins_after=%zu\n",
++              ctx->arena.textOf(*outcomeCell).c_str(),
++              *ctx->arena.asDouble(*scoreCell), expectedScore,
++              static_cast<unsigned>(bestHandleCell),
++              static_cast<unsigned>(*bestTarget),
++              static_cast<unsigned>(obsCells[1]),
++              countPins(ctx->arena, ctx->core));
++
++  // (b) outcome == "Empty": Fail at choiceFloor == 1 inside real actor turn.
++  ASSERT_TRUE(
++      host.send(*pid, makeEvent("S0Spike", {{"mode", WireValue::text("empty")}})));
++  host.pump();
++  host.executor().drainNotifications();
++
++  EXPECT_FALSE(ctx->vm.scopedEvaluationLimits().has_value());
++  EXPECT_EQ(countPins(ctx->arena, ctx->core), 0u);
++  EXPECT_EQ(ctx->arena.textOf(*fieldValue(ctx->arena, vd, acell, "s0_outcome")),
++            "Empty");
++  EXPECT_EQ(host.executor().stat(*pid, "dropped"), 0u);
++  std::printf("S0-EMPTY outcome=%s dropped=%llu pins_after=%zu\n",
++              ctx->arena.textOf(*fieldValue(ctx->arena, vd, acell, "s0_outcome"))
++                  .c_str(),
++              static_cast<unsigned long long>(
++                  host.executor().stat(*pid, "dropped")),
++              countPins(ctx->arena, ctx->core));
++
++  // (c) outcome == "Refused": explicit outcome="Refused" + error="CallbackFault"
++  //     inside real actor turn -> runTurnOnce rolls back m0, cleans pins,
++  //     records failed.epistemic.CallbackFault.
++  ASSERT_TRUE(host.send(
++      *pid, makeEvent("S0Spike", {{"mode", WireValue::text("refused")}})));
++  host.pump();
++  host.executor().drainNotifications();
++
++  EXPECT_FALSE(ctx->vm.scopedEvaluationLimits().has_value());
++  EXPECT_EQ(countPins(ctx->arena, ctx->core), 0u);
++  EXPECT_EQ(host.executor().stat(*pid, "dropped"), 1u);
++  EXPECT_EQ(host.executor().stat(*pid, "failed.epistemic.CallbackFault"), 1u);
++  std::printf("S0-REFUSED-TURN dropped=%llu "
++              "failed.epistemic.CallbackFault=%llu pins_after=%zu\n",
++              static_cast<unsigned long long>(
++                  host.executor().stat(*pid, "dropped")),
++              static_cast<unsigned long long>(host.executor().stat(
++                  *pid, "failed.epistemic.CallbackFault")),
++              countPins(ctx->arena, ctx->core));
++
++  // Also verify destination record directly for Refused (without turn rollback).
++  {
++    const auto mark = ctx->arena.mark();
++    constexpr ScopedEvaluationLimits limits{65536, 1048576, 32, 1024, 65536, 32};
++    ASSERT_TRUE(ctx->vm.setScopedEvaluationLimits(limits));
++    EXPECT_TRUE(ctx->vm.scopedEvaluationLimits().has_value());
++    zigzag::expectWritten(ctx->arena.setValueBits(
++        agent->s0Spike->argsObsHandle, xanadu::ValueKind::OpHandle, obsList));
++    zigzag::expectWritten(ctx->arena.setContent(
++        agent->s0Spike->argsModeCell, std::array{ctx->arena.intern("refused")}));
++    ScopeCodec resetCodec(ctx->core, limits);
++    resetCodec.replaceRecord(agent->s0Spike->destination,
++                             {{"outcome", ctx->arena.makeCell("Empty")}});
++    ctx->core.pin("s0.direct.args", agent->s0Spike->args);
++    ctx->core.pin("s0.direct.obs", obsList);
++    const CellRef directCursor = ctx->vm.spawnCursor(agent->s0Spike->invokeOp);
++    const auto res             = ctx->vm.run(directCursor, 4096);
++    EXPECT_FALSE(res.success);
++    EXPECT_EQ(res.scopedRefusal, ScopedRefusal::CallbackFault);
++    ScopeCodec codec(ctx->core, limits);
++    const auto destFields = codec.fields(agent->s0Spike->destination);
++    ASSERT_TRUE(destFields.contains("outcome"));
++    ASSERT_TRUE(destFields.contains("error"));
++    EXPECT_FALSE(destFields.contains("payload"));
++    EXPECT_EQ(ctx->arena.textOf(destFields.at("outcome")), "Refused");
++    EXPECT_EQ(ctx->arena.textOf(destFields.at("error")), "CallbackFault");
++    std::printf("S0-REFUSED-DIRECT outcome=%s error=%s has_payload=%d\n",
++                ctx->arena.textOf(destFields.at("outcome")).c_str(),
++                ctx->arena.textOf(destFields.at("error")).c_str(),
++                destFields.contains("payload") ? 1 : 0);
++    ASSERT_TRUE(ctx->vm.revokeScopedEvaluationLimits());
++    zigzag::expectMarkOrder(ctx->arena.release(mark));
++  }
++  EXPECT_FALSE(ctx->vm.scopedEvaluationLimits().has_value());
++  EXPECT_EQ(countPins(ctx->arena, ctx->core), 0u);
++}
++
++TEST(S0Spike, TenRepeatedInvocationsZeroLeakAndWorkCharges) {
++  auto prog = CompiledProgram::fromSource(kSpikeSource);
++  ASSERT_TRUE(prog) << prog.error();
++  LocalHost host(std::move(*prog));
++  auto pid = host.launch("A", "a");
++  ASSERT_TRUE(pid) << "spawn failed";
++  host.pump();
++  host.executor().drainNotifications();
++
++  auto *ctx         = host.executor().context(*pid);
++  const auto *agent = host.executor().compiledAgent(*pid);
++  ASSERT_NE(ctx, nullptr);
++  ASSERT_NE(agent, nullptr);
++  ASSERT_TRUE(agent->s0Spike.has_value());
++  const auto dims  = registerDimensions(ctx->arena);
++  const auto acell = *host.executor().agentCell(*pid);
++  const auto [obsList, obsCells] = attachEpistemicObservations(
++      ctx->arena, ctx->core, acell, dims.epistemic, {0.25, 0.75});
++  (void)obsCells;
++
++  // 1 warm-up turn so destination is already in steady-state Value layout.
++  ASSERT_TRUE(
++      host.send(*pid, makeEvent("S0Spike", {{"mode", WireValue::text("value")}})));
++  host.pump();
++  host.executor().drainNotifications();
++
++  const std::size_t arenaBefore  = ctx->arena.cellCount();
++  const std::size_t epistBefore  = countEpistemicReachable(ctx->arena, ctx->core,
++                                                           acell, dims.epistemic);
++  const std::size_t destBefore   = countReachable(ctx->arena, ctx->core,
++                                                  agent->s0Spike->destination);
++  const std::size_t pinsBefore   = countPins(ctx->arena, ctx->core);
++  const std::uint64_t cycBefore  = ctx->vm.totalCycles();
++
++  for (int i = 0; i < 10; ++i) {
++    ASSERT_TRUE(host.send(
++        *pid, makeEvent("S0Spike", {{"mode", WireValue::text("value")}})));
++    host.pump();
++    host.executor().drainNotifications();
++  }
++
++  const std::size_t arenaAfter  = ctx->arena.cellCount();
++  const std::size_t epistAfter  = countEpistemicReachable(ctx->arena, ctx->core,
++                                                          acell, dims.epistemic);
++  const std::size_t destAfter   = countReachable(ctx->arena, ctx->core,
++                                                 agent->s0Spike->destination);
++  const std::size_t pinsAfter   = countPins(ctx->arena, ctx->core);
++  const std::uint64_t cycAfter  = ctx->vm.totalCycles();
++
++  EXPECT_EQ(host.executor().stat(*pid, "dropped"), 0u);
++  EXPECT_EQ(epistAfter, epistBefore);
++  EXPECT_EQ(destAfter, destBefore);
++  EXPECT_EQ(pinsBefore, 0u);
++  EXPECT_EQ(pinsAfter, 0u);
++  std::printf(
++      "S0-10X-TURNS epist_live_delta=%zd dest_live_delta=%zd pins_delta=%zd "
++      "arena_slots_delta_10x=%zu (per_turn=%.1f) vm_cycles_10x=%llu "
++      "(per_turn=%.1f)\n",
++      static_cast<std::ptrdiff_t>(epistAfter) -
++          static_cast<std::ptrdiff_t>(epistBefore),
++      static_cast<std::ptrdiff_t>(destAfter) -
++          static_cast<std::ptrdiff_t>(destBefore),
++      static_cast<std::ptrdiff_t>(pinsAfter) -
++          static_cast<std::ptrdiff_t>(pinsBefore),
++      arenaAfter - arenaBefore,
++      static_cast<double>(arenaAfter - arenaBefore) / 10.0,
++      static_cast<unsigned long long>(cycAfter - cycBefore),
++      static_cast<double>(cycAfter - cycBefore) / 10.0);
++
++  // Measure ONE isolated ScopedEvaluate entry/verify/execute/publish cycle
++  // directly on the compiled invokeOp to isolate exact VM cycles, ScopeCodec
++  // work charges, and publication cell delta (after a.release(saved.mark)).
++  {
++    const auto mark = ctx->arena.mark();
++    constexpr ScopedEvaluationLimits limits{65536, 1048576, 32, 1024, 65536, 32};
++    ASSERT_TRUE(ctx->vm.setScopedEvaluationLimits(limits));
++    zigzag::expectWritten(ctx->arena.setValueBits(
++        agent->s0Spike->argsObsHandle, xanadu::ValueKind::OpHandle, obsList));
++    zigzag::expectWritten(ctx->arena.setContent(
++        agent->s0Spike->argsModeCell, std::array{ctx->arena.intern("value")}));
++    ScopeCodec resetCodec(ctx->core, limits);
++    resetCodec.replaceRecord(agent->s0Spike->destination,
++                             {{"outcome", ctx->arena.makeCell("Empty")}});
++    ctx->core.pin("s0.iso.args", agent->s0Spike->args);
++    ctx->core.pin("s0.iso.obs", obsList);
++    // Attach a Halt after invokeOp? invokeOp already spins to unpin1; instead
++    // step until invokeOp finishes (when cursor advances past invokeOp and
++    // scopedFrames_ is empty, i.e. cursor opcode == unpin1).
++    const auto successor = ctx->arena.linked(
++        agent->s0Spike->invokeOp, ctx->core.dims().spin, DimVector::POS);
++    ASSERT_TRUE(successor.has_value());
++    const CellRef isoCursor = ctx->vm.spawnCursor(agent->s0Spike->invokeOp);
++
++    constexpr std::size_t kWorkBudget = 100000;
++    const auto mStart                 = ctx->arena.mark();
++    ctx->arena.setExecutionLimits(mStart.cellCount + 100000, kWorkBudget,
++                                  mStart.scratchSize + 1048576);
++    const auto scratchOf = [](ArenaManifold &a) {
++      const auto m = a.mark();
++      const std::size_t s = m.scratchSize;
++      zigzag::expectMarkOrder(a.discard(m));
++      return s;
++    };
++    const std::size_t slotsBeforeIso   = ctx->arena.cellCount();
++    const std::size_t scratchBeforeIso = scratchOf(ctx->arena);
++    const std::uint64_t cycBeforeIso   = ctx->vm.totalCycles();
++
++    std::size_t steps = 0;
++    while (ctx->vm.getCursorOpcode(isoCursor) != successor) {
++      const auto stepRes = ctx->vm.step(isoCursor);
++      ASSERT_TRUE(stepRes.success) << stepRes.errorMessage;
++      ++steps;
++      ASSERT_LT(steps, 1000u);
++    }
++
++    const std::uint64_t cycAfterIso   = ctx->vm.totalCycles();
++    const std::size_t workRemaining   = *ctx->arena.remainingExecutionWork();
++    const std::size_t slotsAfterIso   = ctx->arena.cellCount();
++    const std::size_t scratchAfterIso = scratchOf(ctx->arena);
++    const std::size_t workCharged     = kWorkBudget - workRemaining;
++    const std::size_t pubSlots        = slotsAfterIso - slotsBeforeIso;
++    const std::size_t pubScratchBytes = scratchAfterIso - scratchBeforeIso;
++
++    ctx->arena.setExecutionLimits(std::numeric_limits<std::uint32_t>::max(),
++                                  std::numeric_limits<std::size_t>::max(),
++                                  std::numeric_limits<std::size_t>::max());
++    ASSERT_TRUE(ctx->vm.revokeScopedEvaluationLimits());
++    zigzag::expectMarkOrder(ctx->arena.discard(mStart));
++    zigzag::expectMarkOrder(ctx->arena.release(mark));
++
++    std::printf(
++        "S0-ISOLATED-SCOPE vm_steps=%zu vm_cycles=%llu scope_codec_work=%zu "
++        "post_release_pub_slots=%zu post_release_pub_scratch_bytes=%zu\n",
++        steps, static_cast<unsigned long long>(cycAfterIso - cycBeforeIso),
++        workCharged, pubSlots, pubScratchBytes);
++  }
++}
++
++TEST(S0Spike, LedgerEntryCellCensusP25) {
++  zigzag::vortex::WorkerContext ctx;
++  const auto vd = valueDims(ctx.core);
++
++  auto makeBaseRecord = [] {
++    WireRecord r;
++    r.type = "LedgerEntry";
++    r.set("obs_id", WireValue::text("obs-0001"));
++    r.set("obs_version", WireValue::integer(1));
++    r.set("calibration_epoch", WireValue::integer(0));
++    r.set("model_epoch", WireValue::integer(0));
++    r.set("effective_id", WireValue::text("eff-0001"));
++    r.set("predecessor", WireValue::text(""));
++    r.set("y", WireValue::real(1.0));
++    r.set("q", WireValue::real(0.75));
++    r.set("accept_ordinal", WireValue::integer(42));
++    r.set("evidence", WireValue::text("sha256:0000000000000000"));
++    return r;
++  };
++
++  auto measure = [&](const char *label, const WireValue &v) {
++    const auto scratchOf = [](ArenaManifold &a) {
++      const auto m = a.mark();
++      const std::size_t s = m.scratchSize;
++      zigzag::expectMarkOrder(a.discard(m));
++      return s;
++    };
++    const std::size_t beforeCells   = ctx.arena.cellCount();
++    const std::size_t beforeScratch = scratchOf(ctx.arena);
++    (void)writeValue(ctx.arena, vd, v);
++    const std::size_t cells   = ctx.arena.cellCount() - beforeCells;
++    const std::size_t scratch = scratchOf(ctx.arena) - beforeScratch;
++    std::printf("P2-5-CENSUS %-34s cells=%2zu scratch_bytes=%3zu "
++                "fit_in_24576=%zu\n",
++                label, cells, scratch, 24576 / cells);
++    return cells;
++  };
++
++  const std::size_t baseCells =
++      measure("base_10_fields_scalar_pred", WireValue::record(makeBaseRecord()));
++
++  {
++    auto r = makeBaseRecord();
++    r.set("predecessor", WireValue::list({})); // Opt[Str] = None
++    measure("base_10_fields_opt_pred_none", WireValue::record(std::move(r)));
++  }
++  {
++    auto r = makeBaseRecord();
++    r.set("predecessor",
++          WireValue::list({WireValue::text("obs-0000")})); // Opt[Str] = Some
++    measure("base_10_fields_opt_pred_some", WireValue::record(std::move(r)));
++  }
++  {
++    auto r = makeBaseRecord();
++    r.set("feature_snapshot",
++          WireValue::list({WireValue::real(0.1), WireValue::real(0.2),
++                           WireValue::real(0.3), WireValue::real(0.4)}));
++    const std::size_t list4 =
++        measure("base+4feat_list_float", WireValue::record(std::move(r)));
++    EXPECT_GT(list4, baseCells);
++  }
++  {
++    auto r = makeBaseRecord();
++    WireRecord snap;
++    snap.type = "FeatureSnapshot";
++    snap.set("f0", WireValue::real(0.1));
++    snap.set("f1", WireValue::real(0.2));
++    snap.set("f2", WireValue::real(0.3));
++    snap.set("f3", WireValue::real(0.4));
++    r.set("feature_snapshot", WireValue::record(std::move(snap)));
++    measure("base+4feat_record_named", WireValue::record(std::move(r)));
++  }
++  {
++    auto r = makeBaseRecord();
++    WireList feats;
++    for (int i = 0; i < 4; ++i) {
++      WireRecord f;
++      f.type = "Feature";
++      f.set("name", WireValue::text("f" + std::to_string(i)));
++      f.set("value", WireValue::real(0.1 * (i + 1)));
++      feats.push_back(WireValue::record(std::move(f)));
++    }
++    r.set("feature_snapshot", WireValue::list(std::move(feats)));
++    measure("base+4feat_list_kv_records", WireValue::record(std::move(r)));
++  }
++}
++
++} // namespace
