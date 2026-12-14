@@ -459,14 +459,22 @@ Visit depth-first, with an explicit stack and no recursion, because a `+d.step` 
 many cells as `vortex.module.max_closure_cells`. Number each cell on its first visit. At a numbered
 cell take its edges in this order: every link edge, by ascending bytewise order of the dimension
 cell's text and, within a dimension, `POS` before `NEG`; then, for a reference cell, one pseudo-edge
-`ref` to the cell it names. Every dimension is a content edge except `d.stdlib` and `d.dims`, so no
-list of followed dimensions has to be kept in step with the role table of §6.2. An opcode's operand
-wing is a slot chain on `+d.grab` and `+d.step` (`V/vortex_core.cpp:562-575`) and each slot is a
-reference cell, so links reach the slots and `ref` reaches the operands; frame, closure, and view
-descriptor records, `RunCall`'s callee, payload roots, and defaults are cells of the same shape. A
-cell first reached by `ref` is numbered there. The two-degree rule gives every cell at most one
-neighbor per dimension and direction, so the order is total, and `d.stdlib` is never followed, so it
-does not depend on what else the context installed.
+`ref` to the cell it names. Every dimension is a content edge except `d.stdlib`, `d.dims`, and
+`d.vars`, so no list of followed dimensions has to be kept in step with the role table of §6.2. An
+opcode's operand wing is a slot chain on `+d.grab` and `+d.step` (`V/vortex_core.cpp:562-575`) and
+each slot is a reference cell, so links reach the slots and `ref` reaches the operands; frame,
+closure, and view descriptor records, `RunCall`'s callee, payload roots, and defaults are cells of
+the same shape. A cell first reached by `ref` is numbered there. The two-degree rule gives every
+cell at most one neighbor per dimension and direction, so the order is total, and `d.stdlib` is
+never followed, so it does not depend on what else the context installed.
+
+*Variables (OAF-16).* Vlog makes a cell a variable by putting it on the arena's one `d.vars` rank
+(`Z/vlog.cpp:27-35`), so a module's variables are chained to every other variable the arena holds,
+and a walk along that rank reached `std:logic`'s code from any VAgent pattern. The rank is therefore
+not followed: a variable's record carries a `var` mark in place of its rank edges, `importCells`
+appends each imported variable to the destination's rank in import order, and `exportModule` chains
+the promoted variables at the end of the store's rank, which is all `Vlog::isUnbound` asks of a
+variable. The change moved one installer id, `std:logic`'s, which `ModuleInstallerTest` recomputes.
 
 **Where the walk stops.** Each case is decided from the reached cell alone:
 
@@ -474,10 +482,10 @@ does not depend on what else the context installed.
   the header rows are neither numbered nor hashed.
 - `home`: only a reference cell may name it, and it is emitted as `(role, home)` with no number.
   Promotion maps it to the destination's own `home` (§6.9). A link edge to `home` is `Unresolved`:
-  the copy predicate would not write it. VAgent's lowering links its agent directory to `home`
-  (`X/vagent/decls.cpp:1194-1211`) and every symbol reaches the agent through `+d.holder`, so OAF-16
-  moves that registration out of lowering (§11.3). A module that names `home` cannot be exported
-  from a base-less arena, where `home` is ephemeral.
+  the copy predicate would not write it. VAgent's lowering linked its agent directory to `home` and
+  every symbol reaches the agent through `+d.holder`, so OAF-16 moved that registration out of
+  lowering and into the runner (§11.3). A module that names `home` cannot be exported from a
+  base-less arena, where `home` is ephemeral.
 - A cell with a `+d.module.id` edge other than `M`'s, which every record head of a module reaches
   through its back-edge, is another module's cell: `FaultKind::Unresolved` naming it. A non-exported
   instruction chain and a frame descriptor have no back-edge, so the op enumeration decides
@@ -1001,11 +1009,12 @@ Promotion of a module is these steps:
    every handle in the arena (`V/vortex_stdlib.cpp:3565-3566,3587-3588`); the host vouches the
    program's relocations (`U/vortex_host.cpp:698-715`); lineage keeps its own list
    (`X/vagent/lineage.cpp:123,236`). The first two move to the list the walk collects (PR-7), and
-   lineage to the same collector in OAF-16 (PR-17, §11.3). The walk also yields the `ModuleId`. On
-   the exporting side it is compared with `M +d.module.id`, before any write, and a difference is
-   `IdentityMismatch` naming the module (its cells were written after the id was computed, §6.4) and
-   writes nothing. If the destination's `d.stdlib` rank already holds it, the loader returns the
-   existing handle here, before any write (§6.7).
+   lineage to the same rule in OAF-16 (PR-17, §11.3): `abi::collectVouchList` runs the promote's own
+   walk from the lineage root and vouches every reference cell it meets but one naming `home`. The
+   walk also yields the `ModuleId`. On the exporting side it is compared with `M +d.module.id`,
+   before any write, and a difference is `IdentityMismatch` naming the module (its cells were
+   written after the id was computed, §6.4) and writes nothing. If the destination's `d.stdlib` rank
+   already holds it, the loader returns the existing handle here, before any write (§6.7).
 1. Call `promote` with the module cell as root and a `PromotionBudget` carrying the vouch list, the
    carried dimensions, `maxOps` set to `|S_copy|` plus its dimension cells (the walk counts every
    discovered cell, dimensions included, `Z/arena_manifold.cpp:3204,3208`), and a new `followEdge`
@@ -1053,8 +1062,10 @@ supplies**. It:
   same way. A link along a dimension that is not in the list is `Malformed{MalformedPackage}`,
   checked before the first mint as the reference check is (`:3677-3687`), so an image never drops a
   hashed edge and the importer never guesses a dimension from a link;
-- copies no link on `d.dims` or `d.stdlib` from any cell, so it never publishes and never rewrites
-  the context's dimension rank;
+- copies no link on `d.dims`, `d.stdlib`, or `d.vars` from any cell, so it never publishes and never
+  rewrites the context's dimension rank; a cell that was a variable in the source is appended to the
+  destination's `d.vars` rank instead (§6.4, OAF-16), and an empty text mints no content, as the
+  source has none (a copy over an empty scratch span read as a labelled scalar to `promote`);
 - reads each source cell by value before it mints, since minting can reallocate the arena's runs, so
   an arena can be its own source;
 - returns the module cells it imported as a `std::vector<CellRef>` in the source's rank order, and
@@ -1113,7 +1124,8 @@ it is the one arena-to-arena copy in the design (a held closure crosses arenas o
 image, `V/held_closure.hpp`). Its `order` is `S_img`, the closure of the module's image-class
 exports: the partial walk of §6.4 started from those symbols only, plus the module cell. The
 importer skips `d.symbols` links here, and `instantiate` relinks the image's symbols onto its module
-cell in rank order, so graft and learn find a rank of exactly the image-class symbols (§11.3). A
+cell in rank order. VAgent's graft and learn do not use that rank: they rewrite the image's copy of
+the module's declaration table, a payload root reached from the Initializer export (§11.3). A
 reference to the source `home` maps to the context's `home`. The import mints `|S_img| + 1` cells
 and interns their text under the limits `instantiate` arms (§7.8), so an image that does not fit is
 `Failed{Budget}` with `BudgetDetail{Cells}` (or `ScratchBytes`), and every image and initializer of
@@ -3093,11 +3105,12 @@ resolution passes the same diagnostics.
 time: `graft_*` and `learn_*` unlink a symbol and append a new one (`X/vagent/genesis.cpp:344-358`).
 Under this design a published module's export table is immutable and committed by its `ModuleId`, so
 run-time graft cannot edit it. A VAgent module is image code (§6.4), so graft and learn rewrite the
-symbol rank of the **instance image**, the instance's own copy, which is outside the `ModuleId`. The
-ABI never sees a grafted symbol (§6.7). A graft that should be shared, durable, or callable through
-the ABI publishes a new generation, and OAF-16 prices generations per graft before choosing it for
-any hot path. VAgent's first-match scans are replaced by the explicit own-module and import table
-(PR-17 lists the files).
+**instance image**, the instance's own copy, which is outside the `ModuleId`. As landed (OAF-16)
+they rewrite the image's declaration table (below), not its `d.symbols` rank, so the ABI never sees
+a grafted symbol (§6.7). A graft that should be shared, durable, or callable through the ABI
+publishes a new generation, and OAF-16 prices generations per graft before choosing it for any hot
+path. VAgent's first-match scans are replaced by the explicit own-module and import table (PR-17
+lists the files).
 
 **Fragments and calls.** `RunCall` and `RunResume` require a direct fragment head and
 caller-bindable parameters. VAgent resolves a member call to the head at compile time: the member
@@ -3121,14 +3134,17 @@ cell of the instance image: the template holds the declared initializer, hashed 
 (`X/vagent/executor.cpp:588-625`; the static restatement at `X/vagent/compiler.cpp:2264` runs at
 compile time, on the template).
 
-**The agent and its image.** The agent cell is the root of the `vagent.declarations` payload block,
-which hangs on the module's `Initializer` export (the builder has no module-level payload call and
-the initializer is the one export every VAgent module has, so it is in `S_img`), and its state
-records are the declared initial state that the template hashes. Today's lowering also hangs the
-agent under a directory linked to `home` (`X/vagent/decls.cpp:1194-1211`), and every symbol reaches
-the agent through `+d.holder` (`:1037-1047`), so a VAgent module's walk reaches `home` and its
-export is `Unresolved` (§6.4). OAF-16 moves the registration out of lowering and into the runner, in
-this order.
+**The agent and its image.** The root of the `vagent.declarations` payload block, which hangs on the
+module's `Initializer` export (the builder has no module-level payload call and the initializer is
+the one export every VAgent module has, so it is in `S_img`), is the module's **declaration table**
+(OAF-16): a cell whose text is the module path, whose `+d.decl` rank holds every declaration symbol
+(the hand-written shape VAgent kept on `d.symbols` before, which a partial walk does not follow and
+`importCells` does not copy into an image), whose `+d.holder` reference names the agent, and whose
+`imageRecord` record names the module's op record. The agent's state records are the declared
+initial state that the template hashes. Today's lowering also hangs the agent under a directory
+linked to `home` (`X/vagent/decls.cpp:1194-1211`), and every symbol reaches the agent through
+`+d.holder` (`:1037-1047`), so a VAgent module's walk reaches `home` and its export is `Unresolved`
+(§6.4). OAF-16 moves the registration out of lowering and into the runner, in this order.
 
 1. The runner builds the module (`finish`), publishes it, and instantiates it in its ABI context. It
    reaches that context's arena through the `VortexVM &` that its `VmSetup` receives
@@ -3148,15 +3164,17 @@ this order.
    (`X/vagent/adapter.cpp:34-40`) then find the image's agent unchanged, and a spawned member still
    appends to the same directory. A context holds one registered image, because `agentCellOf`
    resolves to the first directory with enough members (`X/vagent/executor.cpp:52-55`).
-1. It files three records on `home +d.vars`, as lowering files `imageRecord` and `imageExtent` today
-   (`X/vagent/decls.cpp:2035-2048`). `imageRecord` is the image's op record: a `d.image-ops` chain
-   that names the image's op enumeration and a `d.image-floor` scalar holding the image's first
-   dense cell, in the shape of `finalizeProgramImage` (`X/vagent/fragment.cpp:433-455`). Neither it
-   nor the extent is reachable from a symbol, so neither is in `S_img`. `ownModule` is a reference
-   cell naming the image's module cell. `imageExtent` is the arena's `cellCount()` **taken after the
-   instantiate, the registration, and the other two records**, counting its own scalar as lowering
-   does (`X/vagent/decls.cpp:2044-2045`), because the image is minted after lowering and
-   `regenesisCycle` treats a cell above the extent as state-side (`X/vagent/lineage.cpp:219-231`).
+1. It files three records on `home +d.vars`, as lowering filed `imageRecord` and `imageExtent`
+   before OAF-16. `imageRecord` is the image's op record: a `d.image-ops` chain that names the
+   image's op enumeration and a `d.image-floor` scalar, in the shape of `finalizeProgramImage`. As
+   landed it is a module cell that lowering writes and files on the declaration table by reference
+   (the home record links it directly, and a cell has one `-d.values` end), so the image carries its
+   own copy naming the image's ops; the runner has no cell map from `instantiate` to build one from.
+   `ownModule` is a reference cell naming the image's module cell. `imageExtent` is the arena's
+   `cellCount()` **taken after the instantiate, the registration, and the other two records**,
+   counting its own scalar as lowering does (`X/vagent/decls.cpp:2044-2045`), because the image is
+   minted after lowering and `regenesisCycle` treats a cell above the extent as state-side
+   (`X/vagent/lineage.cpp:219-231`).
 1. It seeds the lineage and spawns (below).
 
 The actor contexts that `MeshActorRuntime` builds over the lineage fold
@@ -3168,8 +3186,11 @@ run, that is `std:memoize` and not the agent's module: the context's `VortexStdL
 appends the 18 installers (`V/vortex_stdlib.cpp:46-50,83-101`) before `lowerProgram` appends the
 agent's module (`X/vagent/decls.cpp:2014`), and a context over the fold finds them by text in that
 order. Both scans therefore read the `ownModule` record with
-`varsRecord(arena, core, programRoot, "ownModule", false)` and follow its reference cell, so a
-spawned or resumed context finds the same module. OAF-16's first step tests what graft binds today.
+`varsRecord(arena, core, programRoot, "ownModule", false)` and follow its reference cell to the
+module and then to its declaration table (`ownDeclarations`, `X/vagent/module.hpp`), so a spawned or
+resumed context finds the same table. OAF-16's first step confirmed the reading: the first
+`+d.stdlib` member of a context that lowered a program is `std:memoize`, where a bare goal name does
+not resolve.
 
 `regenesisCycle` promotes the agent cell into the lineage store every cycle
 (`X/vagent/lineage.cpp:191-250`): that is the exception to "instances are never promoted" (§6.7).
@@ -3515,7 +3536,7 @@ names its register entries (§14.1) and needs owner approval.
 |    11 | OAF-14  | OAF-11, OAF-6, OAF-8         | XL   | Module packages as `.xuzzpkg` containers (§6.8, PR-23), the two exporters (`exportProgram`, `exportModuleToStore`) moved onto the OAF-11 promote with the id compare of §6.9 and genesis seeding, a last-written publication link, cross-store locators, origin, mesh admission by `programRef`. Status: landed d43bd52b.                                                                                                                                                                                                                                                  | Module manifest format 1; no ops bump; the container's format is unchanged (PR-23 adds one error enumerator). |
 |    12 | OAF-9   | OAF-5, OAF-8, OAF-14         | XL   | Remove frontend-only core dimensions; the `d.image-*` dimensions to VAgent. Status: landed 992912ee; no ops bump (see below).                                                                                                                                                                                                                                                                                                                                                                                                                                              | Ops 8 to 9 only if the core-genesis shape changes; fixtures if so.                                            |
 |    13 | OAF-15  | OAF-4, OAF-12, OAF-14        | L    | VQL and VPL per-def and view exports; session export; delete `targetLibrary`. Status: landed 78c43c92.                                                                                                                                                                                                                                                                                                                                                                                                                                                                     | None.                                                                                                         |
-|    14 | OAF-16  | OAF-5, OAF-14                | L    | VAgent exports, imports, initializer; the runner registers the image's agent and files its records; the two lineage promotes convert; graft on the instance image; replay recipe.                                                                                                                                                                                                                                                                                                                                                                                          | No second lineage bump unless the shape changes.                                                              |
+|    14 | OAF-16  | OAF-5, OAF-14                | L    | VAgent exports, imports, initializer; the runner registers the image's agent and files its records; the two lineage promotes convert; graft on the instance image; replay recipe. Status: landed e0f70af4.                                                                                                                                                                                                                                                                                                                                                                 | No second lineage bump unless the shape changes.                                                              |
 |    15 | OAF-17  | OAF-14, OAF-15, OAF-16       | L    | Vprolog arity packages, Vicon exports, VLACE imports and prelude; **delete `findModule`, `getOrCreateModule`, the unconditional `exportSymbol`, first-match `resolve`, and the empty-vector `call`**.                                                                                                                                                                                                                                                                                                                                                                      | None.                                                                                                         |
 |    16 | OAF-12b | OAF-12, OAF-19, U-Q1         | L    | Conditional, not funded under the default; detail in the extraction document (§6.1): `std:vql/add`, four scalar rows, PR-16; needs the inline templates of OAF-19.                                                                                                                                                                                                                                                                                                                                                                                                         | Append-only opcode rows only if the gate passes; ops unchanged.                                               |
 |    17 | OAF-18  | OAF-15; OAF-12b if rows land | L    | Conditional (extraction document §6.2): `VqlCompare` extraction if the owner accepts the policy rows (U-Q1).                                                                                                                                                                                                                                                                                                                                                                                                                                                               | None.                                                                                                         |
@@ -4049,7 +4070,8 @@ collection-trigger cost are OAF-14's, with promotion. The 16 test lines that cal
 `VortexStdLib::call` itself, and `VortexStdLib::resolve`, `has`, and `call`, go in OAF-17. A context
 over a base that carries an installer generation resolves the base's module cells, whose host
 routines this context's stdlib did not register, as before this card; the VAgent image promote that
-copies the rank into a lineage converts in OAF-16 (§11.3).
+copies the rank into a lineage converts in OAF-16 (§11.3). OAF-16 resolved it: such a context's
+stdlib adopts the base's generation (`ModuleInstaller::adopt`), see the OAF-16 notes below.
 
 ### OAF-14 — Packaging, promotion, cross-store, and mesh admission
 
@@ -4173,9 +4195,9 @@ corrects this document in these places:
 - `PackageView` is the package bytes, the host's directory, and the trust inputs (§7.2), and
   `inspect` reports `ModuleOrigin` (§6.1).
 
-**Deferred.** VAgent's two lineage promotes and the runner's `programRef` are OAF-16's (§11.3). A
-module-closure mesh artifact is OAF-22 (U-Q3). `promote`'s cost growth on large closures needs its
-own card if the owner wants the large base-resident cases in the default gate.
+**Deferred.** VAgent's two lineage promotes and the runner's `programRef` are OAF-16's (§11.3), and
+landed there. A module-closure mesh artifact is OAF-22 (U-Q3). `promote`'s cost growth on large
+closures needs its own card if the owner wants the large base-resident cases in the default gate.
 
 ### OAF-15 to OAF-17 — Frontend cards
 
@@ -4264,6 +4286,91 @@ The code corrects this document in these places:
 
 Tests: `vql_module_test.cpp`, `vpl_module_test.cpp`, and the migrated compiler, emitted-shape,
 typed-variadic, and `vplc` CLI tests.
+
+### OAF-16 — VAgent exports, imports, initializer, and the instance image (landed)
+
+OAF-16 landed in one merge. It landed these:
+
+- **The first step.** In a context that lowered a program, the first `+d.stdlib` member of home is
+  `std:memoize`, because the context's `VortexStdLib` publishes its installer modules before
+  lowering appended the agent's module; a bare goal name, which the executor resolved there, did not
+  resolve (`VagentModuleTest.ABareGraftNameBindsTheAgentsOwnTable`). The `graft_*` and `learn_*`
+  calls in source are checked but not yet lowered to run, so the test reads the resolution the
+  executor's bind set makes, not a graft from source.
+- **The module (`X/vagent/module.{hpp,cpp}`).** `agentModule` turns a lowered program into a
+  `ModuleBuilder`: every declaration a `Data` export over its symbol, every agent `def` a `Fragment`
+  over its head (form C), the `Initializer` `$initialize` over a status op with the declaration
+  table as its required `vagent.declarations` payload, every instruction of the code as the op
+  enumeration, and a dependency on each imported path that names a module with an id (`std:goal`;
+  `std:agent` and `std:meta` are the checker's catalogs and the executor's verbs, not modules). The
+  `Initializer` reports that the image is whole: an agent's creation runs in its first turn, where
+  the executor interprets the `$create` steps the VM cannot run.
+- **Lowering.** `lowerProgram` writes no cell on home and calls no `getOrCreateModule`: the
+  declaration symbols hang on the declaration table's `+d.decl` rank, the table names its agent, and
+  the program's op record is filed on the table. `LoweredImage` loses `ownModule`, `directory`, and
+  `imageExtent`, and gains `path`, `declarations`, `initializer`, `ops`, `methods`, and `imports`.
+- **Registration.** `registerAgentImage` is the find-or-replace of §11.3: the first directory on
+  `home +d.dirs` (minted at the tail when there is none) gets the image's agent as its head, the
+  members after it kept; then `imageRecord`, `ownModule`, and, last, `imageExtent`.
+  `unregisterAgentImage` unlinks the agent, a directory the registration minted, and the three
+  records. `loadAgentImage` is the runner's order (finish, publish, instantiate in an ABI context
+  over the filed fold, `imageModule`, register), reaching the context's cells through the
+  `VortexVM &` of its setup hook, and `unloadAgentImage` tears down before `unload`.
+  `registerInPlace` builds a template in the lowering core and registers it, for suites that drive
+  turns there.
+- **The runner.** `apps/vagent/main.cpp` loads the image, seeds the lineage from the ABI context's
+  home, writes `moduleProgramRef(id)` into the spawn's `programRef`, and unloads at the end. Its
+  output for the 23 programs of `tests/samples/vagent/` is the output before the card.
+- **The own table.** The executor's bind set and the adapter's genesis roots take the table the
+  `ownModule` record names (`ownDeclarations`); an event symbol resolves there, never by first match
+  across modules. `MetaRuntime` scans `+d.decl`: the own path names the own table (the published
+  template at that path is never read or written), another path the declaration table of its module,
+  and a bare `plan_named` label the own table only. `graft_method` and `learn_method` rewrite the
+  image's table, and genesis replays them there.
+- **Graft per generation, priced and not chosen.** A generation per graft would run `finish`'s two
+  closure walks (one in the compiler, one in the context), import the closure, register its ops and
+  publish, all proportional to the module, against one link and one cell for a rewrite of the
+  image's table. The image is outside the `ModuleId`, so the rewrite breaks no published identity.
+- **Lineage promotes.** `seedProgramImage` and `regenesisCycle` vouch `abi::collectVouchList`: the
+  promote's own walk from their roots (every link but `d.dims`, a held cell expanded, an unheld base
+  cell or a proxy an endpoint, a reference followed to what it names), vouching every reference cell
+  it meets but one naming `home`, in place of every handle the arena holds. `regenesisCycle` is the
+  exception to "instances are never promoted" (§6.7). The lineage shape stays 5: the agent's records
+  are unchanged, and the program-side records are found again through `ownModule`; a lineage written
+  before the card has no `ownModule` record and binds no own table, so its bare names refuse.
+- **OAF-8's deferred item.** A `VortexStdLib` over a base that already carries an installer
+  generation adopts it (`ModuleInstaller::adopt`): each export's routine is registered on the base's
+  entry, its native kind directly and its wing parameters through one lockstep walk over both copies
+  (`VortexStdLib::mirrorRoutine`), which follows an edge only where both copies have it, because a
+  rank the library shares with later writers runs on past the library's last cell in the base alone.
+  `Context::bind` of a base `std:math/abs` or `sys:array/tally` then runs
+  (`VagentModuleTest.AContextOverAnInstallerGenerationRunsItsRoutines`).
+
+The code corrects this document in these places:
+
+- **`d.vars` is not content** (§6.4). Vlog's one variable rank put `std:logic` inside every VAgent
+  pattern's closure; the walk, `importCells`, and `exportModule` treat it as bookkeeping, and
+  `std:logic`'s installer id moved.
+- **The payload root is the declaration table**, not the agent cell, and the op record is a module
+  cell on it (§11.3).
+- **`importCells` minted an empty scratch span** for an empty text, which `promote` read as a
+  labelled scalar and crashed restating; it mints no content now (§6.9).
+- **The `d.symbols` rank of an image is not VAgent's**: graft and learn rewrite the declaration
+  table (§6.9, §11.3).
+
+Tests: `vagent_module_test.cpp` (the first step, the exports, an exact import, the runner's
+registration and teardown, a context over the fold binding the image, genesis over the image's
+records, find-or-replace over a held directory, the base installer generation, the vouch rule, and
+pattern variables inside a module), the registration and lowering cases in `vagent_decls_test.cpp`,
+and the executor, adapter, lineage, plasticity, meta, mutation, genesis, and `p16` suites moved to
+the declaration table and in-place registration (`tests/support/vagent_image.hpp`).
+
+**Deferred.** The checker's three-path gate (`X/vagent/checker.cpp:2790-2794`) stays: `std:agent`
+and `std:meta` are not modules, so general resolution cannot give the same diagnostics until they
+are; that is a card of its own (proposed OAF-27). Lowering `graft_*` and `learn_*` source calls to
+run is VAgent's own work, outside this design. The 10,000-cycle scenario with a registered VAgent
+module (§16.1) is OAF-10's, with the conformance matrix, as is a test that no static capture names a
+compile-arena cell outside the module.
 
 ### OAF-19 to OAF-26 — separate and deferred cards
 

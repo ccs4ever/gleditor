@@ -17,6 +17,7 @@
 #include "../../apps/common/xanadu/vagent/percept_codec.hpp"
 #include "../../apps/common/xanadu/vagent/records.hpp"
 #include "../../apps/common/xanadu/vortex/mesh_actor.hpp"
+#include "../support/vagent_image.hpp"
 
 namespace {
 
@@ -45,7 +46,8 @@ struct AdapterHarness {
         fprintf(stderr, "frontend: %s\n", d.detail.c_str());
       return std::unexpected(artifacts.error());
     }
-    auto image = lowerProgram(artifacts->program, ctx.core, ctx.vm, {},
+    auto image =
+        test::lowerRegistered(artifacts->program, ctx.core, ctx.vm, {},
                               &artifacts->expansion, &artifacts->fragmentInfo);
     if (!image)
       for (const auto &d : image.error())
@@ -900,8 +902,8 @@ TEST(VagentAdapterTest, GenesisOverASeededLineageRunsTheCeremony) {
       compileArtifacts("module demo\nagent A { def f(): Int { 1 + 2 } }");
   ASSERT_TRUE(artifacts);
   const auto image =
-      lowerProgram(artifacts->program, compile.core, compile.vm, {},
-                   &artifacts->expansion, &artifacts->fragmentInfo);
+      test::lowerRegistered(artifacts->program, compile.core, compile.vm, {},
+                            &artifacts->expansion, &artifacts->fragmentInfo);
   ASSERT_TRUE(image);
   ASSERT_NE(image->imageRecord, zigzag::noCell);
   const auto seeded =
@@ -945,8 +947,8 @@ TEST(VagentAdapterTest, SeededLineageExecutesTheEmitChain) {
                                     "}");
   ASSERT_TRUE(artifacts);
   const auto image =
-      lowerProgram(artifacts->program, compile.core, compile.vm, {},
-                   &artifacts->expansion, &artifacts->fragmentInfo);
+      test::lowerRegistered(artifacts->program, compile.core, compile.vm, {},
+                            &artifacts->expansion, &artifacts->fragmentInfo);
   ASSERT_TRUE(image);
   const auto seeded =
       seedProgramImage(lineage, compile.arena, image->programRoot);
@@ -1004,8 +1006,8 @@ TEST(VagentAdapterTest, SendPerceptBindsNamedFieldsAndDeduplicates) {
                        "}");
   ASSERT_TRUE(artifacts);
   const auto image =
-      lowerProgram(artifacts->program, compile.core, compile.vm, {},
-                   &artifacts->expansion, &artifacts->fragmentInfo);
+      test::lowerRegistered(artifacts->program, compile.core, compile.vm, {},
+                            &artifacts->expansion, &artifacts->fragmentInfo);
   ASSERT_TRUE(image);
   const auto seeded =
       seedProgramImage(lineage, compile.arena, image->programRoot);

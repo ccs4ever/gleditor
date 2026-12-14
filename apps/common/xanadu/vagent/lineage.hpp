@@ -150,6 +150,8 @@ inline constexpr std::string_view kAgentDimensionNames[] = {
     "d.parent-peer",
     // The rank vagent's keyed records hang off (records.hpp).
     "d.record-key",
+    // The declaration table's rank (records.hpp).
+    "d.decl",
     // A pid's components (records.hpp writePid): node, cursor, epoch, sequence.
     "d.pid-node",
     "d.pid-cursor",

@@ -1,13 +1,13 @@
 // M0 declaration lowering (design/vagent-actor-executor.md §8): the
 // walk that turns a checked Program's Decl tree into the program
-// image. Module cells live on programRoot's +d.stdlib rank;
-// agent/event/goal/predicate symbols on the module's +d.symbols
-// (exportSymbol shape); each plan/on/def/method becomes a clause or
-// symbol cell whose heads are compileFragment-shaped with declared
-// body-head names (§3.5's resume identity). The agent cell hangs from
-// a purpose-minted directory cell: home +d.dirs → dir +d.agents →
-// agent — never directly on home, whose promotion frontier would
-// otherwise accrete dead cursor twins (review r1, §5.2's sibling).
+// image. The agent/event/goal/predicate symbols hang on the image's
+// declaration table (+d.decl); each plan/on/def/method becomes a clause
+// or symbol cell whose heads are compileFragment-shaped with declared
+// body-head names (§3.5's resume identity). Lowering links nothing to
+// home: module.hpp builds the module and registers an image of its agent
+// on a home directory (home +d.dirs → dir +d.agents → agent — never
+// directly on home, whose promotion frontier would otherwise accrete
+// dead cursor twins, review r1, §5.2's sibling).
 //
 // Every one of the 19 DeclKinds carries an explicit disposition:
 // lower (cells emitted), stub (structure reserved, semantics a later
@@ -18,6 +18,7 @@
 
 #include <expected>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "common/xanadu/vagent/ast.hpp"
@@ -60,17 +61,35 @@ enum class DeclDisposition : std::uint8_t { Lower, Stub, Refuse };
 // M2+'s.
 [[nodiscard]] DeclDisposition declDisposition(DeclKind kind) noexcept;
 
+/// The module path of a source unit with no `module` header.
+inline constexpr std::string_view kUnnamedModulePath = "vagent:main";
+
 // The roots genesis (c) binds on, plus the emission inventory tests
-// inspect. `agentCell`/`directory` stay noCell when the program
-// declares no agent; `imageRecord` is finalizeProgramImage's cell —
-// noCell when no body emitted an op.
+// inspect. `agentCell` stays noCell when the program declares no agent.
+// Lowering writes no cell on home: the declaration table and the agent
+// are module cells, and the runner registers an image of them
+// (module.hpp).
 struct LoweredImage {
   CellRef programRoot{noCell};
-  CellRef ownModule{noCell};
+  /// The module path: the source unit's `module` header, or
+  /// kUnnamedModulePath.
+  std::string path;
+  /// The declaration table: the payload root of the module's
+  /// `vagent.declarations` block, whose `+d.decl` rank holds every
+  /// declaration symbol and whose `+d.holder` names the agent.
+  CellRef declarations{noCell};
   CellRef agentCell{noCell};
-  CellRef directory{noCell};
+  /// The Initializer's status op (module.hpp).
+  CellRef initializer{noCell};
+  /// The finalizeProgramImage-shaped record of `ops`, filed on the
+  /// declaration table as `imageRecord`.
   CellRef imageRecord{noCell};
-  CellRef imageExtent{noCell};
+  /// The paths the source unit imports.
+  std::vector<std::string> imports;
+  /// Every instruction the module's code holds, for its op enumeration.
+  std::vector<CellRef> ops;
+  /// The agent's `def` heads by name: the module's Fragment exports.
+  std::vector<std::pair<std::string, CellRef>> methods;
   std::vector<CellRef> symbols;
   std::vector<CellRef> clauses;
   std::vector<CellRef> heads;

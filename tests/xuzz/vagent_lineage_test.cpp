@@ -16,6 +16,7 @@
 #include <tuple>
 #include <vector>
 
+#include "../support/vagent_image.hpp"
 #include "common/xanadu/publication.hpp"
 #include "common/xanadu/scroll.hpp"
 #include "common/xanadu/store.hpp"
@@ -796,7 +797,8 @@ TEST(VagentLineageTest, DelegatedRestorerRefsSurviveRegenesis) {
       fprintf(stderr, "frontend %zu:%zu: %s\n", d.loc.line, d.loc.column,
               d.detail.c_str());
   ASSERT_TRUE(artifacts.has_value());
-  auto image = lowerProgram(artifacts->program, ctx.core, ctx.vm, {},
+  auto image =
+      test::lowerRegistered(artifacts->program, ctx.core, ctx.vm, {},
                             &artifacts->expansion, &artifacts->fragmentInfo);
   if (!image)
     for (const auto &d : image.error())
@@ -909,7 +911,8 @@ TEST(VagentLineageTest, AdoptResultSlotRestatesThroughRegenesis) {
       fprintf(stderr, "frontend %zu:%zu: %s\n", d.loc.line, d.loc.column,
               d.detail.c_str());
   ASSERT_TRUE(artifacts.has_value());
-  auto image = lowerProgram(artifacts->program, ctx.core, ctx.vm, {},
+  auto image =
+      test::lowerRegistered(artifacts->program, ctx.core, ctx.vm, {},
                             &artifacts->expansion, &artifacts->fragmentInfo);
   ASSERT_TRUE(image.has_value());
 
@@ -981,7 +984,8 @@ TEST(VagentLineageTest, CapcallRefResultRestatesThroughRegenesis) {
       fprintf(stderr, "frontend %zu:%zu: %s\n", d.loc.line, d.loc.column,
               d.detail.c_str());
   ASSERT_TRUE(artifacts.has_value());
-  auto image = lowerProgram(artifacts->program, ctx.core, ctx.vm, {},
+  auto image =
+      test::lowerRegistered(artifacts->program, ctx.core, ctx.vm, {},
                             &artifacts->expansion, &artifacts->fragmentInfo);
   ASSERT_TRUE(image.has_value());
 
@@ -1052,7 +1056,8 @@ TEST(VagentLineageTest, CapcallCodeResultRestatesThroughRegenesis) {
       fprintf(stderr, "frontend %zu:%zu: %s\n", d.loc.line, d.loc.column,
               d.detail.c_str());
   ASSERT_TRUE(artifacts.has_value());
-  auto image = lowerProgram(artifacts->program, ctx.core, ctx.vm, {},
+  auto image =
+      test::lowerRegistered(artifacts->program, ctx.core, ctx.vm, {},
                             &artifacts->expansion, &artifacts->fragmentInfo);
   ASSERT_TRUE(image.has_value());
 
@@ -1129,7 +1134,8 @@ TEST(VagentLineageTest, RunSeesEnclosingLetLocals) {
                        "                    emit Done{} }\n"
                        "}");
   ASSERT_TRUE(artifacts.has_value());
-  auto image = lowerProgram(artifacts->program, ctx.core, ctx.vm, {},
+  auto image =
+      test::lowerRegistered(artifacts->program, ctx.core, ctx.vm, {},
                             &artifacts->expansion, &artifacts->fragmentInfo);
   if (!image)
     for (const auto &d : image.error())
@@ -1191,7 +1197,8 @@ TEST(VagentLineageTest, RunSeesOwnerFieldCaptures) {
                        "                    emit Done{} }\n"
                        "}");
   ASSERT_TRUE(artifacts.has_value());
-  auto image = lowerProgram(artifacts->program, ctx.core, ctx.vm, {},
+  auto image =
+      test::lowerRegistered(artifacts->program, ctx.core, ctx.vm, {},
                             &artifacts->expansion, &artifacts->fragmentInfo);
   if (!image)
     for (const auto &d : image.error())
@@ -1244,7 +1251,8 @@ TEST(VagentLineageTest, AgentVarCaptureKeepsTheVarEdge) {
                        "                    emit Done{} }\n"
                        "}");
   ASSERT_TRUE(artifacts.has_value());
-  auto image = lowerProgram(artifacts->program, ctx.core, ctx.vm, {},
+  auto image =
+      test::lowerRegistered(artifacts->program, ctx.core, ctx.vm, {},
                             &artifacts->expansion, &artifacts->fragmentInfo);
   ASSERT_TRUE(image.has_value());
 
@@ -1282,7 +1290,8 @@ TEST(VagentLineageTest, MemberDefCallFromPlanAndHandler) {
                        "  def bump(): Int { v + 1 }\n"
                        "}");
   ASSERT_TRUE(artifacts.has_value());
-  auto image = lowerProgram(artifacts->program, ctx.core, ctx.vm, {},
+  auto image =
+      test::lowerRegistered(artifacts->program, ctx.core, ctx.vm, {},
                             &artifacts->expansion, &artifacts->fragmentInfo);
   if (!image)
     for (const auto &d : image.error())
@@ -1327,7 +1336,8 @@ TEST(VagentLineageTest, MemberDefCallBindsTheCalleeHeadItself) {
                                     "  def bump(): Int { v + 1 }\n"
                                     "}");
   ASSERT_TRUE(artifacts.has_value());
-  auto image = lowerProgram(artifacts->program, ctx.core, ctx.vm, {},
+  auto image =
+      test::lowerRegistered(artifacts->program, ctx.core, ctx.vm, {},
                             &artifacts->expansion, &artifacts->fragmentInfo);
   ASSERT_TRUE(image.has_value());
   EXPECT_THAT(image->stubbed, ::testing::IsEmpty());
@@ -1388,7 +1398,8 @@ TEST(VagentLineageTest, StaticVarSeedEvalsAfterMemberWalk) {
                                     "  def later(n: Int): Int { n * 2 }\n"
                                     "}");
   ASSERT_TRUE(artifacts.has_value());
-  auto image = lowerProgram(artifacts->program, ctx.core, ctx.vm, {},
+  auto image =
+      test::lowerRegistered(artifacts->program, ctx.core, ctx.vm, {},
                             &artifacts->expansion, &artifacts->fragmentInfo);
   if (!image)
     for (const auto &d : image.error())
@@ -1426,7 +1437,8 @@ TEST(VagentLineageTest, StaticOperandSeesClosedLetsAndCalls) {
                        "  def later(n: Int): Int { n * 12 }\n"
                        "}");
   ASSERT_TRUE(artifacts.has_value());
-  auto image = lowerProgram(artifacts->program, ctx.core, ctx.vm, {},
+  auto image =
+      test::lowerRegistered(artifacts->program, ctx.core, ctx.vm, {},
                             &artifacts->expansion, &artifacts->fragmentInfo);
   if (!image)
     for (const auto &d : image.error())
@@ -1465,7 +1477,8 @@ TEST(VagentLineageTest, StaticEvalChainsStaticLets) {
                                     "  plan p for Work { emit Done{} }\n"
                                     "}");
   ASSERT_TRUE(artifacts.has_value());
-  auto image = lowerProgram(artifacts->program, ctx.core, ctx.vm, {},
+  auto image =
+      test::lowerRegistered(artifacts->program, ctx.core, ctx.vm, {},
                             &artifacts->expansion, &artifacts->fragmentInfo);
   if (!image)
     for (const auto &d : image.error())
@@ -1511,7 +1524,8 @@ TEST(VagentLineageTest, MemberDefCallBindsPositionalArgs) {
                        "                    emit Done{} }\n"
                        "}");
   ASSERT_TRUE(artifacts.has_value());
-  auto image = lowerProgram(artifacts->program, ctx.core, ctx.vm, {},
+  auto image =
+      test::lowerRegistered(artifacts->program, ctx.core, ctx.vm, {},
                             &artifacts->expansion, &artifacts->fragmentInfo);
   if (!image)
     for (const auto &d : image.error())
@@ -1570,7 +1584,8 @@ TEST(VagentLineageTest, MemberDefCallRefusesOutsideAgentScope) {
                        "  plan p for Work { emit Done{} }\n"
                        "}");
   ASSERT_TRUE(artifacts.has_value());
-  auto image = lowerProgram(artifacts->program, ctx.core, ctx.vm, {},
+  auto image =
+      test::lowerRegistered(artifacts->program, ctx.core, ctx.vm, {},
                             &artifacts->expansion, &artifacts->fragmentInfo);
   ASSERT_TRUE(image.has_value());
   EXPECT_THAT(image->stubbed, ::testing::Contains("probe"))
@@ -1590,7 +1605,8 @@ TEST(VagentLineageTest, RoleMarksSurviveRegenesis) {
                                     "  on Tick { tell parent fact(1) }\n"
                                     "}");
   ASSERT_TRUE(artifacts.has_value());
-  auto image = lowerProgram(artifacts->program, ctx.core, ctx.vm, {},
+  auto image =
+      test::lowerRegistered(artifacts->program, ctx.core, ctx.vm, {},
                             &artifacts->expansion, &artifacts->fragmentInfo);
   ASSERT_TRUE(image.has_value());
 
@@ -1601,12 +1617,10 @@ TEST(VagentLineageTest, RoleMarksSurviveRegenesis) {
   const auto marks = StepMarks::resolve(core1);
 
   std::optional<CellRef> fact, tickSym;
-  for (const auto module :
-       zigzag::rankAfter(a1, core1.home(), core1.dims().stdlib))
-    for (const auto sym : zigzag::rankAfter(a1, module, core1.dims().symbols)) {
-      if (a1.textOf(sym) == "fact") fact = sym;
-      if (a1.textOf(sym) == "Tick") tickSym = sym;
-    }
+  if (const auto table = ownDeclarations(a1, core1, core1.home())) {
+    fact    = declarationNamed(a1, core1, *table, "fact");
+    tickSym = declarationNamed(a1, core1, *table, "Tick");
+  }
   ASSERT_TRUE(fact.has_value());
   ASSERT_TRUE(tickSym.has_value());
   EXPECT_TRUE(StepMarks::has(a1, *fact, marks.predicate));
@@ -1669,7 +1683,8 @@ std::size_t opsForRevises(int revises, BeliefChain *after = nullptr) {
   auto artifacts = compileArtifacts("module demo\nevent Tick\n"
                                     "agent A { on Tick { } }");
   EXPECT_TRUE(artifacts.has_value());
-  auto image = lowerProgram(artifacts->program, ctx.core, ctx.vm, {},
+  auto image =
+      test::lowerRegistered(artifacts->program, ctx.core, ctx.vm, {},
                             &artifacts->expansion, &artifacts->fragmentInfo);
   EXPECT_TRUE(image.has_value());
   auto binds =
@@ -1724,7 +1739,8 @@ TEST(VagentLineageTest, ARetirementOnAPersistedBeliefReachesTheNextFold) {
   auto artifacts = compileArtifacts("module demo\nevent Tick\n"
                                     "agent A { on Tick { } }");
   ASSERT_TRUE(artifacts.has_value());
-  auto image = lowerProgram(artifacts->program, ctx.core, ctx.vm, {},
+  auto image =
+      test::lowerRegistered(artifacts->program, ctx.core, ctx.vm, {},
                             &artifacts->expansion, &artifacts->fragmentInfo);
   ASSERT_TRUE(image.has_value());
   auto binds =

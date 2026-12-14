@@ -4,6 +4,7 @@
 #include "../vortex/worker_context.hpp"
 #include "genesis.hpp"
 #include "meta.hpp"
+#include "module.hpp"
 #include "percept_codec.hpp"
 #include "records.hpp"
 #include "term_args.hpp"
@@ -336,14 +337,11 @@ VagentAdapter::genesis(const mesh::ActorGenesis &genesis,
     if (const auto *lineage = base->store(); lineage != nullptr) {
       const CellRef programRoot = core.home();
       GenesisRoots roots{.programRoot = programRoot, .agentCell = self};
-      // The agent's own module is the first +d.stdlib member — the
-      // same default the turn's bind mint resolves bare names
-      // against.
-      for (const CellRef module :
-           zigzag::rankAfter(arena, programRoot, core.dims().stdlib)) {
-        roots.ownModule = module;
-        break;
-      }
+      // The agent's own declaration table, through the ownModule record
+      // the runner filed — the table the turn's bind mint resolves bare
+      // names in.
+      if (const auto table = ownDeclarations(arena, core, programRoot))
+        roots.ownModule = *table;
       if (const auto rec =
               varsRecord(arena, core, programRoot, "imageRecord", false))
         if (const auto v =

@@ -86,11 +86,11 @@ CellRef mintModule(MetaHarness &h, std::string_view name) {
 }
 
 /// A symbol cell whose *content* is `name` — §6.1's "symbols are cell
-/// content" — on the module's +d.symbols rank.
+/// content" — on the module's declaration rank (+d.decl).
 CellRef mintSymbol(MetaHarness &h, CellRef module, std::string_view name) {
   const auto symbol = h.arena.makeCell(name);
   zigzag::expectWritten(
-      h.arena.link(module, h.core.dims().symbols, Posward, symbol));
+      h.arena.link(module, declarationDim(h.core), Posward, symbol));
   return symbol;
 }
 
@@ -556,7 +556,6 @@ TEST(VagentMetaTest, ColonInANameIsNeverSplit) {
   EXPECT_FALSE(h.rt().symbolNamed("other:demo", "Thing").has_value());
   // A clause whose label contains `:` is found by its whole label.
   const auto clause = mintClause(h, otherThing, "x:y:z");
-  EXPECT_EQ(h.rt().planNamed("x:y:z"), clause);
   EXPECT_EQ(h.rt().planNamed("x:y:z", other), clause);
   EXPECT_FALSE(h.rt().planNamed("y:z").has_value());
 }
@@ -580,8 +579,10 @@ TEST(VagentMetaTest, ModuleSymbolAndPlanNamed) {
   EXPECT_EQ(h.rt().clausesOf(forager).front(), clause);
   // plan_named matches the whole label on the clause's +d.name text;
   // a module cell narrows the walk and never rewrites the label.
-  EXPECT_EQ(h.rt().planNamed("demo:Forager.f"), clause);
   EXPECT_EQ(h.rt().planNamed("demo:Forager.f", demo), clause);
+  // A bare label is the agent's own table's: with none bound, it finds
+  // nothing rather than the first module's.
+  EXPECT_FALSE(h.rt().planNamed("demo:Forager.f").has_value());
   // A module that holds no such clause finds nothing, rather than the
   // lookup falling back to another module's.
   const auto other = h.arena.makeCell("other");

@@ -125,7 +125,7 @@ void buildImage(Image &f) {
   a.link(f.programRoot, dimAt(f, "d.stdlib"), f.sysModule, f.at);
   a.link(f.sysModule, dimAt(f, "d.stdlib"), f.libModule, f.at);
   f.hostSym = a.cell("boot", f.at);
-  a.link(f.sysModule, dimAt(f, "d.symbols"), f.hostSym, f.at);
+  a.link(f.sysModule, dimAt(f, "d.decl"), f.hostSym, f.at);
 
   f.opA = a.scalar(static_cast<std::int64_t>(OpcodeKind::Nop), f.at);
   f.opB = a.scalar(static_cast<std::int64_t>(OpcodeKind::Return), f.at);

@@ -101,6 +101,8 @@ struct MetaDimensions {
   DimRef targetModule{noCell}; ///< d.target-module — a patch or a call
                                ///< name-record → reference cell naming the
                                ///< module its symbol target lives on
+  DimRef declarations{noCell}; ///< d.decl — declaration table → its
+                               ///< declaration symbols (records.hpp)
   DimRef apparatus{noCell};    ///< d.apparatus — a minted label cell → a marker
                                ///< cell: the label is the machine's own
                                ///< (`patch:<n>`, `reify:…`), so no user label
@@ -175,8 +177,9 @@ struct MetaLineage {
 struct MetaBindSet {
   CellRef programRoot{noCell}; ///< `program()` — the program root cell.
   CellRef agentCell{noCell};   ///< `agent_cell()` — this agent's own cell.
-  /// The agent's own module cell — the home bare `goal`/`owner` names in
-  /// `graft_*`/`learn_*` resolve against before any `module:` split.
+  /// The agent's own declaration table (module.hpp) — the home bare
+  /// `goal`/`owner` names in `graft_*`/`learn_*` resolve against, and the
+  /// rank they rewrite: the instance image's, never the published module's.
   CellRef ownModule{noCell};
   MetaDimensions dims{};
   MetaValidateConstants validate{};
@@ -816,6 +819,9 @@ private:
   /// Unlink @p cell off a same-dim rank with predecessor→successor
   /// repair (the `prune`/`unlearn` unlink idiom).
   void unlinkRank(CellRef cell, DimRef dim) const;
+  /// The declaration table's rank dimension: the bound one, else found or
+  /// minted (a bind set built by hand names none).
+  [[nodiscard]] DimRef declDim() const;
   [[nodiscard]] bool sameValue(const CellValue &a, const CellValue &b) const;
   /// Retire @p clause off @p bank's live rank onto its history rank, firing
   /// `on -p` first.

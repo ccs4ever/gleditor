@@ -133,8 +133,12 @@ importFrom(VortexCore &destination, const Source &source,
   ImportedCells out;
   std::vector<std::pair<CellRef, CellRef>> handles;
   for (const Snapshot &cell : cells) {
-    const CellRef made = arena.makeCell(cell.text);
-    const auto kind    = static_cast<xanadu::ValueKind>(cell.kind);
+    // An empty text is no content at all, as the source has it: a cell
+    // minted over an empty scratch span reads as a labelled scalar to
+    // promote, which then has no label to restate its value on.
+    const CellRef made =
+        cell.text.empty() ? arena.makeCell() : arena.makeCell(cell.text);
+    const auto kind = static_cast<xanadu::ValueKind>(cell.kind);
     if (kind == xanadu::ValueKind::OpHandle) {
       // Re-aimed below, once every cell it may name has a counterpart.
       handles.emplace_back(made, static_cast<CellRef>(cell.bits));
@@ -155,13 +159,19 @@ importFrom(VortexCore &destination, const Source &source,
                            static_cast<std::uint64_t>(aimed)));
   }
 
-  // Links between imported cells only. d.dims and d.stdlib are the context's
-  // own ranks, and a link to home would rewire the destination's home.
+  // Links between imported cells only. d.dims, d.stdlib and d.vars are the
+  // context's own ranks, and a link to home would rewire the destination's
+  // home. A variable joins the destination's d.vars rank instead, in import
+  // order, which is all Vlog's variablehood asks of it.
+  std::optional<CellRef> varsTail;
   for (const Snapshot &cell : cells) {
     const CellRef from = out.cellMap.at(cell.source);
+    bool variable      = false;
     for (const auto &link : cell.links) {
       const std::string &name = dimensionNames.at(link.dim);
-      if (name == "d.dims" || name == "d.stdlib") continue;
+      if (name == "d.vars" && (link.pos != noCell || link.neg != noCell))
+        variable = true;
+      if (name == "d.dims" || name == "d.stdlib" || name == "d.vars") continue;
       if (request.skipSymbolLinks && name == "d.symbols") continue;
       const CellRef dim = dimensionMap.at(link.dim);
       for (const auto [neighbour, dir] :
@@ -171,6 +181,12 @@ importFrom(VortexCore &destination, const Source &source,
         if (neighbour == noCell || to == out.cellMap.end()) continue;
         zigzag::expectWritten(arena.link(from, dim, dir, to->second));
       }
+    }
+    if (variable) {
+      const DimRef vars = destination.dims().vars;
+      if (!varsTail) varsTail = zigzag::rankTail(arena, vars, vars);
+      zigzag::expectWritten(arena.link(*varsTail, vars, DimVector::POS, from));
+      varsTail = from;
     }
   }
 

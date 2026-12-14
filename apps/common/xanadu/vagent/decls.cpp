@@ -113,13 +113,15 @@ struct Lowerer {
                                 std::string{what}, decl.loc});
   }
 
-  // A symbol cell on the module's +d.symbols rank — the exportSymbol
-  // shape minus the entry edge, which only callable heads carry.
+  // A symbol cell on the declaration table's +d.decl rank. The module's
+  // export table is the builder's (module.hpp); this rank is VAgent's own
+  // vocabulary, which graft and learn rewrite in the instance image.
   CellRef mintSymbol(std::string_view name) {
-    const auto sym = arena.makeCell(std::string{name});
+    const auto sym  = arena.makeCell(std::string{name});
+    const auto decl = declarationDim(core);
     zigzag::expectWritten(
-        arena.link(zigzag::rankTail(arena, image.ownModule, dims().symbols),
-                   dims().symbols, DimVector::POS, sym));
+        arena.link(zigzag::rankTail(arena, image.declarations, decl), decl,
+                   DimVector::POS, sym));
     symbols.emplace(name, sym);
     image.symbols.push_back(sym);
     return sym;
@@ -1197,20 +1199,13 @@ void Lowerer::lowerDecl(const Decl &decl, bool insideAgent) {
     image.agentCell = arena.makeCell();
     zigzag::expectWritten(arena.link(image.agentCell, dims().name,
                                      DimVector::POS, arena.makeCell(name)));
-    // The purpose-minted directory cell: agents are reachable via
-    // cells"##/+d.dirs/+d.agents" without hanging the bidirectionally
-    // promoted agent off home (review r1's dead-cursor accretion).
-    image.directory   = arena.makeCell();
-    const auto dirs   = core.findOrMintDimension("d.dirs");
-    const auto agents = core.findOrMintDimension("d.agents");
-    // Mint the holder dim up front so it files even for an
-    // agent whose members declare no owned symbols.
-    (void)holderDim();
-    zigzag::expectWritten(arena.link(zigzag::rankTail(arena, core.home(), dirs),
-                                     dirs, DimVector::POS, image.directory));
-    zigzag::expectWritten(
-        arena.link(zigzag::rankTail(arena, image.directory, agents), agents,
-                   DimVector::POS, image.agentCell));
+    // The directory the executor finds the agent through is the runner's
+    // to register (module.hpp), on an image of this module: a link from
+    // home here would put home inside the module's closure. The
+    // declaration table names its agent the way an owned symbol does.
+    (void)core.findOrMintDimension("d.dirs");
+    (void)core.findOrMintDimension("d.agents");
+    mintHolder(image.declarations);
     writeLineageShape(arena, core, image.agentCell);
     // $-reserved seeds — the names the turn runtime binds
     // ($turn/$step/$stats) are claimed in the image so user minting
@@ -2021,7 +2016,11 @@ lowerProgram(const Program &program, zigzag::vortex::VortexCore &core,
   if (fragmentInfo)
     lowerer.infos.insert(fragmentInfo->begin(), fragmentInfo->end());
   lowerer.image.programRoot = core.home();
-  lowerer.image.ownModule = core.getOrCreateModule(program.module.value_or(""));
+  lowerer.image.path = program.module.value_or(std::string{kUnnamedModulePath});
+  lowerer.image.declarations = core.arena().makeCell(lowerer.image.path);
+  (void)declarationDim(core);
+  for (const auto &imported : program.imports)
+    lowerer.image.imports.push_back(imported.path);
   for (const auto &decl : program.declarations) lowerer.lowerDecl(decl, false);
   // §5.5's deferred evals run once the walk ends: every member `def`
   // head carries its body by then, so `static` calls and
@@ -2031,31 +2030,40 @@ lowerProgram(const Program &program, zigzag::vortex::VortexCore &core,
       lowerer.errors = std::move(drained.error());
   if (!lowerer.errors.empty())
     return std::unexpected(std::move(lowerer.errors));
-  if (const auto image = finalizeProgramImage(lowerer.compiler))
-    lowerer.image.imageRecord = *image;
-  // The durable half of the image roots: LoweredImage is in-memory
-  // only — a rebuilt context's (a)–(e) ceremony and every turn's
-  // lineage bind recover the band through these program-side
-  // records. imageRecord files as a cell edge, not an Int64 — an
-  // arena-position scalar would go stale under promote, and without
-  // the edge the image record is unreachable from the program band
-  // and never enters the lineage at all. The extent is a genuine
-  // integer: its scalar mints inside the band, and the filed value
-  // counts that slot.
-  if (lowerer.image.imageRecord != noCell) {
-    auto &arena = core.arena();
-    if (const auto rec = varsRecord(arena, core, lowerer.image.programRoot,
-                                    "imageRecord", true))
-      zigzag::expectWritten(arena.link(*rec, core.dims().values, DimVector::POS,
-                                       lowerer.image.imageRecord));
-    if (const auto rec = varsRecord(arena, core, lowerer.image.programRoot,
-                                    "imageExtent", true))
-      zigzag::expectWritten(
-          arena.link(*rec, core.dims().values, DimVector::POS,
-                     arena.makeScalarCell(
-                         static_cast<std::int64_t>(arena.cellCount() + 1))));
+  auto &image = lowerer.image;
+  image.ops   = lowerer.compiler.programOps();
+  for (const auto &[name, target] : lowerer.methods)
+    image.methods.emplace_back(name, target.head);
+  // The Initializer's graph (module.hpp): one status op and its Halt. An
+  // agent's creation runs in its first turn, where the executor interprets
+  // the $create steps the VM cannot run, so the ABI initializer only
+  // reports that the image is whole.
+  {
+    auto &arena       = core.arena();
+    const auto truth  = arena.makeScalarCell(true);
+    const auto status = arena.makeScalarCell(false);
+    image.initializer = vm.mintOpcode(OpcodeKind::Eq, "vagent:init");
+    core.bindInput(image.initializer, truth);
+    core.bindInput(image.initializer, truth);
+    core.bindOutput(image.initializer, status);
+    const auto halt = vm.mintOpcode(OpcodeKind::Halt, "vagent:init-halt");
+    zigzag::expectWritten(
+        arena.link(image.initializer, core.dims().spin, DimVector::POS, halt));
+    image.ops.push_back(image.initializer);
+    image.ops.push_back(halt);
   }
-  lowerer.image.imageExtent = static_cast<CellRef>(core.arena().cellCount());
+  // The op record genesis (b) re-registers from rides the declaration
+  // table, so it is a module cell: an instance image carries its own
+  // record, naming the image's ops (module.hpp). By reference: the
+  // registration's home record links the image record directly, and a
+  // cell has one -d.values end.
+  image.imageRecord =
+      writeProgramImage(core, image.ops, lowerer.compiler.imageFloor());
+  if (const auto rec = varsRecord(core.arena(), core, image.declarations,
+                                  "imageRecord", true))
+    zigzag::expectWritten(
+        core.arena().link(*rec, core.dims().values, DimVector::POS,
+                          refCell(core.arena(), core, image.imageRecord)));
   return std::move(lowerer.image);
 }
 
