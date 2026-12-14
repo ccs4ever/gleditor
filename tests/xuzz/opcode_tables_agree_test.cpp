@@ -30,6 +30,7 @@
 #include "common/xanadu/provenance.hpp"
 #include "common/xanadu/store.hpp"
 #include "common/xanadu/user_permascroll.hpp"
+#include "common/xanadu/vagent/opcode_policy.hpp"
 #include "common/xanadu/vortex/mesh_evaluator.hpp"
 #include "common/xanadu/vortex/program_export.hpp"
 #include "common/xanadu/vortex/vortex_stdlib.hpp"
@@ -43,6 +44,9 @@ namespace {
 namespace mesh = zigzag::vortex::mesh;
 using Wire     = xanadu::bencode::Value;
 using testing::HasSubstr;
+using xanadu::vagent::vagentAcceptsOperands;
+using xanadu::vagent::vagentInputShape;
+using xanadu::vagent::vagentOutputShape;
 
 constexpr std::int64_t kOrdinalSpace = 256; // OpcodeKind is a uint8_t
 
@@ -284,9 +288,9 @@ TEST(OpcodeTablesAgreeTest,
 
 TEST(OpcodeTablesAgreeTest, FieldSetIsImpureAndGuardAccountedFromItsWriteForm) {
   const auto &row = opcodeInfo(OpcodeKind::FieldSet);
-  EXPECT_TRUE(row.impure);
+  EXPECT_TRUE(xanadu::vagent::vagentImpure(row.kind));
   EXPECT_EQ(row.sourceMutatingFrom, std::optional<std::uint8_t>{3});
-  EXPECT_TRUE(row.vagentValidates);
+  EXPECT_TRUE(xanadu::vagent::vagentValidates(row.kind));
   EXPECT_EQ(row.outputPublication, OutputPublication::Value);
   EXPECT_FALSE(row.publishesReference);
 }
@@ -680,9 +684,9 @@ TEST(OpcodeTablesAgreeTest, EveryAcceptedFormIsAcceptedByTheVm) {
 
 TEST(OpcodeTablesAgreeTest, EveryVagentCanonicalFormIsVmAccepted) {
   for (const auto &row : opcodeTable) {
-    if (!row.vagentValidates) continue;
-    const auto in  = vagentInputShape(row);
-    const auto out = vagentOutputShape(row);
+    if (!xanadu::vagent::vagentValidates(row.kind)) continue;
+    const auto in  = vagentInputShape(row.kind);
+    const auto out = vagentOutputShape(row.kind);
     for (const auto inputs : operandCountSamples(in)) {
       for (const auto outputs : operandCountSamples(out)) {
         EXPECT_TRUE(vagentAcceptsOperands(row.kind, inputs, outputs))

@@ -31,6 +31,7 @@
 #include "common/xanadu/vagent/fragment.hpp"
 #include "common/xanadu/vagent/frontend.hpp"
 #include "common/xanadu/vagent/meta.hpp"
+#include "common/xanadu/vagent/opcode_policy.hpp"
 #include "common/xanadu/vagent/parser.hpp"
 #include "common/xanadu/vicon/compiler.hpp"
 #include "common/xanadu/vlace/compiler.hpp"
@@ -106,7 +107,7 @@ void expectAcceptedShapes(std::string_view frontEnd, const ShapeMap &shapes,
           << frontEnd << " emitted " << info.identifier << " with " << inputs
           << " input(s) and " << outputs << " output(s)";
       if (!vagentCanonical) continue;
-      EXPECT_TRUE(zigzag::vortex::vagentAcceptsOperands(kind, inputs, outputs))
+      EXPECT_TRUE(xanadu::vagent::vagentAcceptsOperands(kind, inputs, outputs))
           << frontEnd << " emitted " << info.identifier << " with " << inputs
           << " input(s) and " << outputs
           << " output(s), outside VAgent canonical arity";
