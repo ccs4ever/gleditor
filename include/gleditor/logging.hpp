@@ -4,6 +4,9 @@
 #include <memory>
 #include <mutex>
 
+// Before any spdlog header: see fmt_compat.hpp for why.
+#include <gleditor/fmt_compat.hpp>
+
 #include <spdlog/cfg/env.h>
 #include <spdlog/sinks/stdout_sinks.h>
 #include <spdlog/spdlog.h>

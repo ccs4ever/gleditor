@@ -395,6 +395,13 @@ jobs:
         echo "ACCESSKIT_DIR=$RUNNER_TEMP/accesskit-c-$version" >> "$GITHUB_ENV"
         ls "$RUNNER_TEMP/accesskit-c-$version/lib/windows/x86_64/mingw/shared"
 
+    - name: TEMP endian probe
+      run: |
+        make build//apps/common/xanadu/author_catalog.dep CXX="c++ -H" GLEDITOR_SDL=3 \
+          > probe.txt 2>&1 || true
+        grep -nE "endian|predef|byteswap|sys/param|winsock|libtorrent/config" probe.txt | head -60
+        grep -n "error" probe.txt | head
+
     - name: build and bundle
       run: ./packaging/windows/build-msys2.sh
       env:
