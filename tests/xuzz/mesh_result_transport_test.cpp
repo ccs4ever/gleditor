@@ -12,6 +12,7 @@
 #include <vector>
 
 #include "../support/scratch_dir.hpp"
+#include "common/xanadu/frontend_runner.hpp"
 #include "common/xanadu/store.hpp"
 #include "common/xanadu/user_permascroll.hpp"
 #include "common/xanadu/vortex/mesh_evaluator.hpp"
@@ -93,8 +94,9 @@ TEST(MeshResultTransportTest,
 
   std::optional<ValueSeed> outgoing;
   {
-    auto evaluated = evaluate(Frontend::Vquery, repeatedValues, budget,
-                              &sourceSnapshot, &evaluatorStore);
+    auto evaluated = xanadu::frontend_runner::evaluate(
+        Frontend::Vquery, repeatedValues, budget, &sourceSnapshot,
+        &evaluatorStore);
     ASSERT_TRUE(evaluated) << evaluated.error();
     auto rows = readResultCells(*evaluated);
     ASSERT_TRUE(rows) << rows.error();

@@ -18,6 +18,7 @@
 #include "../support/scratch_dir.hpp"
 #include "../support/vortex_result_probe.hpp"
 #include "common/ui/vortex_host.hpp"
+#include "common/xanadu/frontend_runner.hpp"
 #include "common/xanadu/multi_store.hpp"
 #include "common/xanadu/scalar.hpp"
 #include "common/xanadu/store.hpp"
@@ -566,12 +567,13 @@ TEST(VQLComputedTargetsClockTest,
   EXPECT_TRUE(
       checkTimestamp(host.core().arena(), host.core(), hosted->front()));
 
-  namespace mesh    = zigzag::vortex::mesh;
-  const auto meshed = mesh::evaluate(mesh::Frontend::Vquery, source,
-                                     {.maxCycles      = 100'000,
-                                      .maxCells       = 100'000,
-                                      .maxSolutions   = 16,
-                                      .maxOutputBytes = 1024 * 1024});
+  namespace mesh = zigzag::vortex::mesh;
+  const auto meshed =
+      xanadu::frontend_runner::evaluate(mesh::Frontend::Vquery, source,
+                                        {.maxCycles      = 100'000,
+                                         .maxCells       = 100'000,
+                                         .maxSolutions   = 16,
+                                         .maxOutputBytes = 1024 * 1024});
   ASSERT_TRUE(meshed) << meshed.error();
   auto &meshArena    = meshed->context->arena;
   const auto results = mesh::readResultCells(*meshed);

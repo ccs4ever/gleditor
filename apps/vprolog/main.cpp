@@ -20,6 +20,7 @@
 #include <utility>
 #include <vector>
 
+#include "common/xanadu/frontend_runner.hpp"
 #include "common/xanadu/result_slice.hpp"
 #include "common/xanadu/store.hpp"
 #include "common/xanadu/store_stream.hpp"
@@ -503,7 +504,8 @@ std::vector<std::string> reorderArgs(int argc, char *argv[]) {
 // NOLINTNEXTLINE(bugprone-exception-escape)
 int main(int argc, char *argv[]) {
   if (const auto mesh = zigzag::vortex::mesh::runMeshCommand(
-          zigzag::vortex::mesh::Frontend::Vprolog, argc, argv))
+          zigzag::vortex::mesh::Frontend::Vprolog,
+          xanadu::frontend_runner::sourceRoutes(), argc, argv))
     return *mesh;
   argparse::ArgumentParser program("vprolog", "0.1.0");
   program.add_description(

@@ -13,6 +13,7 @@
 
 #include "../support/scratch_dir.hpp"
 #include "common/ui/vortex_host.hpp"
+#include "common/xanadu/frontend_runner.hpp"
 #include "common/xanadu/multi_store.hpp"
 #include "common/xanadu/store.hpp"
 #include "common/xanadu/user_permascroll.hpp"
@@ -457,13 +458,13 @@ TEST(VQLShapeProjectionVMTest, HostAndMeshSourceRoutesExecuteProjectionGraphs) {
   ASSERT_EQ(result->size(), 1U);
   EXPECT_EQ(host.arena().asInt64(result->front()), 7);
 
-  namespace mesh = zigzag::vortex::mesh;
-  const auto evaluated =
-      mesh::evaluate(mesh::Frontend::Vquery, source,
-                     mesh::EvaluationBudget{.maxCycles      = 100'000,
-                                            .maxCells       = 100'000,
-                                            .maxSolutions   = 16,
-                                            .maxOutputBytes = 1024 * 1024});
+  namespace mesh       = zigzag::vortex::mesh;
+  const auto evaluated = xanadu::frontend_runner::evaluate(
+      mesh::Frontend::Vquery, source,
+      mesh::EvaluationBudget{.maxCycles      = 100'000,
+                             .maxCells       = 100'000,
+                             .maxSolutions   = 16,
+                             .maxOutputBytes = 1024 * 1024});
   ASSERT_TRUE(evaluated) << evaluated.error();
   auto &arena        = evaluated->context->arena;
   const auto decoded = zigzag::vortex::mesh::readResultCells(*evaluated);

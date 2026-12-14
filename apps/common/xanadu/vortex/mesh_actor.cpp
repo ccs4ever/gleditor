@@ -2,9 +2,9 @@
 
 #include "common/xanadu/identity/identity_serialization.hpp"
 #include "common/xanadu/provenance.hpp"
+#include "common/xanadu/vortex/checkpoint_ceremony.hpp"
 #include "common/xanadu/vortex/mesh_checkpoint.hpp"
 #include "common/xanadu/vortex/mesh_value.hpp"
-#include "common/xanadu/vortex/p16_ceremony.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -45,18 +45,18 @@ struct MeshActorRuntime::Actor {
   std::optional<CellRef> stateRoot;
   std::deque<std::pair<ActorMessage, std::size_t>> mailbox;
   std::size_t mailboxBytes{};
-  // P4 local wakes — counted, never mailbox entries: a queued wake owes
-  // one executor turn with an absent message and costs no slot.
+  // Local wakes, counted and never mailbox entries: a queued wake owes one
+  // executor turn with an absent message and costs no slot.
   std::size_t wakes{0};
-  // §4.1 deficit counters — consecutive same-source services; the pump
-  // resets the opposite streak on each pick.
+  // Deficit counters: consecutive same-source services; the pump resets the
+  // opposite streak on each pick.
   std::size_t wakeStreak{0};
   std::size_t msgStreak{0};
   std::map<std::string, Remembered> remembered;
-  // P16 seam: the adapter-installed ceremony and the flag the pump drives
-  // around the flagged turn (vortex/p16_ceremony.hpp).
-  P16Ceremony *p16{nullptr};
-  P16Flag p16Flag{P16Flag::Clear};
+  // The adapter-installed checkpoint ceremony and the flag the pump drives
+  // around the flagged turn (vortex/checkpoint_ceremony.hpp).
+  CheckpointCeremony *ceremony{nullptr};
+  CheckpointFlag checkpointFlag{CheckpointFlag::Clear};
   bool stopped{false};
   bool running{false};
 };
@@ -85,6 +85,7 @@ MeshActorRuntime::MeshActorRuntime(std::string node, std::uint64_t epoch,
       options_.maxActors == 0 || options_.maxMailboxMessages == 0 ||
       options_.maxRememberedMessages == 0 ||
       options_.maxOutstandingDeliveries == 0 || options_.maxMonitors == 0 ||
+      options_.readyPerMessage == 0 ||
       options_.initialHeartbeatInterval.count() <= 0 ||
       options_.leaseDuration.count() <= 0 ||
       !std::isfinite(options_.suspectPhi) || options_.suspectPhi <= 0) {
@@ -112,11 +113,6 @@ MeshActorRuntime *MeshActorRuntime::setGenesisHook(GenesisHook hook) {
 }
 MeshActorRuntime *MeshActorRuntime::setSpawnResultHook(SpawnResultHook hook) {
   spawnResultHook_ = std::move(hook);
-  return this;
-}
-MeshActorRuntime *MeshActorRuntime::setSettingReader(
-    std::function<std::optional<std::int64_t>(std::string_view)> reader) {
-  settingReader_ = std::move(reader);
   return this;
 }
 MeshActorRuntime *
@@ -547,19 +543,13 @@ MeshActorRuntime::receive(const xanadu::identity::Fingerprint &identity,
 
 std::expected<bool, ActorError>
 MeshActorRuntime::pumpOne(std::chrono::system_clock::time_point wallNow) {
-  // §4.1 deficit arbitration: ready_per_message consecutive mailbox
-  // services force one wake service, so P4 wakes cannot starve behind a
-  // busy mailbox. P8 rotates the busy-actor scan off the last-served key,
-  // so every actor is reached within |actors_| pump calls.
-  const std::size_t readyPerMessage = [this] {
-    constexpr std::int64_t fallback = 4;
-    if (!settingReader_) return static_cast<std::size_t>(fallback);
-    const auto value = settingReader_("vagent.ready_per_message");
-    return (value && *value > 0) ? static_cast<std::size_t>(*value)
-                                 : static_cast<std::size_t>(fallback);
-  }();
-  const auto scanFrom = actors_.upper_bound(scanCursorKey_);
-  auto it             = scanFrom;
+  // Deficit arbitration: readyPerMessage consecutive mailbox services force
+  // one wake service, so local wakes cannot starve behind a busy mailbox.
+  // The busy-actor scan rotates off the last-served key, so every actor is
+  // reached within |actors_| pump calls.
+  const std::size_t readyPerMessage = options_.readyPerMessage;
+  const auto scanFrom               = actors_.upper_bound(scanCursorKey_);
+  auto it                           = scanFrom;
   do {
     if (it == actors_.end()) {
       it = actors_.begin();
@@ -586,7 +576,7 @@ MeshActorRuntime::pumpOne(std::chrono::system_clock::time_point wallNow) {
         actor->mailbox.empty() ||
         (actor->wakes > 0 && actor->msgStreak >= readyPerMessage);
     if (serveWake) {
-      // P4 wake: a queued wake consumes no mailbox slot and carries no
+      // Local wake: a queued wake consumes no mailbox slot and carries no
       // request id — the executor sees `message` absent and no reply is
       // owed. The same lease check above already applied.
       --actor->wakes;
@@ -600,14 +590,15 @@ MeshActorRuntime::pumpOne(std::chrono::system_clock::time_point wallNow) {
       ++actor->msgStreak;
       actor->wakeStreak = 0;
     }
-    // Sole-queued per the P16 contract: pending(pid)==0 after the pop —
-    // the flag-time "pending==1" test the adapter sampled before arming.
+    // Sole-queued per the checkpoint contract: the mailbox is empty after
+    // the pop, which is the one-pending test the adapter sampled before
+    // arming.
     const bool soleQueued = actor->mailbox.empty();
-    if (actor->p16Flag == P16Flag::Checkpoint) {
+    if (actor->checkpointFlag == CheckpointFlag::Checkpoint) {
       // A window left open by an aborted flagged turn drains at the head of
       // the next turn; closing it is idempotent.
-      if (actor->p16) actor->p16->restoreAll();
-      actor->p16Flag = P16Flag::Clear;
+      if (actor->ceremony) actor->ceremony->restoreAll();
+      actor->checkpointFlag = CheckpointFlag::Clear;
     }
     std::expected<std::string, ActorError> result =
         std::unexpected(ActorError::ExecutionFailed);
@@ -624,43 +615,43 @@ MeshActorRuntime::pumpOne(std::chrono::system_clock::time_point wallNow) {
     if (result && result->size() > actor->grant.maxOutputBytes) {
       result = std::unexpected(ActorError::ResourceLimit);
     }
-    // P16 end-of-turn windows (spec :2163-2179): only a flagged turn that
-    // was sole-queued when it ran counts; the hooks run inside this
+    // Checkpoint end-of-turn windows: only a flagged turn that was
+    // sole-queued when it ran counts; the hooks run inside this
     // executor-callback frame so the ceremony's synchronous publish cannot
     // be interleaved by another turn of either kind.
-    if (result && soleQueued && actor->p16 != nullptr &&
-        actor->p16Flag == P16Flag::Raised) {
+    if (result && soleQueued && actor->ceremony != nullptr &&
+        actor->checkpointFlag == CheckpointFlag::Raised) {
       bool windowOpen = false;
       try {
-        windowOpen = actor->p16->onFlagged();
+        windowOpen = actor->ceremony->onFlagged();
       } catch (const std::exception &) {
         windowOpen = false;
       }
       if (windowOpen) {
-        actor->p16Flag = P16Flag::Checkpoint;
+        actor->checkpointFlag = CheckpointFlag::Checkpoint;
         if (actor->mailbox.empty()) {
           // The pending(pid)==0 re-check passed; a self-send inside the
           // flagged turn is the veto this samples for.
           bool published = false;
           try {
-            published = actor->p16->onFlaggedTurnEnd().has_value();
+            published = actor->ceremony->onFlaggedTurnEnd().has_value();
           } catch (const std::exception &) {
             published = false;
           }
           if (published) {
-            actor->p16Flag = P16Flag::Clear;
+            actor->checkpointFlag = CheckpointFlag::Clear;
           } else {
             // Publish refused or failed: close the window and keep the flag
             // armed for the next attempt.
-            actor->p16->restoreAll();
-            actor->p16Flag = P16Flag::Raised;
+            actor->ceremony->restoreAll();
+            actor->checkpointFlag = CheckpointFlag::Raised;
           }
         } else {
-          actor->p16->restoreAll();
-          actor->p16Flag = P16Flag::Raised;
+          actor->ceremony->restoreAll();
+          actor->checkpointFlag = CheckpointFlag::Raised;
         }
       } else {
-        actor->p16->restoreAll();
+        actor->ceremony->restoreAll();
       }
     }
     if (message && message->type == MessageType::ActorSend) {
@@ -683,8 +674,8 @@ MeshActorRuntime::pumpOne(std::chrono::system_clock::time_point wallNow) {
     if (!result) {
       // ActorDown clears the flag outright — a stopped actor never
       // re-enters pumpOne, so no restore is owed.
-      actor->p16Flag = P16Flag::Clear;
-      actor->stopped = true;
+      actor->checkpointFlag = CheckpointFlag::Clear;
+      actor->stopped        = true;
     }
     scanCursorKey_ = key;
     return true;
@@ -864,32 +855,33 @@ std::size_t MeshActorRuntime::pendingWakes(const ActorPid &pid) const {
 }
 
 std::expected<MeshActorRuntime *, ActorError>
-MeshActorRuntime::setP16Ceremony(const ActorPid &pid,
-                                 P16Ceremony *const ceremony) {
+MeshActorRuntime::setCheckpointCeremony(const ActorPid &pid,
+                                        CheckpointCeremony *const ceremony) {
   auto *actor = find(pid);
   if (!actor) return std::unexpected(ActorError::UnknownProcess);
-  actor->p16 = ceremony;
+  actor->ceremony = ceremony;
   return this;
 }
 
-P16Ceremony *MeshActorRuntime::p16Ceremony(const ActorPid &pid) const {
+CheckpointCeremony *
+MeshActorRuntime::checkpointCeremony(const ActorPid &pid) const {
   const auto *actor = find(pid);
-  return actor ? actor->p16 : nullptr;
+  return actor ? actor->ceremony : nullptr;
 }
 
 std::expected<void, ActorError>
-MeshActorRuntime::raiseP16Flag(const ActorPid &pid) {
+MeshActorRuntime::raiseCheckpointFlag(const ActorPid &pid) {
   auto *actor = find(pid);
   if (!actor || actor->stopped) {
     return std::unexpected(ActorError::UnknownProcess);
   }
-  actor->p16Flag = P16Flag::Raised;
+  actor->checkpointFlag = CheckpointFlag::Raised;
   return {};
 }
 
-P16Flag MeshActorRuntime::p16Flag(const ActorPid &pid) const {
+CheckpointFlag MeshActorRuntime::checkpointFlag(const ActorPid &pid) const {
   const auto *actor = find(pid);
-  return actor ? actor->p16Flag : P16Flag::Clear;
+  return actor ? actor->checkpointFlag : CheckpointFlag::Clear;
 }
 std::optional<CellRef>
 MeshActorRuntime::localCursor(const ActorPid &pid) const {

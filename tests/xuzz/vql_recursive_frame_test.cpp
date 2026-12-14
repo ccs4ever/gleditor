@@ -14,6 +14,7 @@
 #include "../support/scratch_dir.hpp"
 #include "../support/vortex_result_probe.hpp"
 #include "common/ui/vortex_host.hpp"
+#include "common/xanadu/frontend_runner.hpp"
 #include "common/xanadu/multi_store.hpp"
 #include "common/xanadu/store.hpp"
 #include "common/xanadu/user_permascroll.hpp"
@@ -213,7 +214,7 @@ TEST(VQLRecursiveFrameTest, ExportedFramesRunInFreshReloadedVM) {
 
 TEST(VQLRecursiveFrameTest, MeshQueryRouteExecutesClosedFrames) {
   namespace mesh    = zigzag::vortex::mesh;
-  const auto result = mesh::evaluate(
+  const auto result = xanadu::frontend_runner::evaluate(
       mesh::Frontend::Vquery, "def pure id($value: Int): Int := $value; id(7)",
       {.maxCycles      = 10000,
        .maxCells       = 10000,

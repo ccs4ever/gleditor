@@ -17,6 +17,7 @@
 #include "../support/scratch_dir.hpp"
 #include "../support/vortex_result_probe.hpp"
 #include "common/ui/vortex_host.hpp"
+#include "common/xanadu/frontend_runner.hpp"
 #include "common/xanadu/multi_store.hpp"
 #include "common/xanadu/store.hpp"
 #include "common/xanadu/user_permascroll.hpp"
@@ -376,12 +377,13 @@ TEST(VQLClosureValueFramesTest,
   ASSERT_TRUE(hosted) << hosted.error().message;
   ASSERT_EQ(hosted->size(), 1u);
   EXPECT_EQ(host.core().arena().textOf(hosted->front()), "9007199254740993");
-  namespace mesh    = zigzag::vortex::mesh;
-  const auto meshed = mesh::evaluate(mesh::Frontend::Vquery, recursiveMaker,
-                                     {.maxCycles      = 10000,
-                                      .maxCells       = 10000,
-                                      .maxSolutions   = 16,
-                                      .maxOutputBytes = 1024 * 1024});
+  namespace mesh = zigzag::vortex::mesh;
+  const auto meshed =
+      xanadu::frontend_runner::evaluate(mesh::Frontend::Vquery, recursiveMaker,
+                                        {.maxCycles      = 10000,
+                                         .maxCells       = 10000,
+                                         .maxSolutions   = 16,
+                                         .maxOutputBytes = 1024 * 1024});
   ASSERT_TRUE(meshed) << meshed.error();
   auto &meshArena    = meshed->context->arena;
   const auto decoded = zigzag::vortex::mesh::readResultCells(*meshed);

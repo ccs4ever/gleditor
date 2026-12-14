@@ -2,7 +2,8 @@
  * @file engine_layer_boundary_test.cpp
  * @brief The engine directory includes nothing from the UI or the program.
  *
- * AGENTS.md: apps/common/xanadu/ never includes apps/common/ui/ or apps/xuzz/.
+ * AGENTS.md: apps/common/xanadu/ never includes apps/common/ui/ or apps/xuzz/,
+ * and the Vortex core never includes a source front end.
  * The rule is checked here against the source tree so a new include edge is a
  * red test rather than a review comment.
  */
@@ -12,6 +13,7 @@
 #include <fstream>
 #include <optional>
 #include <regex>
+#include <set>
 #include <string>
 #include <vector>
 
@@ -61,6 +63,41 @@ TEST(EngineLayerBoundaryTest, TheEngineIncludesNoUiOrProgramHeader) {
       if (resolved && (isUnder(*resolved, ui) || isUnder(*resolved, xuzz)))
         violations.push_back(entry.path().lexically_relative(engine).string() +
                              " includes " + match[1].str());
+    }
+  }
+  EXPECT_GT(scanned, 0U);
+  for (const auto &violation : violations) ADD_FAILURE() << violation;
+}
+
+TEST(EngineLayerBoundaryTest, TheVortexCoreIncludesNoFrontEndHeader) {
+  // The VM, the stdlib and the mesh core name no source language: frontends
+  // reach them through installed seams (the contract executor, §7.9; the mesh
+  // source routes, §13.4). design/vortex-module-abi.md leaves no exception.
+  const auto vortex = repoRoot() / "apps/common/xanadu/vortex";
+  ASSERT_TRUE(fs::exists(vortex)) << vortex;
+  std::vector<fs::path> frontends;
+  for (const auto *name : {"vql", "vpl", "vlace", "vicon", "vagent", "vprolog"})
+    frontends.push_back(
+        fs::weakly_canonical(repoRoot() / "apps/common/xanadu" / name));
+  const std::set<std::string> allowed{};
+  const std::regex quoted(R"re(^\s*#\s*include\s*"([^"]+)")re");
+  std::vector<std::string> violations;
+  std::size_t scanned = 0;
+  for (const auto &entry : fs::recursive_directory_iterator(vortex)) {
+    const auto ext = entry.path().extension();
+    if (ext != ".cpp" && ext != ".hpp" && ext != ".h") continue;
+    ++scanned;
+    const auto name = entry.path().lexically_relative(vortex).string();
+    std::ifstream in(entry.path());
+    std::string line;
+    while (std::getline(in, line)) {
+      std::smatch match;
+      if (!std::regex_search(line, match, quoted)) continue;
+      const auto resolved = resolveInclude(entry.path(), match[1].str());
+      if (!resolved) continue;
+      for (const auto &frontend : frontends)
+        if (isUnder(*resolved, frontend) && !allowed.contains(name))
+          violations.push_back(name + " includes " + match[1].str());
     }
   }
   EXPECT_GT(scanned, 0U);

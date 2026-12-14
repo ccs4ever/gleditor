@@ -24,6 +24,7 @@
 #include "../support/scratch_dir.hpp"
 #include "../support/vortex_result_probe.hpp"
 #include "common/ui/vortex_host.hpp"
+#include "common/xanadu/frontend_runner.hpp"
 #include "common/xanadu/multi_store.hpp"
 #include "common/xanadu/store.hpp"
 #include "common/xanadu/user_permascroll.hpp"
@@ -506,7 +507,7 @@ TEST(VQLProjectionFramesTest,
       .maxOutputBytes = 1024 * 1024,
   };
   const auto meshResult =
-      mesh::evaluate(mesh::Frontend::Vquery, source, budget);
+      xanadu::frontend_runner::evaluate(mesh::Frontend::Vquery, source, budget);
   ASSERT_TRUE(meshResult) << meshResult.error();
   const auto decoded = zigzag::vortex::mesh::readResultCells(*meshResult);
 

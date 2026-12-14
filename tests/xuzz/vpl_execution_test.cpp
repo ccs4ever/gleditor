@@ -1,6 +1,7 @@
 #include <gtest/gtest.h>
 
 #include "common/ui/vortex_host.hpp"
+#include "common/xanadu/frontend_runner.hpp"
 #include "common/xanadu/vortex/mesh_evaluator.hpp"
 #include "common/xanadu/vortex/mesh_result.hpp"
 #include "common/xanadu/vortex/vortex_core.hpp"
@@ -130,11 +131,12 @@ TEST(VPLExecutionTest, ClearingSessionDropsBindingsAndProvenance) {
 
 TEST(VPLExecutionTest, MeshRunsCompiledVectorAndRetainsItsRank) {
   namespace mesh = zigzag::vortex::mesh;
-  auto result    = mesh::evaluate(mesh::Frontend::Vpl, "1 2 3",
-                                  {.maxCycles      = 10000,
-                                   .maxCells       = 10000,
-                                   .maxSolutions   = 16,
-                                   .maxOutputBytes = 1024 * 1024});
+  auto result =
+      xanadu::frontend_runner::evaluate(mesh::Frontend::Vpl, "1 2 3",
+                                        {.maxCycles      = 10000,
+                                         .maxCells       = 10000,
+                                         .maxSolutions   = 16,
+                                         .maxOutputBytes = 1024 * 1024});
   ASSERT_TRUE(result) << result.error();
   auto &arena        = result->context->arena;
   const auto outputs = mesh::readResultCells(*result);

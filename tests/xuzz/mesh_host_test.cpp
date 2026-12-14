@@ -4,6 +4,7 @@
 #include <thread>
 
 #include "../support/scratch_dir.hpp"
+#include "common/xanadu/frontend_runner.hpp"
 #include "common/xanadu/identity/identity_serialization.hpp"
 #include "common/xanadu/resolver.hpp"
 #include "common/xanadu/store.hpp"
@@ -201,6 +202,7 @@ protected:
     o.worker.keys               = keys;
     o.transport                 = std::move(link);
     o.worker.budget             = budget;
+    o.worker.sources            = xanadu::frontend_runner::sourceRoutes();
     o.worker.hashcashDifficulty = 4;
     o.worker.permascroll        = std::make_shared<xanadu::UserPermascroll>();
     o.worker.seedRoot           = directory / node.authorKey / "seeds";
@@ -503,6 +505,7 @@ TEST(MeshHostSocketTest,
         o.worker.keys        = keys;
         o.worker.permascroll = std::make_shared<xanadu::UserPermascroll>();
         o.worker.budget      = budget;
+        o.worker.sources     = xanadu::frontend_runner::sourceRoutes();
         o.worker.seedRoot    = root / name / "seeds";
         o.worker.hashcashDifficulty = 4;
         o.worker.provenance         = [](xanadu::Store &)

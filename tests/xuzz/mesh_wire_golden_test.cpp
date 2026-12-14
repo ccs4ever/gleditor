@@ -15,6 +15,7 @@
 #include <vector>
 
 #include "../support/scratch_dir.hpp"
+#include "common/xanadu/frontend_runner.hpp"
 #include "common/xanadu/provenance.hpp"
 #include "common/xanadu/vortex/mesh_evaluator.hpp"
 #include "common/xanadu/vortex/mesh_jobs.hpp"
@@ -379,7 +380,8 @@ TEST(MeshWireGoldenTest, SourceResultGraphsAreUnchanged) {
       {Frontend::Vprolog, "pair(f(1), g(a)). ?- pair(X, Y)."}};
   std::vector<std::string> actual;
   for (const auto &[frontend, source] : samples) {
-    const auto result = evaluate(frontend, source, budget);
+    const auto result =
+        xanadu::frontend_runner::evaluate(frontend, source, budget);
     ASSERT_TRUE(result) << static_cast<int>(frontend) << ": " << result.error();
     actual.push_back(dumpGraph(result->context->arena, result->root));
   }

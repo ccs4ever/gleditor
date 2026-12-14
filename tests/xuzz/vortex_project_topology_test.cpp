@@ -14,6 +14,7 @@
 
 #include "../support/scratch_dir.hpp"
 #include "common/xanadu/bencode.hpp"
+#include "common/xanadu/frontend_runner.hpp"
 #include "common/xanadu/provenance.hpp"
 #include "common/xanadu/store.hpp"
 #include "common/xanadu/user_permascroll.hpp"
@@ -367,8 +368,8 @@ TEST(ProjectTopologyOpcodeTest, ThePortableArtifactRefusesTheOpcodeByName) {
 TEST(ProjectTopologyOpcodeTest, MeshEvaluateOfVqlSourceRunsProject) {
   namespace mesh = zigzag::vortex::mesh;
   constexpr mesh::EvaluationBudget budget{1'000'000, 100'000, 100, 1'000'000};
-  auto result =
-      mesh::evaluate(mesh::Frontend::Vquery, "project(\"seed\", {})", budget);
+  auto result = xanadu::frontend_runner::evaluate(
+      mesh::Frontend::Vquery, "project(\"seed\", {})", budget);
   ASSERT_TRUE(result) << result.error();
   const auto values = mesh::readResultCells(*result);
   ASSERT_TRUE(values) << values.error();
@@ -398,8 +399,8 @@ TEST(ProjectTopologyOpcodeTest, ADecodedArtifactNamingItIsRefusedByName) {
   const auto encoded    = Wire::dict(std::move(parts)).encode();
   fields["body"]        = Wire::string(encoded);
   fields["sha256"]      = Wire::string(xanadu::sha256Hex(encoded));
-  const auto result     = mesh::evaluate(
-      mesh::Frontend::Vortex, Wire::dict(std::move(fields)).encode(),
+  const auto result     = mesh::evaluateArtifact(
+      Wire::dict(std::move(fields)).encode(),
       mesh::EvaluationBudget{1'000'000, 100'000, 100, 1'000'000});
   ASSERT_FALSE(result);
   EXPECT_NE(result.error().find("does not support ProjectTopology"),

@@ -184,11 +184,11 @@ TEST(ContractExecutorTest, AMeshNodeRunsItsVmSetup) {
       MeshNode(NodeId{"bare", "key", 1}).context().vm.hasContractExecutor());
 }
 
-TEST(ContractExecutorTest, VortexIncludesVqlOnlyWhereALaterCardRemovesIt) {
-  // PR-4 removed the contract include edge, and OAF-7 moved VortexHost, the
-  // composition root that installs the executor, to apps/common/ui/. What
-  // remains leaves with OAF-6 (mesh_evaluator's source runner); OAF-10's check
-  // then allows none.
+TEST(ContractExecutorTest, VortexIncludesNoVqlHeader) {
+  // PR-4 removed the contract include edge, OAF-7 moved VortexHost, the
+  // composition root that installs the executor, to apps/common/ui/, and
+  // OAF-6 moved mesh_evaluator's source routes to frontend_runner. No vortex/
+  // file includes vql/; EngineLayerBoundaryTest checks every front end.
   namespace fs = std::filesystem;
   const fs::path root =
       fs::path(__FILE__).parent_path().parent_path().parent_path() /
@@ -196,7 +196,7 @@ TEST(ContractExecutorTest, VortexIncludesVqlOnlyWhereALaterCardRemovesIt) {
   ASSERT_TRUE(fs::exists(root)) << root;
   EXPECT_FALSE(fs::exists(root / "vortex_host.hpp"));
   EXPECT_FALSE(fs::exists(root / "vortex_host.cpp"));
-  const std::set<std::string> allowed{"mesh_evaluator.cpp"};
+  const std::set<std::string> allowed{};
   std::set<std::string> including;
   for (const auto &entry : fs::directory_iterator(root)) {
     std::ifstream in(entry.path());
@@ -206,8 +206,6 @@ TEST(ContractExecutorTest, VortexIncludesVqlOnlyWhereALaterCardRemovesIt) {
   }
   for (const auto &name : including)
     EXPECT_TRUE(allowed.contains(name)) << name << " includes vql/";
-  EXPECT_FALSE(including.contains("vortex_contracts.cpp"));
-  EXPECT_FALSE(including.contains("worker_context.hpp"));
 }
 
 } // namespace

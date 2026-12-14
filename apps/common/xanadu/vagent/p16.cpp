@@ -1,6 +1,6 @@
 // Phase 6's P16 ceremony object (design/vagent-metaprogramming-
 // implementation.md lines 526-575; spec :2163-2179's flag windows). The
-// concrete `P16Ceremony` the adapter installs per actor; the mesh side
+// concrete `CheckpointCeremony` the adapter installs per actor; the mesh side
 // (mesh_actor.cpp) drives the hooks from the `Executor` callback inside
 // `pumpOne`.
 //
@@ -31,7 +31,7 @@
 namespace xanadu::vagent {
 namespace {
 
-class EngineP16Ceremony final : public P16Ceremony {
+class EngineP16Ceremony final : public CheckpointCeremony {
 public:
   explicit EngineP16Ceremony(P16Publish publish)
       : publish_(std::move(publish)) {}
@@ -40,39 +40,39 @@ public:
     // A window still open means the last one never saw its publish or
     // drain — refuse rather than stack a second window on top (the caller
     // restores and re-arms).
-    if (flag_ == P16Flag::Checkpoint) return false;
-    flag_ = P16Flag::Checkpoint;
+    if (flag_ == CheckpointFlag::Checkpoint) return false;
+    flag_ = CheckpointFlag::Checkpoint;
     return true;
   }
 
   std::expected<void, std::string> onFlaggedTurnEnd() override {
-    if (flag_ != P16Flag::Checkpoint) {
-      flag_ = P16Flag::Clear;
+    if (flag_ != CheckpointFlag::Checkpoint) {
+      flag_ = CheckpointFlag::Clear;
       return std::unexpected(
           "P16: the turn-end window was reached with no checkpoint window "
           "open — refusing the publish");
     }
     if (!publish_) {
-      flag_ = P16Flag::Clear;
+      flag_ = CheckpointFlag::Clear;
       return std::unexpected("P16: no publish command bound — the "
                              "turn-end window cannot publish");
     }
     auto published = publish_();
-    flag_          = P16Flag::Clear;
+    flag_          = CheckpointFlag::Clear;
     if (!published) return std::unexpected(published.error());
     return {};
   }
 
-  void restoreAll() override { flag_ = P16Flag::Clear; }
+  void restoreAll() override { flag_ = CheckpointFlag::Clear; }
 
 private:
   P16Publish publish_;
-  P16Flag flag_{P16Flag::Clear};
+  CheckpointFlag flag_{CheckpointFlag::Clear};
 };
 
 } // namespace
 
-std::unique_ptr<P16Ceremony> makeP16Ceremony(P16Publish publish) {
+std::unique_ptr<CheckpointCeremony> makeP16Ceremony(P16Publish publish) {
   return std::make_unique<EngineP16Ceremony>(std::move(publish));
 }
 

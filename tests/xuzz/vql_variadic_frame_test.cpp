@@ -15,6 +15,7 @@
 #include "../support/scratch_dir.hpp"
 #include "../support/vortex_result_probe.hpp"
 #include "common/ui/vortex_host.hpp"
+#include "common/xanadu/frontend_runner.hpp"
 #include "common/xanadu/multi_store.hpp"
 #include "common/xanadu/store.hpp"
 #include "common/xanadu/user_permascroll.hpp"
@@ -144,12 +145,13 @@ TEST(VQLVariadicFrameTest, HostAndMeshSourceRoutesKeepExactRestValues) {
     EXPECT_EQ(host.core().arena().asInt64((*hostResult)[index]),
               std::optional<std::int64_t>{expected[index]});
 
-  namespace mesh        = zigzag::vortex::mesh;
-  const auto meshResult = mesh::evaluate(mesh::Frontend::Vquery, source,
-                                         {.maxCycles      = 10000,
-                                          .maxCells       = 10000,
-                                          .maxSolutions   = 16,
-                                          .maxOutputBytes = 1024 * 1024});
+  namespace mesh = zigzag::vortex::mesh;
+  const auto meshResult =
+      xanadu::frontend_runner::evaluate(mesh::Frontend::Vquery, source,
+                                        {.maxCycles      = 10000,
+                                         .maxCells       = 10000,
+                                         .maxSolutions   = 16,
+                                         .maxOutputBytes = 1024 * 1024});
   ASSERT_TRUE(meshResult) << meshResult.error();
   auto &arena        = meshResult->context->arena;
   const auto outputs = mesh::readResultCells(*meshResult);

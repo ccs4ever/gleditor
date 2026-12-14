@@ -1,6 +1,7 @@
 #pragma once
 
 #include "common/xanadu/identity/identity_layout.hpp"
+#include "common/xanadu/vortex/actor_scheduler.hpp"
 #include "common/xanadu/vortex/module_builder.hpp"
 #include "common/xanadu/vortex/worker_context.hpp"
 
@@ -22,11 +23,11 @@ class Store;
 } // namespace xanadu
 
 namespace zigzag::vortex {
-class P16Ceremony;
-// Opaque-enum declaration: the fixed underlying type makes P16Flag a
+class CheckpointCeremony;
+// Opaque-enum declaration: the fixed underlying type makes CheckpointFlag a
 // complete type for members and by-value signatures; the enumerators stay
-// in vortex/p16_ceremony.hpp, which the adapter includes.
-enum class P16Flag : std::uint8_t;
+// in vortex/checkpoint_ceremony.hpp, which the adapter includes.
+enum class CheckpointFlag : std::uint8_t;
 } // namespace zigzag::vortex
 
 namespace zigzag::vortex::mesh {
@@ -63,9 +64,8 @@ struct ActorGrant {
   std::string baseRef;
   std::uint64_t maxInstructions{};
   std::uint32_t maxCells{};
-  /// Live-cell ceiling measured at a turn boundary — the
-  /// `vagent.max_live_cells` bound of actor-executor §4.6. Zero means
-  /// unbounded (pre-M0.5 grants carried no field).
+  /// Live-cell ceiling measured at a turn boundary. Zero means unbounded.
+  /// No runtime path reads it yet.
   std::uint32_t maxLiveCells{};
   std::size_t maxOutputBytes{};
   std::size_t maxSolutions{};
@@ -83,6 +83,11 @@ struct ActorOptions {
   std::chrono::milliseconds initialHeartbeatInterval{1000};
   std::chrono::milliseconds leaseDuration{60000};
   double suspectPhi{8.0};
+  /// Consecutive mailbox services before one queued local wake is forced,
+  /// so wakes cannot starve behind a busy mailbox. Positive. A language's
+  /// composition root maps its own setting here (VAgent's is
+  /// `vagent.ready_per_message`).
+  std::size_t readyPerMessage{kDefaultReadyPerMessage};
   /// Runs on every actor VM, spawned or resumed, before its first cursor;
   /// its services are ignored. The composition root passes what the
   /// programs it admits need (a VQL program's contract executor, §7.9).
@@ -103,14 +108,14 @@ struct ActorDiscoveryEvidence {
 struct ActorExecution {
   ActorPid pid;
   ActorGrant grant;
-  /// Absent on a P4 local wake turn — the executor runs with no mailbox
-  /// message and sends no reply (vagent-agent-language.md:1670).
+  /// Absent on a local wake turn: the executor runs with no mailbox message
+  /// and sends no reply.
   std::optional<ActorMessage> message;
   CellRef cursor;
   std::optional<CellRef> stateRoot;
-  /// The §4.1 arbitration counters as this turn was picked — runtime
-  /// state, not config: consecutive same-source services before this
-  /// one. The replay record (§4.7) reads them verbatim.
+  /// The arbitration counters as this turn was picked (runtime state, not
+  /// config): consecutive same-source services before this one. A replay
+  /// record can read them verbatim.
   std::size_t wakeStreak{0};
   std::size_t msgStreak{0};
 };
@@ -204,11 +209,6 @@ public:
   MeshActorRuntime *setSender(Sender sender);
   MeshActorRuntime *setGenesisHook(GenesisHook hook);
   MeshActorRuntime *setSpawnResultHook(SpawnResultHook hook);
-  /// The settings-layer read channel for `vagent.*` tunables
-  /// (actor-executor §4.1); the adapter binds `system://settings` reads.
-  /// Unset readers fall back to the compiled-in defaults.
-  MeshActorRuntime *setSettingReader(
-      std::function<std::optional<std::int64_t>(std::string_view)> reader);
   /// Install only after verifying the node's device delegation to this master.
   MeshActorRuntime *trustNode(std::string node,
                               xanadu::identity::Fingerprint identity);
@@ -246,7 +246,7 @@ public:
           const ActorMessage &message, ActorTime now,
           std::chrono::system_clock::time_point wallNow);
 
-  /// Executes at most one turn — a mailbox message or a queued P4 wake —
+  /// Executes at most one turn (a mailbox message or a queued local wake)
   /// and emits a value or DOWN (message turns only). Limits on VM
   /// instructions/solutions must be applied by the configured program
   /// adapter; allocation, mailbox, output and retention limits are applied
@@ -254,28 +254,30 @@ public:
   [[nodiscard]] std::expected<bool, ActorError>
   pumpOne(std::chrono::system_clock::time_point wallNow);
 
-  /// P4's local wake (vagent-agent-language.md:1670): queues the executor
-  /// to run once with `ActorExecution::message` absent. No mailbox slot,
+  /// A local wake: queues the executor to run once with
+  /// `ActorExecution::message` absent. No mailbox slot,
   /// no remembered entry, no reply. The lease check in pumpOne still
   /// applies to the wake turn. Local-only — wakes are never wire messages
   /// and never survive a checkpoint.
   [[nodiscard]] std::expected<void, ActorError> wake(const ActorPid &pid);
   [[nodiscard]] std::size_t pendingWakes(const ActorPid &pid) const;
 
-  /// P16 ceremony seam (vagent/p16.hpp): the sibling-owned ceremony object
-  /// installs itself per actor — typically bound to that actor's arena
-  /// from inside the Executor callback. The runtime calls its hooks at the
-  /// contract windows around the flagged turn; it never constructs one.
+  /// The checkpoint-turn ceremony seam (vortex/checkpoint_ceremony.hpp): a
+  /// language's ceremony object installs itself per actor, typically bound to
+  /// that actor's arena from inside the Executor callback. The runtime calls
+  /// its hooks at the contract windows around the flagged turn; it never
+  /// constructs one.
   [[nodiscard]] std::expected<MeshActorRuntime *, ActorError>
-  setP16Ceremony(const ActorPid &pid, P16Ceremony *ceremony);
-  [[nodiscard]] P16Ceremony *p16Ceremony(const ActorPid &pid) const;
+  setCheckpointCeremony(const ActorPid &pid, CheckpointCeremony *ceremony);
+  [[nodiscard]] CheckpointCeremony *
+  checkpointCeremony(const ActorPid &pid) const;
   /// Arms the relocate-before-checkpoint flag — the adapter's half of the
   /// request step: set when the next turn is the one whose end publishes.
   /// Re-arming while Checkpoint is pending is allowed; the pending
   /// restore still drains first at the next turn's head.
   [[nodiscard]] std::expected<void, ActorError>
-  raiseP16Flag(const ActorPid &pid);
-  [[nodiscard]] P16Flag p16Flag(const ActorPid &pid) const;
+  raiseCheckpointFlag(const ActorPid &pid);
+  [[nodiscard]] CheckpointFlag checkpointFlag(const ActorPid &pid) const;
 
   [[nodiscard]] std::expected<void, ActorError>
   send(std::string destinationNode, ActorMessage message);
@@ -327,12 +329,7 @@ private:
   Sender sender_;
   GenesisHook genesisHook_;
   SpawnResultHook spawnResultHook_;
-  /// The settings-layer read channel the adapter installs — the
-  /// `vagent.*` tunables of actor-executor §4.1/§4.2. Pump-side policy
-  /// (`ready_per_message`) reads through it rather than ActorOptions,
-  /// which is mesh-level and carries no language policy.
-  std::function<std::optional<std::int64_t>(std::string_view)> settingReader_;
-  /// P8 rotating pump-scan cursor — the pid key served last, so each
+  /// Rotating pump-scan cursor — the pid key served last, so each
   /// pumpOne resumes the busy-actor scan where the previous call
   /// stopped instead of restarting at actors_.begin().
   std::string scanCursorKey_;

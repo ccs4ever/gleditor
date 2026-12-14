@@ -459,9 +459,8 @@ constexpr mesh::EvaluationBudget kMeshBudget{1'000'000, 100'000, 100,
                                              1'000'000};
 
 std::string meshError(const std::int64_t ordinal) {
-  const auto result = mesh::evaluate(
-      mesh::Frontend::Vortex, artifactNaming(static_cast<OpcodeKind>(ordinal)),
-      kMeshBudget);
+  const auto result = mesh::evaluateArtifact(
+      artifactNaming(static_cast<OpcodeKind>(ordinal)), kMeshBudget);
   return result ? std::string{} : result.error();
 }
 

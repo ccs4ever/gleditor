@@ -8,7 +8,10 @@
 namespace zigzag::vortex::mesh {
 /// Handle an explicit --mesh-* command before the frontend's ordinary parser.
 /// Deployment configuration supplies real delegated identities and GPG signing.
-[[nodiscard]] std::optional<int> runMeshCommand(Frontend frontend, int argc,
-                                                char **argv);
+/// `frontend` tags the jobs this program submits; `sources` are the routes
+/// its worker admits.
+[[nodiscard]] std::optional<int> runMeshCommand(Frontend frontend,
+                                                const SourceRoutes &sources,
+                                                int argc, char **argv);
 } // namespace zigzag::vortex::mesh
 #endif
