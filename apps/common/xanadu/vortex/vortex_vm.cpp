@@ -299,40 +299,6 @@ VortexVM::registerProgramOps(std::span<const CellRef> enumeration) {
   return registered;
 }
 
-std::expected<std::size_t, std::string>
-VortexVM::registerProgramImage(CellRef imageRecord) {
-  if (!core_.arena().contains(imageRecord)) {
-    return std::unexpected(
-        "registerProgramImage: image record is not an arena cell");
-  }
-  const auto &dims = core_.dims();
-  // The image record names its op-enumeration rank along d.image-ops;
-  // the record's +d.values edge is the +d.step rank head. No key text
-  // is read: the dimension is the field.
-  const auto opsRecord =
-      core_.arena().linked(imageRecord, dims.imageOps, zigzag::Posward);
-  const auto opsHead =
-      opsRecord ? core_.arena().linked(*opsRecord, dims.values, zigzag::Posward)
-                : std::nullopt;
-  if (!opsHead) {
-    return std::unexpected(
-        "registerProgramImage: image record carries no ops rank");
-  }
-  std::vector<CellRef> enumeration;
-  for (const auto member :
-       zigzag::rankAfter(core_.arena(), *opsHead, dims.step)) {
-    // An op is named by a reference cell, so promote carries the
-    // enumeration across a checkpoint without a restatement pass.
-    const auto position = core_.arena().handleTarget(member);
-    if (!position || !core_.arena().contains(*position)) {
-      return std::unexpected(
-          "registerProgramImage: ops member does not name a cell");
-    }
-    enumeration.push_back(*position);
-  }
-  return registerProgramOps(enumeration);
-}
-
 VortexVM *VortexVM::setGuardLimits(const GuardLimits limits) {
   guardLimits_ = limits;
   return this;

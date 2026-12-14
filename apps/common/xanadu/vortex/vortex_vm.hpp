@@ -700,16 +700,6 @@ public:
   /// no decodable kind.
   [[nodiscard]] std::expected<std::size_t, std::string>
   registerProgramOps(std::span<const CellRef> enumeration);
-  /// The programRef bind-record half: walks @p imageRecord's +d.image-ops
-  /// record — fragment.cpp's finalizeProgramImage shape — for its
-  /// +d.step-chained rank of reference cells naming the ops in mint
-  /// order, then registers through registerProgramOps. The call site
-  /// every fresh-context image bind uses: the genesis (b) harness calls
-  /// `vm.registerProgramImage(image)` inside or_parallel's
-  /// `bindProgramOpcodes` worker hook at spawn and on the
-  /// mesh_actor resume path's fresh WorkerContext.
-  [[nodiscard]] std::expected<std::size_t, std::string>
-  registerProgramImage(CellRef imageRecord);
 
   // -- Cursor Creation & Process Scheduler ------------------------------------
   CellRef spawnCursor(CellRef entryOpcode, std::string_view name = {});

@@ -141,6 +141,13 @@ std::set<std::string> dimensionVocabulary(const ArenaManifold &arena) {
   for (const auto name : kMetaDimensionNames) {
     names.emplace(name);
   }
+  // VAgent's fragment and image fields, and std:goal's scanning rank: owned
+  // above the core, so core genesis no longer mints them, but every agent
+  // context still uses them and must find them filed.
+  for (const auto name : kFragmentRecordDimensionNames) {
+    names.emplace(name);
+  }
+  names.emplace(zigzag::vortex::scanDimensionName);
   for (const auto name : kAgentDimensionNames) {
     names.emplace(name);
   }

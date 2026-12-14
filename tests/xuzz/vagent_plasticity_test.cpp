@@ -144,9 +144,9 @@ mintFragmentHead(PlasticityHarness &h, OpcodeKind op, std::string_view label,
   zigzag::expectWritten(h.arena.link(resultRecord, dims.name, Posward,
                                      h.arena.makeCell(resultType)));
   field(dims.fragmentProduced, h.arena.makeCell());
-  field(dims.fragmentPure, h.arena.makeScalarCell(pure));
-  field(dims.fragmentClosed, h.arena.makeScalarCell(true));
-  field(dims.fragmentArity,
+  field(fragmentRecordDims(h.core).pure, h.arena.makeScalarCell(pure));
+  field(fragmentRecordDims(h.core).closed, h.arena.makeScalarCell(true));
+  field(fragmentRecordDims(h.core).arity,
         h.arena.makeScalarCell(static_cast<std::int64_t>(params.size())));
   CellRef tail = noCell;
   for (const auto &[pname, ptype] : params) {
@@ -162,7 +162,8 @@ mintFragmentHead(PlasticityHarness &h, OpcodeKind op, std::string_view label,
     // The same cell is the full signature's d.fragment-param record: these
     // fixtures declare no `$owner`, so both chains name every parameter.
     zigzag::expectWritten(h.arena.link(tail == noCell ? descriptor : tail,
-                                       dims.fragmentParam, Posward, cell));
+                                       fragmentRecordDims(h.core).param,
+                                       Posward, cell));
     tail = cell;
   }
 
@@ -230,9 +231,11 @@ FixtureHead mintSelfDescribingHead(
   zigzag::expectWritten(
       h.arena.link(resultRec, dims.name, Posward, resultType_));
   field(dims.fragmentProduced, "d.fragment-produced", h.arena.makeCell());
-  field(dims.fragmentPure, "d.fragment-pure", h.arena.makeScalarCell(pure));
-  field(dims.fragmentClosed, "d.fragment-closed", h.arena.makeScalarCell(true));
-  field(dims.fragmentArity, "d.fragment-arity",
+  field(fragmentRecordDims(h.core).pure, "d.fragment-pure",
+        h.arena.makeScalarCell(pure));
+  field(fragmentRecordDims(h.core).closed, "d.fragment-closed",
+        h.arena.makeScalarCell(true));
+  field(fragmentRecordDims(h.core).arity, "d.fragment-arity",
         h.arena.makeScalarCell(static_cast<std::int64_t>(params.size())));
 
   struct ParamCells {
@@ -254,7 +257,7 @@ FixtureHead mintSelfDescribingHead(
           h.arena.link(paramTail, dims.step, Posward, pc.cell));
     zigzag::expectWritten(
         h.arena.link(paramTail == noCell ? descriptor : paramTail,
-                     dims.fragmentParam, Posward, pc.cell));
+                     fragmentRecordDims(h.core).param, Posward, pc.cell));
     paramTail = pc.cell;
     paramCells.push_back(pc);
   }
@@ -307,8 +310,8 @@ FixtureHead mintSelfDescribingHead(
   for (std::size_t i = 0; i < paramCells.size(); ++i) {
     const auto &pc = paramCells[i];
     if (i == 0) edge(descriptor, dims.grab, "d.grab", pc.cell);
-    edge(i == 0 ? descriptor : paramCells[i - 1].cell, dims.fragmentParam,
-         "d.fragment-param", pc.cell);
+    edge(i == 0 ? descriptor : paramCells[i - 1].cell,
+         fragmentRecordDims(h.core).param, "d.fragment-param", pc.cell);
     edge(pc.cell, dims.name, "d.name", pc.name);
     edge(pc.cell, dims.values, "d.values", pc.type);
     if (i + 1 < paramCells.size())
@@ -427,15 +430,16 @@ FixtureHead mintFitnessHead(PlasticityHarness &h, double score,
   };
   field(dims.fragmentResult, result);
   field(dims.fragmentProduced, produced);
-  field(dims.fragmentArity, h.arena.makeScalarCell(std::int64_t{1}));
+  field(fragmentRecordDims(h.core).arity,
+        h.arena.makeScalarCell(std::int64_t{1}));
   const auto param = h.arena.makeCell();
   zigzag::expectWritten(
       h.arena.link(param, dims.name, Posward, h.arena.makeCell("c")));
   zigzag::expectWritten(
       h.arena.link(param, dims.values, Posward, h.arena.makeCell("Cell")));
   zigzag::expectWritten(h.arena.link(descriptor, dims.grab, Posward, param));
-  zigzag::expectWritten(
-      h.arena.link(descriptor, dims.fragmentParam, Posward, param));
+  zigzag::expectWritten(h.arena.link(
+      descriptor, fragmentRecordDims(h.core).param, Posward, param));
   return {head, writeResult};
 }
 
@@ -915,6 +919,8 @@ std::vector<std::string_view> filedNames() {
   std::vector<std::string_view> out;
   for (const auto name : kGenesisDimensionNames) out.push_back(name);
   for (const auto name : kMetaDimensionNames) out.push_back(name);
+  for (const auto name : kFragmentRecordDimensionNames) out.push_back(name);
+  out.push_back(zigzag::vortex::scanDimensionName);
   for (const auto name : kAgentDimensionNames) out.push_back(name);
   return out;
 }

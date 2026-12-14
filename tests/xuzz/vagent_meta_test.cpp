@@ -724,11 +724,11 @@ TEST(VagentMetaTest, RunChecksDescriptorArityAndSpills) {
   zigzag::expectWritten(
       h.arena.link(param, h.core.dims().name, Posward, h.arena.makeCell("n")));
   zigzag::expectWritten(h.arena.link(
-      descriptor.cell, h.core.dims().fragmentParam, Posward, param));
+      descriptor.cell, fragmentRecordDims(h.core).param, Posward, param));
   EXPECT_EQ(h.rt().runFragment(head, {}).refusal,
             MetaRunOutcome::Refusal::ArityMismatch);
-  zigzag::expectWritten(
-      h.arena.unlink(descriptor.cell, h.core.dims().fragmentParam, Posward));
+  zigzag::expectWritten(h.arena.unlink(
+      descriptor.cell, fragmentRecordDims(h.core).param, Posward));
 
   // Spill: produced=false before the run; the body writes true; the
   // outcome reports the post-run flag and the descriptor is restored.

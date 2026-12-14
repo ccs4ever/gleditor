@@ -57,6 +57,11 @@ namespace zigzag::vortex {
 /// facts.
 inline constexpr std::size_t kDefaultLogicCycleBudget = 10'000'000;
 
+/// std:goal's string-scanning cursor rank off home: a cursor's content is
+/// &pos and its +d.grab &subject. The stdlib mints it, not core genesis,
+/// because no VM opcode reads it.
+inline constexpr std::string_view scanDimensionName = "d.scan";
+
 class VortexWorkerPool;
 namespace logic {
 struct CompileContext;
@@ -754,6 +759,7 @@ private:
 
   VortexCore &core_;
   VortexVM &vm_;
+  DimRef scanDim_;
   const xanadu::Store *boundStore_{nullptr};
   /// Matches VortexVM::run's default so behaviour is unchanged until a caller
   /// (the mesh evaluator's budget.maxCycles) sets it.

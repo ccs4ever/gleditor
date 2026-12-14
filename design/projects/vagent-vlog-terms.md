@@ -345,8 +345,8 @@ recognised structurally, by its symbol rank or its place on `d.stdlib`, never by
 record per field, value on `+d.values`: `d.fragment-result`, `d.fragment-produced`,
 `d.fragment-pure`, `d.fragment-closed`, `d.fragment-arity`, and the parameter-type records on
 `d.fragment-param` (name on `+d.name`). The program-image record uses `d.image-floor` and
-`d.image-ops`. `VortexVM::registerProgramImage` reads the op enumeration through `d.image-ops`;
-the VM's fragment runner and `MetaRuntime` read result/produced/arity/purity through their
+`d.image-ops`. VAgent's `registerProgramImage` (`genesis.cpp`) reads the op enumeration through
+`d.image-ops`; the VM's fragment runner and `MetaRuntime` read result/produced/arity/purity through their
 dimensions. No field key is read back, and none of these records is on `d.vars`.
 
 **Why the lineage version moves to 4.** The cells are the persisted shape: an agent stored by the

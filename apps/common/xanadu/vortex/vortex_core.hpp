@@ -114,24 +114,19 @@ struct SystemDimensions {
                    DimRef symbolsDim, DimRef valuesDim,
                    DimRef pinningCursorsDim, DimRef nameDim, DimRef roleDim,
                    DimRef dimsDim, DimRef stdlibDim, DimRef clauseDim,
-                   DimRef scanDim, DimRef storesDim, DimRef absentDim,
-                   DimRef openDim, DimRef varNameDim, DimRef fragmentResultDim,
-                   DimRef fragmentProducedDim, DimRef fragmentPureDim,
-                   DimRef fragmentClosedDim, DimRef fragmentArityDim,
-                   DimRef fragmentParamDim, DimRef imageFloorDim,
-                   DimRef imageOpsDim,
+                   DimRef storesDim, DimRef absentDim, DimRef openDim,
+                   DimRef varNameDim, DimRef fragmentResultDim,
+                   DimRef fragmentProducedDim,
                    std::optional<DimRef> runtimeObjectClaimDim)
       : grab(grabDim), step(stepDim), spin(spinDim), stack(stackDim),
         contract(contractDim), clone(cloneDim), cursors(cursorsDim),
         cache(cacheDim), vars(varsDim), symbols(symbolsDim), values(valuesDim),
         pinningCursors(pinningCursorsDim), name(nameDim), role(roleDim),
-        dims(dimsDim), stdlib(stdlibDim), clause(clauseDim), scan(scanDim),
-        stores(storesDim), absent(absentDim), open(openDim),
-        varName(varNameDim), fragmentResult(fragmentResultDim),
-        fragmentProduced(fragmentProducedDim), fragmentPure(fragmentPureDim),
-        fragmentClosed(fragmentClosedDim), fragmentArity(fragmentArityDim),
-        fragmentParam(fragmentParamDim), imageFloor(imageFloorDim),
-        imageOps(imageOpsDim), runtimeObjectClaim(runtimeObjectClaimDim) {
+        dims(dimsDim), stdlib(stdlibDim), clause(clauseDim), stores(storesDim),
+        absent(absentDim), open(openDim), varName(varNameDim),
+        fragmentResult(fragmentResultDim),
+        fragmentProduced(fragmentProducedDim),
+        runtimeObjectClaim(runtimeObjectClaimDim) {
     const auto require = [](const DimRef dim, const char *name) {
       if (dim == noCell)
         throw std::invalid_argument(std::string("SystemDimensions requires ") +
@@ -154,19 +149,12 @@ struct SystemDimensions {
     require(dims, "d.dims");
     require(stdlib, "d.stdlib");
     require(clause, "d.clause");
-    require(scan, "d.scan");
     require(stores, "d.stores");
     require(absent, "d.absent");
     require(open, "d.open");
     require(varName, "d.var-name");
     require(fragmentResult, "d.fragment-result");
     require(fragmentProduced, "d.fragment-produced");
-    require(fragmentPure, "d.fragment-pure");
-    require(fragmentClosed, "d.fragment-closed");
-    require(fragmentArity, "d.fragment-arity");
-    require(fragmentParam, "d.fragment-param");
-    require(imageFloor, "d.image-floor");
-    require(imageOps, "d.image-ops");
     if (runtimeObjectClaim && *runtimeObjectClaim == noCell)
       throw std::invalid_argument(
           "SystemDimensions runtimeObjectClaim must be present or absent");
@@ -191,29 +179,19 @@ struct SystemDimensions {
   DimRef dims;           ///< Dimension directory rank off home
   DimRef stdlib;         ///< Standard library module directory rank off home
   DimRef clause;         ///< Clause database rank off predicate cells (Vlog)
-  DimRef scan;           ///< String-scanning cursor rank off home; a cursor's
-                         ///< content is &pos, its +d.grab &subject (vicon
-                         ///< std:goal, spec section 6.1)
   DimRef stores;         ///< Multi-store connection rank off home
   DimRef absent;         ///< A stored cell that links to itself along it holds
                          ///< Absent: no value, no new on-disk ValueKind
   DimRef open;           ///< Rank of open terms: they match a subset of fields
   DimRef varName;        ///< A logic variable's display name (Vlog), apart
                          ///< from d.name which labels a term's fields
-  // Fragment records: the descriptor and image fields a front end writes on
-  // a fragment head. RunResume reads fragmentResult and fragmentProduced as
-  // the dynamic-fragment result protocol; the rest are vagent's fragment.cpp
-  // records. Each role is a dimension, not a text key on d.vars, so a
-  // fragment record is not a variable and a field is found by cell identity
-  // rather than by reading a key back.
+  // The dynamic-fragment result protocol RunResume reads: a fragment head's
+  // descriptor names its result and produced records along these. Each role
+  // is a dimension, not a text key on d.vars, so a record is found by cell
+  // identity. The other fields a frontend writes on its fragments are its own
+  // dimensions (VAgent's FragmentRecordDims), not the core's.
   DimRef fragmentResult;   ///< descriptor → result record (RunResume)
   DimRef fragmentProduced; ///< descriptor → produced record (RunResume)
-  DimRef fragmentPure;     ///< descriptor → purity record
-  DimRef fragmentClosed;   ///< descriptor → closed record
-  DimRef fragmentArity;    ///< descriptor → arity record
-  DimRef fragmentParam;    ///< descriptor → parameter-type records
-  DimRef imageFloor;       ///< image record → floor record
-  DimRef imageOps;         ///< image record → ops-rank record
   std::optional<DimRef> runtimeObjectClaim;
 };
 
@@ -712,8 +690,7 @@ private:
   void initGenesis();
   CellRef mintRole(SystemRole role, DimRef roleDim);
   [[nodiscard]] CellRef mintNamedDimension(std::string_view name,
-                                           CellRef &lastDimCell,
-                                           DimRef dimsDim);
+                                           CellRef &rankTail, DimRef dimsDim);
 
   ArenaManifold &arena_;
   CellRef home_{noCell};

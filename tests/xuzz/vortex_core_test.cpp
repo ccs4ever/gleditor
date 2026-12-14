@@ -5,14 +5,17 @@
 #include <gmock/gmock.h>
 #include <gtest/gtest.h>
 
+#include <algorithm>
 #include <cstdint>
 #include <limits>
 #include <stdexcept>
 #include <string>
+#include <string_view>
 #include <tuple>
 #include <vector>
 
 #include "common/xanadu/multi_store.hpp"
+#include "common/xanadu/store.hpp"
 #include "common/xanadu/vortex/vortex_core.hpp"
 #include "common/xanadu/vortex/vortex_vm.hpp"
 #include "common/xanadu/vpl/vpl_engine.hpp"
@@ -57,25 +60,59 @@ TEST(VortexCoreTest, SystemGenesisMintsAllDimensionsOffHome) {
   EXPECT_NE(d.symbols, noCell);
   EXPECT_NE(d.role, noCell);
   EXPECT_NE(d.clause, noCell);
-  EXPECT_NE(d.scan, noCell);
   EXPECT_NE(d.stores, noCell);
   EXPECT_NE(d.absent, noCell);
   EXPECT_NE(d.open, noCell);
   EXPECT_NE(d.varName, noCell);
   EXPECT_NE(d.fragmentResult, noCell);
   EXPECT_NE(d.fragmentProduced, noCell);
-  EXPECT_NE(d.fragmentPure, noCell);
-  EXPECT_NE(d.fragmentClosed, noCell);
-  EXPECT_NE(d.fragmentArity, noCell);
-  EXPECT_NE(d.fragmentParam, noCell);
-  EXPECT_NE(d.imageFloor, noCell);
-  EXPECT_NE(d.imageOps, noCell);
   ASSERT_TRUE(d.runtimeObjectClaim.has_value());
   EXPECT_NE(*d.runtimeObjectClaim, noCell);
 
   // Each dimension is linked along d.dims
   EXPECT_EQ(h.core.arena().linked(h.core.home(), d.dims, DimVector::POS),
             d.dims);
+}
+
+// The dimensions a frontend or the stdlib owns are not core genesis: a bare
+// core names none of them until their owner mints one (module ABI PR-9).
+TEST(VortexCoreTest, GenesisMintsNoFrontendOwnedDimension) {
+  TestHarness h;
+  for (const std::string_view name :
+       {"d.scan", "d.fragment-pure", "d.fragment-closed", "d.fragment-arity",
+        "d.fragment-param", "d.image-floor", "d.image-ops"})
+    EXPECT_FALSE(h.core.findDimension(name).has_value()) << name;
+}
+
+// Genesis over a base that already names some core dimensions reuses them
+// and appends the rest after the base's own last dimension, so every base
+// dimension, including one minted after the reused ones, stays on the rank.
+TEST(VortexCoreTest, GenesisOverABaseKeepsTheBaseRankWhole) {
+  xanadu::Store store;
+  auto head         = store.sliceGenesis({});
+  const auto values = store.makeDimension(head, "d.values");
+  const auto clone  = store.makeDimension(values.version, "d.clone");
+  const auto later  = store.makeDimension(clone.version, "d.base-later");
+  const auto base   = store.rebuildManifold(later.version);
+  ArenaManifold arena(&base, store);
+  VortexCore core(arena);
+
+  EXPECT_EQ(core.dims().values, values.dim);
+  EXPECT_EQ(core.dims().clone, clone.dim);
+  std::vector<DimRef> rank;
+  for (const CellRef dim :
+       zigzag::rankAfter(arena, core.dims().dims, core.dims().dims))
+    rank.push_back(dim);
+  ASSERT_GE(rank.size(), 3U);
+  EXPECT_EQ(rank[0], values.dim);
+  EXPECT_EQ(rank[1], clone.dim);
+  EXPECT_EQ(rank[2], later.dim) << "a later base dimension left the rank";
+  for (const DimRef dim : {core.dims().grab, core.dims().stdlib,
+                           core.dims().fragmentProduced, later.dim})
+    EXPECT_NE(std::ranges::find(rank, dim), rank.end()) << dim;
+  EXPECT_EQ(core.findDimension("d.base-later"), later.dim);
+  // Each name is on the rank once: reuse appends no twin.
+  EXPECT_EQ(std::ranges::count(rank, values.dim), 1);
 }
 
 TEST(VortexCoreTest, EveryFrontEndResolvesTheSameDimensionCells) {
@@ -102,21 +139,17 @@ TEST(VortexCoreTest, SystemDimensionsRequiresEveryCoordinate) {
     return SystemDimensions(
         d.grab, d.step, d.spin, d.stack, d.contract, d.clone, d.cursors,
         d.cache, d.vars, d.symbols, d.values, d.pinningCursors, d.name, d.role,
-        d.dims, d.stdlib, d.clause, d.scan, d.stores, d.absent, d.open,
-        d.varName, d.fragmentResult, d.fragmentProduced, d.fragmentPure,
-        d.fragmentClosed, d.fragmentArity, d.fragmentParam, d.imageFloor,
-        d.imageOps, d.runtimeObjectClaim);
+        d.dims, d.stdlib, d.clause, d.stores, d.absent, d.open, d.varName,
+        d.fragmentResult, d.fragmentProduced, d.runtimeObjectClaim);
   };
   EXPECT_NO_THROW(complete());
-  EXPECT_THROW(
-      SystemDimensions(noCell, d.step, d.spin, d.stack, d.contract, d.clone,
-                       d.cursors, d.cache, d.vars, d.symbols, d.values,
-                       d.pinningCursors, d.name, d.role, d.dims, d.stdlib,
-                       d.clause, d.scan, d.stores, d.absent, d.open, d.varName,
-                       d.fragmentResult, d.fragmentProduced, d.fragmentPure,
-                       d.fragmentClosed, d.fragmentArity, d.fragmentParam,
-                       d.imageFloor, d.imageOps, d.runtimeObjectClaim),
-      std::invalid_argument);
+  EXPECT_THROW(SystemDimensions(noCell, d.step, d.spin, d.stack, d.contract,
+                                d.clone, d.cursors, d.cache, d.vars, d.symbols,
+                                d.values, d.pinningCursors, d.name, d.role,
+                                d.dims, d.stdlib, d.clause, d.stores, d.absent,
+                                d.open, d.varName, d.fragmentResult,
+                                d.fragmentProduced, d.runtimeObjectClaim),
+               std::invalid_argument);
 }
 
 TEST(VortexCoreTest, SystemRoleCellsAreOneCanonicalGenesisRank) {

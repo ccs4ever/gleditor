@@ -153,9 +153,9 @@ mintFragmentHead(MutationHarness &h, OpcodeKind op, std::string_view label,
   zigzag::expectWritten(h.arena.link(resultRecord, dims.name, Posward,
                                      h.arena.makeCell(resultType)));
   field(dims.fragmentProduced, h.arena.makeCell());
-  field(dims.fragmentPure, h.arena.makeScalarCell(pure));
-  field(dims.fragmentClosed, h.arena.makeScalarCell(true));
-  field(dims.fragmentArity,
+  field(fragmentRecordDims(h.core).pure, h.arena.makeScalarCell(pure));
+  field(fragmentRecordDims(h.core).closed, h.arena.makeScalarCell(true));
+  field(fragmentRecordDims(h.core).arity,
         h.arena.makeScalarCell(static_cast<std::int64_t>(params.size())));
   CellRef tail = zigzag::noCell;
   for (const auto &[pname, ptype] : params) {
@@ -172,7 +172,7 @@ mintFragmentHead(MutationHarness &h, OpcodeKind op, std::string_view label,
     // fixtures declare no `$owner`, so both chains name every parameter.
     zigzag::expectWritten(
         h.arena.link(tail == zigzag::noCell ? descriptor : tail,
-                     dims.fragmentParam, Posward, cell));
+                     fragmentRecordDims(h.core).param, Posward, cell));
     tail = cell;
   }
 
