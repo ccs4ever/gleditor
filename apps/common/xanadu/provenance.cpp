@@ -39,7 +39,9 @@
 #include <spawn.h>
 #include <sys/wait.h>
 #include <unistd.h>
-
+#ifdef __APPLE__
+#include <crt_externs.h> // _NSGetEnviron
+#endif
 #endif
 
 #include <openssl/sha.h>
@@ -47,6 +49,18 @@
 namespace xanadu {
 
 namespace {
+
+#ifndef _WIN32
+/// The process environment, to hand a spawned program. macOS declares no
+/// environ in any header and asks code to reach it through _NSGetEnviron.
+char **processEnvironment() {
+#ifdef __APPLE__
+  return *_NSGetEnviron();
+#else
+  return environ;
+#endif
+}
+#endif
 
 /// What running a program produced.
 struct Ran {
@@ -261,9 +275,9 @@ Ran run(const std::vector<std::string> &argv,
   }
   raw.push_back(nullptr);
 
-  pid_t child = 0;
-  const auto spawned =
-      posix_spawnp(&child, raw[0], &actions, nullptr, raw.data(), environ);
+  pid_t child        = 0;
+  const auto spawned = posix_spawnp(&child, raw[0], &actions, nullptr,
+                                    raw.data(), processEnvironment());
   posix_spawn_file_actions_destroy(&actions);
   close(outPipe[1]);
   close(errPipe[1]);

@@ -6,6 +6,7 @@
 
 #include <algorithm>
 #include <cctype>
+#include <chrono>
 #include <cstring>
 #include <ctime>
 #include <limits>
@@ -19,6 +20,21 @@
 #include "identity_layout.hpp"
 
 namespace xanadu::identity {
+
+namespace {
+
+// timegm, done with <chrono>'s calendar: MinGW's C library has no timegm.
+time_t utcSeconds(const tm &value) {
+  using namespace std::chrono;
+  const sys_days date{year{value.tm_year + 1900} /
+                      month{static_cast<unsigned>(value.tm_mon + 1)} /
+                      day{static_cast<unsigned>(value.tm_mday)}};
+  const auto instant = date + hours{value.tm_hour} + minutes{value.tm_min} +
+                       seconds{value.tm_sec};
+  return static_cast<time_t>(instant.time_since_epoch().count());
+}
+
+} // namespace
 
 bool isCanonicalEd25519Scalar(
     std::span<const std::uint8_t, 32> sBytes) noexcept {
@@ -1221,10 +1237,10 @@ StandardCryptoEngine::certificateFromDer(
   time_t tNb          = 0;
   time_t tNa          = 0;
   if (nb && ASN1_TIME_to_tm(nb, &tmNb)) {
-    tNb = timegm(&tmNb);
+    tNb = utcSeconds(tmNb);
   }
   if (na && ASN1_TIME_to_tm(na, &tmNa)) {
-    tNa = timegm(&tmNa);
+    tNa = utcSeconds(tmNa);
   }
   cert.setValidity(static_cast<std::uint64_t>(tNb >= 0 ? tNb : 0),
                    static_cast<std::uint64_t>(tNa >= 0 ? tNa : 0));

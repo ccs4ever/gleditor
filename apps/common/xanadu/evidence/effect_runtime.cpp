@@ -8,20 +8,13 @@
 #include <mutex>
 #include <set>
 #include <stdexcept>
-#include <sys/stat.h>
 #include <thread>
+
+#include "common/xanadu/owner_only.hpp"
 
 namespace xanadu::evidence {
 namespace {
 
-// chmod 0700 through std::filesystem, so it also compiles where the native
-// path is wide (Windows), where it can only clear the read-only bit.
-bool makeOwnerOnly(const std::filesystem::path &dir) {
-  std::error_code error;
-  std::filesystem::permissions(dir, std::filesystem::perms::owner_all,
-                               std::filesystem::perm_options::replace, error);
-  return !error;
-}
 using Attributes = std::map<std::string, std::string>;
 std::string now() {
   return std::to_string(std::chrono::duration_cast<std::chrono::milliseconds>(

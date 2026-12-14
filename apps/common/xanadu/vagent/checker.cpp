@@ -1,4 +1,5 @@
 #include "common/xanadu/vagent/checker.hpp"
+#include "gleditor/stdlib_compat.hpp"
 
 #include "common/xanadu/vagent/cell_path.hpp"
 #include "common/xanadu/vagent/code_path.hpp"
@@ -60,8 +61,9 @@ bool sameDeadline(const Expr *left, const Expr *right) {
   const auto seconds = [](std::string text) -> std::optional<long double> {
     std::erase(text, '_');
     long double number{};
-    auto parsed =
-        std::from_chars(text.data(), text.data() + text.size(), number);
+    // compat: libc++ has no from_chars into a long double.
+    auto parsed = gleditor::compat::from_chars(
+        text.data(), text.data() + text.size(), number);
     if (parsed.ec != std::errc{}) return std::nullopt;
     const std::string_view suffix(parsed.ptr, text.data() + text.size());
     if (suffix == "ms") return number / 1000.0L;

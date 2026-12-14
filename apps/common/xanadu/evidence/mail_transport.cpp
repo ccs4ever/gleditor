@@ -32,8 +32,7 @@
 #include <stdexcept>
 #include <utility>
 
-#include <arpa/inet.h>
-#include <poll.h>
+#include "common/xanadu/socket_compat.hpp"
 
 #include "common/xanadu/evidence/mail_transport_internal.hpp"
 #include "common/xanadu/evidence/mime.hpp"
@@ -396,27 +395,6 @@ int CurlProgressContext::callback(void *context, curl_off_t, curl_off_t,
   }
 }
 
-MailSigpipeBlock::MailSigpipeBlock() {
-  sigemptyset(&set_);
-  sigaddset(&set_, SIGPIPE);
-  if (pthread_sigmask(SIG_BLOCK, &set_, &previous_) == 0) {
-    active_ = true;
-    sigset_t pending{};
-    if (sigpending(&pending) == 0)
-      wasPending_ = sigismember(&pending, SIGPIPE) == 1;
-  }
-}
-
-MailSigpipeBlock::~MailSigpipeBlock() {
-  if (!active_) return;
-  if (!wasPending_) {
-    timespec noWait{};
-    while (sigtimedwait(&set_, nullptr, &noWait) == SIGPIPE) {
-    }
-  }
-  static_cast<void>(pthread_sigmask(SIG_SETMASK, &previous_, nullptr));
-}
-
 namespace {
 
 constexpr std::size_t maxImapMessages     = 4096;
@@ -480,20 +458,19 @@ bool waitCurlSocket(CurlMailStreamContext &context, const short events) {
       context.expired = true;
       return false;
     }
-    pollfd descriptor{.fd = static_cast<int>(context.socket), .events = events};
     const auto waitMilliseconds =
         static_cast<int>(std::clamp<std::int64_t>(remaining, 1, 50));
-    const auto ready = ::poll(&descriptor, 1, waitMilliseconds);
+    const auto [ready, revents] = net::pollSocket(
+        static_cast<int>(context.socket), events, waitMilliseconds);
     if (ready < 0) {
-      if (errno == EINTR) continue;
+      if (net::pollInterrupted()) continue;
       return false;
     }
     if (ready == 0) continue;
-    if (descriptor.revents & (POLLERR | POLLNVAL)) return false;
-    if ((descriptor.revents & events) ||
-        ((events & POLLIN) && (descriptor.revents & POLLHUP)))
+    if (revents & (POLLERR | POLLNVAL)) return false;
+    if ((revents & events) || ((events & POLLIN) && (revents & POLLHUP)))
       return true;
-    if (descriptor.revents & POLLHUP) return false;
+    if (revents & POLLHUP) return false;
   }
   return false;
 }
