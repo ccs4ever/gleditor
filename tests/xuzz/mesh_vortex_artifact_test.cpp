@@ -48,9 +48,9 @@ TEST(MeshVortexArtifactTest, SealedInstructionsExecuteInIndependentWorkers) {
   auto bytes = sealVortexProgram(addition());
   ASSERT_TRUE(bytes) << bytes.error();
   EXPECT_EQ(*bytes, *sealVortexProgram(addition()));
-  auto first = evaluate(Frontend::Vortex, *bytes, budget);
+  auto first = evaluateArtifact(*bytes, budget);
   ASSERT_TRUE(first) << first.error();
-  auto second = evaluate(Frontend::Vortex, *bytes, budget);
+  auto second = evaluateArtifact(*bytes, budget);
   ASSERT_TRUE(second) << second.error();
   EXPECT_NE(first->context.get(), second->context.get());
   EXPECT_EQ(first->context->arena.asInt64(firstValue(*first)), 42);
@@ -66,7 +66,7 @@ TEST(MeshVortexArtifactTest, ControlTargetsRelocateAndReturnTypedHandles) {
   program.outputs.push_back({5});
   auto bytes = sealVortexProgram(program);
   ASSERT_TRUE(bytes) << bytes.error();
-  auto result = evaluate(Frontend::Vortex, *bytes, budget);
+  auto result = evaluateArtifact(*bytes, budget);
   ASSERT_TRUE(result) << result.error();
   auto &arena = result->context->arena;
   EXPECT_EQ(arena.asInt64(firstValue(*result)), 42);
@@ -98,7 +98,7 @@ TEST(MeshVortexArtifactTest, ResultGraphPreservesLiteralTypesAndLinks) {
   program.outputs = {{5}};
   auto bytes      = sealVortexProgram(program);
   ASSERT_TRUE(bytes) << bytes.error();
-  auto result = evaluate(Frontend::Vortex, *bytes, budget);
+  auto result = evaluateArtifact(*bytes, budget);
   ASSERT_TRUE(result) << result.error();
   auto &arena = result->context->arena;
   auto root   = firstValue(*result);
@@ -109,15 +109,14 @@ TEST(MeshVortexArtifactTest, ResultGraphPreservesLiteralTypesAndLinks) {
 TEST(MeshVortexArtifactTest, MalformedHashVersionAndUnsealedSourceRefuse) {
   auto bytes = sealVortexProgram(addition());
   ASSERT_TRUE(bytes) << bytes.error();
-  EXPECT_FALSE(evaluate(Frontend::Vortex, "1 + 2", budget));
-  EXPECT_FALSE(
-      evaluate(Frontend::Vortex, bytes->substr(0, bytes->size() - 1), budget));
+  EXPECT_FALSE(evaluateArtifact("1 + 2", budget));
+  EXPECT_FALSE(evaluateArtifact(bytes->substr(0, bytes->size() - 1), budget));
   auto fields      = xanadu::bencode::decode(*bytes).asDict();
   fields["sha256"] = Wire::string(std::string(64, '0'));
-  EXPECT_FALSE(evaluate(Frontend::Vortex, Wire::dict(fields).encode(), budget));
+  EXPECT_FALSE(evaluateArtifact(Wire::dict(fields).encode(), budget));
   fields            = xanadu::bencode::decode(*bytes).asDict();
   fields["version"] = Wire::integer(999);
-  EXPECT_FALSE(evaluate(Frontend::Vortex, Wire::dict(fields).encode(), budget));
+  EXPECT_FALSE(evaluateArtifact(Wire::dict(fields).encode(), budget));
 }
 
 TEST(MeshVortexArtifactTest, InvalidReferencesOpcodesAndNativeCallbacksRefuse) {
@@ -144,9 +143,8 @@ TEST(MeshVortexArtifactTest, InvalidReferencesOpcodesAndNativeCallbacksRefuse) {
       Wire::list({Wire::string("native"), Wire::string("putStrLn")});
   cells[2]        = Wire::dict(std::move(cell));
   fields["cells"] = Wire::list(std::move(cells));
-  EXPECT_FALSE(evaluate(Frontend::Vortex,
-                        replaceBody(*bytes, Wire::dict(std::move(fields))),
-                        budget));
+  EXPECT_FALSE(evaluateArtifact(
+      replaceBody(*bytes, Wire::dict(std::move(fields))), budget));
 }
 
 TEST(MeshVortexArtifactTest, VagentDepthOpcodeCannotEnterPureArtifacts) {
@@ -166,9 +164,8 @@ TEST(MeshVortexArtifactTest, VagentDepthOpcodeCannotEnterPureArtifacts) {
       Wire::integer(static_cast<std::int64_t>(OpcodeKind::ChoiceDepth));
   instructions.front() = Wire::dict(std::move(first));
   body["instructions"] = Wire::list(std::move(instructions));
-  EXPECT_FALSE(evaluate(Frontend::Vortex,
-                        replaceBody(*sealed, Wire::dict(std::move(body))),
-                        budget));
+  EXPECT_FALSE(evaluateArtifact(
+      replaceBody(*sealed, Wire::dict(std::move(body))), budget));
 }
 
 TEST(MeshVortexArtifactTest, CyclicProgramsConsumeExplicitCycleBudget) {
@@ -180,25 +177,54 @@ TEST(MeshVortexArtifactTest, CyclicProgramsConsumeExplicitCycleBudget) {
   ASSERT_TRUE(bytes) << bytes.error();
   auto limited      = budget;
   limited.maxCycles = 50;
-  auto result       = evaluate(Frontend::Vortex, *bytes, limited);
+  auto result       = evaluateArtifact(*bytes, limited);
   ASSERT_FALSE(result);
   EXPECT_NE(result.error().find("budget"), std::string::npos);
+}
+
+TEST(MeshVortexArtifactTest, TheArtifactCapIsNotTheParserTokenBound) {
+  // PR-6: SyntaxLimits::artifactNodes caps a sealed artifact; tokens bounds
+  // a source route's parser and no longer limits an artifact.
+  auto bytes = sealVortexProgram(addition());
+  ASSERT_TRUE(bytes) << bytes.error();
+  EXPECT_TRUE(evaluateArtifact(*bytes, budget, nullptr, nullptr,
+                               SyntaxLimits{.tokens = 1}));
+  const auto capped = evaluateArtifact(*bytes, budget, nullptr, nullptr,
+                                       SyntaxLimits{.artifactNodes = 4});
+  ASSERT_FALSE(capped);
+  EXPECT_NE(capped.error().find("budget exhausted"), std::string::npos)
+      << capped.error();
+  EXPECT_TRUE(evaluateArtifact(*bytes, budget, nullptr, nullptr,
+                               SyntaxLimits{.artifactNodes = 5}));
+  EXPECT_FALSE(sealVortexProgram(addition(), {.artifactNodes = 4}));
+}
+
+TEST(MeshVortexArtifactTest, ASourceTagWithNoInstalledRouteIsRefusedByName) {
+  // The core evaluates artifacts only; a source tag needs a route the
+  // composition layer installs.
+  const auto refused = evaluate(SourceRoutes{}, Frontend::Vpl, "1 + 2", budget);
+  ASSERT_FALSE(refused);
+  EXPECT_EQ(refused.error(), "No source route is installed for frontend 1");
+  SourceRoutes routes;
+  EXPECT_THROW(routes.install(Frontend::Vortex, nullptr),
+               std::invalid_argument);
+  EXPECT_EQ(routes.find(Frontend::Vortex), nullptr);
 }
 
 TEST(MeshVortexArtifactTest, DecodeNestingCellsAndBytesAreBounded) {
   auto bytes = sealVortexProgram(addition());
   ASSERT_TRUE(bytes) << bytes.error();
-  EXPECT_FALSE(evaluate(Frontend::Vortex, *bytes, budget, nullptr, nullptr,
-                        SyntaxLimits{1024 * 1024, 2, 64}));
-  EXPECT_FALSE(evaluate(Frontend::Vortex, *bytes, budget, nullptr, nullptr,
-                        SyntaxLimits{10, 512, 64}));
+  EXPECT_FALSE(evaluateArtifact(*bytes, budget, nullptr, nullptr,
+                                SyntaxLimits{.artifactNodes = 2}));
+  EXPECT_FALSE(evaluateArtifact(*bytes, budget, nullptr, nullptr,
+                                SyntaxLimits{10, 512, 64}));
   const auto nested = std::string(10000, 'l') + std::string(10000, 'e');
-  EXPECT_FALSE(evaluate(Frontend::Vortex, nested, budget));
+  EXPECT_FALSE(evaluateArtifact(nested, budget));
   auto fields      = xanadu::bencode::decode(*bytes).asDict();
   fields["body"]   = Wire::string(nested);
   fields["sha256"] = Wire::string(xanadu::sha256Hex(nested));
-  EXPECT_FALSE(evaluate(Frontend::Vortex,
-                        Wire::dict(std::move(fields)).encode(), budget));
+  EXPECT_FALSE(
+      evaluateArtifact(Wire::dict(std::move(fields)).encode(), budget));
 }
 
 TEST(MeshVortexArtifactTest, ReservedExecutionEdgesAndIntegerOverflowRefuse) {
@@ -209,7 +235,7 @@ TEST(MeshVortexArtifactTest, ReservedExecutionEdgesAndIntegerOverflowRefuse) {
   program.cells[2].value = CellValue{std::numeric_limits<std::int64_t>::max()};
   auto bytes             = sealVortexProgram(program);
   ASSERT_TRUE(bytes) << bytes.error();
-  auto result = evaluate(Frontend::Vortex, *bytes, budget);
+  auto result = evaluateArtifact(*bytes, budget);
   ASSERT_FALSE(result);
   EXPECT_NE(result.error().find("overflow"), std::string::npos);
 }

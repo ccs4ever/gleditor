@@ -15,6 +15,7 @@
 #include <string>
 #include <string_view>
 
+#include "common/xanadu/frontend_runner.hpp"
 #include "common/xanadu/vlace/driver.hpp"
 #include "common/xanadu/vortex/mesh_cli.hpp"
 #include "common/xanadu/zigzag/lens_repl.hpp"
@@ -131,7 +132,8 @@ void runREPL(Driver &driver) {
 // NOLINTNEXTLINE(bugprone-exception-escape)
 int main(int argc, char *argv[]) {
   if (const auto mesh = zigzag::vortex::mesh::runMeshCommand(
-          zigzag::vortex::mesh::Frontend::Vlace, argc, argv))
+          zigzag::vortex::mesh::Frontend::Vlace,
+          xanadu::frontend_runner::sourceRoutes(), argc, argv))
     return *mesh;
   argparse::ArgumentParser program("vlace", "0.1.0");
   program.add_description("vlace — a lazy functional language on Vortex");

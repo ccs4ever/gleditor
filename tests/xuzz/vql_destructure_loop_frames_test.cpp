@@ -19,6 +19,7 @@
 #include "../support/scratch_dir.hpp"
 #include "../support/vortex_result_probe.hpp"
 #include "common/ui/vortex_host.hpp"
+#include "common/xanadu/frontend_runner.hpp"
 #include "common/xanadu/multi_store.hpp"
 #include "common/xanadu/store.hpp"
 #include "common/xanadu/user_permascroll.hpp"
@@ -314,7 +315,7 @@ TEST(VQLDestructureLoopFrameTest, HostAndMeshVquerySourcesAcceptLoopFrames) {
   ASSERT_EQ(hostResult->size(), 1u);
   EXPECT_EQ(host.core().arena().asInt64(hostResult->front()), 7);
 
-  const auto meshResult = zigzag::vortex::mesh::evaluate(
+  const auto meshResult = xanadu::frontend_runner::evaluate(
       zigzag::vortex::mesh::Frontend::Vquery, source,
       {.maxCycles      = 10000,
        .maxCells       = 10000,

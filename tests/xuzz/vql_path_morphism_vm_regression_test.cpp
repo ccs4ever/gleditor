@@ -14,6 +14,7 @@
 
 #include "../support/scratch_dir.hpp"
 #include "common/ui/vortex_host.hpp"
+#include "common/xanadu/frontend_runner.hpp"
 #include "common/xanadu/multi_store.hpp"
 #include "common/xanadu/store.hpp"
 #include "common/xanadu/user_permascroll.hpp"
@@ -275,11 +276,12 @@ TEST(VQLPathMorphismVMRegressionTest,
   namespace mesh = zigzag::vortex::mesh;
   constexpr std::string_view meshSource =
       R"(##/+d.mesh-morphism => [ "mesh first", "mesh second" ])";
-  const auto meshed = mesh::evaluate(mesh::Frontend::Vquery, meshSource,
-                                     {.maxCycles      = 100'000,
-                                      .maxCells       = 100'000,
-                                      .maxSolutions   = 16,
-                                      .maxOutputBytes = 1024 * 1024});
+  const auto meshed =
+      xanadu::frontend_runner::evaluate(mesh::Frontend::Vquery, meshSource,
+                                        {.maxCycles      = 100'000,
+                                         .maxCells       = 100'000,
+                                         .maxSolutions   = 16,
+                                         .maxOutputBytes = 1024 * 1024});
   ASSERT_TRUE(meshed) << meshed.error();
   auto &meshArena            = meshed->context->arena;
   auto &meshCore             = meshed->context->core;

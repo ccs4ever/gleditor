@@ -3,6 +3,7 @@
  * @brief Sovereign system xanadocs managing runtime parameters.
  */
 #include "common/xanadu/system_docs.hpp"
+#include "common/xanadu/vortex/actor_scheduler.hpp"
 #include "common/xanadu/vortex/runtime_limits.hpp"
 #include "common/xanadu/vortex/shape_limits.hpp"
 
@@ -993,7 +994,8 @@ std::vector<SettingSpec> defaultSettingSpecs(const SystemDocKind kind) {
          .notes   = "Consecutive mailbox services before one local wake is "
                     "forced; bounds P4 wake starvation (actor-executor §4.1)",
          .schemas = {{.expectedTypes = {"integer"},
-                      .defaultValues = {std::int64_t{4}}}}},
+                      .defaultValues = {static_cast<std::int64_t>(
+                          zigzag::vortex::mesh::kDefaultReadyPerMessage)}}}},
         {.name    = std::string(settings::kVagentJournalSize),
          .notes   = "Bound on the d.seen percept-journal ringrank",
          .schemas = {{.expectedTypes = {"integer"},

@@ -906,7 +906,7 @@ private:
 // `vagent/p16.hpp` pins the hook contract the mesh's `pumpOne` drives
 // (flag → publish, plus the every-exit-path drain); p16.cpp holds the
 // concrete object this factory hands back. The adapter installs one per
-// actor (`MeshActorRuntime::setP16Ceremony`) and drives the three hooks
+// actor (`MeshActorRuntime::setCheckpointCeremony`) and drives the three hooks
 // from its `Executor` callback frame.
 
 /// The publish command `onFlaggedTurnEnd` issues synchronously from the
@@ -916,7 +916,8 @@ private:
 using P16Publish = std::function<std::expected<void, std::string>()>;
 
 /// Construct the session-side ceremony object around one publish command.
-[[nodiscard]] std::unique_ptr<P16Ceremony> makeP16Ceremony(P16Publish publish);
+[[nodiscard]] std::unique_ptr<CheckpointCeremony>
+makeP16Ceremony(P16Publish publish);
 
 } // namespace xanadu::vagent
 

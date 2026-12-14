@@ -17,6 +17,7 @@
 #include "../support/scratch_dir.hpp"
 #include "../support/vortex_result_probe.hpp"
 #include "common/ui/vortex_host.hpp"
+#include "common/xanadu/frontend_runner.hpp"
 #include "common/xanadu/multi_store.hpp"
 #include "common/xanadu/store.hpp"
 #include "common/xanadu/user_permascroll.hpp"
@@ -155,8 +156,8 @@ TEST(VQLMutationGuardRoutesTest,
       .maxSolutions   = 16,
       .maxOutputBytes = 1024 * 1024,
   };
-  const auto meshResult =
-      mesh::evaluate(mesh::Frontend::Vquery, kUpdateSource, budget);
+  const auto meshResult = xanadu::frontend_runner::evaluate(
+      mesh::Frontend::Vquery, kUpdateSource, budget);
   ASSERT_TRUE(meshResult) << meshResult.error();
   auto &meshArena    = meshResult->context->arena;
   const auto decoded = zigzag::vortex::mesh::readResultCells(*meshResult);
@@ -168,14 +169,14 @@ TEST(VQLMutationGuardRoutesTest,
   const auto output = std::optional<zigzag::CellRef>{decoded->front()};
   EXPECT_EQ(meshArena.asInt64(*output), 7);
 
-  const auto meshRejected =
-      mesh::evaluate(mesh::Frontend::Vquery, kInvalidUpdateSource, budget);
+  const auto meshRejected = xanadu::frontend_runner::evaluate(
+      mesh::Frontend::Vquery, kInvalidUpdateSource, budget);
   ASSERT_FALSE(meshRejected);
   EXPECT_NE(meshRejected.error().find("TypeContractError"), std::string::npos);
   EXPECT_NE(meshRejected.error().find("update"), std::string::npos);
 
-  const auto meshRecovered =
-      mesh::evaluate(mesh::Frontend::Vquery, kUpdateSource, budget);
+  const auto meshRecovered = xanadu::frontend_runner::evaluate(
+      mesh::Frontend::Vquery, kUpdateSource, budget);
   ASSERT_TRUE(meshRecovered) << meshRecovered.error();
   auto &recoveredArena        = meshRecovered->context->arena;
   const auto recoveredOutputs = mesh::readResultCells(*meshRecovered);

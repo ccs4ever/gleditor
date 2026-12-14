@@ -208,8 +208,8 @@ TEST(VortexProbeLinkTest, SealedMeshArtifactRelocatesTheProbeDimension) {
       .outputs      = {{7, true}}};
   const auto bytes = mesh::sealVortexProgram(program);
   ASSERT_TRUE(bytes) << bytes.error();
-  const auto result = mesh::evaluate(mesh::Frontend::Vortex, *bytes,
-                                     {100'000, 100'000, 16, 1'000'000});
+  const auto result =
+      mesh::evaluateArtifact(*bytes, {100'000, 100'000, 16, 1'000'000});
   ASSERT_TRUE(result) << result.error();
   const auto &arena = result->context->arena;
   const auto values = zigzag::vortex::mesh::readResultCells(*result);

@@ -152,7 +152,7 @@ R8 (`design/store-slice-convergence.md`) separates arena cells from store cells:
 `CellRef`s, dense indices, scratch addresses, live cursor maps, and live choice/mark stacks are not
 portable. Export refuses base-backed graphs without bindings, unbound foreign proxies, live frames,
 guards, choices, and return frames. Sealed mesh artifacts refuse frame and closure opcodes
-(`V/opcode_table.hpp:362-365`; `V/mesh_evaluator.cpp:145-147,182-183`). A module import must not
+(`V/opcode_table.hpp:362-365`; `V/mesh_evaluator.cpp:119-121,156-157`). A module import must not
 launder those refusals into apparent portability.
 
 The ABI therefore distinguishes an arena-local `CellHandle` (valid in one context while its epoch
@@ -274,7 +274,7 @@ A module has these names:
 
 A `ModuleId` is held in C++ as 32 bytes and stored in cells as 64 lowercase hex characters. There is
 no bytes value kind (`X/ops.hpp:154-163`), and the mesh already spells digests as hex text
-(`xanadu::sha256Hex`, `X/provenance.hpp:119`; `V/mesh_evaluator.cpp:337`).
+(`xanadu::sha256Hex`, `X/provenance.hpp:119`; `V/mesh_evaluator.cpp:309`).
 
 A symbol is named by `SymbolRef { ModuleId module; ExportKey key; }`. An `ExportKey` is a name, or
 the existing predicate key for a logic predicate. These three types are defined here once; §7 cites
@@ -364,7 +364,7 @@ refuses an out-of-range value with `FaultKind::Malformed` and `RefusalReason::Ma
 | arity             | `S +d.module.arity`                                              | Int64 scalar, predicates only.                                                                                                                                                                 |
 | kind              | `S +d.module.kind`                                               | Int64 scalar: the `SymbolKind` ordinal, on the symbol's own record.                                                                                                                            |
 | signature         | `S +d.module.signature`                                          | A signature record (§9.1), or a reference cell naming an existing frame, closure, or fragment descriptor.                                                                                      |
-| outputs           | `S +d.module.output`, then `+d.step`                             | `GraphEntry` only: one reference cell per output slot, in program order, as the artifact's `outputs` (`V/mesh_evaluator.cpp:116-119`). A VQL entry's slots are stream slots (§7.6).            |
+| outputs           | `S +d.module.output`, then `+d.step`                             | `GraphEntry` only: one reference cell per output slot, in program order, as the artifact's `outputs` (`V/mesh_evaluator.cpp:90-93`). A VQL entry's slots are stream slots (§7.6).              |
 | yield             | `S +d.module.yield`                                              | A `Generator` over a wing-bound graph only: a reference cell naming the `Halt` it stops on, then on `+d.step` an optional one naming the item cell (§9.1).                                     |
 | payload block     | `S +d.module.payload` (or `M`), then `+d.step`                   | Text: namespace id. `+d.module.payload-version` Int64. `+d.module.required` Bool. `+d.module.payload-root` reference cell naming a record subtree. `+d.module.opaque` an optional scalar cell. |
 
@@ -655,7 +655,7 @@ a neighbor is. An operand slot is reached through `d.grab` or `d.step`, so it ne
 own (OAF-11b). An enumeration field is an ordinary Int64 scalar. Dimension names, not `DimRef`
 numbers, are emitted.
 
-**Reuse.** This is the record shape of the sealed mesh artifact (`V/mesh_evaluator.cpp:261-305`:
+**Reuse.** This is the record shape of the sealed mesh artifact (`V/mesh_evaluator.cpp:235-279`:
 per-cell value and `[dimension, target index, ±1]` links, sorted-key bencode, and `sha256Hex` of the
 body), and the evidence supports reusing the encoding and the hash, nothing further.
 `sealVortexProgram` encodes a `VortexProgram` whose numbering the caller supplies, so it is not
@@ -1160,7 +1160,7 @@ PR-7, the claim weakens to "one typed vouch interface, three callers".
 
 Mesh artifact `version:1` is a flat sealed graph: four keys `cells`, `instructions`, `entry`,
 `outputs` inside a four-key envelope, and the decoder refuses any other key count
-(`V/mesh_evaluator.cpp:116-119,325-345,855-863`). It has no manifest, dependency, service, or
+(`V/mesh_evaluator.cpp:90-93,299-319,687-695`). It has no manifest, dependency, service, or
 extension field and it refuses frame and closure opcodes. This design does not change it.
 
 - **Sender.** Inline templates and dependencies are flattened before sealing. Identity, ABI, and
@@ -1180,8 +1180,11 @@ extension field and it refuses frame and closure opcodes. This design does not c
   (`V/mesh_actor.cpp:163,265-266,323-324`), which is why an adapter-defined meaning is enough. The
   VAgent runner adopts this form under OAF-16.
 - **Source routes.** Source-mesh routes compile in the worker and use the same loader and service
-  installation. `Frontend::Vquery` is not permission to skip the contract executor, and
-  `Frontend::Vpl` is not permission to skip view dependencies.
+  installation. The core evaluates only the `Vortex` tag; each other tag runs through a
+  `SourceFrontend` that the host installs in the worker's `SourceRoutes`
+  (`JobWorkerOptions::sources`), and a tag with no route is refused by name (OAF-6).
+  `Frontend::Vquery` is not permission to skip the contract executor, and `Frontend::Vpl` is not
+  permission to skip view dependencies.
 - **Resume.** Resume looks the `ModuleId` up in the receiving runtime's published set and returns
   `MissingModule` if absent. It never means "latest".
 - **A closure artifact is a separate decision.** A wire format that carries a manifest and
@@ -2150,8 +2153,8 @@ Its fallback, which drops those dimensions from the §16.1 row, is in §14.
 **Actor admission** stays `ActorGrant` (§10). Its fields map to the same counters: `maxInstructions`
 is the actor's lifetime fuel (applied once at spawn, `V/mesh_actor.cpp:200-204,330-334`), `maxCells`
 the cell ceiling, `maxOutputBytes` the scratch bytes (and, capped at 32768, the largest result:
-`V/mesh_actor.cpp:163-168,622-624`). `EvaluationBudget` (`V/mesh_evaluator.hpp:15-20`) feeds both
-fuel and cycles from `maxCycles` (`V/mesh_evaluator.cpp:888-889`). `maxLiveCells` is declared and
+`V/mesh_actor.cpp:163-168,622-624`). `EvaluationBudget` (`V/mesh_evaluator.hpp:24-29`) feeds both
+fuel and cycles from `maxCycles` (`V/mesh_evaluator.cpp:720-721`). `maxLiveCells` is declared and
 read nowhere (`V/mesh_actor.hpp:68`); this proposal does not rely on it.
 
 **Limits.** Every limit this design introduces or keeps is a documented default with a unit, a
@@ -2174,24 +2177,25 @@ except as that key's default. The keys follow the existing style (`vql.shape.max
 | Root activation depth      | `vortex.call.max_depth`                | frames       |       128 | The existing frame depth; a `PredicateSet` call runs under the raised logic limits (above)      | `FrameLimits::maxDepth`, `V/vortex_vm.hpp:141`                                                                                                |
 | Host call cycles           | `vortex.call.max_cycles`               | VM steps     |    100000 | A runaway routine spends at most this many steps                                                | `run`'s default, `V/vortex_vm.hpp:618`; a `PredicateSet` call defaults to `vortex.logic_max_cycles` (10'000'000, `X/system_docs.hpp:281-282`) |
 | `std:goal` loop bound      | `vortex.goal.max_iterations`           | iterations   |    100000 | Bounds `while`/`repeat` condition re-entry                                                      | Literal at `V/vortex_stdlib.cpp:810`                                                                                                          |
-| Sealed mesh artifact nodes | `vortex.mesh.max_artifact_nodes`       | nodes        |       512 | Decode memory is linear in nodes; both the cell list and the instruction list are capped        | `SyntaxLimits::tokens`, `V/mesh_evaluator.hpp:26-30`                                                                                          |
+| Sealed mesh artifact nodes | `vortex.mesh.max_artifact_nodes`       | nodes        |       512 | Decode memory is linear in nodes; both the cell list and the instruction list are capped        | `SyntaxLimits::artifactNodes`, `V/mesh_evaluator.hpp:33-42`                                                                                   |
 
 The root fuel default is a number chosen from an existing precedent, ten times the largest per-run
 cycle bound already in the settings, because one cycle can spend several fuel units; OAF-11 records
 the observed fuel per cycle on the `+`-heavy benchmark and the owner may set it from that. Nothing
 else here is measured.
 
-`vortex.mesh.max_artifact_nodes` is the cap that a sealed artifact already enforces:
-`validateProgram` refuses more than `limits.tokens` cells or `limits.tokens` instructions with
-"Vortex artifact cell/instruction budget exhausted", and the decoder does the same
-(`V/mesh_evaluator.cpp:151-154,341-343`). `SyntaxLimits::tokens` is also the parser's token bound,
-so the default is shared; the setting feeds the value hosts already pass in. Separating the artifact
-cap from the parser bound is part of PR-6, not of this setting. The extraction document (§5.3)
-prices the cap against template expansion.
+`vortex.mesh.max_artifact_nodes` is the cap that a sealed artifact enforces: `validateProgram`
+refuses more than `limits.artifactNodes` cells, instructions, or outputs with "Vortex artifact
+cell/instruction budget exhausted" (and more edges with "Vortex artifact edge budget exhausted"),
+and the decoder does the same (`V/mesh_evaluator.cpp:124-129,315-318`). PR-6 (OAF-6) split
+`SyntaxLimits::artifactNodes` from the parser's token bound `SyntaxLimits::tokens`; both default to
+512, the artifact cap from `RuntimeLimits::meshMaxArtifactNodes`. `syntaxLimitsFor(RuntimeLimits)`
+maps the setting onto the limits a host passes to `evaluate` or `JobWorkerOptions::syntax`. The
+extraction document (§5.3) prices the cap against template expansion.
 
 Kept limits that are already settable are not repeated: fuel, cells, and scratch through
 `setExecutionLimits` and PR-19; frame depth through `setFrameLimits`; published values through
-`ValueLimits`; mesh sources through `SyntaxLimits` (`V/mesh_evaluator.hpp:34-38`). The literals
+`ValueLimits`; mesh sources through `SyntaxLimits` (`V/mesh_evaluator.hpp:33-42`). The literals
 `100` in `VortexStdLib::call` (`V/vortex_stdlib.cpp:829,847`) and `100000` at `:810` are removed by
 PR-15. The `100` cap was a quiet ceiling: a routine that needed 101 steps failed with `{}`. Raising
 it to the VM default changes no standard routine, which are a few steps each.
@@ -2207,9 +2211,10 @@ in `vql/`, that installs it. Every VM that can run a VQL program must have it in
 module installed executor cannot do it: these contexts run sealed VQL artifacts and source routes
 with no `VQLCompiler` in sight. The helper is called from the composition layer, and no new `vql/`
 include enters a `V/` file, because that would add the `vortex/` to `vql/` edge PR-4 removes.
-`V/mesh_evaluator.cpp` still includes `vql/` and leaves under OAF-6; `U/vortex_host.cpp`, which
-included it too, left `V/` under OAF-7. OAF-10's include check runs after those cards. There are
-four kinds of site:
+`V/mesh_evaluator.cpp` included `vql/` until OAF-6 moved its source routes to
+`X/frontend_runner.cpp`; `U/vortex_host.cpp`, which included it too, left `V/` under OAF-7. No `V/`
+file includes a frontend header now, which `tests/xuzz/engine_layer_boundary_test.cpp` checks. There
+are four kinds of site:
 
 - **Frontend constructors.** The `VQLCompiler` constructors install the executor on the VM they are
   given, as the coordinator constructor already installs a coordinator (`X/vql/compiler.cpp:163`),
@@ -2217,7 +2222,7 @@ four kinds of site:
   `VQLEngine` owns no VM: it borrows one through `QueryExecutor` (`attachVm`). That covers every VQL
   program compiled in process, including the 67 test files that construct a `VQLCompiler`, and it
   covers `apps/vquery/main.cpp:431,717`, `apps/vqueryc/main.cpp:120`, `X/quoted_structure.cpp:358`,
-  `X/zigzag/vql_result_lens.cpp:30`, and the `Vquery` source runner in `V/mesh_evaluator.cpp:903`,
+  `X/zigzag/vql_result_lens.cpp:30`, and the `Vquery` source route in `X/frontend_runner.cpp:226`,
   each of which builds a `VQLCompiler` or `QueryExecutor` on its VM and so calls no helper. The
   helper is `xanadu::vql::installContractExecutor` (`X/vql/contract_executor.hpp`), which has the
   `VmSetup` signature.
@@ -3305,11 +3310,15 @@ become declared dependencies when their packages exist.
 
 ### 13.4 Mesh and host
 
-`mesh_evaluator` keeps artifact validation and generic execution. `Frontend`, the source compilers,
-the VPL and VLACE materializers, and the source budget switches move above it into a frontend-runner
-layer (`V/mesh_evaluator.cpp:44-56`). `Frontend` numeric values, mesh job fields, and
-`xanadu-vortex-instructions` version 1 are preserved. A byte-comparison test proves the move did not
-change artifacts.
+`mesh_evaluator` keeps artifact validation and generic execution. The source compilers, the VPL,
+Vprolog, and VLACE materializers, and the per-language token checks moved above it into
+`X/frontend_runner.{hpp,cpp}` (OAF-6). `Frontend` stays in `V/mesh_evaluator.hpp` as the job wire's
+tag, because `ImmutableJob` carries it and the job codec, `MeshHost`, and `FutureScheduler` stay in
+the core; the core names no front end, and each non-`Vortex` tag runs through a `SourceFrontend` in
+a `SourceRoutes` table that the composition layer installs. `Frontend` numeric values, mesh job
+fields, and `xanadu-vortex-instructions` version 1 are preserved. A byte-comparison test
+(`tests/xuzz/mesh_wire_golden_test.cpp`) proves the move did not change artifacts, job encodings, or
+result graphs.
 
 **Where `VortexHost` goes.** `VortexHost` includes `vpl/execution.hpp`, `vprolog/compiler.hpp`,
 `vql/compiler.hpp`, and `vql/vql_engine.hpp` (`U/vortex_host.hpp:30-34`), so it is a multi-frontend
@@ -3458,7 +3467,7 @@ names its register entries (§14.1) and needs owner approval.
 |     5 | OAF-4   | OAF-11                       | L    | Contract-executor seam; VQL executor installed by frontend constructors, composition roots, and a `VmSetup` parameter on the three mesh runtime files (§7.9). Status: landed a35f7033.                                                                                                                                                                                                                                                                                                                                                                                     | None.                                                                                                         |
 |     6 | OAF-12  | OAF-11                       | L    | Callable and closure ABI: descriptor derivation, frame, fragment, generator, and logic entries, `createCallable`. No template machinery. Status: landed 183f97c9.                                                                                                                                                                                                                                                                                                                                                                                                          | None.                                                                                                         |
 |     7 | OAF-5   | OAF-2, OAF-11                | L    | Direct-head `RunCall` and `RunResume`; `$owner` and member resolution move to VAgent. Status: landed 7336f07a.                                                                                                                                                                                                                                                                                                                                                                                                                                                             | VAgent lineage shape 4 to 5; ops format unchanged.                                                            |
-|     8 | OAF-6   | OAF-4, OAF-11                | L    | Source frontends out of mesh core; generic scheduler and checkpoint hooks; artifact cap split from the parser bound.                                                                                                                                                                                                                                                                                                                                                                                                                                                       | Mesh artifact v1 and job fields unchanged.                                                                    |
+|     8 | OAF-6   | OAF-4, OAF-11                | L    | Source frontends out of mesh core; generic scheduler and checkpoint hooks; artifact cap split from the parser bound. Status: landed 244c3051.                                                                                                                                                                                                                                                                                                                                                                                                                              | Mesh artifact v1 and job fields unchanged.                                                                    |
 |     9 | OAF-7   | OAF-4                        | M    | Move `VortexHost` to `apps/common/ui/`; link line. Status: landed cbd31ed4.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                | None.                                                                                                         |
 |    10 | OAF-8   | OAF-7, OAF-11                | XL   | Installer seam; the 120 stdlib `exportSymbol` sites and 5 host call sites move; UI, Xuzz, and bridge modules out of the core stdlib; idempotent bootstrap; lazy op enumeration; worker-start gate.                                                                                                                                                                                                                                                                                                                                                                         | Stdlib transcript regenerated; ops format unchanged.                                                          |
 |    11 | OAF-14  | OAF-11, OAF-6, OAF-8         | XL   | Module packages as `.xuzzpkg` containers (§6.8, PR-23), the two exporters (`exportProgram`, `exportModuleToStore`) moved onto the OAF-11 promote with the id compare of §6.9 and genesis seeding, a last-written publication link, cross-store locators, origin, mesh admission by `programRef`.                                                                                                                                                                                                                                                                           | Module manifest format 1; no ops bump; the container's format is unchanged (PR-23 adds one error enumerator). |
@@ -3604,8 +3613,8 @@ then calls) passes `ReclaimOptions{.olderLinksOwned = true}` and calls `rekeyAft
 assembles held closures; VQL does not call `rekeyAfterReclaim` yet, so the one new VQL test of the
 OAF-11 scope is 11c's. The write scan of §6.4 reads `trailSince` with the
 `{trailSize(), shadowCount()}` pair taken before the call's sentinel.
-`vortex.mesh.max_artifact_nodes` is declared and read into the host's config but not yet passed to
-the mesh evaluator's `SyntaxLimits`; that wiring belongs with PR-6's split of the artifact cap.
+`vortex.mesh.max_artifact_nodes` was declared and read into the host's config but not passed to the
+mesh evaluator's `SyntaxLimits`; OAF-6 wired it with PR-6's split of the artifact cap.
 
 ### OAF-11b — module data layer (landed)
 
@@ -3787,8 +3796,8 @@ old generation; the write scan; `readExport`; 10,000 instantiate and unload cycl
   trampolines, `Stream`-port binding, and the derived descriptors of forms A to C are OAF-12's.
 - The origin row that `inspect` reports, the store-side publishing link (one `Store::setLink` after
   the promote), `vortex.module.max_manifest_bytes`, and tests of a base-resident generation (which
-  reaches a base only by promotion) are OAF-14's. `vortex.mesh.max_artifact_nodes` stays with PR-6
-  (OAF-6).
+  reaches a base only by promotion) are OAF-14's. `vortex.mesh.max_artifact_nodes` stayed with PR-6
+  (OAF-6, landed).
 - The installer modules' `ModuleId`s and records, the stdlib's 120 `exportSymbol` sites, and the
   host's 5 call sites are OAF-8's. So is the `exportSymbol` call in
   `logic_relations_errors_test.cpp`: it exports a `std:math` op under a second module, which the
@@ -3884,6 +3893,38 @@ Tests: `module_call_test.cpp`. The code corrects this document in these places:
   Vprolog packages need the walk to stop at the variable rank.
 - A stored form-D `defaultEntry` is not evaluated by the runtime; a derived descriptor has none,
   because VQL evaluates its defaults in the callee from the presence flag.
+
+### OAF-6 — mesh source routes and checkpoint seam (landed)
+
+OAF-6 landed PR-6 as a code move with no wire change:
+
+- **Source routes.** `V/mesh_evaluator.{hpp,cpp}` keeps the artifact seal, preflight, decode,
+  validation, and execution, and gains `ResultBuilder` (the `mesh:result/v2` writer, public so a
+  route writes the same shape), the `SourceFrontend` interface (`checkSyntax`, `evaluate`), and the
+  `SourceRoutes` table. `evaluate` takes the table; `evaluateArtifact` needs none. The VPL, VQL,
+  Vprolog, and VLACE routes and their materializers are in `X/frontend_runner.{hpp,cpp}`, whose
+  `sourceRoutes()` is one immutable shared table. `JobWorkerOptions` gains `sources` and `syntax`,
+  and `runMeshCommand` takes the routes from the app (`apps/vquery`, `vpl`, `vprolog`, `vlace`). The
+  design said `Frontend` would move above the core; it stays, because it is the tag that
+  `ImmutableJob` carries and the job codec and `MeshHost` remain core.
+- **Artifact cap.** `SyntaxLimits::artifactNodes` bounds a sealed artifact's cells, instructions,
+  outputs, edges, and decode tokens; `tokens` bounds only a route's parser. `syntaxLimitsFor` maps
+  `vortex.mesh.max_artifact_nodes`. The mesh command's deployment configuration carries no settings
+  store, so it runs with the default.
+- **Scheduler and checkpoint hooks.** `MeshActorRuntime::setSettingReader` is gone; the deficit
+  bound is `ActorOptions::readyPerMessage`, defaulting to `kDefaultReadyPerMessage`
+  (`V/actor_scheduler.hpp`), which also seeds `vagent.ready_per_message`. No VAgent composition root
+  reads that setting yet, so VAgent runs with the default. `p16_ceremony.hpp` became
+  `V/checkpoint_ceremony.hpp` (`CheckpointFlag`, `CheckpointCeremony`, `setCheckpointCeremony`,
+  `raiseCheckpointFlag`, `checkpointFlag`); the state machine and its timing are unchanged, and
+  VAgent's `vagent/p16.cpp` implements it. The VAgent design numbers left `mesh_actor.hpp` and
+  `or_parallel.cpp`.
+- **Tests.** `mesh_wire_golden_test.cpp` (captured before the move: two sealed artifacts, a program
+  torrent hash, six job encodings and hashes, six result graphs);
+  `EngineLayerBoundaryTest.TheVortexCoreIncludesNoFrontEndHeader` (no `V/` file includes `vql/`,
+  `vpl/`, `vlace/`, `vicon/`, `vagent/`, or `vprolog/`, with no allowed exception); the artifact cap
+  and token bound apart, the setting reaching the evaluator, a worker running only its routes and
+  limits, and a zero `readyPerMessage` refused.
 
 ### OAF-8 — installer seam (landed)
 

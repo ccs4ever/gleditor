@@ -17,6 +17,7 @@
 #include "../support/scratch_dir.hpp"
 #include "../support/vortex_result_probe.hpp"
 #include "common/ui/vortex_host.hpp"
+#include "common/xanadu/frontend_runner.hpp"
 #include "common/xanadu/multi_store.hpp"
 #include "common/xanadu/store.hpp"
 #include "common/xanadu/user_permascroll.hpp"
@@ -529,8 +530,9 @@ TEST(VQLClosureSignaturesTest,
   ASSERT_EQ(hosted->size(), 1u);
   EXPECT_EQ(host.core().arena().textOf(hosted->front()), "9007199254740994");
 
-  namespace mesh       = zigzag::vortex::mesh;
-  const auto exhausted = mesh::evaluate(mesh::Frontend::Vquery, source,
+  namespace mesh = zigzag::vortex::mesh;
+  const auto exhausted =
+      xanadu::frontend_runner::evaluate(mesh::Frontend::Vquery, source,
                                         {.maxCycles      = 1,
                                          .maxCells       = 10'000,
                                          .maxSolutions   = 16,
@@ -538,11 +540,12 @@ TEST(VQLClosureSignaturesTest,
   ASSERT_FALSE(exhausted);
   EXPECT_NE(exhausted.error().find("budget"), std::string::npos);
   // Work fuel also pays for descriptor preflight and Apply revalidation.
-  const auto meshed = mesh::evaluate(mesh::Frontend::Vquery, source,
-                                     {.maxCycles      = 100'000,
-                                      .maxCells       = 10'000,
-                                      .maxSolutions   = 16,
-                                      .maxOutputBytes = 1024 * 1024});
+  const auto meshed =
+      xanadu::frontend_runner::evaluate(mesh::Frontend::Vquery, source,
+                                        {.maxCycles      = 100'000,
+                                         .maxCells       = 10'000,
+                                         .maxSolutions   = 16,
+                                         .maxOutputBytes = 1024 * 1024});
   ASSERT_TRUE(meshed) << meshed.error();
   auto &meshArena    = meshed->context->arena;
   const auto decoded = zigzag::vortex::mesh::readResultCells(*meshed);

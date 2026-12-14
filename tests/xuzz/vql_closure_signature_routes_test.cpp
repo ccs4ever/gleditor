@@ -19,6 +19,7 @@
 #include "../support/scratch_dir.hpp"
 #include "../support/vortex_result_probe.hpp"
 #include "common/ui/vortex_host.hpp"
+#include "common/xanadu/frontend_runner.hpp"
 #include "common/xanadu/multi_store.hpp"
 #include "common/xanadu/store.hpp"
 #include "common/xanadu/user_permascroll.hpp"
@@ -315,12 +316,13 @@ TEST(VQLClosureSignatureRoutesTest,
                                        INT64_C(9007199254740993),
                                        INT64_C(9007199254740993)}));
 
-  namespace mesh    = zigzag::vortex::mesh;
-  const auto meshed = mesh::evaluate(mesh::Frontend::Vquery, namedRestSource,
-                                     {.maxCycles      = 100'000,
-                                      .maxCells       = 100'000,
-                                      .maxSolutions   = 16,
-                                      .maxOutputBytes = 1024 * 1024});
+  namespace mesh = zigzag::vortex::mesh;
+  const auto meshed =
+      xanadu::frontend_runner::evaluate(mesh::Frontend::Vquery, namedRestSource,
+                                        {.maxCycles      = 100'000,
+                                         .maxCells       = 100'000,
+                                         .maxSolutions   = 16,
+                                         .maxOutputBytes = 1024 * 1024});
   ASSERT_TRUE(meshed) << meshed.error();
   const auto meshCells = mesh::readResultCells(*meshed);
   ASSERT_TRUE(meshCells) << meshCells.error();
@@ -339,15 +341,15 @@ TEST(VQLClosureSignatureRoutesTest,
 }
 
 TEST(VQLClosureSignatureRoutesTest, DistinctNamedRestMeshValuesKeepTheirOrder) {
-  namespace mesh = zigzag::vortex::mesh;
-  const auto result =
-      mesh::evaluate(mesh::Frontend::Vquery,
-                     R"(let $f := \($head: Int, ...$rest: Int) $rest;
+  namespace mesh    = zigzag::vortex::mesh;
+  const auto result = xanadu::frontend_runner::evaluate(
+      mesh::Frontend::Vquery,
+      R"(let $f := \($head: Int, ...$rest: Int) $rest;
          return $f(1, 9007199254740993, 8, rest: 9))",
-                     {.maxCycles      = 100'000,
-                      .maxCells       = 100'000,
-                      .maxSolutions   = 16,
-                      .maxOutputBytes = 1024 * 1024});
+      {.maxCycles      = 100'000,
+       .maxCells       = 100'000,
+       .maxSolutions   = 16,
+       .maxOutputBytes = 1024 * 1024});
   ASSERT_TRUE(result) << result.error();
   EXPECT_EQ(meshIntegerValues(*result),
             (std::vector<std::int64_t>{INT64_C(9007199254740993), 8, 9}));

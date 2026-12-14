@@ -21,6 +21,7 @@
 #include "../support/scratch_dir.hpp"
 #include "../support/vortex_result_probe.hpp"
 #include "common/ui/vortex_host.hpp"
+#include "common/xanadu/frontend_runner.hpp"
 #include "common/xanadu/multi_store.hpp"
 #include "common/xanadu/scalar.hpp"
 #include "common/xanadu/store.hpp"
@@ -547,11 +548,11 @@ TEST(VQLStringVMTest, SealedScalarOpcodeExecutesWithoutStreamMetadata) {
       .outputs      = {{3}}};
   const auto sealed = mesh::sealVortexProgram(program);
   ASSERT_TRUE(sealed) << sealed.error();
-  const auto result = mesh::evaluate(mesh::Frontend::Vortex, *sealed,
-                                     {.maxCycles      = 10000,
-                                      .maxCells       = 10000,
-                                      .maxSolutions   = 16,
-                                      .maxOutputBytes = 1024 * 1024});
+  const auto result =
+      mesh::evaluateArtifact(*sealed, {.maxCycles      = 10000,
+                                       .maxCells       = 10000,
+                                       .maxSolutions   = 16,
+                                       .maxOutputBytes = 1024 * 1024});
   ASSERT_TRUE(result) << result.error();
   auto &arena        = result->context->arena;
   const auto decoded = zigzag::vortex::mesh::readResultCells(*result);
@@ -582,11 +583,11 @@ TEST(VQLStringVMTest, SealedStringResultCanBeBoxedAndDereferenced) {
       .outputs      = {{5, true}}};
   const auto sealed = mesh::sealVortexProgram(program);
   ASSERT_TRUE(sealed) << sealed.error();
-  const auto result = mesh::evaluate(mesh::Frontend::Vortex, *sealed,
-                                     {.maxCycles      = 10000,
-                                      .maxCells       = 10000,
-                                      .maxSolutions   = 16,
-                                      .maxOutputBytes = 1024 * 1024});
+  const auto result =
+      mesh::evaluateArtifact(*sealed, {.maxCycles      = 10000,
+                                       .maxCells       = 10000,
+                                       .maxSolutions   = 16,
+                                       .maxOutputBytes = 1024 * 1024});
   ASSERT_TRUE(result) << result.error();
   auto &arena        = result->context->arena;
   const auto decoded = zigzag::vortex::mesh::readResultCells(*result);
@@ -608,7 +609,7 @@ TEST(VQLStringVMTest, HostAndMeshVqueryRoutesExecuteStringGraph) {
   ASSERT_EQ(hostResult->size(), 1u);
   EXPECT_EQ(host.core().arena().textOf(hostResult->front()), "42");
 
-  const auto meshResult = zigzag::vortex::mesh::evaluate(
+  const auto meshResult = xanadu::frontend_runner::evaluate(
       zigzag::vortex::mesh::Frontend::Vquery, source,
       {.maxCycles      = 10000,
        .maxCells       = 10000,

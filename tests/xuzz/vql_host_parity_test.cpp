@@ -5,6 +5,7 @@
 #include <vector>
 
 #include "common/ui/vortex_host.hpp"
+#include "common/xanadu/frontend_runner.hpp"
 #include "common/xanadu/vortex/mesh_evaluator.hpp"
 #include "common/xanadu/vortex/mesh_result.hpp"
 
@@ -172,11 +173,12 @@ TEST(VQLHostParityTest, ForContractsRunThroughEveryHostAndMeshRoute) {
   EXPECT_EQ(rows, (std::vector<std::vector<std::string>>{{"7"}}));
 
   namespace mesh = zigzag::vortex::mesh;
-  auto remote    = mesh::evaluate(mesh::Frontend::Vquery, source,
-                                  {.maxCycles      = 100000,
-                                   .maxCells       = 100000,
-                                   .maxSolutions   = 16,
-                                   .maxOutputBytes = 1024 * 1024});
+  auto remote =
+      xanadu::frontend_runner::evaluate(mesh::Frontend::Vquery, source,
+                                        {.maxCycles      = 100000,
+                                         .maxCells       = 100000,
+                                         .maxSolutions   = 16,
+                                         .maxOutputBytes = 1024 * 1024});
   ASSERT_TRUE(remote) << remote.error();
   auto &arena        = remote->context->arena;
   const auto results = zigzag::vortex::mesh::readResultCells(*remote);
