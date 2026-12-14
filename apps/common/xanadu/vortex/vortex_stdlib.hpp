@@ -31,6 +31,7 @@
 #include <string>
 #include <string_view>
 #include <unordered_map>
+#include <unordered_set>
 #include <utility>
 #include <vector>
 
@@ -59,6 +60,23 @@ class VortexWorkerPool;
 namespace logic {
 struct CompileContext;
 }
+namespace abi {
+class ModuleInstaller;
+}
+
+/// One module of an installer generation: its path and the ModuleId its
+/// cells hash to (vortex-module-abi.md §7.10), as 64 lowercase hex. The
+/// installer writes the id as a constant; a test recomputes it on a context
+/// that has run nothing and prints the value to put here when the module's
+/// code changes.
+struct InstallerModuleRow {
+  std::string_view path;
+  std::string_view id;
+};
+
+/// The version label every installer module carries: presentation only,
+/// never identity (§6.1).
+inline constexpr std::string_view kInstallerVersion = "installer/1";
 
 struct LogicSolution {
   std::vector<std::pair<CellRef, CellRef>> bindings;
@@ -117,8 +135,9 @@ enum class RoutineKind : std::uint8_t {
   GoalIf,
   GoalWhile,
   GoalUntil,
-  /// The std:ui and std:bridge routines: the host owns the effect, so a raw
-  /// call only acknowledges. Each carries its own label.
+  /// A host's routines (std:ui, std:bridge, installed by VortexHost): the
+  /// host owns the effect, so a raw call only acknowledges. Each carries its
+  /// own label.
   Acknowledge,
 };
 
@@ -165,9 +184,45 @@ public:
   VortexStdLib(VortexCore &core, VortexVM &vm);
 
   // -- System Bootstrap -------------------------------------------------------
-  /// Weaves the standard modules into the manifold along +d.stdlib off home.
-  /// Idempotent: a second call on the same library builds nothing.
+  /// Installs the core modules (installerCatalog()) on the core's d.stdlib
+  /// rank through the installer. The constructor calls it; a second call
+  /// finds every module by path and id and builds nothing (PR-11).
   void bootstrap();
+
+  /// The core modules the constructor installs, in rank order.
+  [[nodiscard]] static std::span<const InstallerModuleRow> installerCatalog();
+
+  [[nodiscard]] VortexCore &core() const noexcept { return core_; }
+  [[nodiscard]] VortexVM &vm() const noexcept { return vm_; }
+
+  // -- The installer seam (module ABI §7.10) ----------------------------------
+  /// Mints an Acknowledge routine's cell under @p label and registers it: a
+  /// host routine whose effect the host owns, so a raw call only
+  /// acknowledges. For a host's installer (std:ui, std:bridge, ...).
+  CellRef mintAcknowledgement(std::string_view label);
+  /// Registers @p entry as a wing routine whose actuals are written to
+  /// @p inputs and whose results are read from @p outputs.
+  VortexStdLib *registerWingRoutine(CellRef entry, std::vector<CellRef> inputs,
+                                    std::vector<CellRef> outputs) {
+    routineBindings_[entry] = {.inputParams  = std::move(inputs),
+                               .outputParams = std::move(outputs)};
+    return this;
+  }
+  /// Records @p module as one the installer wrote on this core.
+  VortexStdLib *noteInstallerModule(const CellRef module) {
+    installerModules_.insert(module);
+    return this;
+  }
+  [[nodiscard]] bool isInstallerModule(const CellRef module) const {
+    return installerModules_.contains(module);
+  }
+  /// Records that an installer routine ran in place, writing its wing cells,
+  /// so the installer generation's ids can no longer be recomputed here.
+  VortexStdLib *noteRanInPlace() noexcept {
+    ranInPlace_ = true;
+    return this;
+  }
+  [[nodiscard]] bool ranRoutineInPlace() const noexcept { return ranInPlace_; }
 
   // -- Spatial Symbol Resolution (import) -------------------------------------
   /// Resolves "std:<module>/<symbol>" to its entry opcode or "std:<module>" to
@@ -517,7 +572,7 @@ public:
   // -- Module 11: std:gc ------------------------------------------------------
   std::size_t gcSweep();
 
-  // -- Module 12: std:ui ------------------------------------------------------
+  // -- View-axis helpers (the std:ui module is the host's, common/ui) --------
   static void swapAxes(ViewAxisBinding &axes);
   static void cycleDims(ViewAxisBinding &axes, bool forward = true);
   static void applyBundle(ViewAxisBinding &axes, DimensionBundle bundle);
@@ -529,7 +584,7 @@ public:
   std::optional<CellRef> hopTail(CellRef cursor, DimRef dim);
   [[nodiscard]] CellRef jumpHome() const noexcept;
 
-  // -- Module 14: std:bridge --------------------------------------------------
+  // -- Bridge helpers (the std:bridge module is the host's, common/ui) -------
   /// Returns primary document text from the store as an ephemeral cell.
   CellRef bridgeDocText(const xanadu::Store &store);
   /// Returns primary version string of the store as an ephemeral cell.
@@ -629,9 +684,11 @@ public:
   bool scanSetPos(std::int64_t pos);
 
   // -- Sovereign Store Library Packaging (Zero YAML) --------------------------
+  /// Exports one module, building an installer module's definition table
+  /// and op enumeration first (module ABI §7.10).
   bool exportModuleToStore(std::string_view modulePath,
-                           xanadu::Store &destStore) const;
-  bool exportStandardLibraryToStore(xanadu::Store &destStore) const;
+                           xanadu::Store &destStore);
+  bool exportStandardLibraryToStore(xanadu::Store &destStore);
   /// Imports the modules of @p srcStore and what they reach through
   /// importCells, and answers the module cells in the store's rank order.
   /// Publishes nothing: the caller links each module onto the d.stdlib rank
@@ -659,28 +716,25 @@ private:
                                                 std::size_t c, DimRef dRow,
                                                 DimRef dCol) const;
 
-  CellRef getOrCreateModule(std::string_view modulePath);
-  void exportSymbol(CellRef moduleCell, std::string_view symbolName,
-                    CellRef entryOp);
+  /// Adds @p entry as export @p name of @p mod; a refusal is a defect of
+  /// the installer's own tables, so it throws.
+  static void exportTo(abi::ModuleInstaller &mod, std::string_view name,
+                       CellRef entry);
 
-  void buildMathModule(CellRef mod);
-  void buildStringModule(CellRef mod);
-  void buildContractModule(CellRef mod);
-  void buildPipelineModule(CellRef mod);
-  void buildMemoizeModule(CellRef mod);
-  void buildFunctionalModule(CellRef mod);
-  void buildCollectionsModule(CellRef mod);
-  void buildLogicModule(CellRef mod);
-  void buildGoalModule(CellRef mod);
-  void buildArrayModule(CellRef mod);
-  void buildZigzagModule(CellRef mod);
-  void buildGCModule(CellRef mod);
-  void buildUiModule(CellRef mod);
-  void buildNavModule(CellRef mod);
-  void buildBridgeModule(CellRef mod);
-  void buildXuzzModule(CellRef mod);
-  void buildXuduModule(CellRef mod);
-  void buildShapeModule(CellRef mod);
+  void buildMathModule(abi::ModuleInstaller &mod);
+  void buildStringModule(abi::ModuleInstaller &mod);
+  void buildContractModule(abi::ModuleInstaller &mod);
+  void buildPipelineModule(abi::ModuleInstaller &mod);
+  void buildMemoizeModule(abi::ModuleInstaller &mod);
+  void buildFunctionalModule(abi::ModuleInstaller &mod);
+  void buildCollectionsModule(abi::ModuleInstaller &mod);
+  void buildLogicModule(abi::ModuleInstaller &mod);
+  void buildGoalModule(abi::ModuleInstaller &mod);
+  void buildArrayModule(abi::ModuleInstaller &mod);
+  void buildZigzagModule(abi::ModuleInstaller &mod);
+  void buildGCModule(abi::ModuleInstaller &mod);
+  void buildNavModule(abi::ModuleInstaller &mod);
+  void buildShapeModule(abi::ModuleInstaller &mod);
 
   VortexCore &core_;
   VortexVM &vm_;
@@ -706,8 +760,9 @@ private:
   /// Mints the opcode cell of a native routine, labelled from the table, and
   /// registers it.
   CellRef mintRoutine(RoutineKind kind);
-  /// Mints an Acknowledge routine's cell under @p label and registers it.
-  CellRef mintAcknowledgement(std::string_view label);
+  /// The module cells the installer wrote on this core.
+  std::unordered_set<CellRef> installerModules_;
+  bool ranInPlace_{false};
 
   // std:goal's shared suspension plumbing, minted by buildGoalModule().
   CellRef goalHalt_{noCell};     ///< the produce-side Jump target

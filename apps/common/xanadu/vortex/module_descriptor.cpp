@@ -8,12 +8,16 @@
 #include <algorithm>
 #include <map>
 #include <ranges>
+#include <stdexcept>
 #include <string>
 #include <unordered_set>
 #include <utility>
 
 #include "common/xanadu/vortex/module_builder.hpp"
 #include "common/xanadu/vortex/module_identity.hpp"
+#include "common/xanadu/vortex/module_loader.hpp"
+#include "common/xanadu/vortex/opcode_table.hpp"
+#include "common/xanadu/vortex/vortex_stdlib.hpp"
 #include "common/xanadu/vortex/vortex_vm.hpp"
 #include "common/xanadu/zigzag/cell_views.hpp"
 
@@ -33,25 +37,70 @@ namespace {
 
 // -- vocabulary --------------------------------------------------------------
 
+namespace {
+
+// The module dimensions already on @p core's d.dims rank, and the rank's
+// tail, read in one pass: a lookup by name per dimension reads every text of
+// the rank once for each of the thirty-three, and every context start pays
+// this (§7.10).
+struct NamedModuleDimensions {
+  std::array<std::optional<DimRef>, kModuleDimensionNames.size()> dims{};
+  DimRef tail{noCell};
+};
+
+NamedModuleDimensions namedModuleDimensions(const VortexCore &core) {
+  NamedModuleDimensions out{.dims = {}, .tail = core.dims().dims};
+  for (const DimRef dim :
+       zigzag::rank(core.arena(), core.dims().dims, core.dims().dims)) {
+    out.tail               = dim;
+    const std::string name = core.arena().textOf(dim);
+    const auto at          = std::ranges::find(kModuleDimensionNames, name);
+    if (at == kModuleDimensionNames.end()) continue;
+    auto &slot = out.dims[static_cast<std::size_t>(
+        std::distance(kModuleDimensionNames.begin(), at))];
+    if (!slot) slot = dim; // the first of a name, as findDimension answers
+  }
+  return out;
+}
+
+} // namespace
+
 Result<ModuleDimensions> ensureModuleDimensions(VortexCore &core) {
-  if (const auto found = findModuleDimensions(core)) return *found;
-  if (core.arena().outstandingMarks() != 0)
+  auto named          = namedModuleDimensions(core);
+  const bool complete = std::ranges::all_of(
+      named.dims, [](const auto &dim) { return dim.has_value(); });
+  if (!complete && core.arena().outstandingMarks() != 0)
     return std::unexpected(
         fault(FaultKind::OpenScope,
               "the module dimensions cannot be minted while a mark is "
               "outstanding: release() would un-name them"));
   std::array<DimRef, kModuleDimensionNames.size()> dims{};
-  for (std::size_t i = 0; i < kModuleDimensionNames.size(); ++i)
-    dims[i] = core.findOrMintDimension(kModuleDimensionNames[i]);
+  for (std::size_t i = 0; i < kModuleDimensionNames.size(); ++i) {
+    if (!named.dims[i] && core.arena().base() != nullptr) {
+      // A base may name the dimension off this arena's rank; the core's own
+      // minting looks there first.
+      named.dims[i] = core.findOrMintDimension(kModuleDimensionNames[i]);
+    } else if (!named.dims[i]) {
+      // A missing name is appended to the rank's tail, the one place
+      // findDimension reads (VortexCore::mintDimension's rule); the pass
+      // above already read the whole rank, so it is not read again.
+      const CellRef dim = core.arena().makeCell(kModuleDimensionNames[i]);
+      zigzag::expectWritten(
+          core.arena().link(named.tail, core.dims().dims, DimVector::POS, dim));
+      named.tail    = dim;
+      named.dims[i] = dim;
+    }
+    dims[i] = *named.dims[i];
+  }
   return ModuleDimensions(dims);
 }
 
 std::optional<ModuleDimensions> findModuleDimensions(const VortexCore &core) {
+  const auto named = namedModuleDimensions(core);
   std::array<DimRef, kModuleDimensionNames.size()> dims{};
   for (std::size_t i = 0; i < kModuleDimensionNames.size(); ++i) {
-    const auto found = core.findDimension(kModuleDimensionNames[i]);
-    if (!found) return std::nullopt;
-    dims[i] = *found;
+    if (!named.dims[i]) return std::nullopt;
+    dims[i] = *named.dims[i];
   }
   return ModuleDimensions(dims);
 }
@@ -440,10 +489,15 @@ private:
       info.routine = std::move(*routine);
     } else if (entry && (info.kind == SymbolKind::Routine ||
                          info.kind == SymbolKind::Generator ||
-                         info.kind == SymbolKind::Initializer)) {
+                         info.kind == SymbolKind::Initializer ||
+                         info.kind == SymbolKind::HostRoutine)) {
       // Form B: the entry opcode's input and output wings are the
-      // parameter cells, as routineBindings_ held them.
-      RoutineDescriptor routine{.convention = CallConvention::WingRoutine};
+      // parameter cells, as routineBindings_ held them. An installer's host
+      // routine binds its operands the same way, so it is read the same way.
+      RoutineDescriptor routine{.convention =
+                                    info.kind == SymbolKind::HostRoutine
+                                        ? CallConvention::Host
+                                        : CallConvention::WingRoutine};
       for (const auto &slot : core_.wingSlots(*entry, DimVector::POS)) {
         (void)slot;
         routine.parameters.push_back({});
@@ -986,6 +1040,276 @@ Result<BuiltModule> ModuleBuilder::build() {
   // not read it, so nothing is circular.
   write.link(module, ModuleDim::Id, write.text(closure->id.hex()));
   return BuiltModule{.module = module, .id = closure->id};
+}
+
+// -- the installer (§7.10, PR-11) --------------------------------------------
+
+Result<ModuleInstaller> ModuleInstaller::create(VortexStdLib &stdlib,
+                                                ModulePath path,
+                                                std::string versionLabel,
+                                                const ModuleId &id) {
+  if (path.empty())
+    return std::unexpected(
+        descriptorFault("a module path is a non-empty name"));
+  auto dims = ensureModuleDimensions(stdlib.core());
+  if (!dims) return std::unexpected(dims.error());
+  return ModuleInstaller(stdlib, *dims, std::move(path),
+                         std::move(versionLabel), id);
+}
+
+ModuleInstaller ModuleInstaller::create(VortexStdLib &stdlib,
+                                        const ModuleDimensions &dims,
+                                        ModulePath path,
+                                        std::string versionLabel,
+                                        const ModuleId &id) {
+  return ModuleInstaller(stdlib, dims, std::move(path), std::move(versionLabel),
+                         id);
+}
+
+std::optional<CellRef> ModuleInstaller::installed() const {
+  const auto &core = stdlib_->core();
+  const auto found = findModuleById(core, dims_, id_);
+  if (found && core.arena().textOf(*found) == path_) return found;
+  return std::nullopt;
+}
+
+Result<void> ModuleInstaller::addExport(std::string name, const CellRef entry) {
+  if (name.empty())
+    return std::unexpected(descriptorFault("an export name is non-empty"));
+  if (!stdlib_->core().arena().contains(entry))
+    return std::unexpected(descriptorFault(
+        "export " + name + " names a cell the arena does not hold"));
+  if (std::ranges::any_of(
+          exports_, [&](const Entry &known) { return known.name == name; }))
+    return std::unexpected(
+        fault(FaultKind::DuplicateExport,
+              "module " + path_ + " already exports " + name));
+  exports_.push_back({.name = std::move(name), .entry = entry});
+  return {};
+}
+
+namespace {
+
+// How many slots one wing of @p entry holds.
+[[nodiscard]] std::size_t wingCount(const VortexCore &core, const CellRef entry,
+                                    const DimVector side) {
+  std::size_t count = 0;
+  for (const CellRef slot : core.wingSlots(entry, side)) {
+    (void)slot;
+    ++count;
+  }
+  return count;
+}
+
+} // namespace
+
+Result<CellRef> ModuleInstaller::install() {
+  auto &core  = stdlib_->core();
+  auto &arena = core.arena();
+  if (installed_)
+    return std::unexpected(
+        fault(FaultKind::InvalidState, "module " + path_ + " is installed"));
+  if (arena.outstandingMarks() != 0)
+    return std::unexpected(
+        fault(FaultKind::OpenScope,
+              "module " + path_ +
+                  " cannot be installed while a mark is outstanding: release() "
+                  "would truncate its cells"));
+  installed_ = true;
+
+  ModuleWriter write(core, dims_);
+  const CellRef module = write.text(path_);
+  write.link(module, ModuleDim::Format, write.integer(kModuleManifestFormat));
+  write.link(module, ModuleDim::AbiMin,
+             write.integer(static_cast<std::int64_t>(kAbiVersion.minor)));
+  write.link(module, ModuleDim::AbiMajor,
+             write.integer(static_cast<std::int64_t>(kAbiVersion.major)));
+  write.link(module, ModuleDim::Version, write.text(version_));
+
+  // The symbol rank in canonical order (§6.4), and a reference cell for an
+  // entry several exports share or another record already enters, so no two
+  // +d.values edges meet at one cell (§6.3).
+  std::map<CellRef, std::size_t> sharers;
+  for (const auto &record : exports_) ++sharers[record.entry];
+  auto exports = exports_;
+  std::ranges::stable_sort(exports, {}, &Entry::name);
+  std::optional<CellRef> previous;
+  for (const auto &record : exports) {
+    const CellRef symbol = write.text(record.name);
+    const bool direct =
+        sharers.at(record.entry) == 1 &&
+        !arena.linked(record.entry, core.dims().values, DimVector::NEG);
+    zigzag::expectWritten(
+        arena.link(symbol, core.dims().values, DimVector::POS,
+                   direct ? record.entry : write.reference(record.entry)));
+    SymbolKind kind   = SymbolKind::Data;
+    const auto params = stdlib_->wingParameters(record.entry);
+    if (stdlib_->routineOf(record.entry))
+      kind = SymbolKind::HostRoutine;
+    else if (params)
+      kind = SymbolKind::Routine;
+    write.link(symbol, ModuleDim::Kind,
+               write.integer(static_cast<std::int64_t>(kind)));
+    // A routine whose entry's wings are its parameters is read from them
+    // (form B); one whose parameters reach past its entry op (clamp's hi is
+    // an operand of its second op) stores its signature (form D).
+    if (kind != SymbolKind::Data &&
+        (!params ||
+         wingCount(core, record.entry, DimVector::POS) !=
+             params->inputs.size() ||
+         wingCount(core, record.entry, DimVector::NEG) !=
+             params->outputs.size())) {
+      RoutineDescriptor routine{.convention =
+                                    kind == SymbolKind::HostRoutine
+                                        ? CallConvention::Host
+                                        : CallConvention::WingRoutine};
+      if (params) {
+        routine.parameters.resize(params->inputs.size());
+        routine.results.resize(params->outputs.size());
+      }
+      write.signature(symbol, routine, {});
+    }
+    zigzag::expectWritten(arena.link(previous.value_or(module),
+                                     core.dims().symbols, DimVector::POS,
+                                     symbol));
+    previous = symbol;
+  }
+  write.link(module, ModuleDim::Id, write.text(id_.hex()));
+
+  auto published = publishModule(core, dims_, module);
+  if (!published) return std::unexpected(std::move(published.error()));
+  // One id is one module (§6.7): a catalog whose cells hash to a module
+  // already on the rank under another path would leave this path unbound.
+  if (*published != module)
+    return std::unexpected(
+        fault(FaultKind::IdentityMismatch, path_ + " hashes to the id of " +
+                                               arena.textOf(*published) +
+                                               ", which is already installed"));
+  stdlib_->noteInstallerModule(*published);
+  return *published;
+}
+
+CellRef installModule(VortexStdLib &stdlib, const InstallerModuleRow &row,
+                      const std::function<void(ModuleInstaller &)> &build) {
+  const auto refusal = [&](const Fault &error) {
+    return std::logic_error("installing " + std::string{row.path} + ": " +
+                            error.message);
+  };
+  const auto id = ModuleId::fromHex(row.id);
+  if (!id)
+    throw std::logic_error("installer id of " + std::string{row.path} +
+                           " is not 64 hex characters");
+  auto installer = ModuleInstaller::create(stdlib, std::string{row.path},
+                                           std::string{kInstallerVersion}, *id);
+  if (!installer) throw refusal(installer.error());
+  if (const auto existing = installer->installed()) return *existing;
+  build(*installer);
+  auto done = installer->install();
+  if (!done) throw refusal(done.error());
+  return *done;
+}
+
+namespace {
+
+// An instruction as the closure walk tells it from a data constant (§6.4):
+// an Int64 that decodes as an opcode and sits in an instruction chain.
+[[nodiscard]] bool instructionShaped(const VortexCore &core,
+                                     const CellRef cell) {
+  const auto &arena = core.arena();
+  const auto value  = arena.asInt64(cell);
+  if (!value || !opcodeKindAt(*value)) return false;
+  return arena.linked(cell, core.dims().spin, DimVector::POS) ||
+         arena.linked(cell, core.dims().spin, DimVector::NEG) ||
+         arena.linked(cell, core.dims().grab, DimVector::POS);
+}
+
+} // namespace
+
+Result<void> materializeInstallerTables(VortexStdLib &stdlib,
+                                        const CellRef module) {
+  auto &core  = stdlib.core();
+  auto &arena = core.arena();
+  auto dims   = ensureModuleDimensions(core);
+  if (!dims) return std::unexpected(dims.error());
+  if (arena.linked(module, (*dims)[ModuleDim::Definition], DimVector::POS) ||
+      arena.linked(module, (*dims)[ModuleDim::Ops], DimVector::POS))
+    return {};
+  if (arena.outstandingMarks() != 0)
+    return std::unexpected(
+        fault(FaultKind::OpenScope,
+              "the tables of " + arena.textOf(module) +
+                  " cannot be built while a mark is outstanding"));
+
+  std::vector<CellRef> symbols;
+  std::vector<CellRef> entries;
+  for (const CellRef symbol :
+       zigzag::rankAfter(arena, module, core.dims().symbols)) {
+    symbols.push_back(symbol);
+    if (const auto entry = exportEntry(core, symbol);
+        entry && std::ranges::find(entries, *entry) == entries.end())
+      entries.push_back(*entry);
+  }
+
+  // Every instruction the exports reach, by the closure walk's own edges, up
+  // to another module's cells, where that walk stops too (§6.4).
+  const auto dimensionList = dimensionRank(core);
+  const std::unordered_set<CellRef> isDimension(dimensionList.begin(),
+                                                dimensionList.end());
+  std::vector<CellRef> ops;
+  std::unordered_set<CellRef> seen;
+  std::vector<CellRef> stack(symbols.rbegin(), symbols.rend());
+  while (!stack.empty()) {
+    const CellRef cell = stack.back();
+    stack.pop_back();
+    if (cell == module || cell == core.home() || isDimension.contains(cell) ||
+        !seen.insert(cell).second)
+      continue;
+    if (arena.linked(cell, (*dims)[ModuleDim::Id], DimVector::POS)) continue;
+    if (instructionShaped(core, cell)) ops.push_back(cell);
+    for (const auto &link : arena.dimensionsOf(cell)) {
+      if (link.dim == core.dims().stdlib || link.dim == core.dims().dims)
+        continue;
+      if (link.pos != noCell) stack.push_back(link.pos);
+      if (link.neg != noCell) stack.push_back(link.neg);
+    }
+    if (const auto target = arena.handleTarget(cell)) stack.push_back(*target);
+  }
+  std::ranges::sort(ops);
+
+  ModuleWriter write(core, *dims);
+  std::vector<CellRef> records;
+  for (const CellRef entry : entries) records.push_back(write.reference(entry));
+  write.chain(module, ModuleDim::Definition, records);
+  if (!ops.empty()) {
+    const CellRef opsRecord = arena.makeCell();
+    write.link(module, ModuleDim::Ops, opsRecord);
+    records.clear();
+    for (const CellRef op : ops) records.push_back(write.reference(op));
+    zigzag::expectWritten(arena.link(opsRecord, core.dims().values,
+                                     DimVector::POS, records.front()));
+    for (std::size_t i = 1; i < records.size(); ++i)
+      write.step(records[i - 1], records[i]);
+  }
+  return {};
+}
+
+Result<ModuleId> recomputeInstallerModuleId(VortexStdLib &stdlib,
+                                            const CellRef module) {
+  if (stdlib.ranRoutineInPlace())
+    return std::unexpected(
+        fault(FaultKind::Unsupported,
+              "an installer routine has run in place here, so the cells of " +
+                  stdlib.core().arena().textOf(module) +
+                  " are no longer the installer generation's"));
+  if (auto tables = materializeInstallerTables(stdlib, module); !tables)
+    return std::unexpected(std::move(tables.error()));
+  auto &core            = stdlib.core();
+  const auto dimensions = dimensionRank(core);
+  auto closure          = walkModuleClosure(
+      core.arena(), nullptr,
+      {.module = module, .home = core.home(), .dimensions = dimensions});
+  if (!closure) return std::unexpected(std::move(closure.error()));
+  return closure->id;
 }
 
 } // namespace zigzag::vortex::abi

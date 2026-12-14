@@ -38,6 +38,7 @@
 
 #include "cli.hpp"
 #include "view_coordinator.hpp"
+#include "xuzz_stdlib.hpp"
 
 #include "common/ui/evidence/evidence_case_panel.hpp"
 #include "common/ui/lens_file_picker.hpp"
@@ -1611,6 +1612,9 @@ int XuzzApp::run(const int argc, char **argv) {
       session->systemStore(xanadu::SystemDocKind::Layout));
   zigzagPresentation->setPresentationConfig(initialLayout.zigzag);
   if (auto vHost = zigzagPresentation->vortexHost()) {
+    // The application's own action catalogs, through the public installer
+    // (module ABI §13.4).
+    installXuzzModules(vHost->stdlib());
     vHost->loadConfigFromStore(
         session->systemStore(xanadu::SystemDocKind::Settings));
     vHost->loadMacrosFromStore(

@@ -2359,6 +2359,30 @@ link per depth, 128 of each at the default) once per context.
   plus the 33 dimension cells, the pool, and the signature cells of the 21 `HostRoutine` exports,
   whose parameter and result counts this document does not tabulate. The 171 mint sites enter only
   through the lazy `n_op` term, and only for a module that is verified or promoted.
+
+- **As landed (OAF-8).** The core installer writes 14 modules (the UI, bridge, and application
+  modules left it, §13.4), and their ids are constants in `kInstallerModules`
+  (`V/vortex_stdlib.cpp`), which `ModuleInstallerTest` recomputes. A `HostRoutine` binds its
+  operands on its entry's wings, so its descriptor is derived from them (form B) like a wing
+  `Routine`'s, and only a routine whose parameters reach past its entry op (`std:math/clamp`, most
+  of `std:goal`, `std:shape`) stores a signature. The measured cells written by the installer equal
+  the installer terms exactly (`ModuleInstallerBenchmarkTest`): per module the module cell and five
+  header rows, per export one symbol and one kind row, one reference cell per export of a shared
+  entry, and the signature cells. Over the cells the core modules had before (module cells and
+  symbols), that is `14 x 5 + 115 + 264 + 2 = 451` cells, plus the 33 dimension cells. The lazy
+  tables add `n_def + n_op` reference cells and one ops record cell per module with ops (the formula
+  above omits that record cell): 314 cells for the core modules, 423 with the UI and application
+  catalogs. `registerProgramOps` over all 193 enumerated ops takes 3.3 microseconds.
+
+- **Gate result (OAF-8).** Worker start (constructing a `WorkerContext`, 101 runs, median): 482
+  microseconds and 2,011 cells before (18 modules), 478 microseconds (median of five runs, 472 to
+  504\) and 1,893 cells after (14 modules): within the 10 percent bound. A host that installs the UI
+  and application catalogs as well (the modules the old bootstrap built) takes 658 to 676
+  microseconds and holds 2,445 cells; that is the host's start, not a worker's, and no worker
+  installs them. Two changes made the bound: the module dimensions are found in one pass over the
+  `d.dims` rank instead of one name scan each (`ensureModuleDimensions`), and bootstrap finds them
+  once for all 14 installers; before both, worker start was 2.6 milliseconds.
+
 - A published module that is base-resident (promoted into the store) costs a context
   `registerProgramOps` over its op enumeration, linear in its ops (`V/vortex_vm.cpp:287-310`), and
   nothing else until a call writes a base cell. Its write ranges (§6.4) come from their first use (a
@@ -2368,11 +2392,13 @@ link per depth, 128 of each at the default) once per context.
   promotion first. A module cell that is not reachable from the base is per-context, and its range
   is two integers. Each instance of a module with an image-class export adds an instance image of
   `cells(image)` (above).
+
 - **Gate.** OAF-8 measures worker-start latency and arena cells at context creation before and
   after, and compares the cell growth with the formula's installer terms. It reports bootstrap cell
   count, extra cells per export, and `registerProgramOps` time. The card fails if worker start
   regresses past the bound the owner sets (U-Q1) or if the measured growth exceeds the installer
   terms of the formula.
+
 - **Image gate.** OAF-11 instantiates, runs, and unloads an image-class module of 10,000 and of
   200,000 cells, once with a one-export image and once with an image of the whole module, in both
   regimes (built here, base-resident). It reports wall time, arena cells, and scratch bytes for each
@@ -2382,6 +2408,29 @@ link per depth, 128 of each at the default) once per context.
   (`kept` grows by each image, §7.14). The pass line (U-Q19) can fail. A module that fails it is
   split by its frontend, or the host lowers the call cell ceiling for `instantiate`; no second
   setting is added.
+
+- **Image gate as measured (OAF-8, `ModuleImageBenchmarkTest`).** Built-here regime only: a
+  base-resident generation reaches a base by promotion, which OAF-14 writes, so checks (2) and (4)
+  of U-Q19 and the collection-trigger cost wait for it. The large module is 199,900 chain cells, the
+  largest that fits `vortex.module.max_closure_cells` with its records. Medians, in milliseconds:
+
+  | Module        | Image      | `S`     | `S_img` | Minted  | Walk | Partial walk | `B`   | `instantiate` | (3) ratio |
+  | ------------- | ---------- | ------- | ------- | ------- | ---- | ------------ | ----- | ------------- | --------- |
+  | 10,000 cells  | one export | 10,019  | 12      | 13      | 31   | 0.013        | 0.082 | 31            | 0.98      |
+  | 10,000 cells  | whole      | 10,015  | 10,011  | 10,012  | 32   | 3.3          | 6.0   | 41            | 0.93      |
+  | 199,900 cells | one export | 199,919 | 12      | 13      | 653  | 0.018        | 0.084 | 582           | 0.89      |
+  | 199,900 cells | whole      | 199,915 | 199,911 | 199,912 | 563  | 69           | 126   | 768           | 0.94      |
+
+  Check (1) holds exactly in all four. Check (3) passes, with little margin: the digest walk costs
+  about 3 microseconds a cell and dominates, and one run of the whole 10,000-cell image measured
+  1.03. Check (5): the trail copy adds 8.8 percent to a run that writes 100 pre-existing cells (143
+  microseconds bare, 156 under a mark; 162 as an ABI call).
+
+- **Per-call price as measured (OAF-8, `ModuleCallBenchmarkTest`, §7.5).** `std:math/add`: 4.8
+  microseconds with a scope per call, 4.0 inside one open scope, 1.6 on the bare VM, and 20 through
+  `VortexStdLib::call`, which spawns a cursor per call. With 2,000 memo pins live the ABI call takes
+  75 microseconds and the bare run 70, so the choice point's copy of the VM tables adds about the
+  same few microseconds; no `savepoint()` is called for (U-Q2 stays deferred, OAF-21).
 
 ### 7.11 Serialization and versions
 
@@ -3296,7 +3345,12 @@ and jump routines of `std:nav` (`NavHopHead`, `NavHopTail`, `NavJumpHome`,
 `V/vortex_stdlib.hpp:91-130`) stay, as do `std:zigzag`, `std:goal`, and the other core modules.
 Shared UI and bridge modules go to `apps/common/ui/vortex_stdlib_ui.*`, installed by `VortexHost`.
 The `std:xuzz` and `std:xudu` catalogs go to `apps/xuzz/`, installed by `xuzz_app` at startup
-through the public installer.
+through the public installer. As landed (OAF-8), the moved `std:nav` action list is its own module,
+`std:nav-actions`, because a second module at the `std:nav` path would replace the core one in path
+lookup (§6.7); the host still dispatches those keymap actions by name. There is no `std:xudu`
+module: its catalog held the same exports as `std:xuzz`, the digest does not read an instruction's
+display label, so both hash to one id, and one id is one module (§6.7). The keymap already reads
+every `std:xudu` action as its `std:xuzz` one (`X/system_docs.cpp`).
 
 ## 14. Proposal Register
 
@@ -3415,7 +3469,7 @@ names its register entries (§14.1) and needs owner approval.
 |     7 | OAF-5   | OAF-2, OAF-11                | L    | Direct-head `RunCall` and `RunResume`; `$owner` and member resolution move to VAgent. Status: landed 7336f07a.                                                                                                                                                                                                                                                                                                                                                                                                                                                             | VAgent lineage shape 4 to 5; ops format unchanged.                                                            |
 |     8 | OAF-6   | OAF-4, OAF-11                | L    | Source frontends out of mesh core; generic scheduler and checkpoint hooks; artifact cap split from the parser bound. Status: landed 244c3051.                                                                                                                                                                                                                                                                                                                                                                                                                              | Mesh artifact v1 and job fields unchanged.                                                                    |
 |     9 | OAF-7   | OAF-4                        | M    | Move `VortexHost` to `apps/common/ui/`; link line. Status: landed cbd31ed4.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                | None.                                                                                                         |
-|    10 | OAF-8   | OAF-7, OAF-11                | XL   | Installer seam; the 120 stdlib `exportSymbol` sites and 5 host call sites move; UI, Xuzz, and bridge modules out of the core stdlib; idempotent bootstrap; lazy op enumeration; worker-start gate.                                                                                                                                                                                                                                                                                                                                                                         | Stdlib transcript regenerated; ops format unchanged.                                                          |
+|    10 | OAF-8   | OAF-7, OAF-11                | XL   | Installer seam; the 120 stdlib `exportSymbol` sites and 5 host call sites move; UI, Xuzz, and bridge modules out of the core stdlib; idempotent bootstrap; lazy op enumeration; worker-start gate. Status: landed 4c911b6d.                                                                                                                                                                                                                                                                                                                                                | Stdlib transcript regenerated; ops format unchanged.                                                          |
 |    11 | OAF-14  | OAF-11, OAF-6, OAF-8         | XL   | Module packages as `.xuzzpkg` containers (§6.8, PR-23), the two exporters (`exportProgram`, `exportModuleToStore`) moved onto the OAF-11 promote with the id compare of §6.9 and genesis seeding, a last-written publication link, cross-store locators, origin, mesh admission by `programRef`.                                                                                                                                                                                                                                                                           | Module manifest format 1; no ops bump; the container's format is unchanged (PR-23 adds one error enumerator). |
 |    12 | OAF-9   | OAF-5, OAF-8, OAF-14         | XL   | Remove frontend-only core dimensions; the `d.image-*` dimensions to VAgent.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                | Ops 8 to 9 only if the core-genesis shape changes; fixtures if so.                                            |
 |    13 | OAF-15  | OAF-4, OAF-12, OAF-14        | L    | VQL and VPL per-def and view exports; session export; delete `targetLibrary`.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                              | None.                                                                                                         |
@@ -3662,10 +3716,10 @@ Tests: `module_scope_test.cpp`, `module_value_test.cpp`, `module_fault_budget_te
 `HeldClosureVqlTest.ACollectionLeavesTheEnginesVmKeyedToLiveCells`. The code corrects this document
 in these places:
 
-- An installer module has no id row until OAF-8, so a context addresses it by
-  `installerModuleId(path)`, SHA-256 over `vortex.installer/1:` and the path, a constant of the
-  installer generation and not a digest of its cells; OAF-8 replaces it with the recomputed id and
-  its test (§7.10). `instantiate` of an installer module is registry-only.
+- An installer module had no id row until OAF-8, so a context addressed it by
+  `installerModuleId(path)`, SHA-256 over `vortex.installer/1:` and the path. OAF-8 deleted it:
+  installer modules carry their recomputed id as a row, and a module with no id row is not in a
+  context's module set. `instantiate` of an installer module is registry-only.
 - A scope and its call each take a pooled cursor, so a context holds at most
   `vortex.abi.max_scope_depth - 1` open entries, and `beginScope` past that is `Budget` with
   `BudgetDetail{Depth}`. A full handle table is `Budget` with no dimension.
@@ -3871,6 +3925,72 @@ OAF-6 landed PR-6 as a code move with no wire change:
   `vpl/`, `vlace/`, `vicon/`, `vagent/`, or `vprolog/`, with no allowed exception); the artifact cap
   and token bound apart, the setting reaching the evaluator, a worker running only its routes and
   limits, and a zero `readyPerMessage` refused.
+
+### OAF-8 — installer seam (landed)
+
+OAF-8 landed these:
+
+- **The installer.** `abi::ModuleInstaller` (`V/module_builder.hpp`, written in
+  `V/module_descriptor.cpp`) is the public installer: `create` over a stdlib, a path, a version
+  label, and the module's constant id; `installed()`, the path and id check a caller makes before it
+  builds (PR-11); `addExport(name, entry)`, which refuses a second export of one name with
+  `DuplicateExport`; and `install()`, which writes the module cell, its header and manifest rows,
+  one symbol with a kind row per export in canonical order (a reference cell where an entry is
+  shared or already entered), a form-D signature where a routine's parameters reach past its entry,
+  and the id row, then publishes with the one `d.stdlib` link. A catalog whose cells hash to an id
+  already on the rank under another path is refused as `IdentityMismatch`. The kind follows the
+  stdlib's registration: a native routine is a `HostRoutine`, a cell with wing parameters a wing
+  `Routine`, anything else `Data`. `abi::installModule` is a host catalog's one call.
+- **The core stdlib.** `VortexStdLib::bootstrap` installs the 14 core modules of `kInstallerModules`
+  through installers. Of the 119 `exportSymbol` calls (the 120 counted the wrapper), 99 are
+  `exportTo` calls on them and 20 left with the UI, bridge, and application builders, whose catalogs
+  are tables; `VortexStdLib::exportSymbol` and `getOrCreateModule` are gone. A second call finds
+  every module by path and id and writes nothing. A module whose generation is already on the rank
+  (a base the VAgent image promote reached, or a second `VortexStdLib` over one core, as the Vprolog
+  compiler makes) is not installed again: one id is one module, and the library's routines are its
+  own cells. `mintAcknowledgement` and `registerWingRoutine` are public, for a host's catalog.
+- **UI and application modules.** `std:ui`, `std:nav-actions` (the moved `std:nav` action list), and
+  `std:bridge` are `U/vortex_stdlib_ui.{hpp,cpp}`, which `VortexHost::initHostServices` installs;
+  `std:xuzz` is `apps/xuzz/xuzz_stdlib.{hpp,cpp}`, which `xuzz_app` installs on its host at startup.
+  Both objects join the `xuzz_test` link line.
+- **The host.** The two extra `bootstrap()` calls are gone (`bindManifold` installs once into the
+  arena it replaces). The five `resolve` sites resolve the module by path and the export by its
+  whole name (`VortexHost::exportedEntry`); a keymap action spelled `module/symbol` is matched
+  against each live module's path, not split (`actionEntry`).
+- **Ids.** `installerModuleId(path)` is deleted. Each installer module carries the digest of its
+  cells as its id row; the constants are `kInstallerModules`, `kUiModules`, and `kXuzzModules`, and
+  `ModuleInstallerTest` recomputes each with `recomputeInstallerModuleId` on a context that has run
+  nothing (a run in place, through `VortexStdLib::call` or `Context::invoke`, sets
+  `ranRoutineInPlace()`, which refuses the recomputation as `Unsupported`) and prints the row to
+  write when a builder changes. `describe` reads installer modules through `readModuleInfo` like any
+  other.
+- **Lazy tables.** `materializeInstallerTables` builds a definition table (one reference cell per
+  distinct entry) and an op enumeration (every instruction the exports reach by the closure walk's
+  own edges, stopping at another module's cells) at the first `exportModuleToStore`,
+  `exportStandardLibraryToStore`, or recomputation, and writes nothing a second time.
+- **`logic_relations_errors_test.cpp`** installs its `a`, `a/b`, and `m,1` modules through the
+  installer instead of `exportSymbol`.
+
+Tests: `module_installer_test.cpp` (the recomputed ids of all three catalogs, the refusal after a
+run in place, one export per symbol after a host and a worker context, the core catalog without UI
+modules, lazy tables built once, a duplicate export), and the benchmarks
+`module_installer_benchmark_test.cpp`, `module_call_benchmark_test.cpp`, and
+`module_image_benchmark_test.cpp`, whose numbers are in §7.10. The stdlib transcript fixture did not
+move: `group_opcode_transcript.txt` records a bare `VortexCore` and VM, whose genesis OAF-8 does not
+change. The code corrects this document in these places:
+
+- A `HostRoutine`'s descriptor is derived from its entry's wings (form B), so it stores no
+  signature; `readModuleInfo` reads form B for `HostRoutine` with the `Host` convention. Without
+  this the signatures alone kept worker start out of its bound.
+- `std:xudu` is not installed and the nav action list is `std:nav-actions` (§13.4).
+- The formula's `n_op` term omits the ops record cell; the lazy tables write it.
+
+**Deferred.** The base-resident regime of the image gate, checks (2) and (4) of U-Q19, and the
+collection-trigger cost are OAF-14's, with promotion. The 16 test lines that call
+`VortexStdLib::call` itself, and `VortexStdLib::resolve`, `has`, and `call`, go in OAF-17. A context
+over a base that carries an installer generation resolves the base's module cells, whose host
+routines this context's stdlib did not register, as before this card; the VAgent image promote that
+copies the rank into a lineage converts in OAF-16 (§11.3).
 
 ### OAF-14 — Packaging, promotion, cross-store, and mesh admission
 

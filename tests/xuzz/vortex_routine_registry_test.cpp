@@ -12,6 +12,7 @@
 #include <vector>
 
 #include "../support/vortex_abi_fixture.hpp"
+#include "common/ui/vortex_stdlib_ui.hpp"
 #include "common/xanadu/vortex/numeric_coercion.hpp"
 #include "common/xanadu/vortex/vortex_core.hpp"
 #include "common/xanadu/vortex/vortex_stdlib.hpp"
@@ -34,6 +35,9 @@ struct Harness {
 
 TEST(RoutineRegistryTest, ExportedRoutinesAreFoundByTheirCell) {
   Harness h;
+  // The host's acknowledging routines register with the stdlib through the
+  // installer seam (module ABI §13.4).
+  installUiModules(h.stdlib);
   const struct {
     std::string_view module;
     std::string_view symbol;

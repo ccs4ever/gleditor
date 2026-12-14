@@ -34,7 +34,9 @@ class SpanReader;
 
 namespace zigzag::vortex {
 class VortexVM;
-}
+class VortexStdLib;
+struct InstallerModuleRow;
+} // namespace zigzag::vortex
 
 namespace zigzag::vortex::abi {
 
@@ -168,5 +170,87 @@ private:
   std::vector<Export> exports_;
   bool built_{false};
 };
+
+/// The installer: how the standard library and a host put their in-place
+/// modules on a core's rank (§6.7, §7.10, PR-11). An installer module runs in
+/// place, so it is written where its routines already are, with the records
+/// a context needs at creation and nothing more: the module cell, its header
+/// and manifest rows, and one symbol with a kind row per export, plus a
+/// signature for a HostRoutine. Its definition table and op enumeration are
+/// built lazily (materializeInstallerTables). Its ModuleId is a constant of
+/// the installer generation that the caller supplies, checked by a test
+/// against recomputeInstallerModuleId on a context that has run nothing.
+class ModuleInstaller {
+public:
+  /// Begins one module over @p stdlib's core. Mints the module dimensions
+  /// when missing, so OpenScope while a mark is outstanding.
+  [[nodiscard]] static Result<ModuleInstaller> create(VortexStdLib &stdlib,
+                                                      ModulePath path,
+                                                      std::string versionLabel,
+                                                      const ModuleId &id);
+  /// The same over module dimensions the caller already holds, so a
+  /// catalog of modules finds them once.
+  [[nodiscard]] static ModuleInstaller
+  create(VortexStdLib &stdlib, const ModuleDimensions &dims, ModulePath path,
+         std::string versionLabel, const ModuleId &id);
+
+  /// The module already on the core's rank under this path and id, which a
+  /// caller checks before it builds, so a second installation is a no-op
+  /// (PR-11).
+  [[nodiscard]] std::optional<CellRef> installed() const;
+
+  /// Records @p entry as the export @p name. Its kind follows from how the
+  /// stdlib registered the cell: a native routine is a HostRoutine, a cell
+  /// with wing parameters a wing Routine, anything else Data. Refuses a
+  /// second export of one name (DuplicateExport) and a cell the arena does
+  /// not hold.
+  Result<void> addExport(std::string name, CellRef entry);
+
+  /// Writes the module's cells and publishes it with the one d.stdlib link,
+  /// then records it with the stdlib as an installer module. OpenScope while
+  /// a mark is outstanding. An installer installs once.
+  Result<CellRef> install();
+
+  [[nodiscard]] const ModulePath &path() const noexcept { return path_; }
+
+private:
+  struct Entry {
+    std::string name;
+    CellRef entry{noCell};
+  };
+  ModuleInstaller(VortexStdLib &stdlib, ModuleDimensions dims, ModulePath path,
+                  std::string version, const ModuleId &id)
+      : stdlib_(&stdlib), dims_(dims), path_(std::move(path)),
+        version_(std::move(version)), id_(id) {}
+
+  VortexStdLib *stdlib_;
+  ModuleDimensions dims_;
+  ModulePath path_;
+  std::string version_;
+  ModuleId id_;
+  std::vector<Entry> exports_;
+  bool installed_{false};
+};
+
+/// A host's installation of one catalog module (std:ui, std:xuzz, ...):
+/// returns the module already on the rank by @p row's path and id (PR-11),
+/// else runs @p build over a fresh installer and installs it. A refusal is a
+/// defect of the catalog, so it throws std::logic_error.
+CellRef installModule(VortexStdLib &stdlib, const InstallerModuleRow &row,
+                      const std::function<void(ModuleInstaller &)> &build);
+
+/// Builds an installer module's definition table (one reference cell per
+/// distinct export entry) and op enumeration (every instruction its exports
+/// reach before another module's cells) when it has none (§7.10). Run at the
+/// first export, verify or digest of the module; a second call writes
+/// nothing. OpenScope while a mark is outstanding.
+Result<void> materializeInstallerTables(VortexStdLib &stdlib, CellRef module);
+
+/// The ModuleId an installer module's cells hash to (§6.4), with its tables
+/// materialized first: what the installer's constant must equal.
+/// Refused{Unsupported} once the stdlib has run one of its routines in place,
+/// since a run writes the wing cells the digest reads (§6.4).
+[[nodiscard]] Result<ModuleId> recomputeInstallerModuleId(VortexStdLib &stdlib,
+                                                          CellRef module);
 
 } // namespace zigzag::vortex::abi

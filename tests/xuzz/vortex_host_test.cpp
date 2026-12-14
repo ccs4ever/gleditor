@@ -15,6 +15,7 @@
 #include "common/xanadu/zigzag/arena_manifold.hpp"
 #include "common/xanadu/zigzag/manifold.hpp"
 #include "common/xanadu/zigzag/zzstructure.hpp"
+#include "xuzz/xuzz_stdlib.hpp"
 
 using namespace zigzag;
 using namespace zigzag::vortex;
@@ -583,7 +584,10 @@ TEST(VortexHostTest, AppActionDelegateAndCanonicalDispatch) {
   EXPECT_EQ(axes.x_dimension, "d.lexical");
   EXPECT_EQ(axes.y_dimension, "d.dynamic");
 
-  // Fallback to stdlib resolution for sovereign stdlib action
+  // Fallback to resolution for an installed module's action: std:xuzz is the
+  // application's catalog, which xuzz_app installs on its host.
+  EXPECT_FALSE(host.dispatchAction("std:xuzz/quit", root, axes, newFocus));
+  xuzz::installXuzzModules(host.stdlib());
   EXPECT_TRUE(host.dispatchAction("std:xuzz/quit", root, axes, newFocus));
 }
 
