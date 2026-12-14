@@ -598,6 +598,21 @@ public:
   /// test can deliver a stale entry after the commit that outdated it.
   AgentExecutor *postLivenessItem(const identity::ActorPid &target,
                                   std::vector<LivenessDue> due);
+  // -- Freeze by declaration (I3-3c2, agent_executor_liveness.cpp, design 5.5)
+  /// Declare that @p predicate on @p target is being driven from @p from until
+  /// @p until. Excited streams (bindings with `freezeWindow` and
+  /// `freezeMinChange`) are evaluated once per window; a majority of at least
+  /// two evaluated streams remaining unmoved marks the declaration
+  /// `unconfirmed` and flags none. Never splits a declaration across items.
+  [[nodiscard]] std::expected<std::uint64_t, EpistemicRefusal>
+  declareExcitation(const identity::ActorPid &target,
+                    std::string_view predicate,
+                    zigzag::vortex::mesh::ActorTime from,
+                    zigzag::vortex::mesh::ActorTime until);
+  /// Host-memory status of declaration @p id on @p target, or nullopt if
+  /// unknown or evicted.
+  [[nodiscard]] std::optional<ExcitationStatus>
+  excitationStatus(const identity::ActorPid &target, std::uint64_t id) const;
   /// The newest advance or retire turn's outcome for @p principal: how a
   /// host learns that the arena refused a binding it had accepted.
   [[nodiscard]] std::optional<IngestOutcome>
@@ -875,10 +890,14 @@ private:
   void armStreamLocked(const std::string &pid, const std::string &principal,
                        const std::string &predicate, LivenessTime from,
                        double stamp);
+  void armUnfreezeLocked(const std::string &pid, const std::string &principal,
+                         const std::string &predicate, double frozenUntil);
   [[nodiscard]] std::optional<std::chrono::milliseconds>
   heartbeatOfLocked(const std::string &pid, const std::string &principal) const;
-  /// A commit is fresh: re-arm its source and stream from its receipt.
-  void livenessCommittedLocked(const std::string &pid, const IngestKey &ingest);
+  /// A commit is fresh: re-arm its source and stream from its receipt and drop
+  /// any unfreeze timer if movement cleared the stream's freeze flag.
+  void livenessCommittedLocked(const State &state, const std::string &pid,
+                               const IngestKey &ingest);
   /// A latch takes the source's deadlines away; a reset restarts them.
   void livenessLatchedLocked(const std::string &pid,
                              const std::string &principal);
@@ -892,6 +911,20 @@ private:
   void rearmFromArena(State &state);
   void readLivenessHealth(const State &state, zigzag::CellRef profile,
                           SourceHealth &out) const;
+  /// Attach optional trailing `$turn.ingest` fields (`freeze_min_change`, and
+  /// `bound` only when live profiles >= `maxSources`) and inspect for pruning.
+  [[nodiscard]] bool prepareIngestTurn(const State &state,
+                                       const IngestKey &ingest, TurnSpec &spec,
+                                       std::optional<WireValue> &inspected);
+  /// Apply host bookkeeping (incarnation floor + live mirror cleanup) when a
+  /// committed ingestion turn pruned an inactive profile.
+  void finishIngestPrune(const State &state, const WireValue &inspected);
+  /// Capture `$turn` from a `freeze_check` turn; `finishFreezeCheck` acts only
+  /// after the turn commits.
+  void armFreezeCheck(TurnSpec &spec, std::optional<WireValue> &inspected);
+  void finishFreezeCheck(const identity::ActorPid &target,
+                         std::uint64_t declarationId,
+                         const WireValue &inspected);
   // -- The clock lineage (agent_executor_clock.cpp)
   [[nodiscard]] ClockReading readClockLocked() const;
   /// The `$turn.clock` record of @p reading.

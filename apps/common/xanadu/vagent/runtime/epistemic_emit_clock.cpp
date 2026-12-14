@@ -306,10 +306,10 @@ void Gen::emitClockEntry(CellRef entryLabel) {
   place(entryLabel);
   const FieldInfo &turn = fields_.at(std::string(kFieldTurn));
   const CellRef tp = reg(), clock = reg(), rb = reg(), status = reg(),
-                delta = reg(), u = reg(), ok = reg(), lv = reg();
+                delta = reg(), u = reg(), ok = reg(), lv = reg(), fc = reg();
   const CellRef malformed = newLabel(), noRebase = newLabel(),
                 finished = newLabel(), noClock = newLabel(),
-                liveness = newLabel();
+                liveness = newLabel(), freeze = newLabel();
   mov(S(tp), S(rd(S(turn.nameCell), core_.dims().values)));
   const auto find = [&](CellRef record, std::string_view name, CellRef out) {
     mov(S(a0_), S(record));
@@ -320,15 +320,20 @@ void Gen::emitClockEntry(CellRef entryLabel) {
   find(tp, kTurnClock, clock);
   find(tp, kTurnClockRebase, rb);
   find(tp, kTurnLiveness, lv);
+  find(tp, kTurnFreezeCheck, fc);
   {
-    const CellRef second = newLabel(), third = newLabel(), proceed = newLabel();
+    const CellRef second = newLabel(), third = newLabel(), fourth = newLabel(),
+                  proceed = newLabel();
     branchIfZero(clock, second);
     jump(proceed);
     place(second);
     branchIfZero(rb, third);
     jump(proceed);
     place(third);
-    branchIfZero(lv, malformed);
+    branchIfZero(lv, fourth);
+    jump(proceed);
+    place(fourth);
+    branchIfZero(fc, malformed);
     place(proceed);
   }
   branchIfZero(clock, noClock);
@@ -370,9 +375,13 @@ void Gen::emitClockEntry(CellRef entryLabel) {
     place(noRebase);
   }
   place(liveness);
-  branchIfZero(lv, finished);
+  branchIfZero(lv, freeze);
   mov(S(a0_), S(lv));
   callLabel(routineLabel(rtLivenessTurn_, &Gen::emitRtLivenessTurn));
+  place(freeze);
+  branchIfZero(fc, finished);
+  mov(S(a0_), S(fc));
+  callLabel(routineLabel(rtFreezeCheck_, &Gen::emitRtFreezeCheck));
   place(finished);
   endObservation(kTurnResultCommitted);
   place(malformed);

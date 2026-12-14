@@ -227,6 +227,29 @@ inline constexpr std::size_t kLivenessItemBudgetBytes = 24 * 1024;
 inline constexpr std::size_t kLivenessEntryBytes      = 336;
 inline constexpr std::size_t kLivenessCreateBytes     = 3072;
 
+// Freeze by declaration (I3-3c2, `i3-3-design.md` 5.5).
+/// `vagent.epistemic_freeze_min_readings`: the readings a stream must hold in
+/// its window to be evaluated, so a window with one reading decides nothing.
+/// Eight is two windows' worth of the default history's sampling and enough
+/// that one repeated value is not mistaken for a stuck sensor.
+inline constexpr std::int64_t kDefaultFreezeMinReadings = 8;
+inline constexpr std::int64_t kMinFreezeMinReadings     = 2;
+inline constexpr std::int64_t kMaxFreezeMinReadings     = 4096;
+/// `vagent.epistemic_freeze_majority`: the share of the evaluated streams
+/// that, all unmoved, says the actuator did not act rather than that the
+/// sensors are stuck (the common-cause guard of I4-D1 7.5).
+inline constexpr double kDefaultFreezeMajority = 0.5;
+inline constexpr double kMinFreezeMajority     = 0.1;
+inline constexpr double kMaxFreezeMajority     = 1.0;
+/// What the host prices one excited stream at in a `freeze_check` item (its
+/// principal as a field of the group's source record, and the flag the turn
+/// writes back), and a group's own record. The majority is decided over
+/// every excited stream of a declaration at once, so a check is never split:
+/// one that would not fit `kLivenessItemBudgetBytes` is not posted and the
+/// declaration is reported `Oversized`.
+inline constexpr std::size_t kFreezeEntryBytes = 160;
+inline constexpr std::size_t kFreezeGroupBytes = 512;
+
 // The time-class diagnostic and the shared-time-source watch (I3-3b1, design
 // 4.3 and 9.1). Host memory only: none of these reaches a decision.
 /// `vagent.epistemic_time_class_half_life`: readings over which a source's
@@ -274,6 +297,8 @@ enum class EpistemicLimitError : std::uint8_t {
   InvalidSteadyDrift,
   InvalidWallSyncUncertainty,
   InvalidHeartbeatFloor,
+  InvalidFreezeMinReadings,
+  InvalidFreezeMajority,
 };
 
 [[nodiscard]] constexpr std::string_view
@@ -325,6 +350,10 @@ epistemicLimitErrorName(EpistemicLimitError error) noexcept {
     return "InvalidWallSyncUncertainty";
   case EpistemicLimitError::InvalidHeartbeatFloor:
     return "InvalidHeartbeatFloor";
+  case EpistemicLimitError::InvalidFreezeMinReadings:
+    return "InvalidFreezeMinReadings";
+  case EpistemicLimitError::InvalidFreezeMajority:
+    return "InvalidFreezeMajority";
   }
   return "Unknown";
 }
@@ -495,6 +524,12 @@ struct EpistemicLimits {
   /// the executor refuses a grant whose durations are below it, so a direct
   /// `bindSource` cannot bypass the adapter's check.
   std::int64_t heartbeatFloorMs{kDefaultHeartbeatFloorMs};
+  /// `vagent.epistemic_freeze_min_readings` and
+  /// `vagent.epistemic_freeze_majority` (design 5.5): what a `freeze_check`
+  /// needs of a stream to evaluate it, and the share of unmoved streams that
+  /// leaves the declaration unconfirmed instead of flagging them.
+  std::int64_t freezeMinReadings{kDefaultFreezeMinReadings};
+  double freezeMajority{kDefaultFreezeMajority};
 
   /// Slots past `arenaSlots` that only settle turns may use, so a batch of
   /// belief events still settles when the allowance is spent. Zero for a tiny
@@ -583,6 +618,12 @@ struct EpistemicLimits {
     if (heartbeatFloorMs < kMinHeartbeatFloorMs ||
         heartbeatFloorMs > kMaxHeartbeatFloorMs)
       return std::unexpected(EpistemicLimitError::InvalidHeartbeatFloor);
+    if (freezeMinReadings < kMinFreezeMinReadings ||
+        freezeMinReadings > kMaxFreezeMinReadings)
+      return std::unexpected(EpistemicLimitError::InvalidFreezeMinReadings);
+    if (!std::isfinite(freezeMajority) || freezeMajority < kMinFreezeMajority ||
+        freezeMajority > kMaxFreezeMajority)
+      return std::unexpected(EpistemicLimitError::InvalidFreezeMajority);
     return {};
   }
 

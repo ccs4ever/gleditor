@@ -490,7 +490,8 @@ bool AgentExecutor::wouldChangeHealth(const HealthAction &action,
           if (act.expectResetEpoch != snapshot.resetEpoch) return true;
           if (snapshot.faulted || !snapshot.reasons.empty() ||
               snapshot.livenessPresent || snapshot.silent ||
-              snapshot.staleStreams != 0)
+              snapshot.staleStreams != 0 || snapshot.frozenStreams != 0 ||
+              snapshot.frozen)
             return true;
           // Weighted, or a streak: a SUSPECT-by-fraction profile with no
           // current record still changes, so a reset meant to cut the queue

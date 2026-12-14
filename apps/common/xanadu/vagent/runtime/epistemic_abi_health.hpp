@@ -115,13 +115,16 @@ healthBound(std::int64_t reasons, std::int64_t actions) noexcept {
 // Fields of one `reasons` entry and one `actions` entry. `wall` is present
 // only when the executor's wall clock was synchronised; `removed` only on a
 // `clear` or `reset` entry.
-inline constexpr std::string_view kReasonKind           = "kind";
-inline constexpr std::string_view kReasonCode           = "code";
-inline constexpr std::string_view kReasonOrigin         = "origin";
-inline constexpr std::string_view kReasonGrant          = "grant";
-inline constexpr std::string_view kReasonIssuer         = "issuer";
-inline constexpr std::string_view kReasonIncarnation    = "incarnation";
-inline constexpr std::string_view kReasonWall           = "wall";
+inline constexpr std::string_view kReasonKind        = "kind";
+inline constexpr std::string_view kReasonCode        = "code";
+inline constexpr std::string_view kReasonOrigin      = "origin";
+inline constexpr std::string_view kReasonGrant       = "grant";
+inline constexpr std::string_view kReasonIssuer      = "issuer";
+inline constexpr std::string_view kReasonIncarnation = "incarnation";
+inline constexpr std::string_view kReasonWall        = "wall";
+/// Bool, true on a device-origin reason whose vocabulary row marks `freeze`
+/// (I3-3c2 / I3-3d, design 5.5 and 6.1).
+inline constexpr std::string_view kReasonFreeze         = "freeze";
 inline constexpr std::string_view kActionSeq            = "seq";
 inline constexpr std::string_view kActionCount          = "count";
 inline constexpr std::string_view kActionRemoved        = "removed";

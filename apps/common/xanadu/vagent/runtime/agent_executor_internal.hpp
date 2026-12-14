@@ -94,6 +94,8 @@ struct ClockTurn {
   /// An instance's first note: once it commits, the executor reads the rebased
   /// stamps back and arms its first deadlines from them (design 5.4).
   bool first{false};
+  /// Declaration id when this control turn carries `$turn.freeze_check`.
+  std::optional<std::uint64_t> freezeCheck;
 };
 
 struct AgentExecutor::Flight {
@@ -342,10 +344,13 @@ struct AgentExecutor::Ingress {
     std::string domain;
     /// The policy hash alone, which a signed observation must name.
     std::string policyHash;
-    /// The device's declared intervals (design 5.1), already checked against
-    /// the floor: the source's heartbeat and this predicate's data.
+    /// The device's declared intervals (design 5.1, 5.5), already checked
+    /// against the floor: the source's heartbeat and this predicate's data and
+    /// optional freeze-detection parameters.
     std::optional<std::chrono::milliseconds> heartbeat;
     std::optional<std::chrono::milliseconds> data;
+    std::optional<std::chrono::milliseconds> freezeWindow;
+    std::optional<double> freezeMinChange;
   };
   /// One event's entry in its source's outcome log.
   struct Logged {
@@ -534,10 +539,19 @@ struct AgentExecutor::Ingress {
     return std::string(out);
   }();
 
-  /// Liveness (I3-3c1, agent_executor_liveness.cpp): the deadline heap, what
-  /// the host remembers of each source, and the control items posted.
+  /// Liveness (I3-3c1/c2, agent_executor_liveness.cpp): the deadline heap,
+  /// what the host remembers of each source, declared excitations, and the
+  /// control items posted.
+  struct Excitation {
+    ExcitationStatus status;
+    std::chrono::milliseconds window{0};
+    LivenessTime nextCheck{};
+    bool armed{false};
+  };
   LivenessHeap liveHeap;
   std::map<SourceKey, LivenessSource> live;
+  std::map<std::string, std::map<std::uint64_t, Excitation>> excitations;
+  std::uint64_t nextExcitation{1};
   std::uint64_t livenessItems{0};
   [[nodiscard]] bool bound(const std::string &pid,
                            const std::string &principal) const {
@@ -645,11 +659,12 @@ struct AgentExecutor::Ingress {
     const auto alias = found->second.alias;
     bindings.erase(found);
     // The last binding takes the source's deadlines with it; a predicate's
-    // stream deadline goes with its predicate.
+    // stream data deadline goes with its predicate (any active unfreeze timer
+    // stays until expiry while the source remains bound on another predicate).
     if (!bound(pid, principal))
       liveHeap.removeSource(pid, principal);
     else
-      liveHeap.remove({pid, principal, predicate});
+      liveHeap.remove({pid, principal, LivenessKey::Kind::Data, predicate, 0});
     const bool stillUsed = std::ranges::any_of(bindings, [&](const auto &b) {
       return std::get<0>(b.first) == pid && std::get<1>(b.first) == principal &&
              b.second.alias == alias;
@@ -700,6 +715,7 @@ struct AgentExecutor::Ingress {
     });
     liveHeap.removePid(pid);
     std::erase_if(live, mine);
+    excitations.erase(pid);
   }
   /// Record one refusal against @p principal; true when it is the first
   /// since the last bookkeeping turn, so the caller posts a note for it.

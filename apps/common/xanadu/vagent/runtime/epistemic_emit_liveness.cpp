@@ -118,11 +118,20 @@ void Gen::emitRtLivenessReset() {
   mov(S(f), S(rd(D(f), vars)));
   branchIfZero(f, sdone);
   mov(S(sv), S(rd(D(f), values)));
+  const CellRef checkFrozen = newLabel(), clearUntil = newLabel();
   find(sv, kStreamStale, vc);
-  branchIfZero(vc, next);
+  branchIfZero(vc, checkFrozen);
   emit(OpcodeKind::Eq, "stale?", {D(vc), S(true_)}, {stale});
-  requireTrue(stale, next);
+  requireTrue(stale, checkFrozen);
   mov(D(vc), S(false_));
+  place(checkFrozen);
+  find(sv, kStreamFrozen, vc);
+  branchIfZero(vc, clearUntil);
+  emit(OpcodeKind::Eq, "frozen?", {D(vc), S(true_)}, {stale});
+  requireTrue(stale, clearUntil);
+  mov(D(vc), S(false_));
+  place(clearUntil);
+  callClearField(sv, std::string(kStreamFrozenUntil));
   place(next);
   jump(sloop);
   place(sdone);
@@ -233,6 +242,8 @@ void Gen::emitRtLivenessRebase() {
   forStreams([&](CellRef stream) {
     find(stream, kStreamReceived, rv);
     rebaseOne(rv);
+    find(stream, kStreamFrozenUntil, rv);
+    rebaseOne(rv);
   });
   jump(decide);
 
@@ -249,6 +260,13 @@ void Gen::emitRtLivenessRebase() {
       movC(failed, true_);
       place(absent);
     }
+    forStreams([&](CellRef stream) {
+      const CellRef absent = newLabel();
+      find(stream, kStreamFrozenUntil, rv);
+      branchIfZero(rv, absent);
+      movC(failed, true_);
+      place(absent);
+    });
     place(settled);
   }
   {
@@ -264,6 +282,8 @@ void Gen::emitRtLivenessRebase() {
   callClearField(prof, std::string(kProfileLastContact));
   forStreams([&](CellRef stream) {
     callClearField(stream, std::string(kStreamReceived));
+    callClearField(stream, std::string(kStreamFrozen));
+    callClearField(stream, std::string(kStreamFrozenUntil));
   });
   // I4-1b: a committed rebase failure changes `silent`; bump the
   // epistemic-state version here.
@@ -406,6 +426,41 @@ void Gen::emitRtLivenessTurn() {
     jump(next);
   }
   place(notSilent);
+  const CellRef notUnfreeze = newLabel();
+  emit(OpcodeKind::Eq, "unfreeze?",
+       {D(kind), S(cStr(std::string(kLivenessKindUnfreeze)))}, {isKind});
+  requireTrue(isKind, notUnfreeze);
+  {
+    find(item, kLivenessPredicate, pred);
+    branchIfZero(pred, next);
+    find(prof, kProfileStreams, srec);
+    branchIfZero(srec, next);
+    mov(S(a0_), S(srec));
+    mov(S(a1_), D(pred));
+    callLabel(rtFindText_);
+    mov(S(stream), S(r0_));
+    branchIfZero(stream, next);
+    find(stream, kStreamFrozen, vc);
+    holdsTrue(vc, flag);
+    requireTrue(flag, next);
+    find(stream, kStreamFrozenUntil, arenaStamp);
+    branchIfZero(arenaStamp, next);
+    emit(OpcodeKind::Lte, "expired?", {D(arenaStamp), D(now)}, {flag});
+    requireTrue(flag, next);
+    {
+      const CellRef noStamp = newLabel();
+      branchIfZero(stamp, noStamp);
+      emit(OpcodeKind::Gt, "extended?", {D(arenaStamp), D(stamp)}, {later});
+      branch(S(later), next);
+      place(noStamp);
+    }
+    // I4-1b: clearing `frozen` changes liveness flags; bump the
+    // epistemic-state version here.
+    mov(D(vc), S(false_));
+    callClearField(stream, std::string(kStreamFrozenUntil));
+    jump(next);
+  }
+  place(notUnfreeze);
   // Staleness: the item names the predicate whose stream went without data.
   find(item, kLivenessPredicate, pred);
   branchIfZero(pred, next);

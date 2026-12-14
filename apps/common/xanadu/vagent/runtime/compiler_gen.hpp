@@ -617,7 +617,7 @@ private:
     if (tail_) spin(*tail_, op);
     tail_ = op;
   }
-  CellRef newLabel() { return mkOp(OpcodeKind::Nop, "L"); }
+  CellRef newLabel() { return mkOp(OpcodeKind::Nop); }
   void place(CellRef label) { append(label); }
   void kill() { tail_.reset(); }
 
@@ -1238,11 +1238,20 @@ private:
   /// lineage's segment rule and the rebase of design 4.4, in
   /// epistemic_emit_clock.cpp.
   CellRef rtClockNote_{}, rtClockRebase_{};
-  /// Liveness (I3-3c1, epistemic_emit_liveness.cpp): what a commit writes, what
-  /// a reset clears, the rebase of the stamps on a resume, and the timer's
-  /// turn. Lazy: only arbitrating agents reach the sites that call them.
+  /// Liveness (I3-3c1/c2, epistemic_emit_liveness.cpp,
+  /// epistemic_emit_freeze.cpp): what a commit writes, what a reset clears,
+  /// the rebase of the stamps on a resume, the timer's turn, freeze-by-
+  /// declaration checks, and inactive-profile pruning. Lazy: only arbitrating
+  /// agents reach the sites that call them.
   std::optional<CellRef> rtLivenessCommit_, rtLivenessReset_, rtLivenessRebase_,
-      rtLivenessTurn_;
+      rtLivenessTurn_, rtFreezeCheck_, rtPruneProfile_;
+
+  struct PruneContext {
+    CellRef ingest{};
+    CellRef halfLife{};
+    CellRef suspect{};
+    CellRef minEvents{};
+  };
 
   void mintPredicates();
   const PredInfo &predOf(const Term &t);
@@ -1255,7 +1264,8 @@ private:
   void emitObserve(CellRef entryLabel);
   void emitObserveRefusal(CellRef entryLabel);
   void emitProfileFor(CellRef who, CellRef inc, CellRef maxSources,
-                      CellRef prof);
+                      CellRef prof,
+                      std::optional<PruneContext> prune = std::nullopt);
   void emitSourceChange(CellRef entryLabel);
   /// a0 = the `$turn.clock` record. Appends or re-anchors the current
   /// segment of the agent's clock lineage (design 4.4), minting the lineage
@@ -1269,12 +1279,26 @@ private:
   /// a0 = profile, a1 = its `streams` record, a2 = predicate name, a3 = the
   /// commit's steady receipt, a4 = the executor's instance.
   void emitRtLivenessCommit();
-  /// a0 = profile: clears silence, staleness and the profile's stamps.
+  /// a0 = profile: clears silence, staleness, freeze and the profile's stamps.
   void emitRtLivenessReset();
   /// a0 = the `$turn.clock` record: rebases carried stamps or marks `rebase`.
   void emitRtLivenessRebase();
   /// a0 = the `$turn.liveness` record: applies the host's due entries.
   void emitRtLivenessTurn();
+  /// a0 = the `$turn.freeze_check` record: evaluates one excitation window
+  /// across all excited streams, applies the majority guard, and flags
+  /// candidates (I3-3c2, design 5.5, epistemic_emit_freeze.cpp).
+  void emitRtFreezeCheck();
+  /// Inline in `emitObserve` before retiring previous current record @p prev:
+  /// if @p stream is frozen and any non-key Float arg moved >=
+  /// `freeze_min_change`, clears `frozen` and `frozen_until`.
+  void emitFreezeClearOnMovement(const PredInfo &info, CellRef stream,
+                                 CellRef prev, CellRef newTuple,
+                                 CellRef ingest);
+  /// a0 = `$turn.ingest`, a1 = halfLife, a2 = suspect, a3 = minEvents.
+  /// Retires the oldest eligible inactive NOMINAL profile via `rtSourceDrop_`
+  /// (design 5.6); r0 = true if pruned, false otherwise.
+  void emitRtPruneProfile();
   /// `clockEntry` (I3-3b2): note the segment rule per `$turn.clock`, and run
   /// the test-only `$turn.clock_rebase`.
   void emitClockEntry(CellRef entryLabel);

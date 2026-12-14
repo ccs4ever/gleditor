@@ -3,6 +3,7 @@
 #include <gleditor/logging.hpp>
 
 #include <algorithm>
+#include <cmath>
 #include <cstdint>
 #include <deque>
 #include <map>
@@ -290,6 +291,11 @@ struct EpistemicAdapter::State {
     grant.heartbeat = b.heartbeat;
     if (const auto data = b.data.find(predicate); data != b.data.end())
       grant.data = data->second;
+    if (const auto freeze = b.freeze.find(predicate);
+        freeze != b.freeze.end()) {
+      grant.freezeWindow    = freeze->second.window;
+      grant.freezeMinChange = freeze->second.minChange;
+    }
     return grant;
   }
 
@@ -705,14 +711,22 @@ EpistemicAdapter::bind(const identity::ActorPid &target,
       (b.driftPpm &&
        (*b.driftPpm < kMinClockDriftPpm || *b.driftPpm > kMaxClockDriftPpm)))
     return std::unexpected(EpistemicRefusal::InvalidBinding);
-  // Every duration is at least the floor (S-13b), and a data interval names a
-  // predicate of this binding.
+  // Every duration is at least the floor (S-13b), and data/freeze entries name
+  // a predicate of this binding with finite positive minChange.
   const std::chrono::milliseconds floor(state_->limits.heartbeatFloorMs);
   if (b.lifetime < floor || (b.heartbeat && *b.heartbeat < floor) ||
       std::ranges::any_of(
           b.data,
           [&](const auto &entry) {
             return entry.second < floor ||
+                   !std::ranges::contains(b.predicates, entry.first);
+          }) ||
+      std::ranges::any_of(
+          b.freeze,
+          [&](const auto &entry) {
+            return entry.second.window < floor ||
+                   !std::isfinite(entry.second.minChange) ||
+                   !(entry.second.minChange > 0.0) ||
                    !std::ranges::contains(b.predicates, entry.first);
           }))
     return std::unexpected(EpistemicRefusal::InvalidBinding);

@@ -10,6 +10,7 @@
 #include <cctype>
 #include <filesystem>
 #include <fstream>
+#include <limits>
 #include <map>
 #include <memory>
 #include <string>
@@ -26,6 +27,7 @@
 #include "common/xanadu/system_docs.hpp"
 #include "common/xanadu/torrent.hpp"
 #include "common/xanadu/user_permascroll.hpp"
+#include "common/xanadu/vagent/runtime/epistemic_limits.hpp"
 
 namespace {
 
@@ -192,6 +194,8 @@ TEST(SystemDocsTest, VagentSettingsSeedWithDesignDefaults) {
       {"vagent.epistemic_control_per_wake", std::int64_t{32}},
       {"vagent.epistemic_health_reasons", std::int64_t{3}},
       {"vagent.epistemic_health_actions", std::int64_t{4}},
+      {"vagent.epistemic_freeze_min_readings", std::int64_t{8}},
+      {"vagent.epistemic_freeze_majority", 0.5},
       {"vagent.admission_pause_ms", std::int64_t{30000}},
   };
   for (const auto &[name, value] : expected) {
@@ -204,6 +208,44 @@ TEST(SystemDocsTest, VagentSettingsSeedWithDesignDefaults) {
   EXPECT_NE(xanadu::defaultSystemDocSchema(SystemDocKind::Settings)
                 .find("vagent.renew_fraction"),
             std::string::npos);
+}
+
+TEST(SystemDocsTest, EpistemicFreezeLimitsValidateBoundaries) {
+  using namespace xanadu::vagent::runtime;
+  EXPECT_TRUE(EpistemicLimits{}.validate());
+
+  auto checkMin = [](std::int64_t v) {
+    EpistemicLimits limits;
+    limits.freezeMinReadings = v;
+    return limits.validate();
+  };
+  EXPECT_TRUE(checkMin(kMinFreezeMinReadings));
+  EXPECT_TRUE(checkMin(kMaxFreezeMinReadings));
+  EXPECT_EQ(checkMin(kMinFreezeMinReadings - 1).error(),
+            EpistemicLimitError::InvalidFreezeMinReadings);
+  EXPECT_EQ(checkMin(kMaxFreezeMinReadings + 1).error(),
+            EpistemicLimitError::InvalidFreezeMinReadings);
+  EXPECT_EQ(
+      epistemicLimitErrorName(EpistemicLimitError::InvalidFreezeMinReadings),
+      "InvalidFreezeMinReadings");
+
+  auto checkMajority = [](double v) {
+    EpistemicLimits limits;
+    limits.freezeMajority = v;
+    return limits.validate();
+  };
+  EXPECT_TRUE(checkMajority(kMinFreezeMajority));
+  EXPECT_TRUE(checkMajority(kMaxFreezeMajority));
+  for (const double bad : {kMinFreezeMajority - 1e-6, kMaxFreezeMajority + 1e-6,
+                           0.0, -0.5, std::numeric_limits<double>::quiet_NaN(),
+                           std::numeric_limits<double>::infinity(),
+                           -std::numeric_limits<double>::infinity()}) {
+    const auto res = checkMajority(bad);
+    ASSERT_FALSE(res) << bad;
+    EXPECT_EQ(res.error(), EpistemicLimitError::InvalidFreezeMajority);
+  }
+  EXPECT_EQ(epistemicLimitErrorName(EpistemicLimitError::InvalidFreezeMajority),
+            "InvalidFreezeMajority");
 }
 
 TEST(SystemDocsTest, KeymapScopesFollowTheActionFamily) {

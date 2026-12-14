@@ -99,10 +99,14 @@ struct EpistemicSourceGrant {
   /// neither expire nor extend it.
   std::chrono::steady_clock::duration lifetime{};
   /// The device's declared heartbeat interval for the principal (design 5.1),
-  /// and for this predicate its data interval. Each is at least
-  /// `heartbeat_floor_ms` or `bindSource` refuses `InvalidBinding`.
+  /// and for this predicate its data interval and optional freeze-detection
+  /// parameters (`freezeWindow` and `freezeMinChange`, which must be paired).
+  /// Every duration is at least `heartbeat_floor_ms` and `freezeMinChange` is
+  /// finite and > 0, or `bindSource` refuses `InvalidBinding`.
   std::optional<std::chrono::milliseconds> heartbeat;
   std::optional<std::chrono::milliseconds> data;
+  std::optional<std::chrono::milliseconds> freezeWindow;
+  std::optional<double> freezeMinChange;
 };
 
 /// Queued, never committed: the ingestion turn decides that later.

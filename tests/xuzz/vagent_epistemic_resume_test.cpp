@@ -535,7 +535,10 @@ TEST_F(VagentEpistemicResume, AFullEpistemicBudgetStillCheckpoints) {
     bool refused = false;
     for (const auto *key : {"k1", "k2", "k3", "k4"})
       for (int i = 0; i < 5 && !refused; ++i) {
-        auto o       = reading(principal, key, ++seq, 1.0 + i);
+        auto o = reading(principal, key, ++seq, 1.0 + i);
+        // Keep each reading fresh under host load so the loop terminates on
+        // `EpistemicBudget` rather than wall-clock `MessageExpired`.
+        setTimes(o, wallSeconds() - 1.0 + 0.01 * i, 0.01);
         o.eventId    = principal.substr(60) + key + std::to_string(i);
         o.sequence   = seq;
         const auto r = a.observe(o);

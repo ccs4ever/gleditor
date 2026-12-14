@@ -1488,6 +1488,11 @@ AgentExecutor::TurnOutcome AgentExecutor::deliverHost(State &state,
     TurnSpec spec;
     spec.entry      = event.entry;
     spec.turnFields = event.turnFields;
+    std::optional<WireValue> inspectedTurn;
+    const bool inspectPrune =
+        event.ingest
+            ? prepareIngestTurn(state, *event.ingest, spec, inspectedTurn)
+            : false;
     if (event.refusalsOf && event.charge) {
       // A reset that committed after this note's refusals were decided
       // repaired what they were about: their share of the estimator goes,
@@ -1728,6 +1733,8 @@ AgentExecutor::TurnOutcome AgentExecutor::deliverHost(State &state,
     }
     if (event.clockTurn && event.clockTurn->rebase)
       armRebase(spec, *event.clockTurn->rebase);
+    if (event.clockTurn && event.clockTurn->freezeCheck)
+      armFreezeCheck(spec, inspectedTurn);
     // Slots are never reused, so past the allowance only a checkpoint and
     // resume helps; no epistemic turn runs, rather than fail mid-turn.
     if (context.arena.cellCount() >= settings_.epistemic.arenaSlots) {
@@ -1746,11 +1753,20 @@ AgentExecutor::TurnOutcome AgentExecutor::deliverHost(State &state,
         outcome.cause == kFailCycles || outcome.cause == kFailFuel
             ? std::string(kTurnResultTurnExhausted)
             : std::string(kTurnResultIngestionFault));
-    if (event.ingest) finishIngest(state, *event.ingest, code);
+    if (event.ingest) {
+      if (inspectPrune && outcome.committed && code == kTurnResultCommitted &&
+          inspectedTurn)
+        finishIngestPrune(state, *inspectedTurn);
+      finishIngest(state, *event.ingest, code);
+    }
     if (event.health) finishHealthItem(state.pid, *event.health, code);
     if (event.clockTurn && event.clockTurn->first &&
         code == kTurnResultCommitted && state.context)
       rearmFromArena(state);
+    if (event.clockTurn && event.clockTurn->freezeCheck && outcome.committed &&
+        code == kTurnResultCommitted && inspectedTurn)
+      finishFreezeCheck(state.pid, *event.clockTurn->freezeCheck,
+                        *inspectedTurn);
     if (event.sourceChange) {
       // The change has committed with its belief events still queued; they
       // settle here, before any other item or turn for this actor, and the
@@ -1823,7 +1839,7 @@ void AgentExecutor::finishIngest(State &state, const IngestKey &ingest,
     // working: the streak of refusals the estimator could not see ends.
     ingress_->raiseMark(stream, ingest.sequence);
     ingress_->uncounted.erase(source);
-    livenessCommittedLocked(pid, ingest);
+    livenessCommittedLocked(state, pid, ingest);
   }
   if (logged.kind == IngestOutcome::Kind::Refused) {
     if (*logged.code == kTurnResultSourceFaulted) {
@@ -3493,10 +3509,14 @@ SourceHealth AgentExecutor::readSourceHealth(const State &state,
   };
   if (const auto list = fieldValue(arena, vd, profile, kProfileReasons)) {
     for (auto entry = zigzag::step(arena, *list, vd.grab); entry;
-         entry      = zigzag::step(arena, *entry, vd.step))
+         entry      = zigzag::step(arena, *entry, vd.step)) {
+      const auto frz      = fieldValue(arena, vd, *entry, kReasonFreeze);
+      const bool isFreeze = frz && arena.asBool(*frz).value_or(false);
+      const auto origin   = textOf(*entry, kReasonOrigin);
+      if (origin == kReasonOriginDevice && isFreeze) out.frozen = true;
       out.reasons.push_back({textOf(*entry, kReasonKind),
-                                  textOf(*entry, kReasonCode),
-                                  textOf(*entry, kReasonOrigin)});
+                             textOf(*entry, kReasonCode), origin, isFreeze});
+    }
   }
   if (out.faultSeq != 0) {
     if (const auto list = fieldValue(arena, vd, profile, kProfileActions)) {
@@ -3667,15 +3687,20 @@ AgentExecutor::bindSource(const identity::ActorPid &target,
     return d && *d < floor;
   };
   if (grant.lifetime < floor || belowFloor(grant.heartbeat) ||
-      belowFloor(grant.data))
+      belowFloor(grant.data) || belowFloor(grant.freezeWindow) ||
+      grant.freezeWindow.has_value() != grant.freezeMinChange.has_value() ||
+      (grant.freezeMinChange && (!std::isfinite(*grant.freezeMinChange) ||
+                                 !(*grant.freezeMinChange > 0.0))))
     return std::unexpected(EpistemicRefusal::InvalidBinding);
   Ingress::Binding binding;
-  binding.heartbeat   = grant.heartbeat;
-  binding.data        = grant.data;
-  binding.alias       = grant.alias;
-  binding.incarnation = grant.incarnation;
-  binding.expiresAt   = saturatingAdd(steadyNow(), grant.lifetime);
-  binding.policy      = *predicate->second.policy;
+  binding.heartbeat       = grant.heartbeat;
+  binding.data            = grant.data;
+  binding.freezeWindow    = grant.freezeWindow;
+  binding.freezeMinChange = grant.freezeMinChange;
+  binding.alias           = grant.alias;
+  binding.incarnation     = grant.incarnation;
+  binding.expiresAt       = saturatingAdd(steadyNow(), grant.lifetime);
+  binding.policy          = *predicate->second.policy;
   for (const auto &param : predicate->second.params)
     binding.params.push_back(param.type.kind);
   binding.policyHash = policyHash(binding.policy);
@@ -6788,6 +6813,10 @@ AgentSettings AgentSettings::fromModel(const xanadu::SystemStoreModel &model) {
                      ep.wallSyncUncertaintyMs);
   loadSigned(xanadu::settings::kVagentEpistemicHeartbeatFloorMs,
              ep.heartbeatFloorMs);
+  loadSigned(xanadu::settings::kVagentEpistemicFreezeMinReadings,
+             ep.freezeMinReadings);
+  ep.freezeMajority = model.getDouble(
+      xanadu::settings::kVagentEpistemicFreezeMajority, ep.freezeMajority);
 
   if (const auto checked = ep.validate(); checked.has_value()) {
     settings.epistemic = ep;

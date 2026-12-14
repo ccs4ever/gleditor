@@ -256,6 +256,23 @@ void populateStreamLiveness(const PopulateContext &c) {
            writeValue(c.arena, c.vd, WireValue::record(std::move(stream))));
 }
 
+void populateStreamFreeze(const PopulateContext &c) {
+  auto streams = fieldValue(c.arena, c.vd, c.profile, kProfileStreams);
+  if (!streams) {
+    put(c, kProfileStreams, WireValue::record({}));
+    streams = fieldValue(c.arena, c.vd, c.profile, kProfileStreams);
+  }
+  if (!streams) return;
+  WireRecord stream;
+  stream.set(std::string(kObsSequence), WireValue::integer(6));
+  stream.set(std::string(kObsClockEpoch), WireValue::integer(1));
+  stream.set(std::string(kObsClockMappingVersion), WireValue::integer(1));
+  stream.set(std::string(kStreamFrozen), WireValue::boolean(true));
+  stream.set(std::string(kStreamFrozenUntil), WireValue::real(130.5));
+  setField(c.arena, c.vd, *streams, "frozen_stream",
+           writeValue(c.arena, c.vd, WireValue::record(std::move(stream))));
+}
+
 void populateRetiredChain(const PopulateContext &c) {
   addRecord(c, c.profile, kObsStatusRetired, kRetiredByRetire, 104, true);
 }
@@ -272,6 +289,7 @@ constexpr std::array kLivenessFields{kProfileLastReceive, kProfileLastContact,
 constexpr std::array kSilenceFields{kProfileSilent, kProfileSilentSince,
                                     kProfileSilentCause};
 constexpr std::array kStreamLivenessFields{kStreamReceived, kStreamStale};
+constexpr std::array kStreamFreezeFields{kStreamFrozen, kStreamFrozenUntil};
 constexpr std::array kStreamFields{kProfileStreams};
 // The stream record's own field, not a profile's: a distinct `where` below
 // keeps it out of `ownsProfileField`.
@@ -283,8 +301,9 @@ constexpr std::array kHealthScalarFields{
     kProfileResetEpoch,  kProfileActionSeq,           kProfileFaultSeq,
     kProfileHealthCells, kProfileHealthRefusedWeight, kProfileHealthWeight};
 constexpr std::array kReasonFields{
-    kProfileReasons, kReasonKind,   kReasonCode,        kReasonOrigin,
-    kReasonGrant,    kReasonIssuer, kReasonIncarnation, kReasonWall};
+    kProfileReasons,    kReasonKind,  kReasonCode,
+    kReasonOrigin,      kReasonGrant, kReasonIssuer,
+    kReasonIncarnation, kReasonWall,  kReasonFreeze};
 constexpr std::array kActionFields{kProfileActions, kActionSeq, kActionCount,
                                    kActionRemoved};
 constexpr std::array kRecordFields{kObsStatus,
@@ -333,7 +352,7 @@ constexpr std::array kLineageFields{
     kLineageRecordName, kLineageSegments, kLineageSegmentName, kSegInstance,
     kSegStartSteady,    kSegAnchorSteady, kSegAnchorWall,      kSegAnchorSync};
 
-constexpr std::array<OwnedStructure, 20> kOwned{{
+constexpr std::array<OwnedStructure, 21> kOwned{{
     {"agent.shape_header",
      "d.epistemic",
      "agent header",
@@ -433,6 +452,15 @@ constexpr std::array<OwnedStructure, 20> kOwned{{
      {},
      1,
      populateStreamLiveness},
+    {"stream.freeze",
+     "d.vars",
+     "stream field",
+     kStreamFreezeFields,
+     Fate::Carried,
+     Fate::Carried,
+     {},
+     1,
+     populateStreamFreeze},
     {"profile.dedup",
      "d.vars",
      "profile list",
@@ -582,6 +610,8 @@ constexpr std::array kHost{
                  "kept",
                  "lost; the first deadline is the rebased arena stamp plus the "
                  "expectation, read once the rebase turn commits"},
+    HostStateRow{"excitation declarations (executor)", "kept",
+                 "lost; freeze detection pauses until declared again"},
     HostStateRow{"clockInstance, wallSynchronised", "the executor's own",
                  "the new executor's own"},
     HostStateRow{"audit sink, nextHealthCounter_", "the executor's, kept",

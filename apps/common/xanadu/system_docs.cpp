@@ -1242,6 +1242,23 @@ std::vector<SettingSpec> defaultSettingSpecs(const SystemDocKind kind) {
          .schemas =
              {{.expectedTypes = {"integer"},
                .defaultValues = {vagent::runtime::kDefaultHeartbeatFloorMs}}}},
+        {.name  = std::string(settings::kVagentEpistemicFreezeMinReadings),
+         .notes = "vagent: readings, 2 to 4096, a stream must hold inside its "
+                  "freeze window for a declared excitation to judge it, so a "
+                  "window with one reading decides nothing. The readings come "
+                  "from the retained history, so vagent.epistemic_history must "
+                  "be at least this for any stream to be judged",
+         .schemas =
+             {{.expectedTypes = {"integer"},
+               .defaultValues = {vagent::runtime::kDefaultFreezeMinReadings}}}},
+        {.name  = std::string(settings::kVagentEpistemicFreezeMajority),
+         .notes = "vagent: share in [0.1, 1] of the judged streams of a "
+                  "declared excitation that, all unmoved, leaves the "
+                  "declaration unconfirmed and flags none: the likelier "
+                  "cause is an actuator that did not act",
+         .schemas =
+             {{.expectedTypes = {"float"},
+               .defaultValues = {vagent::runtime::kDefaultFreezeMajority}}}},
         {.name = std::string(settings::kVagentEpistemicSequenceGapNote),
          .notes =
              "vagent: sequences, 1 to 2147483648, a gap above which between "

@@ -435,6 +435,38 @@ TEST_F(Translate, LivenessFieldsAreCarriedByBothDispositions) {
   carried(a);
 }
 
+// I3-3c2 carries `stream.freeze` (`frozen` and `frozen_until`) bit-equally
+// across both resume and schema upgrade, keeping shape version 1 (design 8).
+TEST_F(Translate, FreezeFieldsAreCarriedByBothDispositions) {
+  populateEveryStructure();
+  constexpr double kExpectedUntil = 130.5;
+  const auto expectedBits = std::bit_cast<std::uint64_t>(kExpectedUntil);
+  const auto carried      = [&](Side &s) {
+    const auto header = s.arena().linked(s.agent(), s.dims().epistemic);
+    ASSERT_TRUE(header);
+    const auto version = s.field(*header, kShapeVersionField);
+    ASSERT_TRUE(version);
+    EXPECT_EQ(s.arena().asInt64(*version), kEpistemicShapeVersion);
+    const auto streams = s.field(*s.profile(kP1), kProfileStreams);
+    ASSERT_TRUE(streams);
+    const auto stream = s.field(*streams, "frozen_stream");
+    ASSERT_TRUE(stream);
+    const auto frozen = s.field(*stream, kStreamFrozen);
+    ASSERT_TRUE(frozen);
+    EXPECT_TRUE(s.arena().asBool(*frozen).value_or(false));
+    const auto until = s.field(*stream, kStreamFrozenUntil);
+    ASSERT_TRUE(until);
+    EXPECT_EQ(s.arena().asDouble(*until), kExpectedUntil);
+    EXPECT_EQ(s.arena().slot(*until)->valueBits, expectedBits);
+  };
+  carried(a);
+  ASSERT_TRUE(resumeOnB());
+  carried(b);
+  ASSERT_TRUE(upgradeA());
+  a.settle();
+  carried(a);
+}
+
 TEST_F(Translate, DoublesCrossByBitPattern) {
   populateEveryStructure();
   // The routine moves the stored bits as they are. A checkpoint is encoded
@@ -1017,7 +1049,10 @@ TEST_F(Translate, AFullBudgetResumesWithinThePeakAndNotInPlace) {
     bool refused = false;
     for (const auto *key : {"k1", "k2", "k3", "k4"})
       for (int i = 0; i < 5 && !refused; ++i) {
-        auto o       = reading(principal, key, ++seq, 1.0 + i);
+        auto o = reading(principal, key, ++seq, 1.0 + i);
+        // Keep each reading fresh under host load so the loop terminates on
+        // `EpistemicBudget` rather than wall-clock `MessageExpired`.
+        setTimes(o, wallSeconds() - 1.0 + 0.01 * i, 0.01);
         o.eventId    = principal.substr(60) + key + std::to_string(i);
         const auto r = a.observe(o);
         refused      = r && r->kind == IngestOutcome::Kind::Refused;

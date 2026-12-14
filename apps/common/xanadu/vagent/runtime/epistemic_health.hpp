@@ -23,6 +23,7 @@ struct HealthReason {
   std::string kind;
   std::string code;
   std::string origin;
+  bool freeze{false};
   bool operator==(const HealthReason &) const = default;
 };
 
@@ -78,6 +79,12 @@ struct SourceHealth {
   bool silent{false};
   std::optional<std::string> silentCause;
   std::size_t staleStreams{0};
+  /// Durable arena state of I3-3c2 (design 5.5): `frozenStreams` counts
+  /// streams carrying an active excitation-derived `frozen` flag; `frozen` is
+  /// true when any stream is frozen or any live device reason carries
+  /// `freeze == true`. Neither moves `R` or `N` or changes `state`.
+  std::size_t frozenStreams{0};
+  bool frozen{false};
   /// Host audit sink call and throw counts for the actor (R3-10).
   std::uint64_t auditCalls{0};
   std::uint64_t auditThrows{0};

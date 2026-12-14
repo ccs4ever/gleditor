@@ -3526,7 +3526,7 @@ void Gen::endObservation(std::string_view code) {
 /// source refused from its first event gets the same profile a commit would
 /// have made.
 void Gen::emitProfileFor(CellRef who, CellRef inc, CellRef maxSources,
-                         CellRef prof) {
+                         CellRef prof, std::optional<PruneContext> prune) {
   const CellRef count = reg(), full = reg();
   const CellRef same = reg(), loop = newLabel(), found = newLabel(),
                 absent = newLabel();
@@ -3556,6 +3556,14 @@ void Gen::emitProfileFor(CellRef who, CellRef inc, CellRef maxSources,
   const CellRef admit = newLabel();
   emit(OpcodeKind::Lt, "room?", {S(count), D(maxSources)}, {full});
   branch(S(full), admit);
+  if (prune) {
+    mov(S(a0_), S(prune->ingest));
+    mov(S(a1_), S(prune->halfLife));
+    mov(S(a2_), S(prune->suspect));
+    mov(S(a3_), S(prune->minEvents));
+    callLabel(routineLabel(rtPruneProfile_, &Gen::emitRtPruneProfile));
+    branch(S(r0_), admit);
+  }
   endObservation(kTurnResultEpistemicBudget);
   place(admit);
   alloc(prof);
@@ -4258,9 +4266,12 @@ void Gen::emitObserve(CellRef entryLabel) {
   mov(S(suspectValue), D(suspectFraction));
   mov(S(minEventsValue), D(minEvents));
   // 1. The source's profile: found by its token on `$agent +d.trust`, or
-  //    created within the principal budget.
+  //    created within the principal budget (pruning an inactive profile first
+  //    when full, design 5.6).
   const CellRef prof = global();
-  emitProfileFor(who, inc, maxSources, prof);
+  emitProfileFor(
+      who, inc, maxSources, prof,
+      PruneContext{ingest, halfLifeValue, suspectValue, minEventsValue});
   const auto profileField = [&](std::string_view name, CellRef out) {
     mov(S(a0_), S(prof));
     movC(a1_, cStr(std::string(name)));
@@ -4605,6 +4616,7 @@ void Gen::emitObserve(CellRef entryLabel) {
       requireTrue(early, retire);
       endObservation(kTurnResultAcquisitionOrderMismatch);
       place(retire);
+      emitFreezeClearOnMovement(info, stream, r, tuple, ingest);
       mov(D(st), S(cStr(std::string(kObsStatusRetired))));
       place(skip);
       mov(S(r), S(rd(D(r), dims_.epistemic)));
