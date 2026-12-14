@@ -70,6 +70,8 @@ void VQLCompiler::emitJump(const CellRef target) {
 }
 
 void VQLCompiler::emitCallRoutine(const CellRef entry) {
+  if (compilingFrameDefinition_)
+    frameViewSteps_.insert(compilingFrameDefinitionName_);
   const auto call = emitOp(OpcodeKind::Call, "#VIEW_CALL");
   emitInput(call, entry);
 }

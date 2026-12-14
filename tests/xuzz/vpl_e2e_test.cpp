@@ -71,7 +71,7 @@ TEST_F(VPLE2ETest, VplcHelpFlag) {
   EXPECT_NE(res.output.find("Usage: vplc"), std::string::npos);
   EXPECT_NE(res.output.find("--dump-ast"), std::string::npos);
   EXPECT_NE(res.output.find("--dump-asm"), std::string::npos);
-  EXPECT_NE(res.output.find("--library"), std::string::npos);
+  EXPECT_NE(res.output.find("--module"), std::string::npos);
 }
 
 TEST_F(VPLE2ETest, VplcDumpsAstAndCompilesIotaToAGraph) {

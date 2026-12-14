@@ -4,8 +4,9 @@
  *
  * Compiles VPL array expressions into Vortex bytecode on an ArenaManifold or
  * Store. Supports executable store targets (home/d.spin ending in Halt) and
- * library store targets (home/d.stdlib with exported symbol names ending in
- * Return), as well as AST dumps and disassembled opcode listings.
+ * module store targets (one module on home/d.stdlib whose View export is the
+ * result; vortex-module-abi.md §11.2), as well as AST dumps and disassembled
+ * opcode listings.
  */
 #include <argparse/argparse.hpp>
 #include <filesystem>
@@ -16,6 +17,7 @@
 
 #include "common/xanadu/store.hpp"
 #include "common/xanadu/user_permascroll.hpp"
+#include "common/xanadu/vortex/module_promotion.hpp"
 #include "common/xanadu/vortex/vortex_core.hpp"
 #include "common/xanadu/vortex/vortex_vm.hpp"
 #include "common/xanadu/vpl/compiler.hpp"
@@ -46,12 +48,12 @@ int main(int argc, char *argv[]) {
       .default_value(false)
       .implicit_value(true);
 
-  program.add_argument("--library")
-      .help("Produce a library store with module name (home/d.stdlib)")
+  program.add_argument("--module")
+      .help("Produce a module store with this module path (home/d.stdlib)")
       .default_value(std::string(""));
 
-  program.add_argument("--symbol")
-      .help("Exported symbol name in library mode")
+  program.add_argument("--view")
+      .help("The name the module exports the result's View under")
       .default_value(std::string("main"));
 
   program.add_argument("--dump-ast")
@@ -125,15 +127,13 @@ int main(int argc, char *argv[]) {
   xanadu::vpl::VPLCompiler compiler(core, vm);
 
   xanadu::vpl::CompilationOptions options;
-  auto libName = program.get<std::string>("--library");
-  if (!libName.empty()) {
-    options.targetLibrary = true;
-    options.moduleName    = libName;
-  } else {
-    options.targetLibrary = false;
-  }
-  options.symbolName = program.get<std::string>("--symbol");
-  options.optimize   = program.get<bool>("--optimize");
+  const auto modulePath = program.get<std::string>("--module");
+  if (!modulePath.empty())
+    options.module = xanadu::vpl::CompilationOptions::ModuleBuild{
+        .path    = modulePath,
+        .version = "1",
+        .view    = program.get<std::string>("--view")};
+  options.optimize = program.get<bool>("--optimize");
 
   auto result = compiler.compile(*ast, options);
   if (!result.success) {
@@ -161,7 +161,21 @@ int main(int argc, char *argv[]) {
     if (std::filesystem::exists(outPath + "/ops.nodes")) {
       store.load(outPath);
     }
-    compiler.exportToStore(store);
+    if (result.module) {
+      const auto built = result.module->build();
+      if (!built) {
+        std::cerr << "Export failed: " << built.error().message << "\n";
+        return 1;
+      }
+      const auto exported =
+          zigzag::vortex::abi::exportModule(core, built->module, store, {});
+      if (!exported) {
+        std::cerr << "Export failed: " << exported.error().message << "\n";
+        return 1;
+      }
+    } else {
+      compiler.exportToStore(store);
+    }
     store.save(outPath);
     std::cout << "Successfully compiled and saved to " << outPath << "\n";
   }

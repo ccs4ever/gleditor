@@ -4,18 +4,22 @@
  *
  * Compiles VQL query expressions into Vortex bytecode on an ArenaManifold or
  * Store. Supports executable store targets (home/d.spin ending in Halt) and
- * library store targets (home/d.stdlib with exported symbol names ending in
- * Return), as well as AST dumps and disassembled opcode listings.
+ * module store targets (one module on home/d.stdlib exporting the selected
+ * defs and, optionally, the query as `main`; vortex-module-abi.md §11.1), as
+ * well as AST dumps and disassembled opcode listings.
  */
 #include <argparse/argparse.hpp>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
 #include <memory>
+#include <stdexcept>
 #include <string>
+#include <vector>
 
 #include "common/xanadu/store.hpp"
 #include "common/xanadu/user_permascroll.hpp"
+#include "common/xanadu/vortex/module_promotion.hpp"
 #include "common/xanadu/vortex/vortex_core.hpp"
 #include "common/xanadu/vortex/vortex_vm.hpp"
 #include "common/xanadu/vql/ascii_visualizer.hpp"
@@ -46,13 +50,19 @@ int main(int argc, char *argv[]) {
       .default_value(false)
       .implicit_value(true);
 
-  program.add_argument("--library")
-      .help("Produce a library store with module name (home/d.stdlib)")
+  program.add_argument("--module")
+      .help("Produce a module store with this module path (home/d.stdlib)")
       .default_value(std::string(""));
 
-  program.add_argument("--symbol")
-      .help("Exported symbol name in library mode")
-      .default_value(std::string("query"));
+  program.add_argument("--export")
+      .help("A def the module exports; repeat for several")
+      .default_value(std::vector<std::string>{})
+      .append();
+
+  program.add_argument("--export-main")
+      .help("Also export the whole query as the module's `main` entry")
+      .default_value(false)
+      .implicit_value(true);
 
   program.add_argument("--dump-ast")
       .help("Print formatted AST representation")
@@ -121,15 +131,14 @@ int main(int argc, char *argv[]) {
   xanadu::vql::VQLCompiler compiler(core, vm);
 
   xanadu::vql::CompilationOptions options;
-  auto libName = program.get<std::string>("--library");
-  if (!libName.empty()) {
-    options.targetLibrary = true;
-    options.moduleName    = libName;
-  } else {
-    options.targetLibrary = false;
-  }
-  options.symbolName = program.get<std::string>("--symbol");
-  options.optimize   = program.get<bool>("--optimize");
+  const auto modulePath = program.get<std::string>("--module");
+  if (!modulePath.empty())
+    options.module = xanadu::vql::CompilationOptions::ModuleBuild{
+        .path        = modulePath,
+        .version     = "1",
+        .definitions = program.get<std::vector<std::string>>("--export"),
+        .entry       = program.get<bool>("--export-main")};
+  options.optimize = program.get<bool>("--optimize");
 
   auto result = compiler.compile(ast, options);
   if (!result.success) {
@@ -150,7 +159,17 @@ int main(int argc, char *argv[]) {
       if (std::filesystem::exists(outPath + "/ops.nodes")) {
         store.load(outPath);
       }
-      compiler.exportToStore(store);
+      if (result.module) {
+        const auto built = result.module->build();
+        if (!built)
+          throw std::runtime_error("module: " + built.error().message);
+        const auto exported =
+            zigzag::vortex::abi::exportModule(core, built->module, store, {});
+        if (!exported)
+          throw std::runtime_error("module: " + exported.error().message);
+      } else {
+        compiler.exportToStore(store);
+      }
       store.save(outPath);
       std::cout << "Successfully compiled and saved to " << outPath << "\n";
     }

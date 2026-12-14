@@ -228,6 +228,13 @@ CellRef VQLCompiler::emitInputConstant(CellRef op, const CellValue &val) {
 
 CompilationResult VQLCompiler::compile(const QueryExpression &query,
                                        const CompilationOptions &options) {
+  // The module dimensions are minted before the compilation's mark, which a
+  // refusal releases and so would un-name them (§6.2).
+  if (options.module)
+    if (const auto dims = zigzag::vortex::abi::ensureModuleDimensions(core_);
+        !dims)
+      return failCompilation(
+          QueryRefusal(QueryErrorCategory::Unsupported, dims.error().message));
   try {
     return compileOnce(query, options, false);
   } catch (const ViewDimensionsNeededEarlier &) {
@@ -291,6 +298,9 @@ CompilationResult VQLCompiler::compileOnce(const QueryExpression &query,
   frameDefinitions_.clear();
   reusableFrameDefinitions_.clear();
   frameFreeCaptureNames_.clear();
+  frameRefusalReasons_.clear();
+  frameViewSteps_.clear();
+  frameCallees_.clear();
   frameStaticHandles_.clear();
   readOnlyDefinitions_.clear();
   frameFunctorFormalIndices_.clear();
@@ -314,27 +324,26 @@ CompilationResult VQLCompiler::compileOnce(const QueryExpression &query,
   dynamicStreams_.clear();
 
   try {
-    const auto resultCell = compileQuery(query);
+    const auto resultCell     = compileQuery(query);
+    const auto exportedFrames = options.module
+                                    ? queueModuleExports(*options.module)
+                                    : std::vector<CellRef>{};
     compilePendingFrameDefinitions();
     if (lastResultCells_.empty() && resultCell) {
       lastResultCells_.push_back(*resultCell);
     }
-    std::optional<CellRef> terminal;
+    // Halt is a 0-in/0-out terminal. The program's results travel in
+    // resultSlots, not through an operand wing on the Halt.
+    const CellRef haltOp                  = emitOp(OpcodeKind::Halt, "#HALT");
+    const std::optional<CellRef> terminal = haltOp;
     std::optional<CellRef> cursor;
-    if (options.targetLibrary) {
-      CellRef retOp = emitOp(OpcodeKind::Return, "#RETURN");
-      for (CellRef r : lastResultCells_) {
-        emitInput(retOp, r);
-      }
-      terminal = retOp;
-      linkAsLibrary(entryOp_.value(), options.moduleName, options.symbolName);
-    } else {
-      // Halt is a 0-in/0-out terminal. The program's results travel in
-      // resultSlots, not through an operand wing on the Halt.
-      CellRef haltOp = emitOp(OpcodeKind::Halt, "#HALT");
-      terminal       = haltOp;
-      cursor         = linkAsExecutable(entryOp_.value());
-    }
+    // A module's entry is run through the module ABI, so nothing links it
+    // off home: a link to home would put home in its closure (§6.4).
+    std::optional<zigzag::vortex::abi::ModuleBuilder> module;
+    if (options.module)
+      module = recordModule(options, exportedFrames);
+    else
+      cursor = linkAsExecutable(entryOp_.value());
 
     std::string dis = disassemble(entryOp_);
     for (const auto &[key, state] : frameDefinitions_) {
@@ -357,6 +366,7 @@ CompilationResult VQLCompiler::compileOnce(const QueryExpression &query,
         .cursor           = cursor,
         .resultSlots      = lastResultCells_,
         .shapes           = shapeHandles_,
+        .module           = std::move(module),
     };
     for (const auto &[name, slots] : streamBindings_) {
       if (name == ".") continue;
@@ -443,6 +453,7 @@ std::optional<CellRef> VQLCompiler::compileQuery(const QueryExpression &query) {
   reusableFrameDefinitions_      = frameEligibility->reusableDefinitions;
   readOnlyDefinitions_           = frameEligibility->readOnlyDefinitions;
   frameFreeCaptureNames_         = frameEligibility->freeCaptureNames;
+  frameRefusalReasons_           = frameEligibility->refusalReasons;
   frameFunctorFormalIndices_     = frameEligibility->functorFormalIndices;
   frameFunctorApplicationScopes_ = frameEligibility->functorApplicationScopes;
   frameRequiredDefaultCaptureBindings_ =
@@ -534,10 +545,10 @@ VQLCompiler::compilePathExpression(const PathExpression &path,
     bool saved;
     ~GuardScope() { flag = saved; }
   } const guardScope{guardSteps_, guardSteps_};
-  guardSteps_ = path.anchor.kind == AnchorKind::Variable ||
-                path.anchor.kind == AnchorKind::Context ||
-                path.anchor.kind == AnchorKind::LiteralCellId ||
-                static_cast<bool>(path.anchorProjection);
+  guardSteps_             = path.anchor.kind == AnchorKind::Variable ||
+                            path.anchor.kind == AnchorKind::Context ||
+                            path.anchor.kind == AnchorKind::LiteralCellId ||
+                            static_cast<bool>(path.anchorProjection);
   const ShapeUse shapeUse = takeShapeUse();
   std::vector<CellRef> stream;
   if (path.anchor.kind == AnchorKind::Variable &&
@@ -893,18 +904,18 @@ std::optional<CellRef> VQLCompiler::compileBooleanExpr(const BooleanExpr &expr,
             [this, ctxCell](const auto &t) -> std::optional<CellRef> {
               using T = std::decay_t<decltype(t)>;
               if constexpr (std::is_same_v<T,
-                                                 std::shared_ptr<PathExpression>>) {
+                                           std::shared_ptr<PathExpression>>) {
                 if (t) {
                   const auto cells =
                       compileArgument(ValueExpr{.kind = t}, ctxCell);
                   return cells.empty() ? emitConstant(false)
-                                             : emitCellPresence(cells.front());
+                                       : emitCellPresence(cells.front());
                 }
                 return emitConstant(false);
               } else if constexpr (std::is_same_v<T, bool>) {
                 return ctxCell;
               } else if constexpr (std::is_same_v<T,
-                                                        std::shared_ptr<ValueExpr>>) {
+                                                  std::shared_ptr<ValueExpr>>) {
                 if (t) {
                   if (const auto *shape =
                           std::get_if<std::shared_ptr<ShapeLiteral>>(&t->kind);
@@ -923,11 +934,11 @@ std::optional<CellRef> VQLCompiler::compileBooleanExpr(const BooleanExpr &expr,
                 }
                 return emitConstant(false);
               } else if constexpr (std::is_same_v<
-                                             T, std::shared_ptr<ShapeLiteral>>) {
+                                       T, std::shared_ptr<ShapeLiteral>>) {
                 return t ? std::optional{compileShapePredicate(*t, ctxCell)}
-                               : std::optional{emitConstant(false)};
+                         : std::optional{emitConstant(false)};
               } else if constexpr (std::is_same_v<T, std::shared_ptr<
-                                                               FunctionInvocation>>) {
+                                                         FunctionInvocation>>) {
                 if (t) {
                   const ValueExpr call{.kind = t};
                   if (const auto named =
@@ -1450,11 +1461,6 @@ CellRef VQLCompiler::linkAsExecutable(CellRef entryOp) {
       core_.arena().link(core_.home(), core_.dims().spin, false, entryOp));
   // Spawn main execution cursor
   return vm_.spawnCursor(entryOp, "main");
-}
-
-void VQLCompiler::linkAsLibrary(CellRef entryOp, std::string_view moduleName,
-                                std::string_view symbolName) {
-  core_.exportSymbol(core_.getOrCreateModule(moduleName), symbolName, entryOp);
 }
 
 std::string VQLCompiler::disassemble(std::optional<CellRef> entryOp,
