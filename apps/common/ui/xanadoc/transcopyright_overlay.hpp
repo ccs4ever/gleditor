@@ -24,6 +24,7 @@
 #include <gleditor/text/shaping_cache.hpp>
 
 #include "common/xanadu/transcopyright_logic.hpp"
+#include <gleditor/stdlib_compat.hpp>
 
 namespace xanadu {
 class Session;
@@ -138,7 +139,8 @@ private:
   std::shared_ptr<const std::vector<std::uint32_t>> pickTargets_;
   std::vector<std::shared_ptr<const std::vector<std::uint32_t>>> snapshots_;
   std::unordered_map<std::uint32_t, Target> targets_;
-  std::atomic<std::shared_ptr<const std::vector<AccessibleBadge>>> accessible_;
+  gleditor::compat::atomic_shared_ptr<const std::vector<AccessibleBadge>>
+      accessible_;
   std::atomic<std::uint64_t> revision_{1};
   mutable std::mutex actionMutex_;
   std::vector<PendingAction> pendingActions_;
