@@ -362,6 +362,9 @@ jobs:
         # its byte order from boost/predef, and without it fails with
         # "unknown endian" (the same split Arch has; see its PKGBUILD).
         want boost boost
+        # Headers only: the Makefile writes a .dep file for every source it
+        # knows, tests included, before building any target.
+        want gtest gtest
         want poppler poppler
         want libmagic file libmagic
         want vlc vlc libvlc

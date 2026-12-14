@@ -2236,6 +2236,11 @@ Compiler::drainStatics(FragmentContext &context) {
         },
         value);
   };
+  // GCC 15 rejects the keyword `this` inside a lambda with an explicit
+  // object parameter ("invalid use of 'this' in non-member function"), even
+  // though [&] captures it; a named pointer says the same thing to both.
+  Compiler *const owner = this;
+
   const auto drain = [&](this auto &&self, std::size_t i) -> void {
     if (folded[i] || draining[i]) return;
     draining[i]        = true; // before resolving — guards init cycles
@@ -2261,7 +2266,7 @@ Compiler::drainStatics(FragmentContext &context) {
         bindings[entry.name] = CompilerBinding{manifest(*cell), entry.type,
                                                /*stateSide=*/false};
     }
-    Emitter host(core_, vm_, bindings, limits_, &context, this, false);
+    Emitter host(core_, vm_, bindings, limits_, &context, owner, false);
     // `type` is the checked literal scalar; a non-scalar (an
     // unannotated `var`'s `<any>` seed) carries no contract, so the
     // eval accepts whichever literal-expressible arm it produces.

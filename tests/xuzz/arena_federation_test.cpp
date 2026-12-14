@@ -663,12 +663,12 @@ TEST(ArenaFederationTest, ReplacementKeepsEqualForeignIndexesInTheirOwnSpaces) {
   EXPECT_EQ(arena.linked(firstA, dim, DimVector::POS), secondB);
   EXPECT_FALSE(arena.linked(firstB, dim, DimVector::NEG));
   EXPECT_FALSE(arena.linked(secondA, dim, DimVector::POS));
-  EXPECT_EQ(
-      arena.foreignOf(firstB),
-      (std::optional<ForeignRef>{ForeignRef{firstSpace, first.cells[1]}}));
-  EXPECT_EQ(
-      arena.foreignOf(secondB),
-      (std::optional<ForeignRef>{ForeignRef{secondSpace, second.cells[1]}}));
+  EXPECT_EQ(arena.foreignOf(firstB),
+            (gleditor::cpp26::optional<ForeignRef>{
+                ForeignRef{firstSpace, first.cells[1]}}));
+  EXPECT_EQ(arena.foreignOf(secondB),
+            (gleditor::cpp26::optional<ForeignRef>{
+                ForeignRef{secondSpace, second.cells[1]}}));
   EXPECT_EQ(first.manifold.linked(first.cells[0], first.dim, DimVector::POS),
             first.cells[1]);
   EXPECT_EQ(second.manifold.linked(second.cells[0], second.dim, DimVector::POS),
