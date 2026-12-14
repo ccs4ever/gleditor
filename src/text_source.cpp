@@ -7,6 +7,7 @@
 #include <sstream>
 #include <stdexcept>
 #include <string>
+#include <type_traits>
 #include <utility>
 #include <vector>
 
@@ -50,7 +51,7 @@ namespace poppler_compat {
 
 /// 25.02 renamed `ImageStream::reset()` to `rewind()` and gave it a bool
 /// result; the older one cannot report failure, so treat it as success.
-bool rewind([[maybe_unused]] ImageStream &stream) {
+[[maybe_unused]] bool rewind([[maybe_unused]] ImageStream &stream) {
 #if POPPLER_VERSION_MAJOR > 25 ||                                              \
     (POPPLER_VERSION_MAJOR == 25 && POPPLER_VERSION_MINOR >= 2)
   return stream.rewind();
@@ -70,16 +71,19 @@ Object nullObject() {
 #endif
 }
 
-/// 25.02 moved PDFDoc's stream parameter to `unique_ptr`; before that it took
-/// a raw `BaseStream *` and took ownership of it all the same, so releasing
-/// into it hands over the same stream with the same lifetime.
-std::unique_ptr<PDFDoc> openDoc(std::unique_ptr<BaseStream> stream) {
-#if POPPLER_VERSION_MAJOR > 25 ||                                              \
-    (POPPLER_VERSION_MAJOR == 25 && POPPLER_VERSION_MINOR >= 2)
-  return std::make_unique<PDFDoc>(std::move(stream));
-#else
-  return std::make_unique<PDFDoc>(stream.release());
-#endif
+/// Some releases take PDFDoc's stream as `unique_ptr` and others as a raw
+/// `BaseStream *` (26.01 is back to the raw pointer); both take ownership of
+/// it, so releasing into the raw form hands over the same stream with the same
+/// lifetime. Asked of the type rather than of POPPLER_VERSION because the
+/// version check above already guessed wrong once. A template so the branch
+/// not taken is never instantiated.
+template <typename Doc = PDFDoc>
+std::unique_ptr<Doc> openDoc(std::unique_ptr<BaseStream> stream) {
+  if constexpr (std::is_constructible_v<Doc, std::unique_ptr<BaseStream>>) {
+    return std::make_unique<Doc>(std::move(stream));
+  } else {
+    return std::make_unique<Doc>(stream.release());
+  }
 }
 
 } // namespace poppler_compat
@@ -389,8 +393,8 @@ private:
 
 #endif // GLEDITOR_HAVE_SDL_IMAGE
 
-void extractPdfDocument(const poppler::document &doc, PDFDoc *coreDoc,
-                        std::string &outText,
+void extractPdfDocument(const poppler::document &doc,
+                        [[maybe_unused]] PDFDoc *coreDoc, std::string &outText,
                         std::vector<std::uint32_t> &outBreaks,
                         std::vector<gleditor::ContentPiece> &outPieces) {
   outText.clear();

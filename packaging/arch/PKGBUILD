@@ -24,7 +24,9 @@ optdepends=('vulkan-icd-loader: Vulkan backend'
 # ships only the shared objects.
 # gtest only for its headers: the Makefile writes a .dep file for every source
 # it knows, tests included, before building any target.
-makedepends=('gcc' 'make' 'pkgconf' 'glm' 'glslang' 'vulkan-headers' 'boost' 'gtest')
+# vulkan-icd-loader too, though only optional at run time: vulkan.pc, which the
+# Makefile asks pkg-config for, belongs to it rather than to vulkan-headers.
+makedepends=('gcc' 'make' 'pkgconf' 'glm' 'glslang' 'vulkan-headers' 'vulkan-icd-loader' 'boost' 'gtest')
 source=("$pkgname-$pkgver.tar.gz")
 sha256sums=('SKIP')
 
