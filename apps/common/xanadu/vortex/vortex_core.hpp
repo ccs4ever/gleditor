@@ -27,6 +27,7 @@
 #include <variant>
 #include <vector>
 
+#include "common/xanadu/vortex/fault_kind.hpp"
 #include "common/xanadu/zigzag/arena_manifold.hpp"
 #include "common/xanadu/zigzag/budget_exhausted.hpp"
 #include "common/xanadu/zigzag/cell_views.hpp"
@@ -243,26 +244,6 @@ roleName(const SystemRole role) noexcept {
   }
   return {};
 }
-
-enum class ContractViolationKind : std::uint8_t {
-  None,
-  Precondition,
-  Postcondition,
-  /// P15 (design/vagent-metaprogramming.md §6.5/M10): the write funnel
-  /// refused a program-value write aimed at an opcodeMap_-registered
-  /// cell's clone master — kind immutability, which no trail could
-  /// undo because the map is not arena state.
-  KindImmutability,
-};
-
-/// What kind of refusal stopped a run, for consumers that must react to the
-/// kind rather than to the words in errorMessage.
-enum class FaultKind : std::uint8_t {
-  /// A cycle, work, byte, depth or count budget ran out.
-  Budget,
-  /// A contract refused: ExecutionResult::contractViolation says which.
-  Contract,
-};
 
 /// A refusal on its way to becoming an ExecutionResult: the words for display
 /// and, separately, the kind a consumer may dispatch on.

@@ -17,6 +17,7 @@
 
 #include "common/xanadu/system_docs.hpp"
 #include "common/xanadu/user_permascroll.hpp"
+#include "common/xanadu/vortex/module_loader.hpp"
 #include "common/xanadu/vortex/program_export.hpp"
 #include "common/xanadu/zigzag/cell_views.hpp"
 #include "common/xanadu/zigzag/dimension_registry.hpp"
@@ -577,9 +578,20 @@ bool VortexHost::importLibrary(const std::string &sourcePath) {
 
 bool VortexHost::importLibrary(const xanadu::Store &store) {
   const auto imported = primary_.stdlib.importModuleFromStore(store);
-  if (!imported)
+  if (!imported) {
     GLEDITOR_LOG_DEBUG("vortex.library", "{}", imported.error().message);
-  return imported.has_value();
+    return false;
+  }
+  // The importer publishes nothing; each module becomes visible by its one
+  // link onto the d.stdlib rank, in the library's rank order.
+  for (const CellRef module : *imported) {
+    if (const auto published = abi::publishModule(primary_.core, module);
+        !published) {
+      GLEDITOR_LOG_DEBUG("vortex.library", "{}", published.error().message);
+      return false;
+    }
+  }
+  return true;
 }
 
 bool VortexHost::hasCustomAction(std::string_view actionName) const {

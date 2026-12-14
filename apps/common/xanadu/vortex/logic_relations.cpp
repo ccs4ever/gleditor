@@ -21,6 +21,7 @@
 #include "common/xanadu/system_docs.hpp"
 #include "common/xanadu/vortex/logic_compile.hpp"
 #include "common/xanadu/vortex/logic_relations_internal.hpp"
+#include "common/xanadu/vortex/module_descriptor.hpp"
 #include "common/xanadu/vortex/vortex_core.hpp"
 #include "common/xanadu/vortex/vortex_stdlib.hpp"
 #include "common/xanadu/vortex/vortex_vm.hpp"
@@ -76,8 +77,10 @@ symbolEntries(VortexCore &core, const std::optional<std::string> &module,
       arena.consumeWork();
       std::string symbolName = arena.textOf(sym);
       if (symbol && *symbol != symbolName) continue;
-      items.push_back({moduleName, std::move(symbolName),
-                       arena.linked(sym, core.dims().values, DimVector::POS)});
+      // A definition with several exports is entered through a per-export
+      // reference cell (module ABI §6.3); the entry is what it names.
+      items.push_back(
+          {moduleName, std::move(symbolName), abi::exportEntry(core, sym)});
     }
   }
   return items;

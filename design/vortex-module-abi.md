@@ -479,12 +479,15 @@ does not depend on what else the context installed.
 - A cell with a `+d.module.id` edge other than `M`'s, which every record head of a module reaches
   through its back-edge, is another module's cell: `FaultKind::Unresolved` naming it. A non-exported
   instruction chain and a frame descriptor have no back-edge, so the op enumeration decides
-  ownership: a reached cell whose value is an opcode ordinal that this module's op enumeration does
-  not name is `Unresolved`, and a foreign leaf constant is copied. So a module whose code holds a
-  reference into another module has no `ModuleId`, and the core tier has no import-boundary case: a
-  call across modules goes through `SymbolRef` and the binding records (§6.5), and a compiled
-  cross-module call is reserved as `ext.linked-calls` (§17), whose design must also say which
-  versions of a dependency such a call may name.
+  ownership: a reached instruction that this module's op enumeration does not name is `Unresolved`,
+  and a foreign leaf constant is copied. A walk over a store has no VM opcode map, so an instruction
+  is told from a data constant by its chain (OAF-11b): an Int64 cell whose value decodes as an
+  opcode and that has a `d.spin` edge or a `+d.grab` edge. A constant with the same value has
+  neither, and neither does a symbol's kind scalar. So a module whose code holds a reference into
+  another module has no `ModuleId`, and the core tier has no import-boundary case: a call across
+  modules goes through `SymbolRef` and the binding records (§6.5), and a compiled cross-module call
+  is reserved as `ext.linked-calls` (§17), whose design must also say which versions of a dependency
+  such a call may name.
 
 The walk stops at `vortex.module.max_closure_cells` plus one cell with `FaultKind::Budget`, so the
 bound is checked while `S_copy` is built.
@@ -644,10 +647,12 @@ writing arena cells), which the trail does not see.
 
 **The record.** For each numbered cell, in visit order, emit `(index, value, edges)`. The value is
 the scalar, or the digest of the text bytes. Each edge is `(dimension text, ±1, neighbor)`, where
-the neighbor is an index, the anchor, or `home`. A reference cell hashes as
-`(role, index of its target)`, where `role` is the text of the dimension the cell was reached
-through, or `slot` for an operand slot. An enumeration field is an ordinary Int64 scalar. Dimension
-names, not `DimRef` numbers, are emitted.
+the neighbor is an index, the anchor, `home`, or a dimension by name. A reference cell hashes as
+`(role, target)`, where `role` is the text of the dimension the cell was first reached through
+(`ref` when the cell was first reached through another reference cell), and the target is spelled as
+a neighbor is. An operand slot is reached through `d.grab` or `d.step`, so it needs no role of its
+own (OAF-11b). An enumeration field is an ordinary Int64 scalar. Dimension names, not `DimRef`
+numbers, are emitted.
 
 **Reuse.** This is the record shape of the sealed mesh artifact (`V/mesh_evaluator.cpp:261-305`:
 per-cell value and `[dimension, target index, ±1]` links, sorted-key bencode, and `sha256Hex` of the
@@ -1061,11 +1066,15 @@ supplies**. It:
 
 *The dimension list.* No single accessor answers it for all three sources, which is why the caller
 supplies it. For a store's rebuilt `Manifold` or a base it is `dimensions()`, the `d.dims` rank
-walked from `home` (`Z/manifold.cpp:827-840`). For an `ArenaManifold` it is the rank walk
-`rankAfter(arena, core.dims().dims, core.dims().dims)` that `VortexHost::exportProgram` already uses
-(`V/vortex_host.cpp:708-713`). `ArenaManifold::dimensions()` is the base's list plus `arenaDims_`
-(`Z/arena_manifold.cpp:39-52`), and `VortexCore` files its dimensions with `makeCell` and a rank
-link without registering them there (`V/vortex_core.cpp:22-34`), so it would miss them.
+walked from `home` (`Z/manifold.cpp:827-840`), together with `dimsDimension()`, the `d.dims` cell
+itself, which that walk leaves out and which `home` links to along itself (OAF-11b). A dimension
+whose name the source's reader cannot supply, as in a library file read without its author's
+permascroll, is `Malformed{MalformedPackage}` and is never mapped to a guess. For an `ArenaManifold`
+it is the rank walk `rankAfter(arena, core.dims().dims, core.dims().dims)` that
+`VortexHost::exportProgram` already uses (`V/vortex_host.cpp:708-713`).
+`ArenaManifold::dimensions()` is the base's list plus `arenaDims_` (`Z/arena_manifold.cpp:39-52`),
+and `VortexCore` files its dimensions with `makeCell` and a rank link without registering them there
+(`V/vortex_core.cpp:22-34`), so it would miss them.
 
 *A store must have a rank to supply.* `promote` files a dimension on the `d.dims` rank only when the
 destination's `home` and `d.dims` predate the promotion (`Z/arena_manifold.cpp:3771-3780`), and a
@@ -3443,6 +3452,40 @@ and the next call reads the original code.
 `module_descriptor_test.cpp`, `module_identity_test.cpp`, `module_lifecycle_test.cpp`,
 `module_value_test.cpp`, `module_scope_test.cpp`, `module_retention_test.cpp`, and
 `module_fault_budget_test.cpp` to `xuzz_test`, and a source test of the public header surface.
+
+**Split for scheduling.** OAF-11a carries the arena and VM mechanics (PR-13, PR-14, PR-15, PR-19,
+PR-20, PR-21, PR-22). OAF-11b carries the module data layer: `predicate_key.hpp` (PR-18),
+`module_descriptor`, `module_identity`, `module_loader`, the value types of `module_abi.hpp`, and
+`module_builder.hpp`; the 33 dimension names (PR-12); the bounded promote, the vouch list, and
+`importCells` (PR-7's data side); the resolver and validated builder (PR-10's data side); the
+idempotent bootstrap (PR-11); and the reference-cell reader of the relations (PR-18). OAF-11c
+carries the `Runtime`, `Context`, handles, scopes, instances, retention, and the write scan, after
+both.
+
+**OAF-11b as landed.** The code corrects this section in these places, and the text above now says
+so.
+
+- `ModuleBuilder::build()` writes the module's cells in the source core, unpublished, computes the
+  `ModuleId` over them, and writes the id row last. `finish(Context &, const LinkOptions &)`, which
+  imports that closure with `importCells`, is OAF-11c's, because it needs the `Context`.
+- `ImportBinding`, `ServiceRequirement`, `ExportInfo`, `ModuleInfo`, and `DependencyInfo` live in
+  `module_abi.hpp` with the other consumer value types, because `ModuleInfo` names them;
+  `module_builder.hpp` holds `PayloadBlock`, `Export`, and `ModuleBuilder`.
+- `FrameLimitScope`, `isCyclic`, and the constants they read are declared in `logic_compile.hpp`,
+  which includes `predicate_key.hpp`; `predicate_key.hpp` stays free of the engine headers.
+- The closure walk's ownership test and reference roles are as corrected in §6.4, and a store's
+  dimension list includes its `d.dims` cell (§6.9).
+- `publishModule` and `retireModule` work on one core's arena. Publication in a store (one
+  `Store::setLink` from the rank's tail) is written by the exporters of OAF-14.
+- `exportModuleToStore` passes a `followEdge` that keeps the walk off `d.stdlib`, and
+  `exportStandardLibraryToStore` walks the whole rank as before, because a base-less arena's `home`
+  reaches the destination only as a copied cell; both seed `Store::sliceGenesis` and carry the
+  arena's dimension rank. Their bound by the closure walk's copy set is OAF-14.
+- `VortexStdLib::bootstrap()` returns at once when the library has already built every installer
+  path on its core's rank. The installer generation's `ModuleId` check replaces the path check in
+  OAF-8.
+- A library file saved by `VortexHost::exportLibrary` carries no permascroll, so importing it is now
+  refused by name (`:import-lib` reports the failure). A module package carries the text (OAF-14).
 
 ### OAF-12 — Callable ABI
 

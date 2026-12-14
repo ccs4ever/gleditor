@@ -406,6 +406,17 @@ struct PromotionBudget {
   /// on the destination's rank like a dimension a link runs along, or
   /// re-found there by name when the rank already has it.
   std::span<const CellRef> carriedDimensions{};
+  /// The walk's boundary: asked before the walk discovers a `pos` or `neg`
+  /// neighbour, with the edge's dimension and direction, and before it adds
+  /// a relocated handle's target, with no dimension. A neighbour it rejects
+  /// is not discovered, so a link to it is not written and a reference to it
+  /// is refused as ReferenceTargetOutsideWalk. Empty: every edge is followed.
+  /// A module export passes "the target is in the closure's copy set", which
+  /// keeps the walk off the shared d.stdlib rank (module ABI §6.9).
+  /// Borrowed, not owned -- call-scoped only.
+  gleditor::cpp26::optional<gleditor::cpp26::function_ref<bool(
+      CellRef from, std::optional<DimRef> dim, DimVector dir, CellRef to)>>
+      followEdge{};
 };
 
 /// What promote() produced: the state the store reached, and the real CellRef

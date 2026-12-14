@@ -42,21 +42,6 @@ namespace {
 // parser cannot produce a functor beginning with '<' and a space-free tail.
 constexpr std::string_view kQueryName = "<query>";
 
-// Nesting depth of simultaneously active frames one solve may reach. The old
-// solver stopped silently at 1000, which truncated solutions; recursion here is
-// bounded by the cycle budget, and this cap only keeps a runaway frame stack
-// from exhausting memory before the budget does.
-constexpr std::size_t kLogicMaxFrameDepth = 1'000'000;
-
-// Frame size caps. All of a predicate's clauses share one frame, so a fact
-// table of thousands of clauses or a large list literal puts thousands of
-// locals in one descriptor; the VM defaults (4096 locals, 8192 records) are
-// sized for hand-written graphs, and the old solver had no such cap. Locals
-// are pooled and the unify flag is shared, so these only bound genuinely many
-// distinct clause variables.
-constexpr std::size_t kLogicMaxLocalsPerFrame    = 65'536;
-constexpr std::size_t kLogicMaxDescriptorRecords = 2 * kLogicMaxLocalsPerFrame;
-
 // Standard (ISO and widely shipped) Prolog builtins that this compiler does
 // not lower. A program that calls one must be told so by name: failing like an
 // unknown user predicate turns `atom(a).` into a quiet `false.`, which reads as
@@ -225,31 +210,6 @@ CellRef emitJumpToOp(CompileContext &ctx, Chain &chain, CellRef op) {
   return appendOp(ctx, chain, OpcodeKind::Jump, inputs);
 }
 
-// Raises the frame limits for one compile or solve and puts them back. Raises
-// only: a caller that configured more keeps it.
-class FrameLimitScope {
-public:
-  explicit FrameLimitScope(VortexVM &vm) : vm_(vm), saved_(vm.frameLimits()) {
-    FrameLimits raised = saved_;
-    raised.maxDepth    = std::max(raised.maxDepth, kLogicMaxFrameDepth);
-    // Never decremented by the VM, so a long-lived VM would otherwise run out
-    // across many solves.
-    raised.maxBackingCells = std::numeric_limits<std::size_t>::max();
-    raised.maxLocalsPerFrame =
-        std::max(raised.maxLocalsPerFrame, kLogicMaxLocalsPerFrame);
-    raised.maxDescriptorRecords =
-        std::max(raised.maxDescriptorRecords, kLogicMaxDescriptorRecords);
-    vm_.setFrameLimits(raised);
-  }
-  ~FrameLimitScope() { vm_.setFrameLimits(saved_); }
-  FrameLimitScope(const FrameLimitScope &)            = delete;
-  FrameLimitScope &operator=(const FrameLimitScope &) = delete;
-
-private:
-  VortexVM &vm_;
-  FrameLimits saved_;
-};
-
 [[nodiscard]] CellRef scratchOk(CompileContext &ctx, FrameScope &scope) {
   if (!scope.scratchOk) scope.scratchOk = newLocal(ctx, scope);
   return *scope.scratchOk;
@@ -269,45 +229,6 @@ void freeTemp(FrameScope &scope, CellRef temp) {
 [[nodiscard]] bool isQueryScope(const FrameScope &scope) {
   return scope.predicate.name == kQueryName;
 }
-
-// True when @p term reaches itself. Unification has no occurs check, so
-// `X = f(X)` binds a rational tree; rendering one recurses without end.
-// Iterative on purpose: a 100,000-element acyclic list is a term depth of
-// 100,000, which a recursive walk would take down the stack with.
-[[nodiscard]] bool isCyclic(const VortexStdLib &stdlib, CellRef term,
-                            std::unordered_set<CellRef> &path,
-                            std::unordered_set<CellRef> &cleared) {
-  struct Pending {
-    CellRef cell;
-    std::vector<CellRef> args;
-    std::size_t next;
-  };
-  std::vector<Pending> stack;
-  // Returns true when @p ref closes a cycle; otherwise opens a stack entry for
-  // a term not yet proven acyclic.
-  const auto enter = [&](CellRef ref) {
-    const auto actual = stdlib.deref(ref);
-    if (!actual || cleared.contains(*actual)) return false;
-    if (!path.insert(*actual).second) return true;
-    stack.push_back(Pending{*actual, stdlib.argumentsOf(*actual), 0});
-    return false;
-  };
-  if (enter(term)) return true;
-  while (!stack.empty()) {
-    Pending &top = stack.back();
-    if (top.next == top.args.size()) {
-      path.erase(top.cell);
-      cleared.insert(top.cell);
-      stack.pop_back();
-      continue;
-    }
-    const CellRef arg = top.args[top.next++];
-    if (enter(arg)) return true;
-  }
-  return false;
-}
-
-constexpr std::string_view kCyclicText = "<cyclic>";
 
 // Depth-first variables of @p term as the old solver's collectVariables found
 // them: the cell as met (not its master), first occurrence per master, cycle
@@ -372,6 +293,43 @@ void collectVariables(const VortexStdLib &stdlib, CellRef term,
 }
 
 } // namespace
+
+// True when @p term reaches itself. Unification has no occurs check, so
+// `X = f(X)` binds a rational tree; rendering one recurses without end.
+// Iterative on purpose: a 100,000-element acyclic list is a term depth of
+// 100,000, which a recursive walk would take down the stack with.
+bool isCyclic(const VortexStdLib &stdlib, CellRef term,
+              std::unordered_set<CellRef> &path,
+              std::unordered_set<CellRef> &cleared) {
+  struct Pending {
+    CellRef cell;
+    std::vector<CellRef> args;
+    std::size_t next;
+  };
+  std::vector<Pending> stack;
+  // Returns true when @p ref closes a cycle; otherwise opens a stack entry for
+  // a term not yet proven acyclic.
+  const auto enter = [&](CellRef ref) {
+    const auto actual = stdlib.deref(ref);
+    if (!actual || cleared.contains(*actual)) return false;
+    if (!path.insert(*actual).second) return true;
+    stack.push_back(Pending{*actual, stdlib.argumentsOf(*actual), 0});
+    return false;
+  };
+  if (enter(term)) return true;
+  while (!stack.empty()) {
+    Pending &top = stack.back();
+    if (top.next == top.args.size()) {
+      path.erase(top.cell);
+      cleared.insert(top.cell);
+      stack.pop_back();
+      continue;
+    }
+    const CellRef arg = top.args[top.next++];
+    if (enter(arg)) return true;
+  }
+  return false;
+}
 
 // Test seam: the (name, arity) of every goal kOwnedGoals refuses, in table
 // order. Declared by the tests that sweep the table; the header is frozen, so

@@ -1001,9 +1001,12 @@ TEST(ZigzagVisualizerTest, CommandOmnibarViewAndLibraryCommands) {
   EXPECT_TRUE(fs::exists(libPath));
   EXPECT_FALSE(viz.commandBarFeedbackIsError());
 
+  // The library file's names are text in a permascroll the file does not
+  // carry, so the importer refuses it by name rather than mapping dimensions
+  // it cannot read (module ABI §6.9); a module package carries that text.
   viz.setCommandBarText(":import-lib " + libPath);
-  EXPECT_TRUE(viz.executeCommandBar());
-  EXPECT_FALSE(viz.commandBarFeedbackIsError());
+  EXPECT_FALSE(viz.executeCommandBar());
+  EXPECT_TRUE(viz.commandBarFeedbackIsError());
 
   fs::remove_all(tmpDir);
 }

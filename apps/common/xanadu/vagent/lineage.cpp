@@ -14,6 +14,7 @@
 
 #include "common/xanadu/publication.hpp"
 #include "common/xanadu/vagent/records.hpp"
+#include "common/xanadu/vortex/module_descriptor.hpp"
 #include "common/xanadu/zigzag/cell_views.hpp"
 #include "common/xanadu/zigzag/dimension_registry.hpp"
 
@@ -141,6 +142,11 @@ std::set<std::string> dimensionVocabulary(const ArenaManifold &arena) {
     names.emplace(name);
   }
   for (const auto name : kAgentDimensionNames) {
+    names.emplace(name);
+  }
+  // The module ABI's fields, so a resumed fork that publishes a module finds
+  // them filed and mints no arena-side twins (PR-12).
+  for (const auto name : zigzag::vortex::abi::kModuleDimensionNames) {
     names.emplace(name);
   }
   // The base∪arenaDims_ surface — never the arena-local d.dims rank.
