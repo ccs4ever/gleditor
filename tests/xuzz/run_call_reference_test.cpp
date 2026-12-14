@@ -4,11 +4,15 @@
  * cells, never as numbers: a fixed target is the cell itself and a head chosen
  * at run time is the reference CellOfInt publishes. The opcode table describes
  * the operands, and export relocates a program that uses them
- * (design/projects/vortex-export-relocation.md, section 15).
+ * (design/projects/vortex-export-relocation.md, section 15). The head is the
+ * fragment head itself: the VM follows no front end's symbol and binds every
+ * parameter on the caller-bindable chain, whatever its name
+ * (design/vortex-module-abi.md, OAF-5).
  */
 #include <gtest/gtest.h>
 
 #include <chrono>
+#include <cstddef>
 #include <cstdint>
 #include <filesystem>
 #include <fstream>
@@ -30,6 +34,7 @@
 #include "common/xanadu/vortex/opcode_table.hpp"
 #include "common/xanadu/vortex/program_export.hpp"
 #include "common/xanadu/vortex/vortex_vm.hpp"
+#include "common/xanadu/zigzag/cell_views.hpp"
 
 namespace {
 using testing::HasSubstr;
@@ -57,7 +62,7 @@ struct TempDir {
 /// How the caller names the callee.
 enum class Naming : std::uint8_t {
   Head,   // the head cell itself
-  Symbol, // a module symbol whose +d.values lands on the head
+  Symbol, // a module symbol whose +d.values lands on the head: not a head
   Run,    // a Code value (a number) turned into a reference by CellOfInt
 };
 
@@ -125,6 +130,10 @@ struct Faults {
   std::optional<OpcodeKind> numberFailFor;
   /// Bind a cell holding the head's number, not a reference, as the head.
   bool numberHead{false};
+  /// The descriptor's caller-bindable chain, by +d.name label.
+  std::vector<std::string> params;
+  /// How many values the caller stages on the args rank.
+  std::size_t args{0};
 };
 
 template <class G>
@@ -148,6 +157,13 @@ Built build(G &g, const Naming naming, const Faults faults = {}) {
   };
   fragmentField(dims.fragmentProduced, producedCell);
   fragmentField(dims.fragmentResult, resultCell);
+  CellRef paramTail = descriptor;
+  for (const auto &name : faults.params) {
+    const auto param = g.arena.makeCell();
+    g.link(param, dims.name, g.arena.makeCell(name));
+    g.link(paramTail, paramTail == descriptor ? dims.grab : dims.step, param);
+    paramTail = param;
+  }
 
   built.failAnswer = g.num(kFailed);
   built.failHalt   = g.op(OpcodeKind::Halt);
@@ -177,10 +193,16 @@ Built build(G &g, const Naming naming, const Faults faults = {}) {
     first = toHead;
   }
   const auto argsRank = g.arena.makeCell();
-  const auto failFor  = [&](const OpcodeKind kind) {
+  CellRef argTail     = argsRank;
+  for (std::size_t i = 0; i < faults.args; ++i) {
+    const auto value = g.num(static_cast<std::int64_t>(i));
+    g.link(argTail, argTail == argsRank ? dims.grab : dims.step, value);
+    argTail = value;
+  }
+  const auto failFor = [&](const OpcodeKind kind) {
     return faults.numberFailFor == kind
-                ? g.num(static_cast<std::int64_t>(built.failHalt))
-                : built.failHalt;
+               ? g.num(static_cast<std::int64_t>(built.failHalt))
+               : built.failHalt;
   };
   if (faults.numberHead)
     headOperand = g.num(static_cast<std::int64_t>(built.head));
@@ -195,11 +217,12 @@ Built build(G &g, const Naming naming, const Faults faults = {}) {
   return built;
 }
 
-ExecutionResult run(Graph &g) {
+ExecutionResult run(Graph &g, CellRef *cursorOut = nullptr) {
   const auto start =
       g.arena.linked(g.core.home(), g.core.dims().spin, DimVector::POS);
   EXPECT_TRUE(start);
   const auto cursor = g.vm.spawnCursor(*start, "run-call");
+  if (cursorOut) *cursorOut = cursor;
   return g.vm.run(cursor, 1000);
 }
 
@@ -257,11 +280,37 @@ TEST(RunCallReferenceTest, AHeadNamedByItsCellRuns) {
   EXPECT_EQ(answer(g, built.callerHalt), std::optional<std::int64_t>{kAnswer});
 }
 
-TEST(RunCallReferenceTest, AModuleSymbolNamedByItsCellRuns) {
+TEST(RunCallReferenceTest, AModuleSymbolIsNotAHead) {
+  // The symbol's +d.values does land on a head, but resolving a symbol is the
+  // front end's job: the VM takes the operand as the head it names, and a cell
+  // with no +d.entry chain is the not-a-head refusal.
   Graph g;
   const auto built = build(g, Naming::Symbol);
   ASSERT_TRUE(run(g).success);
+  EXPECT_EQ(answer(g, built.failHalt), std::optional<std::int64_t>{kFailed});
+}
+
+TEST(RunCallReferenceTest, EveryParameterOnTheChainIsTheCallers) {
+  // A parameter named `$owner` is bound like any other: with no value staged
+  // for it the arity check refuses, which it did not while the VM skipped
+  // that name for VAgent.
+  {
+    Graph g;
+    const auto built = build(g, Naming::Head, {.params = {"$owner"}});
+    ASSERT_TRUE(run(g).success);
+    EXPECT_EQ(answer(g, built.failHalt), std::optional<std::int64_t>{kFailed});
+  }
+  Graph g;
+  const auto built =
+      build(g, Naming::Head, {.params = {"n", "$owner"}, .args = 2});
+  CellRef cursor{};
+  ASSERT_TRUE(run(g, &cursor).success);
   EXPECT_EQ(answer(g, built.callerHalt), std::optional<std::int64_t>{kAnswer});
+  // Both values rode the +d.vars channel under their labels.
+  std::vector<std::string> bound;
+  for (const auto var : zigzag::rankAfter(g.arena, cursor, g.core.dims().vars))
+    bound.push_back(g.arena.textOf(var));
+  EXPECT_THAT(bound, testing::IsSupersetOf({"n", "$owner"}));
 }
 
 TEST(RunCallReferenceTest, ARunTimeHeadIsAReferenceFromCellOfInt) {
@@ -321,6 +370,25 @@ TEST(RunCallReferenceTest, TheVmNoLongerReadsAnIntegerForTheseOperands) {
   EXPECT_EQ(body.find("toInt(inputs[1])"), std::string::npos);
 }
 
+TEST(RunCallReferenceTest, TheVmReadsNoFrontEndNamesForThePair) {
+  const auto source = std::filesystem::path{__FILE__}
+                          .parent_path()
+                          .parent_path()
+                          .parent_path() /
+                      "apps/common/xanadu/vortex/vortex_vm.cpp";
+  std::ifstream in{source};
+  ASSERT_TRUE(in) << source;
+  const std::string text{std::istreambuf_iterator<char>{in}, {}};
+  const auto begin = text.find("case OpcodeKind::RunCall: {");
+  const auto end   = text.find("case OpcodeKind::New: {", begin);
+  ASSERT_NE(begin, std::string::npos);
+  ASSERT_NE(end, std::string::npos);
+  const auto body = text.substr(begin, end - begin);
+  // No parameter name is special, and no label text is compared.
+  EXPECT_EQ(body.find("\"$owner\""), std::string::npos);
+  EXPECT_EQ(body.find("textOf(*label) =="), std::string::npos);
+}
+
 // -- Export ------------------------------------------------------------------
 
 std::string exportRefusal(Graph &g) {
@@ -376,11 +444,17 @@ std::optional<std::int64_t> runReloaded(Graph &g, const bool fromFailure) {
 }
 
 TEST(RunCallReferenceTest, AProgramWithAHeadFixedAtMintExportsReloadsAndRuns) {
-  for (const auto naming : {Naming::Head, Naming::Symbol}) {
-    Graph g;
-    (void)build(g, naming);
-    EXPECT_EQ(runReloaded(g, false), std::optional<std::int64_t>{kAnswer});
-  }
+  Graph g;
+  (void)build(g, Naming::Head);
+  EXPECT_EQ(runReloaded(g, false), std::optional<std::int64_t>{kAnswer});
+}
+
+TEST(RunCallReferenceTest, ASymbolHeadRefusesExportByName) {
+  // Export follows the callee as the VM would; a symbol is no head to it
+  // either.
+  Graph g;
+  (void)build(g, Naming::Symbol);
+  EXPECT_THAT(exportRefusal(g), HasSubstr("cannot export RunCall"));
 }
 
 TEST(RunCallReferenceTest, ATakenFailTargetRelocatesWithTheProgram) {
@@ -458,8 +532,14 @@ std::optional<std::int64_t> runPromoted(const Naming naming,
 }
 
 TEST(RunCallReferenceTest, APromotedRunPairSavesLoadsAndRuns) {
-  for (const auto naming : {Naming::Head, Naming::Symbol})
-    EXPECT_EQ(runPromoted(naming, {}), std::optional<std::int64_t>{kAnswer});
+  EXPECT_EQ(runPromoted(Naming::Head, {}),
+            std::optional<std::int64_t>{kAnswer});
+}
+
+TEST(RunCallReferenceTest, APromotedSymbolHeadRefuses) {
+  std::string refusal;
+  EXPECT_FALSE(runPromoted(Naming::Symbol, {}, &refusal));
+  EXPECT_EQ(refusal, "refused");
 }
 
 TEST(RunCallReferenceTest, APromotedFailTargetRelocatesWithTheProgram) {

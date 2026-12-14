@@ -138,19 +138,20 @@ enum class OpcodeKind : std::uint8_t {
   // cannot be a Value target. Appended last for the persisted-kind reason.
   FieldSet,
 
-  // §6.2's dynamic `run` callsite: the operand box's int names a
-  // fragment head; the op follows the head's +d.entry chain to the
-  // entry op, descriptor-checks arity, binds the args rank's values by
-  // parameter name on the cursor's +d.vars, pushes the frame, and
-  // jumps. A non-head operand, a missing descriptor, or an arity
-  // mismatch lands on the bound failure target — `run`'s §6.2
-  // refusals, not a halt. Appended to preserve persisted opcode ordinals.
+  // Dynamic-fragment call: the head operand is a fragment head; the op
+  // follows its +d.entry chain to the entry op, checks the args rank against
+  // the descriptor's caller-bindable parameter chain, binds each value by
+  // parameter name on the cursor's +d.vars, pushes the frame, and jumps. A
+  // non-head operand, a missing descriptor, or an arity mismatch lands on the
+  // bound failure target, not a halt. Appended to preserve persisted opcode
+  // ordinals.
   RunCall,
 
-  // RunCall's frame successor: reads the run's descriptor produced /
-  // result cells — produced writes result into the bound output and
-  // spins on; unproduced lands on the failure target. Appended to preserve
-  // persisted opcode ordinals.
+  // RunCall's frame successor, the dynamic-fragment result gate: reads the
+  // head's descriptor d.fragment-produced / d.fragment-result records;
+  // produced writes the result into the bound output and spins on, unproduced
+  // lands on the failure target. Appended to preserve persisted opcode
+  // ordinals.
   RunResume,
 
   // Read-only accessor over a registered relation provider: given a relation

@@ -720,14 +720,9 @@ std::optional<CellRef> MetaRuntime::descriptorField(CellRef descriptor,
 }
 
 std::vector<CellRef> MetaRuntime::parameterCells(CellRef descriptor) const {
-  // Ordered parameter signature: the descriptor's `+d.grab` chain via
-  // `+d.step`, each parameter `+d.name`-labelled and `+d.values`-typed.
-  std::vector<CellRef> result;
-  for (auto cell = arena().linked(descriptor, core_.dims().grab, Posward);
-       cell && arena().contains(*cell);
-       cell = arena().linked(*cell, core_.dims().step, Posward))
-    result.push_back(*cell);
-  return result;
+  // The full declared signature, a member head's trailing `$owner`
+  // included: the executor binds every parameter itself.
+  return fragmentParameters(arena(), core_.dims(), descriptor);
 }
 
 MetaRunOutcome MetaRuntime::runFragment(CellRef head,

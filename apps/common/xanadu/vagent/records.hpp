@@ -43,6 +43,24 @@ stepChain(zigzag::ArenaManifold &arena, CellRef origin, DimRef leadDim,
   return out;
 }
 
+/// A fragment descriptor's full declared signature in order: its
+/// `d.fragment-param` records, each `+d.name`-labelled and `+d.values`-typed.
+/// This is VAgent's own record. The descriptor's `+d.grab` chain is the
+/// shorter caller-bindable signature RunCall binds; it leaves out a member
+/// head's trailing `$owner`, which the executor supplies and a RunCall callee
+/// resolves from its caller's vars.
+[[nodiscard]] inline std::vector<CellRef>
+fragmentParameters(const zigzag::ArenaManifold &arena,
+                   const zigzag::vortex::SystemDimensions &dims,
+                   CellRef descriptor) {
+  std::vector<CellRef> out;
+  for (auto cell = arena.linked(descriptor, dims.fragmentParam, Posward);
+       cell && arena.contains(*cell);
+       cell = arena.linked(*cell, dims.fragmentParam, Posward))
+    out.push_back(*cell);
+  return out;
+}
+
 /// Unlink @p cell off a same-dim rank with predecessor→successor repair
 /// (the `prune`/`unlearn` unlink idiom). The forward edge drops first so
 /// the successor's backlink is free before the predecessor repair rewires
@@ -143,11 +161,15 @@ varsRecord(zigzag::ArenaManifold &arena, VortexCore &core, CellRef owner,
 /// carried no version at all; 2 is Vlog terms with records on d.record-key;
 /// 3 adds the belief history (d.belief-history, d.retracted, d.supersedes);
 /// 4 moves module symbols to d.symbols and the VM fragment/image records
-/// off d.vars onto their own dimensions. Agents regenerate from `.vagent`
+/// off d.vars onto their own dimensions; 5 leaves a member head's trailing
+/// `$owner` off the descriptor's caller-bindable `+d.grab` chain (the full
+/// signature is the d.fragment-param records) and binds a member call's
+/// RunCall/RunResume to the method's head, not its symbol, since the VM
+/// follows neither convention any more. Agents regenerate from `.vagent`
 /// source, so an older store is refused by number rather than read in a
 /// shape the matchers no longer know: a belief of the old shape would match
 /// nothing, silently.
-inline constexpr std::int64_t kLineageShapeVersion = 4;
+inline constexpr std::int64_t kLineageShapeVersion = 5;
 inline constexpr std::string_view kLineageShapeKey = "$lineageShape";
 
 /// An agent store whose shape version is missing or is not the current one.

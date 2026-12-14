@@ -718,16 +718,17 @@ TEST(VagentMetaTest, RunChecksDescriptorArityAndSpills) {
   const auto sink = h.arena.makeCell();
   h.core.bindOutput(write, sink);
 
-  // A param cell on +d.grab enforces arity.
+  // A d.fragment-param record, the full signature the executor binds,
+  // enforces arity.
   const auto param = h.arena.makeCell();
   zigzag::expectWritten(
       h.arena.link(param, h.core.dims().name, Posward, h.arena.makeCell("n")));
-  zigzag::expectWritten(
-      h.arena.link(descriptor.cell, h.core.dims().grab, Posward, param));
+  zigzag::expectWritten(h.arena.link(
+      descriptor.cell, h.core.dims().fragmentParam, Posward, param));
   EXPECT_EQ(h.rt().runFragment(head, {}).refusal,
             MetaRunOutcome::Refusal::ArityMismatch);
   zigzag::expectWritten(
-      h.arena.unlink(descriptor.cell, h.core.dims().grab, Posward));
+      h.arena.unlink(descriptor.cell, h.core.dims().fragmentParam, Posward));
 
   // Spill: produced=false before the run; the body writes true; the
   // outcome reports the post-run flag and the descriptor is restored.

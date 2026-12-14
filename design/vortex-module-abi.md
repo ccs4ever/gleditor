@@ -134,8 +134,9 @@ a whole-program packaging switch, not a function library.
   `InvokeFrame`, and `ReturnFrame`. A held closure is a cell tree plus an epoch box
   (`V/held_closure.hpp`).
 - VAgent fragment descriptors carry entry, ordered parameter metadata, result records, purity, and a
-  replay recipe. `RunCall` follows a member symbol's `+d.values` head and skips the `$owner`
-  parameter (`V/vortex_vm.cpp:3907-3919,3957-3966`); OAF-5 moves that policy to VAgent.
+  replay recipe. Until OAF-5, `RunCall` followed a member symbol's `+d.values` head and skipped the
+  `$owner` parameter by name; OAF-5 moved that policy to VAgent, and the VM now takes a direct head
+  and binds its whole caller-bindable chain.
 - VPL views carry axes, reversal, bounds, enclosure, and dependency cells.
 - Vicon procedures produce zero or more results and use VM-owned resume tokens
   (`V/vortex_vm.hpp:946-955`). Vprolog predicates need `(functor, arity)` identity; its compiler
@@ -2386,9 +2387,9 @@ ABI values serialize through their canonical form, never by dumping C++ structs.
   not as a bencode rendering.
 - Code and descriptors use the existing store and ops formats and typed reference cells.
 - `opsSegmentFormatVersion` is 8 (`X/segmented_ops_spool.hpp:97`). Mesh instruction artifacts keep
-  `version:1`. VAgent's `kLineageShapeVersion` is 4 (`X/vagent/records.hpp:150`) and becomes 5 in
-  OAF-5. Module manifest format is 0 until OAF-14 and 1 from it; nothing persists format 0, so no
-  format is "finalized" after use.
+  `version:1`. VAgent's `kLineageShapeVersion` is 5 (`X/vagent/records.hpp`) since OAF-5, which
+  refuses shape 4. Module manifest format is 0 until OAF-14 and 1 from it; nothing persists format
+  0, so no format is "finalized" after use.
 - A runtime accepts a module when its ABI major equals the module's `abi-major`, its minor is at
   least `abi-min`, and every required extension and service is present. An unknown optional
   extension is ignored. A new format gets a new version and the old reader is deleted. An enumerator
@@ -3004,10 +3005,17 @@ any hot path. VAgent's first-match scans are replaced by the explicit own-module
 (PR-17 lists the files).
 
 **Fragments and calls.** `RunCall` and `RunResume` require a direct fragment head and
-caller-bindable parameters. VAgent lowering resolves `symbol +d.values -> head`; the VM no longer
-follows symbol heads (`V/vortex_vm.cpp:3907-3919`) or skips `$owner` by name (`:3957-3966`).
-`$owner` is bound in the callee prologue. Lineage shape becomes 5 in OAF-5 and shape 4 is refused by
-number.
+caller-bindable parameters. VAgent resolves a member call to the head at compile time: the member
+pre-pass mints each agent `def`'s head before any body lowers, the callsite binds that head, and the
+method's walk fills it in (`X/vagent/decls.cpp`, `emitMemberCall` in `X/vagent/compiler.cpp`). A
+run-time `symbol +d.values -> head` read was the first plan, but VAgent validates only an opcode's
+canonical shape and has no one-hop read in it (a three-input `Link` is not canonical and `Link` is
+impure). The VM no longer follows symbol heads or skips `$owner` by name, and export's callee walk
+(`V/program_export.cpp`) and `deriveFragment` (`V/module_descriptor.cpp`) dropped the same two
+rules. A member head's trailing `$owner` stays off the descriptor's `+d.grab` chain; VAgent's full
+signature, `$owner` included, is the `d.fragment-param` record chain the executor binds. `$owner` is
+bound in the callee prologue from the caller's vars. Lineage shape is 5 since OAF-5 and shape 4 is
+refused by number.
 
 **Initialization and authority.** `genesis` and `$create` are the initializer's ordinary graph.
 `verifyClosed`, purity, actor capabilities, and `graft_*`/`learn_*` stay VAgent policy; a closed
@@ -3395,7 +3403,7 @@ names its register entries (§14.1) and needs owner approval.
 |     4 | OAF-11  | OAF-1, OAF-3                 | XL   | Manifest, descriptors, `ModuleId`, resolver, lifecycle, handles, values, faults, budgets, LIFO scopes, cursor pool, settings, arena accessors, the VM table repair (PR-20), `olderLinksOwned` (PR-21), the write scan (PR-22), the bounded promote and `importCells` of PR-7, the instance image, `retention()`, the shared `V/reclaim_roots` collection that `VQLEngine::reclaim` also calls; `ModuleBuilder`; the 147 test call lines. Status: 11a landed bcbbd8f9; 11b landed b2dbc8c1; 11c part 1 landed 7785b34a; 11c part 2 landed 2d01e830; OAF-11 landed 2d01e830. | Module manifest format 0; ops format unchanged.                                                               |
 |     5 | OAF-4   | OAF-11                       | L    | Contract-executor seam; VQL executor installed by frontend constructors, composition roots, and a `VmSetup` parameter on the three mesh runtime files (§7.9). Status: landed a35f7033.                                                                                                                                                                                                                                                                                                                                                                                     | None.                                                                                                         |
 |     6 | OAF-12  | OAF-11                       | L    | Callable and closure ABI: descriptor derivation, frame, fragment, generator, and logic entries, `createCallable`. No template machinery. Status: landed 183f97c9.                                                                                                                                                                                                                                                                                                                                                                                                          | None.                                                                                                         |
-|     7 | OAF-5   | OAF-2, OAF-11                | L    | Direct-head `RunCall` and `RunResume`; `$owner` and member resolution move to VAgent.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      | VAgent lineage shape 4 to 5; ops format unchanged.                                                            |
+|     7 | OAF-5   | OAF-2, OAF-11                | L    | Direct-head `RunCall` and `RunResume`; `$owner` and member resolution move to VAgent. Status: landed 7336f07a.                                                                                                                                                                                                                                                                                                                                                                                                                                                             | VAgent lineage shape 4 to 5; ops format unchanged.                                                            |
 |     8 | OAF-6   | OAF-4, OAF-11                | L    | Source frontends out of mesh core; generic scheduler and checkpoint hooks; artifact cap split from the parser bound.                                                                                                                                                                                                                                                                                                                                                                                                                                                       | Mesh artifact v1 and job fields unchanged.                                                                    |
 |     9 | OAF-7   | OAF-4                        | M    | Move `VortexHost` to `apps/common/ui/`; link line. Status: landed cbd31ed4.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                | None.                                                                                                         |
 |    10 | OAF-8   | OAF-7, OAF-11                | XL   | Installer seam; the 120 stdlib `exportSymbol` sites and 5 host call sites move; UI, Xuzz, and bridge modules out of the core stdlib; idempotent bootstrap; lazy op enumeration; worker-start gate.                                                                                                                                                                                                                                                                                                                                                                         | Stdlib transcript regenerated; ops format unchanged.                                                          |
@@ -3763,10 +3771,10 @@ OAF-12 landed these, and no template machinery (OAF-19):
   descriptor carries formal names). Form B is a `Routine`, `Generator`, or `Initializer` with no
   signature row: one `Cell` formal per input wing slot and one `Cell` result per output wing slot.
   Form C is a `Fragment`: the head's `+d.values` descriptor, its `+d.grab` chain of `+d.name`
-  parameters (`$owner` excluded), and one `Cell` result. `ModuleBuilder` writes form A when
-  `Export::frameSignature` is set, and a `GraphEntry`'s `+d.module.output` rows from
-  `Export::outputs`. The builder writes a yield row only with a stored signature, so a wing-bound
-  `Generator` stays form D.
+  parameters (VAgent keeps a member head's `$owner` off that chain), and one `Cell` result.
+  `ModuleBuilder` writes form A when `Export::frameSignature` is set, and a `GraphEntry`'s
+  `+d.module.output` rows from `Export::outputs`. The builder writes a yield row only with a stored
+  signature, so a wing-bound `Generator` stays form D.
 - **Calls.** `bind` of a shared-code export (a form-A or form-D `FrameRoutine`) runs it from the
   published cells; a `Fragment` and the wing-bound kinds run in the image. A `ClosureTemplate`, or a
   closure-described export with captures, is called through `createCallable`. Actuals are matched

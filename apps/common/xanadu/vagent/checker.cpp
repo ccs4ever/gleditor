@@ -1567,12 +1567,11 @@ bool Checker::staticClosed(const Expr &expression, Environment &env,
   case ExprKind::Call: {
     // §5.5's stage-0 call surface: a pure, non-effect member `def` of
     // the enclosing *agent* is callable — the member pre-pass mints
-    // its module symbol before any body emits, and the deferred eval
-    // runs after the member walk, so the RunCall's `sym +d.values →
-    // head` hop resolves in the compile arena whatever the member
-    // order. `run`, host/effect calls, builtins, qualified capcalls
-    // and calls under a non-agent owner stay refused — stage-0 has no
-    // host channel and no runtime owner.
+    // its head before any body emits, and the deferred eval runs after
+    // the member walk, so the RunCall's head carries its body in the
+    // compile arena whatever the member order. `run`, host/effect calls,
+    // builtins, qualified capcalls and calls under a non-agent owner stay
+    // refused — stage-0 has no host channel and no runtime owner.
     const auto *callee = expression.children.empty()
                              ? nullptr
                              : expression.children.front().get();

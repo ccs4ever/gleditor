@@ -50,13 +50,13 @@ struct FragmentObject {
   zigzag::CellRef produced{};
 };
 
-// A member `def`'s callsite target: the module `+d.symbols` symbol the
-// call resolves through — its `+d.values → head` edge lands when the
-// method's own walk finishes, so a caller lowered before its callee
-// still resolves at run — and the declared result type the callsite
-// reports.
+// A member `def`'s callsite target: the method's fragment head, minted
+// before any body lowers so a caller lowered before its callee binds it
+// directly as RunCall's head, and the declared result type the callsite
+// reports. The VM follows no symbol: the module `+d.symbols` symbol's
+// `+d.values` edge names this same head for the host's own lookups.
 struct MethodTarget {
-  zigzag::CellRef sym{};
+  zigzag::CellRef head{};
   Type result{};
 };
 
@@ -74,8 +74,8 @@ struct ClosedLocal {
 };
 
 // A `static` operand whose evaluation is deferred to the end of the
-// member walk — when every member `def` head's `sym +d.values` edge
-// exists, so calls resolve order-independently and `var` initializers
+// member walk — when every member `def` head carries its body, so
+// calls run order-independently and `var` initializers
 // fold member results. The eval restates `target`'s content (an op
 // operand literal, or a var holder); the placeholder's opaque literal
 // record was already appended at emit, since a body's refs/literals
@@ -109,7 +109,7 @@ struct FragmentContext {
   const std::map<std::string, MethodTarget, std::less<>> *methods{};
   // §5.5's deferred-eval sink — set by the program lowerer so `static`
   // operands evaluate once after the member walk, when every `def`
-  // head's `sym +d.values` edge exists, rather than at their emission
+  // head carries its body, rather than at their emission
   // site. Absent, `static` evaluates eagerly at emit — the statement-
   // level path's behavior.
   std::vector<PendingStatic> *pendingStatics{};
@@ -227,12 +227,15 @@ fragmentLabelOf(const FragmentKey &key,
 // whose captured name is a skill/behavior `var` resolves
 // owner-relative — the literal declares the trailing `$owner` Cell
 // parameter of §5.8's member convention, and the field reads as a
-// #FIND hop on the bound owner cell.
+// #FIND hop on the bound owner cell. `presetHead` is a head cell a
+// caller minted before the body lowers (an agent `def`'s, which its
+// callsites already bind); absent, the head is minted here.
 [[nodiscard]] std::expected<FragmentObject, Diagnostic>
 compileFragment(const Expr &literal, const FragmentContext &context,
                 Compiler &compiler,
-                const CompilerBindings *frameLocals = nullptr,
-                const OwnerFields *memberFields     = nullptr);
+                const CompilerBindings *frameLocals       = nullptr,
+                const OwnerFields *memberFields           = nullptr,
+                std::optional<zigzag::CellRef> presetHead = std::nullopt);
 
 // File the phase-3 apparatus dims the emission needs (idempotent —
 // findOrMintDimension's find arm resolves a sibling-filed name).

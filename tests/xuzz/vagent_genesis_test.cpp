@@ -1402,6 +1402,28 @@ TEST(VagentGenesisTest, StoreOfAnOlderLineageShapeIsRefusedNamingBoth) {
       << outcome.error();
 }
 
+// OAF-5 bumped the shape to 5: a member call's RunCall names the method's
+// head, and a member head's `$owner` is off the caller-bindable chain. A
+// shape-4 store would run with the VM following symbols and skipping
+// `$owner`, which it no longer does, so it is refused by its number.
+TEST(VagentGenesisTest, AStoreOfLineageShapeFourIsRefused) {
+  static_assert(kLineageShapeVersion == 5);
+  DurableProgram f;
+  f.shapeVersion = 4;
+  buildDurableProgram(f);
+  auto gc = freshContext(f.store, f);
+  const auto verdict =
+      checkLineageShape(gc.context->arena, gc.context->core, f.agentCell);
+  ASSERT_FALSE(verdict.has_value());
+  EXPECT_EQ(verdict.error().found, std::optional<std::int64_t>{4});
+  auto outcome = runGenesis(f.store, f.store, gc.context->arena,
+                            gc.context->core, gc.context->vm, gc.roots);
+  ASSERT_FALSE(outcome.has_value());
+  EXPECT_NE(outcome.error().find("version 4 is not the supported version 5"),
+            std::string::npos)
+      << outcome.error();
+}
+
 // V1e bumped the shape to 3 (the belief history dims); FD to 4 (module
 // symbols and fragment records off d.vars). The version V1c wrote is
 // refused by its number, not read as if it knew the later shapes.

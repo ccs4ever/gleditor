@@ -1572,10 +1572,8 @@ VagentExecutor::operator()(const ActorExecution &exec, WorkerContext &ctx) {
       const auto descriptor =
           arena.linked(head, core.dims().values, DimVector::POS);
       if (!descriptor) return args;
-      for (auto p = arena.linked(*descriptor, core.dims().grab, DimVector::POS);
-           p && arena.contains(*p);
-           p = arena.linked(*p, core.dims().step, DimVector::POS)) {
-        const auto pname = arena.linked(*p, core.dims().name, DimVector::POS);
+      for (const auto p : fragmentParameters(arena, core.dims(), *descriptor)) {
+        const auto pname = arena.linked(p, core.dims().name, DimVector::POS);
         if (!pname) break;
         if (arena.textOf(*pname) == "$owner") {
           if (owner == noCell) return args;
@@ -1588,7 +1586,7 @@ VagentExecutor::operator()(const ActorExecution &exec, WorkerContext &ctx) {
         }
         // No payload field by that name: a Cell-typed param is the
         // occurrence/`as` binding — the whole term, not a field.
-        const auto ptype = arena.linked(*p, core.dims().values, DimVector::POS);
+        const auto ptype = arena.linked(p, core.dims().values, DimVector::POS);
         if (ptype && arena.textOf(*ptype) == "Cell") {
           args.push_back(CellValue{CellReference{payload}});
           continue;
@@ -2054,17 +2052,14 @@ VagentExecutor::operator()(const ActorExecution &exec, WorkerContext &ctx) {
     return noCell;
   };
 
-  // A fragment head's declared param names, descriptor order — the
-  // +d.values→(+d.grab/+d.step)+d.name chain meta.cpp's parameterCells
-  // reads; mirrored because the reader is private.
+  // A fragment head's declared param names, descriptor order, `$owner`
+  // included — the full signature meta.cpp's parameterCells reads.
   const auto paramNamesOf = [&](CellRef head) -> std::vector<std::string> {
     std::vector<std::string> names;
     if (const auto descriptor =
             arena.linked(head, core.dims().values, DimVector::POS))
-      for (auto p = arena.linked(*descriptor, core.dims().grab, DimVector::POS);
-           p && arena.contains(*p);
-           p = arena.linked(*p, core.dims().step, DimVector::POS))
-        if (const auto n = arena.linked(*p, core.dims().name, DimVector::POS))
+      for (const auto p : fragmentParameters(arena, core.dims(), *descriptor))
+        if (const auto n = arena.linked(p, core.dims().name, DimVector::POS))
           names.emplace_back(arena.textOf(*n));
     return names;
   };

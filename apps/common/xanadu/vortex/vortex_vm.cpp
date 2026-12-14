@@ -3804,15 +3804,18 @@ ExecutionResult VortexVM::runOpcodeBody(OpcodeKind kind, CellRef opcode,
     break;
   }
   case OpcodeKind::RunCall: {
-    // #RUNCALL head entryDim failTarget argsRank — §6.2's dynamic run: the
-    // head operand names a fragment head (or the module symbol whose
-    // +d.values lands on one); follow its +d.entry chain to the entry op,
-    // descriptor-check the args rank's arity, bind each value by the
-    // parameter's +d.name label on the cursor's +d.vars (the #BIND/#RESOLVE
-    // channel), push the frame whose successor is the +d.spin target (the
-    // RunResume op), and jump. Every §6.2 refusal lands on the fail target
-    // instead. Head, fail target and args rank are cells, read as cells; the
-    // dimension is the one operand that is a number, as it is for Link.
+    // #RUNCALL head entryDim failTarget argsRank: the dynamic-fragment call.
+    // The head operand is the fragment head itself; its +d.entry chain leads
+    // to the entry op and its +d.values descriptor's +d.grab chain is the
+    // caller-bindable signature. Arity is checked against that chain, each
+    // value is bound by the parameter's +d.name label on the cursor's +d.vars
+    // (the #BIND/#RESOLVE channel), the frame whose successor is the +d.spin
+    // target (the RunResume op) is pushed, and the cursor jumps. A front end
+    // that names fragments by a symbol, or binds some parameters itself,
+    // resolves that before it emits: the VM reads no names here. Every
+    // refusal lands on the fail target. Head, fail target and args rank are
+    // cells, read as cells; the dimension is the one operand that is a
+    // number, as it is for Link.
     if (inputs.size() >= 4 && cursor) {
       const auto &dims    = core_.dims();
       const auto inCells  = inputsOf(opcode);
@@ -3828,32 +3831,22 @@ ExecutionResult VortexVM::runOpcodeBody(OpcodeKind kind, CellRef opcode,
       const DimRef entryDim = *entryDimension;
       const auto argsCell =
           resolveCell(inCells, {}, cellReferences_, 3, core_.arena());
-      auto headCell = resolveCell(inCells, {}, cellReferences_,
-                                  *opcodeInfo(kind).headOperand, core_.arena());
+      const auto headCell =
+          resolveCell(inCells, {}, cellReferences_,
+                      *opcodeInfo(kind).headOperand, core_.arena());
       if (!headCell || !argsCell) {
         failJump();
         break;
       }
-      CellRef head           = *headCell;
+      const CellRef head     = *headCell;
       const CellRef argsRank = *argsCell;
 
-      // A member-`def` callsite names the module *symbol*, not the
-      // head — the symbol's +d.values lands on the head whenever the
-      // method's own walk finished, so a caller lowered before its
-      // callee still resolves. Heads are discriminated by +d.entry: a
-      // cell carrying one IS the head (dynamic-run shape); a cell
-      // lacking one gets the single +d.values hop.
-      if (!core_.arena().linked(head, entryDim, zigzag::Posward))
-        if (const auto via =
-                core_.arena().linked(head, dims.values, zigzag::Posward))
-          head = *via;
-
-      // Op first, head second — the same discriminator runFragment
-      // applies (meta.cpp): an operand naming an op is the headless-run
-      // refusal; a head's +d.entry chain resolves to the graph root,
-      // bounded against link cycles like graphRoot's. An op is told by its
-      // content, not by this VM's registry, so a program reloaded from a
-      // store (whose ops this VM never minted) runs.
+      // Op first, head second, the discriminator runFragment applies
+      // (meta.cpp): an operand naming an op is the headless-run refusal; a
+      // head's +d.entry chain resolves to the graph root, bounded against
+      // link cycles like graphRoot's. An op is told by its content, not by
+      // this VM's registry, so a program reloaded from a store (whose ops
+      // this VM never minted) runs.
       const auto resolved = [&]() -> std::optional<CellRef> {
         if (!core_.arena().contains(head) || getOpcodeKind(head))
           return std::nullopt;
@@ -3878,26 +3871,15 @@ ExecutionResult VortexVM::runOpcodeBody(OpcodeKind kind, CellRef opcode,
         break;
       }
 
-      // Ordered signature: the descriptor's +d.grab chain via +d.step —
-      // parameterCells' convention — each member +d.name-labelled.
-      std::vector<CellRef> params;
+      // The caller-bindable signature: the descriptor's +d.grab chain via
+      // +d.step, each member +d.name-labelled. Every parameter on it is the
+      // caller's to bind.
+      std::vector<CellRef> boundParams;
       for (auto cell =
                core_.arena().linked(*descriptor, dims.grab, zigzag::Posward);
            cell && core_.arena().contains(*cell);
            cell = core_.arena().linked(*cell, dims.step, zigzag::Posward))
-        params.push_back(*cell);
-
-      // §5.8's member convention: a `$owner` param is not an argument —
-      // the callee's #RESOLVE prologue finds the caller's own $owner
-      // binding on the shared vars rank. Arity and positional binding
-      // count the caller-supplied params only.
-      std::vector<CellRef> boundParams;
-      for (const auto param : params) {
-        const auto label =
-            core_.arena().linked(param, dims.name, zigzag::Posward);
-        if (label && core_.arena().textOf(*label) == "$owner") continue;
-        boundParams.push_back(param);
-      }
+        boundParams.push_back(*cell);
 
       // The caller-staged values ride the same convention: argsRank's
       // +d.grab chain via +d.step, each member the evaluated cell
@@ -3970,59 +3952,51 @@ ExecutionResult VortexVM::runOpcodeBody(OpcodeKind kind, CellRef opcode,
     break;
   }
   case OpcodeKind::RunResume: {
-    // #RUNRESUME head failTarget → out: the frame successor a RunCall
-    // pushes. Read the head's descriptor produced/result cells — the
-    // descriptor's d.fragment-produced/d.fragment-result records — produced
-    // writes the result into the bound output and spins on; unproduced lands
-    // on the fail target — §6.2's post-Return gate. Head and fail target are
-    // cells, as RunCall's are.
+    // #RUNRESUME head failTarget -> out: the frame successor a RunCall
+    // pushes, the dynamic-fragment result gate. The head operand is the
+    // fragment head itself; its +d.values descriptor's d.fragment-produced
+    // and d.fragment-result records say whether the run produced and what.
+    // Produced writes the result into the bound output and spins on;
+    // unproduced, or a head with no such descriptor, lands on the fail
+    // target. Head and fail target are cells, as RunCall's are.
     if (inputs.size() >= 2 && cursor) {
       const auto &dims    = core_.dims();
       const auto inCells  = inputsOf(opcode);
       const auto failCell = controlTargetCell(kind, inCells);
       if (!failCell) return noControlTarget(kind);
       const CellRef failOp = *failCell;
-      const auto headCell =
+      const auto head =
           resolveCell(inCells, {}, cellReferences_,
                       *opcodeInfo(kind).headOperand, core_.arena());
+      const auto recordValue =
+          [&](const CellRef descriptor,
+              const DimRef field) -> std::optional<CellRef> {
+        const auto record =
+            core_.arena().linked(descriptor, field, zigzag::Posward);
+        return record
+                   ? core_.arena().linked(*record, dims.values, zigzag::Posward)
+                   : std::nullopt;
+      };
       // A head the run named at run time that names no cell is the same
       // refusal as an unproduced run.
-      const CellRef head = headCell.value_or(noCell);
-      bool produced      = false;
-      CellValue result{false};
-      // The box may name a member-`def` *symbol*: its +d.values lands
-      // on the head, and only the head's own +d.values is the
-      // descriptor. Hop the chain — the first cell whose +d.values
-      // carries the produced/result records is the descriptor. The
-      // fields are dimensions, not text keys on d.vars.
-      auto at = head;
-      for (std::size_t hops = 0; hops < 2 && !produced; ++hops) {
-        if (!core_.arena().contains(at)) break;
-        const auto descriptor =
-            core_.arena().linked(at, dims.values, zigzag::Posward);
-        if (!descriptor || !core_.arena().contains(*descriptor)) break;
-        const auto producedRecord = core_.arena().linked(
-            *descriptor, dims.fragmentProduced, zigzag::Posward);
-        const auto resultRecord = core_.arena().linked(
-            *descriptor, dims.fragmentResult, zigzag::Posward);
-        const auto producedCell =
-            producedRecord ? core_.arena().linked(*producedRecord, dims.values,
-                                                  zigzag::Posward)
-                           : std::nullopt;
-        const auto resultCell =
-            resultRecord ? core_.arena().linked(*resultRecord, dims.values,
-                                                zigzag::Posward)
-                         : std::nullopt;
-        if (producedCell && resultCell) {
-          produced = VortexCore::evaluateTruthiness(
+      const auto descriptor =
+          head ? core_.arena().linked(*head, dims.values, zigzag::Posward)
+               : std::nullopt;
+      const auto producedCell =
+          descriptor && core_.arena().contains(*descriptor)
+              ? recordValue(*descriptor, dims.fragmentProduced)
+              : std::nullopt;
+      const auto resultCell =
+          descriptor && core_.arena().contains(*descriptor)
+              ? recordValue(*descriptor, dims.fragmentResult)
+              : std::nullopt;
+      const bool produced =
+          producedCell && resultCell &&
+          VortexCore::evaluateTruthiness(
               core_.render(*producedCell).value_or(CellValue{false}));
-          result = core_.render(*resultCell).value_or(CellValue{false});
-        } else {
-          at = *descriptor;
-        }
-      }
       if (produced)
-        outputs.emplace_back(result);
+        outputs.emplace_back(
+            core_.render(*resultCell).value_or(CellValue{false}));
       else {
         setCursorOpcode(*cursor, failOp);
         jumped = true;

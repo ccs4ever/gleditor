@@ -159,6 +159,10 @@ mintFragmentHead(PlasticityHarness &h, OpcodeKind op, std::string_view label,
       zigzag::expectWritten(h.arena.link(descriptor, dims.grab, Posward, cell));
     else
       zigzag::expectWritten(h.arena.link(tail, dims.step, Posward, cell));
+    // The same cell is the full signature's d.fragment-param record: these
+    // fixtures declare no `$owner`, so both chains name every parameter.
+    zigzag::expectWritten(h.arena.link(tail == noCell ? descriptor : tail,
+                                       dims.fragmentParam, Posward, cell));
     tail = cell;
   }
 
@@ -248,6 +252,9 @@ FixtureHead mintSelfDescribingHead(
     else
       zigzag::expectWritten(
           h.arena.link(paramTail, dims.step, Posward, pc.cell));
+    zigzag::expectWritten(
+        h.arena.link(paramTail == noCell ? descriptor : paramTail,
+                     dims.fragmentParam, Posward, pc.cell));
     paramTail = pc.cell;
     paramCells.push_back(pc);
   }
@@ -300,6 +307,8 @@ FixtureHead mintSelfDescribingHead(
   for (std::size_t i = 0; i < paramCells.size(); ++i) {
     const auto &pc = paramCells[i];
     if (i == 0) edge(descriptor, dims.grab, "d.grab", pc.cell);
+    edge(i == 0 ? descriptor : paramCells[i - 1].cell, dims.fragmentParam,
+         "d.fragment-param", pc.cell);
     edge(pc.cell, dims.name, "d.name", pc.name);
     edge(pc.cell, dims.values, "d.values", pc.type);
     if (i + 1 < paramCells.size())
@@ -425,6 +434,8 @@ FixtureHead mintFitnessHead(PlasticityHarness &h, double score,
   zigzag::expectWritten(
       h.arena.link(param, dims.values, Posward, h.arena.makeCell("Cell")));
   zigzag::expectWritten(h.arena.link(descriptor, dims.grab, Posward, param));
+  zigzag::expectWritten(
+      h.arena.link(descriptor, dims.fragmentParam, Posward, param));
   return {head, writeResult};
 }
 

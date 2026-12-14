@@ -168,6 +168,11 @@ mintFragmentHead(MutationHarness &h, OpcodeKind op, std::string_view label,
       zigzag::expectWritten(h.arena.link(descriptor, dims.grab, Posward, cell));
     else
       zigzag::expectWritten(h.arena.link(tail, dims.step, Posward, cell));
+    // The same cell is the full signature's d.fragment-param record: these
+    // fixtures declare no `$owner`, so both chains name every parameter.
+    zigzag::expectWritten(
+        h.arena.link(tail == zigzag::noCell ? descriptor : tail,
+                     dims.fragmentParam, Posward, cell));
     tail = cell;
   }
 
