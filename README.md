@@ -65,7 +65,7 @@ MIME parsing, draft serialization) wants LibEtPan and GMime 3 and probes for the
 without them those adapters compile refusing stubs and the rest of the tree builds normally.
 `GLEDITOR_MAIL=1` makes them required, `GLEDITOR_MAIL=0` skips the probes entirely. `gnupg` is
 needed at run time for signed publication. For Ubuntu, the
-[CI build job's apt package list](.github/workflows/ubuntu.yml#L105) is a tested Linux dependency
+[CI build job's apt package list](.github/workflows/ubuntu.yml#L110) is a tested Linux dependency
 set for 26.04 (24.04 lacks what the Xanadu apps need); other distributions use their equivalent
 library and tool packages. Native external-source adapters require libcurl with asynchronous DNS
 support; an unsupported resolver is refused explicitly.

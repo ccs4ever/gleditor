@@ -64,7 +64,7 @@ jobs:
       with:
         name: nix-linter
     - name: nix-linter
-      run: |
+      run: |-
         git clone --depth 1 https://github.com/Synthetica9/nix-linter /tmp/nix-linter
         nix-build /tmp/nix-linter/default.nix -o /tmp/nix-linter-result
         /tmp/nix-linter-result/bin/nix-linter flake.nix packaging/nix/gleditor.nix

@@ -83,7 +83,12 @@ jobs:
     # mesa-vulkan-drivers provides lavapipe, a software Vulkan device, and the
     # validation layers catch API misuse that would otherwise only show up as
     # a blank window.
+    #
+    # Twenty minutes is several times what the install takes with a cold
+    # cache, so a step past it is stuck, most likely on a prompt, and its log
+    # is wanted sooner than the job's six-hour limit would give it.
     - name: packages
+      timeout-minutes: 20
       run: |
         set -eu
         # Seed apt's archive from the cache before resolving. Anything already
@@ -102,7 +107,7 @@ jobs:
         # conflicts with libcurl4-openssl-dev; both provide the same
         # libcurl.pc. libpq-dev / libsystemd-dev activate the PG and journald
         # lens backends (Makefile probes), so the real halves compile in CI.
-        sudo apt-get install -y \
+        sudo DEBIAN_FRONTEND=noninteractive apt-get install -y \
           ${{ matrix.sdl == 3 && 'libsdl3-dev libsdl3-image-dev' || 'libsdl2-dev' }} \
           ${{ matrix.sdl == 2 && 'libsdl2-image-dev' || '' }} \
           libgif-dev fonts-noto-core fonts-noto-cjk fonts-noto-mono \
