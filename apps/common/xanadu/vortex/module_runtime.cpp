@@ -1235,13 +1235,18 @@ struct Context::Impl : std::enable_shared_from_this<Context::Impl> {
       // A barrier-0 Cut in the callee cannot pop below the call's sentinel.
       vm().setCutFloor(vm().choiceDepth());
       if (callee.convention == Convention::Host) {
-        results = stdlib().call(callee.entry, args);
-        steps   = vm().totalCycles() - cyclesAtEntry;
-        if (results.empty())
+        auto ran = stdlib().runHostRoutine(callee.entry, args);
+        steps    = vm().totalCycles() - cyclesAtEntry;
+        if (ran) {
+          results = std::move(*ran);
+          kept    = true;
+        } else if (ran.error() == HostRoutineRefusal::NoResult) {
           outcome = Failed{
               fault(FaultKind::NoSolution, "the routine produced no result")};
-        else
-          kept = true;
+        } else {
+          outcome = Failed{fault(FaultKind::Internal,
+                                 "a Host export names no native routine")};
+        }
       } else {
         // A wing routine with no image is an installer's, run in place.
         if (!callee.body) stdlib().noteRanInPlace();
@@ -4124,8 +4129,7 @@ Runtime::createContext(const ContextOptions &options) noexcept {
     auto impl = std::make_shared<Context::Impl>(limits_, tag, options.base,
                                                 shared_.get());
     WorkerContext &w = *impl->worker;
-    w.stdlib.setCallCycleBudget(limits_.callMaxCycles)
-        ->setGoalIterationBound(limits_.goalMaxIterations)
+    w.stdlib.setGoalIterationBound(limits_.goalMaxIterations)
         ->setModuleClosureBound(limits_.moduleMaxClosureCells);
     if (options.base != nullptr && options.base->setup)
       impl->services = options.base->setup(w.vm);

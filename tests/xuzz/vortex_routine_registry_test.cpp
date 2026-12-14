@@ -80,13 +80,14 @@ TEST(RoutineRegistryTest, ACellWhoseTextSpellsARoutineIsNotOne) {
     const CellRef impostor = h.arena.makeCell(spelling);
     EXPECT_FALSE(h.stdlib.routineOf(impostor)) << spelling;
   }
-  // Calling it does not run the routine: iota would answer a reference.
+  // Running it does not run iota: the cell is no routine's entry.
   const CellRef impostor = h.arena.makeCell("#ARRAY_IOTA");
-  const auto answer      = h.stdlib.call(
-      impostor, {CellValue{static_cast<std::int64_t>(3)},
-                      CellValue{CellReference{.cell = h.core.dims().step}}});
-  for (const auto &value : answer)
-    EXPECT_FALSE(std::holds_alternative<CellReference>(value));
+  const std::vector<CellValue> args{
+      CellValue{static_cast<std::int64_t>(3)},
+      CellValue{CellReference{.cell = h.core.dims().step}}};
+  const auto answer = h.stdlib.runHostRoutine(impostor, args);
+  ASSERT_FALSE(answer);
+  EXPECT_EQ(answer.error(), HostRoutineRefusal::NotAHostRoutine);
 }
 
 TEST(RoutineRegistryTest, RegisteredRoutineStillRuns) {

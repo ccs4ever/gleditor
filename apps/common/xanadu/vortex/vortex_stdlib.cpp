@@ -715,78 +715,45 @@ void VortexStdLib::buildCollectionsModule(abi::ModuleInstaller &mod) {
   }
 }
 
-std::optional<CellRef> VortexStdLib::resolve(std::string_view path) const {
-  const auto slashPos = path.find('/');
-  const auto module   = core_.findModule(path.substr(0, slashPos));
-  if (slashPos == std::string_view::npos) {
-    return module;
-  }
-  // A symbol is a cell on its module's d.symbols rank; its entry op hangs off
-  // it on d.values.
-  const auto symName = path.substr(slashPos + 1);
-  return module
-      .and_then([&](const CellRef mod) {
-        return firstOf(rankAfter(core_.arena(), mod, core_.dims().symbols) |
-                       std::views::filter([&](const CellRef sym) {
-                         return core_.arena().textOf(sym) == symName;
-                       }));
-      })
-      .and_then([this](const CellRef sym) {
-        // An entry several exports share is entered through a reference
-        // cell per export (module ABI §6.3).
-        return abi::exportEntry(core_, sym);
-      });
-}
-
-bool VortexStdLib::has(std::string_view path) const {
-  return resolve(path).has_value();
-}
-
 std::vector<std::string> VortexStdLib::modules() const {
   return namesAfter(core_.home(), core_.dims().stdlib);
 }
 
 std::vector<std::string>
 VortexStdLib::symbolsInModule(std::string_view modulePath) const {
-  return resolve(modulePath)
+  return abi::findModuleByPath(core_, modulePath)
       .transform([this](const CellRef mod) {
         return namesAfter(mod, core_.dims().symbols);
       })
       .value_or(std::vector<std::string>{});
 }
 
-std::vector<CellValue> VortexStdLib::call(std::string_view path,
-                                          const std::vector<CellValue> &args) {
-  const auto op = resolve(path);
-  if (!op) {
-    return {};
-  }
-  return call(*op, args);
-}
-
-std::vector<CellValue> VortexStdLib::call(CellRef fnOp,
-                                          const std::vector<CellValue> &args) {
-  // A service a step called (a contract executor, say) would otherwise spawn
-  // a cursor and run a nested program inside that step.
+std::expected<std::vector<CellValue>, HostRoutineRefusal>
+VortexStdLib::runHostRoutine(const CellRef entry,
+                             const std::span<const CellValue> args) {
+  // A service a step called (a contract executor, say) would otherwise run
+  // a routine inside that step.
   if (vm_.executing())
     throw ReentrancyRefused(
-        "stdlib calls cannot run while the VM is executing a step");
+        "host routines cannot run while the VM is executing a step");
   if (vm_.hasActiveGuards())
     throw std::invalid_argument(
-        "stdlib calls cannot run while runtime contract guards are active");
+        "host routines cannot run while runtime contract guards are active");
   if (vm_.hasActiveFrames())
     throw std::invalid_argument(
-        "stdlib calls cannot run during activation-frame execution");
-  if (fnOp == noCell) {
-    return {};
-  }
-  // A call runs in place and writes the wing cells the installer ids hash.
+        "host routines cannot run during activation-frame execution");
+  const auto routine = routineOf(entry);
+  if (!routine) return std::unexpected(HostRoutineRefusal::NotAHostRoutine);
+  // A run in place writes cells the installer ids hash.
   noteRanInPlace();
-  // Every opcode a raw call may not run names its own refusal in the table.
-  if (const auto kind = vm_.getOpcodeKind(fnOp);
-      kind && opcodeInfo(*kind).rawCallRefusal)
-    throw std::invalid_argument(std::string{*opcodeInfo(*kind).rawCallRefusal});
-  const auto routine = routineOf(fnOp);
+  auto results = dispatchRoutine(*routine, args);
+  if (results.empty()) return std::unexpected(HostRoutineRefusal::NoResult);
+  return results;
+}
+
+std::vector<CellValue>
+VortexStdLib::dispatchRoutine(const RoutineKind routine,
+                              const std::span<const CellValue> args) {
   // A cell, and a dimension (which is a cell), arrives and leaves as a
   // CellReference; an integer that happens to equal a cell's number names
   // nothing, so an operand that is not a reference reads as absent. A routine
@@ -819,206 +786,169 @@ std::vector<CellValue> VortexStdLib::call(CellRef fnOp,
     if (!cell) return {};
     return {CellValue{CellReference{.cell = *cell}}};
   };
-  if (routine) switch (*routine) {
-    case RoutineKind::ArrayIota: {
-      const auto dim = refArg(1);
-      return answer(arrayIota(countArg(0), dim));
+  switch (routine) {
+  case RoutineKind::ArrayIota: {
+    const auto dim = refArg(1);
+    return answer(arrayIota(countArg(0), dim));
+  }
+  case RoutineKind::ArrayTally: {
+    if (args.size() < 2) {
+      throw std::invalid_argument("array tally expects origin and dimension");
     }
-    case RoutineKind::ArrayTally: {
-      if (args.size() < 2) {
-        throw std::invalid_argument("array tally expects origin and dimension");
+    // The empty array's origin is the absent answer (false), whose tally is
+    // 0. Any other operand that is not a reference to a cell of the arena,
+    // an integer included, is an error instead of becoming zero.
+    const auto *const empty = std::get_if<bool>(&args[0]);
+    if (empty != nullptr && !*empty) return {static_cast<std::int64_t>(0)};
+    const auto origin = refArg(0);
+    const auto dim    = refArg(1);
+    if (!origin || !dim) {
+      throw std::invalid_argument(
+          "array tally expects cell references for origin and dimension");
+    }
+    const auto tally = arrayTally(*origin, *dim);
+    if (!tally) {
+      throw std::invalid_argument("array tally origin is not in the arena");
+    }
+    return {static_cast<std::int64_t>(*tally)};
+  }
+  case RoutineKind::ArrayTake:
+  case RoutineKind::ArrayDrop:
+  case RoutineKind::ArrayReverse: {
+    const auto origin = refArg(0);
+    const auto dim =
+        args.size() > 1 ? refArg(1) : std::optional<DimRef>{core_.dims().step};
+    if (!origin || !dim) return answer(std::nullopt);
+    if (routine == RoutineKind::ArrayTake)
+      return answer(arrayTake(*origin, *dim, countArg(2)));
+    if (routine == RoutineKind::ArrayDrop)
+      return answer(arrayDrop(*origin, *dim, countArg(2)));
+    return answer(arrayReverse(*origin, *dim));
+  }
+  case RoutineKind::ZzStep: {
+    const auto dim = refArg(1);
+    if (!dim) return answer(std::nullopt);
+    return answer(zzStep(refArg(0), *dim, directionArg(2)));
+  }
+  case RoutineKind::ZzInsert: {
+    const auto cursor = refArg(0);
+    const auto dim    = refArg(1);
+    if (!cursor || !dim) return answer(std::nullopt);
+    std::string text =
+        args.size() > 3 && std::holds_alternative<std::string>(args[3])
+            ? std::get<std::string>(args[3])
+            : "";
+    return answer(zzInsert(*cursor, *dim, directionArg(2), text));
+  }
+  case RoutineKind::ZzUnlink: {
+    const auto cursor = refArg(0);
+    const auto dim    = refArg(1);
+    if (!cursor || !dim) return answer(std::nullopt);
+    return answer(zzUnlink(*cursor, *dim, directionArg(2)));
+  }
+  case RoutineKind::ZzLink: {
+    const auto cellA = refArg(0);
+    const auto cellB = refArg(1);
+    const auto dim   = refArg(2);
+    if (!cellA || !cellB || !dim) return answer(std::nullopt);
+    return answer(zzLink(*cellA, *cellB, *dim, directionArg(3)));
+  }
+  case RoutineKind::ZzDelete:
+    return answer(
+        refArg(0).and_then([this](const CellRef c) { return zzDelete(c); }));
+  case RoutineKind::ZzCloneChain: {
+    const auto sym = refArg(0);
+    const auto tgt = refArg(1);
+    if (!sym || !tgt) return answer(std::nullopt);
+    return answer(zzCloneToChain(*sym, *tgt));
+  }
+  case RoutineKind::ZzDuplicate:
+    return answer(
+        refArg(0).and_then([this](const CellRef c) { return zzDuplicate(c); }));
+  case RoutineKind::NavHopHead:
+  case RoutineKind::NavHopTail: {
+    const auto cell = refArg(0);
+    const auto dim  = refArg(1);
+    if (!cell || !dim) return answer(std::nullopt);
+    return answer(routine == RoutineKind::NavHopHead ? hopHead(*cell, *dim)
+                                                     : hopTail(*cell, *dim));
+  }
+  case RoutineKind::NavJumpHome:
+    return answer(jumpHome());
+  case RoutineKind::Acknowledge:
+    return {static_cast<std::int64_t>(1)};
+  case RoutineKind::GcSweep:
+    return {static_cast<std::int64_t>(gcSweep())};
+  // std:goal's host-driven routines: the synchronous forms of control
+  // structures the vicon compiler emits inline. Operands read as the
+  // routines above read them; a goal that produces nothing answers nothing.
+  case RoutineKind::GoalBang: {
+    // !x over a rank: every element as a reference in a std:collections
+    // list, eagerly. The lazy one-#Choice-per-step form is the inline
+    // emission.
+    const auto head  = refArg(0);
+    const DimRef dim = refArg(1).value_or(core_.dims().step);
+    std::vector<CellValue> items;
+    if (head && core_.arena().contains(*head)) {
+      for (const CellRef cell : zigzag::rank(core_.arena(), *head, dim)) {
+        items.emplace_back(CellReference{.cell = cell});
       }
-      // The empty array's origin is the absent answer (false), whose tally is
-      // 0. Any other operand that is not a reference to a cell of the arena,
-      // an integer included, is an error instead of becoming zero.
-      const auto *const empty = std::get_if<bool>(&args[0]);
-      if (empty != nullptr && !*empty) return {static_cast<std::int64_t>(0)};
-      const auto origin = refArg(0);
-      const auto dim    = refArg(1);
-      if (!origin || !dim) {
-        throw std::invalid_argument(
-            "array tally expects cell references for origin and dimension");
-      }
-      const auto tally = arrayTally(*origin, *dim);
-      if (!tally) {
-        throw std::invalid_argument("array tally origin is not in the arena");
-      }
-      return {static_cast<std::int64_t>(*tally)};
     }
-    case RoutineKind::ArrayTake:
-    case RoutineKind::ArrayDrop:
-    case RoutineKind::ArrayReverse: {
-      const auto origin = refArg(0);
-      const auto dim    = args.size() > 1
-                              ? refArg(1)
-                              : std::optional<DimRef>{core_.dims().step};
-      if (!origin || !dim) return answer(std::nullopt);
-      if (*routine == RoutineKind::ArrayTake)
-        return answer(arrayTake(*origin, *dim, countArg(2)));
-      if (*routine == RoutineKind::ArrayDrop)
-        return answer(arrayDrop(*origin, *dim, countArg(2)));
-      return answer(arrayReverse(*origin, *dim));
-    }
-    case RoutineKind::ZzStep: {
-      const auto dim = refArg(1);
-      if (!dim) return answer(std::nullopt);
-      return answer(zzStep(refArg(0), *dim, directionArg(2)));
-    }
-    case RoutineKind::ZzInsert: {
-      const auto cursor = refArg(0);
-      const auto dim    = refArg(1);
-      if (!cursor || !dim) return answer(std::nullopt);
-      std::string text =
-          args.size() > 3 && std::holds_alternative<std::string>(args[3])
-              ? std::get<std::string>(args[3])
-              : "";
-      return answer(zzInsert(*cursor, *dim, directionArg(2), text));
-    }
-    case RoutineKind::ZzUnlink: {
-      const auto cursor = refArg(0);
-      const auto dim    = refArg(1);
-      if (!cursor || !dim) return answer(std::nullopt);
-      return answer(zzUnlink(*cursor, *dim, directionArg(2)));
-    }
-    case RoutineKind::ZzLink: {
-      const auto cellA = refArg(0);
-      const auto cellB = refArg(1);
-      const auto dim   = refArg(2);
-      if (!cellA || !cellB || !dim) return answer(std::nullopt);
-      return answer(zzLink(*cellA, *cellB, *dim, directionArg(3)));
-    }
-    case RoutineKind::ZzDelete:
-      return answer(
-          refArg(0).and_then([this](const CellRef c) { return zzDelete(c); }));
-    case RoutineKind::ZzCloneChain: {
-      const auto sym = refArg(0);
-      const auto tgt = refArg(1);
-      if (!sym || !tgt) return answer(std::nullopt);
-      return answer(zzCloneToChain(*sym, *tgt));
-    }
-    case RoutineKind::ZzDuplicate:
-      return answer(refArg(0).and_then(
-          [this](const CellRef c) { return zzDuplicate(c); }));
-    case RoutineKind::NavHopHead:
-    case RoutineKind::NavHopTail: {
-      const auto cell = refArg(0);
-      const auto dim  = refArg(1);
-      if (!cell || !dim) return answer(std::nullopt);
-      return answer(*routine == RoutineKind::NavHopHead ? hopHead(*cell, *dim)
-                                                        : hopTail(*cell, *dim));
-    }
-    case RoutineKind::NavJumpHome:
-      return answer(jumpHome());
-    case RoutineKind::Acknowledge:
-      return {static_cast<std::int64_t>(1)};
-    case RoutineKind::GcSweep:
-      return {static_cast<std::int64_t>(gcSweep())};
-    // std:goal's host-driven routines: the synchronous forms of control
-    // structures the vicon compiler emits inline. Operands read as the
-    // routines above read them; a goal that produces nothing answers nothing.
-    case RoutineKind::GoalBang: {
-      // !x over a rank: every element as a reference in a std:collections
-      // list, eagerly. The lazy one-#Choice-per-step form is the inline
-      // emission.
-      const auto head  = refArg(0);
-      const DimRef dim = refArg(1).value_or(core_.dims().step);
-      std::vector<CellValue> items;
-      if (head && core_.arena().contains(*head)) {
-        for (const CellRef cell : zigzag::rank(core_.arena(), *head, dim)) {
-          items.emplace_back(CellReference{.cell = cell});
-        }
-      }
-      return reference(createList(items));
-    }
-    case RoutineKind::GoalEvery: {
-      const auto entry = refArg(0);
-      if (!entry) return {};
-      const CellRef haltOp = refArg(2).value_or(goalHalt_);
-      const auto values    = goalResults(*entry, refArg(1), haltOp);
-      return reference(createList(values));
-    }
-    case RoutineKind::GoalIf: {
-      const auto condEntry = refArg(0);
-      if (!condEntry) return {};
-      const CellRef haltOp = refArg(6).value_or(goalHalt_);
-      if (goalBoundedFirst(*condEntry, refArg(1), haltOp).has_value()) {
-        // The condition produced; the if's result is the then-arm's.
-        const auto thenEntry = refArg(2);
-        if (!thenEntry) return {};
-        if (auto v = goalBoundedFirst(*thenEntry, refArg(3), haltOp)) {
-          return {*v};
-        }
-        return {};
-      }
-      const auto elseEntry = refArg(4);
-      if (!elseEntry) {
-        return {}; // no else arm: a failing condition fails the if
-      }
-      if (auto v = goalBoundedFirst(*elseEntry, refArg(5), haltOp)) {
+    return reference(createList(items));
+  }
+  case RoutineKind::GoalEvery: {
+    const auto entry = refArg(0);
+    if (!entry) return {};
+    const CellRef haltOp = refArg(2).value_or(goalHalt_);
+    const auto values    = goalResults(*entry, refArg(1), haltOp);
+    return reference(createList(values));
+  }
+  case RoutineKind::GoalIf: {
+    const auto condEntry = refArg(0);
+    if (!condEntry) return {};
+    const CellRef haltOp = refArg(6).value_or(goalHalt_);
+    if (goalBoundedFirst(*condEntry, refArg(1), haltOp).has_value()) {
+      // The condition produced; the if's result is the then-arm's.
+      const auto thenEntry = refArg(2);
+      if (!thenEntry) return {};
+      if (auto v = goalBoundedFirst(*thenEntry, refArg(3), haltOp)) {
         return {*v};
       }
       return {};
     }
-    case RoutineKind::GoalWhile:
-    case RoutineKind::GoalUntil: {
-      const auto condEntry = refArg(0);
-      const auto condOut   = refArg(1);
-      const auto bodyEntry = refArg(2);
-      const auto bodyOut   = refArg(3);
-      if (!condEntry || !bodyEntry) return {};
-      const CellRef haltOp    = refArg(4).value_or(goalHalt_);
-      const bool isWhile      = *routine == RoutineKind::GoalWhile;
-      std::int64_t iterations = 0;
-      // The condition is re-entered each iteration under bounded evaluation
-      // (section 5.1); the same run-cycle bound guards a `repeat` condition.
-      while (static_cast<std::uint64_t>(iterations) < goalMaxIterations_) {
-        if (goalBoundedFirst(*condEntry, condOut, haltOp).has_value() !=
-            isWhile) {
-          break;
-        }
-        std::ignore = goalBoundedFirst(*bodyEntry, bodyOut, haltOp);
-        ++iterations;
-      }
-      return {iterations};
+    const auto elseEntry = refArg(4);
+    if (!elseEntry) {
+      return {}; // no else arm: a failing condition fails the if
     }
+    if (auto v = goalBoundedFirst(*elseEntry, refArg(5), haltOp)) {
+      return {*v};
     }
-  auto it = routineBindings_.find(fnOp);
-  if (it != routineBindings_.end()) {
-    const auto &bindings = it->second;
-    for (std::size_t i = 0;
-         i < std::min(args.size(), bindings.inputParams.size()); ++i) {
-      core_.writeValue(bindings.inputParams[i], 0, std::nullopt, args[i]);
-    }
-    CellRef cursor = vm_.spawnCursor(fnOp, "call");
-    auto execRes   = vm_.run(cursor, static_cast<std::size_t>(callMaxCycles_));
-    if (!execRes.success) {
-      return {};
-    }
-    std::vector<CellValue> results;
-    results.reserve(bindings.outputParams.size());
-    for (CellRef outCell : bindings.outputParams) {
-      results.push_back(core_.render(outCell).value());
-    }
-    return results;
-  }
-
-  // Fallback: Bind directly to opcode input wings
-  std::vector<CellRef> inCells = core_.inputsOf(fnOp);
-  for (std::size_t i = 0; i < std::min(args.size(), inCells.size()); ++i) {
-    core_.writeValue(inCells[i], 0, std::nullopt, args[i]);
-  }
-  CellRef cursor = vm_.spawnCursor(fnOp, "call");
-  auto execRes   = vm_.run(cursor, static_cast<std::size_t>(callMaxCycles_));
-  if (!execRes.success) {
     return {};
   }
-  std::vector<CellRef> outCells = core_.outputsOf(fnOp);
-  std::vector<CellValue> results;
-  results.reserve(outCells.size());
-  for (CellRef outCell : outCells) {
-    results.push_back(core_.render(outCell).value());
+  case RoutineKind::GoalWhile:
+  case RoutineKind::GoalUntil: {
+    const auto condEntry = refArg(0);
+    const auto condOut   = refArg(1);
+    const auto bodyEntry = refArg(2);
+    const auto bodyOut   = refArg(3);
+    if (!condEntry || !bodyEntry) return {};
+    const CellRef haltOp    = refArg(4).value_or(goalHalt_);
+    const bool isWhile      = routine == RoutineKind::GoalWhile;
+    std::int64_t iterations = 0;
+    // The condition is re-entered each iteration under bounded evaluation
+    // (section 5.1); the same run-cycle bound guards a `repeat` condition.
+    while (static_cast<std::uint64_t>(iterations) < goalMaxIterations_) {
+      if (goalBoundedFirst(*condEntry, condOut, haltOp).has_value() !=
+          isWhile) {
+        break;
+      }
+      std::ignore = goalBoundedFirst(*bodyEntry, bodyOut, haltOp);
+      ++iterations;
+    }
+    return {iterations};
   }
-  return results;
+  }
+  return {};
 }
 
 // -- Module 1: std:memoize ----------------------------------------------------
@@ -1171,14 +1101,6 @@ std::optional<CellRef> VortexStdLib::map(
   return chainCells(core_.arena(), outCells, outDim);
 }
 
-std::optional<CellRef> VortexStdLib::map(CellRef head, DimRef inDim,
-                                         DimRef outDim, CellRef fnOp) {
-  return map(head, inDim, outDim, [this, fnOp](const CellValue &val) {
-    auto res = call(fnOp, {val});
-    return res.empty() ? val : res[0];
-  });
-}
-
 std::optional<CellRef> VortexStdLib::filter(
     CellRef head, DimRef inDim, DimRef outDim,
     gleditor::cpp26::function_ref<bool(const CellValue &)> pred) {
@@ -1221,15 +1143,6 @@ std::optional<CellRef> VortexStdLib::filter(
   return chainCells(core_.arena(), kept, outDim);
 }
 
-std::optional<CellRef> VortexStdLib::filter(CellRef head, DimRef inDim,
-                                            DimRef outDim, CellRef predOp) {
-  return filter(head, inDim, outDim, [this, predOp](const CellValue &val) {
-    auto res = call(predOp, {val});
-    if (res.empty()) return false;
-    return VortexCore::evaluateTruthiness(res[0]);
-  });
-}
-
 CellValue
 VortexStdLib::fold(CellRef head, DimRef inDim, CellValue initial,
                    gleditor::cpp26::function_ref<CellValue(const CellValue &,
@@ -1253,15 +1166,6 @@ VortexStdLib::fold(CellRef head, DimRef inDim, CellValue initial,
             return core_.render(cell).value();
           }),
       std::move(initial), fn);
-}
-
-CellValue VortexStdLib::fold(CellRef head, DimRef inDim, CellValue initial,
-                             CellRef fnOp) {
-  return fold(head, inDim, std::move(initial),
-              [this, fnOp](const CellValue &acc, const CellValue &item) {
-                auto res = call(fnOp, {acc, item});
-                return res.empty() ? acc : res[0];
-              });
 }
 
 std::optional<CellRef> VortexStdLib::zip(CellRef headA, CellRef headB,

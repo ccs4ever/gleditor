@@ -2,7 +2,8 @@
  * @file vortex_abi_fixture.hpp
  * @brief The one test fixture that calls standard-library routines through
  *        the module ABI's Context (vortex-module-abi.md §13.1): `call`,
- *        `has` and `entry` replace VortexStdLib::call, has and resolve.
+ *        `has` and `entry`, which replaced the stdlib's first-match path
+ *        resolution and its raw call (deleted by OAF-17).
  *
  * A test that built its own arena, core, VM and stdlib holds an AbiFixture
  * instead and reaches the same engine through `core`, `vm`, `stdlib` and

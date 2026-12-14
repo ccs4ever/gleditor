@@ -766,7 +766,7 @@ public:
   ExecutionResult step(CellRef cursor);
   /// How many steps are executing now: nonzero while an opcode body runs,
   /// above one inside a nested run. An entry that would run the VM from a
-  /// service called by a step (VortexStdLib::call, the module ABI entries)
+  /// service called by a step (a host routine, the module ABI entries)
   /// refuses with FaultKind::Reentrancy while it is nonzero (§7.9, PR-14).
   [[nodiscard]] std::size_t executingDepth() const noexcept {
     return executing_;

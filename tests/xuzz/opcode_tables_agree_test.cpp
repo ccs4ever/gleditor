@@ -3,7 +3,7 @@
  * @brief Every consumer of the opcode descriptor table reads it.
  *
  * The table (vortex/opcode_table.hpp) describes each opcode once, and the VM
- * decode, the mesh decode and purity allowlist, export, raw stdlib calls,
+ * decode, the mesh decode and purity allowlist, export,
  * vagent's tables and both front ends' disassembly derive from a row. What
  * used to be a test that the copies agreed is now a test that each consumer
  * answers as the row says, walking every row so the next appended opcode is
@@ -516,7 +516,7 @@ TEST(OpcodeTablesAgreeTest, TheMeshRefusesExactlyWhatARowMarksNotRunnable) {
 }
 
 // ---------------------------------------------------------------------------
-// Export and raw stdlib calls
+// Export
 // ---------------------------------------------------------------------------
 
 std::string exportError(const OpcodeKind kind) {
@@ -550,24 +550,6 @@ TEST(OpcodeTablesAgreeTest, ExportRefusesExactlyTheRowsThatSayNotExportable) {
   for (const auto &row : opcodeTable) {
     if (row.exportable()) continue;
     EXPECT_EQ(exportError(row.kind), *row.exportRefusal) << row.identifier;
-  }
-}
-
-TEST(OpcodeTablesAgreeTest, RawStdlibCallsRefuseWhatTheRowsRefuse) {
-  ArenaManifold arena;
-  VortexCore core{arena};
-  VortexVM vm{core};
-  VortexStdLib stdlib{core, vm};
-  for (const auto &row : opcodeTable) {
-    if (!row.rawCallRefusal) continue;
-    const auto opcode = vm.mintOpcode(row.kind);
-    try {
-      static_cast<void>(stdlib.call(opcode, {}));
-      ADD_FAILURE() << row.identifier << " was not refused";
-    } catch (const std::invalid_argument &error) {
-      EXPECT_EQ(std::string{error.what()}, *row.rawCallRefusal)
-          << row.identifier;
-    }
   }
 }
 

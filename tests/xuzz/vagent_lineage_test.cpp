@@ -586,9 +586,8 @@ TEST(VagentLineageTest, LearnedClauseCallsLearnedMethodAcrossFolds) {
 
   // A patch-installed shape: the agent's d.patch entry holds a clause
   // that calls a learned method — clause --d.ref--> symbol, symbol's
-  // +d.values naming its entry body (exportSymbol's shape,
-  // vortex_core.cpp:121-129). Every cell starts ephemeral; the whole
-  // graph is what promote folds.
+  // +d.values naming its entry body (a module symbol's shape). Every cell
+  // starts ephemeral; the whole graph is what promote folds.
   const auto agent = a0.makeCell("agent");
   writeLineageShape(a0, h.context->core, agent);
   const auto patch  = a0.dimensionNamed("d.patch").value();

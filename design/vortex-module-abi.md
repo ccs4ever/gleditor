@@ -3221,9 +3221,10 @@ a `WingRoutine`, because every Vicon expression yields zero or more results
 (`design/vicon-goal-directed-language.md:14`), and every export has the program's own yield point,
 `YieldPoint{haltOp: VICON_HALT, outCell: resultCell}`, and resumes by failing: `Driver::resume`
 fails the program's own `VICON_FAIL` (`X/vicon/driver.cpp:52-53`, `X/vicon/compiler.cpp:896`) and
-the ABI fails the context's `goalFailOp()`, both `Fail` ops. The entry of `main` is
-`CompiledProgram::entry`. A procedure body is not an entry: it binds its parameters by `Bind` on the
-caller's cursor, produces into its result cell, and jumps to one `Return`
+the ABI fails the context's `goalFailOp()`, both `Fail` ops. `main` enters `CompiledProgram::entry`
+through a `Nop` shell with no input wings, so no actual can land on an operand of the program's
+first op. A procedure body is not an entry: it binds its parameters by `Bind` on the caller's
+cursor, produces into its result cell, and jumps to one `Return`
 (`X/vicon/compiler.cpp:182-195,898-900,927-931`), which with no caller frame falls through and ends
 the cursor with a null pc (`V/vortex_vm.cpp:4305-4322`). A stub is the top-level expression
 `p(a1, ..., an)` compiled with the program's own plumbing: a `Nop` shell whose input wings are the
@@ -3239,7 +3240,12 @@ non-portable. A live resume token cannot be exported, meshed, or migrated. Recur
 remain refused by Vicon policy. `until` reads `ChoiceDepth` at loop entry and passes it to `Cut` as
 the barrier, as VAgent's `cut(depth, ...)` does, so the cut stays above any ABI scope (§7.5, OAF-3).
 `Driver::start()` replacing a program is a restart, not a hot reload. Vicon has no store package
-route today; module persistence is a later frontend card.
+route today; module persistence is a later frontend card. As landed (OAF-17), a compiler built
+`withExports()` emits the stubs and records every op it mints, and `Compiler::moduleOf` builds the
+module, with the `std:goal` generation of the compiling core as its dependency by exact id. A
+program suspended by `goalProduce` holds choice points, whose marks `build` refuses as `OpenScope`:
+that is how a live resume state stays out of a module. A procedure named `main` collides with the
+`main` export and is refused as `DuplicateExport`.
 
 ### 11.5 Vprolog
 
@@ -3248,7 +3254,14 @@ A program is a logic-package module. Each `(functor, arity)` is a `PredicateSet`
 source order. The private `predicates_` map is deleted and `getOrCreatePredicate` keys by arity
 (`X/vprolog/compiler.cpp:20-31`). Queries return a logic stream: no solution is `End`, a hard fault
 is `Failed`, and cut is `CloseMode::Commit`. The update view is `Snapshot` (§9.4). `std:logic` is an
-ordinary dependency.
+ordinary dependency. As landed (OAF-17), `Compiler::moduleOf` builds it: one `PredicateSet` export
+per key over its predicate cell, and the `std:logic` generation of the compiling core as the
+dependency by exact id. Clauses with variables are module cells: the closure walk treats `d.vars` as
+bookkeeping (OAF-16), and `importCells` leaves the rank's tail on a fresh cell of the destination,
+since every new Vlog variable is linked at the tail and a link onto a published cell is a write to
+it (§6.4). A query's candidates hold `std:logic`'s own predicates beside the module's, so a user
+predicate with the key of a `std:logic` one (`append/3`) answers once from each; that is existing
+Vlog behaviour, which OAF-17 does not change.
 
 ### 11.6 VLACE
 
@@ -3260,6 +3273,32 @@ ABI. `letrec`, recursive definitions, and lazy thunks keep their frontend semant
 callable or data value, and forcing it observes the call's budget and cannot re-enter a borrowed
 arena. VLACE keeps its current recursion strategy and reports its depth limits; a tail-call mode is
 reserved (§17). `IO` and `promote` lower to services, not ambient host access.
+
+As landed (OAF-17), the code differs from that plan in these places:
+
+- **Exports are `Data`.** `Compiler::moduleOf` lowers the program afresh over the compiler's core
+  and VM (so the op enumeration is that program's code and the kernel frames it calls) and exports
+  each top-level function as a `Data` export of its global, the forced thunk over the function's
+  closure, and each data constructor as a `Data` export of a constructor record (name, arity on
+  `+d.values`, field names on `+d.grab` then `+d.step`) carrying a `vlace.constructor` payload, so
+  an importer tells the two apart by structure. A function is not yet callable through
+  `Context::invoke`: mapping VLACE's thunk-passing call onto the frame and closure ABI is deferred.
+  There is no `vlace.types` payload: the type checker does not read imports yet.
+- **A lazy value is not exported.** A zero-parameter declaration is a thunk its first force writes,
+  a live thunk, and is refused as `NotExportable` (a `CompileError` appended for it).
+- **Imports resolve on the compiling core.** An `import` finds the module by exact path
+  (`findModuleByPath`) and each export by its whole key (`resolveExport`); a plain import binds
+  every export, `as C` binds `C.name`, a selective one only its names, and a constructor is declared
+  unqualified (the parser has no `C.Some` form). A path no module has is `UnknownModule`, and a
+  selected name the module lacks is `UnboundIdentifier` ("exports no …"). `import "std:xanadu"`
+  binds nothing: those verbs are still the runtime's built-in table (§13.3).
+- **The prelude is the module `std:fun`.** The first `import "std:fun"` on a core builds the prelude
+  source as a module and publishes it there (`Compiler::installPrelude`); later imports find it. A
+  program that does not import it does not see it.
+- **An importing module is not built yet.** The closure walk stops only at another module's module
+  cell, so a module whose code names an imported global would take the dependency's code into its
+  own closure. `moduleOf` refuses a program with an import as `NotExportable`; evaluation imports
+  work.
 
 ### 11.7 Vlog and `std:logic`
 
@@ -3353,6 +3392,19 @@ owners are stated here and repeated in the cards of §15.
 | Callers of the empty-vector `call`                                                     | within the 147 and 5 above | The card that owns the file, as above; OAF-17's acceptance is a `grep` of each deleted name returning no match |
 
 OAF-8 is sized XL for this reason.
+
+As landed (OAF-17), `VortexCore::findModule`, `getOrCreateModule`, and `exportSymbol` are deleted,
+and so are `VortexStdLib::resolve`, `has`, both `call` overloads, the `map`, `filter`, and `fold`
+overloads that took an op cell and ran it through `call`, and `setCallCycleBudget` (the root cycle
+allowance is the context's `vortex.call.max_cycles`, §7.8). A grep for each name over `apps/` and
+`tests/` finds only prose. The one engine caller of `call`, `Context::invoke`'s `Host` path, runs
+`VortexStdLib::runHostRoutine`, which takes only a native routine's entry and answers
+`std::expected` (`NotAHostRoutine`, `NoResult`) instead of an empty vector. The opcode table's
+`rawCallRefusal` field had no reader left and is deleted with its strings, and so are the ten tests
+that passed a raw opcode to `call`: no ABI entry runs a cell that is not an export. The five call
+lines of `vortex_call_limits_test.cpp` call through the test fixture's context. The command bar's
+`:call` (`zigzag_visualizer.cpp`), which this table did not list, calls `VortexHost::callRoutine`:
+the export by the action's path, run as a native routine, and a wing routine refused by name.
 
 ### 13.2 VQL and VPL compiler options
 
@@ -3970,7 +4022,8 @@ Tests: `module_call_test.cpp`. The code corrects this document in these places:
   `d.vars` rank (`Vlog::makeVar`), which the closure walk follows out of the module into other code,
   so a `PredicateSet` whose clauses have variables fails `finish` as `Unresolved`. The tests query
   facts; the `append/3` case and the 10,000-deep list recursion of §16.1 wait for OAF-17, whose
-  Vprolog packages need the walk to stop at the variable rank.
+  Vprolog packages need the walk to stop at the variable rank. OAF-16 made the walk stop there and
+  OAF-17 kept the rank's tail off the module; the cases run (see the OAF-17 notes).
 - A stored form-D `defaultEntry` is not evaluated by the runtime; a derived descriptor has none,
   because VQL evaluates its defaults in the callee from the presence flag.
 
@@ -4371,6 +4424,58 @@ are; that is a card of its own (proposed OAF-27). Lowering `graft_*` and `learn_
 run is VAgent's own work, outside this design. The 10,000-cycle scenario with a registered VAgent
 module (§16.1) is OAF-10's, with the conformance matrix, as is a test that no static capture names a
 compile-arena cell outside the module.
+
+### OAF-17 — Vprolog, Vicon, and VLACE modules, and the old module API (landed)
+
+OAF-17 landed in one merge. It landed these:
+
+- **Vprolog** (§11.5). `getOrCreatePredicate` keys by `(functor, arity)`, so `join/2` and `join/3`
+  are two predicate cells; the name-keyed `predicates_` map is gone. `Compiler::moduleOf` exports
+  each key as a `PredicateSet` with `std:logic` as its dependency.
+- **Vicon** (§11.4). `withExports()` makes `compile` emit `main`'s shell and one stub per procedure
+  and keep the op enumeration; `Compiler::moduleOf` exports each as a wing-bound `Generator` whose
+  yield point is `VICON_HALT` and the result cell, with `std:goal` as its dependency.
+- **VLACE** (§11.6). `import` resolves on the compiling core by exact path and key; `moduleOf`,
+  `publishModule`, and `installPrelude` build modules of `Data` exports, and the prelude is the
+  module `std:fun`, built at its first import.
+- **The old module API is deleted** (§13.1): `findModule`, `getOrCreateModule`, `exportSymbol`,
+  `VortexStdLib::resolve`, `has`, and both `call`s. `runHostRoutine` is the `Host` path of
+  `Context::invoke`, the raw-call refusals and their tests are gone, and `:call` runs through
+  `VortexHost::callRoutine`.
+
+The code corrects this document in these places:
+
+- **`importCells` keeps the `d.vars` tail off the module** (§6.9). Every new Vlog variable is linked
+  at the rank's tail, so a query in a context that had imported a module with variables wrote the
+  module's last variable and failed as `PublishedWrite`. The import now links one fresh destination
+  cell after the module's variables.
+- **The list recursion is quadratic in its depth.** `deep/1` over a list 10,000 deep returns `10000`
+  through `Context::query` in about three minutes; the solver's time grows with the square of the
+  depth (the `vprolog` binary before the card: 1,000 deep in 1.1 s, 2,000 in 4.1 s, 4,000 in 18.7
+  s). The test runs 2,000 deep. The cost is the solver's, outside this card.
+- **A user predicate named like a `std:logic` one answers twice.** A query's candidates are
+  `std:logic`'s predicates and the module's, matched by name, so a user `append/3` answers once from
+  each (the binary before the card gives 14 answers for `append(X, Y, [1, 2])`). The tests use
+  `join/2` and `join/3`.
+- **`main` has a shell** (§11.4), and **VLACE exports are `Data`** with a `vlace.constructor`
+  payload for constructors, not closure-ABI callables, and an importing VLACE module is not built
+  (§11.6).
+- **The Stream-port limit does not reach Vicon.** A Vicon generator uses choice points and no stream
+  opcode, so a second instance's generator runs in a scope above an open stream; the stream's own
+  instance refuses as `ActivationOpen`. OAF-17 hit the limit nowhere.
+
+Tests: `vprolog_module_test.cpp`, `vicon_module_test.cpp`, `vlace_module_test.cpp`,
+`vlace_prelude_test.cpp` (now importing `std:fun`), the call-limit tests on the fixture's context,
+and the installer, routine-registry, and benchmark suites moved off `call`.
+
+**Deferred.** Calling a VLACE function through `Context::invoke` (its thunk-passing call on the
+frame and closure ABI) and a `vlace.types` payload the type checker reads are a VLACE card of their
+own (proposed OAF-28). Building a VLACE module that imports another needs the walk to stop at a
+dependency's definitions; that is OAF-23's, with source imports and `ext.linked-calls`. A context
+over a base whose `d.vars` rank ends on a base-resident module's variable would write that variable
+on the first new one; `exportModule` chains variables at the store rank's tail as `importCells` did
+before this card, so the same fix belongs to the base-resident rows of OAF-10's conformance work.
+Vicon module persistence stays a later frontend card (§11.4).
 
 ### OAF-19 to OAF-26 — separate and deferred cards
 

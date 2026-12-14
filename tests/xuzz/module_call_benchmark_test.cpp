@@ -4,7 +4,7 @@
  *        §7.5, §7.10, PR-14, PR-20): what a call costs through a Context
  *        (a scope's choice point, the call's sentinel, the arming of its
  *        budget, the write scan and the call-end steps) against the same
- *        routine run by VortexStdLib::call and by the bare VM.
+ *        routine run by the bare VM.
  *
  * Reports numbers only. §7.5's alternative, a VortexVM::savepoint() for
  * per-call scopes, is its own card (OAF-21) and is decided from these.
@@ -75,11 +75,6 @@ TEST(ModuleCallBenchmarkTest, PerCallCostAgainstTheStdlibAndTheBareVm) {
   });
   ASSERT_TRUE(shared->end(abi::ScopeEnd::Rollback));
 
-  const std::vector<CellValue> raw{std::int64_t{2}, std::int64_t{3}};
-  const double stdlib = perCall(kBatches, kPerBatch, [&] {
-    ASSERT_FALSE(f.stdlib.call(*entry, raw).empty());
-  });
-
   // The bare VM: the actuals already in the wings, one cursor reused.
   const auto inputs = f.stdlib.routineInputs(*entry);
   ASSERT_EQ(inputs.size(), 2U);
@@ -92,9 +87,9 @@ TEST(ModuleCallBenchmarkTest, PerCallCostAgainstTheStdlibAndTheBareVm) {
   });
 
   std::printf("[per-call] scope_per_call_us=%.2f call_in_scope_us=%.2f "
-              "stdlib_call_us=%.2f bare_vm_us=%.2f "
-              "scope_per_call/stdlib=%.1fx call_in_scope/bare=%.1fx\n",
-              scoped, inScope, stdlib, bare, scoped / stdlib, inScope / bare);
+              "bare_vm_us=%.2f scope_per_call/bare=%.1fx "
+              "call_in_scope/bare=%.1fx\n",
+              scoped, inScope, bare, scoped / bare, inScope / bare);
   EXPECT_GT(scoped, 0.0);
 }
 

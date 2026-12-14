@@ -84,6 +84,12 @@ struct InstallerModuleRow {
 /// never identity (§6.1).
 inline constexpr std::string_view kInstallerVersion = "installer/1";
 
+/// Why VortexStdLib::runHostRoutine gave no results.
+enum class HostRoutineRefusal : std::uint8_t {
+  NotAHostRoutine, ///< the cell is no native routine's entry
+  NoResult,        ///< the routine ran and produced nothing
+};
+
 struct LogicSolution {
   std::vector<std::pair<CellRef, CellRef>> bindings;
   std::unordered_map<CellRef, CellRef> varMap;
@@ -142,8 +148,8 @@ enum class RoutineKind : std::uint8_t {
   GoalWhile,
   GoalUntil,
   /// A host's routines (std:ui, std:bridge, installed by VortexHost): the
-  /// host owns the effect, so a raw call only acknowledges. Each carries its
-  /// own label.
+  /// host owns the effect, so running the routine only acknowledges. Each
+  /// carries its own label.
   Acknowledge,
 };
 
@@ -203,7 +209,7 @@ public:
 
   // -- The installer seam (module ABI §7.10) ----------------------------------
   /// Mints an Acknowledge routine's cell under @p label and registers it: a
-  /// host routine whose effect the host owns, so a raw call only
+  /// host routine whose effect the host owns, so running it only
   /// acknowledges. For a host's installer (std:ui, std:bridge, ...).
   CellRef mintAcknowledgement(std::string_view label);
   /// Registers @p entry as a wing routine whose actuals are written to
@@ -235,16 +241,6 @@ public:
   }
   [[nodiscard]] bool ranRoutineInPlace() const noexcept { return ranInPlace_; }
 
-  // -- Spatial Symbol Resolution (import) -------------------------------------
-  /// Resolves "std:<module>/<symbol>" to its entry opcode or "std:<module>" to
-  /// module cell.
-  /// The cell @p path names -- a module ("std:list") or the entry op of one of
-  /// its symbols ("std:list/map") -- or nullopt.
-  [[nodiscard]] std::optional<CellRef> resolve(std::string_view path) const;
-
-  /// Checks whether a module or symbol path exists in the manifold.
-  [[nodiscard]] bool has(std::string_view path) const;
-
   /// Lists all registered module paths (e.g., "std:math", "std:string", ...).
   [[nodiscard]] std::vector<std::string> modules() const;
 
@@ -252,15 +248,16 @@ public:
   [[nodiscard]] std::vector<std::string>
   symbolsInModule(std::string_view modulePath) const;
 
-  // -- Function Invocation Helpers --------------------------------------------
-  /// Calls a standard library routine by path with arguments.
-  std::vector<CellValue> call(std::string_view path,
-                              const std::vector<CellValue> &args);
-
-  /// Calls an opcode or subroutine with arguments, under callCycleBudget().
+  // -- Host routines ----------------------------------------------------------
+  /// Runs the native routine @p entry, the entry of a HostRoutine export
+  /// (§6.6), over @p args: its results, NotAHostRoutine for a cell that is
+  /// no native routine, NoResult when it produced nothing (a failed goal, an
+  /// absent operand). Context::invoke is the caller: a host or a test calls
+  /// a routine through a module Context, which owns budgets and faults.
   /// Throws ReentrancyRefused (FaultKind::Reentrancy through faultOf) while
   /// the VM is executing a step.
-  std::vector<CellValue> call(CellRef fnOp, const std::vector<CellValue> &args);
+  [[nodiscard]] std::expected<std::vector<CellValue>, HostRoutineRefusal>
+  runHostRoutine(CellRef entry, std::span<const CellValue> args);
 
   // -- Module 1: std:memoize --------------------------------------------------
   /// Opt @p op into memoization under @p cacheKey and answer its memo pin.
@@ -291,20 +288,15 @@ public:
   std::optional<CellRef>
   map(CellRef head, DimRef inDim, DimRef outDim,
       gleditor::cpp26::function_ref<CellValue(const CellValue &)> fn);
-  std::optional<CellRef> map(CellRef head, DimRef inDim, DimRef outDim,
-                             CellRef fnOp);
 
   std::optional<CellRef>
   filter(CellRef head, DimRef inDim, DimRef outDim,
          gleditor::cpp26::function_ref<bool(const CellValue &)> pred);
-  std::optional<CellRef> filter(CellRef head, DimRef inDim, DimRef outDim,
-                                CellRef predOp);
 
   CellValue fold(CellRef head, DimRef inDim, CellValue initial,
                  gleditor::cpp26::function_ref<CellValue(const CellValue &,
                                                          const CellValue &)>
                      fn);
-  CellValue fold(CellRef head, DimRef inDim, CellValue initial, CellRef fnOp);
 
   std::optional<CellRef> zip(CellRef headA, CellRef headB, DimRef dimA,
                              DimRef dimB, DimRef outDim);
@@ -455,14 +447,6 @@ public:
   }
   [[nodiscard]] std::size_t logicCycleBudget() const noexcept {
     return logicMaxCycles_;
-  }
-  /// VM cycles one call() of a routine may spend (`vortex.call.max_cycles`).
-  VortexStdLib *setCallCycleBudget(std::uint64_t maxCycles) noexcept {
-    callMaxCycles_ = maxCycles;
-    return this;
-  }
-  [[nodiscard]] std::uint64_t callCycleBudget() const noexcept {
-    return callMaxCycles_;
   }
   /// Condition re-entries one std:goal `while` or `until` loop may make
   /// (`vortex.goal.max_iterations`).
@@ -724,6 +708,10 @@ public:
   importModuleFromStore(const xanadu::Store &srcStore);
 
 private:
+  /// The body of runHostRoutine: what @p routine answers for @p args, empty
+  /// when it produced nothing.
+  [[nodiscard]] std::vector<CellValue>
+  dispatchRoutine(RoutineKind routine, std::span<const CellValue> args);
   /// The texts of the cells on @p from's rank along @p dim, after @p from.
   [[nodiscard]] std::vector<std::string> namesAfter(CellRef from,
                                                     DimRef dim) const;
@@ -769,7 +757,6 @@ private:
   /// Matches VortexVM::run's default so behaviour is unchanged until a caller
   /// (the mesh evaluator's budget.maxCycles) sets it.
   std::size_t logicMaxCycles_{kDefaultLogicCycleBudget};
-  std::uint64_t callMaxCycles_{RuntimeLimits{}.callMaxCycles};
   std::uint64_t goalMaxIterations_{RuntimeLimits{}.goalMaxIterations};
   std::uint32_t moduleMaxClosureCells_{RuntimeLimits{}.moduleMaxClosureCells};
 

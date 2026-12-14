@@ -99,8 +99,10 @@ Lowered<void> lowerDecl(LowerContext &ctx, const Decl &d, SourceLocation loc) {
           return lowerValueDecl(ctx, node, loc); // L2
         else if constexpr (std::is_same_v<T, DataDecl>)
           return lowerDataDecl(ctx, node, loc); // L3
+        else if constexpr (std::is_same_v<T, ImportDecl>)
+          return lowerImport(ctx, node, loc); // L9
         else
-          return {}; // type, import and fixity decls have no run-time effect
+          return {}; // type and fixity decls have no run-time effect
       },
       d);
 }

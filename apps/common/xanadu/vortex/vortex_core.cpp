@@ -176,35 +176,6 @@ DimRef VortexCore::findOrMintDimension(const std::string_view name) {
   return minted ? *minted : mintDimension(name);
 }
 
-std::optional<CellRef>
-VortexCore::findModule(const std::string_view modulePath) const {
-  return zigzag::firstOf(zigzag::rankAfter(arena_, home_, dims().stdlib) |
-                         std::views::filter([&](const CellRef mod) {
-                           return arena_.textOf(mod) == modulePath;
-                         }));
-}
-
-CellRef VortexCore::getOrCreateModule(const std::string_view modulePath) {
-  if (const auto existing = findModule(modulePath)) {
-    return *existing;
-  }
-  const CellRef modCell = arena_.makeCell(modulePath);
-  zigzag::expectWritten(
-      arena_.link(zigzag::rankTail(arena_, home_, dims().stdlib), dims().stdlib,
-                  Posward, modCell));
-  return modCell;
-}
-
-void VortexCore::exportSymbol(const CellRef moduleCell,
-                              const std::string_view symbolName,
-                              const CellRef entryOp) {
-  const CellRef symCell = arena_.makeCell(symbolName);
-  zigzag::expectWritten(arena_.link(symCell, dims().values, Posward, entryOp));
-  zigzag::expectWritten(
-      arena_.link(zigzag::rankTail(arena_, moduleCell, dims().symbols),
-                  dims().symbols, Posward, symCell));
-}
-
 std::optional<CellRef> VortexCore::readLink(const CellRef cell,
                                             const DimRef dim,
                                             const DimVector dir) const {

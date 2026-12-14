@@ -623,16 +623,6 @@ TEST(VQLShapeHoldsOpcodeTest, TheNameTablesKnowIt) {
             "SHAPE_HOLDS");
 }
 
-TEST(VQLShapeHoldsOpcodeTest, RawStdlibCallsRefuseIt) {
-  zigzag::ArenaManifold arena;
-  zigzag::vortex::VortexCore core{arena};
-  zigzag::vortex::VortexVM vm{core};
-  zigzag::vortex::VortexStdLib stdlib{core, vm};
-  const auto opcode = vm.mintOpcode(OpcodeKind::ShapeHolds);
-  EXPECT_THROW(static_cast<void>(stdlib.call(opcode, {})),
-               std::invalid_argument);
-}
-
 TEST(VQLShapeHoldsOpcodeTest, MeshRefusesItAsImpureNamingTheOpcode) {
   namespace mesh = zigzag::vortex::mesh;
   const mesh::VortexProgram program{

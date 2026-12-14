@@ -383,22 +383,6 @@ TEST(VortexCellIntTest, TheDecodeCeilingReachesIntOfCell) {
   EXPECT_TRUE(h.vm.registerProgramOps(std::vector<CellRef>{good}));
 }
 
-TEST(VortexCellIntTest, RawStdlibCallsRefuseBoth) {
-  Harness h;
-  VortexStdLib stdlib{h.core, h.vm};
-  for (const auto kind : {OpcodeKind::CellOfInt, OpcodeKind::IntOfCell}) {
-    const auto opcode = h.vm.mintOpcode(kind);
-    try {
-      static_cast<void>(stdlib.call(opcode, {}));
-      FAIL() << "the raw call was accepted";
-    } catch (const std::invalid_argument &error) {
-      EXPECT_NE(std::string{error.what()}.find("cell-number conversions"),
-                std::string::npos)
-          << error.what();
-    }
-  }
-}
-
 TEST(VortexCellIntTest, TheNameTablesKnowBoth) {
   EXPECT_EQ(zigzag::vortex::opcodeMnemonic(OpcodeKind::CellOfInt),
             "CELL_OF_INT");

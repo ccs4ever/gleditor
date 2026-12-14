@@ -1,9 +1,9 @@
 /**
  * @file vlace_prelude_test.cpp
- * @brief Stage 6 prelude tests: the std:fun prelude (prelude.hpp), prepended
- *        to a program as vlace source and evaluated (§7.4). Type-checking is
- *        off (the Compiler path only evaluates); full prelude typing is a
- *        later increment.
+ * @brief Stage 6 prelude tests: the std:fun prelude (prelude.hpp), imported
+ *        by a program as the module `std:fun` and evaluated (§7.4; module ABI
+ *        §11.6). Type-checking is off (the Compiler path only evaluates);
+ *        full prelude typing is a later increment.
  */
 #include <gtest/gtest.h>
 
@@ -11,16 +11,16 @@
 
 #include "common/xanadu/vlace/compiler.hpp"
 #include "common/xanadu/vlace/parser.hpp"
-#include "common/xanadu/vlace/prelude.hpp"
 #include "common/xanadu/zigzag/arena_manifold.hpp"
 
 namespace {
 
 using namespace xanadu::vlace;
 
-// Prepend the prelude to `src`, parse, evaluate (no type check), deeply render.
+// Import the prelude into `src`, parse, evaluate (no type check), deeply
+// render.
 std::string runWithPrelude(std::string_view src) {
-  const std::string full = std::string(kPrelude) + "\n" + std::string(src);
+  const std::string full = "import \"std:fun\";\n" + std::string(src);
   Parser parser(full);
   auto prog = parser.parseProgram();
   if (!prog) return "ERR:parse:" + prog.error().detail;

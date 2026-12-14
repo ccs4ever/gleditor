@@ -3,23 +3,23 @@
  * @brief The vlace `std:fun` prelude as vlace source
  *        (design/vlace-functional-language.md §7.4).
  *
- * These are the names a fresh program expects in scope without an explicit
- * `import`. Rather than wire each as a C++ native, the prelude is written in
- * vlace itself (value declarations) and prepended to a program before parsing,
- * so the evaluator's existing ADT/case/laziness/letrec/arithmetic machinery is
- * all that runs them -- §7.2's "every std:fun symbol is a routine" realised as
- * surface source for the Stage 6 tree-walker.
+ * Rather than wire each name as a C++ native, the prelude is written in vlace
+ * itself (value declarations), so the evaluator's existing
+ * ADT/case/laziness/letrec/arithmetic machinery is all that runs them. It is
+ * the module `std:fun` (Compiler::installPrelude, module ABI §11.6): a program
+ * names it with `import "std:fun"`, which builds and publishes the module on
+ * the program's core the first time, so it is an explicit dependency, not a
+ * string prepended to the program's source.
  *
  * Only language features already evaluated are used: lambdas, application,
  * `case`, cons/`[]`, tuples, arithmetic, comparison, and top-level recursion
  * (a top-level value decl captures `globals_`, so a definition may call
  * itself and its siblings). Each definition is a single value decl terminated
- * by `;` so the whole block parses as a decl sequence ahead of a program's own
- * declarations and trailing expression.
+ * by `;`, and each is a function: a module exports no lazy value.
  *
  * Full Hindley-Milner typing of the prelude is a later increment; a program
- * that prepends it should evaluate with type-checking off (the compiler path),
- * which is why the prelude is a Compiler input rather than a Driver one.
+ * that imports it evaluates with type-checking off (the compiler path), which
+ * is why the prelude is a Compiler input rather than a Driver one.
  */
 #ifndef COMMON_XANADU_VLACE_PRELUDE_HPP
 #define COMMON_XANADU_VLACE_PRELUDE_HPP
@@ -28,8 +28,7 @@
 
 namespace xanadu::vlace {
 
-/// The prelude, as vlace declarations. Prepend to a program's source (before
-/// its own decls and trailing expression) and parse the whole.
+/// The prelude, as vlace declarations: the source of the module `std:fun`.
 inline constexpr std::string_view kPrelude = R"VLACE(
 id x = x ;
 const x y = x ;

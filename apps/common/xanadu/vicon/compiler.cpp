@@ -24,6 +24,8 @@
 #include <variant>
 
 #include "common/xanadu/vicon/parser.hpp"
+#include "common/xanadu/vortex/module_descriptor.hpp"
+#include "common/xanadu/vortex/module_loader.hpp"
 #include "gleditor/logging.hpp"
 
 namespace xanadu::vicon {
@@ -160,7 +162,9 @@ Compiler::Compiler(zigzag::vortex::VortexCore &core)
 // -- Emission helpers ---------------------------------------------------------
 
 CellRef Compiler::mintOp(OpcodeKind kind, std::string_view label) {
-  return vm_.mintOpcode(kind, label);
+  const CellRef op = vm_.mintOpcode(kind, label);
+  minted_.push_back(op);
+  return op;
 }
 
 CellRef Compiler::mintScalar(std::int64_t v) {
@@ -881,6 +885,87 @@ std::expected<CellRef, CompileFailure> Compiler::emitCall(const ECall &c) {
   return chain;
 }
 
+CellRef Compiler::emitExportStub(const ProcDecl &decl) {
+  // The top-level call `p(a1, ..., an)` with each argument already in its
+  // cell: the ABI writes the actuals onto the shell's input wings, the Binds
+  // name them for the body, and the call's produce continuation copies the
+  // result to the program's result cell and suspends at VICON_HALT.
+  const CellRef retCont = emitProduce(procResultCells_[decl.name]);
+  const CellRef callGo  = mintOp(OpcodeKind::Call, "VICON_CALL_GO");
+  core_.bindInput(callGo, procTargets_[decl.name]);
+  spin(callGo, retCont);
+  const CellRef shell = mintOp(OpcodeKind::Nop, "VICON_EXPORT");
+  std::vector<CellRef> actuals;
+  actuals.reserve(decl.params.size());
+  for (std::size_t i = 0; i < decl.params.size(); ++i) {
+    actuals.push_back(core_.arena().makeCell());
+    core_.bindInput(shell, actuals.back());
+  }
+  CellRef tail = callGo;
+  for (std::size_t i = decl.params.size(); i-- > 0;) {
+    const CellRef bind = mintOp(OpcodeKind::Bind, "VICON_CALL_ARG");
+    core_.bindInput(bind, core_.arena().makeCell(decl.params[i]));
+    core_.bindInput(bind, actuals[i]);
+    spin(bind, tail);
+    tail = bind;
+  }
+  spin(shell, tail);
+  return shell;
+}
+
+zigzag::vortex::abi::Result<zigzag::vortex::abi::ModuleBuilder>
+Compiler::moduleOf(const CompiledProgram &program, std::string path,
+                   std::string versionLabel) {
+  namespace abi = zigzag::vortex::abi;
+  if (program.exports.empty())
+    return std::unexpected(abi::fault(
+        zigzag::vortex::FaultKind::InvalidState,
+        "the program was compiled without withExports(), so it has no stubs"));
+  auto made = abi::ModuleBuilder::create(core_, std::move(path),
+                                         std::move(versionLabel));
+  if (!made) return std::unexpected(std::move(made.error()));
+  for (const CellRef op : program.ops)
+    if (auto added = made->addOp(op); !added)
+      return std::unexpected(std::move(added.error()));
+  const auto halt = made->addDefinition(program.haltOp);
+  if (!halt) return std::unexpected(std::move(halt.error()));
+  const auto out = made->addDefinition(program.resultCell);
+  if (!out) return std::unexpected(std::move(out.error()));
+  for (const auto &stub : program.exports) {
+    auto def = made->addDefinition(stub.entry);
+    if (!def) return std::unexpected(std::move(def.error()));
+    // Every Vicon expression yields zero or more results, so every export is
+    // a Generator; a resume fails into the procedure's choice points.
+    abi::RoutineDescriptor routine{
+        .convention   = abi::CallConvention::WingRoutine,
+        .parameters   = std::vector<abi::FormalParameter>(stub.arity),
+        .results      = {abi::ResultPort{}},
+        .captures     = {},
+        .namedActuals = abi::NamedActuals::Refuse,
+        .yield        = abi::YieldPoint{.haltOp = *halt, .outCell = *out}};
+    if (auto added = made->addExport({.key        = stub.name,
+                                      .kind       = abi::SymbolKind::Generator,
+                                      .definition = *def,
+                                      .routine    = std::move(routine)});
+        !added)
+      return std::unexpected(std::move(added.error()));
+  }
+  // std:goal is an ordinary dependency (§11.4): the generation this
+  // compiler's stdlib installed, by its exact id.
+  const auto dims = abi::findModuleDimensions(core_);
+  const auto goal =
+      dims ? abi::findModuleByPath(core_, "std:goal") : std::nullopt;
+  const auto id =
+      goal ? abi::recordedModuleId(core_, *dims, *goal) : std::nullopt;
+  if (!id)
+    return std::unexpected(abi::fault(
+        zigzag::vortex::FaultKind::MissingModule,
+        "a Vicon module depends on std:goal, which this core lacks"));
+  if (auto added = made->addDependency(*id, {}); !added)
+    return std::unexpected(std::move(added.error()));
+  return made;
+}
+
 // -- Program assembly
 // -----------------------------------------------------------
 
@@ -893,6 +978,7 @@ Compiler::compile(const Program &program) {
                 recursive->second);
   }
 
+  minted_.clear();
   // Per-program plumbing.
   Plumbing p{};
   p.resultCell  = core_.arena().makeCell();
@@ -950,9 +1036,23 @@ Compiler::compile(const Program &program) {
                       .resultCell = plumbing().resultCell,
                       .haltOp     = plumbing().haltOp,
                       .failOp     = plumbing().failOp,
-                      .procedures = {}};
+                      .procedures = {},
+                      .exports    = {},
+                      .ops        = {}};
   for (const auto &decl : program.procedures) {
     out.procedures.emplace_back(decl.name, procEntries_[decl.name]);
+  }
+  if (exports_) {
+    // `main` enters the program through a shell with no input wings, so no
+    // actual can land on an operand of the program's first op.
+    const CellRef mainShell = mintOp(OpcodeKind::Nop, "VICON_EXPORT");
+    spin(mainShell, *entry);
+    out.exports.push_back({.name = "main", .entry = mainShell, .arity = 0});
+    for (const auto &decl : program.procedures)
+      out.exports.push_back({.name  = decl.name,
+                             .entry = emitExportStub(decl),
+                             .arity = decl.params.size()});
+    out.ops = minted_;
   }
   GLEDITOR_LOG_DEBUG("vicon.compile", "compiled entry={} halt={}",
                      static_cast<long long>(out.entry),

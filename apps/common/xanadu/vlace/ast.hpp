@@ -267,6 +267,8 @@ enum class CompileError : std::uint8_t {
   ArithFault,
   /// Appended: a run-time argument the operation refuses (an empty name).
   InvalidArgument,
+  /// Appended: a declaration a module cannot export (a lazy value).
+  NotExportable,
 };
 
 [[nodiscard]] std::string_view compileErrorName(CompileError err) noexcept;

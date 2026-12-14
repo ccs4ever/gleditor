@@ -62,8 +62,8 @@ struct SymbolEntry {
 };
 
 /// Every symbol of every module, narrowed by the given names. Walks the
-/// module rank off home and each module's d.symbols rank directly: going
-/// through VortexStdLib::resolve would join the two names and split them again.
+/// module rank off home and each module's d.symbols rank directly, so the
+/// two names are never joined into one path and split again.
 std::vector<SymbolEntry>
 symbolEntries(VortexCore &core, const std::optional<std::string> &module,
               const std::optional<std::string> &symbol) {

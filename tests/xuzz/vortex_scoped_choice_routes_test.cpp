@@ -124,7 +124,7 @@ TEST(VortexScopedChoiceRoutesTest, CrossCursorAndUnclosedScopeRefuse) {
 }
 
 TEST(VortexScopedChoiceRoutesTest, UnsupportedRoutesRefuseBeforeWrites) {
-  for (int mode = 0; mode < 5; ++mode) {
+  for (int mode = 0; mode < 4; ++mode) {
     Harness h;
     const auto output   = h.arena.makeScalarCell(std::int64_t{99});
     const auto target   = h.op(OpcodeKind::Halt);
@@ -149,14 +149,9 @@ TEST(VortexScopedChoiceRoutesTest, UnsupportedRoutesRefuseBeforeWrites) {
       h.core.attachPipeline(h.core.inputsOf(ordinary).front(), scoped);
       entry = ordinary;
     }
-    if (mode == 4) {
-      VortexStdLib stdlib(h.core, h.vm);
-      EXPECT_THROW(stdlib.call(scoped, {}), std::invalid_argument);
-    } else {
-      const auto cursor = h.vm.spawnCursor(entry);
-      EXPECT_FALSE(h.vm.step(cursor).success) << mode;
-      EXPECT_EQ(h.vm.getCursorOpcode(cursor), entry);
-    }
+    const auto cursor = h.vm.spawnCursor(entry);
+    EXPECT_FALSE(h.vm.step(cursor).success) << mode;
+    EXPECT_EQ(h.vm.getCursorOpcode(cursor), entry);
     EXPECT_EQ(h.arena.asInt64(output), 99);
     EXPECT_EQ(h.vm.choiceDepth(), 0u);
     EXPECT_EQ(h.arena.outstandingMarks(), 0u);

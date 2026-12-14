@@ -500,16 +500,6 @@ TEST(VQLPathValueOpcodeTest, TheNameTablesKnowIt) {
             "APPLY_PATH");
 }
 
-TEST(VQLPathValueOpcodeTest, RawStdlibCallsRefuseIt) {
-  zigzag::ArenaManifold arena;
-  zigzag::vortex::VortexCore core{arena};
-  zigzag::vortex::VortexVM vm{core};
-  zigzag::vortex::VortexStdLib stdlib{core, vm};
-  const auto opcode = vm.mintOpcode(OpcodeKind::ApplyPath);
-  EXPECT_THROW(static_cast<void>(stdlib.call(opcode, {})),
-               std::invalid_argument);
-}
-
 // The classification and its reason: ApplyPath reads the evaluating session's
 // arena by a cell number, so the same sealed bytes would name another cell
 // elsewhere; a run-time path handle has no sealed form until V6.

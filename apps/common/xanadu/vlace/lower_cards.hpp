@@ -141,6 +141,15 @@ lowerValueDecl(LowerContext &ctx, const ValueDecl &d, SourceLocation loc);
 [[nodiscard]] std::optional<Lowered<Operand>>
 lookupTopLevel(LowerContext &ctx, std::string_view name, SourceLocation loc);
 
+/// The global thunk cell of the top-level function @p name, built if it was
+/// not yet: what a module exports for it. A value declaration is refused as
+/// NotExportable: its thunk is a live one its first force writes.
+[[nodiscard]] Lowered<zigzag::CellRef>
+exportTopLevel(LowerContext &ctx, std::string_view name, SourceLocation loc);
+/// Binds @p name to @p thunk, an exported global of another module, as a
+/// built top-level: a use forces it like any global.
+void bindTopLevel(LowerContext &ctx, std::string name, zigzag::CellRef thunk);
+
 /// A variable bound outside the frame being lowered (`hit.frameDepth > 0`).
 /// Records the capture with ctx.addCapture and returns the register the
 /// capturing frame reads it from. Called by L1's lowerVar.
@@ -297,6 +306,23 @@ lowerEffectBuiltin(LowerContext &ctx, std::string_view name,
 [[nodiscard]] std::optional<Lowered<Operand>>
 performEffectLeaf(IoRunContext &run, std::string_view tag,
                   std::span<const Operand> args, SourceLocation loc);
+
+// =============================================================================
+// L9: modules, imports and the prelude (lower_modules.cpp)
+// =============================================================================
+
+/// The path of the prelude module (§7.4 of the vlace design), built from
+/// kPrelude the first time a program imports it.
+inline constexpr std::string_view preludePath = "std:fun";
+
+/// An `import` on the module resolver (module ABI §11.6): the module at the
+/// path, by the exact resolver, and each export by its whole key. A plain
+/// import binds every export, `as C` binds `C.name`, a selective import only
+/// the names it lists. A data-constructor export declares its constructor,
+/// unqualified. UnknownModule for a path no module has, UnboundIdentifier
+/// for a selected name the module does not export.
+[[nodiscard]] Lowered<void> lowerImport(LowerContext &ctx, const ImportDecl &d,
+                                        SourceLocation loc);
 
 } // namespace xanadu::vlace::lower
 

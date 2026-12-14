@@ -189,6 +189,14 @@ importFrom(VortexCore &destination, const Source &source,
       varsTail = from;
     }
   }
+  // Vlog appends every new variable at the rank's tail, and a link onto a
+  // published cell is a write to it (§6.4), so the tail is left on a cell of
+  // the destination's own, never on one of the module's variables.
+  if (varsTail) {
+    const DimRef vars = destination.dims().vars;
+    zigzag::expectWritten(
+        arena.link(*varsTail, vars, DimVector::POS, arena.makeCell()));
+  }
 
   // A module is recognised by what hangs from it: a cell on the source's
   // d.stdlib rank, or the head of a d.symbols rank. Rank order first.

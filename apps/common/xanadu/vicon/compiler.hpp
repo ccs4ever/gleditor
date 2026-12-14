@@ -33,6 +33,7 @@
 #include <vector>
 
 #include "common/xanadu/vicon/ast.hpp"
+#include "common/xanadu/vortex/module_builder.hpp"
 #include "common/xanadu/vortex/vortex_core.hpp"
 #include "common/xanadu/vortex/vortex_stdlib.hpp"
 #include "common/xanadu/vortex/vortex_vm.hpp"
@@ -49,6 +50,16 @@ struct CompiledProgram {
   zigzag::CellRef haltOp;     ///< the shared suspension point
   zigzag::CellRef failOp;     ///< shared `#Fail` for resume()
   std::vector<std::pair<std::string, zigzag::CellRef>> procedures;
+  /// Filled only by a compiler built withExports(): the export of `main` and
+  /// one stub per procedure, and every instruction the program minted (the
+  /// module's op enumeration).
+  struct ExportStub {
+    std::string name;
+    zigzag::CellRef entry; ///< a Nop shell whose input wings are the actuals
+    std::size_t arity;
+  };
+  std::vector<ExportStub> exports;
+  std::vector<zigzag::CellRef> ops;
 };
 
 /// Why a source expression could not be compiled — named, so a REPL can say
@@ -92,6 +103,20 @@ public:
     scanSubject_ = subject;
     return this;
   }
+  /// compile() also emits the export stubs of module ABI §11.4 and records
+  /// the op enumeration, for moduleOf().
+  Compiler *withExports(const bool exports = true) noexcept {
+    exports_ = exports;
+    return this;
+  }
+
+  /// @p program, compiled withExports(), as a module (module ABI §11.4):
+  /// `main` and each procedure a wing-bound Generator whose yield point is
+  /// the program's `VICON_HALT` and result cell, with std:goal as a
+  /// dependency. Unbuilt: the caller finishes it into a Context.
+  [[nodiscard]] zigzag::vortex::abi::Result<zigzag::vortex::abi::ModuleBuilder>
+  moduleOf(const CompiledProgram &program, std::string path,
+           std::string versionLabel);
 
   [[nodiscard]] zigzag::vortex::VortexCore &core() noexcept { return core_; }
   [[nodiscard]] zigzag::vortex::VortexVM &vm() noexcept { return vm_; }
@@ -170,6 +195,9 @@ private:
   /// into scratch and fall through to the next; the last produces outward.
   std::expected<zigzag::CellRef, CompileFailure>
   emitSequence(const std::vector<ExprPtr> &exprs);
+  /// The export stub of procedure @p decl: `p(a1, ..., an)` at top level
+  /// over a Nop shell whose input wings are the actual cells (§11.4).
+  zigzag::CellRef emitExportStub(const ProcDecl &decl);
   /// Guard @p alt with every active `e \ n` kill flag: returns @p alt when
   /// no limit is being emitted, else the head of a `Branch kill -> KILL`
   /// chain falling through to @p alt (design's poisoned-resume idiom).
@@ -180,6 +208,9 @@ private:
   zigzag::vortex::VortexStdLib stdlib_;
   std::vector<LoopContext> loopStack_;
   std::optional<zigzag::CellRef> scanSubject_;
+  bool exports_{false};
+  /// Every op mintOp() made since compile() began, for the op enumeration.
+  std::vector<zigzag::CellRef> minted_;
   std::optional<Plumbing> plumbing_;
   /// The result cell of the procedure body being emitted; absent at top level,
   /// which is also how `return` tells the two apart. A call site's Call pushes

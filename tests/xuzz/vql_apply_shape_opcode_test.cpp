@@ -771,16 +771,6 @@ TEST(VQLApplyShapeTablesTest, TheNameTablesKnowItOnce) {
               zigzag::vortex::opcodeMnemonic(OpcodeKind::ApplyShape));
 }
 
-TEST(VQLApplyShapeTablesTest, RawStdlibCallsRefuseIt) {
-  zigzag::ArenaManifold arena;
-  zigzag::vortex::VortexCore core{arena};
-  zigzag::vortex::VortexVM vm{core};
-  zigzag::vortex::VortexStdLib stdlib{core, vm};
-  const auto opcode = vm.mintOpcode(OpcodeKind::ApplyShape);
-  EXPECT_THROW(static_cast<void>(stdlib.call(opcode, {})),
-               std::invalid_argument);
-}
-
 TEST(VQLApplyShapeTablesTest, MeshRefusesItAsImpureNamingTheOpcode) {
   namespace mesh = zigzag::vortex::mesh;
   const mesh::VortexProgram program{

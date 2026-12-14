@@ -275,11 +275,11 @@ public:
   // -- The reflect family (§6.1/§6.7) --------------------------------------
 
   /// `module_named(path)`: the module cell carrying @p path verbatim on the
-  /// program root's `+d.stdlib` rank (the `findModule` shape), or absent.
+  /// program root's `+d.stdlib` rank, the first by rank order, or absent.
   [[nodiscard]] std::optional<CellRef> moduleNamed(std::string_view path) const;
 
   /// `symbol_named(owner, name)`: the `d.symbols` symbol cell on the module
-  /// @p owner names whose content is @p name verbatim (the `exportSymbol`
+  /// @p owner names whose content is @p name verbatim (a module symbol's
   /// shape — the name lives as cell content, not a `+d.name` edge).
   [[nodiscard]] std::optional<CellRef> symbolNamed(std::string_view owner,
                                                    std::string_view name) const;

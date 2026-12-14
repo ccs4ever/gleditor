@@ -162,7 +162,7 @@ template <typename... Forms>
 }
 
 /// Opcodes the VM dispatches and refuses as a group (as a condition, in a
-/// parameter pipeline, from a raw stdlib call). A row is Plain unless a group
+/// parameter pipeline). A row is Plain unless a group
 /// below names it.
 enum class Family : std::uint8_t {
   Plain,
@@ -333,8 +333,6 @@ struct OpcodeInfo {
   /// that did are captured with the shape or path their handle operand is
   /// (section 24 of vortex-export-relocation.md).
   std::optional<std::string_view> captureRefusal;
-  /// Set exactly when a raw stdlib call refuses the opcode.
-  std::optional<std::string_view> rawCallRefusal;
 
   /// False only when export refuses every use of the row. A row refused only
   /// for a constant `computedOperand` is exportable in the form its computed
@@ -392,30 +390,12 @@ inline constexpr std::string_view kMeshProjectTopology =
     "Vortex mesh does not support ProjectTopology: it mints cells on every "
     "run";
 
-inline constexpr std::string_view kRawFrameOrClosure =
-    "stdlib raw calls do not support frame or closure opcodes";
-inline constexpr std::string_view kRawGuards =
-    "stdlib raw calls do not support runtime contract guards/groups";
-inline constexpr std::string_view kRawFieldProbe =
-    "stdlib raw calls do not support named field probes";
-inline constexpr std::string_view kRawLinkProbe =
-    "stdlib raw calls do not support shape link probes";
 inline constexpr std::string_view kMeshJumpIndirect =
     "Vortex mesh does not support JumpIndirect: a reference cell is a cell of "
     "the evaluating arena and has no sealed form";
-inline constexpr std::string_view kRawCellNumber =
-    "stdlib raw calls do not support cell-number conversions";
 inline constexpr std::string_view kMeshCellReference =
     "Vortex mesh does not support reference cells: a reference is a cell of "
     "the evaluating arena and has no sealed form";
-inline constexpr std::string_view kRawCellReference =
-    "stdlib raw calls do not support cell-reference operands";
-inline constexpr std::string_view kRawMaskMutation =
-    "stdlib raw calls do not support shape projection mutations";
-inline constexpr std::string_view kRawScopedChoice =
-    "stdlib raw calls do not support scoped choices";
-inline constexpr std::string_view kRawScalarLeaf =
-    "stdlib raw calls do not support scalar-leaf reference-slot operands";
 
 // Raised to an error here so the completeness check holds whatever the
 // project's warning flags are: a missing case is a compile error, not a
@@ -1024,8 +1004,7 @@ describe(const OpcodeKind kind) noexcept {
                       .out            = atLeast(0),
                       .family         = Family::Frame,
                       .frameCondition = true,
-                      .meshRefusal    = kMeshFrames,
-                      .rawCallRefusal = kRawFrameOrClosure};
+                      .meshRefusal    = kMeshFrames};
   case OpcodeKind::ReturnFrame: // 63
     return OpcodeInfo{.kind           = OpcodeKind::ReturnFrame,
                       .identifier     = "ReturnFrame",
@@ -1034,26 +1013,23 @@ describe(const OpcodeKind kind) noexcept {
                       .out            = atLeast(0),
                       .family         = Family::Frame,
                       .frameCondition = true,
-                      .meshRefusal    = kMeshFrames,
-                      .rawCallRefusal = kRawFrameOrClosure};
+                      .meshRefusal    = kMeshFrames};
   case OpcodeKind::ScalarToText: // 64
-    return OpcodeInfo{.kind           = OpcodeKind::ScalarToText,
-                      .identifier     = "ScalarToText",
-                      .name           = "SCALAR_TO_TEXT",
-                      .in             = exactly(1),
-                      .out            = exactly(1),
-                      .family         = Family::ScalarLeaf,
-                      .meshRunnable   = true,
-                      .rawCallRefusal = kRawScalarLeaf};
+    return OpcodeInfo{.kind         = OpcodeKind::ScalarToText,
+                      .identifier   = "ScalarToText",
+                      .name         = "SCALAR_TO_TEXT",
+                      .in           = exactly(1),
+                      .out          = exactly(1),
+                      .family       = Family::ScalarLeaf,
+                      .meshRunnable = true};
   case OpcodeKind::VqlAdd: // 65
-    return OpcodeInfo{.kind           = OpcodeKind::VqlAdd,
-                      .identifier     = "VqlAdd",
-                      .name           = "VQL_ADD",
-                      .in             = exactly(2),
-                      .out            = exactly(1),
-                      .family         = Family::ScalarLeaf,
-                      .meshRunnable   = true,
-                      .rawCallRefusal = kRawScalarLeaf};
+    return OpcodeInfo{.kind         = OpcodeKind::VqlAdd,
+                      .identifier   = "VqlAdd",
+                      .name         = "VQL_ADD",
+                      .in           = exactly(2),
+                      .out          = exactly(1),
+                      .family       = Family::ScalarLeaf,
+                      .meshRunnable = true};
   case OpcodeKind::BoxScalar: // 66
     return OpcodeInfo{.kind               = OpcodeKind::BoxScalar,
                       .identifier         = "BoxScalar",
@@ -1063,8 +1039,7 @@ describe(const OpcodeKind kind) noexcept {
                       .family             = Family::ScalarLeaf,
                       .meshRunnable       = true,
                       .outputPublication  = OutputPublication::AtomicReference,
-                      .publishesReference = true,
-                      .rawCallRefusal     = kRawScalarLeaf};
+                      .publishesReference = true};
   case OpcodeKind::ScopedChoice: // 67
     return OpcodeInfo{.kind               = OpcodeKind::ScopedChoice,
                       .identifier         = "ScopedChoice",
@@ -1073,8 +1048,7 @@ describe(const OpcodeKind kind) noexcept {
                       .out                = exactly(0),
                       .rawOperandSnapshot = true,
                       .controlTarget =
-                          ControlTarget{.operand = 0, .transfers = false},
-                      .rawCallRefusal = kRawScopedChoice};
+                          ControlTarget{.operand = 0, .transfers = false}};
   case OpcodeKind::ProbeNamedLink: // 68
     return OpcodeInfo{.kind               = OpcodeKind::ProbeNamedLink,
                       .identifier         = "ProbeNamedLink",
@@ -1083,71 +1057,63 @@ describe(const OpcodeKind kind) noexcept {
                       .out                = exactly(1),
                       .family             = Family::Probe,
                       .outputPublication  = OutputPublication::Executor,
-                      .transactionalProbe = true,
-                      .rawCallRefusal     = kRawFieldProbe};
+                      .transactionalProbe = true};
   case OpcodeKind::PushGuard: // 69
-    return OpcodeInfo{.kind           = OpcodeKind::PushGuard,
-                      .identifier     = "PushGuard",
-                      .name           = "PUSH_GUARD",
-                      .in             = atLeast(2),
-                      .out            = exactly(1),
-                      .family         = Family::Guard,
-                      .meshRefusal    = kMeshGuards,
-                      .rawCallRefusal = kRawGuards};
+    return OpcodeInfo{.kind        = OpcodeKind::PushGuard,
+                      .identifier  = "PushGuard",
+                      .name        = "PUSH_GUARD",
+                      .in          = atLeast(2),
+                      .out         = exactly(1),
+                      .family      = Family::Guard,
+                      .meshRefusal = kMeshGuards};
   case OpcodeKind::PopGuard: // 70
-    return OpcodeInfo{.kind           = OpcodeKind::PopGuard,
-                      .identifier     = "PopGuard",
-                      .name           = "POP_GUARD",
-                      .in             = exactly(1),
-                      .out            = exactly(0),
-                      .family         = Family::Guard,
-                      .meshRefusal    = kMeshGuards,
-                      .rawCallRefusal = kRawGuards};
+    return OpcodeInfo{.kind        = OpcodeKind::PopGuard,
+                      .identifier  = "PopGuard",
+                      .name        = "POP_GUARD",
+                      .in          = exactly(1),
+                      .out         = exactly(0),
+                      .family      = Family::Guard,
+                      .meshRefusal = kMeshGuards};
   case OpcodeKind::CheckGuards: // 71
-    return OpcodeInfo{.kind           = OpcodeKind::CheckGuards,
-                      .identifier     = "CheckGuards",
-                      .name           = "CHECK_GUARDS",
-                      .in             = exactly(0),
-                      .out            = exactly(0),
-                      .family         = Family::Guard,
-                      .meshRefusal    = kMeshGuards,
-                      .rawCallRefusal = kRawGuards};
+    return OpcodeInfo{.kind        = OpcodeKind::CheckGuards,
+                      .identifier  = "CheckGuards",
+                      .name        = "CHECK_GUARDS",
+                      .in          = exactly(0),
+                      .out         = exactly(0),
+                      .family      = Family::Guard,
+                      .meshRefusal = kMeshGuards};
   case OpcodeKind::OpenGuardScope: // 72
-    return OpcodeInfo{.kind           = OpcodeKind::OpenGuardScope,
-                      .identifier     = "OpenGuardScope",
-                      .name           = "OPEN_GUARD_SCOPE",
-                      .in             = exactly(0),
-                      .out            = exactly(1),
-                      .family         = Family::Scope,
-                      .meshRefusal    = kMeshGuards,
-                      .rawCallRefusal = kRawGuards};
+    return OpcodeInfo{.kind        = OpcodeKind::OpenGuardScope,
+                      .identifier  = "OpenGuardScope",
+                      .name        = "OPEN_GUARD_SCOPE",
+                      .in          = exactly(0),
+                      .out         = exactly(1),
+                      .family      = Family::Scope,
+                      .meshRefusal = kMeshGuards};
   case OpcodeKind::CloseGuardScope: // 73
-    return OpcodeInfo{.kind           = OpcodeKind::CloseGuardScope,
-                      .identifier     = "CloseGuardScope",
-                      .name           = "CLOSE_GUARD_SCOPE",
-                      .in             = exactly(1),
-                      .out            = exactly(0),
-                      .family         = Family::Scope,
-                      .meshRefusal    = kMeshGuards,
-                      .rawCallRefusal = kRawGuards};
+    return OpcodeInfo{.kind        = OpcodeKind::CloseGuardScope,
+                      .identifier  = "CloseGuardScope",
+                      .name        = "CLOSE_GUARD_SCOPE",
+                      .in          = exactly(1),
+                      .out         = exactly(0),
+                      .family      = Family::Scope,
+                      .meshRefusal = kMeshGuards};
   case OpcodeKind::BeginMutationGroup: // 74
-    return OpcodeInfo{.kind           = OpcodeKind::BeginMutationGroup,
-                      .identifier     = "BeginMutationGroup",
-                      .name           = "BEGIN_MUTATION_GROUP",
-                      .in             = exactly(0),
-                      .out            = exactly(1),
-                      .family         = Family::Scope,
-                      .meshRefusal    = kMeshGuards,
-                      .rawCallRefusal = kRawGuards};
+    return OpcodeInfo{.kind        = OpcodeKind::BeginMutationGroup,
+                      .identifier  = "BeginMutationGroup",
+                      .name        = "BEGIN_MUTATION_GROUP",
+                      .in          = exactly(0),
+                      .out         = exactly(1),
+                      .family      = Family::Scope,
+                      .meshRefusal = kMeshGuards};
   case OpcodeKind::EndMutationGroup: // 75
-    return OpcodeInfo{.kind           = OpcodeKind::EndMutationGroup,
-                      .identifier     = "EndMutationGroup",
-                      .name           = "END_MUTATION_GROUP",
-                      .in             = exactly(1),
-                      .out            = exactly(0),
-                      .family         = Family::Scope,
-                      .meshRefusal    = kMeshGuards,
-                      .rawCallRefusal = kRawGuards};
+    return OpcodeInfo{.kind        = OpcodeKind::EndMutationGroup,
+                      .identifier  = "EndMutationGroup",
+                      .name        = "END_MUTATION_GROUP",
+                      .in          = exactly(1),
+                      .out         = exactly(0),
+                      .family      = Family::Scope,
+                      .meshRefusal = kMeshGuards};
   case OpcodeKind::MaskLinks: // 76
     return OpcodeInfo{.kind                  = OpcodeKind::MaskLinks,
                       .identifier            = "MaskLinks",
@@ -1158,35 +1124,31 @@ describe(const OpcodeKind kind) noexcept {
                       .outputPublication     = OutputPublication::Executor,
                       .sourceMutatingFrom    = 0,
                       .meshRefusal           = kMeshMaskLinks,
-                      .groupDimensionOperand = 0,
-                      .rawCallRefusal        = kRawMaskMutation};
+                      .groupDimensionOperand = 0};
   case OpcodeKind::CreateClosure: // 77
-    return OpcodeInfo{.kind           = OpcodeKind::CreateClosure,
-                      .identifier     = "CreateClosure",
-                      .name           = "CREATE_CLOSURE",
-                      .in             = atLeast(1),
-                      .out            = exactly(1),
-                      .family         = Family::Closure,
-                      .meshRefusal    = kMeshClosures,
-                      .rawCallRefusal = kRawFrameOrClosure};
+    return OpcodeInfo{.kind        = OpcodeKind::CreateClosure,
+                      .identifier  = "CreateClosure",
+                      .name        = "CREATE_CLOSURE",
+                      .in          = atLeast(1),
+                      .out         = exactly(1),
+                      .family      = Family::Closure,
+                      .meshRefusal = kMeshClosures};
   case OpcodeKind::ApplyClosure: // 78
-    return OpcodeInfo{.kind           = OpcodeKind::ApplyClosure,
-                      .identifier     = "ApplyClosure",
-                      .name           = "APPLY_CLOSURE",
-                      .in             = atLeast(0),
-                      .out            = atLeast(0),
-                      .family         = Family::Closure,
-                      .meshRefusal    = kMeshClosures,
-                      .rawCallRefusal = kRawFrameOrClosure};
+    return OpcodeInfo{.kind        = OpcodeKind::ApplyClosure,
+                      .identifier  = "ApplyClosure",
+                      .name        = "APPLY_CLOSURE",
+                      .in          = atLeast(0),
+                      .out         = atLeast(0),
+                      .family      = Family::Closure,
+                      .meshRefusal = kMeshClosures};
   case OpcodeKind::RestoreBindings: // 79
-    return OpcodeInfo{.kind           = OpcodeKind::RestoreBindings,
-                      .identifier     = "RestoreBindings",
-                      .name           = "RESTORE_BINDINGS",
-                      .in             = atLeast(0),
-                      .out            = atLeast(0),
-                      .family         = Family::Closure,
-                      .meshRefusal    = kMeshClosures,
-                      .rawCallRefusal = kRawFrameOrClosure};
+    return OpcodeInfo{.kind        = OpcodeKind::RestoreBindings,
+                      .identifier  = "RestoreBindings",
+                      .name        = "RESTORE_BINDINGS",
+                      .in          = atLeast(0),
+                      .out         = atLeast(0),
+                      .family      = Family::Closure,
+                      .meshRefusal = kMeshClosures};
   case OpcodeKind::CurrentTimestamp: // 80
     return OpcodeInfo{.kind       = OpcodeKind::CurrentTimestamp,
                       .identifier = "CurrentTimestamp",
@@ -1308,14 +1270,13 @@ describe(const OpcodeKind kind) noexcept {
                       .out        = exactly(1),
                       .stream     = true};
   case OpcodeKind::CheckClosureCall: // 92
-    return OpcodeInfo{.kind           = OpcodeKind::CheckClosureCall,
-                      .identifier     = "CheckClosureCall",
-                      .name           = "CHECK_CLOSURE_CALL",
-                      .in             = atLeast(3),
-                      .out            = exactly(1),
-                      .family         = Family::Closure,
-                      .meshRefusal    = kMeshClosures,
-                      .rawCallRefusal = kRawFrameOrClosure};
+    return OpcodeInfo{.kind        = OpcodeKind::CheckClosureCall,
+                      .identifier  = "CheckClosureCall",
+                      .name        = "CHECK_CLOSURE_CALL",
+                      .in          = atLeast(3),
+                      .out         = exactly(1),
+                      .family      = Family::Closure,
+                      .meshRefusal = kMeshClosures};
   case OpcodeKind::GroupBegin: // 93
     return OpcodeInfo{.kind           = OpcodeKind::GroupBegin,
                       .identifier     = "GroupBegin",
@@ -1324,8 +1285,7 @@ describe(const OpcodeKind kind) noexcept {
                       .out            = exactly(1),
                       .stream         = true,
                       .frameCondition = true,
-                      .meshRefusal    = kMeshFrames,
-                      .rawCallRefusal = kRawFrameOrClosure};
+                      .meshRefusal    = kMeshFrames};
   case OpcodeKind::GroupNext: // 94
     return OpcodeInfo{.kind           = OpcodeKind::GroupNext,
                       .identifier     = "GroupNext",
@@ -1334,8 +1294,7 @@ describe(const OpcodeKind kind) noexcept {
                       .out            = exactly(2),
                       .stream         = true,
                       .frameCondition = true,
-                      .meshRefusal    = kMeshFrames,
-                      .rawCallRefusal = kRawFrameOrClosure};
+                      .meshRefusal    = kMeshFrames};
   case OpcodeKind::ProjectTopology: // 95
     return OpcodeInfo{.kind                  = OpcodeKind::ProjectTopology,
                       .identifier            = "ProjectTopology",
@@ -1353,8 +1312,7 @@ describe(const OpcodeKind kind) noexcept {
                       .out                   = exactly(1),
                       .family                = Family::Probe,
                       .meshRefusal           = kMeshMaskProbe,
-                      .groupDimensionOperand = 0,
-                      .rawCallRefusal        = kRawLinkProbe};
+                      .groupDimensionOperand = 0};
   case OpcodeKind::CellOfInt: // 97
     return OpcodeInfo{.kind               = OpcodeKind::CellOfInt,
                       .identifier         = "CellOfInt",
@@ -1367,8 +1325,7 @@ describe(const OpcodeKind kind) noexcept {
                       .rawOperandSnapshot = true,
                       .meshRefusal        = kMeshCellOfInt,
                       .computedOperand    = 0,
-                      .exportRefusal      = kExportCellOfInt,
-                      .rawCallRefusal     = kRawCellNumber};
+                      .exportRefusal      = kExportCellOfInt};
   case OpcodeKind::IntOfCell: // 98
     return OpcodeInfo{.kind               = OpcodeKind::IntOfCell,
                       .identifier         = "IntOfCell",
@@ -1377,8 +1334,7 @@ describe(const OpcodeKind kind) noexcept {
                       .out                = exactly(1),
                       .readsHostState     = true,
                       .rawOperandSnapshot = true,
-                      .meshRefusal        = kMeshIntOfCell,
-                      .rawCallRefusal     = kRawCellNumber};
+                      .meshRefusal        = kMeshIntOfCell};
   case OpcodeKind::EpochOfCell: // 99
     return OpcodeInfo{.kind               = OpcodeKind::EpochOfCell,
                       .identifier         = "EpochOfCell",
@@ -1389,8 +1345,7 @@ describe(const OpcodeKind kind) noexcept {
                       .rawOperandSnapshot = true,
                       .meshRefusal        = kMeshEpochOfCell,
                       .computedOperand    = 0,
-                      .exportRefusal      = kExportEpochOfCell,
-                      .rawCallRefusal     = kRawCellNumber};
+                      .exportRefusal      = kExportEpochOfCell};
   case OpcodeKind::ApplyPath: // 100
     return OpcodeInfo{.kind           = OpcodeKind::ApplyPath,
                       .identifier     = "ApplyPath",
@@ -1400,8 +1355,7 @@ describe(const OpcodeKind kind) noexcept {
                       .stream         = true,
                       .readsHostState = true,
                       .meshRefusal    = kMeshApplyPath,
-                      .handleOperand  = 1,
-                      .rawCallRefusal = kRawCellNumber};
+                      .handleOperand  = 1};
   case OpcodeKind::ShapeHolds: // 101
     return OpcodeInfo{.kind               = OpcodeKind::ShapeHolds,
                       .identifier         = "ShapeHolds",
@@ -1411,8 +1365,7 @@ describe(const OpcodeKind kind) noexcept {
                       .readsHostState     = true,
                       .rawOperandSnapshot = true,
                       .meshRefusal        = kMeshShapeHolds,
-                      .handleOperand      = 1,
-                      .rawCallRefusal     = kRawCellNumber};
+                      .handleOperand      = 1};
   case OpcodeKind::ApplyShape: // 102
     return OpcodeInfo{.kind               = OpcodeKind::ApplyShape,
                       .identifier         = "ApplyShape",
@@ -1423,8 +1376,7 @@ describe(const OpcodeKind kind) noexcept {
                       .readsHostState     = true,
                       .sourceMutatingFrom = 0,
                       .meshRefusal        = kMeshApplyShape,
-                      .handleOperand      = 1,
-                      .rawCallRefusal     = kRawCellNumber};
+                      .handleOperand      = 1};
   case OpcodeKind::ShapeProject: // 103
     return OpcodeInfo{.kind           = OpcodeKind::ShapeProject,
                       .identifier     = "ShapeProject",
@@ -1434,12 +1386,11 @@ describe(const OpcodeKind kind) noexcept {
                       .stream         = true,
                       .readsHostState = true,
                       .meshRefusal    = kMeshShapeProject,
-                      .handleOperand  = 1,
-                      .rawCallRefusal = kRawCellNumber};
+                      .handleOperand  = 1};
   case OpcodeKind::ApplyLens: // 104
     // Closure family: it applies a held closure, so the VM runs it where it
     // runs ApplyClosure and refuses it wherever closure opcodes are refused
-    // (a condition, a parameter pipeline, a raw stdlib call). Two inputs read,
+    // (a condition, a parameter pipeline). Two inputs read,
     // three write; OperandCount states the bounded form directly.
     return OpcodeInfo{.kind                   = OpcodeKind::ApplyLens,
                       .identifier             = "ApplyLens",
@@ -1448,8 +1399,7 @@ describe(const OpcodeKind kind) noexcept {
                       .out                    = exactly(1),
                       .executorChecksOperands = true,
                       .family                 = Family::Closure,
-                      .meshRefusal            = kMeshApplyLens,
-                      .rawCallRefusal         = kRawFrameOrClosure};
+                      .meshRefusal            = kMeshApplyLens};
   case OpcodeKind::JumpIndirect: // 105
     return OpcodeInfo{.kind          = OpcodeKind::JumpIndirect,
                       .identifier    = "JumpIndirect",
@@ -1474,8 +1424,7 @@ describe(const OpcodeKind kind) noexcept {
                       .outputPublication  = OutputPublication::Reference,
                       .publishesReference = true,
                       .rawOperandSnapshot = true,
-                      .meshRefusal        = kMeshCellReference,
-                      .rawCallRefusal     = kRawCellReference};
+                      .meshRefusal        = kMeshCellReference};
   case OpcodeKind::CellOfReference: // 107
     return OpcodeInfo{.kind               = OpcodeKind::CellOfReference,
                       .identifier         = "CellOfReference",
@@ -1486,8 +1435,7 @@ describe(const OpcodeKind kind) noexcept {
                       .outputPublication  = OutputPublication::Reference,
                       .publishesReference = true,
                       .rawOperandSnapshot = true,
-                      .meshRefusal        = kMeshCellReference,
-                      .rawCallRefusal     = kRawCellReference};
+                      .meshRefusal        = kMeshCellReference};
   case OpcodeKind::FreshnessOfCell: // 108
     return OpcodeInfo{.kind               = OpcodeKind::FreshnessOfCell,
                       .identifier         = "FreshnessOfCell",
@@ -1496,8 +1444,7 @@ describe(const OpcodeKind kind) noexcept {
                       .out                = exactly(1),
                       .readsHostState     = true,
                       .rawOperandSnapshot = true,
-                      .meshRefusal        = kMeshCellReference,
-                      .rawCallRefusal     = kRawCellReference};
+                      .meshRefusal        = kMeshCellReference};
   case OpcodeKind::IsAbsent: // 109
     // Reads the VM's reference table, which no sealed form has, and answers by
     // identity like SameCell, so a memo entry keyed on content would be wrong.
@@ -1508,8 +1455,7 @@ describe(const OpcodeKind kind) noexcept {
                       .out            = exactly(1),
                       .acceptedForms  = {form(atLeast(0), exactly(1))},
                       .readsHostState = true,
-                      .meshRefusal    = kMeshCellReference,
-                      .rawCallRefusal = kRawCellReference};
+                      .meshRefusal    = kMeshCellReference};
   case OpcodeKind::IsNumber: // 110
     return OpcodeInfo{.kind          = OpcodeKind::IsNumber,
                       .identifier    = "IsNumber",

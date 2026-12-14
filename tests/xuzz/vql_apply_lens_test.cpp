@@ -45,7 +45,6 @@ TEST(ApplyLensRowTest, TheRowIsOpcode104InTheClosureFamilyAndRefusesTheMesh) {
   ASSERT_TRUE(row.meshRefusal);
   EXPECT_NE(row.meshRefusal->find("ApplyLens"), std::string_view::npos);
   EXPECT_TRUE(row.exportable());
-  EXPECT_TRUE(row.rawCallRefusal);
   EXPECT_EQ(opcodeInfoNamed("APPLY_LENS")->kind, OpcodeKind::ApplyLens);
   // Later opcodes were appended after it, so it is no longer the last opcode.
   EXPECT_EQ(static_cast<int>(OpcodeKind::ApplyLens), 104);
