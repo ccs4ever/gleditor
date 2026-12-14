@@ -172,19 +172,18 @@ ExecutionResult VortexVM::executeRestoreBindings(const CellRef opcode,
                            .failingClause = opcode,
                            .errorMessage  = std::move(message)};
   };
-  if (!activeCursor_ || *activeCursor_ != cursor || !choiceStack_.empty() ||
-      hasActiveFrames() || hasActiveGuards() || !pendingGuardChecks_.empty() ||
-      !resumeValues_.empty() || !resumeTokenIds_.empty())
+  if (!activeCursor_ || *activeCursor_ != cursor)
     return fail("RestoreBindings requires a cursor without live control state");
-  for (const auto &[owner, scopes] : guardScopes_) {
-    (void)owner;
-    if (scopes && !scopes->empty())
+  if (const auto live = liveControlState()) {
+    switch (*live) {
+    case LiveControl::Control:
+      return fail(
+          "RestoreBindings requires a cursor without live control state");
+    case LiveControl::GuardScope:
       return fail("RestoreBindings cannot replace live guard scopes");
-  }
-  for (const auto &[owner, groups] : mutationGroups_) {
-    (void)owner;
-    if (groups && !groups->empty())
+    case LiveControl::MutationGroup:
       return fail("RestoreBindings cannot replace live mutation groups");
+    }
   }
   for (const auto &[owner, pc] : cursorPC_)
     if (owner != cursor && pc && getOpcodeKind(*pc) != OpcodeKind::Halt)
@@ -296,9 +295,8 @@ RuntimeBindingSnapshot VortexVM::snapshotBindings(
   const auto fail = [](std::string message) -> void {
     throw std::runtime_error(std::move(message));
   };
-  if (!choiceStack_.empty() || hasActiveFrames() || hasActiveGuards() ||
-      !pendingGuardChecks_.empty() || !resumeValues_.empty() ||
-      !resumeTokenIds_.empty())
+  const auto live = liveControlState();
+  if (live == LiveControl::Control)
     fail("cannot snapshot bindings with live VM control state");
   if (activeCursor_) fail("cannot snapshot bindings during VM execution");
   for (const auto &[cursor, pc] : cursorPC_) {
@@ -308,16 +306,10 @@ RuntimeBindingSnapshot VortexVM::snapshotBindings(
     if (!allowedPendingEntry || *pc != *allowedPendingEntry)
       fail("cannot snapshot bindings with a live cursor");
   }
-  for (const auto &[cursor, scopes] : guardScopes_) {
-    (void)cursor;
-    if (scopes && !scopes->empty())
-      fail("cannot snapshot bindings with a live guard scope");
-  }
-  for (const auto &[cursor, groups] : mutationGroups_) {
-    (void)cursor;
-    if (groups && !groups->empty())
-      fail("cannot snapshot bindings with a live mutation group");
-  }
+  if (live == LiveControl::GuardScope)
+    fail("cannot snapshot bindings with a live guard scope");
+  if (live == LiveControl::MutationGroup)
+    fail("cannot snapshot bindings with a live mutation group");
   if (streamCursor_) {
     const auto pc = getCursorOpcode(*streamCursor_);
     if (pc && getOpcodeKind(*pc) != OpcodeKind::Halt)
@@ -654,21 +646,17 @@ VortexVM::bindingsDescriptor(const CellRef root) const try {
 }
 
 void VortexVM::restoreBindings(const RuntimeBindingSnapshot &snapshot) {
-  if (!choiceStack_.empty() || hasActiveFrames() || hasActiveGuards() ||
-      !pendingGuardChecks_.empty() || !resumeValues_.empty() ||
-      !resumeTokenIds_.empty())
-    throw std::runtime_error(
-        "binding restore cannot replace live control state");
-  for (const auto &[owner, scopes] : guardScopes_) {
-    (void)owner;
-    if (scopes && !scopes->empty())
+  if (const auto live = liveControlState()) {
+    switch (*live) {
+    case LiveControl::Control:
+      throw std::runtime_error(
+          "binding restore cannot replace live control state");
+    case LiveControl::GuardScope:
       throw std::runtime_error("binding restore cannot replace guard scopes");
-  }
-  for (const auto &[owner, groups] : mutationGroups_) {
-    (void)owner;
-    if (groups && !groups->empty())
+    case LiveControl::MutationGroup:
       throw std::runtime_error(
           "binding restore cannot replace mutation groups");
+    }
   }
   for (const auto &[owner, pc] : cursorPC_)
     if (pc && getOpcodeKind(*pc) != OpcodeKind::Halt && owner != activeCursor_)

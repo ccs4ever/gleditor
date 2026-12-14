@@ -1,17 +1,21 @@
 /**
  * @file fault_kind.hpp
- * @brief The one list of fault kinds, shared by the VM and the module ABI.
- *
- * Its own header because the module ABI's consumer surface names
- * Fault::kind and cannot include vortex_core.hpp, which pulls in the arena
- * (vortex-module-abi.md §7.1, §7.7, PR-13). vortex_core.hpp includes it, so
- * existing users see the same names.
+ * @brief The one list of fault kinds and contract-violation kinds, apart from
+ *        the engine header, so the module ABI's consumer header can name them
+ *        without pulling in the arena (design/vortex-module-abi.md §7.1, §7.7).
  */
-#pragma once
+#ifndef COMMON_XANADU_VORTEX_FAULT_KIND_HPP
+#define COMMON_XANADU_VORTEX_FAULT_KIND_HPP
 
 #include <cstdint>
 
+#include "common/xanadu/zigzag/budget_exhausted.hpp"
+
 namespace zigzag::vortex {
+
+/// Re-exported so a consumer that names fault kinds has the dimension of a
+/// Budget fault from the same header.
+using zigzag::BudgetDimension;
 
 enum class ContractViolationKind : std::uint8_t {
   None,
@@ -24,10 +28,11 @@ enum class ContractViolationKind : std::uint8_t {
   KindImmutability,
 };
 
-/// What kind of refusal stopped a run or a module operation, for consumers
-/// that must react to the kind rather than to the words of a message. The VM
-/// raises only the first two; every other kind is raised by the module layer
-/// (vortex-module-abi.md §7.7 lists what raises each).
+/// What kind of refusal stopped a run, for consumers that must react to the
+/// kind rather than to the words in errorMessage. The VM's own sites raise
+/// only Budget and Contract (and Reentrancy from VortexStdLib::call); the rest
+/// are raised by the module layer (module ABI §7.7, which says what raises
+/// each). Cancellation is not a kind: ExecutionResult::stopped says it.
 enum class FaultKind : std::uint8_t {
   /// A cycle, work, byte, depth or count budget ran out.
   Budget,
@@ -40,6 +45,7 @@ enum class FaultKind : std::uint8_t {
   NotInnermost,
   InvalidState,
   OpenScope,
+  /// An entry made while the VM is executing a step (§7.9).
   Reentrancy,
   NoSolution,
   Refused,
@@ -59,3 +65,5 @@ enum class FaultKind : std::uint8_t {
 };
 
 } // namespace zigzag::vortex
+
+#endif // COMMON_XANADU_VORTEX_FAULT_KIND_HPP

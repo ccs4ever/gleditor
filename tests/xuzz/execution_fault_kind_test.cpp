@@ -7,6 +7,11 @@
 #include <gtest/gtest.h>
 
 #include <stdexcept>
+#include <stop_token>
+
+// First, so it is shown to stand alone: the module ABI's consumer header names
+// fault kinds through it without the engine header.
+#include "common/xanadu/vortex/fault_kind.hpp"
 
 #include "common/xanadu/vortex/vortex_core.hpp"
 #include "common/xanadu/vortex/vortex_vm.hpp"
@@ -49,6 +54,9 @@ TEST(ExecutionFaultKindTest, SpentCycleBudgetIsATypedBudgetFault) {
   ASSERT_FALSE(result.success);
   EXPECT_EQ(result.fault, FaultKind::Budget);
   EXPECT_TRUE(result.budgetExhausted());
+  EXPECT_EQ(result.budgetDimension(), zigzag::BudgetDimension::Cycles);
+  EXPECT_EQ(result.steps, 1U);
+  EXPECT_FALSE(result.stopped);
 }
 
 TEST(ExecutionFaultKindTest, BudgetWordsInAnOrdinaryFailureAreNotABudget) {
@@ -86,6 +94,82 @@ TEST(ExecutionFaultKindTest, ArenaFuelRefusalIsTheTypedException) {
   zigzag::ArenaManifold arena;
   arena.setExecutionLimits(1000, 0, 1000);
   EXPECT_THROW(arena.consumeWork(), zigzag::BudgetExhausted);
+}
+
+TEST(ExecutionFaultKindTest, RunCountsTheStepsOfEachReturn) {
+  Rig rig;
+  const auto first  = rig.vm.mintOpcode(OpcodeKind::Nop, "#1");
+  const auto second = rig.vm.mintOpcode(OpcodeKind::Nop, "#2");
+  const auto third  = rig.vm.mintOpcode(OpcodeKind::Nop, "#3");
+  const auto halt   = rig.vm.mintOpcode(OpcodeKind::Halt, "#halt");
+  zigzag::expectWritten(
+      rig.arena.link(first, rig.core.dims().spin, false, second));
+  zigzag::expectWritten(
+      rig.arena.link(second, rig.core.dims().spin, false, third));
+  zigzag::expectWritten(
+      rig.arena.link(third, rig.core.dims().spin, false, halt));
+  const auto halted = rig.vm.run(rig.vm.spawnCursor(first, "steps"), 100);
+  ASSERT_TRUE(halted.success) << halted.errorMessage;
+  EXPECT_EQ(halted.steps, 3U);
+  EXPECT_FALSE(halted.stopped);
+
+  // A failing step is counted: the Assert program fails on its first step.
+  const auto failed = rig.assertFalse("stop here");
+  ASSERT_FALSE(failed.success);
+  EXPECT_EQ(failed.steps, 1U);
+
+  // A result that did not come from run() counts nothing.
+  EXPECT_EQ(ExecutionResult{}.steps, 0U);
+}
+
+TEST(ExecutionFaultKindTest, AStopTokenSetsStoppedAndNoFault) {
+  Rig rig;
+  const auto op = rig.vm.mintOpcode(OpcodeKind::Nop, "#a");
+  zigzag::expectWritten(rig.arena.link(op, rig.core.dims().spin, false, op));
+  std::stop_source source;
+  source.request_stop();
+  const auto result =
+      rig.vm.run(rig.vm.spawnCursor(op, "stopped"), 100, source.get_token());
+  ASSERT_FALSE(result.success);
+  EXPECT_TRUE(result.stopped);
+  EXPECT_FALSE(result.fault.has_value());
+  EXPECT_EQ(result.steps, 0U);
+}
+
+TEST(ExecutionFaultKindTest, ABudgetFailureCarriesTheDimensionItWasGiven) {
+  const auto typed =
+      ExecutionResult::budgetFailure("deep", zigzag::BudgetDimension::Depth);
+  EXPECT_TRUE(typed.budgetExhausted());
+  EXPECT_EQ(typed.budgetDimension(), zigzag::BudgetDimension::Depth);
+  const auto untyped = ExecutionResult::budgetFailure("count", std::nullopt);
+  EXPECT_TRUE(untyped.budgetExhausted());
+  EXPECT_FALSE(untyped.budgetDimension().has_value());
+  ExecutionResult caught{.success = false};
+  std::move(caught).causedBy(
+      zigzag::BudgetExhausted("cells", zigzag::BudgetDimension::Cells));
+  EXPECT_EQ(caught.budgetDimension(), zigzag::BudgetDimension::Cells);
+  // A contract fault has no budget dimension even if one were stored.
+  ExecutionResult contract{
+      .success = false,
+      .fault   = zigzag::vortex::FaultCause{FaultKind::Contract,
+                                          zigzag::BudgetDimension::Cells}};
+  EXPECT_FALSE(contract.budgetDimension().has_value());
+}
+
+TEST(ExecutionFaultKindTest, ACellCeilingStopInARunIsATypedCellsBudget) {
+  Rig rig;
+  // BoxScalar mints the box its output names, so it meets the ceiling.
+  const auto op = rig.vm.mintOpcode(OpcodeKind::BoxScalar, "#box");
+  rig.core.bindInput(op, rig.arena.makeScalarCell(std::int64_t{42}));
+  rig.core.bindOutput(op, rig.arena.makeCell("out"));
+  const auto cursor = rig.vm.spawnCursor(op, "ceiling");
+  rig.arena.setCellCeiling(static_cast<std::uint32_t>(rig.arena.cellCount()));
+  const auto result = rig.vm.run(cursor, 10);
+  ASSERT_FALSE(result.success);
+  EXPECT_EQ(result.fault, FaultKind::Budget) << result.errorMessage;
+  EXPECT_EQ(result.budgetDimension(), zigzag::BudgetDimension::Cells);
+  EXPECT_NE(result.errorMessage.find("cannot allocate beyond"),
+            std::string::npos);
 }
 
 } // namespace

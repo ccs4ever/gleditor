@@ -2035,7 +2035,8 @@ xanadu::PrimediaSpan ArenaManifold::intern(const std::string_view text) {
   consumeWork();
   if (scratchLimit_ && (scratch_.size() > *scratchLimit_ ||
                         text.size() > *scratchLimit_ - scratch_.size()))
-    throw BudgetExhausted("Vortex evaluation byte budget exhausted");
+    throw BudgetExhausted("Vortex evaluation byte budget exhausted",
+                          BudgetDimension::ScratchBytes);
   const auto start = scratch_.size();
   scratch_ += text;
   return xanadu::PrimediaSpan{
@@ -2050,9 +2051,9 @@ ArenaManifold::mintSlot(const xanadu::ValueKind kind, const std::uint64_t bits,
   }
   consumeWork();
   if (slots_.size() >= allocationLimit_) {
-    throw std::runtime_error(
-        "ArenaManifold exhausted: cannot allocate beyond " +
-        std::to_string(allocationLimit_));
+    throw BudgetExhausted("ArenaManifold exhausted: cannot allocate beyond " +
+                              std::to_string(allocationLimit_),
+                          BudgetDimension::Cells);
   }
   const auto dense = static_cast<std::uint32_t>(slots_.size());
   slots_.push_back(CellSlot{
@@ -2922,7 +2923,8 @@ std::expected<Reclaimed, ReclaimRefused> ArenaManifold::reclaim(
     const gleditor::cpp26::function_ref<
         void(CellRef, gleditor::cpp26::function_ref<void(CellRef)>)>
         namedBy,
-    const gleditor::cpp26::function_ref<bool(CellRef)> mayMove) {
+    const gleditor::cpp26::function_ref<bool(CellRef)> mayMove,
+    const ReclaimOptions options) {
   if (outstandingMarks_ > 0)
     return std::unexpected{
         ReclaimRefused{ReclaimRefusal::MarksOutstanding, {}}};
@@ -2945,7 +2947,14 @@ std::expected<Reclaimed, ReclaimRefused> ArenaManifold::reclaim(
   };
 
   // An older cell that links up into the tail owns that number, as a host that
-  // wrote the link may be holding it; so the tail does not move under it.
+  // wrote the link may be holding it; so the tail does not move under it. A
+  // caller that owns every such holder makes the target a root instead: the
+  // copy below renumbers the older cell's link or value like any other.
+  const auto olderClaim = [&](const std::uint32_t target) -> bool {
+    if (!options.olderLinksOwned) return false;
+    reach(refOf(target));
+    return true;
+  };
   for (std::uint32_t dense = 0; dense < floor; ++dense) {
     const auto &cell = slots_[dense];
     // A reference is as much a claim on the number as a link is.
@@ -2953,7 +2962,7 @@ std::expected<Reclaimed, ReclaimRefused> ArenaManifold::reclaim(
             static_cast<std::uint8_t>(xanadu::ValueKind::OpHandle) &&
         isEphemeral(static_cast<CellRef>(cell.valueBits))) {
       const auto target = static_cast<CellRef>(cell.valueBits) & ~ephemeralBit;
-      if (target >= floor && target < count)
+      if (target >= floor && target < count && !olderClaim(target))
         return std::unexpected{
             ReclaimRefused{ReclaimRefusal::LinkedFromOlderCell, refOf(target)}};
     }
@@ -2962,7 +2971,7 @@ std::expected<Reclaimed, ReclaimRefused> ArenaManifold::reclaim(
       for (const auto end : {link.pos, link.neg, link.dim}) {
         if (!isEphemeral(end)) continue;
         const auto target = end & ~ephemeralBit;
-        if (target >= floor && target < count)
+        if (target >= floor && target < count && !olderClaim(target))
           return std::unexpected{ReclaimRefused{
               ReclaimRefusal::LinkedFromOlderCell, refOf(target)}};
       }
@@ -3036,8 +3045,8 @@ std::expected<Reclaimed, ReclaimRefused> ArenaManifold::reclaim(
       result.moved.emplace(refOf(dense), refOf(moved));
     }
     // A reference follows what it names, wherever the holder itself sits
-    // (below the floor a holder keeps its number but may not name the tail,
-    // which the first walk refuses).
+    // (below the floor a holder keeps its number and names the tail only
+    // under olderLinksOwned, which made the target a root).
     if (cell.valueKind ==
         static_cast<std::uint8_t>(xanadu::ValueKind::OpHandle))
       cell.valueBits = renumber(static_cast<CellRef>(cell.valueBits));

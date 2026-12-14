@@ -45,7 +45,8 @@ VortexVM::executeShapeProject(const CellRef opcode,
     const auto selection = zigzag::vortex::planShapeProject(
         core_, *shapeDims, *pathDims, operands->handle, limits, charge);
     if (spent)
-      return ExecutionResult::budgetFailure(std::string{maxCyclesMessage});
+      return ExecutionResult::budgetFailure(std::string{maxCyclesMessage},
+                                            BudgetDimension::Cycles);
     if (!selection) return fail(selection.error());
     return projectStream(inputs.front(), *selection, slots.front(),
                          "ShapeProject");

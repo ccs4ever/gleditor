@@ -8,8 +8,10 @@
 #include <array>
 #include <format>
 #include <iostream>
+#include <limits>
 #include <stdexcept>
 #include <thread>
+#include <type_traits>
 #include <unordered_map>
 #include <unordered_set>
 
@@ -126,6 +128,35 @@ VortexHostConfig VortexHostConfig::fromStore(const xanadu::Store &store) {
   positive(xanadu::settings::kVqlHeldClosureMaxNodes,
            cfg.shapeLimits.heldClosureNodes);
 
+  // The same rule for the module ABI limits: a ceiling of zero would refuse
+  // every call, so only a positive setting replaces the default.
+  const auto limit = [&store](const std::string_view name, auto &into) {
+    using Field       = std::remove_reference_t<decltype(into)>;
+    const auto values = xanadu::getSetting(store, name);
+    if (!values.empty() && std::holds_alternative<std::int64_t>(values[0]) &&
+        std::get<std::int64_t>(values[0]) > 0 &&
+        static_cast<std::uint64_t>(std::get<std::int64_t>(values[0])) <=
+            std::numeric_limits<Field>::max())
+      into = static_cast<Field>(std::get<std::int64_t>(values[0]));
+  };
+  auto &abi      = cfg.runtimeLimits;
+  namespace keys = xanadu::settings;
+  limit(keys::kVortexModuleMaxClosureCells, abi.moduleMaxClosureCells);
+  limit(keys::kVortexModuleMaxManifestBytes, abi.moduleMaxManifestBytes);
+  limit(keys::kVortexModuleMaxDescriptorRecords,
+        abi.moduleMaxDescriptorRecords);
+  limit(keys::kVortexModuleMaxDependencies, abi.moduleMaxDependencies);
+  limit(keys::kVortexAbiMaxHandles, abi.abiMaxHandles);
+  limit(keys::kVortexAbiMaxScopeDepth, abi.abiMaxScopeDepth);
+  limit(keys::kVortexAbiReclaimCells, abi.abiReclaimCells);
+  limit(keys::kVortexCallMaxFuel, abi.callMaxFuel);
+  limit(keys::kVortexCallMaxCells, abi.callMaxCells);
+  limit(keys::kVortexCallMaxScratchBytes, abi.callMaxScratchBytes);
+  limit(keys::kVortexCallMaxDepth, abi.callMaxDepth);
+  limit(keys::kVortexCallMaxCycles, abi.callMaxCycles);
+  limit(keys::kVortexGoalMaxIterations, abi.goalMaxIterations);
+  limit(keys::kVortexMeshMaxArtifactNodes, abi.meshMaxArtifactNodes);
+
   return cfg;
 }
 
@@ -150,7 +181,13 @@ WorkerContext &VortexHost::makeWorkerContext() {
   // deque keeps the returned reference stable as more are added.
   extraContexts_.push_back(std::make_unique<WorkerContext>(baseManifold_));
   extraContexts_.back()->stdlib.bootstrap();
+  applyRuntimeLimits(extraContexts_.back()->stdlib);
   return *extraContexts_.back();
+}
+
+void VortexHost::applyRuntimeLimits(VortexStdLib &stdlib) const {
+  stdlib.setCallCycleBudget(config_.runtimeLimits.callMaxCycles)
+      ->setGoalIterationBound(config_.runtimeLimits.goalMaxIterations);
 }
 
 void VortexHost::initHostServices() {
@@ -209,6 +246,7 @@ void VortexHost::bindStore(xanadu::Store *store) {
 void VortexHost::loadConfigFromStore(const xanadu::Store &store) {
   config_ = VortexHostConfig::fromStore(store);
   applyParallelConfig();
+  applyRuntimeLimits(primary_.stdlib);
 }
 
 void VortexHost::applyParallelConfig() {

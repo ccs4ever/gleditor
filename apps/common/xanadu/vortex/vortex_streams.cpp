@@ -41,10 +41,7 @@ void VortexVM::requireStreamCursor(const CellRef cursor) {
       throw std::runtime_error(
           "stream cursor ownership cannot change while choice points remain");
     }
-    streams_.clear();
-    iterators_.clear();
-    groupIterators_.clear();
-    groupIteratorSlots_.clear();
+    clearStreamOwnership();
   } else if (!owner && !choiceStack_.empty()) {
     const bool scopedOwner =
         hasScopedChoices() &&
@@ -244,7 +241,8 @@ ExecutionResult VortexVM::projectStream(const CellRef in,
                    core_.dims().runtimeObjectClaim, charge);
   if (!copied) {
     if (spent)
-      return ExecutionResult::budgetFailure(std::string{maxCyclesMessage});
+      return ExecutionResult::budgetFailure(std::string{maxCyclesMessage},
+                                            BudgetDimension::Cycles);
     return invalidStreamOperation(std::string{name} +
                                   " refused: " + toString(copied.error()));
   }
@@ -615,31 +613,15 @@ VortexVM::executeStreamOpcode(const OpcodeKind kind, const CellRef opcode,
     // them back at the end, so a handover left those tables as they were on
     // success and wiped them on failure. Keep exactly that, copying only in the
     // handover case, which is the one cost that does grow with the tables.
-    struct Handover {
-      StreamMap streams;
-      IteratorMap iterators;
-      GroupIteratorMap groupIterators;
-      std::unordered_set<CellRef> groupIteratorSlots;
-    };
-    std::optional<Handover> handover;
-    if (streamCursor_ && *streamCursor_ != *cursor) {
-      handover =
-          Handover{streams_, iterators_, groupIterators_, groupIteratorSlots_};
-      frameProbe_.entries += streams_.size() + iterators_.size() +
-                             groupIterators_.size() +
-                             groupIteratorSlots_.size();
-    }
+    std::optional<StreamOwnership> handover;
+    if (streamCursor_ && *streamCursor_ != *cursor)
+      handover = copyStreamOwnership();
     try {
       requireStreamCursor(*cursor);
     } catch (const std::exception &error) {
       return invalidStreamOperation(error.what()).causedBy(error);
     }
-    if (handover) {
-      streams_.swap(handover->streams);
-      iterators_.swap(handover->iterators);
-      groupIterators_.swap(handover->groupIterators);
-      groupIteratorSlots_.swap(handover->groupIteratorSlots);
-    }
+    if (handover) swapStreamOwnership(*handover);
     MapUndo<StreamMap> streams(streams_, frameProbe_);
     MapUndo<CellReferenceMap> references(cellReferences_, frameProbe_);
     MapUndo<GroupIteratorMap> groupIterators(groupIterators_, frameProbe_);

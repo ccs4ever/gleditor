@@ -804,8 +804,15 @@ std::expected<CellRef, ClosureDescriptorError> VortexVM::makeClosureValue(
   if (!parsed) return fail(parsed.error().message);
   if (parsed->captureStreamCount != resolvedActuals.size())
     return fail("closure capture arity does not match its descriptor");
+  // The two lifetime caps are budget stops a host may raise or reset, so they
+  // are typed; the per-call caps below stay descriptor refusals.
+  const auto spent = [](std::string message)
+      -> std::expected<CellRef, ClosureDescriptorError> {
+    return std::unexpected(ClosureDescriptorError{.message = std::move(message),
+                                                  .fault = FaultKind::Budget});
+  };
   if (closureValuesCreated_ >= closureLimits_.maxValuesCreated)
-    return fail("closure value creation limit exceeded");
+    return spent("closure value creation limit exceeded");
   std::size_t capturedRefs = 0;
   for (const auto &actual : resolvedActuals) {
     if (!addWithin(capturedRefs, actual.size(), closureLimits_.maxCapturedRefs))
@@ -837,7 +844,7 @@ std::expected<CellRef, ClosureDescriptorError> VortexVM::makeClosureValue(
   if (valueCells > closureLimits_.maxEnvironmentCellsCreated -
                        std::min(closureEnvironmentCellsCreated_,
                                 closureLimits_.maxEnvironmentCellsCreated))
-    return fail("closure environment-cell creation limit exceeded");
+    return spent("closure environment-cell creation limit exceeded");
   if (valueDescriptorRole.size() > closureLimits_.maxMetadataBytes ||
       environmentStreamRole.size() > closureLimits_.maxMetadataBytes ||
       environmentMemberRole.size() > closureLimits_.maxMetadataBytes ||
@@ -867,7 +874,10 @@ std::expected<CellRef, ClosureDescriptorError> VortexVM::makeClosureValue(
     return fail(error.what());
   }
 } catch (const std::exception &error) {
-  return std::unexpected(closureError(error.what()));
+  // Kept, not dropped: a fuel or cell stop while the value is minted is a
+  // budget stop with its dimension, and CreateClosure forwards it.
+  return std::unexpected(
+      ClosureDescriptorError{.message = error.what(), .fault = faultOf(error)});
 }
 
 std::expected<ClosureValue, ClosureDescriptorError>
@@ -1258,7 +1268,11 @@ ExecutionResult VortexVM::executeClosureOpcodeBody(const OpcodeKind kind,
     try {
       zigzag::ArenaSavepoint savepoint(arena);
       const auto value = makeClosureValue(rawInputs.front(), captures);
-      if (!value) return fail(value.error().message);
+      if (!value) {
+        auto refused  = fail(value.error().message);
+        refused.fault = value.error().fault;
+        return refused;
+      }
       writeCellReferences(outputs,
                           {CellValue{static_cast<std::int64_t>(*value)}});
       setCursorOpcode(cursor, continuation);

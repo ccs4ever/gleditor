@@ -22,6 +22,7 @@
 #include "common/xanadu/microversion.hpp"
 #include "common/xanadu/store.hpp"
 #include "common/xanadu/system_docs.hpp"
+#include "common/xanadu/vortex/runtime_limits.hpp"
 #include "common/xanadu/vortex/vortex_core.hpp"
 #include "common/xanadu/vortex/vortex_stdlib.hpp"
 #include "common/xanadu/vortex/vortex_vm.hpp"
@@ -94,6 +95,12 @@ struct VortexHostConfig {
   /// Ceilings every VQL shape and rootless path this host compiles is held to
   /// (`vql.shape.max_rules`, `vql.shape.max_depth`, `vql.path.max_steps`).
   zigzag::vortex::ShapeLimits shapeLimits{};
+
+  /// The module ABI's fourteen limits (`vortex.module.*`, `vortex.abi.*`,
+  /// `vortex.call.*`, `vortex.goal.max_iterations`,
+  /// `vortex.mesh.max_artifact_nodes`). The host applies the two its stdlib
+  /// reads, call cycles and goal iterations, to every context it holds.
+  zigzag::vortex::RuntimeLimits runtimeLimits{};
 
   [[nodiscard]] static VortexHostConfig fromStore(const xanadu::Store &store);
 };
@@ -188,6 +195,7 @@ public:
     // Rebuild the data-parallel worker pool so a worker_threads change takes
     // effect immediately (Stage 2/4).
     applyParallelConfig();
+    applyRuntimeLimits(primary_.stdlib);
     return this;
   }
   [[nodiscard]] const VortexHostConfig &config() const noexcept {
@@ -434,6 +442,8 @@ private:
   // config change can replace it; the stdlib borrows a raw pointer.
   std::unique_ptr<VortexWorkerPool> workerPool_;
   void applyParallelConfig();
+  /// The stdlib-read limits of config_.runtimeLimits, onto @p stdlib.
+  void applyRuntimeLimits(VortexStdLib &stdlib) const;
 
   std::unordered_map<std::string, CellRef> customActionRoutines_;
   std::unordered_map<std::string, std::string> macroRegistry_;

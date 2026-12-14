@@ -51,20 +51,18 @@ bool pipelineSourceMutation(const OpcodeKind kind, const std::size_t arity) {
 // Views borrow snapshot collections so resource preflight never allocates them.
 struct ChoiceSnapshotView {
   std::span<const std::uint16_t> deweyPath;
-  const CellReferenceMap &cellReferences;
-  const StreamMap &streams;
-  const IteratorMap &iterators;
-  const GroupIteratorMap &groupIterators;
-  const GroupOwnerMap &groupOwners;
-  const std::unordered_set<CellRef> &streamSlots;
-  const std::unordered_set<CellRef> &iteratorSlots;
-  const std::unordered_set<CellRef> &groupIteratorSlots;
-  const std::unordered_map<CellRef, ActivationStack> &activationFrames;
-  const GuardStackMap &guardStacks;
-  const PendingGuardMap &pendingGuardChecks;
-  const GuardScopeMap &guardScopes;
-  const MutationGroupMap &mutationGroups;
+#define VORTEX_VIEW_FIELD(member, field, type, cls, restore, group, backing)   \
+  VORTEX_CELL_TABLE_##restore(const type &field;)
+  VORTEX_VM_CELL_TABLES(VORTEX_VIEW_FIELD)
+#undef VORTEX_VIEW_FIELD
 };
+
+// Each table's own entries; the stream cursor is one optional, not a table of
+// entries, and counts nothing.
+template <class Table> std::size_t tableEntries(const Table &table) {
+  return table.size();
+}
+std::size_t tableEntries(const StreamCursor &) { return 0; }
 
 template <class Snapshot>
 std::size_t countSnapshotEntries(const Snapshot &snapshot, ArenaManifold &arena,
@@ -83,13 +81,16 @@ std::size_t countSnapshotEntries(const Snapshot &snapshot, ArenaManifold &arena,
   add(0);
   arena.consumeWork();
   add(snapshot.deweyPath.size());
-  add(snapshot.cellReferences.size());
-  add(snapshot.streams.size());
+#define VORTEX_COUNT_TABLE(member, field, type, cls, restore, group, backing)  \
+  VORTEX_CELL_TABLE_##restore(add(tableEntries(snapshot.field));)
+  VORTEX_VM_CELL_TABLES(VORTEX_COUNT_TABLE)
+#undef VORTEX_COUNT_TABLE
+  // The weights of what an entry holds need each payload's structure, so they
+  // stay written out here.
   for (const auto &[slot, stream] : snapshot.streams) {
     (void)slot;
     if (stream) add(stream->size());
   }
-  add(snapshot.iterators.size());
   for (const auto &[slot, iterator] : snapshot.iterators) {
     (void)slot;
     if (!iterator) continue;
@@ -103,12 +104,6 @@ std::size_t countSnapshotEntries(const Snapshot &snapshot, ArenaManifold &arena,
       }
     }
   }
-  add(snapshot.streamSlots.size());
-  add(snapshot.iteratorSlots.size());
-  add(snapshot.groupIterators.size());
-  add(snapshot.groupOwners.size());
-  add(snapshot.groupIteratorSlots.size());
-  add(snapshot.activationFrames.size());
   for (const auto &[cursor, stack] : snapshot.activationFrames) {
     (void)cursor;
     add(stack.size());
@@ -126,7 +121,6 @@ std::size_t countSnapshotEntries(const Snapshot &snapshot, ArenaManifold &arena,
       }
     }
   }
-  add(snapshot.guardStacks.size());
   for (const auto &[cursor, guards] : snapshot.guardStacks) {
     (void)cursor;
     if (!guards) continue;
@@ -137,7 +131,6 @@ std::size_t countSnapshotEntries(const Snapshot &snapshot, ArenaManifold &arena,
       for (const auto &argument : guard->arguments) add(argument.size());
     }
   }
-  add(snapshot.pendingGuardChecks.size());
   for (const auto &[cursor, pending] : snapshot.pendingGuardChecks) {
     (void)cursor;
     if (!pending) continue;
@@ -149,12 +142,10 @@ std::size_t countSnapshotEntries(const Snapshot &snapshot, ArenaManifold &arena,
       for (const auto &argument : guard->arguments) add(argument.size());
     }
   }
-  add(snapshot.guardScopes.size());
   for (const auto &[cursor, scopes] : snapshot.guardScopes) {
     (void)cursor;
     if (scopes) add(scopes->size());
   }
-  add(snapshot.mutationGroups.size());
   for (const auto &[cursor, groups] : snapshot.mutationGroups) {
     (void)cursor;
     if (!groups) continue;
@@ -477,21 +468,17 @@ void VortexVM::abortOwnedMutationGroups(
   zigzag::expectMarkOrder(core_.arena().release(saved.mark));
   if (const auto pc = cursorPC_.find(cursor); pc != cursorPC_.end())
     pc->second = saved.altOp;
-  cellReferences_.swap(saved.cellReferences);
-  streams_.swap(saved.streams);
-  iterators_.swap(saved.iterators);
-  groupIterators_.swap(saved.groupIterators);
-  groupOwners_.swap(saved.groupOwners);
-  streamSlots_.swap(saved.streamSlots);
-  iteratorSlots_.swap(saved.iteratorSlots);
-  groupIteratorSlots_.swap(saved.groupIteratorSlots);
-  activationFrames_.swap(saved.activationFrames);
-  guardStacks_.swap(saved.guardStacks);
-  pendingGuardChecks_.swap(saved.pendingGuardChecks);
-  guardScopes_.swap(saved.guardScopes);
-  mutationGroups_.swap(saved.mutationGroups);
   currentDeweyPath_.swap(saved.deweyPath);
-  streamCursor_ = saved.streamCursor;
+  restoreFrom(std::move(saved));
+}
+
+void VortexVM::restoreFrom(ChoicePoint &&saved) noexcept {
+  // The donor is dropped by every caller, so swapping costs nothing per entry.
+#define VORTEX_RESTORE_TABLE(member, field, type, cls, restore, group,         \
+                             backing)                                          \
+  VORTEX_CELL_TABLE_##restore(std::swap(member, saved.field);)
+  VORTEX_VM_CELL_TABLES(VORTEX_RESTORE_TABLE)
+#undef VORTEX_RESTORE_TABLE
   pruneResumeState();
 }
 
@@ -526,35 +513,6 @@ VortexVM::assembleSequence(std::span<const OpcodeKind> ops) {
     cur = next;
   }
   return head;
-}
-
-VortexVM *VortexVM::pruneAssemblyState() {
-  std::erase_if(opcodeMap_, [this](const auto &entry) {
-    return !core_.arena().contains(entry.first);
-  });
-  std::erase_if(cursorPC_, [this](const auto &entry) {
-    return !core_.arena().contains(entry.first);
-  });
-  // Whatever else is keyed by a cell the arena no longer holds is stale, and
-  // once the arena mints cells again the same key would name a different cell:
-  // a finished stream cursor that stays "owner" blocks every later run.
-  const auto gone = [this](const CellRef cell) {
-    return !core_.arena().contains(cell);
-  };
-  std::erase_if(cellReferences_, [&](const auto &e) { return gone(e.first); });
-  std::erase_if(streams_, [&](const auto &e) { return gone(e.first); });
-  std::erase_if(iterators_, [&](const auto &e) { return gone(e.first); });
-  std::erase_if(groupIterators_, [&](const auto &e) { return gone(e.first); });
-  std::erase_if(groupOwners_, [&](const auto &e) { return gone(e.first); });
-  std::erase_if(streamSlots_, gone);
-  std::erase_if(iteratorSlots_, gone);
-  std::erase_if(groupIteratorSlots_, gone);
-  std::erase_if(memoizedOps_, [&](const auto &e) { return gone(e.first); });
-  std::erase_if(activationFrames_,
-                [&](const auto &e) { return gone(e.first); });
-  if (streamCursor_ && gone(*streamCursor_)) streamCursor_.reset();
-  pruneResumeState();
-  return this;
 }
 
 void VortexVM::setOpcodeKind(CellRef opCell, OpcodeKind op) {
@@ -639,14 +597,7 @@ void VortexVM::setCursorOpcode(CellRef cursor, std::optional<CellRef> op) {
       for (const auto &frame : found->second) {
         for (const auto &[logical, backing] : frame->localBacking) {
           (void)logical;
-          cellReferences_.erase(backing);
-          streams_.erase(backing);
-          iterators_.erase(backing);
-          groupIterators_.erase(backing);
-          groupOwners_.erase(backing);
-          streamSlots_.erase(backing);
-          iteratorSlots_.erase(backing);
-          groupIteratorSlots_.erase(backing);
+          eraseBackingKey(backing);
         }
       }
       activationFrames_.erase(found);
@@ -1388,7 +1339,8 @@ ExecutionResult VortexVM::executeShapeHolds(const CellRef opcode,
         zigzag::vortex::shapeHolds(core_, *shapeDims, *pathDims, *candidate,
                                    *handle, limits, probe, charge);
     if (spent)
-      return ExecutionResult::budgetFailure(std::string{maxCyclesMessage});
+      return ExecutionResult::budgetFailure(std::string{maxCyclesMessage},
+                                            BudgetDimension::Cycles);
     if (!answer) return fail(answer.error());
     outputs.emplace_back(*answer);
     return {};
@@ -2028,11 +1980,11 @@ void VortexVM::enforceScopedChoiceBudget(const bool addScoped) {
       choiceStack_.size() >= scopedChoiceLimits_.maxDepth) {
     throw zigzag::BudgetExhausted("scoped choice total depth limit exceeded");
   }
-  const ChoiceSnapshotView current{
-      currentDeweyPath_,   cellReferences_,   streams_,     iterators_,
-      groupIterators_,     groupOwners_,      streamSlots_, iteratorSlots_,
-      groupIteratorSlots_, activationFrames_, guardStacks_, pendingGuardChecks_,
-      guardScopes_,        mutationGroups_};
+#define VORTEX_VIEW_INIT(member, field, type, cls, restore, group, backing)    \
+  VORTEX_CELL_TABLE_##restore(member, )
+  const ChoiceSnapshotView current{currentDeweyPath_,
+                                   VORTEX_VM_CELL_TABLES(VORTEX_VIEW_INIT)};
+#undef VORTEX_VIEW_INIT
   // The current view is the prospective snapshot, not an additional copy.
   std::size_t total = countSnapshotEntries(
       current, core_.arena(), scopedChoiceLimits_.maxSnapshotEntries);
@@ -2099,30 +2051,21 @@ void VortexVM::pushChoicePointImpl(const std::optional<CellRef> cursor,
   if (nextChoiceId_ == 0)
     throw std::overflow_error("choice-point identity space exhausted");
   choiceStack_.push_back(ChoicePoint{
-      .cursor             = cursor,
-      .altOp              = altOp,
-      .mark               = {},
-      .stackFrame         = stackFrame,
-      .cutBarrier         = choiceStack_.size(),
-      .deweyPath          = std::move(altDewey),
-      .nextAltIndex       = 1,
-      .cyclesSinceRoot    = totalCycles_,
-      .cellReferences     = cellReferences_,
-      .streams            = streams_,
-      .iterators          = iterators_,
-      .groupIterators     = groupIterators_,
-      .groupOwners        = groupOwners_,
-      .streamSlots        = streamSlots_,
-      .iteratorSlots      = iteratorSlots_,
-      .groupIteratorSlots = groupIteratorSlots_,
-      .streamCursor       = streamCursor_,
-      .activationFrames   = activationFrames_,
-      .guardStacks        = guardStacks_,
-      .pendingGuardChecks = pendingGuardChecks_,
-      .guardScopes        = guardScopes_,
-      .mutationGroups     = mutationGroups_,
-      .choiceId           = nextChoiceId_++,
-      .scoped             = scoped,
+      .cursor          = cursor,
+      .altOp           = altOp,
+      .mark            = {},
+      .stackFrame      = stackFrame,
+      .cutBarrier      = choiceStack_.size(),
+      .deweyPath       = std::move(altDewey),
+      .nextAltIndex    = 1,
+      .cyclesSinceRoot = totalCycles_,
+#define VORTEX_CHOICE_INIT(member, field, type, cls, restore, group, backing)  \
+  VORTEX_CELL_TABLE_##restore(.field = member, )
+      VORTEX_VM_CELL_TABLES(VORTEX_CHOICE_INIT)
+#undef VORTEX_CHOICE_INIT
+          .mutationCheckpointId = std::nullopt,
+      .choiceId                 = nextChoiceId_++,
+      .scoped                   = scoped,
   });
   // Finish all allocating snapshots before taking a LIFO arena mark.
   try {
@@ -2163,21 +2106,9 @@ bool VortexVM::backtrack(const std::optional<CellRef> cursor) {
     choiceStack_.pop_back();
     if (!cursor || cp.cursor == cursor || !cp.cursor) {
       zigzag::expectMarkOrder(core_.arena().release(cp.mark));
-      cellReferences_     = std::move(cp.cellReferences);
-      streams_            = std::move(cp.streams);
-      iterators_          = std::move(cp.iterators);
-      groupIterators_     = std::move(cp.groupIterators);
-      groupOwners_        = std::move(cp.groupOwners);
-      streamSlots_        = std::move(cp.streamSlots);
-      iteratorSlots_      = std::move(cp.iteratorSlots);
-      groupIteratorSlots_ = std::move(cp.groupIteratorSlots);
-      streamCursor_       = cp.streamCursor;
-      activationFrames_   = std::move(cp.activationFrames);
-      guardStacks_        = std::move(cp.guardStacks);
-      pendingGuardChecks_ = std::move(cp.pendingGuardChecks);
-      guardScopes_        = std::move(cp.guardScopes);
-      mutationGroups_     = std::move(cp.mutationGroups);
-      pruneResumeState();
+      // Only the tables are swapped out; the Dewey path, alternative and stack
+      // frame are read from cp below.
+      restoreFrom(std::move(cp));
       if (cp.scoped || !oraclePath_.empty() || cutCallback_) {
         currentDeweyPath_ = cp.deweyPath;
       }
@@ -2269,22 +2200,8 @@ VortexVM *VortexVM::abortScopedChoices(const CellRef cursor) noexcept {
   choiceStack_.pop_back();
   zigzag::expectMarkOrder(core_.arena().release(saved.mark));
 
-  cellReferences_.swap(saved.cellReferences);
-  streams_.swap(saved.streams);
-  iterators_.swap(saved.iterators);
-  groupIterators_.swap(saved.groupIterators);
-  groupOwners_.swap(saved.groupOwners);
-  streamSlots_.swap(saved.streamSlots);
-  iteratorSlots_.swap(saved.iteratorSlots);
-  groupIteratorSlots_.swap(saved.groupIteratorSlots);
-  activationFrames_.swap(saved.activationFrames);
-  guardStacks_.swap(saved.guardStacks);
-  pendingGuardChecks_.swap(saved.pendingGuardChecks);
-  guardScopes_.swap(saved.guardScopes);
-  mutationGroups_.swap(saved.mutationGroups);
   currentDeweyPath_.swap(saved.deweyPath);
-  streamCursor_ = saved.streamCursor;
-  pruneResumeState();
+  restoreFrom(std::move(saved));
   return this;
 }
 
@@ -4677,8 +4594,8 @@ ExecutionResult VortexVM::step(CellRef cursor) {
       groups != mutationGroups_.end() && groups->second &&
       !groups->second->empty() && guardLimits_.maxMutationGroupCycles == 0) {
     abortOwnedMutationGroups(cursor, std::nullopt);
-    return ExecutionResult::budgetFailure(
-        "mutation-group cycle limit exceeded");
+    return ExecutionResult::budgetFailure("mutation-group cycle limit exceeded",
+                                          std::nullopt);
   }
   if (const auto groups = mutationGroups_.find(cursor);
       groups != mutationGroups_.end() && groups->second &&
@@ -4688,11 +4605,14 @@ ExecutionResult VortexVM::step(CellRef cursor) {
                    guardLimits_.maxMutationGroupCycles;
       })) {
     abortOwnedMutationGroups(cursor, std::nullopt);
-    return ExecutionResult::budgetFailure(
-        "mutation-group cycle limit exceeded");
+    return ExecutionResult::budgetFailure("mutation-group cycle limit exceeded",
+                                          std::nullopt);
   }
   ExecutionResult result;
   try {
+    // Held here, not in run(), because a host loop or stepScheduler steps
+    // without run; the VM's own nested runs do not consult it.
+    const ExecutingScope executing{executing_};
     result = stepImpl(cursor);
   } catch (const std::exception &error) {
     result = {.success      = false,
@@ -5023,7 +4943,7 @@ ExecutionResult VortexVM::stepImpl(CellRef cursor) {
           if (!guard || !known.insert(guard->token).second) continue;
           if (group.participants.size() >= guardLimits_.maxGroupParticipants)
             return ExecutionResult::budgetFailure(
-                "mutation-group participant limit exceeded", *op);
+                "mutation-group participant limit exceeded", std::nullopt, *op);
           group.participants.push_back(guard);
         }
       }
@@ -5682,87 +5602,110 @@ ExecutionResult VortexVM::run(CellRef cursor, std::size_t maxCycles,
       vm.cycleSurcharge_ = surcharge;
     }
   } const restoreRoom{*this, cycleRoom_, cycleSurcharge_};
-  for (std::size_t i = 0; i < maxCycles; ++i) {
+  // Every return says how many steps it charged, so a caller can report the
+  // cycles a call used without differencing totalCycles_.
+  std::size_t i      = 0;
+  const auto counted = [&i](ExecutionResult result) {
+    result.steps = i;
+    return result;
+  };
+  for (; i < maxCycles; ++i) {
     if (stopToken.stop_requested()) {
       abortOwnedMutationGroups(cursor, std::nullopt);
-      return ExecutionResult{.success           = false,
-                             .contractViolation = ContractViolationKind::None,
-                             .failingClause     = std::nullopt,
-                             .errorMessage      = "Cancelled by cut"};
+      auto cancelled =
+          counted({.success           = false,
+                   .contractViolation = ContractViolationKind::None,
+                   .failingClause     = std::nullopt,
+                   .errorMessage      = "Cancelled by cut"});
+      cancelled.stopped = true;
+      return cancelled;
     }
     const auto op = getCursorOpcode(cursor);
     if (!op) {
       if (mutationGroupActive(cursor)) {
         abortOwnedMutationGroups(cursor, std::nullopt);
-        return {.success = false,
-                .errorMessage =
-                    "cursor finished with an active mutation group"};
+        return counted(
+            {.success      = false,
+             .errorMessage = "cursor finished with an active mutation group"});
       }
       if (hasScopedChoices()) {
-        return {.success      = false,
-                .errorMessage = "cursor finished with an active scoped choice"};
+        return counted(
+            {.success      = false,
+             .errorMessage = "cursor finished with an active scoped choice"});
       }
       if (activationDepth(cursor) != 0)
-        return {.success = false,
-                .errorMessage =
-                    "activation frame lost its cursor continuation"};
+        return counted(
+            {.success      = false,
+             .errorMessage = "activation frame lost its cursor continuation"});
       if (const auto guards = guardStacks_.find(cursor);
           guards != guardStacks_.end() && guards->second &&
           !guards->second->empty())
-        return {.success      = false,
-                .errorMessage = "cursor finished with an active guard"};
+        return counted(
+            {.success      = false,
+             .errorMessage = "cursor finished with an active guard"});
       if (pendingGuardChecks_.contains(cursor))
-        return {.success = false,
-                .errorMessage =
-                    "cursor finished with pending guard validation"};
+        return counted(
+            {.success      = false,
+             .errorMessage = "cursor finished with pending guard validation"});
       if (guardScopes_.contains(cursor))
-        return {.success      = false,
-                .errorMessage = "cursor finished with an active guard scope"};
-      return ExecutionResult{.success           = true,
-                             .contractViolation = ContractViolationKind::None,
-                             .failingClause     = std::nullopt,
-                             .errorMessage      = "Finished"};
+        return counted(
+            {.success      = false,
+             .errorMessage = "cursor finished with an active guard scope"});
+      return counted(
+          ExecutionResult{.success           = true,
+                          .contractViolation = ContractViolationKind::None,
+                          .failingClause     = std::nullopt,
+                          .errorMessage      = "Finished"});
     }
     auto kind = getOpcodeKind(*op);
     if (kind && *kind == OpcodeKind::Halt) {
-      if (const auto refusal = haltOperandRefusal(*op)) return *refusal;
+      if (const auto refusal = haltOperandRefusal(*op))
+        return counted(*refusal);
       if (mutationGroupActive(cursor)) {
         abortOwnedMutationGroups(cursor, std::nullopt);
-        return {.success      = false,
-                .errorMessage = "Halt reached with an active mutation group"};
+        return counted(
+            {.success      = false,
+             .errorMessage = "Halt reached with an active mutation group"});
       }
       if (hasScopedChoices()) {
-        return {.success      = false,
-                .errorMessage = "Halt reached with an active scoped choice"};
+        return counted(
+            {.success      = false,
+             .errorMessage = "Halt reached with an active scoped choice"});
       }
       if (activationDepth(cursor) != 0)
-        return {.success      = false,
-                .errorMessage = "Halt reached with an active activation frame"};
+        return counted(
+            {.success      = false,
+             .errorMessage = "Halt reached with an active activation frame"});
       if (const auto guards = guardStacks_.find(cursor);
           guards != guardStacks_.end() && guards->second &&
           !guards->second->empty())
-        return {.success      = false,
-                .errorMessage = "Halt reached with an active guard"};
+        return counted({.success      = false,
+                        .errorMessage = "Halt reached with an active guard"});
       if (pendingGuardChecks_.contains(cursor))
-        return {.success      = false,
-                .errorMessage = "Halt reached with pending guard validation"};
+        return counted(
+            {.success      = false,
+             .errorMessage = "Halt reached with pending guard validation"});
       if (guardScopes_.contains(cursor))
-        return {.success      = false,
-                .errorMessage = "Halt reached with an active guard scope"};
-      return ExecutionResult{.success           = true,
-                             .contractViolation = ContractViolationKind::None,
-                             .failingClause     = std::nullopt,
-                             .errorMessage      = "Halted"};
+        return counted(
+            {.success      = false,
+             .errorMessage = "Halt reached with an active guard scope"});
+      return counted(
+          ExecutionResult{.success           = true,
+                          .contractViolation = ContractViolationKind::None,
+                          .failingClause     = std::nullopt,
+                          .errorMessage      = "Halted"});
     }
     cycleRoom_      = maxCycles - i - 1;
     cycleSurcharge_ = 0;
     auto res        = step(cursor);
     if (!res.success) {
+      res.steps = i + 1 + static_cast<std::size_t>(cycleSurcharge_);
       return res;
     }
     i += static_cast<std::size_t>(cycleSurcharge_);
   }
-  return ExecutionResult::budgetFailure(std::string{maxCyclesMessage});
+  return counted(ExecutionResult::budgetFailure(std::string{maxCyclesMessage},
+                                                BudgetDimension::Cycles));
 }
 
 std::size_t VortexVM::stepScheduler(std::stop_token stopToken) {

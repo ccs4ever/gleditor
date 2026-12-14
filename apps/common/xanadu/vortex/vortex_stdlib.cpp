@@ -626,6 +626,11 @@ std::vector<CellValue> VortexStdLib::call(std::string_view path,
 
 std::vector<CellValue> VortexStdLib::call(CellRef fnOp,
                                           const std::vector<CellValue> &args) {
+  // A service a step called (a contract executor, say) would otherwise spawn
+  // a cursor and run a nested program inside that step.
+  if (vm_.executing())
+    throw ReentrancyRefused(
+        "stdlib calls cannot run while the VM is executing a step");
   if (vm_.hasActiveGuards())
     throw std::invalid_argument(
         "stdlib calls cannot run while runtime contract guards are active");
@@ -824,7 +829,7 @@ std::vector<CellValue> VortexStdLib::call(CellRef fnOp,
       std::int64_t iterations = 0;
       // The condition is re-entered each iteration under bounded evaluation
       // (section 5.1); the same run-cycle bound guards a `repeat` condition.
-      while (iterations < 100000) {
+      while (static_cast<std::uint64_t>(iterations) < goalMaxIterations_) {
         if (goalBoundedFirst(*condEntry, condOut, haltOp).has_value() !=
             isWhile) {
           break;
@@ -843,7 +848,7 @@ std::vector<CellValue> VortexStdLib::call(CellRef fnOp,
       core_.writeValue(bindings.inputParams[i], 0, std::nullopt, args[i]);
     }
     CellRef cursor = vm_.spawnCursor(fnOp, "call");
-    auto execRes   = vm_.run(cursor, 100);
+    auto execRes   = vm_.run(cursor, static_cast<std::size_t>(callMaxCycles_));
     if (!execRes.success) {
       return {};
     }
@@ -861,7 +866,7 @@ std::vector<CellValue> VortexStdLib::call(CellRef fnOp,
     core_.writeValue(inCells[i], 0, std::nullopt, args[i]);
   }
   CellRef cursor = vm_.spawnCursor(fnOp, "call");
-  auto execRes   = vm_.run(cursor, 100);
+  auto execRes   = vm_.run(cursor, static_cast<std::size_t>(callMaxCycles_));
   if (!execRes.success) {
     return {};
   }

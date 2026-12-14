@@ -23,7 +23,8 @@ VortexVM::executeApplyLens(const CellRef opcode, const CellRef cursor,
                            .errorMessage  = std::move(message)};
   };
   const auto exhausted = [] {
-    return ExecutionResult::budgetFailure(std::string{maxCyclesMessage});
+    return ExecutionResult::budgetFailure(std::string{maxCyclesMessage},
+                                          BudgetDimension::Cycles);
   };
   // Every refusal below is a read, made before the callback is applied, so a
   // refusal leaves nothing behind: nothing is minted or written until
