@@ -198,8 +198,11 @@ FontManager::~FontManager() {
 }
 
 FontResult FontManager::findFont(const std::string &fontSpec) {
-  if (const auto it = cache_.find(fontSpec); it != cache_.end()) {
-    return it->second;
+  // contains() and at() rather than comparing find() with end(): with
+  // std::expected as the mapped type, Apple's libc++ drags expected's own
+  // operator== into that iterator comparison and fails to compile it.
+  if (cache_.contains(fontSpec)) {
+    return cache_.at(fontSpec);
   }
   const auto pointSize = parseFontSpec(fontSpec).pointSize;
   auto font = resolveFontPath(fontSpec).and_then([&](const std::string &path) {
@@ -261,9 +264,8 @@ FontResult FontManager::getFallbackFont(const FontFacePtr &primaryFont,
     return std::unexpected{FontError::NoPrimary};
   }
   const auto cacheKey = std::format("{}_{:#x}", primaryFont->key(), codepoint);
-  if (const auto it = fallbackCache_.find(cacheKey);
-      it != fallbackCache_.end()) {
-    return it->second;
+  if (fallbackCache_.contains(cacheKey)) { // see findFont
+    return fallbackCache_.at(cacheKey);
   }
   auto fallback = fallbackPathFor(*primaryFont, codepoint)
                       .and_then([&](const std::string &path) {
