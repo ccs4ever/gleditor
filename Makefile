@@ -333,6 +333,9 @@ MAIL_LIBS := $(if $(MAIL_PKGS),$(shell pkg-config $(STATIC) --libs $(MAIL_PKGS))
 UNAME_S := $(shell uname -s 2>/dev/null || echo unknown)
 ifneq (,$(filter MINGW% MSYS% CYGWIN%,$(UNAME_S)))
 WINDOWS := 1
+# MinGW's time.h declares the POSIX gmtime_r and localtime_r only when asked
+# for the thread-safe functions; the code uses them as it would on Linux.
+override CXXFLAGS += -D_POSIX_THREAD_SAFE_FUNCTIONS=200112L
 endif
 
 # -- accessibility -------------------------------------------------------------
