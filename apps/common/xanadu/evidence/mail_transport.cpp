@@ -13,7 +13,6 @@
 
 #include <curl/curl.h>
 #ifdef GLEDITOR_HAVE_MAIL
-#include <libetpan/charconv.h>
 #include <libetpan/mailimap.h>
 #include <libetpan/mailimap_types_helper.h>
 #include <libetpan/mailstream.h>
@@ -809,6 +808,90 @@ imapProblem(const ImapReadProfile &profile, const ImapReadRequest &request,
   return {};
 }
 
+#ifdef GLEDITOR_HAVE_MAIL
+// IMAP's modified UTF-7 (RFC 3501 section 5.1.3) for a UTF-8 mailbox name.
+// libetpan's charconv_encode_mutf7 is newer than the libetpan that
+// distributions package (Ubuntu 26.04's lacks it), so the name is encoded here.
+// Printable ASCII stands for itself, '&' becomes "&-", and every other run is
+// UTF-16BE in base64 (',' for '/', no padding) between '&' and '-'. Returns
+// nothing for input that is not valid UTF-8.
+std::optional<std::string> encodeImapMailbox(std::string_view utf8) {
+  static constexpr char kAlphabet[] =
+      "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+,";
+  std::string out;
+  std::string pending; // UTF-16BE bytes of the current non-ASCII run
+  const auto flush = [&] {
+    if (pending.empty()) return;
+    out += '&';
+    std::uint32_t bits = 0;
+    int count          = 0;
+    for (const unsigned char byte : pending) {
+      bits = (bits << 8) | byte;
+      count += 8;
+      while (count >= 6) {
+        count -= 6;
+        out += kAlphabet[(bits >> count) & 0x3f];
+      }
+    }
+    if (count > 0) out += kAlphabet[(bits << (6 - count)) & 0x3f];
+    out += '-';
+    pending.clear();
+  };
+  const auto pushUnit = [&](std::uint32_t unit) {
+    pending += static_cast<char>((unit >> 8) & 0xff);
+    pending += static_cast<char>(unit & 0xff);
+  };
+  for (std::size_t i = 0; i < utf8.size();) {
+    const auto lead = static_cast<unsigned char>(utf8[i]);
+    if (lead >= 0x20 && lead <= 0x7e) {
+      flush();
+      out +=
+          lead == '&' ? std::string_view{"&-"} : std::string_view{&utf8[i], 1};
+      ++i;
+      continue;
+    }
+    std::size_t length = 0;
+    std::uint32_t code = 0;
+    if (lead < 0x80) {
+      length = 1;
+      code   = lead;
+    } else if ((lead & 0xe0) == 0xc0) {
+      length = 2;
+      code   = lead & 0x1f;
+    } else if ((lead & 0xf0) == 0xe0) {
+      length = 3;
+      code   = lead & 0x0f;
+    } else if ((lead & 0xf8) == 0xf0) {
+      length = 4;
+      code   = lead & 0x07;
+    } else {
+      return {};
+    }
+    if (i + length > utf8.size()) return {};
+    for (std::size_t k = 1; k < length; ++k) {
+      const auto next = static_cast<unsigned char>(utf8[i + k]);
+      if ((next & 0xc0) != 0x80) return {};
+      code = (code << 6) | (next & 0x3f);
+    }
+    static constexpr std::array<std::uint32_t, 5> kMinimum{0, 0, 0x80, 0x800,
+                                                           0x10000};
+    if (code < kMinimum[length] || code > 0x10ffff ||
+        (code >= 0xd800 && code <= 0xdfff))
+      return {};
+    if (code >= 0x10000) {
+      code -= 0x10000;
+      pushUnit(0xd800 + (code >> 10));
+      pushUnit(0xdc00 + (code & 0x3ff));
+    } else {
+      pushUnit(code);
+    }
+    i += length;
+  }
+  flush();
+  return out;
+}
+#endif // GLEDITOR_HAVE_MAIL
+
 } // namespace
 
 std::optional<std::string> imapReadProblem(const ImapReadProfile &profile,
@@ -1059,10 +1142,9 @@ MailObservation readImapMailbox(const ImapReadProfile &profile,
     addGap("EXAMINE", "IMAP request authority expired before mailbox access");
     return observation;
   }
-  std::unique_ptr<char, decltype(&std::free)> encodedMailbox(
-      charconv_encode_mutf7(profile.mailbox.c_str()), std::free);
+  const auto encodedMailbox = encodeImapMailbox(profile.mailbox);
   if (!encodedMailbox ||
-      mailimap_examine(session.get(), encodedMailbox.get()) !=
+      mailimap_examine(session.get(), encodedMailbox->c_str()) !=
           MAILIMAP_NO_ERROR) {
     observation.state = cancellation.load(std::memory_order_relaxed)
                             ? CaptureState::Cancelled

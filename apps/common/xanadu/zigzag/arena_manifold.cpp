@@ -814,7 +814,8 @@ ArenaManifold::snapshotLinks(
   if (!contains(owner)) {
     return std::unexpected{EffectiveLinkRefusal::UnknownOwner};
   }
-  const auto foreignOwner = isProxy(owner) ? foreignOf(owner) : std::nullopt;
+  const auto foreignOwner =
+      isProxy(owner) ? foreignOf(owner) : decltype(foreignOf(owner)){};
 
   std::size_t workRemaining     = limits.maxWork;
   std::size_t candidateAttempts = 0;

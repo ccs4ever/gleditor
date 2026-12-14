@@ -8,6 +8,7 @@
 #include <cctype>
 #include <cstring>
 #include <ctime>
+#include <limits>
 
 #include <openssl/asn1.h>
 #include <openssl/err.h>
