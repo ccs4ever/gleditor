@@ -19,7 +19,9 @@ defaults:
 jobs:
   review:
     runs-on: 'ubuntu-latest'
-    timeout-minutes: 7
+    # A review of a large pull request takes Gemini longer than the template's
+    # 7 minutes; the first one with a key was still working when it was cut off.
+    timeout-minutes: 20
     permissions:
       contents: 'read'
       id-token: 'write'
