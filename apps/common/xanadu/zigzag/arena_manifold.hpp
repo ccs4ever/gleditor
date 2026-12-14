@@ -478,6 +478,16 @@ toString(const ReclaimRefusal refusal) noexcept {
   return "unknown refusal";
 }
 
+/// How reclaim() treats what it cannot see the owner of.
+struct ReclaimOptions {
+  /// A link end or reference value that a cell below the floor holds into the
+  /// cells that would move makes its target a root, instead of refusing with
+  /// LinkedFromOlderCell. For a caller that owns every holder below the floor
+  /// and renames the rest from Reclaimed::moved: the copy rewrites the older
+  /// cell's link or value as it does for any holder (module ABI §7.14, PR-21).
+  bool olderLinksOwned{false};
+};
+
 /// What reclaim() did. Cells below @ref floor kept their numbers and epochs.
 struct Reclaimed {
   std::uint32_t floor{0};
@@ -729,17 +739,38 @@ public:
   void consumeWork() const {
     if (workRemaining_) {
       if (*workRemaining_ == 0)
-        throw BudgetExhausted("Vortex evaluation work budget exhausted");
+        throw BudgetExhausted("Vortex evaluation work budget exhausted",
+                              BudgetDimension::Fuel);
       --*workRemaining_;
     }
   }
 
-  ArenaManifold *setAllocationLimitForTesting(std::uint32_t limit) noexcept {
-    allocationLimit_ = limit;
+  /// The absolute cell ceiling: mintSlot refuses once cellCount() reaches it.
+  /// "This call may mint N cells" is setCellCeiling(cellCount() + N); the
+  /// caller saves allocationLimit() first and restores it after, since unlike
+  /// setExecutionLimits this leaves fuel and scratch alone.
+  ArenaManifold *setCellCeiling(const std::uint32_t ceiling) noexcept {
+    allocationLimit_ = ceiling;
     return this;
   }
   [[nodiscard]] std::uint32_t allocationLimit() const noexcept {
     return allocationLimit_;
+  }
+  /// The scratch-text limit, or nullopt when scratch is unlimited.
+  [[nodiscard]] std::optional<std::size_t> scratchLimit() const noexcept {
+    return scratchLimit_;
+  }
+  /// Bytes of scratch text held now; a limit is compared against this, so a
+  /// call that may add N bytes sets scratchBytes() + N.
+  [[nodiscard]] std::size_t scratchBytes() const noexcept {
+    return scratch_.size();
+  }
+  /// Sets only the scratch limit, so a caller can restore a parent's limit,
+  /// unlimited included, without overwriting fuel and the cell ceiling.
+  ArenaManifold *
+  setScratchLimit(const std::optional<std::size_t> limit) noexcept {
+    scratchLimit_ = limit;
+    return this;
   }
 
   // Functional enumeration APIs leveraging C++26 function_ref
@@ -1150,6 +1181,17 @@ public:
   /// deterministic call that only binds variables it minted itself.
   [[nodiscard]] std::size_t trailSize() const noexcept { return trail_.size(); }
 
+  /// The trail entries recorded since the trail held @p trailSize entries: one
+  /// per older cell first written since then, its pre-write slot in
+  /// TrailEntry::saved (whose birthOp names the cell). Empty when @p trailSize
+  /// is at or past the end, as after a reclaim, which clears the trail. The
+  /// span is invalidated by the next write.
+  [[nodiscard]] std::span<const TrailEntry>
+  trailSince(const std::uint32_t trailSize) const noexcept {
+    if (trailSize >= trail_.size()) return {};
+    return std::span<const TrailEntry>{trail_}.subspan(trailSize);
+  }
+
   /**
    * @brief Discard dead runs, leaving every cell's runs contiguous.
    *
@@ -1188,6 +1230,8 @@ public:
    * changing nothing, when @p mayMove says a reached cell must keep its
    * number (a runtime object names cells by integer) or when a cell below the
    * floor links into the cells that would move: its owner may hold the number.
+   * ReclaimOptions::olderLinksOwned lifts the last refusal for a caller that
+   * owns those holders.
    * Costs O(cells + links); the ops, stores and permascroll are untouched
    * (R8).
    */
@@ -1195,7 +1239,8 @@ public:
   reclaim(std::uint32_t pinned, std::span<const CellRef> roots,
           gleditor::cpp26::function_ref<void(
               CellRef, gleditor::cpp26::function_ref<void(CellRef)>)> namedBy,
-          gleditor::cpp26::function_ref<bool(CellRef)> mayMove);
+          gleditor::cpp26::function_ref<bool(CellRef)> mayMove,
+          ReclaimOptions options = {});
 
   /// Dead entries compact() would reclaim, for a test or a diagnostic.
   [[nodiscard]] std::size_t deadLinks() const noexcept {

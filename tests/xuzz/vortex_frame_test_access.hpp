@@ -10,6 +10,7 @@
 #include <optional>
 #include <sstream>
 #include <string>
+#include <type_traits>
 #include <unordered_set>
 #include <utility>
 #include <vector>
@@ -215,6 +216,82 @@ struct FrameTestAccess {
                               const std::optional<CellRef> cursor) {
     vm.streamCursor_ = cursor;
   }
+
+  /// The members, as VORTEX_VM_CELL_TABLES names them, of the tables that
+  /// hold @p cell as a key (the stream cursor when it is @p cell; a resume
+  /// value when its token cell is @p cell).
+  static std::vector<std::string> tablesHolding(const VortexVM &vm,
+                                                const CellRef cell) {
+    std::vector<std::string> names;
+    vm.forEachCellKeyedTable([&](const CellTableRow &row, const auto &table) {
+      using Table = std::remove_cvref_t<decltype(table)>;
+      bool holds  = false;
+      if constexpr (std::is_same_v<Table, StreamCursor>)
+        holds = table == cell;
+      else if constexpr (std::is_same_v<Table, VortexVM::ResumeValueMap>)
+        holds = std::ranges::any_of(table, [&](const auto &entry) {
+          return entry.second.tokenCell == cell;
+        });
+      else
+        holds = table.contains(cell);
+      if (holds) names.emplace_back(row.name);
+    });
+    std::ranges::sort(names);
+    return names;
+  }
+
+  /// @p key in each persistent table, every entry naming @p named and the
+  /// program counter naming @p pc; and @p key in the transient tables a
+  /// quiescent VM may still hold (group iterators and owners, an empty
+  /// activation stack, the stream cursor). Returns the stream payload.
+  static std::shared_ptr<std::vector<CellRef>>
+  seedQuiescent(VortexVM &vm, const CellRef key, const CellRef named,
+                const CellRef pc) {
+    auto stream             = std::make_shared<std::vector<CellRef>>(1, named);
+    vm.opcodeMap_[key]      = OpcodeKind::Nop;
+    vm.cellReferences_[key] = named;
+    vm.streams_[key]        = stream;
+    vm.iterators_[key]      = std::make_shared<IteratorState>(
+        SequenceIteratorState{.chunks = {stream}});
+    vm.streamSlots_.insert(key);
+    vm.iteratorSlots_.insert(key);
+    vm.groupIteratorSlots_.insert(key);
+    vm.memoizedOps_[key] = "memo";
+    vm.cursorPC_[key]    = pc;
+    vm.groupIterators_[key] =
+        std::make_shared<GroupIteratorState>(nullptr, nullptr, 0, key, key);
+    vm.groupOwners_[key]      = std::weak_ptr<const ActivationFrame>{};
+    vm.activationFrames_[key] = {};
+    vm.streamCursor_          = key;
+    return stream;
+  }
+
+  /// seedQuiescent, plus @p key in the guard tables and the resume pair, which
+  /// only a VM with live control state holds.
+  static void seedEveryTable(VortexVM &vm, const CellRef key,
+                             const CellRef named, const CellRef pc) {
+    (void)seedQuiescent(vm, key, named, pc);
+    auto guards          = std::make_shared<std::vector<RuntimeGuardRef>>();
+    vm.guardStacks_[key] = guards;
+    vm.pendingGuardChecks_[key] = std::make_shared<const PendingGuardCheck>(
+        pc, named, guards, 0, std::nullopt);
+    vm.guardScopes_[key]      = std::make_shared<std::vector<GuardScope>>();
+    vm.mutationGroups_[key]   = std::make_shared<std::vector<MutationGroup>>();
+    const std::uint64_t token = 1'000'000 + key;
+    vm.resumeTokenIds_[key]   = token;
+    vm.resumeValues_[token]   = VortexVM::ResumeValue{.tokenCell  = key,
+                                                      .outputSlot = named,
+                                                      .cursor     = key,
+                                                      .value = CellValue{true}};
+  }
+
+  static CellReferenceMap &cellReferences(VortexVM &vm) {
+    return vm.cellReferences_;
+  }
+  static StreamMap &streams(VortexVM &vm) { return vm.streams_; }
+  static IteratorMap &iterators(VortexVM &vm) { return vm.iterators_; }
+  static OpcodeKindMap &opcodeMap(VortexVM &vm) { return vm.opcodeMap_; }
+  static CursorPCMap &cursorPC(VortexVM &vm) { return vm.cursorPC_; }
 
   static std::vector<CellRef> destinations(const VortexVM &vm,
                                            const CellRef cursor) {

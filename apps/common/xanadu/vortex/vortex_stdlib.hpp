@@ -34,6 +34,7 @@
 #include <utility>
 #include <vector>
 
+#include "common/xanadu/vortex/runtime_limits.hpp"
 #include "common/xanadu/vortex/vortex_core.hpp"
 #include "common/xanadu/vortex/vortex_vm.hpp"
 #include "common/xanadu/zigzag/presentation_surface.hpp"
@@ -187,7 +188,9 @@ public:
   std::vector<CellValue> call(std::string_view path,
                               const std::vector<CellValue> &args);
 
-  /// Calls an opcode or subroutine with arguments.
+  /// Calls an opcode or subroutine with arguments, under callCycleBudget().
+  /// Throws ReentrancyRefused (FaultKind::Reentrancy through faultOf) while
+  /// the VM is executing a step.
   std::vector<CellValue> call(CellRef fnOp, const std::vector<CellValue> &args);
 
   // -- Module 1: std:memoize --------------------------------------------------
@@ -383,6 +386,23 @@ public:
   }
   [[nodiscard]] std::size_t logicCycleBudget() const noexcept {
     return logicMaxCycles_;
+  }
+  /// VM cycles one call() of a routine may spend (`vortex.call.max_cycles`).
+  VortexStdLib *setCallCycleBudget(std::uint64_t maxCycles) noexcept {
+    callMaxCycles_ = maxCycles;
+    return this;
+  }
+  [[nodiscard]] std::uint64_t callCycleBudget() const noexcept {
+    return callMaxCycles_;
+  }
+  /// Condition re-entries one std:goal `while` or `until` loop may make
+  /// (`vortex.goal.max_iterations`).
+  VortexStdLib *setGoalIterationBound(std::uint64_t maxIterations) noexcept {
+    goalMaxIterations_ = maxIterations;
+    return this;
+  }
+  [[nodiscard]] std::uint64_t goalIterationBound() const noexcept {
+    return goalMaxIterations_;
   }
   /// The native routine a cell is, if it was minted as one. Only
   /// registration makes a cell a routine: a cell whose label merely spells a
@@ -647,6 +667,8 @@ private:
   /// Matches VortexVM::run's default so behaviour is unchanged until a caller
   /// (the mesh evaluator's budget.maxCycles) sets it.
   std::size_t logicMaxCycles_{kDefaultLogicCycleBudget};
+  std::uint64_t callMaxCycles_{RuntimeLimits{}.callMaxCycles};
+  std::uint64_t goalMaxIterations_{RuntimeLimits{}.goalMaxIterations};
 
   // Stage 2 data-parallel hook: borrowed, not owned. Null => serial.
   VortexWorkerPool *workerPool_{nullptr};

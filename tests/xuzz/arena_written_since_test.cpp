@@ -141,4 +141,33 @@ TEST(ArenaWrittenSinceTest, CellsMintedInTheSetUpDoNotCountForTheRun) {
   ASSERT_TRUE(f.arena.release(outer));
 }
 
+// PR-22: the trail entries written since a position name the older cells a
+// call wrote, by the birth operation of each saved slot.
+TEST(ArenaTrailSinceTest, NamesEachOlderCellWrittenSinceThePosition) {
+  Fixture f;
+  const auto m        = f.arena.mark();
+  const auto position = static_cast<std::uint32_t>(f.arena.trailSize());
+  EXPECT_TRUE(f.arena.trailSince(position).empty());
+  zigzag::expectWritten(f.arena.setValueBits(f.older, xanadu::ValueKind::Int64,
+                                             std::uint64_t{9}));
+  const auto fresh = f.arena.makeCell(std::string_view{"fresh"});
+  zigzag::expectWritten(f.arena.link(fresh, f.dim, DimVector::POS, f.other));
+  const auto entries = f.arena.trailSince(position);
+  ASSERT_EQ(entries.size(), 2U);
+  EXPECT_EQ(entries[0].saved.birthOp, f.older);
+  EXPECT_EQ(entries[1].saved.birthOp, f.other);
+  // A later position sees only what came after it.
+  EXPECT_EQ(f.arena.trailSince(position + 1).size(), 1U);
+  EXPECT_TRUE(
+      f.arena.trailSince(static_cast<std::uint32_t>(f.arena.trailSize()))
+          .empty());
+  ASSERT_TRUE(f.arena.release(m));
+  EXPECT_TRUE(f.arena.trailSince(position).empty());
+}
+
+TEST(ArenaTrailSinceTest, APositionPastTheEndIsEmpty) {
+  Fixture f;
+  EXPECT_TRUE(f.arena.trailSince(1000).empty());
+}
+
 } // namespace

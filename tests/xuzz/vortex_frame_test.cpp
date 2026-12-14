@@ -402,14 +402,14 @@ TEST(VortexFrameTest, PartialLocalAllocationFailureRollsBackAndCanRetry) {
   const auto cursor         = h.entry(call);
   const auto before         = h.arena.cellCount();
   const auto originalOutput = h.vm.resultCells(cursor, output);
-  h.arena.setAllocationLimitForTesting(before + 1);
+  h.arena.setCellCeiling(before + 1);
   const auto refused = h.vm.step(cursor);
   EXPECT_FALSE(refused.success);
   EXPECT_EQ(h.vm.activationDepth(cursor), 0u);
   EXPECT_EQ(h.arena.cellCount(), before);
   EXPECT_EQ(h.vm.resultCells(cursor, output), originalOutput);
   EXPECT_EQ(h.vm.getCursorOpcode(cursor), call);
-  h.arena.setAllocationLimitForTesting(before + 100);
+  h.arena.setCellCeiling(before + 100);
   const auto retried = h.vm.run(cursor, 100);
   ASSERT_TRUE(retried.success) << retried.errorMessage;
   ASSERT_TRUE(h.vm.resultCell(cursor, output));
@@ -641,11 +641,14 @@ TEST(VortexFrameTest, PartialDescriptorFinalizationRollsBackAndCanRetry) {
                                  .argumentPorts = {argument},
                                  .resultPorts   = {argument}};
   const auto before = h.arena.cellCount();
-  h.arena.setAllocationLimitForTesting(before + 1);
-  EXPECT_FALSE(h.vm.finalizeFrameDescriptor(*reserved, spec));
+  h.arena.setCellCeiling(before + 1);
+  // The cell ceiling is a budget stop (PR-19), so it reaches the typed
+  // channel instead of reading as a malformed descriptor.
+  EXPECT_THROW((void)h.vm.finalizeFrameDescriptor(*reserved, spec),
+               zigzag::BudgetExhausted);
   EXPECT_EQ(h.arena.cellCount(), before);
   EXPECT_FALSE(h.vm.frameDescriptor(*reserved));
-  h.arena.setAllocationLimitForTesting(before + 100);
+  h.arena.setCellCeiling(before + 100);
   ASSERT_TRUE(h.vm.finalizeFrameDescriptor(*reserved, spec));
   EXPECT_TRUE(h.vm.frameDescriptor(*reserved));
 }
@@ -681,6 +684,9 @@ TEST(VortexFrameTest, DescriptorRejectsLocalLimitAndZeroDepthRejectsCall) {
   const auto originalOutput = h.vm.resultCells(cursor, output);
   const auto execution      = h.vm.run(cursor, 20);
   EXPECT_FALSE(execution.success);
+  // The depth stop names its dimension (PR-19).
+  EXPECT_TRUE(execution.budgetExhausted()) << execution.errorMessage;
+  EXPECT_EQ(execution.budgetDimension(), zigzag::BudgetDimension::Depth);
   EXPECT_EQ(h.vm.resultCells(cursor, output), originalOutput);
   EXPECT_EQ(h.vm.activationDepth(cursor), 0u);
   EXPECT_FALSE(h.vm.hasActiveFrames());

@@ -135,7 +135,8 @@ ExecutionResult VortexVM::executeApplyShape(const CellRef opcode,
       return false;
     };
     const auto exhausted = [&] {
-      return ExecutionResult::budgetFailure(std::string{maxCyclesMessage});
+      return ExecutionResult::budgetFailure(std::string{maxCyclesMessage},
+                                            BudgetDimension::Cycles);
     };
     const zigzag::vortex::ShapeLimits limits{
         .maxRules = maxRules, .maxDepth = maxDepth, .maxPathSteps = maxSteps};

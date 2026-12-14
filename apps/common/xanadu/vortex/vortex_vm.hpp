@@ -178,6 +178,9 @@ struct ClosureDescriptorSpec {
 
 struct ClosureDescriptorError {
   std::string message;
+  /// Set where the refusal is a budget stop (the two lifetime creation caps,
+  /// or a fuel or cell stop while minting); CreateClosure forwards it.
+  std::optional<FaultCause> fault;
 };
 
 struct ParsedClosureDescriptor {
@@ -450,7 +453,106 @@ struct ActivationFrame {
       groupsByBacking;
 };
 
-using ActivationStack = std::vector<std::shared_ptr<const ActivationFrame>>;
+using ActivationStack    = std::vector<std::shared_ptr<const ActivationFrame>>;
+using OpcodeKindMap      = std::unordered_map<CellRef, OpcodeKind>;
+using CellSet            = std::unordered_set<CellRef>;
+using StreamCursor       = std::optional<CellRef>;
+using MemoKeyMap         = std::unordered_map<CellRef, std::string>;
+using CursorPCMap        = std::unordered_map<CellRef, std::optional<CellRef>>;
+using ActivationFrameMap = std::unordered_map<CellRef, ActivationStack>;
+using ResumeTokenMap     = std::unordered_map<CellRef, std::uint64_t>;
+
+/**
+ * @brief The VM's cell-keyed tables, declared once (module ABI §7.14, PR-20).
+ *
+ * One entry per member: X(member, field, type, class, restore, group, backing).
+ *
+ * - `field` is the member's name in a ChoicePoint and a snapshot view.
+ * - `class` is Persistent (a quiescent VM still uses what it names, so a
+ *   collection renames it) or Transient (nothing live without an active frame,
+ *   guard, cursor or resume token, so a collection clears it).
+ * - `restore` is Restored when a ChoicePoint snapshots the table.
+ * - `group` is StreamGroup for the four tables that change hands with the
+ *   stream cursor.
+ * - `backing` is BackingKeyed when closing a cursor erases a frame's backing
+ *   cells from the table.
+ *
+ * The resume pair is one row in two entries (resumeTokenIds_, keyed by cell,
+ * and resumeValues_, keyed by token id and naming cells in its value), so the
+ * macro has 19 entries for 18 rows. Adding a table here adds it to every site
+ * the macro generates: the members, the ChoicePoint fields, the snapshot view,
+ * the restore, the stream handover, forEachCellKeyedTable, pruneAssemblyState,
+ * forgetCells and rekeyAfterReclaim.
+ */
+#define VORTEX_VM_CELL_TABLES(X)                                               \
+  X(opcodeMap_, opcodeMap, OpcodeKindMap, Persistent, Unrestored,              \
+    NoStreamGroup, NotBackingKeyed)                                            \
+  X(cellReferences_, cellReferences, CellReferenceMap, Persistent, Restored,   \
+    NoStreamGroup, BackingKeyed)                                               \
+  X(streams_, streams, StreamMap, Persistent, Restored, StreamGroup,           \
+    BackingKeyed)                                                              \
+  X(iterators_, iterators, IteratorMap, Persistent, Restored, StreamGroup,     \
+    BackingKeyed)                                                              \
+  X(groupIterators_, groupIterators, GroupIteratorMap, Transient, Restored,    \
+    StreamGroup, BackingKeyed)                                                 \
+  X(groupOwners_, groupOwners, GroupOwnerMap, Transient, Restored,             \
+    NoStreamGroup, BackingKeyed)                                               \
+  X(streamSlots_, streamSlots, CellSet, Persistent, Restored, NoStreamGroup,   \
+    BackingKeyed)                                                              \
+  X(iteratorSlots_, iteratorSlots, CellSet, Persistent, Restored,              \
+    NoStreamGroup, BackingKeyed)                                               \
+  X(groupIteratorSlots_, groupIteratorSlots, CellSet, Persistent, Restored,    \
+    StreamGroup, BackingKeyed)                                                 \
+  X(streamCursor_, streamCursor, StreamCursor, Transient, Restored,            \
+    NoStreamGroup, NotBackingKeyed)                                            \
+  X(memoizedOps_, memoizedOps, MemoKeyMap, Persistent, Unrestored,             \
+    NoStreamGroup, NotBackingKeyed)                                            \
+  X(cursorPC_, cursorPC, CursorPCMap, Persistent, Unrestored, NoStreamGroup,   \
+    NotBackingKeyed)                                                           \
+  X(activationFrames_, activationFrames, ActivationFrameMap, Transient,        \
+    Restored, NoStreamGroup, NotBackingKeyed)                                  \
+  X(guardStacks_, guardStacks, GuardStackMap, Transient, Restored,             \
+    NoStreamGroup, NotBackingKeyed)                                            \
+  X(pendingGuardChecks_, pendingGuardChecks, PendingGuardMap, Transient,       \
+    Restored, NoStreamGroup, NotBackingKeyed)                                  \
+  X(guardScopes_, guardScopes, GuardScopeMap, Transient, Restored,             \
+    NoStreamGroup, NotBackingKeyed)                                            \
+  X(mutationGroups_, mutationGroups, MutationGroupMap, Transient, Restored,    \
+    NoStreamGroup, NotBackingKeyed)                                            \
+  X(resumeTokenIds_, resumeTokenIds, ResumeTokenMap, Transient, Unrestored,    \
+    NoStreamGroup, NotBackingKeyed)                                            \
+  X(resumeValues_, resumeValues, ResumeValueMap, Transient, Unrestored,        \
+    NoStreamGroup, NotBackingKeyed)
+
+// Selectors the generated sites paste a flag onto: VORTEX_CELL_TABLE_<flag>(x)
+// keeps x for the flag a site wants and drops it otherwise.
+#define VORTEX_CELL_TABLE_Restored(...) __VA_ARGS__
+#define VORTEX_CELL_TABLE_Unrestored(...)
+#define VORTEX_CELL_TABLE_StreamGroup(...) __VA_ARGS__
+#define VORTEX_CELL_TABLE_NoStreamGroup(...)
+#define VORTEX_CELL_TABLE_BackingKeyed(...) __VA_ARGS__
+#define VORTEX_CELL_TABLE_NotBackingKeyed(...)
+
+/// One visit of forEachCellKeyedTable: the row's description, then the table.
+#define VORTEX_VISIT_CELL_TABLE(member, field, type, cls, restore, group,       \
+                                backing)                                        \
+  visit(CellTableRow{.name        = #member,                                    \
+                     .persistence = CellTableClass::cls,                        \
+                     .restored    = false VORTEX_CELL_TABLE_##restore(|| true), \
+                     .streamGroup = false VORTEX_CELL_TABLE_##group(|| true),   \
+                     .backingKeyed =                                            \
+                         false VORTEX_CELL_TABLE_##backing(|| true)},           \
+        member);
+
+/// What forEachCellKeyedTable says about the table it hands over.
+enum class CellTableClass : std::uint8_t { Persistent, Transient };
+struct CellTableRow {
+  std::string_view name;
+  CellTableClass persistence;
+  bool restored;
+  bool streamGroup;
+  bool backingKeyed;
+};
 
 struct ChoicePoint {
   std::optional<CellRef> cursor;
@@ -461,24 +563,40 @@ struct ChoicePoint {
   std::vector<std::uint16_t> deweyPath;
   std::uint16_t nextAltIndex{1};
   std::uint64_t cyclesSinceRoot{0};
-  CellReferenceMap cellReferences;
-  StreamMap streams;
-  IteratorMap iterators;
-  GroupIteratorMap groupIterators;
-  GroupOwnerMap groupOwners;
-  std::unordered_set<CellRef> streamSlots;
-  std::unordered_set<CellRef> iteratorSlots;
-  std::unordered_set<CellRef> groupIteratorSlots;
-  std::optional<CellRef> streamCursor;
-  std::unordered_map<CellRef, ActivationStack> activationFrames;
-  GuardStackMap guardStacks;
-  PendingGuardMap pendingGuardChecks;
-  GuardScopeMap guardScopes;
-  MutationGroupMap mutationGroups;
+#define VORTEX_CHOICE_FIELD(member, field, type, cls, restore, group, backing) \
+  VORTEX_CELL_TABLE_##restore(type field;)
+  VORTEX_VM_CELL_TABLES(VORTEX_CHOICE_FIELD)
+#undef VORTEX_CHOICE_FIELD
   std::optional<std::uint64_t> mutationCheckpointId;
   std::uint64_t choiceId{};
   bool scoped{false};
 };
+
+namespace detail {
+/// Converts to any member type, so `T{AnyField...}` counts T's fields.
+struct AnyField {
+  template <class T> operator T() const noexcept; // NOLINT: never defined
+};
+template <class T, class... Fields>
+consteval std::size_t aggregateFieldCount() {
+  if constexpr (requires { T{Fields{}..., AnyField{}}; })
+    return aggregateFieldCount<T, Fields..., AnyField>();
+  else
+    return sizeof...(Fields);
+}
+#define VORTEX_COUNT_RESTORED(member, field, type, cls, restore, group,        \
+                              backing)                                         \
+  VORTEX_CELL_TABLE_##restore(+1)
+inline constexpr std::size_t restoredCellTables =
+    0 VORTEX_VM_CELL_TABLES(VORTEX_COUNT_RESTORED);
+#undef VORTEX_COUNT_RESTORED
+} // namespace detail
+
+// ChoicePoint holds eleven fields of its own plus one per Restored table, so a
+// table field written into ChoicePoint by hand, outside the macro, fails here.
+static_assert(detail::restoredCellTables == 14);
+static_assert(detail::aggregateFieldCount<ChoicePoint>() ==
+              11 + detail::restoredCellTables);
 
 enum class GuardDriveState : std::uint8_t { Complete, Suspended };
 
@@ -506,8 +624,39 @@ public:
   CellRef mintOpcode(OpcodeKind op, std::string_view label = {});
   std::optional<CellRef> assembleSequence(std::span<const OpcodeKind> ops);
   void setOpcodeKind(CellRef opCell, OpcodeKind op);
-  /// Remove assembly caches for cells released by a failed compilation.
+  /// Remove, from every cell-keyed table, the entries keyed by a cell the
+  /// arena no longer holds: what a failed compilation or a truncating end
+  /// (rollback, failure, abandon) leaves. Exact after a truncation, because
+  /// nothing was minted since, so a key names a cell still there or one gone.
   VortexVM *pruneAssemblyState();
+  /// Erase @p cells as keys from every cell-keyed table, and the resume values
+  /// whose token cell is one of them: the module ABI's call end, with the
+  /// trampoline's ops and result slots, including the result-slot keys
+  /// ReturnFrame leaves (§7.14). A few lookups per table.
+  VortexVM *forgetCells(std::span<const CellRef> cells);
+  /// After ArenaManifold::reclaim succeeded on a quiescent VM: clears the nine
+  /// transient tables and rebuilds the nine persistent ones with every key and
+  /// every cell an entry names renamed through @p reclaimed.moved, dropping an
+  /// entry that names a dead cell. A payload two entries share (a stream
+  /// vector, an iterator) is rewritten once and stays shared. Throws, changing
+  /// nothing, unless isQuiescent().
+  VortexVM *rekeyAfterReclaim(const Reclaimed &reclaimed);
+  /// No choice point, active frame, guard, pending guard check or resume state,
+  /// and no non-empty guard-scope or mutation-group stack: the control-state
+  /// test the three binding sites share.
+  [[nodiscard]] bool hasNoControlState() const noexcept {
+    return !liveControlState().has_value();
+  }
+  /// hasNoControlState(), no cursor executing, no program counter at anything
+  /// but a Halt or null, and no stream cursor that has not halted: what a
+  /// collection needs before rekeyAfterReclaim, as snapshotBindings defines it
+  /// with no allowed pending entry.
+  [[nodiscard]] bool isQuiescent() const;
+  /// Hands each cell-keyed table, with what VORTEX_VM_CELL_TABLES says about
+  /// it, to @p visit(const CellTableRow &, const Table &), in macro order.
+  template <class Visitor> void forEachCellKeyedTable(Visitor &&visit) const {
+    VORTEX_VM_CELL_TABLES(VORTEX_VISIT_CELL_TABLE)
+  }
   [[nodiscard]] std::optional<OpcodeKind> getOpcodeKind(CellRef opCell) const;
   [[nodiscard]] RuntimeBindingSnapshot snapshotBindings(
       std::optional<CellRef> allowedPendingEntry = std::nullopt) const;
@@ -622,6 +771,14 @@ public:
 
   // -- Execution Lifecycle ----------------------------------------------------
   ExecutionResult step(CellRef cursor);
+  /// How many steps are executing now: nonzero while an opcode body runs,
+  /// above one inside a nested run. An entry that would run the VM from a
+  /// service called by a step (VortexStdLib::call, the module ABI entries)
+  /// refuses with FaultKind::Reentrancy while it is nonzero (§7.9, PR-14).
+  [[nodiscard]] std::size_t executingDepth() const noexcept {
+    return executing_;
+  }
+  [[nodiscard]] bool executing() const noexcept { return executing_ != 0; }
   ExecutionResult run(CellRef cursor, std::size_t maxCycles = 100000,
                       std::stop_token stopToken = {});
   std::size_t stepScheduler(std::stop_token stopToken = {});
@@ -958,8 +1115,9 @@ private:
   };
   // Resume values are VM control state, deliberately not part of a
   // ChoicePoint snapshot. Only token references in cellReferences_ backtrack.
-  std::unordered_map<std::uint64_t, ResumeValue> resumeValues_;
-  std::unordered_map<CellRef, std::uint64_t> resumeTokenIds_;
+  // The pair (resumeValues_, resumeTokenIds_) is a row of
+  // VORTEX_VM_CELL_TABLES.
+  using ResumeValueMap = std::unordered_map<std::uint64_t, ResumeValue>;
   std::uint64_t nextResumeTokenId_{1};
   std::optional<CellRef> activeCursor_;
   // Internal execution phases
@@ -982,6 +1140,33 @@ private:
   ExecutionResult executeCellRefCopy(OpcodeKind kind, CellRef opcode,
                                      std::vector<CellValue> &outputs);
   void requireStreamCursor(CellRef cursor);
+  /// forEachCellKeyedTable with the tables writable, for the sites that edit
+  /// every table alike.
+  template <class Visitor> void forEachCellKeyedTableMut(Visitor &&visit) {
+    VORTEX_VM_CELL_TABLES(VORTEX_VISIT_CELL_TABLE)
+  }
+  /// Which clause of hasNoControlState() fails, so each binding site keeps
+  /// its own refusal text.
+  enum class LiveControl : std::uint8_t { Control, GuardScope, MutationGroup };
+  [[nodiscard]] std::optional<LiveControl> liveControlState() const noexcept;
+  /// Swaps every Restored table with @p saved's, which the caller is about to
+  /// drop: the restore that backtrack, abortOwnedMutationGroups and
+  /// abortScopedChoices share. Prunes resume state after, as each did.
+  void restoreFrom(ChoicePoint &&saved) noexcept;
+  /// The StreamGroup tables, which change hands with the stream cursor.
+  struct StreamOwnership {
+#define VORTEX_STREAM_FIELD(member, field, type, cls, restore, group, backing) \
+  VORTEX_CELL_TABLE_##group(type field;)
+    VORTEX_VM_CELL_TABLES(VORTEX_STREAM_FIELD)
+#undef VORTEX_STREAM_FIELD
+  };
+  /// A copy of the StreamGroup tables, counting its entries in the frame probe.
+  [[nodiscard]] StreamOwnership copyStreamOwnership();
+  void swapStreamOwnership(StreamOwnership &other) noexcept;
+  void clearStreamOwnership() noexcept;
+  /// Erase @p backing from the BackingKeyed tables, as closing a cursor does
+  /// for each of its frames' backing cells.
+  void eraseBackingKey(CellRef backing);
   void pushChoicePointImpl(std::optional<CellRef> cursor, CellRef altOp,
                            bool scoped);
   [[nodiscard]] bool hasScopedChoices() const noexcept;
@@ -1019,26 +1204,13 @@ private:
   controlTargetCell(OpcodeKind kind, std::span<const CellRef> inCells) const;
 
   VortexCore &core_;
-  std::unordered_map<CellRef, OpcodeKind> opcodeMap_;
-  CellReferenceMap cellReferences_;
-  StreamMap streams_;
-  IteratorMap iterators_;
-  GroupIteratorMap groupIterators_;
-  GroupOwnerMap groupOwners_;
-  std::unordered_set<CellRef> streamSlots_;
-  std::unordered_set<CellRef> iteratorSlots_;
-  std::unordered_set<CellRef> groupIteratorSlots_;
-  std::optional<CellRef> streamCursor_;
-  std::unordered_map<CellRef, std::string> memoizedOps_;
-  std::unordered_map<CellRef, std::optional<CellRef>> cursorPC_;
+#define VORTEX_VM_MEMBER(member, field, type, cls, restore, group, backing)    \
+  type member;
+  VORTEX_VM_CELL_TABLES(VORTEX_VM_MEMBER)
+#undef VORTEX_VM_MEMBER
   /// Restate a cursor's own cell as its program counter: a reference cell
   /// naming the instruction, or an empty cell when the cursor has halted.
   void writeCursorCell(CellRef cursor, std::optional<CellRef> pc);
-  std::unordered_map<CellRef, ActivationStack> activationFrames_;
-  GuardStackMap guardStacks_;
-  PendingGuardMap pendingGuardChecks_;
-  GuardScopeMap guardScopes_;
-  MutationGroupMap mutationGroups_;
   GuardLimits guardLimits_;
   ProjectionLimits projectionLimits_;
   std::uint64_t nextActivationId_{1};
@@ -1049,6 +1221,17 @@ private:
       std::make_shared<RetainedGroupsAccounting>(
           frameLimits_.maxRetainedGroupsReferences)};
   bool relationProviderActive_{false};
+  /// Steps on the C++ stack; see executingDepth().
+  std::size_t executing_{0};
+  struct ExecutingScope {
+    std::size_t &depth;
+    explicit ExecutingScope(std::size_t &counter) noexcept : depth(counter) {
+      ++depth;
+    }
+    ~ExecutingScope() { --depth; }
+    ExecutingScope(const ExecutingScope &)            = delete;
+    ExecutingScope &operator=(const ExecutingScope &) = delete;
+  };
   std::unordered_map<std::string, RelationProvider> relationProviders_;
   LogicalClosureLimits closureLimits_;
   std::size_t closureValuesCreated_{};

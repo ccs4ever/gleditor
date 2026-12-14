@@ -472,7 +472,8 @@ ExecutionResult VortexVM::invokeFramePrepared(
   const std::size_t depth =
       framesIt == activationFrames_.end() ? 0 : framesIt->second.size();
   if (depth >= frameLimits_.maxDepth)
-    return fail("activation frame depth limit exceeded").spentBudget();
+    return fail("activation frame depth limit exceeded")
+        .spentBudget(BudgetDimension::Depth);
   if (frameBackingCellsAllocated_ > frameLimits_.maxBackingCells ||
       descriptor.locals.size() >
           frameLimits_.maxBackingCells - frameBackingCellsAllocated_)
@@ -560,13 +561,7 @@ ExecutionResult VortexVM::invokeFramePrepared(
   const auto previousStreamCursor = streamCursor_;
   const std::size_t previousDepth = depth;
   bool pushedFrame                = false;
-  struct StreamOwnershipSnapshot {
-    StreamMap streams;
-    IteratorMap iterators;
-    GroupIteratorMap groupIterators;
-    std::unordered_set<CellRef> groupIteratorSlots;
-  };
-  std::optional<StreamOwnershipSnapshot> ownership;
+  std::optional<StreamOwnership> ownership;
   const auto rollBack = [&] {
     references.rollback();
     streams.rollback();
@@ -578,12 +573,7 @@ ExecutionResult VortexVM::invokeFramePrepared(
       stack.pop_back();
       if (previousDepth == 0) activationFrames_.erase(cursor);
     }
-    if (ownership) {
-      streams_.swap(ownership->streams);
-      iterators_.swap(ownership->iterators);
-      groupIterators_.swap(ownership->groupIterators);
-      groupIteratorSlots_.swap(ownership->groupIteratorSlots);
-    }
+    if (ownership) swapStreamOwnership(*ownership);
     streamCursor_ = previousStreamCursor;
   };
   if (std::ranges::any_of(descriptor.argumentPorts,
@@ -593,13 +583,8 @@ ExecutionResult VortexVM::invokeFramePrepared(
       std::ranges::any_of(descriptor.resultPorts, [](const FramePort &port) {
         return port.kind == FramePortKind::Stream;
       })) {
-    if (streamCursor_ && *streamCursor_ != cursor) {
-      ownership = StreamOwnershipSnapshot{streams_, iterators_, groupIterators_,
-                                          groupIteratorSlots_};
-      frameProbe_.entries += streams_.size() + iterators_.size() +
-                             groupIterators_.size() +
-                             groupIteratorSlots_.size();
-    }
+    if (streamCursor_ && *streamCursor_ != cursor)
+      ownership = copyStreamOwnership();
     try {
       requireStreamCursor(cursor);
     } catch (const std::exception &error) {
