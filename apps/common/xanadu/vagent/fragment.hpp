@@ -20,6 +20,7 @@
 #include "common/xanadu/vagent/checker.hpp"
 #include "common/xanadu/vagent/compiler.hpp"
 #include "common/xanadu/vagent/expand.hpp"
+#include "common/xanadu/vagent/records.hpp"
 #include "common/xanadu/vortex/vortex_core.hpp"
 
 namespace xanadu::vagent {
@@ -29,13 +30,15 @@ namespace xanadu::vagent {
 // file through findOrMintDimension, so whichever runs first files and
 // the other resolves the same DimRef. `entry`/`refs`/`ref`/`recipe`/
 // `refFor` are the phase-3 set fragment objects use;
-// the remaining apparatus dims are phase-4 surfaces.
+// the remaining apparatus dims are phase-4 surfaces. `records` are the
+// descriptor and image fields, VAgent's own rather than core genesis's.
 struct FragmentDims {
-  zigzag::DimRef entry{};  ///< d.entry — head → entry op
-  zigzag::DimRef refs{};   ///< d.refs — marking inventory rank
-  zigzag::DimRef ref{};    ///< d.ref — record → marked cell
-  zigzag::DimRef recipe{}; ///< d.recipe — replay template rank
-  zigzag::DimRef refFor{}; ///< d.refFor — ref-capture → slot
+  zigzag::DimRef entry{};       ///< d.entry — head → entry op
+  zigzag::DimRef refs{};        ///< d.refs — marking inventory rank
+  zigzag::DimRef ref{};         ///< d.ref — record → marked cell
+  zigzag::DimRef recipe{};      ///< d.recipe — replay template rank
+  zigzag::DimRef refFor{};      ///< d.refFor — ref-capture → slot
+  FragmentRecordDims records{}; ///< d.fragment-* and d.image-* fields
 };
 
 // The arena-resident fragment object compileFragment hangs on one

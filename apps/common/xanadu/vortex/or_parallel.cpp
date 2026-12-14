@@ -413,8 +413,8 @@ ExecutionResult OrParallelCoordinator::executeSparkOnWorker(
   if (setup) (void)setup(workerVm);
   if (bindProgramOpcodes) {
     // Fresh-context binds happen here by contract: a worker VM's empty
-    // opcode map is what the caller's callback re-fills. A program image
-    // registers through vm.registerProgramImage(imageRecord), never by
+    // opcode map is what the caller's callback re-fills, from the op
+    // enumeration its frontend recorded (vm.registerProgramOps), never by
     // scanning arbitrary values.
     bindProgramOpcodes(workerCore, workerVm);
   }

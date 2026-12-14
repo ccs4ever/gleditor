@@ -454,6 +454,39 @@ rebindRefs(MetaRuntime &meta, zigzag::ArenaManifold &arena, CellRef head,
 
 } // namespace
 
+std::expected<std::size_t, std::string>
+registerProgramImage(const VortexCore &core, VortexVM &vm,
+                     const CellRef imageRecord) {
+  const auto &arena = core.arena();
+  if (!arena.contains(imageRecord))
+    return std::unexpected(
+        "registerProgramImage: image record is not an arena cell");
+  // The image record names its op-enumeration rank along d.image-ops; the
+  // record's +d.values edge is the +d.step rank head. No key text is read:
+  // the dimension is the field.
+  const auto opsDim = core.findDimension(imageOpsDimensionName);
+  const auto opsRecord =
+      opsDim ? arena.linked(imageRecord, *opsDim, Posward) : std::nullopt;
+  const auto opsHead =
+      opsRecord ? arena.linked(*opsRecord, core.dims().values, Posward)
+                : std::nullopt;
+  if (!opsHead)
+    return std::unexpected(
+        "registerProgramImage: image record carries no ops rank");
+  std::vector<CellRef> enumeration;
+  for (const auto member :
+       zigzag::rankAfter(arena, *opsHead, core.dims().step)) {
+    // An op is named by a reference cell, so promote carries the
+    // enumeration across a checkpoint without a restatement pass.
+    const auto position = arena.handleTarget(member);
+    if (!position || !arena.contains(*position))
+      return std::unexpected(
+          "registerProgramImage: ops member does not name a cell");
+    enumeration.push_back(*position);
+  }
+  return vm.registerProgramOps(enumeration);
+}
+
 // ---------------------------------------------------------------------------
 // The ceremony
 // ---------------------------------------------------------------------------
@@ -519,7 +552,7 @@ runGenesis(const xanadu::Store &lineage, const xanadu::Store &received,
   if (!dims) return std::unexpected(dims.error());
   out.dimsResolved      = dims->first;
   out.dimsMinted        = std::move(dims->second);
-  const auto registered = vm.registerProgramImage(roots.imageRecord);
+  const auto registered = registerProgramImage(core, vm, roots.imageRecord);
   if (!registered)
     return std::unexpected(std::format("genesis (b): {}", registered.error()));
   out.opsRegistered = *registered;

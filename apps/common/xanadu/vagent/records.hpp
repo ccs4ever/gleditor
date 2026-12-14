@@ -13,6 +13,7 @@
 #include "common/xanadu/zigzag/dim_vector.hpp"
 
 #include <algorithm>
+#include <array>
 #include <bit>
 #include <cstdint>
 #include <expected>
@@ -43,20 +44,61 @@ stepChain(zigzag::ArenaManifold &arena, CellRef origin, DimRef leadDim,
   return out;
 }
 
+/// VAgent's own fragment and program-image fields. Core genesis mints only
+/// RunResume's d.fragment-result and d.fragment-produced; these belong to
+/// VAgent, which mints them through findOrMintDimension and files them with
+/// its lineage vocabulary.
+inline constexpr std::string_view fragmentPureDimensionName = "d.fragment-pure";
+inline constexpr std::string_view fragmentClosedDimensionName =
+    "d.fragment-closed";
+inline constexpr std::string_view fragmentArityDimensionName =
+    "d.fragment-arity";
+inline constexpr std::string_view fragmentParamDimensionName =
+    "d.fragment-param";
+inline constexpr std::string_view imageFloorDimensionName = "d.image-floor";
+inline constexpr std::string_view imageOpsDimensionName   = "d.image-ops";
+inline constexpr std::array kFragmentRecordDimensionNames{
+    fragmentPureDimensionName,  fragmentClosedDimensionName,
+    fragmentArityDimensionName, fragmentParamDimensionName,
+    imageFloorDimensionName,    imageOpsDimensionName,
+};
+
+/// The dimensions of kFragmentRecordDimensionNames, resolved on one core.
+struct FragmentRecordDims {
+  DimRef pure;       ///< descriptor → purity record
+  DimRef closed;     ///< descriptor → closed record
+  DimRef arity;      ///< descriptor → arity record
+  DimRef param;      ///< descriptor → parameter-type records
+  DimRef imageFloor; ///< image record → floor record
+  DimRef imageOps;   ///< image record → ops-rank record
+};
+
+/// Find or mint VAgent's fragment record dimensions on @p core. A mint files
+/// the d.dims rank, so call it outside a live mark.
+[[nodiscard]] inline FragmentRecordDims fragmentRecordDims(VortexCore &core) {
+  return FragmentRecordDims{
+      .pure       = core.findOrMintDimension(fragmentPureDimensionName),
+      .closed     = core.findOrMintDimension(fragmentClosedDimensionName),
+      .arity      = core.findOrMintDimension(fragmentArityDimensionName),
+      .param      = core.findOrMintDimension(fragmentParamDimensionName),
+      .imageFloor = core.findOrMintDimension(imageFloorDimensionName),
+      .imageOps   = core.findOrMintDimension(imageOpsDimensionName),
+  };
+}
+
 /// A fragment descriptor's full declared signature in order: its
-/// `d.fragment-param` records, each `+d.name`-labelled and `+d.values`-typed.
-/// This is VAgent's own record. The descriptor's `+d.grab` chain is the
-/// shorter caller-bindable signature RunCall binds; it leaves out a member
-/// head's trailing `$owner`, which the executor supplies and a RunCall callee
-/// resolves from its caller's vars.
+/// `d.fragment-param` records (@p paramDim), each `+d.name`-labelled and
+/// `+d.values`-typed. This is VAgent's own record. The descriptor's `+d.grab`
+/// chain is the shorter caller-bindable signature RunCall binds; it leaves out
+/// a member head's trailing `$owner`, which the executor supplies and a
+/// RunCall callee resolves from its caller's vars.
 [[nodiscard]] inline std::vector<CellRef>
-fragmentParameters(const zigzag::ArenaManifold &arena,
-                   const zigzag::vortex::SystemDimensions &dims,
+fragmentParameters(const zigzag::ArenaManifold &arena, const DimRef paramDim,
                    CellRef descriptor) {
   std::vector<CellRef> out;
-  for (auto cell = arena.linked(descriptor, dims.fragmentParam, Posward);
+  for (auto cell = arena.linked(descriptor, paramDim, Posward);
        cell && arena.contains(*cell);
-       cell = arena.linked(*cell, dims.fragmentParam, Posward))
+       cell = arena.linked(*cell, paramDim, Posward))
     out.push_back(*cell);
   return out;
 }

@@ -19,6 +19,7 @@
 #include <vector>
 
 #include "common/xanadu/store.hpp"
+#include "common/xanadu/vagent/records.hpp"
 #include "common/xanadu/vortex/worker_context.hpp"
 #include "common/xanadu/zigzag/arena_manifold.hpp"
 #include "common/xanadu/zigzag/manifold.hpp"
@@ -41,7 +42,10 @@ using zigzag::vortex::WorkerContext;
 /// The genesis names: "d.dims" (the rank's own dim — `home` beside it is a
 /// plain genesis cell, not a dimension) plus the system dims
 /// `VortexCore::initGenesis` mints (vortex_core.cpp) and `attach()`'s
-/// "d.store-refs" (arena_manifold.cpp:289-290).
+/// "d.store-refs" (arena_manifold.cpp:289-290). The names VAgent and the
+/// stdlib own themselves (kFragmentRecordDimensionNames, the stdlib's
+/// scanDimensionName) are not core genesis; `dimensionVocabulary` files
+/// them beside these.
 inline constexpr std::string_view kGenesisDimensionNames[] = {
     "d.dims",
     "d.grab",
@@ -59,7 +63,6 @@ inline constexpr std::string_view kGenesisDimensionNames[] = {
     "d.name",
     "d.stdlib",
     "d.clause",
-    "d.scan",
     "d.stores",
     "d.role",
     "d.absent",
@@ -67,12 +70,6 @@ inline constexpr std::string_view kGenesisDimensionNames[] = {
     "d.var-name",
     "d.fragment-result",
     "d.fragment-produced",
-    "d.fragment-pure",
-    "d.fragment-closed",
-    "d.fragment-arity",
-    "d.fragment-param",
-    "d.image-floor",
-    "d.image-ops",
     "d.store-refs",
 };
 

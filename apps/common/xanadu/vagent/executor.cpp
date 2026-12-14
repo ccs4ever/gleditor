@@ -39,6 +39,7 @@ struct ExecutorDims {
   DimRef skill{noCell};
   DimRef capacity{noCell};
   DimRef behavior{noCell};
+  DimRef fragmentParam{noCell};
 };
 
 /// `home +d.dirs → directory +d.agents → agent` — walked, never cached,
@@ -201,21 +202,22 @@ VagentExecutor::operator()(const ActorExecution &exec, WorkerContext &ctx) {
   // The whole vocabulary the actor language walks resolves here —
   // the M2+ dims come pre-filed so no verb ever mints one under m0.
   ExecutorDims dims;
-  dims.dirs        = core.findOrMintDimension("d.dirs");
-  dims.agents      = core.findOrMintDimension("d.agents");
-  dims.seen        = core.findOrMintDimension("d.seen");
-  dims.belief      = core.findOrMintDimension("d.belief");
-  dims.source      = core.findOrMintDimension("d.source");
-  dims.evidence    = core.findOrMintDimension("d.evidence");
-  dims.pending     = core.findOrMintDimension("d.pending");
-  dims.verb        = core.findOrMintDimension("d.verb");
-  const auto marks = StepMarks::resolve(core);
-  dims.intention   = core.findOrMintDimension("d.intention");
-  dims.subgoal     = core.findOrMintDimension("d.subgoal");
-  dims.outbox      = core.findOrMintDimension("d.outbox");
-  dims.skill       = core.findOrMintDimension("d.skill");
-  dims.capacity    = core.findOrMintDimension("d.capacity");
-  dims.behavior    = core.findOrMintDimension("d.behavior");
+  dims.dirs          = core.findOrMintDimension("d.dirs");
+  dims.agents        = core.findOrMintDimension("d.agents");
+  dims.seen          = core.findOrMintDimension("d.seen");
+  dims.belief        = core.findOrMintDimension("d.belief");
+  dims.source        = core.findOrMintDimension("d.source");
+  dims.evidence      = core.findOrMintDimension("d.evidence");
+  dims.pending       = core.findOrMintDimension("d.pending");
+  dims.verb          = core.findOrMintDimension("d.verb");
+  const auto marks   = StepMarks::resolve(core);
+  dims.intention     = core.findOrMintDimension("d.intention");
+  dims.subgoal       = core.findOrMintDimension("d.subgoal");
+  dims.outbox        = core.findOrMintDimension("d.outbox");
+  dims.skill         = core.findOrMintDimension("d.skill");
+  dims.capacity      = core.findOrMintDimension("d.capacity");
+  dims.behavior      = core.findOrMintDimension("d.behavior");
+  dims.fragmentParam = core.findOrMintDimension(fragmentParamDimensionName);
 
   MetaBindSet binds;
   const CellRef programRoot = core.home();
@@ -1572,7 +1574,8 @@ VagentExecutor::operator()(const ActorExecution &exec, WorkerContext &ctx) {
       const auto descriptor =
           arena.linked(head, core.dims().values, DimVector::POS);
       if (!descriptor) return args;
-      for (const auto p : fragmentParameters(arena, core.dims(), *descriptor)) {
+      for (const auto p :
+           fragmentParameters(arena, dims.fragmentParam, *descriptor)) {
         const auto pname = arena.linked(p, core.dims().name, DimVector::POS);
         if (!pname) break;
         if (arena.textOf(*pname) == "$owner") {
@@ -2058,7 +2061,8 @@ VagentExecutor::operator()(const ActorExecution &exec, WorkerContext &ctx) {
     std::vector<std::string> names;
     if (const auto descriptor =
             arena.linked(head, core.dims().values, DimVector::POS))
-      for (const auto p : fragmentParameters(arena, core.dims(), *descriptor))
+      for (const auto p :
+           fragmentParameters(arena, dims.fragmentParam, *descriptor))
         if (const auto n = arena.linked(p, core.dims().name, DimVector::POS))
           names.emplace_back(arena.textOf(*n));
     return names;
