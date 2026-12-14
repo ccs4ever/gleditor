@@ -120,8 +120,10 @@ $(error GLEDITOR_SDL must be 2 or 3, got "$(GLEDITOR_SDL)")
 endif
 # These goals need no native development packages on the host. Formatting and
 # linting compile nothing; documentation parses source without a native build;
-# swarm-image compiles inside its container.
-NO_SDL_GOALS := format format-check lint swarm-image doc doc-check
+# swarm-image compiles inside its container. dist only runs git archive and
+# tar, and the distribution package jobs run it before their own dependency
+# step has installed anything.
+NO_SDL_GOALS := format format-check lint swarm-image doc doc-check dist
 ifneq (,$(filter-out $(NO_SDL_GOALS),$(or $(MAKECMDGOALS),all)))
 ifneq ($(shell pkg-config --exists $(SDL_PKG) && echo 1),1)
 $(error $(SDL_PKG) not found by pkg-config; install it or set GLEDITOR_SDL to the other major version)

@@ -30,23 +30,21 @@ jobs:
         submodules: recursive
         fetch-depth: 0
 
-    - name: install build dependencies
-      run: |
-        sudo apt-get update
-        sudo apt-get install -y --no-install-recommends \
-          build-essential debhelper devscripts pkg-config \
-          libfreetype-dev libharfbuzz-dev libfribidi-dev \
-          libunibreak-dev libfontconfig-dev \
-          libsdl2-dev libsdl2-image-dev libgl-dev libglm-dev \
-          libvulkan-dev libtorrent-rasterbar-dev libcurl4-openssl-dev libsqlite3-dev \
-          libgmime-3.0-dev libetpan-dev libssl-dev liblmdb-dev libspdlog-dev glslang-tools
-
     # dpkg-buildpackage wants debian/ at the root of the tree it is building.
     # It lives under packaging/ in the repository so that four packaging
     # formats can sit beside each other without one of them claiming the top
     # level.
     - name: stage the debian directory
       run: cp -r packaging/debian debian
+
+    # Build-Depends in debian/control is the one list: apt reads it straight
+    # from the staged tree, so this job cannot drift from what the package
+    # itself declares.
+    - name: install build dependencies
+      run: |
+        sudo apt-get update
+        sudo apt-get install -y --no-install-recommends build-essential devscripts
+        sudo apt-get build-dep -y --no-install-recommends ./
 
     # debian/rules' dh_auto_build only turns into a parallel make when
     # something sets DEB_BUILD_OPTIONS' parallel=N -- dpkg-buildpackage does
@@ -92,29 +90,28 @@ jobs:
     runs-on: ubuntu-latest
     container: fedora:latest
     steps:
-    - name: install build dependencies
+    # Only what the checkout and rpmbuild themselves need; git has to be here
+    # before actions/checkout, or it falls back to a tarball with no
+    # submodules.
+    - name: install the build tools
       run: |
         dnf install -y --setopt=install_weak_deps=False \
-          rpm-build rpmdevtools make gcc-c++ pkgconf-pkg-config git \
-          freetype-devel harfbuzz-devel fribidi-devel \
-          libunibreak-devel fontconfig-devel \
-          SDL3-devel SDL3_image-devel mesa-libGL-devel glm-devel \
-          vulkan-loader-devel glslang openssl-devel libcurl-devel \
-          sqlite-devel gmime30-devel libetpan-devel lmdb-devel \
-          desktop-file-utils libappstream-glib python3
-        # rb_libtorrent is the Fedora package name; the upstream project and
-        # everything else in this file call it libtorrent-rasterbar, so this
-        # is asked for by what it provides rather than by that name.
-        # --setopt=install_weak_deps=False above means the -devel package's
-        # boost-devel dependency, if it is only a recommendation rather than
-        # a hard one, would otherwise not be pulled in -- and without boost's
-        # headers libtorrent's own headers fail to compile at all.
-        dnf install -y 'pkgconfig(libtorrent-rasterbar)' boost-devel
+          rpm-build rpmdevtools make git python3 dnf5-plugins
 
     - uses: actions/checkout@v7
       with:
         submodules: recursive
         fetch-depth: 0
+
+    # BuildRequires in the spec is the one list: dnf reads it from the spec,
+    # so this job cannot drift from what the package itself declares.
+    # rb_libtorrent is the Fedora package name; the spec asks for it by the
+    # pkgconfig name it provides. boost-devel is named in the spec outright
+    # since install_weak_deps=False would otherwise leave it out.
+    - name: install build dependencies
+      run: |
+        dnf builddep -y --setopt=install_weak_deps=False \
+          packaging/fedora/gleditor.spec
 
     # git refuses to describe a tree it thinks belongs to another user, which
     # is what checkout inside a container looks like to it.
@@ -169,12 +166,11 @@ jobs:
     runs-on: ubuntu-latest
     container: archlinux:base-devel
     steps:
-    - name: install build dependencies
-      run: |
-        pacman -Syu --noconfirm --needed \
-          git pkgconf make gcc freetype2 harfbuzz fribidi libunibreak fontconfig \
-          sdl3 sdl3_image libglvnd glm vulkan-headers vulkan-icd-loader \
-          openssl curl sqlite gmime3 libetpan lmdb libtorrent-rasterbar boost spdlog glslang python
+    # Only what the checkout and `make dist` need. The package's own
+    # depends/makedepends are installed by makepkg --syncdeps below, so the
+    # PKGBUILD is the one list and this job cannot drift from it.
+    - name: install the build tools
+      run: pacman -Syu --noconfirm --needed git pkgconf make gcc python
 
     - uses: actions/checkout@v7
       with:
@@ -202,7 +198,7 @@ jobs:
         # file at a time unless something sets it -- makepkg.conf does not
         # override an already-exported MAKEFLAGS, so this is enough.
         su builder -c 'cd /home/builder/pkg && MAKEFLAGS="-j$(nproc)" \
-          makepkg --noconfirm --nodeps'
+          makepkg --noconfirm --syncdeps'
 
     - name: install it
       run: pacman -U --noconfirm /home/builder/pkg/gleditor-*.pkg.tar.zst

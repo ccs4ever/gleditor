@@ -17,7 +17,11 @@ BuildRequires:  pkgconfig(libunibreak)
 BuildRequires:  pkgconfig(fontconfig)
 BuildRequires:  pkgconfig(spdlog)
 BuildRequires:  pkgconfig(poppler-cpp)
+# poppler core as well as its C++ wrapper: text_source.cpp includes
+# OutputDev.h, PDFDoc.h and GfxState.h, and links -lpoppler for them.
+BuildRequires:  pkgconfig(poppler)
 BuildRequires:  file-devel
+BuildRequires:  pkgconfig(libvlc)
 BuildRequires:  SDL3-devel
 BuildRequires:  SDL3_image-devel
 BuildRequires:  pkgconfig(gl)
@@ -29,6 +33,11 @@ BuildRequires:  pkgconfig(sqlite3)
 BuildRequires:  pkgconfig(gmime-3.0)
 BuildRequires:  pkgconfig(libetpan)
 BuildRequires:  lmdb-devel
+BuildRequires:  pkgconfig(libzstd)
+BuildRequires:  pkgconfig(libblake3)
+BuildRequires:  pkgconfig(libzmq)
+BuildRequires:  pkgconfig(libngtcp2)
+BuildRequires:  pkgconfig(libngtcp2_crypto_ossl)
 BuildRequires:  rnp-devel
 BuildRequires:  pkgconfig(libtorrent-rasterbar)
 # libtorrent-rasterbar's own headers use boost/predef at compile time, and its

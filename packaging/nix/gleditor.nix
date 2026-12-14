@@ -11,6 +11,7 @@
   spdlog,
   poppler,
   file,
+  libvlc,
   sdl3,
   sdl3-image,
   libGL,
@@ -35,6 +36,10 @@
   sqlite,
   gmime3,
   libetpan,
+  zstd,
+  libblake3,
+  zeromq,
+  ngtcp2,
   version ? "0.1.0",
 }:
 
@@ -74,6 +79,7 @@ stdenv.mkDerivation {
     spdlog
     poppler
     file
+    libvlc
     sdl3
     sdl3-image
     libGL
@@ -91,6 +97,10 @@ stdenv.mkDerivation {
     sqlite
     gmime3
     libetpan
+    zstd
+    libblake3
+    zeromq
+    ngtcp2
   ];
 
   # The Makefile's compiler default is clang++; stdenv supplies its own, and
