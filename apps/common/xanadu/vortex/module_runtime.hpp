@@ -34,6 +34,11 @@ namespace zigzag::vortex::abi {
 [[nodiscard]] Result<CellRef> cellOf(const Context &context,
                                      CellHandle handle) noexcept;
 
+/// The copy of a View export's tree a ViewHandle names (§9.5), while its
+/// scope is open.
+[[nodiscard]] Result<CellRef> viewOf(const Context &context,
+                                     ViewHandle view) noexcept;
+
 /// The entry cell a SymbolHandle resolved to: the cell its export runs from.
 [[nodiscard]] Result<CellRef> symbolEntry(const Context &context,
                                           SymbolHandle symbol) noexcept;

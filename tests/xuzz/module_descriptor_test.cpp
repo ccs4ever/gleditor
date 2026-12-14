@@ -228,7 +228,7 @@ TEST(ModuleDescriptorTest, AModuleOfSixSymbolsOverOneTemplateRoundTrips) {
 
   const auto dims = findModuleDimensions(engine.core);
   ASSERT_TRUE(dims);
-  const auto info = readModuleInfo(engine.core, *dims, built->module);
+  const auto info = readModuleInfo(engine.vm, *dims, built->module);
   ASSERT_TRUE(info) << info.error().message;
   EXPECT_EQ(info->path, "test:six");
   EXPECT_EQ(info->version, "2.1");
@@ -312,7 +312,7 @@ TEST(ModuleDescriptorTest, AnOutOfRangeOrdinalIsMalformed) {
   ASSERT_TRUE(kind);
   ASSERT_TRUE(engine.arena.setValueBits(*kind, xanadu::ValueKind::Int64,
                                         static_cast<std::uint64_t>(99)));
-  const auto info = readModuleInfo(engine.core, *dims, built->module);
+  const auto info = readModuleInfo(engine.vm, *dims, built->module);
   ASSERT_FALSE(info);
   EXPECT_EQ(info.error().kind, FaultKind::Malformed);
   EXPECT_EQ(refusalOf(info.error()), RefusalReason::MalformedDescriptor);

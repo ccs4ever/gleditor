@@ -24,6 +24,10 @@
 #include "common/xanadu/vortex/module_abi.hpp"
 #include "common/xanadu/vortex/vortex_core.hpp"
 
+namespace zigzag::vortex {
+class VortexVM;
+}
+
 namespace zigzag::vortex::abi {
 
 /// The module fields, one dimension each. The order is the order of
@@ -158,9 +162,36 @@ template <class E>
 recordChain(const ArenaManifold &arena, CellRef owner, DimRef dim, DimRef step);
 
 /// Reads a module's records, range-checking every ordinal. A record whose
-/// shape or ordinal is wrong is Malformed{MalformedDescriptor}.
-[[nodiscard]] Result<ModuleInfo> readModuleInfo(const VortexCore &core,
+/// shape or ordinal is wrong is Malformed{MalformedDescriptor}. A routine
+/// descriptor is read from its storage form (§9.1): a signature record (D),
+/// or derived from the frame or closure descriptor the signature row names
+/// (A), the entry's wings (B), or the fragment fields (C). The VM parses the
+/// frame and closure descriptors, so the reader takes it.
+[[nodiscard]] Result<ModuleInfo> readModuleInfo(const VortexVM &vm,
                                                 const ModuleDimensions &dims,
                                                 CellRef module);
+
+/// The frame or closure descriptor a form-A signature row of @p symbol
+/// names, if its signature row is a reference cell.
+[[nodiscard]] std::optional<CellRef>
+signatureDescriptor(const VortexCore &core, const ModuleDimensions &dims,
+                    CellRef symbol);
+
+/// The routine descriptor of a frame or closure descriptor cell (form A):
+/// a frame's argument ports are its formals; a closure's Context, Capture
+/// and AppliedPresence inputs are bound by the runtime and are not formals
+/// (§9.1). Malformed{MalformedDescriptor} for a cell that is neither.
+[[nodiscard]] Result<RoutineDescriptor> deriveFrameRoutine(const VortexVM &vm,
+                                                           CellRef descriptor);
+
+/// The fragment head an export's entry names: the entry itself when it
+/// carries the `+d.values` descriptor RunCall reads (§9.1 form C).
+[[nodiscard]] Result<RoutineDescriptor> deriveFragment(const VortexCore &core,
+                                                       CellRef head);
+
+/// A GraphEntry symbol's output slots, in program order (§6.2).
+[[nodiscard]] std::vector<CellRef> graphOutputs(const VortexCore &core,
+                                                const ModuleDimensions &dims,
+                                                CellRef symbol);
 
 } // namespace zigzag::vortex::abi

@@ -87,8 +87,15 @@ struct Export {
   ExportKey key; ///< a PredicateKey for PredicateSet, a name otherwise
   SymbolKind kind{SymbolKind::Routine};
   DefinitionRef definition{0}; ///< the entry; authoritative
+  /// Serialized as a signature record (form D, §9.1). Absent: the descriptor
+  /// is derived from the executable records (forms A to C).
   std::optional<RoutineDescriptor> routine;
+  /// Form A: the definition is a frame or closure descriptor, and the
+  /// signature row is a reference cell naming it. Needs no `routine`.
+  bool frameSignature{false};
   std::optional<LogicDescriptor> logic;
+  /// A GraphEntry's output slots, in program order (§6.2: `+d.module.output`).
+  std::vector<DefinitionRef> outputs;
   std::vector<PayloadBlock> payloads;
 };
 
