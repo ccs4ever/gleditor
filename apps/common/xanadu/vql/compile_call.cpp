@@ -377,7 +377,7 @@ VQLCompiler::compileCall(const DefDeclaration &definition,
                                 !definition.params[functorIndex].isVariadic &&
                                 std::holds_alternative<std::string>(
                                     definition.params[functorIndex].target);
-    const bool isFunctor      = acceptsFunctor && isFunctorArgument(argument);
+    const bool isFunctor = acceptsFunctor && isFunctorArgument(argument);
     const bool templateFormal =
         acceptsFunctor && !definition.params[functorIndex].defaultValue;
     const bool requiredFormal =

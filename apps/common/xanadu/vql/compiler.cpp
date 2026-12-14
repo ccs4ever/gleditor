@@ -545,10 +545,10 @@ VQLCompiler::compilePathExpression(const PathExpression &path,
     bool saved;
     ~GuardScope() { flag = saved; }
   } const guardScope{guardSteps_, guardSteps_};
-  guardSteps_             = path.anchor.kind == AnchorKind::Variable ||
-                            path.anchor.kind == AnchorKind::Context ||
-                            path.anchor.kind == AnchorKind::LiteralCellId ||
-                            static_cast<bool>(path.anchorProjection);
+  guardSteps_ = path.anchor.kind == AnchorKind::Variable ||
+                path.anchor.kind == AnchorKind::Context ||
+                path.anchor.kind == AnchorKind::LiteralCellId ||
+                static_cast<bool>(path.anchorProjection);
   const ShapeUse shapeUse = takeShapeUse();
   std::vector<CellRef> stream;
   if (path.anchor.kind == AnchorKind::Variable &&
@@ -904,18 +904,18 @@ std::optional<CellRef> VQLCompiler::compileBooleanExpr(const BooleanExpr &expr,
             [this, ctxCell](const auto &t) -> std::optional<CellRef> {
               using T = std::decay_t<decltype(t)>;
               if constexpr (std::is_same_v<T,
-                                           std::shared_ptr<PathExpression>>) {
+                                                 std::shared_ptr<PathExpression>>) {
                 if (t) {
                   const auto cells =
                       compileArgument(ValueExpr{.kind = t}, ctxCell);
                   return cells.empty() ? emitConstant(false)
-                                       : emitCellPresence(cells.front());
+                                             : emitCellPresence(cells.front());
                 }
                 return emitConstant(false);
               } else if constexpr (std::is_same_v<T, bool>) {
                 return ctxCell;
               } else if constexpr (std::is_same_v<T,
-                                                  std::shared_ptr<ValueExpr>>) {
+                                                        std::shared_ptr<ValueExpr>>) {
                 if (t) {
                   if (const auto *shape =
                           std::get_if<std::shared_ptr<ShapeLiteral>>(&t->kind);
@@ -934,11 +934,11 @@ std::optional<CellRef> VQLCompiler::compileBooleanExpr(const BooleanExpr &expr,
                 }
                 return emitConstant(false);
               } else if constexpr (std::is_same_v<
-                                       T, std::shared_ptr<ShapeLiteral>>) {
+                                             T, std::shared_ptr<ShapeLiteral>>) {
                 return t ? std::optional{compileShapePredicate(*t, ctxCell)}
-                         : std::optional{emitConstant(false)};
+                               : std::optional{emitConstant(false)};
               } else if constexpr (std::is_same_v<T, std::shared_ptr<
-                                                         FunctionInvocation>>) {
+                                                               FunctionInvocation>>) {
                 if (t) {
                   const ValueExpr call{.kind = t};
                   if (const auto named =

@@ -164,9 +164,9 @@ TEST_F(VQLCompilerTest,
        RefusesQualifiedFunctorCaptureWithoutDroppingModifiers) {
   for (const auto suffix : {">", "@(88)"}) {
     VQLCompiler compiler(*core, *vm);
-    auto query           = Parser("def apply($f): Cell := ##/$f; "
-                                  "let $f := /+d.step; apply($f)")
-                               .parseQuery();
+    auto query = Parser("def apply($f): Cell := ##/$f; "
+                        "let $f := /+d.step; apply($f)")
+                     .parseQuery();
     const auto qualified = Parser("$f" + std::string(suffix)).parseQuery();
     auto &path = std::get<PathExpression>(query.body.statements.back());
     auto &call = std::get<FunctionInvocation>(path.steps.front().selector);

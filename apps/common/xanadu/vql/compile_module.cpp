@@ -254,7 +254,7 @@ VQLCompiler::recordModule(const CompilationOptions &options,
     checked(builder.addOp(op));
     const auto kind = vm_.getOpcodeKind(op);
     contracts       = contracts || kind == OpcodeKind::MatchContract ||
-                      kind == OpcodeKind::RequireContract;
+                kind == OpcodeKind::RequireContract;
   }
   // The contract opcodes run through the executor VQL installs (§7.9).
   if (contracts)

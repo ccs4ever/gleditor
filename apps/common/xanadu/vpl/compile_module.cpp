@@ -56,7 +56,7 @@ VPLCompiler::recordModule(const CompilationOptions::ModuleBuild &build,
   auto &arena      = core_.arena();
   const auto &dims = core_.dims();
   const auto link  = [&](const CellRef from, const zigzag::DimRef dim,
-                         const CellRef to) {
+                        const CellRef to) {
     zigzag::expectWritten(arena.link(from, dim, DimVector::POS, to));
   };
   const auto reference = [&](const CellRef target) {

@@ -580,7 +580,7 @@ TEST(VQLTypedVariadicFrameTest,
   options.initialBindings = {{"outside", {outside}}};
   const auto body         = h.compile(
       "def pure body(...$rest: Cell { +d.score: Int := $outside }): Int := "
-      "$outside; body()",
+              "$outside; body()",
       options);
   ASSERT_TRUE(body.success) << body.errorMessage;
   ASSERT_FALSE(invokes(h, body, "body").empty());
@@ -674,7 +674,7 @@ TEST(VQLTypedVariadicFrameTest,
       zigzag::vortex::abi::ensureModuleDimensions(terminalHarness.core));
   const std::size_t moduleCellsBefore = terminalHarness.arena.cellCount();
   terminalCap.module                  = CompilationOptions::ModuleBuild{
-      .path = "lib:cap", .version = "1", .definitions = {}, .entry = true};
+                       .path = "lib:cap", .version = "1", .definitions = {}, .entry = true};
   const auto moduleHaltRefused = terminalHarness.compile("7", terminalCap);
   EXPECT_FALSE(moduleHaltRefused.success);
   EXPECT_EQ(terminalHarness.arena.cellCount(), moduleCellsBefore);
