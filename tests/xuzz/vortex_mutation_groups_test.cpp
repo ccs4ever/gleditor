@@ -88,6 +88,9 @@ struct Harness {
     CellRef end = op(OpcodeKind::EndMutationGroup);
     core.bindInput(end, token);
     const CellRef finish = op(terminal);
+    // A Cut needs its barrier; 0 reaches the caller's choice point.
+    if (terminal == OpcodeKind::Cut)
+      core.bindInput(finish, arena.makeScalarCell(std::int64_t{0}));
     next(begin, link);
     if (terminal == OpcodeKind::Halt) {
       next(link, end);

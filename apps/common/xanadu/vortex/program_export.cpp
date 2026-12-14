@@ -8,6 +8,7 @@
 #include <optional>
 #include <set>
 #include <stdexcept>
+#include <string>
 #include <vector>
 
 #include "common/xanadu/user_permascroll.hpp"
@@ -145,6 +146,59 @@ std::optional<CellRef> calleeEntry(const VortexCore &core, const VortexVM &vm,
 }
 
 } // namespace
+
+std::optional<std::string>
+cutBarrierRefusal(const VortexCore &core, const VortexVM &vm,
+                  const std::span<const CellRef> instructions) {
+  // Each written cell and the instructions that write it.
+  std::multimap<CellRef, CellRef> writers;
+  for (const auto opcode : instructions)
+    for (const auto output : core.outputsOf(opcode))
+      writers.emplace(output, opcode);
+  const auto kindOf = [&vm](const auto &entry) {
+    return vm.getOpcodeKind(entry.second);
+  };
+  const auto isDepth = [&](const CellRef cell) {
+    const auto [first, last] = writers.equal_range(cell);
+    return first != last && std::all_of(first, last, [&](const auto &entry) {
+             return kindOf(entry) == OpcodeKind::ChoiceDepth;
+           });
+  };
+  const auto isConstant = [&](const CellRef cell) {
+    return !writers.contains(cell) && core.arena().asInt64(cell).has_value();
+  };
+  // Add commutes, so either operand may be the depth; Sub only subtracts.
+  const auto isOffset = [&](const CellRef opcode, const OpcodeKind kind) {
+    const auto inputs = core.inputsOf(opcode);
+    if (inputs.size() != 2) return false;
+    if (isDepth(inputs[0]) && isConstant(inputs[1])) return true;
+    return kind == OpcodeKind::Add && isConstant(inputs[0]) &&
+           isDepth(inputs[1]);
+  };
+  for (const auto opcode : instructions) {
+    if (vm.getOpcodeKind(opcode) != OpcodeKind::Cut) continue;
+    const auto name   = "Cut " + std::to_string(opcode);
+    const auto inputs = core.inputsOf(opcode);
+    if (inputs.size() != 1) return name + " needs exactly one barrier";
+    const auto [first, last] = writers.equal_range(inputs.front());
+    if (first == last)
+      return name + ": its barrier is a literal or a cell no instruction " +
+             "writes, so it would cut to a fixed depth; read the depth with " +
+             "ChoiceDepth";
+    for (auto entry = first; entry != last; ++entry) {
+      const auto kind = kindOf(*entry);
+      if (kind == OpcodeKind::ChoiceDepth) continue;
+      if ((kind == OpcodeKind::Add || kind == OpcodeKind::Sub) &&
+          isOffset(entry->second, *kind))
+        continue;
+      return name + ": its barrier is written by " +
+             (kind ? std::string{opcodeInfo(*kind).identifier}
+                   : std::string{"a cell that is not an instruction"}) +
+             ", not by ChoiceDepth or a constant offset of one";
+    }
+  }
+  return std::nullopt;
+}
 
 ProgramRelocations collectProgramRelocations(const VortexCore &core,
                                              const VortexVM &vm,
@@ -373,6 +427,12 @@ ProgramRelocations collectProgramRelocations(const VortexCore &core,
           throw std::runtime_error("invalid " + name + " keep bits");
       }
     }
+  }
+  {
+    const std::vector<CellRef> visited(visitedInstructions.begin(),
+                                       visitedInstructions.end());
+    if (const auto refusal = cutBarrierRefusal(core, vm, visited))
+      throw std::runtime_error("cannot export: " + *refusal);
   }
   if (!numberOperands.empty() || !handleOperands.empty() ||
       !dimensionCandidates.empty()) {

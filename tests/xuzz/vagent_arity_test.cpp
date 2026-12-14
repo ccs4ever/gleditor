@@ -296,7 +296,6 @@ TEST(VagentArityTest, VagentCanonicalShapesAreNotTheVmsLegacyAcceptedForms) {
            Case{OpcodeKind::Linked, 6, 5},
            Case{OpcodeKind::Linked, 6, 8},
            Case{OpcodeKind::MakeTerm, 2, 1},
-           Case{OpcodeKind::Cut, 1, 0},
            Case{OpcodeKind::And, 2, 3},
            Case{OpcodeKind::Find, 2, 3},
            Case{OpcodeKind::FieldSet, 3, 4},
@@ -332,11 +331,6 @@ TEST(VagentArityTest, VmOnlyOutputAndEmptyOperandFormsAreNotVagentCanonical) {
            Case{OpcodeKind::Splice, 4, 0},
            Case{OpcodeKind::Unify, 2, 0},
            Case{OpcodeKind::Bind, 1, 0},
-           Case{OpcodeKind::Neg, 0, 1},
-           Case{OpcodeKind::Abs, 0, 1},
-           Case{OpcodeKind::Not, 0, 1},
-           Case{OpcodeKind::Cut, 0, 0},
-           Case{OpcodeKind::Cut, 1, 1},
            Case{OpcodeKind::Nop, 2, 2},
        }) {
     EXPECT_TRUE(zigzag::vortex::acceptsOperands(kind, inputs, outputs))
@@ -344,6 +338,30 @@ TEST(VagentArityTest, VmOnlyOutputAndEmptyOperandFormsAreNotVagentCanonical) {
     EXPECT_FALSE(xanadu::vagent::vagentAcceptsOperands(kind, inputs, outputs))
         << zigzag::vortex::opcodeInfo(kind).identifier;
   }
+}
+
+// OAF-3 removed these forms outright: neither the VM nor VAgent accepts them.
+TEST(VagentArityTest, RemovedZeroInputAndOutputCutFormsAreRefusedByBoth) {
+  struct Case {
+    OpcodeKind kind;
+    std::size_t inputs;
+    std::size_t outputs;
+  };
+  for (const auto &[kind, inputs, outputs] : {
+           Case{OpcodeKind::Neg, 0, 1},
+           Case{OpcodeKind::Abs, 0, 1},
+           Case{OpcodeKind::Not, 0, 1},
+           Case{OpcodeKind::Cut, 0, 0},
+           Case{OpcodeKind::Cut, 1, 1},
+           Case{OpcodeKind::Cut, 2, 0},
+       }) {
+    EXPECT_FALSE(zigzag::vortex::acceptsOperands(kind, inputs, outputs))
+        << zigzag::vortex::opcodeInfo(kind).identifier;
+    EXPECT_FALSE(xanadu::vagent::vagentAcceptsOperands(kind, inputs, outputs))
+        << zigzag::vortex::opcodeInfo(kind).identifier;
+  }
+  EXPECT_TRUE(zigzag::vortex::acceptsOperands(OpcodeKind::Cut, 1, 0));
+  EXPECT_TRUE(xanadu::vagent::vagentAcceptsOperands(OpcodeKind::Cut, 1, 0));
 }
 
 TEST(VagentArityTest, ApplyPathTakesSubjectsHandleCeilingAndOneOutput) {

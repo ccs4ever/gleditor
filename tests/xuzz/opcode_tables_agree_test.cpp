@@ -23,6 +23,7 @@
 #include <set>
 #include <string>
 #include <string_view>
+#include <utility>
 
 #include "../support/scratch_dir.hpp"
 #include "common/xanadu/bencode.hpp"
@@ -789,13 +790,6 @@ TEST(OpcodeTablesAgreeTest, LegacyArithmeticAndBooleanFormsExecute) {
   ASSERT_TRUE(result.success) << result.errorMessage;
   EXPECT_EQ(h.core.render(h.outputs.front()), CellValue{std::int64_t{5}});
 
-  // VPL's monadic empty-rank forms carry an output but no operand.
-  for (const auto kind : {OpcodeKind::Neg, OpcodeKind::Abs, OpcodeKind::Not}) {
-    result = h.run(kind, {}, 1);
-    EXPECT_TRUE(result.success)
-        << opcodeInfo(kind).identifier << ": " << result.errorMessage;
-  }
-
   // The stdlib mints routine/acknowledgement shells as Nops with arbitrary
   // operand and result wings.
   result = h.run(OpcodeKind::Nop, {std::int64_t{1}, std::int64_t{2}}, 2);
@@ -929,15 +923,37 @@ TEST(OpcodeTablesAgreeTest, LegacyAssertAndLinkedFormsExecute) {
   EXPECT_TRUE(operandNamesDimension(OpcodeKind::Linked, 6, 1, 4));
 }
 
+TEST(OpcodeTablesAgreeTest, NegAbsNotRefuseTheZeroInputForm) {
+  for (const auto &[kind, expected] :
+       {std::pair{OpcodeKind::Neg, CellValue{std::int64_t{3}}},
+        std::pair{OpcodeKind::Abs, CellValue{std::int64_t{3}}},
+        std::pair{OpcodeKind::Not, CellValue{false}}}) {
+    FormRun h;
+    auto result = h.run(kind, {}, 1);
+    EXPECT_FALSE(result.success) << opcodeInfo(kind).identifier;
+    EXPECT_NE(result.errorMessage.find("rejects 0 input"), std::string::npos)
+        << result.errorMessage;
+    result = h.run(kind, {std::int64_t{-3}}, 1);
+    ASSERT_TRUE(result.success) << result.errorMessage;
+    EXPECT_EQ(h.core.render(h.outputs.front()), expected)
+        << opcodeInfo(kind).identifier;
+  }
+}
+
 TEST(OpcodeTablesAgreeTest, MakeTermAtomCutAndApplyLensForms) {
   FormRun h;
   auto result = h.run(OpcodeKind::MakeTerm, {std::string{"atom"}}, 1);
   EXPECT_TRUE(result.success) << result.errorMessage;
+  // Cut takes exactly its barrier and writes nothing; the zero-input and
+  // output-carrying forms are refused, not defaulted.
+  result = h.run(OpcodeKind::Cut, {std::int64_t{0}}, 0);
+  EXPECT_TRUE(result.success) << result.errorMessage;
   result = h.run(OpcodeKind::Cut, {}, 0);
-  EXPECT_TRUE(result.success) << result.errorMessage;
-  // The executor ignores the output wing too (opcode_roundtrip_test's shape).
-  result = h.run(OpcodeKind::Cut, {}, 1);
-  EXPECT_TRUE(result.success) << result.errorMessage;
+  EXPECT_FALSE(result.success);
+  EXPECT_NE(result.errorMessage.find("Cut rejects 0 input"), std::string::npos)
+      << result.errorMessage;
+  result = h.run(OpcodeKind::Cut, {std::int64_t{0}}, 1);
+  EXPECT_FALSE(result.success);
 
   EXPECT_TRUE(acceptsOperands(OpcodeKind::ApplyLens, 2, 1));
   EXPECT_TRUE(acceptsOperands(OpcodeKind::ApplyLens, 3, 1));

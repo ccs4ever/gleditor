@@ -486,14 +486,12 @@ describe(const OpcodeKind kind) noexcept {
                       .meshRunnable  = true,
                       .memoizable    = true};
   case OpcodeKind::Neg: // 6
-    return OpcodeInfo{.kind       = OpcodeKind::Neg,
-                      .identifier = "Neg",
-                      .name       = "NEG",
-                      .in         = exactly(1),
-                      .out        = exactly(1),
-                      // VPL's monadic empty-rank form emits no operand.
-                      .acceptedForms = {form(exactly(0), exactly(1)),
-                                        form(atLeast(1), exactly(1))},
+    return OpcodeInfo{.kind          = OpcodeKind::Neg,
+                      .identifier    = "Neg",
+                      .name          = "NEG",
+                      .in            = exactly(1),
+                      .out           = exactly(1),
+                      .acceptedForms = {form(atLeast(1), exactly(1))},
                       .meshRunnable  = true,
                       .memoizable    = true};
   case OpcodeKind::Eq: // 7
@@ -569,14 +567,12 @@ describe(const OpcodeKind kind) noexcept {
                       .meshRunnable  = true,
                       .memoizable    = true};
   case OpcodeKind::Not: // 15
-    return OpcodeInfo{.kind       = OpcodeKind::Not,
-                      .identifier = "Not",
-                      .name       = "NOT",
-                      .in         = exactly(1),
-                      .out        = exactly(1),
-                      // VPL's monadic empty-rank form emits no operand.
-                      .acceptedForms = {form(exactly(0), exactly(1)),
-                                        form(atLeast(1), exactly(1))},
+    return OpcodeInfo{.kind          = OpcodeKind::Not,
+                      .identifier    = "Not",
+                      .name          = "NOT",
+                      .in            = exactly(1),
+                      .out           = exactly(1),
+                      .acceptedForms = {form(atLeast(1), exactly(1))},
                       .meshRunnable  = true,
                       .memoizable    = true};
   case OpcodeKind::Link: // 16
@@ -745,14 +741,12 @@ describe(const OpcodeKind kind) noexcept {
                       .executorChecksOperands = true,
                       .meshRunnable           = true};
   case OpcodeKind::Abs: // 31
-    return OpcodeInfo{.kind       = OpcodeKind::Abs,
-                      .identifier = "Abs",
-                      .name       = "ABS",
-                      .in         = exactly(1),
-                      .out        = exactly(1),
-                      // VPL's monadic empty-rank form emits no operand.
-                      .acceptedForms = {form(exactly(0), exactly(1)),
-                                        form(atLeast(1), exactly(1))},
+    return OpcodeInfo{.kind          = OpcodeKind::Abs,
+                      .identifier    = "Abs",
+                      .name          = "ABS",
+                      .in            = exactly(1),
+                      .out           = exactly(1),
+                      .acceptedForms = {form(atLeast(1), exactly(1))},
                       .meshRunnable  = true,
                       .memoizable    = true};
   case OpcodeKind::Min: // 32
@@ -880,10 +874,10 @@ describe(const OpcodeKind kind) noexcept {
                       .name       = "CUT",
                       .in         = exactly(1),
                       .out        = exactly(0),
-                      // VQL emits the zero-input cut: the executor's barrier
-                      // defaults to 0. VAgent's canonical cut carries one.
-                      // The output wing is ignored by the executor.
-                      .acceptedForms = {form(atLeast(0), atLeast(0))},
+                      // The barrier is required: a defaulted 0 would pop an
+                      // enclosing scope's choice points (module ABI §7.5).
+                      // Listed so the VM's central check refuses other forms.
+                      .acceptedForms = {form(exactly(1), exactly(0))},
                       .meshRunnable  = true};
   case OpcodeKind::ChoiceDepth: // 46
     return OpcodeInfo{.kind          = OpcodeKind::ChoiceDepth,

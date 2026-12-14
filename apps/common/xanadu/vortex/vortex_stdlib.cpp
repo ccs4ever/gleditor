@@ -1520,14 +1520,12 @@ void VortexStdLib::buildLogicModule(CellRef mod) {
     exportSymbol(mod, "fail", op);
   }
 
-  // cut: #CUT in out
+  // cut: #CUT barrier. Cut produces nothing, so the routine has no output.
   {
-    CellRef in  = core_.arena().makeCell();
-    CellRef out = core_.arena().makeCell();
-    CellRef op  = vm_.mintOpcode(OpcodeKind::Cut, "#LOGIC_CUT");
+    CellRef in = core_.arena().makeCell();
+    CellRef op = vm_.mintOpcode(OpcodeKind::Cut, "#LOGIC_CUT");
     core_.bindInput(op, in);
-    core_.bindOutput(op, out);
-    routineBindings_[op] = {.inputParams = {in}, .outputParams = {out}};
+    routineBindings_[op] = {.inputParams = {in}, .outputParams = {}};
     exportSymbol(mod, "cut", op);
   }
 
