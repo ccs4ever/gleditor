@@ -14,12 +14,12 @@
 #include <string>
 #include <vector>
 
+#include "common/ui/vortex_host.hpp"
 #include "common/xanadu/store.hpp"
 #include "common/xanadu/system_docs.hpp"
 #include "common/xanadu/vortex/path_cells.hpp"
 #include "common/xanadu/vortex/shape_cells.hpp"
 #include "common/xanadu/vortex/view_cells.hpp"
-#include "common/xanadu/vortex/vortex_host.hpp"
 #include "common/xanadu/vql/execution.hpp"
 #include "common/xanadu/vql/parser.hpp"
 #include "common/xanadu/vql/vql_engine.hpp"

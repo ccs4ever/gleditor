@@ -1,9 +1,9 @@
 #include <gtest/gtest.h>
 
+#include "common/ui/vortex_host.hpp"
 #include "common/xanadu/vortex/mesh_evaluator.hpp"
 #include "common/xanadu/vortex/mesh_result.hpp"
 #include "common/xanadu/vortex/vortex_core.hpp"
-#include "common/xanadu/vortex/vortex_host.hpp"
 #include "common/xanadu/vortex/vortex_vm.hpp"
 #include "common/xanadu/vpl/execution.hpp"
 #include "common/xanadu/vpl/parser.hpp"

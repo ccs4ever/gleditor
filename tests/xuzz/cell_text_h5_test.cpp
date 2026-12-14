@@ -10,10 +10,10 @@
 #include <string>
 #include <vector>
 
+#include "common/ui/vortex_host.hpp"
 #include "common/xanadu/store.hpp"
 #include "common/xanadu/system_docs.hpp"
 #include "common/xanadu/vortex/module_loader.hpp"
-#include "common/xanadu/vortex/vortex_host.hpp"
 #include "common/xanadu/vortex/vortex_stdlib.hpp"
 #include "common/xanadu/vql/compiler.hpp"
 #include "common/xanadu/vql/vql_engine.hpp"
