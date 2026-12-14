@@ -50,7 +50,7 @@ namespace zigzag::vortex {
 
 /// VM cycles one logic solve may spend when no session supplies the
 /// `vortex.logic_max_cycles` setting. system_docs seeds the setting with the
-/// same number (vortex_host.cpp asserts they agree); the 100000 the VM runs
+/// same number (ui/vortex_host.cpp asserts they agree); the 100000 the VM runs
 /// with by default is too small for a recursive search over a few thousand
 /// facts.
 inline constexpr std::size_t kDefaultLogicCycleBudget = 10'000'000;

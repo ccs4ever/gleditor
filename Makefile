@@ -1051,10 +1051,11 @@ $(OBJDIR)/xanadu_test: $(OBJDIR)/xuzz_test
 	ln -sf xuzz_test $@
 
 xuzz_test: $(OBJDIR)/xuzz_test
-# lens_file_picker.o sits with the UI sources (it is a FocusScope), but it is
-# deliberately engine-only at link time -- no renderer, no Canvas -- so the
-# headless xuzz_test can drive it.
-$(OBJDIR)/xuzz_test: $(XUZZ_TEST_OBJS) $(XUDU_CORE_OBJS) $(OBJDIR)/src/mimetype.o $(OBJDIR)/src/source_grounder.o $(OBJDIR)/src/ui/focus_manager.o $(OBJDIR)/src/enfilade/layoutfilade.o $(OBJDIR)/apps/common/ui/lens_file_picker.o
+# lens_file_picker.o and vortex_host.o sit with the UI sources (a FocusScope,
+# and the composition root over the front ends), but both are deliberately
+# engine-only at link time -- no renderer, no Canvas -- so the headless
+# xuzz_test can drive them.
+$(OBJDIR)/xuzz_test: $(XUZZ_TEST_OBJS) $(XUDU_CORE_OBJS) $(OBJDIR)/src/mimetype.o $(OBJDIR)/src/source_grounder.o $(OBJDIR)/src/ui/focus_manager.o $(OBJDIR)/src/enfilade/layoutfilade.o $(OBJDIR)/apps/common/ui/lens_file_picker.o $(OBJDIR)/apps/common/ui/vortex_host.o
 	$(CXX) $(LDFLAGS) -o $@ $^ $(XUDU_LIBS) $(TEST_LIBS)
 
 xudu_test: $(OBJDIR)/xudu_test

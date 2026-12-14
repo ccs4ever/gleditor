@@ -2,7 +2,7 @@
  * @file vortex_host.cpp
  * @brief Implementation of the VortexHost standardized public interface.
  */
-#include "common/xanadu/vortex/vortex_host.hpp"
+#include "common/ui/vortex_host.hpp"
 
 #include <algorithm>
 #include <array>

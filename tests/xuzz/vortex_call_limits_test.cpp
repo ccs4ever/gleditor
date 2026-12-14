@@ -13,13 +13,13 @@
 #include <string_view>
 #include <vector>
 
+#include "common/ui/vortex_host.hpp"
 #include "common/xanadu/store.hpp"
 #include "common/xanadu/system_docs.hpp"
 #include "common/xanadu/vortex/mesh_evaluator.hpp"
 #include "common/xanadu/vortex/mesh_value.hpp"
 #include "common/xanadu/vortex/runtime_limits.hpp"
 #include "common/xanadu/vortex/shape_limits.hpp"
-#include "common/xanadu/vortex/vortex_host.hpp"
 #include "common/xanadu/vortex/worker_context.hpp"
 
 namespace zigzag::vortex {

@@ -4,9 +4,9 @@
 #include <string>
 #include <vector>
 
+#include "common/ui/vortex_host.hpp"
 #include "common/xanadu/vortex/mesh_evaluator.hpp"
 #include "common/xanadu/vortex/mesh_result.hpp"
-#include "common/xanadu/vortex/vortex_host.hpp"
 
 namespace {
 using xanadu::vql::QueryExecutionMode;

@@ -22,12 +22,12 @@
 
 #include "../support/scratch_dir.hpp"
 #include "../support/vortex_result_probe.hpp"
+#include "common/ui/vortex_host.hpp"
 #include "common/xanadu/store.hpp"
 #include "common/xanadu/user_permascroll.hpp"
 #include "common/xanadu/vortex/held_closure.hpp"
 #include "common/xanadu/vortex/opcode_table.hpp"
 #include "common/xanadu/vortex/program_export.hpp"
-#include "common/xanadu/vortex/vortex_host.hpp"
 #include "common/xanadu/vortex/vortex_vm.hpp"
 
 namespace {

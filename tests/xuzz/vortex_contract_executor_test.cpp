@@ -12,10 +12,10 @@
 #include <vector>
 
 #include "../support/contract_executor.hpp"
+#include "common/ui/vortex_host.hpp"
 #include "common/xanadu/multi_store.hpp"
 #include "common/xanadu/vortex/contract_executor.hpp"
 #include "common/xanadu/vortex/spool_mesh.hpp"
-#include "common/xanadu/vortex/vortex_host.hpp"
 #include "common/xanadu/vortex/vortex_vm.hpp"
 #include "common/xanadu/vql/compiler.hpp"
 #include "common/xanadu/vql/contract_executor.hpp"
@@ -185,16 +185,18 @@ TEST(ContractExecutorTest, AMeshNodeRunsItsVmSetup) {
 }
 
 TEST(ContractExecutorTest, VortexIncludesVqlOnlyWhereALaterCardRemovesIt) {
-  // PR-4 removed the contract include edge. What remains leaves with OAF-6
-  // (mesh_evaluator's source runner) and OAF-7 (VortexHost moves to
-  // apps/common/ui/); OAF-10's check then allows none.
+  // PR-4 removed the contract include edge, and OAF-7 moved VortexHost, the
+  // composition root that installs the executor, to apps/common/ui/. What
+  // remains leaves with OAF-6 (mesh_evaluator's source runner); OAF-10's check
+  // then allows none.
   namespace fs = std::filesystem;
   const fs::path root =
       fs::path(__FILE__).parent_path().parent_path().parent_path() /
       "apps/common/xanadu/vortex";
   ASSERT_TRUE(fs::exists(root)) << root;
-  const std::set<std::string> allowed{"mesh_evaluator.cpp", "vortex_host.cpp",
-                                      "vortex_host.hpp"};
+  EXPECT_FALSE(fs::exists(root / "vortex_host.hpp"));
+  EXPECT_FALSE(fs::exists(root / "vortex_host.cpp"));
+  const std::set<std::string> allowed{"mesh_evaluator.cpp"};
   std::set<std::string> including;
   for (const auto &entry : fs::directory_iterator(root)) {
     std::ifstream in(entry.path());
