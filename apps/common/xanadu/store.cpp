@@ -30,6 +30,13 @@
 
 namespace xanadu {
 
+// SPIKE (OAF-30): counters and switches, throwaway.
+std::uint64_t spikePutOpSteps     = 0;
+std::uint64_t spikeXanadocSteps   = 0;
+std::uint64_t spikeLastOpSteps    = 0;
+bool spikeSkipReach               = false;
+bool spikeSkipXanadoc             = false;
+
 namespace {
 
 constexpr std::string_view anonymousRemoteAuthorPrefix = "remote-author:";
@@ -244,8 +251,10 @@ void Store::putOp(const MicroversionId &produces, const Op &op) {
           "context operation " + std::to_string(contextIdx) +
           " is in the future relative to parent " + std::to_string(parentIdx));
     }
-    bool reachable = false;
-    for (auto curr = parentIdx; curr != 0 && curr >= contextIdx;) {
+    bool reachable = spikeSkipReach;
+    for (auto curr = parentIdx;
+         !spikeSkipReach && curr != 0 && curr >= contextIdx;) {
+      ++spikePutOpSteps;
       if (curr == contextIdx) {
         reachable = true;
         break;
@@ -597,6 +606,7 @@ Store::lastOpOnStructure(const MicroversionId &parent,
   auto current = opsSpool.indexOf(parent);
   while (current && *current >= structureBirth) {
     const auto index = *current;
+    ++spikeLastOpSteps;
     if (index < editedBirths_.size() && editedBirths_[index] == structureBirth)
       return index;
     const auto *const node = opsSpool.get(index);
@@ -608,9 +618,11 @@ Store::lastOpOnStructure(const MicroversionId &parent,
 
 std::optional<std::uint32_t>
 Store::activeXanadocOnBranch(const MicroversionId &parent) const {
+  if (spikeSkipXanadoc) return std::nullopt;
   auto current = opsSpool.indexOf(parent);
   while (current && *current != 0) {
     const auto index = *current;
+    ++spikeXanadocSteps;
     if (index < editedBirths_.size() && editedBirths_[index].has_value()) {
       const auto birth       = editedBirths_[index];
       const auto *const node = opsSpool.get(*birth);

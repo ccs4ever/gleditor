@@ -1,6 +1,8 @@
 #include "common/xanadu/zigzag/arena_manifold.hpp"
 
 #include <algorithm>
+#include <chrono>
+#include <ctime>
 #include <array>
 #include <bit>
 #include <cstddef>
@@ -3134,11 +3136,33 @@ std::string toString(const PromoteRefusal &refusal) {
   return std::format("promote refused: {}{}{}", why, cell, target);
 }
 
+// SPIKE (OAF-30): per-phase wall-clock instrumentation, throwaway.
+double promoteSpikeMs[16]{};
+std::uint64_t promoteSpikeCount[8]{};
+namespace {
+struct SpikeClock {
+  using time_point = double;
+  // Thread CPU time in ms, so a build arbiter's SIGSTOP never counts.
+  static double now() {
+    timespec ts{};
+    clock_gettime(CLOCK_THREAD_CPUTIME_ID, &ts);
+    return static_cast<double>(ts.tv_sec) * 1e3 +
+           static_cast<double>(ts.tv_nsec) / 1e6;
+  }
+};
+} // namespace
+
 std::expected<Promoted, PromoteRefusal>
 promote(xanadu::Store &store, const xanadu::MicroversionId &parent,
         const ArenaManifold &from, const CellRef root,
         const PromotionBudget budget,
         const std::span<const CellRef> extraRoots) {
+  auto spikeLast = SpikeClock::now();
+  const auto lap = [&](const int phase) {
+    const auto now = SpikeClock::now();
+    promoteSpikeMs[phase] += now - spikeLast;
+    spikeLast = now;
+  };
   const auto refuse = [](const PromoteReason reason,
                          const std::optional<CellRef> cell   = std::nullopt,
                          const std::optional<CellRef> target = std::nullopt) {
@@ -3244,6 +3268,7 @@ promote(xanadu::Store &store, const xanadu::MicroversionId &parent,
       order.push_back(dim);
   }
 
+  lap(0);
   // An arena cell has no operation yet. Explicit cell relocations may name
   // its eventual birth. Cycles acquire births before their values are set,
   // so no operation needs a forward reference to an operation not yet minted.
@@ -3303,6 +3328,7 @@ promote(xanadu::Store &store, const xanadu::MicroversionId &parent,
   const std::unordered_set<CellRef> delayed(cyclicHandles.begin(),
                                             cyclicHandles.end());
 
+  lap(1);
   // A quotation of another store's bytes is written as a transclusion of them,
   // so each of its spans must be nameable here; checked before anything is
   // written, for the same reason as the budget.
@@ -3332,6 +3358,7 @@ promote(xanadu::Store &store, const xanadu::MicroversionId &parent,
         from.valueKindOf(arena) == absentValueKind)
       absentCells.push_back(arena);
 
+  lap(2);
   // Cross-store guard (delta-completeness §4.5): when a caller opts into
   // committing shadowed-cell diffs, a base store that differs from the
   // destination is a wrong-cell write -- setLink resolves refs in the
@@ -3411,6 +3438,7 @@ promote(xanadu::Store &store, const xanadu::MicroversionId &parent,
       }
     }
   }
+  lap(3);
   std::vector<std::pair<CellRef, std::uint64_t>> labelled;
   Promoted out{.version = parent, .cells = {}};
   // An absent cell's marker must be a dimension of the destination, so the
@@ -3608,6 +3636,7 @@ promote(xanadu::Store &store, const xanadu::MicroversionId &parent,
     }
   }
 
+  lap(4);
   if (!labelled.empty()) {
     auto current = store.rebuildManifold(out.version);
     for (const auto &[cell, bits] : labelled) {
@@ -3620,6 +3649,7 @@ promote(xanadu::Store &store, const xanadu::MicroversionId &parent,
     }
   }
 
+  lap(5);
   if (!cyclicHandles.empty()) {
     auto current = store.rebuildManifold(out.version);
     for (const auto handle : cyclicHandles) {
@@ -3641,6 +3671,7 @@ promote(xanadu::Store &store, const xanadu::MicroversionId &parent,
       }
     }
   }
+  lap(6);
   out.cells.clear();
   out.arena.clear();
   for (const auto cell : order) {
@@ -3650,6 +3681,7 @@ promote(xanadu::Store &store, const xanadu::MicroversionId &parent,
     }
   }
 
+  lap(7);
   // Links last: both ends have to exist, and every ref is translated rather
   // than trusted -- an untranslated arena ref would be refused by setLink()
   // because it carries ephemeralBit, which is R8's boundary doing the checking
@@ -3660,6 +3692,7 @@ promote(xanadu::Store &store, const xanadu::MicroversionId &parent,
   // quadratic -- which is the exact trap store.hpp's `known` parameter exists
   // to let a caller avoid.
   auto known = store.rebuildManifold(out.version);
+  lap(8);
   std::unordered_set<CellRef> usedDimensions;
   const std::unordered_set<CellRef> carriedHere(
       budget.carriedDimensions.begin(), budget.carriedDimensions.end());
@@ -3713,6 +3746,7 @@ promote(xanadu::Store &store, const xanadu::MicroversionId &parent,
       }
     }
   }
+  lap(9);
   for (const CellRef arena : order) {
     const bool ownStoreProxy = ownStoreCell(arena).has_value();
     if (!from.holdsOwn(arena) || (from.isProxy(arena) && !ownStoreProxy)) {
@@ -3757,6 +3791,7 @@ promote(xanadu::Store &store, const xanadu::MicroversionId &parent,
       if (dim == real.end()) {
         continue;
       }
+      lap(14);
       if (isEphemeral(edge.dim)) usedDimensions.insert(edge.dim);
       if (isClear) {
         out.version = store.setLink(out.version, real.at(arena), dim->second,
@@ -3775,6 +3810,8 @@ promote(xanadu::Store &store, const xanadu::MicroversionId &parent,
         out.version = store.setLink(out.version, real.at(arena), dim->second,
                                     false, to->second);
       }
+      lap(11);
+      promoteSpikeCount[1]++;
       // The next setLink reads `known`, so a link it failed to fold would
       // make every later one validate against a stale view.
       if (const auto stepped = known.advance(store, out.version); !stepped) {
@@ -3784,9 +3821,11 @@ promote(xanadu::Store &store, const xanadu::MicroversionId &parent,
                           static_cast<int>(stepped.error().kind),
                           toString(stepped.error().refusal));
       }
+      lap(12);
     }
   }
 
+  lap(10);
   // A dimension is a cell on the d.dims rank (R12), so one the evaluation
   // minted is nameable after a reload only once the destination's rank
   // reaches it. The arena's own rank is no guide (a composite arena need not
@@ -3827,6 +3866,9 @@ promote(xanadu::Store &store, const xanadu::MicroversionId &parent,
       }
     }
   }
+  lap(13);
+  promoteSpikeCount[0] += order.size();
+  promoteSpikeCount[2]++;
   return out;
 }
 
