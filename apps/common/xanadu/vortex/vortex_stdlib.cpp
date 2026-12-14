@@ -88,35 +88,35 @@ namespace {
 // (common/ui/vortex_stdlib_ui, xuzz/xuzz_stdlib).
 constexpr std::array<InstallerModuleRow, 14> kInstallerModules{{
     {"std:memoize",
-     "1af767dc5dcb557d818e276c5fa9527aad4bc0c277e934edda9dc3517d673e54"},
+     "ec03481da472ab1b9ef25644ba7f98013e50b9bd1ff78d2635f62cee093f3998"},
     {"std:contract",
-     "70d057b038341aebaad265d6094959d05133d071ea7c38feabebaeb2067099f7"},
+     "5a42ae723f82d01e05b50872fe3c4103ce52f8d769934ba59f5d6a680a054105"},
     {"std:pipeline",
-     "a8a623ffc0ec99e59e587cd8e6e52f20daa1ea8f337a1aa8a0620521939807a5"},
+     "5e3c127397bc58b7c4e6d39ccb666beae461d970620ef0e56e59bbcdaeb5130f"},
     {"std:functional",
-     "1ebce3907f004f181101b6f9ca71c5121f98378ea1a3be6e0d47d40c8fff2b29"},
+     "bc3fc9c69125c2f0706e58c56d5f5a342cd13c3480f4f865b6da9594504a4502"},
     {"std:collections",
-     "27847b188a9d073d1090fd1566634f10404c46fd16aa71353ef0fdfd1fa2ffbd"},
+     "6ca33fdc07119fa3c19ca89de8325e9a2fb6f358a95de90cbf6f98765041b732"},
     {"std:math",
-     "5015044aaa7b0f32f79d3080482413e99dcb01c771168e5d64d803f4716869af"},
+     "d3a24e2f71264925b222f4e2f0b74770067746f2a312a92799e1eafb7aab353a"},
     {"std:string",
-     "cc4360bac073a314ea9ef3fc237b27b373e6b8cd2e0ed42db1a086e50d00e963"},
+     "07d9c61ebb80485938ec10beaab5e380118d91e0a77eed69e3c11dd45f94d542"},
     {"std:logic",
-     "6d00dd3561353bd860264965d8189af79be148560d51e6225223694d7d201d7d"},
+     "8659a69c078f58ae2260e94dd59670ebe4875aa49e13ac75fcae754796f459eb"},
     // std:goal weaves in after std:logic because its generators call
     // std:logic's #Choice/#Fail plumbing (vicon spec section 7.1).
     {"std:goal",
-     "2882d1cfb68cda3aac38d7a1c3695853c906fcdb5a9f6b9e832ff6003c2bb05a"},
+     "aa4f0a4f00e76e035c2bb3e44077029e55745dd16f2306d74c0f8f5aa4e37e3c"},
     {"sys:array",
-     "b34a3687dfb797c054c3819363c6f96d57b567e1700215ff3d02ec6460520777"},
+     "5073ee2f68dc2d8419def7cef779689ffaa1e1e9c0fd6188ac44c292b6819da8"},
     {"std:zigzag",
-     "c39bff7723f43881b2d9833cefb7b9503f25b37432d44b21ef5c977708b342a3"},
+     "3c583e97f884cd05e2f48e5ec29958f1df5037c7c1e0c95184ddf0b05cbfa104"},
     {"std:gc",
-     "446a9dd826495198d3d39a96ff7bf24cd18b9c702c7dbd3561082ae0f3cf4662"},
+     "7aa624fef1cb1ade0933f06177a780562220805049bee9563cd6ab0ef22b56ee"},
     {"std:nav",
-     "1597960166b04190e28c1aecf7537776009f43cdabc15d5cd253230d04a4a98a"},
+     "8e4119f3608f82f75be6e96308ebc046c407e96514dfa05a8b795bb4e56af56b"},
     {"std:shape",
-     "6127b818d20c83adb525af28a2ac762e8dcafe6057af5d3063215ffb423ba3fc"},
+     "d64b40cbdcc6f24e06842949b1a903e54e55748f46085b25784d46845ea42613"},
 }};
 
 } // namespace
@@ -3421,100 +3421,47 @@ std::optional<CellRef> VortexStdLib::hopTail(CellRef cursor, DimRef dim) {
 
 CellRef VortexStdLib::jumpHome() const noexcept { return core_.home(); }
 
-namespace {
-
-// A library store is written beside a genesis of its own, so its first
-// promoted cell is a cell and not its home, and its d.dims rank exists for
-// promote to file the arena's dimensions on (module ABI §6.9).
-xanadu::MicroversionId libraryParent(xanadu::Store &destStore) {
-  auto parent = destStore.allVersions().empty()
-                    ? xanadu::MicroversionId{}
-                    : destStore.primaryCurrentVersion();
-  if (!destStore.homeCell()) parent = destStore.sliceGenesis(parent);
-  return parent;
-}
-
-// Every dimension the arena files, an operand-only one included: the opcodes
-// find their dimensions by name on the d.dims rank.
-std::vector<CellRef> carriedDimensions(const VortexCore &core) {
-  std::vector<CellRef> carried;
-  for (const CellRef dim :
-       rankAfter(core.arena(), core.dims().dims, core.dims().dims))
-    if (zigzag::isEphemeral(dim)) carried.push_back(dim);
-  return carried;
-}
-
-} // namespace
-
-bool VortexStdLib::exportModuleToStore(std::string_view modulePath,
-                                       xanadu::Store &destStore) {
-  const auto resolved = resolve(modulePath);
-  if (!resolved) {
-    return false;
-  }
+abi::Result<abi::ExportedModule>
+VortexStdLib::exportModuleToStore(const std::string_view modulePath,
+                                  xanadu::Store &destStore,
+                                  const xanadu::Scroll *sealedAs) {
+  // The module by its whole path, the last live one: no string is split.
+  const auto resolved = abi::findModuleByPath(core_, modulePath);
+  if (!resolved)
+    return std::unexpected(abi::fault(FaultKind::MissingModule,
+                                      "no module " + std::string{modulePath}));
   const CellRef mod = *resolved;
   // An installer module's tables are built at its first export (§7.10).
   if (isInstallerModule(mod))
-    if (auto tables = abi::materializeInstallerTables(*this, mod); !tables) {
-      GLEDITOR_LOG_WARN("vortex.stdlib", "exportModuleToStore: {}",
-                        tables.error().message);
-      return false;
-    }
-  const auto parent  = libraryParent(destStore);
-  const auto carried = carriedDimensions(core_);
-  // The module's opcodes name their operands through slot reference cells,
-  // which promote follows only when told they relocate.
-  const auto slots = referenceHandles(core_.arena());
-  // One module, not the rank it hangs on: the walk stays off d.stdlib, whose
-  // neighbours are the other modules (module ABI §6.4). A reference to home
-  // still reaches it, as a base-less arena's home has no other road; the
-  // closure walk's bound replaces this one in OAF-14.
-  const DimRef stdlibDim = core_.dims().stdlib;
-  const auto oneModule   = [&](CellRef, std::optional<DimRef> dim, DimVector,
-                             CellRef) { return dim != stdlibDim; };
-  zigzag::PromotionBudget budget{.maxOps            = 100000,
-                                 .relocatedHandles  = slots,
-                                 .carriedDimensions = carried,
-                                 .followEdge        = oneModule};
-  auto promoted =
-      zigzag::promote(destStore, parent, core_.arena(), mod, budget);
-  if (!promoted) {
-    GLEDITOR_LOG_WARN("vortex.stdlib", "exportModuleToStore: {}",
-                      zigzag::toString(promoted.error()));
-    return false;
-  }
-  destStore.repointCurrentVersion(promoted->version);
-  return true;
+    if (auto tables = abi::materializeInstallerTables(*this, mod); !tables)
+      return std::unexpected(std::move(tables.error()));
+  return abi::exportModule(
+      core_, mod, destStore,
+      {.maxClosureCells = moduleMaxClosureCells_, .sealedAs = sealedAs});
 }
 
-bool VortexStdLib::exportStandardLibraryToStore(xanadu::Store &destStore) {
+abi::Result<std::vector<abi::ExportedModule>>
+VortexStdLib::exportStandardLibraryToStore(xanadu::Store &destStore) {
+  std::vector<CellRef> modules;
   for (const CellRef mod :
        rankAfter(core_.arena(), core_.home(), core_.dims().stdlib))
+    modules.push_back(mod);
+  if (modules.empty())
+    return std::unexpected(
+        abi::fault(FaultKind::MissingModule, "no module is published"));
+  std::vector<abi::ExportedModule> out;
+  // One module at a time: each promote copies one closure and no sibling,
+  // and each module is visible in the store from its own publication link.
+  for (const CellRef mod : modules) {
     if (isInstallerModule(mod))
-      if (auto tables = abi::materializeInstallerTables(*this, mod); !tables) {
-        GLEDITOR_LOG_WARN("vortex.stdlib", "exportStandardLibraryToStore: {}",
-                          tables.error().message);
-        return false;
-      }
-  const CellRef stdlibRoot =
-      core_.arena()
-          .linked(core_.home(), core_.dims().stdlib, DimVector::POS)
-          .value_or(core_.home());
-  const auto parent  = libraryParent(destStore);
-  const auto carried = carriedDimensions(core_);
-  const auto slots   = referenceHandles(core_.arena());
-  zigzag::PromotionBudget budget{.maxOps            = 200000,
-                                 .relocatedHandles  = slots,
-                                 .carriedDimensions = carried};
-  auto promoted =
-      zigzag::promote(destStore, parent, core_.arena(), stdlibRoot, budget);
-  if (!promoted) {
-    GLEDITOR_LOG_WARN("vortex.stdlib", "exportStandardLibraryToStore: {}",
-                      zigzag::toString(promoted.error()));
-    return false;
+      if (auto tables = abi::materializeInstallerTables(*this, mod); !tables)
+        return std::unexpected(std::move(tables.error()));
+    auto exported = abi::exportModule(
+        core_, mod, destStore, {.maxClosureCells = moduleMaxClosureCells_});
+    if (!exported) return std::unexpected(std::move(exported.error()));
+    out.push_back(std::move(*exported));
   }
-  destStore.repointCurrentVersion(promoted->version);
-  return true;
+  return out;
 }
 
 std::expected<std::vector<CellRef>, LibraryImportRefusal>

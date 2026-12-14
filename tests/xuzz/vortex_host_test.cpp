@@ -437,7 +437,12 @@ TEST(VortexHostTest, KeymapActionDispatching) {
 }
 
 TEST(VortexHostTest, SovereignLibraryPackaging) {
-  VortexHost host;
+  // std:goal names home. A host over a store maps that reference onto the
+  // library's own home; a base-less arena's home has no such mapping and is
+  // refused unvouched (module ABI §6.9 step 4).
+  xanadu::Store hostStore;
+  const auto hostBase = hostStore.rebuildManifold(hostStore.sliceGenesis({}));
+  VortexHost host(&hostBase);
   namespace fs = std::filesystem;
   auto tmpDir  = test_support::scratchRoot() / "vortex_host_lib_test";
   fs::create_directories(tmpDir);
@@ -462,8 +467,9 @@ TEST(VortexHostTest, SovereignLibraryPackaging) {
   // was written with.
   const auto authoredPath = (tmpDir / "authored.store").string();
   xanadu::Store authored;
-  ASSERT_TRUE(
-      host.primaryContext().stdlib.exportStandardLibraryToStore(authored));
+  const auto exported =
+      host.primaryContext().stdlib.exportStandardLibraryToStore(authored);
+  ASSERT_TRUE(exported) << exported.error().message;
   authored.save(authoredPath);
   xanadu::Store saved(authored.userPermascrollPtr());
   saved.load(authoredPath);

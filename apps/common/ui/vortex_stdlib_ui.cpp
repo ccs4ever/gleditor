@@ -22,11 +22,11 @@ namespace {
 // builder changes.
 constexpr std::array<InstallerModuleRow, 3> kUiModules{{
     {"std:ui",
-     "4d633c1f4143232595a43013025d56731afb5b4c699fcc3dc5c82ea28e137e57"},
+     "b97a26fb880af5877863def6e27834d8b893e2d1058fcc0b24cdea307369f368"},
     {"std:nav-actions",
-     "015dc10ce2515fec9fbd1259be627e34dea3b81f68f0e5a1c003784254db6ca3"},
+     "f35064deca5597320d7d9e6131d8f8eb831d36d8ef1b11db5e4fe104486573d4"},
     {"std:bridge",
-     "97ea50597d83264c8e262dc74f933442a543d28e3a91b3f3f300536cdcfb5709"},
+     "a5ff4ed4ebe1151c7c48b4cf318c93ee591412a185f18a53049f16c055619b93"},
 }};
 
 /// One host routine: its export name, its cell's label, and how many input

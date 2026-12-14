@@ -6,8 +6,12 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
+#include <filesystem>
 #include <format>
+#include <fstream>
 #include <iostream>
+#include <iterator>
 #include <limits>
 #include <stdexcept>
 #include <thread>
@@ -15,9 +19,13 @@
 #include <unordered_map>
 #include <unordered_set>
 
+#include <unistd.h>
+
 #include <gleditor/logging.hpp>
 
 #include "common/ui/vortex_stdlib_ui.hpp"
+#include "common/xanadu/identity/standard_crypto_engine.hpp"
+#include "common/xanadu/session_container.hpp"
 #include "common/xanadu/system_docs.hpp"
 #include "common/xanadu/user_permascroll.hpp"
 #include "common/xanadu/vortex/module_descriptor.hpp"
@@ -194,7 +202,8 @@ WorkerContext &VortexHost::makeWorkerContext() {
 
 void VortexHost::applyRuntimeLimits(VortexStdLib &stdlib) const {
   stdlib.setCallCycleBudget(config_.runtimeLimits.callMaxCycles)
-      ->setGoalIterationBound(config_.runtimeLimits.goalMaxIterations);
+      ->setGoalIterationBound(config_.runtimeLimits.goalMaxIterations)
+      ->setModuleClosureBound(config_.runtimeLimits.moduleMaxClosureCells);
 }
 
 void VortexHost::initHostServices() {
@@ -589,23 +598,64 @@ void VortexHost::setView(ViewAxisBinding &axes, std::string_view dimX,
   primary_.stdlib.setView(axes, dimX, dimY, dimZ);
 }
 
+VortexHost *VortexHost::setLibrarySigner(abi::PackageSigner signer) {
+  librarySigner_ = std::move(signer);
+  return this;
+}
+
+const abi::PackageSigner &VortexHost::librarySigner() {
+  if (librarySigner_) return *librarySigner_;
+  const auto user  = xanadu::PermascrollRegistry::instance().defaultUser();
+  const auto &keys = user->config().deviceKeys;
+  abi::PackageSigner signer;
+  signer.deviceId =
+      user->config().deviceId.empty() || user->config().deviceId == "main"
+          ? std::string{"library_device"}
+          : user->config().deviceId;
+  std::copy_n(keys.secretKey.bytes.begin(), signer.devicePrivateKey.size(),
+              signer.devicePrivateKey.begin());
+  // The device key is the one the private key signs as.
+  xanadu::identity::StandardCryptoEngine engine;
+  engine.setPrivateKeyRaw(signer.devicePrivateKey);
+  const auto deviceKey = engine.publicKey().bytes;
+  const std::string master{user->config().masterIdentity.view()};
+  signer.masterFingerprint =
+      master.size() == 64 ? master : xanadu::computeSha256Hex(deviceKey);
+  // A certificate stamps the time it is made, so the host makes one and
+  // reuses it: equal modules then package to equal bytes (§6.8).
+  if (auto cert = xanadu::createX509DelegationCertificate(
+          deviceKey, signer.devicePrivateKey, signer.deviceId))
+    signer.deviceCert = std::move(*cert);
+  librarySigner_ = std::move(signer);
+  return *librarySigner_;
+}
+
 bool VortexHost::exportLibrary(std::string_view moduleName,
                                const std::string &destinationPath) {
   xanadu::Store store;
-  if (!primary_.stdlib.exportModuleToStore(moduleName, store)) {
+  if (const auto exported =
+          primary_.stdlib.exportModuleToStore(moduleName, store);
+      !exported) {
+    GLEDITOR_LOG_DEBUG("vortex.library", "{}", exported.error().message);
     return false;
   }
-  try {
-    store.save(destinationPath);
-    return true;
-  } catch (...) {
+  const auto bytes =
+      abi::packModule(store, librarySigner(), config_.runtimeLimits);
+  if (!bytes) {
+    GLEDITOR_LOG_DEBUG("vortex.library", "{}", bytes.error().message);
     return false;
   }
+  std::ofstream out(destinationPath, std::ios::binary | std::ios::trunc);
+  out.write(reinterpret_cast<const char *>(bytes->data()),
+            static_cast<std::streamsize>(bytes->size()));
+  return out.good();
 }
 
 bool VortexHost::exportStandardLibrary(const std::string &destinationPath) {
   xanadu::Store store;
-  if (!primary_.stdlib.exportStandardLibraryToStore(store)) {
+  if (const auto exported = primary_.stdlib.exportStandardLibraryToStore(store);
+      !exported) {
+    GLEDITOR_LOG_DEBUG("vortex.library", "{}", exported.error().message);
     return false;
   }
   try {
@@ -617,13 +667,68 @@ bool VortexHost::exportStandardLibrary(const std::string &destinationPath) {
 }
 
 bool VortexHost::importLibrary(const std::string &sourcePath) {
-  try {
-    xanadu::Store store;
-    store.load(sourcePath);
-    return importLibrary(store);
-  } catch (...) {
+  namespace fs = std::filesystem;
+  std::error_code ec;
+  if (!fs::is_regular_file(sourcePath, ec)) {
+    try {
+      xanadu::Store store;
+      store.load(sourcePath);
+      return importLibrary(store);
+    } catch (...) {
+      return false;
+    }
+  }
+  std::ifstream in(sourcePath, std::ios::binary);
+  const std::vector<std::uint8_t> bytes((std::istreambuf_iterator<char>(in)),
+                                        std::istreambuf_iterator<char>());
+  // The package's store is materialized in a scratch directory of the
+  // host's: the module's cells and text are copied into the arena, so the
+  // directory is not needed after the import.
+  static std::atomic<std::uint64_t> serial{0};
+  const auto directory = fs::temp_directory_path(ec) /
+                         ("xuzz-module-" + std::to_string(::getpid()) + "-" +
+                          std::to_string(serial.fetch_add(1)));
+  const auto removeDirectory = [&] { fs::remove_all(directory, ec); };
+  auto loaded =
+      abi::loadModulePackage(bytes, directory, {}, config_.runtimeLimits);
+  if (!loaded) {
+    removeDirectory();
+    GLEDITOR_LOG_DEBUG("vortex.library", "{}", loaded.error().message);
     return false;
   }
+  const auto &closure = loaded->closure;
+  if (!closure.recordedId || *closure.recordedId != closure.id) {
+    removeDirectory();
+    GLEDITOR_LOG_DEBUG("vortex.library",
+                       "the package's module hashes to {}, not its id row",
+                       closure.id.hex());
+    return false;
+  }
+  // One generation per id: a module the arena already has is not imported.
+  if (const auto dims = abi::findModuleDimensions(primary_.core);
+      dims && abi::findModuleById(primary_.core, *dims, closure.id)) {
+    removeDirectory();
+    return true;
+  }
+  auto imported =
+      abi::importCells(primary_.core, loaded->manifold, *loaded->reader,
+                       {.order      = closure.copySet,
+                        .dimensions = loaded->dimensions,
+                        .sourceHome = loaded->manifold.home()});
+  removeDirectory();
+  if (!imported || imported->modules.size() != 1) {
+    GLEDITOR_LOG_DEBUG("vortex.library", "{}",
+                       imported ? std::string{"the package holds no one module"}
+                                : imported.error().fault.message);
+    return false;
+  }
+  if (const auto published =
+          abi::publishModule(primary_.core, imported->modules.front());
+      !published) {
+    GLEDITOR_LOG_DEBUG("vortex.library", "{}", published.error().message);
+    return false;
+  }
+  return true;
 }
 
 bool VortexHost::importLibrary(const xanadu::Store &store) {
@@ -805,8 +910,10 @@ VortexHost::promoteAndAttachToStore(CellRef entryOpcode,
     if (zigzag::isEphemeral(dim)) carried.push_back(dim);
   auto promoted =
       zigzag::promote(store, parent, primary_.arena, entryOpcode,
-                      zigzag::PromotionBudget{.relocatedHandles  = holders,
-                                              .carriedDimensions = carried});
+                      zigzag::PromotionBudget{
+                          .maxOps = config_.runtimeLimits.moduleMaxClosureCells,
+                          .relocatedHandles  = holders,
+                          .carriedDimensions = carried});
   if (!promoted) {
     GLEDITOR_LOG_WARN("vortex.edit", "cannot promote program: {}",
                       zigzag::toString(promoted.error()));

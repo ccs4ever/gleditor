@@ -4,6 +4,7 @@
  */
 #include "common/xanadu/store_loader.hpp"
 
+#include <algorithm>
 #include <cstdint>
 #include <fcntl.h>
 #include <filesystem>
@@ -99,6 +100,13 @@ std::expected<ImportedStoreResult, SessionValidationError>
 importStorePackage(const SessionPackage &pkg,
                    const std::filesystem::path &destinationDir,
                    const ImportStorePackageOptions &options) {
+  // A module package would land as a document station that holds module
+  // cells; refused before any file is written (PR-23).
+  if (!options.acceptModulePackage &&
+      std::ranges::any_of(pkg.extraFields, [](const auto &field) {
+        return field.first == kModuleFormatKey;
+      }))
+    return std::unexpected(SessionValidationError::WrongPackageKind);
   std::error_code ec;
   std::filesystem::create_directories(destinationDir, ec);
   if (ec) {

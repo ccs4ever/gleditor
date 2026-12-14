@@ -17,6 +17,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <expected>
+#include <filesystem>
 #include <functional>
 #include <memory>
 #include <optional>
@@ -48,8 +49,8 @@ struct AbiVersion {
 };
 inline constexpr AbiVersion kAbiVersion{1, 0};
 
-/// The module manifest format (§15: format 0 with OAF-11, nothing persists it).
-inline constexpr std::int64_t kModuleManifestFormat = 0;
+/// The module manifest format: 1 since module packages persist it (§6.8).
+inline constexpr std::int64_t kModuleManifestFormat = 1;
 
 /// SHA-256 over a module's canonical manifest and code closure (§6.1, §6.4).
 /// Held as bytes here and stored in a cell as 64 lowercase hex characters,
@@ -93,6 +94,33 @@ struct ModuleId {
     }
     return id;
   }
+};
+
+/// The programRef a module-backed actor's admission adapter writes into
+/// ActorGrant::programRef (§6.10): the root ModuleId as 64 lowercase hex.
+/// The id commits to its exact dependency ids, so it pins the closure; the
+/// actor runtime compares programRef for equality only, and the wire keeps
+/// it an opaque string (no wire change, U-Q3).
+[[nodiscard]] inline std::string moduleProgramRef(const ModuleId &id) {
+  return id.hex();
+}
+/// The module a programRef names, when it is the 64-hex form above. A job's
+/// programRef is an encoded ImmutableJob, never a module (§6.10).
+[[nodiscard]] inline std::optional<ModuleId>
+programRefModule(const std::string_view programRef) {
+  return ModuleId::fromHex(programRef);
+}
+
+/// A module that lives in another store (§6.9): the host's names for the
+/// store and for the publication it is read under, and the exact ModuleId
+/// the bytes there must hash to. A read-only mounted module stays in its
+/// verified store; a writable destination receives a promoted copy.
+struct StoreModuleLocator {
+  std::string store;
+  std::string publication;
+  ModuleId module;
+  friend bool operator==(const StoreModuleLocator &,
+                         const StoreModuleLocator &) = default;
 };
 
 /// A module's logical label, such as `std:vql`. Never identity.
@@ -273,11 +301,22 @@ struct ExtensionRequirement {
                          const ExtensionRequirement &) = default;
 };
 
+/// Who first minted a module (§6.1): the GlobalOpRef of the author's
+/// MakeCell of the module cell, spelled as the ForeignOpHandle row carries
+/// it. Attribution only, and an unverified assertion until a trust root
+/// exists (U-Q12); it plays no part in identity.
+struct ModuleOrigin {
+  std::string scroll;   ///< the author's scroll key
+  std::string produces; ///< the microversion the MakeCell produced
+  friend bool operator==(const ModuleOrigin &, const ModuleOrigin &) = default;
+};
+
 /// A read-only snapshot of a module's records (§7.13).
 struct ModuleInfo {
   std::optional<ModuleId> id; ///< absent before the id row is written
   ModulePath path;
   std::string version;
+  std::optional<ModuleOrigin> origin; ///< absent for a module minted locally
   std::int64_t format{kModuleManifestFormat};
   AbiVersion abi{kAbiVersion};
   std::vector<DependencyInfo> dependencies;
@@ -533,6 +572,16 @@ struct PublishResult {
 struct LinkOptions {
   std::optional<ModuleSetHandle> against;
 };
+/// A `.xuzzpkg` module package (§6.8): its bytes, borrowed for the call;
+/// the host's directory the package's store is written to; and what the
+/// host vouches for, which the container checks (check 1).
+struct PackageView {
+  std::span<const std::uint8_t> bytes;
+  std::filesystem::path directory;
+  std::optional<std::string> expectedMasterFingerprint;
+  std::optional<std::array<std::uint8_t, 32>> masterPublicKey;
+  std::string passphrase;
+};
 enum class ScopeEnd : std::uint8_t { Commit, Rollback };
 /// A sub-ceiling that each call inside takes the smaller of with its own.
 struct ScopeOptions {
@@ -656,6 +705,16 @@ public:
   Context &operator=(const Context &) = delete;
 
   // -- modules ------------------------------------------------------------
+  /// Runs the package loader's seven checks, then imports the module into
+  /// this arena by importCells (§6.9): a built, unpublished ModuleHandle.
+  /// The id is recomputed before any cell is written, so a package whose id
+  /// the context already holds writes nothing and returns that generation.
+  /// Malformed{MalformedPackage} for a failed check; IdentityMismatch when
+  /// the cells hash to an id other than their id row; MissingModule for a
+  /// dependency outside the set; OpenScope while a scope is open.
+  [[nodiscard]] Result<ModuleHandle>
+  verifyAndLink(const PackageView &package,
+                const LinkOptions &options) noexcept;
   /// An immutable snapshot of this context's d.stdlib rank.
   [[nodiscard]] Result<ModuleSetHandle> moduleSet() const noexcept;
   [[nodiscard]] Result<ModuleId> lookup(ModuleSetHandle set,

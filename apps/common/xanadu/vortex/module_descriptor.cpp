@@ -13,6 +13,7 @@
 #include <unordered_set>
 #include <utility>
 
+#include "common/xanadu/foreign_op_handle.hpp"
 #include "common/xanadu/vortex/module_builder.hpp"
 #include "common/xanadu/vortex/module_identity.hpp"
 #include "common/xanadu/vortex/module_loader.hpp"
@@ -107,9 +108,28 @@ std::optional<ModuleDimensions> findModuleDimensions(const VortexCore &core) {
 
 std::vector<CellRef> dimensionRank(const VortexCore &core) {
   std::vector<CellRef> out{core.dims().dims};
+  std::unordered_set<CellRef> seen{core.dims().dims};
+  const auto add = [&](const CellRef dim) {
+    if (seen.insert(dim).second) out.push_back(dim);
+  };
+  const auto &arena = core.arena();
   for (const CellRef dim :
-       zigzag::rankAfter(core.arena(), core.dims().dims, core.dims().dims))
-    out.push_back(dim);
+       zigzag::rankAfter(arena, core.dims().dims, core.dims().dims))
+    add(dim);
+  // Over a base that already names some of the core's dimensions, genesis
+  // chains the rest after that base dimension, off the rank walked above;
+  // so the base's own rank and every arena cell on a d.dims chain join it.
+  // home links to the d.dims cell along d.dims itself and is no dimension.
+  if (const auto *base = arena.base()) {
+    if (const auto dimsCell = base->dimsDimension()) add(*dimsCell);
+    for (const CellRef dim : base->dimensions()) add(dim);
+  }
+  const DimRef dims = core.dims().dims;
+  for (const auto &cell : arena.cells())
+    if (cell.birthOp != core.home() &&
+        (arena.linked(cell.birthOp, dims, DimVector::POS) ||
+         arena.linked(cell.birthOp, dims, DimVector::NEG)))
+      add(cell.birthOp);
   return out;
 }
 
@@ -290,6 +310,16 @@ public:
     }
     if (const auto version = field(module, ModuleDim::Version))
       info.version = arena_.textOf(*version);
+    // The origin is checked only for parsing: whether the author's op really
+    // minted the module needs the author's history (§6.1).
+    if (const auto origin = field(module, ModuleDim::Origin)) {
+      const auto target = xanadu::foreignOpTarget(arena_, *origin);
+      if (!target)
+        return std::unexpected(descriptorFault(
+            "the origin row of " + info.path + " is not a ForeignOpHandle"));
+      info.origin = ModuleOrigin{.scroll   = target->scroll,
+                                 .produces = target->produces.str()};
+    }
     auto format   = intField(module, ModuleDim::Format);
     auto abiMin   = intField(module, ModuleDim::AbiMin);
     auto abiMajor = intField(module, ModuleDim::AbiMajor);

@@ -132,7 +132,8 @@ TEST(ModuleInstallerTest, TablesAreBuiltAtTheFirstExport) {
   };
   EXPECT_TRUE(definitions().empty());
   xanadu::Store store;
-  ASSERT_TRUE(worker.stdlib.exportModuleToStore("std:math", store));
+  const auto exported = worker.stdlib.exportModuleToStore("std:math", store);
+  ASSERT_TRUE(exported) << exported.error().message;
   std::size_t symbols = 0;
   for (const CellRef symbol :
        rankAfter(worker.arena, *module, worker.core.dims().symbols)) {

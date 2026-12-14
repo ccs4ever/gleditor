@@ -353,8 +353,9 @@ private:
         return std::unexpected(
             malformed(RefusalReason::MalformedPackage,
                       "cell " + std::to_string(cell) + " links along cell " +
-                          std::to_string(link.dim) +
-                          ", which is not on the dimension rank"));
+                          std::to_string(link.dim) + " (\"" +
+                          textOf(source_, reader_, link.dim) +
+                          "\"), which is not on the dimension rank"));
       if (named->second == "d.stdlib" || named->second == "d.dims") continue;
       if (link.pos != noCell)
         edges.push_back({named->second, DimVector::POS, link.pos});
