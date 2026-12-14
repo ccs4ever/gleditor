@@ -45,6 +45,14 @@ jobs:
         uses: 'google-github-actions/run-gemini-cli@v0' # ratchet:exclude
         id: 'gemini_pr_review'
         env:
+          # Gemini CLI runs in a restricted mode in a folder it has not been
+          # told to trust: it ignores the settings below, starts no MCP server
+          # and loads no commands, and in headless mode it stops with an
+          # untrusted-workspace error.
+          # gemini-dispatch.yml only sends pull requests from this repository's
+          # own branches and requests from owners, members and collaborators
+          # here, which is the trusted case in the action's trust guidance.
+          GEMINI_CLI_TRUST_WORKSPACE: 'true'
           GITHUB_TOKEN: '${{ steps.mint_identity_token.outputs.token || secrets.GITHUB_TOKEN || github.token }}'
           ISSUE_TITLE: '${{ github.event.pull_request.title || github.event.issue.title }}'
           ISSUE_BODY: '${{ github.event.pull_request.body || github.event.issue.body }}'
@@ -109,8 +117,9 @@ jobs:
                 ]
               }
             }
-          extensions: |
-            [
-              "https://github.com/gemini-cli-extensions/code-review"
-            ]
-          prompt: '/pr-code-review'
+          # The review prompt is the one the action ships (it copies its
+          # commands into .gemini/commands), not the code-review extension's:
+          # installing that extension asks questions on stdin that the
+          # action answers only the first of, so the install waited until the
+          # job's timeout and the review never ran.
+          prompt: '/gemini-review'
