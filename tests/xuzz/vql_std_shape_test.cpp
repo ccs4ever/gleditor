@@ -10,6 +10,7 @@
 #include <string>
 #include <vector>
 
+#include "../support/vortex_abi_fixture.hpp"
 #include "common/xanadu/vortex/shape_cells.hpp"
 #include "common/xanadu/vortex/shape_limits.hpp"
 #include "common/xanadu/vortex/vortex_core.hpp"
@@ -35,14 +36,15 @@ constexpr std::uint64_t holdsPrologue = 3;
 /// Items a, b, c, d hang off home on d.items; a, c and d are tagged red, b
 /// blue, and only b's tag has a d.sub neighbour.
 struct StdShapeTest : testing::Test {
-  zigzag::ArenaManifold arena;
-  zigzag::vortex::VortexCore core{arena};
-  zigzag::vortex::VortexVM vm{core};
+  test_support::AbiFixture abi;
+  zigzag::ArenaManifold &arena     = abi.arena;
+  zigzag::vortex::VortexCore &core = abi.core;
+  zigzag::vortex::VortexVM &vm     = abi.vm;
   VQLEngine engine{core};
-  zigzag::vortex::VortexStdLib stdlib{core, vm};
-  zigzag::DimRef items = engine.resolveDimension("d.items");
-  zigzag::DimRef tag   = engine.resolveDimension("d.tag");
-  zigzag::DimRef sub   = engine.resolveDimension("d.sub");
+  zigzag::vortex::VortexStdLib &stdlib = abi.stdlib;
+  zigzag::DimRef items                 = engine.resolveDimension("d.items");
+  zigzag::DimRef tag                   = engine.resolveDimension("d.tag");
+  zigzag::DimRef sub                   = engine.resolveDimension("d.sub");
   CellRef a{arena.makeCell("a")};
   CellRef b{arena.makeCell("b")};
   CellRef c{arena.makeCell("c")};
@@ -115,13 +117,13 @@ struct StdShapeTest : testing::Test {
     std::vector<CellValue> outputs;
     std::uint64_t cycles{};
   };
-  Routine routine(const std::string &path, const std::vector<CellValue> &args,
+  Routine routine(const std::string &symbol, const std::vector<CellValue> &args,
                   const std::size_t maxCycles = 1000) {
-    const auto entry = stdlib.resolve(path);
-    EXPECT_TRUE(entry.has_value()) << path;
+    const auto entry = abi.entry("std:shape", symbol);
+    EXPECT_TRUE(entry.has_value()) << symbol;
     if (!entry) return {};
     const auto inputs = stdlib.routineInputs(*entry);
-    EXPECT_EQ(inputs.size(), args.size()) << path;
+    EXPECT_EQ(inputs.size(), args.size()) << symbol;
     for (std::size_t at = 0; at < std::min(inputs.size(), args.size()); ++at)
       core.writeValue(inputs[at], 0, std::nullopt, args[at]);
     const auto before = vm.totalCycles();
@@ -141,7 +143,7 @@ struct StdShapeTest : testing::Test {
                 const std::size_t maxCycles = 1000) {
     std::vector<CellValue> args{number(candidate), handle};
     for (auto &limit : ceilings()) args.push_back(limit);
-    return routine("std:shape/holds", args, maxCycles);
+    return routine("holds", args, maxCycles);
   }
 
   Routine first(const CellRef anchor, const CellValue &handle,
@@ -149,7 +151,7 @@ struct StdShapeTest : testing::Test {
     std::vector<CellValue> args{number(anchor), number(items), std::int64_t{1},
                                 handle};
     for (auto &limit : ceilings()) args.push_back(limit);
-    return routine("std:shape/first", args, maxCycles);
+    return routine("first", args, maxCycles);
   }
 
   /// The candidates a to d, in rank order, for which the opcode answers true.
@@ -175,9 +177,9 @@ constexpr const char *corpus[] = {
 };
 
 TEST_F(StdShapeTest, TheModuleIsRegisteredWithItsWrappers) {
-  EXPECT_TRUE(stdlib.has("std:shape"));
-  EXPECT_TRUE(stdlib.has("std:shape/holds"));
-  EXPECT_TRUE(stdlib.has("std:shape/first"));
+  EXPECT_TRUE(abi.has("std:shape"));
+  EXPECT_TRUE(abi.has("std:shape", "holds"));
+  EXPECT_TRUE(abi.has("std:shape", "first"));
   EXPECT_THAT(stdlib.symbolsInModule("std:shape"),
               testing::UnorderedElementsAre("holds", "first"));
 }
@@ -200,9 +202,9 @@ TEST_F(StdShapeTest, HoldsGivesTheAnswersOfTheOpcode) {
 TEST_F(StdShapeTest, HoldsIsCallableThroughTheHostStdlibCall) {
   const auto handle = handleOf("let $s := { +d.tag: { +d.sub } } return $s");
   const auto answer =
-      stdlib.call("std:shape/holds",
-                  {number(b), number(handle), number(limits.maxRules),
-                   number(limits.maxDepth), number(limits.maxPathSteps)});
+      abi.call("std:shape", "holds",
+               {number(b), number(handle), number(limits.maxRules),
+                number(limits.maxDepth), number(limits.maxPathSteps)});
   ASSERT_EQ(answer.size(), 1u);
   EXPECT_EQ(answer.front(), CellValue{true});
 }

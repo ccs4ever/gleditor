@@ -19,6 +19,7 @@
 #include <variant>
 #include <vector>
 
+#include "../support/vortex_abi_fixture.hpp"
 #include "common/xanadu/microversion.hpp"
 #include "common/xanadu/store.hpp"
 #include "common/xanadu/user_permascroll.hpp"
@@ -35,12 +36,16 @@ using namespace zigzag;
 using namespace zigzag::vortex;
 
 struct Harness {
-  ArenaManifold arena;
-  VortexCore core{arena};
-  VortexVM vm{core};
-  VortexStdLib stdlib{core, vm};
+  zigzag::vortex::abi::ContextBase over;
+  test_support::AbiFixture abi;
+  ArenaManifold &arena = abi.arena;
+  VortexCore &core     = abi.core;
+  VortexVM &vm         = abi.vm;
+  VortexStdLib &stdlib = abi.stdlib;
 
-  explicit Harness(const Manifold *base = nullptr) : arena(base) {}
+  explicit Harness(const Manifold *base = nullptr)
+      : over{.manifold = base, .reader = nullptr, .setup = {}},
+        abi({}, base != nullptr ? &over : nullptr) {}
 
   CellValue reference(const CellRef cell) {
     return CellReference{.cell = cell};
@@ -119,7 +124,7 @@ TEST(ViconCellReferenceTest, BangYieldsEachCellOfARankAsAReference) {
   ASSERT_TRUE(h.arena.link(a, h.core.dims().step, DimVector::POS, b));
   ASSERT_TRUE(h.arena.link(b, h.core.dims().step, DimVector::POS, c));
 
-  const auto answer = h.stdlib.call("std:goal/bang", {h.reference(a)});
+  const auto answer = h.abi.call("std:goal", "bang", {h.reference(a)});
   ASSERT_EQ(answer.size(), 1U);
   const auto *head = std::get_if<CellReference>(&answer.front());
   ASSERT_NE(head, nullptr) << "the list head crossed as a number";
@@ -139,14 +144,14 @@ TEST(ViconCellReferenceTest, AnIntegerEqualToACellNumberNamesNoCell) {
   ASSERT_TRUE(h.arena.link(a, h.core.dims().step, DimVector::POS, b));
 
   EXPECT_TRUE(
-      h.stdlib.call("std:goal/bang", {static_cast<std::int64_t>(a)}).empty());
+      h.abi.call("std:goal", "bang", {static_cast<std::int64_t>(a)}).empty());
   const auto gen = h.yieldsCells(a, b);
   EXPECT_TRUE(h.stdlib
                   .call("std:goal/every", {static_cast<std::int64_t>(gen.entry),
                                            h.reference(gen.out)})
                   .empty());
-  const auto every = h.stdlib.call(
-      "std:goal/every", {h.reference(gen.entry), h.reference(gen.out)});
+  const auto every = h.abi.call("std:goal", "every",
+                                {h.reference(gen.entry), h.reference(gen.out)});
   ASSERT_EQ(every.size(), 1U);
   ASSERT_TRUE(std::holds_alternative<CellReference>(every.front()));
 }

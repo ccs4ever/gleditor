@@ -2814,92 +2814,115 @@ std::optional<std::string> VortexStdLib::functorOf(CellRef term) const {
 }
 
 std::optional<std::string> VortexStdLib::renderTerm(CellRef term) const {
-  const auto actual = deref(term);
-  if (!actual) return std::nullopt;
-  if (isVar(*actual)) {
-    // d.var-name, not d.name: a variable standing as a named argument
-    // carries its field label on d.name.
-    if (const auto display = core_.vlog().nameOfVar(*actual);
-        display && !display->empty()) {
-      return *display;
+  // An explicit work stack, not recursion, so a deep term (a long nest, a
+  // list of compound elements) cannot exhaust the C++ stack (PR-18). Each
+  // item is a term still to render or text to emit, popped in output order.
+  using Piece = std::variant<CellRef, std::string>;
+  std::vector<Piece> work{Piece{term}};
+  std::vector<Piece> pieces;
+  const auto schedule = [&work, &pieces] {
+    for (auto piece = pieces.rbegin(); piece != pieces.rend(); ++piece)
+      work.push_back(std::move(*piece));
+    pieces.clear();
+  };
+  std::string out;
+  while (!work.empty()) {
+    Piece item = std::move(work.back());
+    work.pop_back();
+    if (auto *const text = std::get_if<std::string>(&item)) {
+      out += *text;
+      continue;
     }
-    return "_G" + std::to_string(*actual);
-  }
-
-  // A term that names a cell prints as the cell, never as the number it
-  // happens to have: the integer 42 and a reference to cell 42 are different
-  // answers.
-  if (const auto named = core_.arena().handleTarget(*actual))
-    return zigzag::vortex::referenceText(CellReference{.cell = *named});
-
-  const auto kind = core_.arena().valueKindOf(*actual);
-  if (kind == xanadu::ValueKind::Int64) {
-    auto val = core_.arena().asInt64(*actual);
-    if (val) return std::to_string(*val);
-  } else if (kind == xanadu::ValueKind::Double) {
-    auto val = core_.arena().asDouble(*actual);
-    if (val) return std::to_string(*val);
-  } else if (kind == xanadu::ValueKind::Bool) {
-    auto val = core_.arena().asBool(*actual);
-    if (val) return *val ? "true" : "false";
-  }
-
-  std::string fn = core_.arena().textOf(*actual);
-  auto args      = argumentsOf(*actual);
-  if (args.empty()) {
-    return fn;
-  }
-
-  if (fn == "." && args.size() >= 2) {
-    std::string s              = "[";
-    std::optional<CellRef> cur = actual;
-    bool first                 = true;
-    std::size_t limit          = core_.arena().cellCount() + 1;
-    while (cur && limit-- > 0) {
-      cur = deref(*cur);
-      if (!cur) return std::nullopt;
-      if (isVar(*cur)) {
-        const auto rendered = renderTerm(*cur);
-        if (!rendered) return std::nullopt;
-        s += "|" + *rendered;
-        break;
-      }
-      const auto cfn = functorOf(*cur);
-      if (!cfn) return std::nullopt;
-      if (*cfn == "[]") {
-        break;
-      }
-      if (*cfn == ".") {
-        auto cArgs = argumentsOf(*cur);
-        if (!first) s += ", ";
-        first = false;
-        if (!cArgs.empty()) {
-          const auto rendered = renderTerm(cArgs[0]);
-          if (!rendered) return std::nullopt;
-          s += *rendered;
-        }
-        if (cArgs.size() < 2) return std::nullopt;
-        cur = cArgs[1];
+    const auto actual = deref(std::get<CellRef>(item));
+    if (!actual) return std::nullopt;
+    if (isVar(*actual)) {
+      // d.var-name, not d.name: a variable standing as a named argument
+      // carries its field label on d.name.
+      if (const auto display = core_.vlog().nameOfVar(*actual);
+          display && !display->empty()) {
+        out += *display;
       } else {
-        const auto rendered = renderTerm(*cur);
-        if (!rendered) return std::nullopt;
-        s += "|" + *rendered;
-        break;
+        out += "_G" + std::to_string(*actual);
+      }
+      continue;
+    }
+
+    // A term that names a cell prints as the cell, never as the number it
+    // happens to have: the integer 42 and a reference to cell 42 are
+    // different answers.
+    if (const auto named = core_.arena().handleTarget(*actual)) {
+      out += zigzag::vortex::referenceText(CellReference{.cell = *named});
+      continue;
+    }
+
+    const auto kind = core_.arena().valueKindOf(*actual);
+    if (kind == xanadu::ValueKind::Int64) {
+      if (const auto val = core_.arena().asInt64(*actual)) {
+        out += std::to_string(*val);
+        continue;
+      }
+    } else if (kind == xanadu::ValueKind::Double) {
+      if (const auto val = core_.arena().asDouble(*actual)) {
+        out += std::to_string(*val);
+        continue;
+      }
+    } else if (kind == xanadu::ValueKind::Bool) {
+      if (const auto val = core_.arena().asBool(*actual)) {
+        out += *val ? "true" : "false";
+        continue;
       }
     }
-    s += "]";
-    return s;
-  }
 
-  std::string s = fn + "(";
-  for (std::size_t i = 0; i < args.size(); ++i) {
-    if (i > 0) s += ", ";
-    const auto rendered = renderTerm(args[i]);
-    if (!rendered) return std::nullopt;
-    s += *rendered;
+    std::string fn  = core_.arena().textOf(*actual);
+    const auto args = argumentsOf(*actual);
+    if (args.empty()) {
+      out += fn;
+      continue;
+    }
+
+    if (fn == "." && args.size() >= 2) {
+      pieces.emplace_back(std::string{"["});
+      std::optional<CellRef> cur = actual;
+      bool first                 = true;
+      std::size_t limit          = core_.arena().cellCount() + 1;
+      while (cur && limit-- > 0) {
+        cur = deref(*cur);
+        if (!cur) return std::nullopt;
+        if (isVar(*cur)) {
+          pieces.emplace_back(std::string{"|"});
+          pieces.emplace_back(*cur);
+          break;
+        }
+        const auto cfn = functorOf(*cur);
+        if (!cfn) return std::nullopt;
+        if (*cfn == "[]") break;
+        if (*cfn == ".") {
+          const auto cArgs = argumentsOf(*cur);
+          if (!first) pieces.emplace_back(std::string{", "});
+          first = false;
+          if (!cArgs.empty()) pieces.emplace_back(cArgs[0]);
+          if (cArgs.size() < 2) return std::nullopt;
+          cur = cArgs[1];
+        } else {
+          pieces.emplace_back(std::string{"|"});
+          pieces.emplace_back(*cur);
+          break;
+        }
+      }
+      pieces.emplace_back(std::string{"]"});
+      schedule();
+      continue;
+    }
+
+    pieces.emplace_back(fn + "(");
+    for (std::size_t i = 0; i < args.size(); ++i) {
+      if (i > 0) pieces.emplace_back(std::string{", "});
+      pieces.emplace_back(args[i]);
+    }
+    pieces.emplace_back(std::string{")"});
+    schedule();
   }
-  s += ")";
-  return s;
+  return out;
 }
 
 CellRef VortexStdLib::createPredicate(std::string_view name) {

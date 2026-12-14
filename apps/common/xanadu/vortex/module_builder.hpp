@@ -18,6 +18,7 @@
 #pragma once
 
 #include <cstdint>
+#include <functional>
 #include <optional>
 #include <span>
 #include <string>
@@ -28,7 +29,42 @@
 #include "common/xanadu/vortex/module_descriptor.hpp"
 #include "common/xanadu/vortex/vortex_core.hpp"
 
+namespace xanadu {
+class SpanReader;
+}
+
+namespace zigzag::vortex {
+class VortexVM;
+}
+
 namespace zigzag::vortex::abi {
+
+/// A service a context's setup hook installed (§7.9).
+struct ProvidedService {
+  std::string service;
+  std::uint32_t version{};
+};
+
+/// Runs on each new context's VM after its WorkerContext is built and before
+/// its cursor pool is spawned (§7.14), and returns the services it installed;
+/// MissingService is decided on that list (§7.9). It runs on worker threads
+/// concurrently, so it must be reentrant.
+using VmSetup = std::function<std::vector<ProvidedService>(VortexVM &)>;
+
+/// What a context runs over: one read-only base (none for a base-less arena),
+/// the reader of its text, and the setup hook.
+struct ContextBase {
+  const Manifold *manifold{nullptr};
+  const xanadu::SpanReader *reader{nullptr};
+  VmSetup setup;
+};
+
+/// Registry-only: records (cell, epochOfCell) for a cell that already exists
+/// in @p context's arena (a program running there minted it), mints no cell,
+/// and so is legal at any time. The handle goes Stale if a release truncates
+/// the cell; a collection renumbers it. InvalidHandle for a cell the arena
+/// does not hold.
+[[nodiscard]] Result<CellHandle> adopt(Context &context, CellRef cell) noexcept;
 
 /// A frontend payload block (§6.2): a cell subtree plus an optional
 /// scalar-only part.

@@ -12,6 +12,7 @@
 #include <string>
 #include <vector>
 
+#include "../support/vortex_abi_fixture.hpp"
 #include "common/xanadu/ops.hpp"
 #include "common/xanadu/store.hpp"
 #include "common/xanadu/system_docs.hpp"
@@ -251,10 +252,9 @@ TEST(LogicRelationErrorsTest, ModuleNamesAreWrittenAsQuotedAtoms) {
 // are still two different symbols.
 TEST(LogicRelationNamesTest, SlashAndCommaInNamesAreNotSeparators) {
   RelationHarness h;
-  auto &stdlib     = h.compiler.stdlib();
-  const auto clamp = stdlib.resolve("std:math/clamp");
-  const auto max   = stdlib.resolve("std:math/max");
-  const auto div   = stdlib.resolve("std:math/div");
+  const auto clamp = test_support::exportedEntry(h.core, "std:math", "clamp");
+  const auto max   = test_support::exportedEntry(h.core, "std:math", "max");
+  const auto div   = test_support::exportedEntry(h.core, "std:math", "div");
   ASSERT_TRUE(clamp && max && div);
   // An op hangs off one symbol only, so what each answers is read before the
   // exports move them.

@@ -4,12 +4,11 @@
  *        descriptors and faults (vortex-module-abi.md §6.1, §7, §9).
  *
  * Names no CellRef, DimRef, arena, VM or core, and includes only fault_kind,
- * predicate_key and the standard library, so a host or frontend can name a
- * module, a symbol, a descriptor or a fault without the engine headers. The
- * producer side, which does name cells, is module_builder.hpp.
- *
- * OAF-11b declares the value types the module data layer reads and writes;
- * the Runtime, Context and handle surface of §7.2 joins them in OAF-11c.
+ * predicate_key, runtime_limits and the standard library, so a host or
+ * frontend can name a module, a symbol, a value or a fault without the engine
+ * headers. The Context hides its arena, VM and registry behind Context::Impl
+ * (module_runtime.cpp). The producer side, which does name cells, is
+ * module_builder.hpp.
  */
 #pragma once
 
@@ -21,18 +20,24 @@
 #include <functional>
 #include <memory>
 #include <optional>
+#include <span>
+#include <stop_token>
 #include <string>
 #include <string_view>
+#include <type_traits>
 #include <variant>
 #include <vector>
 
 #include "common/xanadu/vortex/fault_kind.hpp"
 #include "common/xanadu/vortex/predicate_key.hpp"
+#include "common/xanadu/vortex/runtime_limits.hpp"
 
 namespace zigzag::vortex::abi {
 
+using zigzag::vortex::BudgetDimension;
 using zigzag::vortex::ContractViolationKind;
 using zigzag::vortex::FaultKind;
+using zigzag::vortex::RuntimeLimits;
 using zigzag::vortex::logic::PredicateKey;
 
 struct AbiVersion {
@@ -313,16 +318,43 @@ struct DependentDetail {
   ModuleId dependent;
 };
 
-/// BudgetDetail, ContractDetail and WriteDetail join with the context's fault
-/// mapping in OAF-11c.
-using FaultDetail = std::variant<std::monostate, RefusalDetail, ExtensionDetail,
-                                 DependentDetail>;
+/// Budget: the counter that ran out, absent where the site did not say.
+struct BudgetDetail {
+  std::optional<BudgetDimension> dimension;
+};
+/// Contract: which contract refused.
+struct ContractDetail {
+  ContractViolationKind kind{ContractViolationKind::None};
+  std::optional<SymbolRef> clause;
+};
+enum class WriteVia : std::uint8_t { Link, Value, Content };
+/// PublishedWrite, built on the failure path (§6.4).
+struct WriteDetail {
+  /// The cell's visit order in its generation's walk; absent for a header or
+  /// manifest cell.
+  std::optional<std::uint32_t> ordinal;
+  /// Absent if the write restored the old value.
+  std::optional<WriteVia> via;
+  /// The index of the call's actual that named a published cell.
+  std::optional<std::uint32_t> actual;
+};
+
+using FaultDetail =
+    std::variant<std::monostate, BudgetDetail, ContractDetail, RefusalDetail,
+                 ExtensionDetail, DependentDetail, WriteDetail>;
+
+/// Supplied by the frontend, never inferred.
+struct SourceSpan {
+  std::string sourceName;
+  std::uint32_t line{}, column{}, length{};
+};
 
 struct Fault {
   FaultKind kind{FaultKind::Internal};
   FaultDetail detail;
   std::optional<SymbolRef> blame; ///< module and export, where known
-  std::string message;            ///< display only; never classify by this
+  std::optional<SourceSpan> source;
+  std::string message; ///< display only; never classify by this
   std::shared_ptr<const Fault> cause;
 };
 
@@ -341,6 +373,14 @@ template <class T> using Result = std::expected<T, Fault>;
                .message = std::move(message)};
 }
 
+/// `Refused` with @p reason: the Refused{R} of §7.7.
+[[nodiscard]] inline Fault refused(const RefusalReason reason,
+                                   std::string message) {
+  return Fault{.kind    = FaultKind::Refused,
+               .detail  = RefusalDetail{reason},
+               .message = std::move(message)};
+}
+
 /// The RefusalReason a fault carries, if any.
 [[nodiscard]] inline std::optional<RefusalReason>
 refusalOf(const Fault &fault) noexcept {
@@ -348,6 +388,351 @@ refusalOf(const Fault &fault) noexcept {
     return detail->reason;
   return std::nullopt;
 }
+
+/// The dimension a Budget fault names, if it names one.
+[[nodiscard]] inline std::optional<BudgetDimension>
+budgetDimensionOf(const Fault &fault) noexcept {
+  if (const auto *detail = std::get_if<BudgetDetail>(&fault.detail))
+    return detail->dimension;
+  return std::nullopt;
+}
+
+// -- Handles (§7.2, §7.4) ----------------------------------------------------
+
+class Context;
+class CallScope;
+/// The engine side's way in (module_runtime.cpp); a consumer has none.
+struct ContextAccess;
+
+/// A slot index and a generation, never an address or a cell number. Absence
+/// is std::optional<OpaqueHandle>; ordering has no meaning beyond map keys.
+template <class Tag> class OpaqueHandle {
+  std::uint64_t bits_;
+  constexpr explicit OpaqueHandle(const std::uint64_t bits) noexcept
+      : bits_(bits) {}
+  friend class Context;
+  friend struct ContextAccess;
+  friend struct std::hash<OpaqueHandle>;
+
+public:
+  OpaqueHandle()                                          = delete;
+  friend constexpr auto operator<=>(const OpaqueHandle &,
+                                    const OpaqueHandle &) = default;
+  friend constexpr bool operator==(const OpaqueHandle &,
+                                   const OpaqueHandle &)  = default;
+};
+using ModuleHandle    = OpaqueHandle<struct ModuleTag>;
+using ModuleSetHandle = OpaqueHandle<struct ModuleSetTag>;
+using SymbolHandle    = OpaqueHandle<struct SymbolTag>;
+using InstanceHandle  = OpaqueHandle<struct InstanceTag>;
+using CallableHandle  = OpaqueHandle<struct CallableTag>;
+using StreamHandle    = OpaqueHandle<struct StreamTag>;
+using ViewHandle      = OpaqueHandle<struct ViewTag>;
+using CellHandle      = OpaqueHandle<struct CellTag>;
+
+// -- Values (§7.3) -----------------------------------------------------------
+
+/// One numbering, shared with the ScalarKind opcode (§12).
+enum class ValueClass : std::uint8_t {
+  Absent,
+  Int64,
+  Double,
+  Bool,
+  Text,
+  Reference,
+  Stream,
+  Callable,
+  View
+};
+/// No value. False, zero, empty text and an empty stream are not Absent.
+struct Absent {
+  friend constexpr bool operator==(const Absent &, const Absent &) = default;
+};
+/// Non-owning, and only ever an input: valid for the call it is passed to.
+struct TextRef {
+  std::string_view utf8;
+};
+/// A cell as a reference, never as an Int64; it always has a target.
+struct Reference {
+  CellHandle target;
+};
+using Value = std::variant<Absent, std::int64_t, double, bool, TextRef,
+                           Reference, StreamHandle, CallableHandle, ViewHandle>;
+static_assert(std::variant_size_v<Value> ==
+              static_cast<std::size_t>(ValueClass::View) + 1);
+
+[[nodiscard]] constexpr ValueClass classOf(const Value &value) noexcept {
+  return static_cast<ValueClass>(value.index());
+}
+
+/// A value with its text copied into owned storage. A handle it holds is
+/// released when it is destroyed; a value of a destroyed context is inert.
+class OwnedValue {
+public:
+  OwnedValue(OwnedValue &&) noexcept;
+  OwnedValue &operator=(OwnedValue &&) noexcept;
+  ~OwnedValue();
+  OwnedValue(const OwnedValue &)            = delete;
+  OwnedValue &operator=(const OwnedValue &) = delete;
+
+  [[nodiscard]] const Value &view() const noexcept;
+  /// The value in @p target (§7.3's table): scalars, text and Absent by
+  /// value; a Reference only between contexts of one ContextBase and never
+  /// for a cell either arena holds its own copy of (NonPortable); a stream
+  /// or callable handle is InvalidHandle and a view NonPortable.
+  [[nodiscard]] Result<OwnedValue> copyFor(Context &target) const noexcept;
+
+private:
+  friend class Context;
+  struct Storage;
+  explicit OwnedValue(std::unique_ptr<Storage> storage) noexcept;
+  std::unique_ptr<Storage> storage_;
+};
+
+// -- Budgets (§7.8) ----------------------------------------------------------
+
+/// nullopt inherits the enclosing remainder: the scope's, else the root
+/// allowance of one call.
+struct BudgetLimit {
+  std::optional<std::uint64_t> fuel;
+  std::optional<std::uint64_t> cycles;
+  std::optional<std::uint32_t> cells;        ///< cells this call may mint
+  std::optional<std::uint64_t> scratchBytes; ///< bytes this call may add
+  std::optional<std::uint32_t> activationDepth;
+};
+/// Sampled at the return of the run, before the context unwinds, so it is
+/// present on failure.
+struct Usage {
+  std::uint64_t fuel{}, cycles{};
+  std::uint32_t cells{};
+  std::uint64_t scratchBytes{};
+};
+
+// -- Options and records (§7.2) -----------------------------------------------
+
+struct RuntimeOptions {
+  RuntimeLimits limits; ///< §7.8: read from system://settings by the host
+};
+struct ContextBase; ///< module_builder.hpp: a Manifold, its reader, a hook
+/// One base, fixed for the context; none for a base-less arena.
+struct ContextOptions {
+  const ContextBase *base{nullptr};
+};
+struct InstanceOptions {
+  BudgetLimit budget; ///< bounds the image imports and initializers (§6.7)
+};
+enum class ScopeEnd : std::uint8_t { Commit, Rollback };
+/// A sub-ceiling that each call inside takes the smaller of with its own.
+struct ScopeOptions {
+  BudgetLimit budget;
+};
+
+enum class CollectionDecline : std::uint8_t { LinkedFromOlderCell, Unmovable };
+/// Always available, so a host can see a bound failing and recycle (§7.14).
+struct RetentionInfo {
+  std::uint32_t cells{}, pinned{}, regions{}, trigger{};
+  std::uint64_t collections{}, declines{};
+  std::optional<CollectionDecline> lastDecline;
+};
+
+// -- Calls (§7.6, §7.7)
+// --------------------------------------------------------
+
+struct NamedArg {
+  std::string_view formal;
+  Value value;
+};
+struct CallRequest {
+  CallableHandle callee; ///< from `bind`
+  std::span<const Value> positional;
+  std::span<const NamedArg> named;
+  BudgetLimit budget;
+  std::stop_token cancellation;
+};
+
+/// Exactly the declared result arity.
+struct Returned {
+  std::vector<OwnedValue> values;
+};
+/// A suspension, not a completion.
+struct Yielded {
+  StreamHandle stream;
+};
+struct Cancelled {};
+struct Failed {
+  Fault fault;
+};
+using CallOutcome = std::variant<Returned, Yielded, Cancelled, Failed>;
+struct Invocation {
+  CallOutcome outcome;
+  Usage usage;
+};
+
+// -- Runtime, scopes, context (§7.2, §7.5)
+// -------------------------------------
+
+/// Move-only owner of one LIFO scope entry (§7.5). The destructor ends it
+/// with Commit, and with Rollback when Commit is refused above an open
+/// stream; code that must see a failure calls end() itself.
+class CallScope {
+public:
+  CallScope(CallScope &&other) noexcept;
+  CallScope &operator=(CallScope &&other) noexcept;
+  ~CallScope();
+  CallScope(const CallScope &)            = delete;
+  CallScope &operator=(const CallScope &) = delete;
+  /// Commit above an open stream is Refused{CommitAboveStream} before any
+  /// entry is touched, and the scope stays open. Otherwise ends every entry
+  /// above it first, innermost first, then this one. A second end succeeds
+  /// and does nothing.
+  Result<void> end(ScopeEnd how = ScopeEnd::Commit) noexcept;
+
+private:
+  friend class Context;
+  CallScope(Context &context, std::uint64_t serial) noexcept
+      : context_(&context), serial_(serial) {}
+  Context *context_;
+  std::uint64_t serial_;
+};
+
+class Runtime;
+
+class Context {
+public:
+  ~Context();
+  Context(const Context &)            = delete;
+  Context &operator=(const Context &) = delete;
+
+  // -- modules ------------------------------------------------------------
+  /// An immutable snapshot of this context's d.stdlib rank.
+  [[nodiscard]] Result<ModuleSetHandle> moduleSet() const noexcept;
+  [[nodiscard]] Result<ModuleId> lookup(ModuleSetHandle set,
+                                        const ModulePath &path) const noexcept;
+  [[nodiscard]] Result<SymbolHandle> resolve(ModuleSetHandle set,
+                                             const SymbolRef &symbol) noexcept;
+  /// Looks the path up, then resolves the key. No string is split.
+  [[nodiscard]] Result<SymbolHandle> resolve(ModuleSetHandle set,
+                                             const ModulePath &path,
+                                             const ExportKey &key) noexcept;
+  /// Registry-only, so legal at any time (§7.14).
+  [[nodiscard]] RetentionInfo retention() const noexcept;
+
+  // -- instances ----------------------------------------------------------
+  [[nodiscard]] Result<InstanceHandle>
+  instantiate(ModuleSetHandle set, const ModuleId &module,
+              const InstanceOptions &options) noexcept;
+  /// Rejects new activations of the instance.
+  [[nodiscard]] Result<void> drain(InstanceHandle instance) noexcept;
+  /// OpenScope while any scope or stream is open.
+  [[nodiscard]] Result<void> unload(InstanceHandle instance) noexcept;
+
+  // -- scopes and calls ---------------------------------------------------
+  [[nodiscard]] Result<CallScope>
+  beginScope(const ScopeOptions &options) noexcept;
+  /// Registry-only. InvalidHandle if the instance was not instantiated from
+  /// the symbol's module.
+  [[nodiscard]] Result<CallableHandle> bind(SymbolHandle symbol,
+                                            InstanceHandle instance) noexcept;
+  [[nodiscard]] Invocation invoke(CallScope &scope,
+                                  const CallRequest &request) noexcept;
+
+  // -- values -------------------------------------------------------------
+  /// Valid until the scope ends; the scope must be innermost.
+  [[nodiscard]] Result<CellHandle> makeScalar(CallScope &scope,
+                                              const Value &value) noexcept;
+  /// OpenScope while a scope is open; valid until released.
+  [[nodiscard]] Result<CellHandle> makeScalar(const Value &value) noexcept;
+  /// A leaf: text, number, boolean or reference, the text copied out. A
+  /// compound term is Refused{WrongValueClass}, an unbound variable
+  /// Refused{UnboundVariable}, a reference to a released cell Absent.
+  [[nodiscard]] Result<OwnedValue> read(CellHandle cell) noexcept;
+  /// Registry-only. Prolog text for a term; a cyclic term is
+  /// Refused{CyclicTerm}.
+  [[nodiscard]] Result<std::string> renderTerm(CellHandle cell) const noexcept;
+  [[nodiscard]] Result<OwnedValue> copyValue(const Value &value) noexcept;
+
+  /// Releases any handle this context issued; a second release is
+  /// InvalidHandle and never a crash.
+  template <class Tag>
+  [[nodiscard]] Result<void> release(OpaqueHandle<Tag> handle) noexcept {
+    return releaseBits(handle.bits_, kindOf<Tag>());
+  }
+
+  struct Impl;
+
+private:
+  friend class Runtime;
+  friend class CallScope;
+  friend class OwnedValue;
+  friend struct ContextAccess;
+  explicit Context(std::shared_ptr<Impl> impl) noexcept;
+
+  template <class Tag> static constexpr std::uint8_t kindOf() noexcept;
+  template <class H> static H handleOf(std::uint64_t bits) noexcept {
+    return H{bits};
+  }
+  template <class H> static std::uint64_t bitsOf(const H handle) noexcept {
+    return handle.bits_;
+  }
+  Result<void> releaseBits(std::uint64_t bits, std::uint8_t kind) noexcept;
+
+  std::shared_ptr<Impl> impl_;
+};
+
+/// The registry tag of each handle kind, so a handle of one kind presented
+/// as another is InvalidHandle.
+enum class HandleKind : std::uint8_t {
+  Module,
+  ModuleSet,
+  Symbol,
+  Instance,
+  Callable,
+  Stream,
+  View,
+  Cell,
+};
+
+template <class Tag> constexpr std::uint8_t Context::kindOf() noexcept {
+  using K = HandleKind;
+  if constexpr (std::is_same_v<Tag, ModuleTag>)
+    return static_cast<std::uint8_t>(K::Module);
+  else if constexpr (std::is_same_v<Tag, ModuleSetTag>)
+    return static_cast<std::uint8_t>(K::ModuleSet);
+  else if constexpr (std::is_same_v<Tag, SymbolTag>)
+    return static_cast<std::uint8_t>(K::Symbol);
+  else if constexpr (std::is_same_v<Tag, InstanceTag>)
+    return static_cast<std::uint8_t>(K::Instance);
+  else if constexpr (std::is_same_v<Tag, CallableTag>)
+    return static_cast<std::uint8_t>(K::Callable);
+  else if constexpr (std::is_same_v<Tag, StreamTag>)
+    return static_cast<std::uint8_t>(K::Stream);
+  else if constexpr (std::is_same_v<Tag, ViewTag>)
+    return static_cast<std::uint8_t>(K::View);
+  else
+    return static_cast<std::uint8_t>(K::Cell);
+}
+
+/// The factory of contexts and the owner of limits. Outlives its contexts.
+class Runtime {
+public:
+  /// Refuses a limit of zero as Malformed: every §7.8 limit is a positive
+  /// bound, and zero would read as "nothing may run".
+  [[nodiscard]] static Result<std::unique_ptr<Runtime>>
+  create(const RuntimeOptions &options) noexcept;
+  /// Builds the WorkerContext, runs ContextBase::setup on its VM, mints the
+  /// module dimensions, spawns the cursor pool and closes the base region,
+  /// all before any mark exists (§7.14).
+  [[nodiscard]] Result<std::unique_ptr<Context>>
+  createContext(const ContextOptions &options) noexcept;
+  [[nodiscard]] const RuntimeLimits &limits() const noexcept { return limits_; }
+  ~Runtime();
+  Runtime(const Runtime &)            = delete;
+  Runtime &operator=(const Runtime &) = delete;
+
+private:
+  explicit Runtime(const RuntimeLimits &limits) noexcept : limits_(limits) {}
+  RuntimeLimits limits_;
+};
 
 } // namespace zigzag::vortex::abi
 
@@ -359,5 +744,12 @@ template <> struct std::hash<zigzag::vortex::abi::ModuleId> {
     for (std::size_t i = 0; i < sizeof(std::size_t); ++i)
       out = (out << 8U) | std::to_integer<std::size_t>(id.sha256[i]);
     return out;
+  }
+};
+
+template <class Tag> struct std::hash<zigzag::vortex::abi::OpaqueHandle<Tag>> {
+  [[nodiscard]] std::size_t operator()(
+      const zigzag::vortex::abi::OpaqueHandle<Tag> &handle) const noexcept {
+    return std::hash<std::uint64_t>{}(handle.bits_);
   }
 };
