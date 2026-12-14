@@ -79,9 +79,11 @@ struct GridResult {
 /// or operation numbers of the exporting store, for the message only.
 struct LibraryImportRefusal {
   enum class Reason : std::uint8_t {
-    NoModule,         ///< The store holds no std: module cell.
-    UnmappedReference ///< A reference names something the import does not
-                      ///< carry.
+    NoModule,          ///< The store holds no module cell.
+    UnmappedReference, ///< A reference names something the import does not
+                       ///< carry.
+    Malformed, ///< The store has no d.dims rank, or a link runs along a cell
+               ///< that is not on it.
   };
   Reason reason{Reason::NoModule};
   std::string message;
@@ -163,7 +165,8 @@ public:
   VortexStdLib(VortexCore &core, VortexVM &vm);
 
   // -- System Bootstrap -------------------------------------------------------
-  /// Weaves the 7 standard modules into the manifold along +d.stdlib off home.
+  /// Weaves the standard modules into the manifold along +d.stdlib off home.
+  /// Idempotent: a second call on the same library builds nothing.
   void bootstrap();
 
   // -- Spatial Symbol Resolution (import) -------------------------------------
@@ -614,9 +617,12 @@ public:
   bool exportModuleToStore(std::string_view modulePath,
                            xanadu::Store &destStore) const;
   bool exportStandardLibraryToStore(xanadu::Store &destStore) const;
-  /// Imports the modules of @p srcStore and what they reach. Refused, by
-  /// name, when a reference names something that is not part of that set.
-  [[nodiscard]] std::expected<CellRef, LibraryImportRefusal>
+  /// Imports the modules of @p srcStore and what they reach through
+  /// importCells, and answers the module cells in the store's rank order.
+  /// Publishes nothing: the caller links each module onto the d.stdlib rank
+  /// (abi::publishModule). Refused, by name, when a reference names something
+  /// that is not part of that set.
+  [[nodiscard]] std::expected<std::vector<CellRef>, LibraryImportRefusal>
   importModuleFromStore(const xanadu::Store &srcStore);
 
 private:
@@ -699,6 +705,7 @@ private:
   CellRef predAppend_{noCell};
   CellRef predLength_{noCell};
   std::size_t bootstrapCells_{0}; ///< cell count when the constructor ended
+  bool bootstrapped_{false};      ///< bootstrap() has built the modules
   CellRef predEval_{noCell};      ///< '$eval'/2, internal; never exported
   CellRef predVortexFunction_{noCell};
   CellRef predVortexModule_{noCell};

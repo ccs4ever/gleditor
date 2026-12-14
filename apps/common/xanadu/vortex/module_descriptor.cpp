@@ -1,0 +1,799 @@
+/**
+ * @file module_descriptor.cpp
+ * @brief The module cell projection: minting its dimensions, the one writer
+ *        (ModuleBuilder) and the one reader (vortex-module-abi.md §6.2, §9.1).
+ */
+#include "common/xanadu/vortex/module_descriptor.hpp"
+
+#include <algorithm>
+#include <map>
+#include <ranges>
+#include <string>
+#include <unordered_set>
+#include <utility>
+
+#include "common/xanadu/vortex/module_builder.hpp"
+#include "common/xanadu/vortex/module_identity.hpp"
+#include "common/xanadu/zigzag/cell_views.hpp"
+
+namespace zigzag::vortex::abi {
+
+namespace {
+
+[[nodiscard]] std::string_view nameOf(const ModuleDim dim) {
+  return kModuleDimensionNames[static_cast<std::size_t>(dim)];
+}
+
+[[nodiscard]] Fault descriptorFault(std::string message) {
+  return malformed(RefusalReason::MalformedDescriptor, std::move(message));
+}
+
+} // namespace
+
+// -- vocabulary --------------------------------------------------------------
+
+Result<ModuleDimensions> ensureModuleDimensions(VortexCore &core) {
+  if (const auto found = findModuleDimensions(core)) return *found;
+  if (core.arena().outstandingMarks() != 0)
+    return std::unexpected(
+        fault(FaultKind::OpenScope,
+              "the module dimensions cannot be minted while a mark is "
+              "outstanding: release() would un-name them"));
+  std::array<DimRef, kModuleDimensionNames.size()> dims{};
+  for (std::size_t i = 0; i < kModuleDimensionNames.size(); ++i)
+    dims[i] = core.findOrMintDimension(kModuleDimensionNames[i]);
+  return ModuleDimensions(dims);
+}
+
+std::optional<ModuleDimensions> findModuleDimensions(const VortexCore &core) {
+  std::array<DimRef, kModuleDimensionNames.size()> dims{};
+  for (std::size_t i = 0; i < kModuleDimensionNames.size(); ++i) {
+    const auto found = core.findDimension(kModuleDimensionNames[i]);
+    if (!found) return std::nullopt;
+    dims[i] = *found;
+  }
+  return ModuleDimensions(dims);
+}
+
+std::vector<CellRef> dimensionRank(const VortexCore &core) {
+  std::vector<CellRef> out{core.dims().dims};
+  for (const CellRef dim :
+       zigzag::rankAfter(core.arena(), core.dims().dims, core.dims().dims))
+    out.push_back(dim);
+  return out;
+}
+
+// -- reader ------------------------------------------------------------------
+
+std::optional<CellRef> exportEntry(const VortexCore &core,
+                                   const CellRef symbol) {
+  const auto &arena = core.arena();
+  const auto entry  = arena.linked(symbol, core.dims().values, DimVector::POS);
+  if (!entry) return std::nullopt;
+  if (arena.valueKindOf(*entry) == xanadu::ValueKind::OpHandle)
+    return arena.handleTarget(*entry);
+  return entry;
+}
+
+std::vector<CellRef> recordChain(const ArenaManifold &arena,
+                                 const CellRef owner, const DimRef dim,
+                                 const DimRef step) {
+  std::vector<CellRef> out;
+  const auto head = arena.linked(owner, dim, DimVector::POS);
+  if (!head) return out;
+  out.push_back(*head);
+  for (const CellRef cell : zigzag::rankAfter(arena, *head, step))
+    out.push_back(cell);
+  return out;
+}
+
+namespace {
+
+class ModuleReader {
+public:
+  ModuleReader(const VortexCore &core, const ModuleDimensions &dims)
+      : core_(core), arena_(core.arena()), dims_(dims) {}
+
+  Result<ModuleInfo> read(const CellRef module) {
+    ModuleInfo info;
+    info.path = arena_.textOf(module);
+    if (const auto idCell = field(module, ModuleDim::Id)) {
+      info.id = ModuleId::fromHex(arena_.textOf(*idCell));
+      if (!info.id)
+        return std::unexpected(
+            descriptorFault("the id row of " + info.path +
+                            " is not 64 lowercase hex characters"));
+    }
+    if (const auto version = field(module, ModuleDim::Version))
+      info.version = arena_.textOf(*version);
+    auto format   = intField(module, ModuleDim::Format);
+    auto abiMin   = intField(module, ModuleDim::AbiMin);
+    auto abiMajor = intField(module, ModuleDim::AbiMajor);
+    if (!format) return std::unexpected(format.error());
+    if (!abiMin) return std::unexpected(abiMin.error());
+    if (!abiMajor) return std::unexpected(abiMajor.error());
+    info.format = *format;
+    info.abi    = {static_cast<std::uint32_t>(*abiMajor),
+                   static_cast<std::uint32_t>(*abiMin)};
+
+    definitions_ = chain(module, ModuleDim::Definition);
+
+    for (const CellRef record : chain(module, ModuleDim::Dependency)) {
+      DependencyInfo dependency;
+      const auto id = ModuleId::fromHex(arena_.textOf(record));
+      if (!id)
+        return std::unexpected(
+            descriptorFault("dependency record " + std::to_string(record) +
+                            " does not hold 64 lowercase hex characters"));
+      dependency.id = *id;
+      for (const CellRef binding : chain(record, ModuleDim::Binding)) {
+        auto key = keyOf(binding);
+        if (!key) return std::unexpected(key.error());
+        ImportBinding row{.remote = std::move(*key), .localAlias = {}};
+        if (const auto alias = field(binding, ModuleDim::Alias))
+          row.localAlias = arena_.textOf(*alias);
+        dependency.bindings.push_back(std::move(row));
+      }
+      info.dependencies.push_back(std::move(dependency));
+    }
+    for (const CellRef record : chain(module, ModuleDim::Service)) {
+      auto minVersion = intField(record, ModuleDim::MinVersion);
+      auto required   = boolField(record, ModuleDim::Required);
+      if (!minVersion) return std::unexpected(minVersion.error());
+      if (!required) return std::unexpected(required.error());
+      info.services.push_back(
+          {.service    = arena_.textOf(record),
+           .minVersion = static_cast<std::uint32_t>(*minVersion),
+           .required   = *required});
+    }
+    for (const CellRef record : chain(module, ModuleDim::Extension)) {
+      auto required = boolField(record, ModuleDim::Required);
+      if (!required) return std::unexpected(required.error());
+      info.extensions.push_back(
+          {.id = arena_.textOf(record), .required = *required});
+    }
+    for (const CellRef symbol :
+         zigzag::rankAfter(arena_, module, core_.dims().symbols)) {
+      auto exported = readExport(symbol);
+      if (!exported) return std::unexpected(exported.error());
+      info.exports.push_back(std::move(*exported));
+    }
+    return info;
+  }
+
+private:
+  [[nodiscard]] std::optional<CellRef> field(const CellRef owner,
+                                             const ModuleDim dim) const {
+    return arena_.linked(owner, dims_[dim], DimVector::POS);
+  }
+  [[nodiscard]] std::vector<CellRef> chain(const CellRef owner,
+                                           const ModuleDim dim) const {
+    return recordChain(arena_, owner, dims_[dim], core_.dims().step);
+  }
+
+  Result<std::int64_t> intField(const CellRef owner, const ModuleDim dim) {
+    const auto cell  = field(owner, dim);
+    const auto value = cell ? arena_.asInt64(*cell) : std::nullopt;
+    if (!value)
+      return std::unexpected(
+          descriptorFault("cell " + std::to_string(owner) + " has no Int64 " +
+                          std::string(nameOf(dim)) + " row"));
+    return *value;
+  }
+  Result<bool> boolField(const CellRef owner, const ModuleDim dim) {
+    const auto cell  = field(owner, dim);
+    const auto value = cell ? arena_.asBool(*cell) : std::nullopt;
+    if (!value)
+      return std::unexpected(
+          descriptorFault("cell " + std::to_string(owner) + " has no Bool " +
+                          std::string(nameOf(dim)) + " row"));
+    return *value;
+  }
+  template <class E>
+  Result<E> enumField(const CellRef owner, const ModuleDim dim,
+                      const std::int64_t count) {
+    auto ordinal = intField(owner, dim);
+    if (!ordinal) return std::unexpected(ordinal.error());
+    return enumFromOrdinal<E>(*ordinal, count, nameOf(dim));
+  }
+
+  // A record's key: its text, and a predicate's arity when the record has an
+  // arity row. No text is split.
+  Result<ExportKey> keyOf(const CellRef record) {
+    std::string name = arena_.textOf(record);
+    if (!field(record, ModuleDim::Arity)) return ExportKey{std::move(name)};
+    auto arity = intField(record, ModuleDim::Arity);
+    if (!arity) return std::unexpected(arity.error());
+    if (*arity < 0)
+      return std::unexpected(
+          descriptorFault("the arity of " + name + " is negative"));
+    return ExportKey{PredicateKey{.name  = std::move(name),
+                                  .arity = static_cast<std::size_t>(*arity)}};
+  }
+
+  // The definition-table position of the cell a reference cell names.
+  Result<DefinitionRef> definitionNamed(const CellRef reference) {
+    const auto target = arena_.handleTarget(reference);
+    if (target)
+      for (std::size_t i = 0; i < definitions_.size(); ++i)
+        if (arena_.handleTarget(definitions_[i]) == target)
+          return DefinitionRef{static_cast<std::uint32_t>(i)};
+    return std::unexpected(
+        descriptorFault("reference cell " + std::to_string(reference) +
+                        " names no cell of the definition table"));
+  }
+
+  Result<RoutineDescriptor> readSignature(const CellRef record) {
+    RoutineDescriptor routine;
+    auto convention = enumField<CallConvention>(record, ModuleDim::Convention,
+                                                kCallConventionCount);
+    auto named      = enumField<NamedActuals>(record, ModuleDim::NamedActuals,
+                                              kNamedActualsCount);
+    if (!convention) return std::unexpected(convention.error());
+    if (!named) return std::unexpected(named.error());
+    routine.convention   = *convention;
+    routine.namedActuals = *named;
+    for (const CellRef param : chain(record, ModuleDim::Param)) {
+      FormalParameter formal;
+      if (std::string name = arena_.textOf(param); !name.empty())
+        formal.name = std::move(name);
+      auto cls =
+          enumField<ParamClass>(param, ModuleDim::Class, kParamClassCount);
+      auto presence =
+          enumField<Presence>(param, ModuleDim::Presence, kPresenceCount);
+      if (!cls) return std::unexpected(cls.error());
+      if (!presence) return std::unexpected(presence.error());
+      formal.cls      = *cls;
+      formal.presence = *presence;
+      if (const auto byDefault = field(param, ModuleDim::Default)) {
+        auto entry = definitionNamed(*byDefault);
+        if (!entry) return std::unexpected(entry.error());
+        formal.defaultEntry = *entry;
+      }
+      routine.parameters.push_back(std::move(formal));
+    }
+    for (const CellRef result : chain(record, ModuleDim::Result)) {
+      auto cls =
+          enumField<ParamClass>(result, ModuleDim::Class, kParamClassCount);
+      auto arity = enumField<ResultArity>(result, ModuleDim::ResultArity,
+                                          kResultArityCount);
+      if (!cls) return std::unexpected(cls.error());
+      if (!arity) return std::unexpected(arity.error());
+      routine.results.push_back({.cls = *cls, .arity = *arity});
+    }
+    for (const CellRef capture : chain(record, ModuleDim::Capture))
+      routine.captures.push_back({.name = arena_.textOf(capture)});
+    return routine;
+  }
+
+  Result<ExportInfo> readExport(const CellRef symbol) {
+    auto key = keyOf(symbol);
+    if (!key) return std::unexpected(key.error());
+    auto kind =
+        enumField<SymbolKind>(symbol, ModuleDim::Kind, kSymbolKindCount);
+    if (!kind) return std::unexpected(kind.error());
+    const bool predicate = std::holds_alternative<PredicateKey>(*key);
+    if (predicate != (*kind == SymbolKind::PredicateSet))
+      return std::unexpected(descriptorFault(
+          "export " + keyName(*key) +
+          (predicate ? " has a predicate key but is not a PredicateSet"
+                     : " is a PredicateSet without a predicate key")));
+    ExportInfo info{.key = std::move(*key), .kind = *kind};
+    if (const auto signature = field(symbol, ModuleDim::Signature);
+        signature &&
+        arena_.valueKindOf(*signature) != xanadu::ValueKind::OpHandle) {
+      auto routine = readSignature(*signature);
+      if (!routine) return std::unexpected(routine.error());
+      info.routine = std::move(*routine);
+    }
+    // Forms A to C (a descriptor reference, the entry's wings, the fragment
+    // fields) are derived from the executable descriptors in OAF-12; only
+    // the stored form D is read here.
+    if (const auto yield = field(symbol, ModuleDim::Yield)) {
+      auto halt = definitionNamed(*yield);
+      if (!halt) return std::unexpected(halt.error());
+      YieldPoint point{.haltOp = *halt, .outCell = {}};
+      if (const auto out =
+              arena_.linked(*yield, core_.dims().step, DimVector::POS)) {
+        auto cell = definitionNamed(*out);
+        if (!cell) return std::unexpected(cell.error());
+        point.outCell = *cell;
+      }
+      if (!info.routine)
+        return std::unexpected(descriptorFault("export " + keyName(info.key) +
+                                               " has a yield row but no "
+                                               "signature"));
+      info.routine->yield = point;
+    }
+    if (info.kind == SymbolKind::PredicateSet) info.logic = LogicDescriptor{};
+    for (const CellRef block : chain(symbol, ModuleDim::Payload)) {
+      auto version  = intField(block, ModuleDim::PayloadVersion);
+      auto required = boolField(block, ModuleDim::Required);
+      if (!version) return std::unexpected(version.error());
+      if (!required) return std::unexpected(required.error());
+      if (const auto opaque = field(block, ModuleDim::Opaque);
+          opaque &&
+          (arena_.valueKindOf(*opaque) == xanadu::ValueKind::OpHandle ||
+           arena_.valueKindOf(*opaque) == xanadu::ValueKind::ForeignOpHandle))
+        return std::unexpected(
+            descriptorFault("the opaque part of a payload block of " +
+                            keyName(info.key) + " holds a reference"));
+      info.payloads.push_back({.namespaceId = arena_.textOf(block),
+                               .version  = static_cast<std::uint32_t>(*version),
+                               .required = *required});
+    }
+    return info;
+  }
+
+  const VortexCore &core_;
+  const ArenaManifold &arena_;
+  const ModuleDimensions &dims_;
+  std::vector<CellRef> definitions_;
+};
+
+} // namespace
+
+Result<ModuleInfo> readModuleInfo(const VortexCore &core,
+                                  const ModuleDimensions &dims,
+                                  const CellRef module) {
+  if (!core.arena().contains(module))
+    return std::unexpected(
+        fault(FaultKind::MissingModule, "cell " + std::to_string(module) +
+                                            " is not a cell of the arena"));
+  return ModuleReader(core, dims).read(module);
+}
+
+// -- writer: ModuleBuilder ---------------------------------------------------
+
+Result<ModuleBuilder> ModuleBuilder::create(VortexCore &source, ModulePath path,
+                                            std::string versionLabel) {
+  if (path.empty())
+    return std::unexpected(
+        descriptorFault("a module path is a non-empty name"));
+  auto dims = ensureModuleDimensions(source);
+  if (!dims) return std::unexpected(dims.error());
+  return ModuleBuilder(source, *dims, std::move(path), std::move(versionLabel));
+}
+
+Result<DefinitionRef> ModuleBuilder::addDefinition(const CellRef entry) {
+  if (!source_->arena().contains(entry))
+    return std::unexpected(
+        descriptorFault("definition " + std::to_string(entry) +
+                        " is not a cell of the source arena"));
+  // One position per cell, so a reader maps a reference back to one index.
+  if (const auto at = std::ranges::find(definitions_, entry);
+      at != definitions_.end())
+    return DefinitionRef{
+        static_cast<std::uint32_t>(std::distance(definitions_.begin(), at))};
+  definitions_.push_back(entry);
+  return DefinitionRef{static_cast<std::uint32_t>(definitions_.size() - 1)};
+}
+
+Result<void> ModuleBuilder::addOp(const CellRef instruction) {
+  if (!source_->arena().contains(instruction))
+    return std::unexpected(
+        descriptorFault("instruction " + std::to_string(instruction) +
+                        " is not a cell of the source arena"));
+  if (std::ranges::find(ops_, instruction) == ops_.end())
+    ops_.push_back(instruction);
+  return {};
+}
+
+Result<void>
+ModuleBuilder::addDependency(const ModuleId &id,
+                             const std::span<const ImportBinding> bindings) {
+  if (std::ranges::any_of(dependencies_, [&](const DependencyInfo &known) {
+        return known.id == id;
+      }))
+    return std::unexpected(
+        descriptorFault("module " + path_ + " already depends on " + id.hex()));
+  for (std::size_t i = 0; i < bindings.size(); ++i) {
+    if (keyName(bindings[i].remote).empty())
+      return std::unexpected(
+          descriptorFault("an import binding names an empty export"));
+    for (std::size_t j = 0; j < i; ++j)
+      if (bindings[j].remote == bindings[i].remote)
+        return std::unexpected(descriptorFault("two bindings of " + id.hex() +
+                                               " import " +
+                                               keyName(bindings[i].remote)));
+  }
+  dependencies_.push_back(
+      {.id = id, .bindings = {bindings.begin(), bindings.end()}});
+  return {};
+}
+
+Result<void> ModuleBuilder::addService(const ServiceRequirement &service) {
+  if (service.service.empty() ||
+      std::ranges::any_of(services_, [&](const ServiceRequirement &known) {
+        return known.service == service.service;
+      }))
+    return std::unexpected(descriptorFault("service " + service.service +
+                                           " is empty or already required"));
+  services_.push_back(service);
+  return {};
+}
+
+Result<void> ModuleBuilder::addExtension(std::string id, const bool required) {
+  if (id.empty() ||
+      std::ranges::any_of(extensions_, [&](const ExtensionRequirement &known) {
+        return known.id == id;
+      }))
+    return std::unexpected(
+        descriptorFault("extension " + id + " is empty or already named"));
+  extensions_.push_back({.id = std::move(id), .required = required});
+  return {};
+}
+
+namespace {
+
+// §9.1's validity table: which conventions a kind may carry.
+[[nodiscard]] bool conventionAllowed(const SymbolKind kind,
+                                     const CallConvention convention) {
+  switch (kind) {
+  case SymbolKind::Routine:
+  case SymbolKind::Generator:
+    return convention == CallConvention::FrameRoutine ||
+           convention == CallConvention::WingRoutine;
+  case SymbolKind::HostRoutine:
+    return convention == CallConvention::Host;
+  case SymbolKind::ClosureTemplate:
+    return convention == CallConvention::FrameRoutine;
+  case SymbolKind::Fragment:
+    return convention == CallConvention::Fragment;
+  case SymbolKind::Initializer:
+    return convention == CallConvention::WingRoutine;
+  case SymbolKind::GraphEntry:
+  case SymbolKind::PredicateSet:
+  case SymbolKind::View:
+  case SymbolKind::Data:
+    return false;
+  }
+  return false;
+}
+
+[[nodiscard]] bool hasRoutineDescriptor(const SymbolKind kind) {
+  return kind != SymbolKind::GraphEntry && kind != SymbolKind::PredicateSet &&
+         kind != SymbolKind::View && kind != SymbolKind::Data;
+}
+
+} // namespace
+
+Result<void> ModuleBuilder::addExport(const Export &record) {
+  const std::string &name = keyName(record.key);
+  if (name.empty())
+    return std::unexpected(descriptorFault("an export name is non-empty"));
+  if (std::ranges::any_of(exports_, [&](const Export &known) {
+        return known.key == record.key;
+      })) {
+    auto refusal = fault(FaultKind::DuplicateExport,
+                         "module " + path_ + " already exports " +
+                             (std::holds_alternative<PredicateKey>(record.key)
+                                  ? std::get<PredicateKey>(record.key).display()
+                                  : name));
+    return std::unexpected(std::move(refusal));
+  }
+  const bool predicate = std::holds_alternative<PredicateKey>(record.key);
+  if (predicate != (record.kind == SymbolKind::PredicateSet))
+    return std::unexpected(descriptorFault(
+        "export " + name + ": a predicate key is for a PredicateSet only"));
+  if (record.definition.index >= definitions_.size())
+    return std::unexpected(
+        descriptorFault("export " + name + " names definition " +
+                        std::to_string(record.definition.index) + " of " +
+                        std::to_string(definitions_.size())));
+  if (record.logic && record.kind != SymbolKind::PredicateSet)
+    return std::unexpected(
+        descriptorFault("export " + name + " carries a logic descriptor"));
+  if (record.kind == SymbolKind::Initializer &&
+      std::ranges::any_of(exports_, [](const Export &known) {
+        return known.kind == SymbolKind::Initializer;
+      }))
+    return std::unexpected(
+        descriptorFault("module " + path_ + " has a second Initializer"));
+
+  if (record.routine && !hasRoutineDescriptor(record.kind))
+    return std::unexpected(descriptorFault(
+        "export " + name + " is of a kind that has no routine descriptor"));
+  if (const auto &routine = record.routine) {
+    if (!conventionAllowed(record.kind, routine->convention))
+      return std::unexpected(descriptorFault(
+          "export " + name + " carries a convention its kind does not allow"));
+    const auto inRange = [&](const DefinitionRef ref) {
+      return ref.index < definitions_.size();
+    };
+    for (std::size_t i = 0; i < routine->parameters.size(); ++i) {
+      const auto &formal = routine->parameters[i];
+      if (formal.presence == Presence::Variadic &&
+          i + 1 != routine->parameters.size())
+        return std::unexpected(descriptorFault(
+            "export " + name + ": a variadic formal must be the last"));
+      if (formal.name && formal.name->empty())
+        return std::unexpected(
+            descriptorFault("export " + name + " has an empty formal name"));
+      if (formal.defaultEntry && !inRange(*formal.defaultEntry))
+        return std::unexpected(descriptorFault(
+            "export " + name + " names a default outside the table"));
+    }
+    for (const auto &result : routine->results) {
+      if (result.cls != ParamClass::Stream) continue;
+      if (result.arity != ResultArity::ExactlyOne)
+        return std::unexpected(descriptorFault(
+            "export " + name + ": a Stream result port is ExactlyOne"));
+      if (record.kind == SymbolKind::Routine)
+        return std::unexpected(descriptorFault(
+            "export " + name +
+            ": a Stream result port makes the routine a Generator"));
+    }
+    const bool needsYield = record.kind == SymbolKind::Generator &&
+                            routine->convention == CallConvention::WingRoutine;
+    if (needsYield != routine->yield.has_value())
+      return std::unexpected(descriptorFault(
+          "export " + name +
+          (needsYield
+               ? ": a wing-bound Generator carries a yield point"
+               : ": only a wing-bound Generator carries a yield point")));
+    if (routine->yield &&
+        (!inRange(routine->yield->haltOp) ||
+         (routine->yield->outCell && !inRange(*routine->yield->outCell))))
+      return std::unexpected(descriptorFault(
+          "export " + name + " names a yield cell outside the table"));
+    if (record.kind == SymbolKind::Initializer &&
+        (!routine->parameters.empty() || routine->results.size() != 1 ||
+         !routine->captures.empty()))
+      return std::unexpected(descriptorFault(
+          "initializer " + name +
+          " has parameters, captures, or other than one result"));
+  }
+  for (const auto &block : record.payloads)
+    if (block.namespaceId.empty() || !source_->arena().contains(block.root))
+      return std::unexpected(descriptorFault(
+          "a payload block of " + name +
+          " has no namespace or a root outside the source arena"));
+  exports_.push_back(record);
+  return {};
+}
+
+namespace {
+
+// Writes one module's cells. Every record is its own cell, every field one
+// dimension, and every enumeration an Int64 on the record (§6.3).
+class ModuleWriter {
+public:
+  ModuleWriter(VortexCore &core, const ModuleDimensions &dims)
+      : core_(core), arena_(core.arena()), dims_(dims) {}
+
+  void link(const CellRef from, const ModuleDim dim, const CellRef to) {
+    zigzag::expectWritten(arena_.link(from, dims_[dim], DimVector::POS, to));
+  }
+  void step(const CellRef from, const CellRef to) {
+    zigzag::expectWritten(
+        arena_.link(from, core_.dims().step, DimVector::POS, to));
+  }
+  CellRef text(const std::string_view value) { return arena_.makeCell(value); }
+  CellRef integer(const std::int64_t value) {
+    return arena_.makeScalarCell(value);
+  }
+  CellRef boolean(const bool value) { return arena_.makeScalarCell(value); }
+  CellRef reference(const CellRef target) {
+    return core_.makeReference(target).value();
+  }
+
+  // `owner +dim` then a `+d.step` chain of @p records.
+  void chain(const CellRef owner, const ModuleDim dim,
+             const std::span<const CellRef> records) {
+    for (std::size_t i = 0; i < records.size(); ++i) {
+      if (i == 0)
+        link(owner, dim, records[i]);
+      else
+        step(records[i - 1], records[i]);
+    }
+  }
+
+  CellRef keyRecord(const ExportKey &key) {
+    const CellRef record = text(keyName(key));
+    if (const auto arity = keyArity(key))
+      link(record, ModuleDim::Arity,
+           integer(static_cast<std::int64_t>(*arity)));
+    return record;
+  }
+
+  void signature(const CellRef symbol, const RoutineDescriptor &routine,
+                 const std::vector<CellRef> &definitions) {
+    const CellRef record = arena_.makeCell();
+    link(symbol, ModuleDim::Signature, record);
+    link(record, ModuleDim::Convention,
+         integer(static_cast<std::int64_t>(routine.convention)));
+    link(record, ModuleDim::NamedActuals,
+         integer(static_cast<std::int64_t>(routine.namedActuals)));
+    std::vector<CellRef> params;
+    for (const auto &formal : routine.parameters) {
+      const CellRef param = text(formal.name.value_or(std::string{}));
+      link(param, ModuleDim::Class,
+           integer(static_cast<std::int64_t>(formal.cls)));
+      link(param, ModuleDim::Presence,
+           integer(static_cast<std::int64_t>(formal.presence)));
+      if (formal.defaultEntry)
+        link(param, ModuleDim::Default,
+             reference(definitions[formal.defaultEntry->index]));
+      params.push_back(param);
+    }
+    chain(record, ModuleDim::Param, params);
+    std::vector<CellRef> results;
+    for (const auto &port : routine.results) {
+      const CellRef result = arena_.makeCell();
+      link(result, ModuleDim::Class,
+           integer(static_cast<std::int64_t>(port.cls)));
+      link(result, ModuleDim::ResultArity,
+           integer(static_cast<std::int64_t>(port.arity)));
+      results.push_back(result);
+    }
+    chain(record, ModuleDim::Result, results);
+    std::vector<CellRef> captures;
+    for (const auto &capture : routine.captures)
+      captures.push_back(text(capture.name));
+    chain(record, ModuleDim::Capture, captures);
+    if (routine.yield) {
+      const CellRef halt = reference(definitions[routine.yield->haltOp.index]);
+      link(symbol, ModuleDim::Yield, halt);
+      if (routine.yield->outCell)
+        step(halt, reference(definitions[routine.yield->outCell->index]));
+    }
+  }
+
+  void payloads(const CellRef symbol, const std::vector<PayloadBlock> &blocks) {
+    std::vector<CellRef> records;
+    for (const auto &block : blocks) {
+      const CellRef record = text(block.namespaceId);
+      link(record, ModuleDim::PayloadVersion,
+           integer(static_cast<std::int64_t>(block.version)));
+      link(record, ModuleDim::Required, boolean(block.required));
+      link(record, ModuleDim::PayloadRoot, reference(block.root));
+      if (block.opaque)
+        link(record, ModuleDim::Opaque,
+             std::visit(
+                 [&](const auto &value) -> CellRef {
+                   using T = std::remove_cvref_t<decltype(value)>;
+                   if constexpr (std::same_as<T, std::string>)
+                     return text(value);
+                   else
+                     return arena_.makeScalarCell(value);
+                 },
+                 *block.opaque));
+      records.push_back(record);
+    }
+    chain(symbol, ModuleDim::Payload, records);
+  }
+
+private:
+  VortexCore &core_;
+  ArenaManifold &arena_;
+  const ModuleDimensions &dims_;
+};
+
+} // namespace
+
+Result<BuiltModule> ModuleBuilder::build() {
+  if (built_)
+    return std::unexpected(
+        fault(FaultKind::InvalidState, "module " + path_ + " is built"));
+  auto &arena = source_->arena();
+  if (arena.outstandingMarks() != 0)
+    return std::unexpected(fault(
+        FaultKind::OpenScope,
+        "module " + path_ +
+            " cannot be built while a mark is outstanding: release() would "
+            "truncate its cells"));
+  for (const CellRef cell : definitions_)
+    if (!arena.contains(cell))
+      return std::unexpected(descriptorFault(
+          "definition " + std::to_string(cell) + " is no longer in the arena"));
+  built_ = true;
+
+  ModuleWriter write(*source_, dims_);
+  const CellRef module = write.text(path_);
+  write.link(module, ModuleDim::Format, write.integer(kModuleManifestFormat));
+  write.link(module, ModuleDim::AbiMin,
+             write.integer(static_cast<std::int64_t>(kAbiVersion.minor)));
+  write.link(module, ModuleDim::AbiMajor,
+             write.integer(static_cast<std::int64_t>(kAbiVersion.major)));
+  write.link(module, ModuleDim::Version, write.text(version_));
+
+  // Manifest records in canonical order, so a reader and the digest see one
+  // order whatever order the producer added them in.
+  auto dependencies = dependencies_;
+  std::ranges::sort(dependencies, {},
+                    [](const DependencyInfo &d) { return d.id.hex(); });
+  std::vector<CellRef> records;
+  for (const auto &dependency : dependencies) {
+    const CellRef record = write.text(dependency.id.hex());
+    std::vector<CellRef> bindings;
+    for (const auto &binding : dependency.bindings) {
+      const CellRef row = write.keyRecord(binding.remote);
+      if (binding.localAlias)
+        write.link(row, ModuleDim::Alias, write.text(*binding.localAlias));
+      bindings.push_back(row);
+    }
+    write.chain(record, ModuleDim::Binding, bindings);
+    records.push_back(record);
+  }
+  write.chain(module, ModuleDim::Dependency, records);
+
+  auto services = services_;
+  std::ranges::sort(services, {}, &ServiceRequirement::service);
+  records.clear();
+  for (const auto &service : services) {
+    const CellRef record = write.text(service.service);
+    write.link(record, ModuleDim::MinVersion,
+               write.integer(static_cast<std::int64_t>(service.minVersion)));
+    write.link(record, ModuleDim::Required, write.boolean(service.required));
+    records.push_back(record);
+  }
+  write.chain(module, ModuleDim::Service, records);
+
+  auto extensions = extensions_;
+  std::ranges::sort(extensions, {}, &ExtensionRequirement::id);
+  records.clear();
+  for (const auto &extension : extensions) {
+    const CellRef record = write.text(extension.id);
+    write.link(record, ModuleDim::Required, write.boolean(extension.required));
+    records.push_back(record);
+  }
+  write.chain(module, ModuleDim::Extension, records);
+
+  records.clear();
+  for (const CellRef entry : definitions_)
+    records.push_back(write.reference(entry));
+  write.chain(module, ModuleDim::Definition, records);
+
+  if (!ops_.empty()) {
+    const CellRef opsRecord = arena.makeCell();
+    write.link(module, ModuleDim::Ops, opsRecord);
+    records.clear();
+    for (const CellRef op : ops_) records.push_back(write.reference(op));
+    zigzag::expectWritten(arena.link(opsRecord, source_->dims().values,
+                                     DimVector::POS, records.front()));
+    for (std::size_t i = 1; i < records.size(); ++i)
+      write.step(records[i - 1], records[i]);
+  }
+
+  // A definition that several exports share, or whose entry another record
+  // already reaches along -d.values, is entered through a reference cell per
+  // export, so no two +d.values edges meet at one cell (§6.3).
+  std::map<std::uint32_t, std::size_t> sharers;
+  for (const auto &record : exports_) ++sharers[record.definition.index];
+  auto exports = exports_;
+  std::ranges::stable_sort(exports, [](const Export &a, const Export &b) {
+    return canonicalBefore(a.key, b.key);
+  });
+  std::optional<CellRef> previous;
+  for (const auto &record : exports) {
+    const CellRef symbol = write.keyRecord(record.key);
+    const CellRef entry  = definitions_[record.definition.index];
+    const bool direct =
+        sharers.at(record.definition.index) == 1 &&
+        !arena.linked(entry, source_->dims().values, DimVector::NEG);
+    zigzag::expectWritten(arena.link(symbol, source_->dims().values,
+                                     DimVector::POS,
+                                     direct ? entry : write.reference(entry)));
+    write.link(symbol, ModuleDim::Kind,
+               write.integer(static_cast<std::int64_t>(record.kind)));
+    if (record.routine) write.signature(symbol, *record.routine, definitions_);
+    write.payloads(symbol, record.payloads);
+    zigzag::expectWritten(arena.link(previous.value_or(module),
+                                     source_->dims().symbols, DimVector::POS,
+                                     symbol));
+    previous = symbol;
+  }
+
+  const auto dimensions = dimensionRank(*source_);
+  auto closure          = walkModuleClosure(
+      arena, nullptr,
+      {.module = module, .home = source_->home(), .dimensions = dimensions});
+  if (!closure) return std::unexpected(closure.error());
+  // The id row is written after the digest it records, and the digest does
+  // not read it, so nothing is circular.
+  write.link(module, ModuleDim::Id, write.text(closure->id.hex()));
+  return BuiltModule{.module = module, .id = closure->id};
+}
+
+} // namespace zigzag::vortex::abi

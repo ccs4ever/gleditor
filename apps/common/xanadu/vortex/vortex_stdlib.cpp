@@ -20,6 +20,7 @@
 
 #include "common/xanadu/store.hpp"
 #include "common/xanadu/system_docs.hpp"
+#include "common/xanadu/vortex/module_loader.hpp"
 #include "common/xanadu/vortex/numeric_coercion.hpp"
 #include "common/xanadu/vortex/result_text.hpp"
 #include "common/xanadu/vortex/vortex_worker_pool.hpp"
@@ -79,46 +80,62 @@ void VortexStdLib::exportSymbol(CellRef moduleCell, std::string_view symbolName,
   core_.exportSymbol(moduleCell, symbolName, entryOp);
 }
 
-void VortexStdLib::bootstrap() {
-  CellRef modMemoize     = getOrCreateModule("std:memoize");
-  CellRef modContract    = getOrCreateModule("std:contract");
-  CellRef modPipeline    = getOrCreateModule("std:pipeline");
-  CellRef modFunctional  = getOrCreateModule("std:functional");
-  CellRef modCollections = getOrCreateModule("std:collections");
-  CellRef modMath        = getOrCreateModule("std:math");
-  CellRef modString      = getOrCreateModule("std:string");
-  CellRef modLogic       = getOrCreateModule("std:logic");
-  // std:goal weaves in after std:logic because its generators call
-  // std:logic's #Choice/#Fail plumbing (vicon spec section 7.1).
-  CellRef modGoal   = getOrCreateModule("std:goal");
-  CellRef modArray  = getOrCreateModule("sys:array");
-  CellRef modZigzag = getOrCreateModule("std:zigzag");
-  CellRef modGC     = getOrCreateModule("std:gc");
-  CellRef modUI     = getOrCreateModule("std:ui");
-  CellRef modNav    = getOrCreateModule("std:nav");
-  CellRef modBridge = getOrCreateModule("std:bridge");
-  CellRef modXuzz   = getOrCreateModule("std:xuzz");
-  CellRef modXudu   = getOrCreateModule("std:xudu");
-  CellRef modShape  = getOrCreateModule("std:shape");
+namespace {
 
-  buildMathModule(modMath);
-  buildStringModule(modString);
-  buildContractModule(modContract);
-  buildPipelineModule(modPipeline);
-  buildMemoizeModule(modMemoize);
-  buildFunctionalModule(modFunctional);
-  buildCollectionsModule(modCollections);
-  buildLogicModule(modLogic);
-  buildGoalModule(modGoal);
-  buildArrayModule(modArray);
-  buildZigzagModule(modZigzag);
-  buildGCModule(modGC);
-  buildUiModule(modUI);
-  buildNavModule(modNav);
-  buildBridgeModule(modBridge);
-  buildXuzzModule(modXuzz);
-  buildXuduModule(modXudu);
-  buildShapeModule(modShape);
+// The installer's modules, in rank order. One table: bootstrap builds them
+// and the idempotence check looks for them.
+constexpr std::array<std::string_view, 18> kInstallerModulePaths{
+    "std:memoize", "std:contract", "std:pipeline", "std:functional",
+    "std:collections", "std:math", "std:string", "std:logic",
+    // std:goal weaves in after std:logic because its generators call
+    // std:logic's #Choice/#Fail plumbing (vicon spec section 7.1).
+    "std:goal", "sys:array", "std:zigzag", "std:gc", "std:ui", "std:nav",
+    "std:bridge", "std:xuzz", "std:xudu", "std:shape"};
+
+} // namespace
+
+void VortexStdLib::bootstrap() {
+  // A second call is a no-op (module ABI PR-11): the installer checks that
+  // its modules are already on this core's rank before it builds, so a
+  // context that bootstraps twice exports each (module, symbol) once. The
+  // routine tables are this object's, so only modules it built itself count;
+  // the installer generation's ModuleId check replaces the path check when
+  // the installer seam lands (OAF-8).
+  if (bootstrapped_ &&
+      std::ranges::all_of(kInstallerModulePaths, [&](const auto path) {
+        return core_.findModule(path).has_value();
+      }))
+    return;
+  bootstrapped_ = true;
+  // Every module exists, in table order, before any is built, because a
+  // module's routines may name another's.
+  std::array<CellRef, kInstallerModulePaths.size()> modules{};
+  for (std::size_t i = 0; i < modules.size(); ++i)
+    modules[i] = getOrCreateModule(kInstallerModulePaths[i]);
+  const auto module = [&](const std::string_view path) {
+    return modules[static_cast<std::size_t>(
+        std::distance(kInstallerModulePaths.begin(),
+                      std::ranges::find(kInstallerModulePaths, path)))];
+  };
+
+  buildMathModule(module("std:math"));
+  buildStringModule(module("std:string"));
+  buildContractModule(module("std:contract"));
+  buildPipelineModule(module("std:pipeline"));
+  buildMemoizeModule(module("std:memoize"));
+  buildFunctionalModule(module("std:functional"));
+  buildCollectionsModule(module("std:collections"));
+  buildLogicModule(module("std:logic"));
+  buildGoalModule(module("std:goal"));
+  buildArrayModule(module("sys:array"));
+  buildZigzagModule(module("std:zigzag"));
+  buildGCModule(module("std:gc"));
+  buildUiModule(module("std:ui"));
+  buildNavModule(module("std:nav"));
+  buildBridgeModule(module("std:bridge"));
+  buildXuzzModule(module("std:xuzz"));
+  buildXuduModule(module("std:xudu"));
+  buildShapeModule(module("std:shape"));
 }
 
 void VortexStdLib::buildMathModule(CellRef mod) {
@@ -3553,20 +3570,54 @@ std::optional<CellRef> VortexStdLib::hopTail(CellRef cursor, DimRef dim) {
 
 CellRef VortexStdLib::jumpHome() const noexcept { return core_.home(); }
 
+namespace {
+
+// A library store is written beside a genesis of its own, so its first
+// promoted cell is a cell and not its home, and its d.dims rank exists for
+// promote to file the arena's dimensions on (module ABI §6.9).
+xanadu::MicroversionId libraryParent(xanadu::Store &destStore) {
+  auto parent = destStore.allVersions().empty()
+                    ? xanadu::MicroversionId{}
+                    : destStore.primaryCurrentVersion();
+  if (!destStore.homeCell()) parent = destStore.sliceGenesis(parent);
+  return parent;
+}
+
+// Every dimension the arena files, an operand-only one included: the opcodes
+// find their dimensions by name on the d.dims rank.
+std::vector<CellRef> carriedDimensions(const VortexCore &core) {
+  std::vector<CellRef> carried;
+  for (const CellRef dim :
+       rankAfter(core.arena(), core.dims().dims, core.dims().dims))
+    if (zigzag::isEphemeral(dim)) carried.push_back(dim);
+  return carried;
+}
+
+} // namespace
+
 bool VortexStdLib::exportModuleToStore(std::string_view modulePath,
                                        xanadu::Store &destStore) const {
   const auto resolved = resolve(modulePath);
   if (!resolved) {
     return false;
   }
-  const CellRef mod = *resolved;
-  auto parent       = destStore.allVersions().empty()
-                          ? xanadu::MicroversionId{}
-                          : destStore.primaryCurrentVersion();
+  const CellRef mod  = *resolved;
+  const auto parent  = libraryParent(destStore);
+  const auto carried = carriedDimensions(core_);
   // The module's opcodes name their operands through slot reference cells,
   // which promote follows only when told they relocate.
   const auto slots = referenceHandles(core_.arena());
-  zigzag::PromotionBudget budget{.maxOps = 100000, .relocatedHandles = slots};
+  // One module, not the rank it hangs on: the walk stays off d.stdlib, whose
+  // neighbours are the other modules (module ABI §6.4). A reference to home
+  // still reaches it, as a base-less arena's home has no other road; the
+  // closure walk's bound replaces this one in OAF-14.
+  const DimRef stdlibDim = core_.dims().stdlib;
+  const auto oneModule   = [&](CellRef, std::optional<DimRef> dim, DimVector,
+                             CellRef) { return dim != stdlibDim; };
+  zigzag::PromotionBudget budget{.maxOps            = 100000,
+                                 .relocatedHandles  = slots,
+                                 .carriedDimensions = carried,
+                                 .followEdge        = oneModule};
   auto promoted =
       zigzag::promote(destStore, parent, core_.arena(), mod, budget);
   if (!promoted) {
@@ -3584,11 +3635,12 @@ bool VortexStdLib::exportStandardLibraryToStore(
       core_.arena()
           .linked(core_.home(), core_.dims().stdlib, DimVector::POS)
           .value_or(core_.home());
-  auto parent      = destStore.allVersions().empty()
-                         ? xanadu::MicroversionId{}
-                         : destStore.primaryCurrentVersion();
-  const auto slots = referenceHandles(core_.arena());
-  zigzag::PromotionBudget budget{.maxOps = 200000, .relocatedHandles = slots};
+  const auto parent  = libraryParent(destStore);
+  const auto carried = carriedDimensions(core_);
+  const auto slots   = referenceHandles(core_.arena());
+  zigzag::PromotionBudget budget{.maxOps            = 200000,
+                                 .relocatedHandles  = slots,
+                                 .carriedDimensions = carried};
   auto promoted =
       zigzag::promote(destStore, parent, core_.arena(), stdlibRoot, budget);
   if (!promoted) {
@@ -3600,14 +3652,15 @@ bool VortexStdLib::exportStandardLibraryToStore(
   return true;
 }
 
-std::expected<CellRef, LibraryImportRefusal>
+std::expected<std::vector<CellRef>, LibraryImportRefusal>
 VortexStdLib::importModuleFromStore(const xanadu::Store &srcStore) {
   auto ver          = srcStore.allVersions().empty() ? xanadu::MicroversionId{}
                                                      : srcStore.primaryCurrentVersion();
   auto srcManifold  = srcStore.rebuildManifold(ver);
   const auto refuse = [](const LibraryImportRefusal::Reason reason,
-                         std::string message, const CellRef holder = noCell,
-                         const CellRef target = noCell) {
+                         std::string message,
+                         const std::optional<CellRef> holder = std::nullopt,
+                         const std::optional<CellRef> target = std::nullopt) {
     return std::unexpected(LibraryImportRefusal{.reason  = reason,
                                                 .message = std::move(message),
                                                 .holder  = holder,
@@ -3617,13 +3670,22 @@ VortexStdLib::importModuleFromStore(const xanadu::Store &srcStore) {
     return refuse(LibraryImportRefusal::Reason::NoModule,
                   "library import: the store holds no cells");
   }
-
-  // The exporting store's home stands for the importer's: a reference that
-  // named it names this core's home, which already has its own ranks, so
-  // nothing is minted for it and none of its links are copied.
-  const auto isSourceHome = [&](const CellRef srcRef) {
-    return srcManifold.home() == srcRef;
-  };
+  // A library carries its dimensions on its own d.dims rank, and importCells
+  // maps each by name; a store without one predates library genesis and is
+  // refused, with no reader kept for it (module ABI §6.9).
+  const auto dimsCell = srcManifold.dimsDimension();
+  if (!dimsCell) {
+    return refuse(LibraryImportRefusal::Reason::Malformed,
+                  "library import: the store has no d.dims rank");
+  }
+  // dimensions() walks the rank after its own cell, which home links to
+  // along itself; the list is every dimension, so it holds that cell too.
+  std::vector<CellRef> dimensionList{*dimsCell};
+  for (const CellRef dim : srcManifold.dimensions())
+    if (dim != *dimsCell) dimensionList.push_back(dim);
+  const std::unordered_set<CellRef> isDimension(dimensionList.begin(),
+                                                dimensionList.end());
+  const auto home = srcManifold.home();
 
   // contains() also answers for a later operation on a cell, since a chain
   // index resolves to its cell; a reference to such an operation names a link
@@ -3634,7 +3696,7 @@ VortexStdLib::importModuleFromStore(const xanadu::Store &srcStore) {
   };
   const auto namesNoCell = [&](const CellRef holder) {
     const auto target = srcManifold.handleTarget(holder);
-    return target && !isSourceHome(*target) && !isCell(*target);
+    return target && home != *target && !isCell(*target);
   };
 
   // A saved store keeps its own bookkeeping beside the library: the "current"
@@ -3647,7 +3709,7 @@ VortexStdLib::importModuleFromStore(const xanadu::Store &srcStore) {
   // module refused below instead of silently dropped: only a cell hung
   // directly from home qualifies.
   std::unordered_set<CellRef> bookkeeping;
-  if (const auto home = srcManifold.home()) {
+  if (home) {
     for (const auto &rank : srcManifold.dimensionsOf(*home)) {
       for (const CellRef record :
            zigzag::rankAfter(srcManifold, *home, rank.dim)) {
@@ -3668,7 +3730,7 @@ VortexStdLib::importModuleFromStore(const xanadu::Store &srcStore) {
   std::vector<CellRef> order;
   for (const auto &slot : srcManifold.cells()) {
     const CellRef srcRef = slot.birthOp;
-    if (srcRef != noCell && !isSourceHome(srcRef) &&
+    if (srcRef != noCell && home != srcRef && !isDimension.contains(srcRef) &&
         !bookkeeping.contains(srcRef))
       order.push_back(srcRef);
   }
@@ -3676,121 +3738,24 @@ VortexStdLib::importModuleFromStore(const xanadu::Store &srcStore) {
     return refuse(LibraryImportRefusal::Reason::NoModule,
                   "library import: the store holds no cells of a module");
   }
-  const std::unordered_set<CellRef> carried(order.begin(), order.end());
-  // Every reference is checked before the first cell is minted, so a refusal
-  // leaves the importer's arena exactly as it was.
-  for (const CellRef current : order) {
-    const auto target = srcManifold.handleTarget(current);
-    if (!target || isSourceHome(*target) || carried.contains(*target)) continue;
-    return refuse(LibraryImportRefusal::Reason::UnmappedReference,
-                  "library import: reference cell " + std::to_string(current) +
-                      " names operation " + std::to_string(*target) +
-                      ", which is not a cell of the module",
-                  current, *target);
+  auto imported = abi::importCells(
+      core_, srcManifold, srcStore,
+      {.order = order, .dimensions = dimensionList, .sourceHome = home});
+  if (!imported) {
+    const auto &failure = imported.error();
+    return refuse(failure.fault.kind == FaultKind::Unresolved
+                      ? LibraryImportRefusal::Reason::UnmappedReference
+                  : failure.fault.kind == FaultKind::MissingModule
+                      ? LibraryImportRefusal::Reason::NoModule
+                      : LibraryImportRefusal::Reason::Malformed,
+                  "library import: " + failure.fault.message, failure.holder,
+                  failure.target);
   }
-
-  std::unordered_map<CellRef, CellRef> cellMapping;
-  std::vector<std::pair<CellRef, CellRef>> handles;
-  for (const CellRef srcRef : order) {
-    const auto slot  = *srcManifold.slot(srcRef);
-    std::string text = srcManifold.textOf(srcRef, srcStore);
-    CellRef dstRef   = core_.arena().makeCell(text);
-    if (static_cast<xanadu::ValueKind>(slot.valueKind) ==
-        xanadu::ValueKind::OpHandle) {
-      // A reference holds a cell number of the store it was written in; it is
-      // re-aimed below, once every cell it may name has a counterpart here.
-      handles.emplace_back(dstRef, static_cast<CellRef>(slot.valueBits));
-    } else if (slot.valueKind != 0) {
-      zigzag::expectWritten(core_.arena().setValueBits(
-          dstRef, static_cast<xanadu::ValueKind>(slot.valueKind),
-          slot.valueBits));
-    }
-    cellMapping[srcRef] = dstRef;
+  if (imported->modules.empty()) {
+    return refuse(LibraryImportRefusal::Reason::NoModule,
+                  "library import: no imported cell is a module");
   }
-  for (const auto &[holder, srcTarget] : handles) {
-    const CellRef aimed =
-        isSourceHome(srcTarget) ? core_.home() : cellMapping.at(srcTarget);
-    zigzag::expectWritten(
-        core_.arena().setValueBits(holder, xanadu::ValueKind::OpHandle,
-                                   static_cast<std::uint64_t>(aimed)));
-  }
-
-  const auto mapped = [&](const CellRef srcRef) -> std::optional<CellRef> {
-    if (srcRef == noCell) return std::nullopt;
-    if (isSourceHome(srcRef)) return core_.home();
-    const auto found = cellMapping.find(srcRef);
-    return found == cellMapping.end() ? std::nullopt
-                                      : std::optional{found->second};
-  };
-  for (const CellRef srcRef : order) {
-    const CellRef dstRef = cellMapping.at(srcRef);
-    for (const auto &link : srcManifold.dimensionsOf(srcRef)) {
-      const auto dstDim = mapped(link.dim);
-      if (!dstDim) continue;
-      // A link to home would rewire the importer's own home, so only links
-      // between module cells are written.
-      if (const auto pos = mapped(link.pos); pos && !isSourceHome(link.pos))
-        zigzag::expectWritten(
-            core_.arena().link(dstRef, *dstDim, DimVector::POS, *pos));
-      if (const auto neg = mapped(link.neg); neg && !isSourceHome(link.neg))
-        zigzag::expectWritten(
-            core_.arena().link(dstRef, *dstDim, DimVector::NEG, *neg));
-    }
-  }
-
-  // A module is recognised by what hangs from it, not by how it is spelled: a
-  // module is the head of a symbol rank (it has +d.symbols members and is
-  // itself no member), or a member of the module rank. A cell named `std:x`
-  // that holds no symbols is therefore not a module, and a module named
-  // anything else is. A library file's dimensions are cells reached through the
-  // links that use them, and need not be registered on a rank, so a dimension
-  // is met here as the cell a link names, and told apart by its name as
-  // everywhere else.
-  struct Edges {
-    bool pos{false};
-    bool neg{false};
-  };
-  const auto edgesOn = [&](const CellRef srcRef, const std::string_view dim) {
-    Edges edges;
-    for (const auto &link : srcManifold.dimensionsOf(srcRef)) {
-      if (link.dim == noCell || srcManifold.textOf(link.dim, srcStore) != dim)
-        continue;
-      edges.pos = edges.pos || link.pos != noCell;
-      edges.neg = edges.neg || link.neg != noCell;
-    }
-    return edges;
-  };
-  const auto isModuleCell = [&](const CellRef srcRef) {
-    const auto onModules = edgesOn(srcRef, "d.stdlib");
-    if (onModules.pos || onModules.neg) return true;
-    const auto onSymbols = edgesOn(srcRef, "d.symbols");
-    return onSymbols.pos && !onSymbols.neg;
-  };
-
-  std::optional<CellRef> firstModuleCell;
-  for (const CellRef srcRef : order) {
-    const CellRef dstRef = cellMapping.at(srcRef);
-    if (isModuleCell(srcRef)) {
-      if (!firstModuleCell) {
-        firstModuleCell = dstRef;
-      }
-      CellRef tail = core_.home();
-      auto next =
-          core_.arena().linked(tail, core_.dims().stdlib, DimVector::POS);
-      while (next) {
-        tail = *next;
-        if (tail == dstRef) {
-          break;
-        }
-        next = core_.arena().linked(tail, core_.dims().stdlib, DimVector::POS);
-      }
-      if (tail != dstRef) {
-        zigzag::expectWritten(core_.arena().link(tail, core_.dims().stdlib,
-                                                 DimVector::POS, dstRef));
-      }
-    }
-  }
-  return firstModuleCell.value_or(cellMapping.at(order.front()));
+  return std::move(imported->modules);
 }
 
 CellRef VortexStdLib::bridgeDocText(const xanadu::Store &store) {

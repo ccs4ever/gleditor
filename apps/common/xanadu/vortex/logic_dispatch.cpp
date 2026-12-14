@@ -21,23 +21,6 @@ void refuseUnlowered(std::string_view ownerCard, std::string_view what) {
   throw LogicRefusal(message);
 }
 
-std::string PredicateKey::display() const {
-  return name + "/" + std::to_string(arity);
-}
-
-namespace {
-// 2^64 / golden ratio: the usual hash_combine mixer, so name and arity hashes
-// do not cancel when one is small.
-constexpr std::size_t kGoldenRatioMix = 0x9e3779b97f4a7c15ULL;
-constexpr unsigned kHashShift         = 6;
-} // namespace
-
-std::size_t PredicateKeyHash::operator()(const PredicateKey &k) const noexcept {
-  const std::size_t nameHash = std::hash<std::string>{}(k.name);
-  return nameHash ^ (std::hash<std::size_t>{}(k.arity) + kGoldenRatioMix +
-                     (nameHash << kHashShift));
-}
-
 CompileContext makeCompileContext(VortexCore &core, VortexVM &vm,
                                   VortexStdLib &stdlib,
                                   std::span<const CellRef> customPredicates,

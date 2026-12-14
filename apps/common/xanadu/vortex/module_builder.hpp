@@ -1,0 +1,116 @@
+/**
+ * @file module_builder.hpp
+ * @brief The producer surface of the Vortex module ABI: a compiler's
+ *        validated route from its own cells to a module
+ *        (vortex-module-abi.md §6.7, §7.1, §9.1).
+ *
+ * The one ABI header that names a CellRef. A compiler holds its code in its
+ * own VortexCore; the builder records the definitions, ops, dependencies,
+ * services, extensions and exports, refuses what the topology rules of §6.3
+ * or the descriptor validity table of §9.1 forbid, and writes the module's
+ * cells unreachable from `d.stdlib`: building never publishes.
+ *
+ * OAF-11b supplies the data layer: `build()` writes the cells in the source
+ * core and records the ModuleId. `finish(Context &, const LinkOptions &)`,
+ * which imports that closure into a context's arena, arrives with the
+ * Context in OAF-11c.
+ */
+#pragma once
+
+#include <cstdint>
+#include <optional>
+#include <span>
+#include <string>
+#include <variant>
+#include <vector>
+
+#include "common/xanadu/vortex/module_abi.hpp"
+#include "common/xanadu/vortex/module_descriptor.hpp"
+#include "common/xanadu/vortex/vortex_core.hpp"
+
+namespace zigzag::vortex::abi {
+
+/// A frontend payload block (§6.2): a cell subtree plus an optional
+/// scalar-only part.
+struct PayloadBlock {
+  std::string namespaceId; ///< "vql.data-bindings", "vpl.view", ...
+  std::uint32_t version{};
+  bool required{}; ///< an unknown required block refuses; optional is dropped
+  CellRef root{noCell}; ///< becomes a reference cell
+  std::optional<std::variant<std::string, double, std::int64_t, bool>> opaque;
+};
+
+/// The producer's export record (§9.1). The consumer sees ExportInfo.
+struct Export {
+  ExportKey key; ///< a PredicateKey for PredicateSet, a name otherwise
+  SymbolKind kind{SymbolKind::Routine};
+  DefinitionRef definition{0}; ///< the entry; authoritative
+  std::optional<RoutineDescriptor> routine;
+  std::optional<LogicDescriptor> logic;
+  std::vector<PayloadBlock> payloads;
+};
+
+/// What build() wrote: the unpublished module cell and its id.
+struct BuiltModule {
+  CellRef module{noCell};
+  ModuleId id;
+};
+
+class ModuleBuilder {
+public:
+  /// @p source is the compiler's own core. Mints the module dimensions there,
+  /// so it is refused with OpenScope while a mark is outstanding and one is
+  /// missing (§6.2).
+  [[nodiscard]] static Result<ModuleBuilder>
+  create(VortexCore &source, ModulePath path, std::string versionLabel);
+
+  /// Records @p entry as the next definition. Malformed when the source
+  /// arena does not hold it.
+  Result<DefinitionRef> addDefinition(CellRef entry);
+  /// Records an instruction of the op enumeration (§6.2). The closure walk
+  /// takes an instruction-shaped cell this list omits for another module's.
+  Result<void> addOp(CellRef instruction);
+  /// Records an exact dependency and its bindings (§6.5). A second record
+  /// for one id, or two bindings of one remote key, is
+  /// Malformed{MalformedDescriptor}.
+  Result<void> addDependency(const ModuleId &id,
+                             std::span<const ImportBinding> bindings);
+  Result<void> addService(const ServiceRequirement &service);
+  Result<void> addExtension(std::string id, bool required);
+  /// Refuses a second export with the same key (DuplicateExport), a key of
+  /// the wrong form for the kind, a definition outside the table, a second
+  /// Initializer, and a routine descriptor that §9.1's validity table
+  /// forbids (Malformed{MalformedDescriptor}).
+  Result<void> addExport(const Export &record);
+
+  /// Writes the module's cells in the source core, unpublished, computes the
+  /// ModuleId over them (module_identity.hpp), and writes the id row last.
+  /// Refused with OpenScope while a mark is outstanding: release() would
+  /// truncate the cells. A builder builds once.
+  Result<BuiltModule> build();
+
+  [[nodiscard]] const ModulePath &path() const noexcept { return path_; }
+  [[nodiscard]] std::span<const Export> exports() const noexcept {
+    return exports_;
+  }
+
+private:
+  ModuleBuilder(VortexCore &source, ModuleDimensions dims, ModulePath path,
+                std::string version)
+      : source_(&source), dims_(dims), path_(std::move(path)),
+        version_(std::move(version)) {}
+
+  VortexCore *source_;
+  ModuleDimensions dims_;
+  ModulePath path_;
+  std::string version_;
+  std::vector<CellRef> definitions_;
+  std::vector<CellRef> ops_;
+  std::vector<DependencyInfo> dependencies_;
+  std::vector<ServiceRequirement> services_;
+  std::vector<ExtensionRequirement> extensions_;
+  std::vector<Export> exports_;
+  bool built_{false};
+};
+
+} // namespace zigzag::vortex::abi

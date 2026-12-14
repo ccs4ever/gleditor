@@ -3191,8 +3191,14 @@ promote(xanadu::Store &store, const xanadu::MicroversionId &parent,
       if (!target) return refuse(PromoteReason::HandleWithoutTarget, current);
       if (!from.contains(*target))
         return refuse(PromoteReason::RootNotInArena, current, *target);
-      if (seen.insert(*target).second) order.push_back(*target);
-      if (queued.insert(*target).second) frontier.push_back(*target);
+      // A guard: a bounded walk's vouch list names only cells inside its
+      // boundary, so this rejects only when the two disagree, and the
+      // reference check below then refuses the handle by name.
+      if (!budget.followEdge || (*budget.followEdge)(current, std::nullopt,
+                                                     DimVector::POS, *target)) {
+        if (seen.insert(*target).second) order.push_back(*target);
+        if (queued.insert(*target).second) frontier.push_back(*target);
+      }
     }
     for (const auto &edge : from.dimensionsOf(current)) {
       if (from.textOf(edge.dim) == "d.dims") {
@@ -3210,9 +3216,22 @@ promote(xanadu::Store &store, const xanadu::MicroversionId &parent,
           frontier.push_back(next);
         }
       };
-      discover(edge.dim, false);
-      discover(edge.pos, true);
-      discover(edge.neg, true);
+      if (!budget.followEdge) {
+        discover(edge.dim, false);
+        discover(edge.pos, true);
+        discover(edge.neg, true);
+        continue;
+      }
+      const auto follows = [&](const CellRef next, const DimVector dir) {
+        return noCell != next &&
+               (*budget.followEdge)(current, edge.dim, dir, next);
+      };
+      const bool pos = follows(edge.pos, DimVector::POS);
+      const bool neg = follows(edge.neg, DimVector::NEG);
+      // A bounded walk takes a dimension only through a link it follows.
+      if (pos || neg) discover(edge.dim, false);
+      if (pos) discover(edge.pos, true);
+      if (neg) discover(edge.neg, true);
     }
     if (order.size() > budget.maxOps) {
       return refuse(PromoteReason::BudgetExceeded, current);

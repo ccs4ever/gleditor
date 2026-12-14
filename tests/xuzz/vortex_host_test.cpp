@@ -449,13 +449,25 @@ TEST(VortexHostTest, SovereignLibraryPackaging) {
   EXPECT_TRUE(host.exportLibrary("std:ui", uiPath));
   EXPECT_TRUE(fs::exists(uiPath));
 
+  // A library file names its dimensions with text in its author's
+  // permascroll. Read without it the names are gone, and the importer refuses
+  // rather than mapping dimensions it cannot name.
+  VortexHost refusing;
+  EXPECT_FALSE(refusing.importLibrary(stdlibPath));
+
   // Saving seals the store's own "current" edition, a handle naming a version
   // of that store. The library is a module and what it reaches, so the
   // importer must not carry that record, and no reference may keep a number it
   // was written with.
-  xanadu::Store saved;
-  saved.load(stdlibPath);
-  const auto savedFold   = saved.rebuildManifold(saved.primaryCurrentVersion());
+  const auto authoredPath = (tmpDir / "authored.store").string();
+  xanadu::Store authored;
+  ASSERT_TRUE(
+      host.primaryContext().stdlib.exportStandardLibraryToStore(authored));
+  authored.save(authoredPath);
+  xanadu::Store saved(authored.userPermascrollPtr());
+  saved.load(authoredPath);
+  // The record is the last thing save wrote, after the version it names.
+  const auto savedFold   = saved.rebuildManifold(saved.allVersions().back());
   const auto namesNoCell = [&](const zigzag::CellSlot &cell) {
     const auto named = savedFold.slot(static_cast<CellRef>(cell.valueBits));
     return xanadu::ValueKind::OpHandle ==
@@ -466,7 +478,7 @@ TEST(VortexHostTest, SovereignLibraryPackaging) {
       << "the saved library must hold the edition record this test is about";
 
   VortexHost host2;
-  EXPECT_TRUE(host2.importLibrary(stdlibPath));
+  EXPECT_TRUE(host2.importLibrary(saved));
   const auto &imported = host2.arena();
   for (const auto &cell : imported.cells()) {
     if (const auto target = imported.handleTarget(cell.birthOp))

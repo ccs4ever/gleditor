@@ -12,6 +12,7 @@
 
 #include "common/xanadu/store.hpp"
 #include "common/xanadu/system_docs.hpp"
+#include "common/xanadu/vortex/module_loader.hpp"
 #include "common/xanadu/vortex/vortex_host.hpp"
 #include "common/xanadu/vortex/vortex_stdlib.hpp"
 #include "common/xanadu/vql/compiler.hpp"
@@ -161,8 +162,13 @@ TEST(CellTextH5Test, ALibraryModuleIsRecognisedByItsSymbolsNotItsSpelling) {
   VortexCore targetCore(target);
   VortexVM vm(targetCore);
   VortexStdLib stdlib(targetCore, vm);
+  library.repointCurrentVersion(promoted->version);
   const auto imported = stdlib.importModuleFromStore(library);
   ASSERT_TRUE(imported);
+  // The importer publishes nothing; the caller links each module it returns.
+  EXPECT_THAT(stdlib.modules(), testing::Not(testing::Contains("mylib")));
+  for (const CellRef module : *imported)
+    ASSERT_TRUE(zigzag::vortex::abi::publishModule(targetCore, module));
   EXPECT_THAT(stdlib.modules(), testing::Contains("mylib"));
   EXPECT_THAT(stdlib.modules(), testing::Not(testing::Contains("std:decoy")));
 }

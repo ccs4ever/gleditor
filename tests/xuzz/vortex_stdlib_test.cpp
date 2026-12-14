@@ -725,7 +725,9 @@ TEST(VortexStdLibTest, SovereignStoreLibraryRoundtrip) {
   EXPECT_GT(store.opCount(), 0u);
 
   TestHarness h2;
-  EXPECT_TRUE(h2.stdlib.importModuleFromStore(store).has_value());
+  const auto imported = h2.stdlib.importModuleFromStore(store);
+  ASSERT_TRUE(imported.has_value()) << imported.error().message;
+  EXPECT_FALSE(imported->empty());
 }
 
 // A module's operand slot may name the home of the store its arena stands over.
@@ -751,13 +753,21 @@ TEST(VortexStdLibTest, AReferenceToHomeResolvesToTheImportersHome) {
   sourceCore.bindInput(opcode, sourceCore.home());
   ASSERT_TRUE(source.link(module, sourceCore.dims().step,
                           zigzag::DimVector::POS, opcode));
+  // A module is recognised by the symbols that hang from it.
+  const CellRef symbol = source.makeCell("homeref");
+  ASSERT_TRUE(source.link(module, sourceCore.dims().symbols,
+                          zigzag::DimVector::POS, symbol));
 
+  // A library is written beside a genesis of its own, which files the
+  // dimensions its links run along on the library's d.dims rank.
   xanadu::Store library;
-  const auto handles  = referenceHandles(source);
-  const auto promoted = zigzag::promote(
-      library, {}, source, module,
+  const auto libraryGenesis = library.sliceGenesis({});
+  const auto handles        = referenceHandles(source);
+  const auto promoted       = zigzag::promote(
+      library, libraryGenesis, source, module,
       zigzag::PromotionBudget{.maxOps = 1000, .relocatedHandles = handles});
   ASSERT_TRUE(promoted);
+  library.repointCurrentVersion(promoted->version);
   ASSERT_TRUE(library.homeCell()) << "the library files a home of its own";
 
   xanadu::Store importerStore;
@@ -773,9 +783,10 @@ TEST(VortexStdLibTest, AReferenceToHomeResolvesToTheImportersHome) {
       << "the two stores must not share a home by accident";
   const auto imported = importerLib.importModuleFromStore(library);
   ASSERT_TRUE(imported);
+  ASSERT_EQ(imported->size(), 1U);
 
   std::vector<CellRef> named;
-  for (const auto &edge : importer.dimensionsOf(*imported))
+  for (const auto &edge : importer.dimensionsOf(imported->front()))
     if (edge.pos != noCell) {
       for (const auto &inner : importer.dimensionsOf(edge.pos))
         for (const CellRef slot : {inner.pos, inner.neg})
