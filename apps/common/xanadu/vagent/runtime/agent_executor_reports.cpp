@@ -24,19 +24,13 @@ bool isPrincipalToken(std::string_view principal) {
 }
 
 void recordVerifiedLocked(
-    std::map<std::pair<std::string, std::string>,
-             std::pair<std::uint64_t, std::uint64_t>> &highestVerified,
-    const std::pair<std::string, std::string> &source,
+    std::map<std::tuple<std::string, std::string, std::uint64_t>, std::uint64_t>
+        &highestVerified,
+    const std::string &pid, const std::string &principal,
     std::uint64_t incarnation, std::uint64_t sequence) {
-  auto [it, fresh] = highestVerified.try_emplace(source, incarnation, sequence);
-  if (fresh) return;
-  auto &[inc, maxSeq] = it->second;
-  if (incarnation > inc) {
-    inc    = incarnation;
-    maxSeq = sequence;
-  } else if (incarnation == inc) {
-    maxSeq = std::max(maxSeq, sequence);
-  }
+  auto [it, fresh] =
+      highestVerified.try_emplace({pid, principal, incarnation}, sequence);
+  if (!fresh) it->second = std::max(it->second, sequence);
 }
 
 } // namespace
@@ -58,9 +52,8 @@ AgentExecutor *AgentExecutor::noteVerifiedSequence(
     const identity::ActorPid &target, std::string_view principal,
     std::uint64_t incarnation, std::uint64_t sequence) {
   const std::lock_guard lock(ingress_->mutex);
-  recordVerifiedLocked(ingress_->highestVerified,
-                       {pidKey(target), std::string(principal)}, incarnation,
-                       sequence);
+  recordVerifiedLocked(ingress_->highestVerified, pidKey(target),
+                       std::string(principal), incarnation, sequence);
   return this;
 }
 
@@ -128,8 +121,8 @@ AgentExecutor::submitDeviceReport(const identity::ActorPid &target,
   if (report.incarnation > *boundIncarnation)
     return failReport(EpistemicRefusal::UnboundIncarnation);
 
-  recordVerifiedLocked(ingress_->highestVerified, source, report.incarnation,
-                       report.sequence);
+  recordVerifiedLocked(ingress_->highestVerified, pid, report.principal,
+                       report.incarnation, report.sequence);
 
   const auto vocabIt = ingress_->reportVocabularies.find(pid);
   const ReportVocabularyEntry *entry =
@@ -147,8 +140,23 @@ AgentExecutor::submitDeviceReport(const identity::ActorPid &target,
     }
   }
 
+  // SEC-3: enforce strict pending caps — at most 1 in-flight report per
+  // (pid, principal) and at most `kMaxPendingDeviceReports` per actor,
+  // separate from operator `healthPending`.
+  if (const auto byIt = ingress_->pendingReportsBy.find(source);
+      byIt != ingress_->pendingReportsBy.end() && byIt->second >= 1) {
+    return failReport(EpistemicRefusal::ReportRateLimited);
+  }
+  if (const auto actIt = ingress_->pendingReports.find(pid);
+      actIt != ingress_->pendingReports.end() &&
+      actIt->second >= Ingress::kMaxPendingDeviceReports) {
+    return failReport(EpistemicRefusal::IngressBackpressure);
+  }
+
   ingress_->log(source, settings_.epistemic.outcomeLog, report.incarnation, key,
                 {IngestOutcome::Kind::Pending});
+  ++ingress_->pendingReports[pid];
+  ++ingress_->pendingReportsBy[source];
 
   QueuedDeviceReport queued;
   queued.principal   = report.principal;
@@ -297,15 +305,19 @@ void AgentExecutor::finishDeviceReport(const identity::ActorPid &target,
   {
     const std::lock_guard lock(ingress_->mutex);
     wallSync = ingress_->wallSynchronised;
+    ingress_->releaseReport(pid, report.principal);
     // Logged, never charged or counted (design 6.1, 6.2).
     ingress_->log(source, settings_.epistemic.outcomeLog, report.incarnation,
                   reportOutcomeKey(report.sequence), outcome);
-    if (outcome.kind == IngestOutcome::Kind::Committed) {
+    // SEC-3: update S-11 rate-limit stamp on NoChange as well as Committed so
+    // NoChange floods cannot bypass the interval.
+    if (outcome.kind == IngestOutcome::Kind::Committed ||
+        outcome.kind == IngestOutcome::Kind::NoChange) {
       ingress_->lastReportCommit[source] = steadyNow();
-      if (isolatingFail) {
-        ingress_->latched.insert(source);
-        livenessLatchedLocked(pid, report.principal);
-      }
+    }
+    if (outcome.kind == IngestOutcome::Kind::Committed && isolatingFail) {
+      ingress_->latched.insert(source);
+      livenessLatchedLocked(pid, report.principal);
     }
   }
 

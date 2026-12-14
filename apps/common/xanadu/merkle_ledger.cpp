@@ -12,8 +12,10 @@
 #include "torrent.hpp"
 
 #include <algorithm>
+#include <atomic>
 #include <cctype>
 #include <cstring>
+#include <filesystem>
 #include <fstream>
 #include <map>
 #include <optional>
@@ -447,7 +449,7 @@ MerkleLedger MerkleLedger::fromTsv(const std::string_view tsv) {
   MerkleLedger ledger;
   const auto entries = common::tsv::read(tsv);
   if (!entries) {
-    return ledger;
+    throw std::runtime_error("identity ledger TSV: malformed or truncated");
   }
   const auto version = std::ranges::find(*entries, std::string_view("version"),
                                          &common::tsv::Entry::key);
@@ -535,17 +537,48 @@ MerkleLedger MerkleLedger::fromTsv(const std::string_view tsv) {
     }
   }
   append();
+  if (const auto expectedRoot = std::ranges::find(
+          *entries, std::string_view("root"), &common::tsv::Entry::key);
+      expectedRoot != entries->end() &&
+      expectedRoot->value != ledger.rootHex()) {
+    throw std::runtime_error("identity ledger TSV: root mismatch (expected " +
+                             expectedRoot->value + ", got " + ledger.rootHex() +
+                             ")");
+  }
   return ledger;
 }
 
 bool MerkleLedger::saveToFile(const std::string &path) const {
-  std::ofstream out(path, std::ios::binary);
-  if (!out.is_open()) {
+  static std::atomic<std::uint64_t> tmpSeq{0};
+  const std::filesystem::path target(path);
+  std::filesystem::path tmp = target;
+  tmp +=
+      ".tmp." + std::to_string(tmpSeq.fetch_add(1, std::memory_order_relaxed));
+
+  {
+    std::ofstream out(tmp, std::ios::binary | std::ios::trunc);
+    if (!out.is_open()) {
+      return false;
+    }
+    const std::string tsv = toTsv();
+    out.write(tsv.data(), static_cast<std::streamsize>(tsv.size()));
+    out.flush();
+    out.close();
+    if (!out.good()) {
+      std::error_code ec;
+      std::filesystem::remove(tmp, ec);
+      return false;
+    }
+  }
+
+  std::error_code ec;
+  std::filesystem::rename(tmp, target, ec);
+  if (ec) {
+    std::error_code removeEc;
+    std::filesystem::remove(tmp, removeEc);
     return false;
   }
-  const std::string tsv = toTsv();
-  out.write(tsv.data(), static_cast<std::streamsize>(tsv.size()));
-  return out.good();
+  return true;
 }
 
 std::optional<MerkleLedger>

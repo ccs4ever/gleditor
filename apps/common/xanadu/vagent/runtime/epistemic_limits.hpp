@@ -243,9 +243,10 @@ inline constexpr std::size_t kLivenessCreateBytes     = 3072;
 // Freeze by declaration (I3-3c2, `i3-3-design.md` 5.5).
 /// `vagent.epistemic_freeze_min_readings`: the readings a stream must hold in
 /// its window to be evaluated, so a window with one reading decides nothing.
-/// Eight is two windows' worth of the default history's sampling and enough
-/// that one repeated value is not mistaken for a stuck sensor.
-inline constexpr std::int64_t kDefaultFreezeMinReadings = 8;
+/// Four matches `kDefaultEpistemicHistory` out of the box (single-key streams
+/// need `freeze_min_readings <= history`) while keeping enough readings that
+/// one repeated value is not mistaken for a stuck sensor.
+inline constexpr std::int64_t kDefaultFreezeMinReadings = 4;
 inline constexpr std::int64_t kMinFreezeMinReadings     = 2;
 inline constexpr std::int64_t kMaxFreezeMinReadings     = 4096;
 /// `vagent.epistemic_freeze_majority`: the share of the evaluated streams

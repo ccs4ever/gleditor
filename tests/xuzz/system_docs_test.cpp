@@ -197,7 +197,7 @@ TEST(SystemDocsTest, VagentSettingsSeedWithDesignDefaults) {
       {"vagent.epistemic_health_evidence_reasons", std::int64_t{1}},
       {"vagent.epistemic_health_actions", std::int64_t{4}},
       {"vagent.epistemic_report_interval_ms", std::int64_t{1000}},
-      {"vagent.epistemic_freeze_min_readings", std::int64_t{8}},
+      {"vagent.epistemic_freeze_min_readings", std::int64_t{4}},
       {"vagent.epistemic_freeze_majority", 0.5},
       {"vagent.admission_pause_ms", std::int64_t{30000}},
   };

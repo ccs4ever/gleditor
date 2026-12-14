@@ -209,6 +209,12 @@ struct SignedVerifierStats {
   std::uint64_t cacheHits{};
 };
 
+/// A verified signed message, carrying the delegation certificate's
+/// `notBefore` (Unix seconds) when verified under `DelegatedTrust`.
+struct VerifiedMessage : SignedMessage {
+  std::optional<std::uint64_t> notBefore;
+};
+
 /**
  * @class SignedVerifier
  * @brief Steps 1 to 5 of 3.8, and the host memory they keep: per-peer
@@ -235,7 +241,7 @@ public:
 
   /// Steps 1 to 5 in order, logging only the principal token and the code
   /// name at trace level.
-  [[nodiscard]] std::expected<SignedMessage, EpistemicRefusal>
+  [[nodiscard]] std::expected<VerifiedMessage, EpistemicRefusal>
   verify(std::string_view bytes, const TransportPeer &peer,
          BindingLookup binding, WallReading wall,
          std::chrono::steady_clock::time_point now);
@@ -256,7 +262,8 @@ public:
   /// Step 5: revocation readiness, the signature, delegation, revocation.
   [[nodiscard]] std::expected<void, EpistemicRefusal>
   checkSignature(const SignedMessage &message, const SignerTrust &trust,
-                 WallReading wall);
+                 WallReading wall,
+                 std::optional<std::uint64_t> *notBefore = nullptr);
 
   /**
    * @brief Remember a header for step 4: the host floor of a heartbeat or
@@ -266,7 +273,11 @@ public:
    * Retryable refusal: the same bytes must pass step 4 when they are resent.
    */
   SignedVerifier *noteSettled(const SignedHeader &header);
-  /// Drop what step 4 keeps for @p issuer, when its last binding goes.
+  /// Drop what step 4 keeps for (@p audience, @p issuer), when that actor's
+  /// binding goes.
+  SignedVerifier *forget(std::string_view audience, std::string_view issuer);
+  /// Drop what step 4 keeps for @p issuer across all audiences, when its last
+  /// binding goes.
   SignedVerifier *forget(std::string_view issuer);
 
   /// Called once per issuer, at its first `KeyRevoked`, with the principal

@@ -920,6 +920,14 @@ bool AgentExecutor::prepare(State &state, WorkerContext &context,
                 healthBound(ep.healthReasons, ep.healthDeviceReasons,
                             ep.healthEvidenceReasons, ep.healthActions)) +
                 kProfileBaseCells);
+      if (const auto &ep = settings_.epistemic;
+          ep.freezeMinReadings > static_cast<std::int64_t>(ep.history))
+        GLEDITOR_LOG_WARN(
+            kLog,
+            "epistemic freeze_min_readings ({}) exceeds epistemic_history "
+            "({}): single-key streams cannot accumulate enough retained "
+            "readings to be evaluated by freeze_check",
+            ep.freezeMinReadings, ep.history);
     }
     // Neither the oracle nor a cut callback is ever set for an agent, so the
     // Dewey path would only be copied into every choice point (P12).
@@ -1778,6 +1786,17 @@ AgentExecutor::TurnOutcome AgentExecutor::deliverHost(State &state,
       armRebase(spec, *event.clockTurn->rebase);
     if (event.clockTurn && event.clockTurn->freezeCheck)
       armFreezeCheck(spec, inspectedTurn);
+    const auto revertLivenessSilent = [&]() {
+      if (!event.clockTurn || event.clockTurn->livenessSilent.empty()) return;
+      const auto pid = pidKey(state.pid);
+      const std::lock_guard lock(ingress_->mutex);
+      for (const auto &principal : event.clockTurn->livenessSilent) {
+        if (const auto it = ingress_->live.find({pid, principal});
+            it != ingress_->live.end()) {
+          it->second.silent = false;
+        }
+      }
+    };
     // Slots are never reused, so past the allowance only a checkpoint and
     // resume helps; no epistemic turn runs, rather than fail mid-turn.
     if (context.arena.cellCount() >= settings_.epistemic.arenaSlots) {
@@ -1788,6 +1807,7 @@ AgentExecutor::TurnOutcome AgentExecutor::deliverHost(State &state,
         finishSourceChange(state, *event.sourceChange, *exhausted.result);
       if (event.health)
         finishHealthItem(state.pid, *event.health, *exhausted.result);
+      revertLivenessSilent();
       return exhausted;
     }
     auto outcome = runTurn(state, cursor, grant, context, spec);
@@ -1803,6 +1823,8 @@ AgentExecutor::TurnOutcome AgentExecutor::deliverHost(State &state,
       finishIngest(state, *event.ingest, code);
     }
     if (event.health) finishHealthItem(state.pid, *event.health, code);
+    if (!outcome.committed || code != kTurnResultCommitted)
+      revertLivenessSilent();
     if (event.clockTurn && event.clockTurn->first &&
         code == kTurnResultCommitted && state.context)
       rearmFromArena(state);
@@ -2040,6 +2062,17 @@ void AgentExecutor::finishSourceChange(State &state, const SourceChange &change,
       revoked.push_back(std::get<2>(key));
   for (const auto &predicate : revoked)
     ingress_->unbind(pid, change.principal, predicate);
+  if (ingress_->bound(pid, change.principal)) {
+    const auto &src = ingress_->live[{pid, change.principal}];
+    if (!src.silent) {
+      const auto from = src.lastFresh.value_or(
+          src.arenaStamp
+              ? LivenessTime(std::chrono::duration_cast<LivenessTime::duration>(
+                    std::chrono::duration<double>(*src.arenaStamp)))
+              : steadyNow());
+      armProfileLocked(pid, change.principal, from, false);
+    }
+  }
 }
 
 void AgentExecutor::dropHostEvents(State &state) {
@@ -3871,11 +3904,23 @@ AgentExecutor *AgentExecutor::unbindSource(const identity::ActorPid &target,
                                            std::string_view predicate) {
   // Deliberately not gated: revocation must always succeed. It takes the
   // ingress mutex, so it is ordered against the gate and posts nothing.
+  const auto pid = pidKey(target);
+  const std::string who(principal);
   const std::lock_guard lock(ingress_->mutex);
-  ingress_->unbind(pidKey(target), std::string(principal),
-                   std::string(predicate));
-  if (!ingress_->bound(pidKey(target), std::string(principal)))
-    ingress_->live.erase({pidKey(target), std::string(principal)});
+  ingress_->unbind(pid, who, std::string(predicate));
+  if (!ingress_->bound(pid, who)) {
+    ingress_->live.erase({pid, who});
+  } else {
+    const auto &src = ingress_->live[{pid, who}];
+    if (!src.silent) {
+      const auto from = src.lastFresh.value_or(
+          src.arenaStamp
+              ? LivenessTime(std::chrono::duration_cast<LivenessTime::duration>(
+                    std::chrono::duration<double>(*src.arenaStamp)))
+              : steadyNow());
+      armProfileLocked(pid, who, from, false);
+    }
+  }
   return this;
 }
 
@@ -3947,11 +3992,11 @@ AgentExecutor::observe(const identity::ActorPid &target,
   };
   // Before anything is mapped or queued: a jump found here invalidates the
   // adapter's mappings before this reading uses one (design 4.5).
-  const auto reading = [&] {
+  const auto [reading, readingGen] = [&] {
     const std::lock_guard lock(ingress_->mutex);
     const auto taken = readClockLocked();
-    checkClockLocked(taken);
-    return taken;
+    const auto gen   = checkClockLocked(taken);
+    return std::pair{taken, gen};
   }();
   // Nothing is stored for a malformed identity or an unbound source: the
   // caller has its answer in the return value, and the log keeps only what
@@ -4170,9 +4215,10 @@ AgentExecutor::observe(const identity::ActorPid &target,
       return std::unexpected(EpistemicRefusal::InvalidObservation);
     }
   PostBox::Item item;
-  item.pid         = target;
-  item.reading     = clockRecord(reading);
-  item.observation = std::move(r);
+  item.pid               = target;
+  item.reading           = clockRecord(reading);
+  item.readingGeneration = readingGen;
+  item.observation       = std::move(r);
   item.ingest = IngestKey{o.principal, o.incarnation,  o.eventId, o.predicate,
                           o.relayedBy, receivedSteady, o.sequence};
   swapPoint(SwapPoint::BetweenObserveSections, target);
@@ -4661,8 +4707,10 @@ void AgentExecutor::drainPosted() {
         // Revoked, expired or superseded while queued: the binding no longer
         // authorizes it. These are the host's doing, never charged.
         std::optional<std::string> refused;
+        bool staleReading = false;
         {
           const std::lock_guard lock(ingress_->mutex);
+          staleReading = item.readingGeneration < ingress_->clockGeneration;
           const auto binding =
               ingress_->bindings.find({pidKey(item.pid), item.ingest->principal,
                                        item.ingest->predicate});
@@ -4675,6 +4723,7 @@ void AgentExecutor::drainPosted() {
                     ? EpistemicRefusal::StaleIncarnation
                     : EpistemicRefusal::UnboundIncarnation));
         }
+        if (staleReading) item.reading.reset();
         if (refused) {
           GLEDITOR_LOG_DEBUG(kIngressLog, "queued ingestion refused: {}",
                              *refused);

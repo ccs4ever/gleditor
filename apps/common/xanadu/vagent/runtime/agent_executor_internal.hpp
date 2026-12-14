@@ -96,6 +96,9 @@ struct ClockTurn {
   bool first{false};
   /// Declaration id when this control turn carries `$turn.freeze_check`.
   std::optional<std::uint64_t> freezeCheck;
+  /// Principals optimistically marked `silent = true` when this liveness turn
+  /// was posted; reverted if the turn does not commit (SENS-7).
+  std::vector<std::string> livenessSilent;
 };
 
 struct AgentExecutor::Flight {
@@ -231,8 +234,11 @@ struct AgentExecutor::PostBox {
     std::optional<QueuedDeviceReport> deviceReport;
     std::optional<ClockTurn> clockTurn;
     /// The host's clocks when an observation was queued: its turn's second
-    /// detector of a jump (design 4.4).
+    /// detector of a jump (design 4.4), tagged with the host clock generation
+    /// at submission so a reading queued before a jump never overwrites the
+    /// newer segment when steady did not advance between them.
     std::optional<WireRecord> reading;
+    std::uint64_t readingGeneration{0};
     std::int64_t effect{};
     EffectResult result;
   };
@@ -408,10 +414,18 @@ struct AgentExecutor::Ingress {
   /// Steady time of the last committed sensor health report per source
   /// (S-11 rate limit), kept on upgrade.
   std::map<SourceKey, zigzag::vortex::mesh::ActorTime> lastReportCommit;
-  /// Monotonic highest verified sequence per (pid, principal) for its newest
-  /// incarnation: `(incarnation, sequence)`, snapshotted by operator
-  /// `Clear {code, origin: device}` (A20, S-2) to raise `report_floor`.
-  std::map<SourceKey, std::pair<std::uint64_t, std::uint64_t>> highestVerified;
+  /// Pending device health reports per actor and per source (SEC-3): at most
+  /// 1 in-flight per (pid, principal) and at most `kMaxPendingDeviceReports`
+  /// per actor, separate from operator `healthPending`.
+  static constexpr std::size_t kMaxPendingDeviceReports = 16;
+  std::map<std::string, std::size_t> pendingReports;
+  std::map<SourceKey, std::size_t> pendingReportsBy;
+  using IncarnationKey = std::tuple<std::string, std::string, std::uint64_t>;
+  /// Monotonic highest verified sequence per `(pid, principal, incarnation)`
+  /// (SEC-1/ML-6), snapshotted by operator `Clear {code, origin: device}`
+  /// (A20, S-2) only for the source's current live bound incarnation to raise
+  /// `report_floor`.
+  std::map<IncarnationKey, std::uint64_t> highestVerified;
   /// The reset floor per source: the in-flight snapshot a reset decides on.
   std::map<SourceKey, ResetMark> resetMarks;
   /// Readings in flight per (pid, principal) and predicate, a bounded
@@ -670,6 +684,15 @@ struct AgentExecutor::Ingress {
     down(queuedBy, SourceKey{pid, principal});
     if (relay) down(queuedVia, SourceKey{pid, *relay});
   }
+  /// Release one queued device health report's pending slots (SEC-3).
+  void releaseReport(const std::string &pid, const std::string &principal) {
+    const auto down = [](auto &map, const auto &key) {
+      if (const auto it = map.find(key); it != map.end() && --it->second == 0)
+        map.erase(it);
+    };
+    down(pendingReports, pid);
+    down(pendingReportsBy, SourceKey{pid, principal});
+  }
   /// Unbind one (principal, predicate), keeping its alias while another
   /// binding of the same principal still routes by it.
   void unbind(const std::string &pid, const std::string &principal,
@@ -678,13 +701,13 @@ struct AgentExecutor::Ingress {
     if (found == bindings.end()) return;
     const auto alias = found->second.alias;
     bindings.erase(found);
-    // The last binding takes the source's deadlines with it; a predicate's
-    // stream data deadline goes with its predicate (any active unfreeze timer
-    // stays until expiry while the source remains bound on another predicate).
+    // A predicate's stream data deadline goes with its predicate, and the
+    // heartbeat deadline goes with the last binding; active unfreeze timers
+    // stay until expiry so a frozen stream is never stranded (SENS-7).
+    liveHeap.remove({pid, principal, LivenessKey::Kind::Data, predicate, 0});
     if (!bound(pid, principal))
-      liveHeap.removeSource(pid, principal);
-    else
-      liveHeap.remove({pid, principal, LivenessKey::Kind::Data, predicate, 0});
+      liveHeap.remove(
+          {pid, principal, LivenessKey::Kind::Heartbeat, std::nullopt, 0});
     const bool stillUsed = std::ranges::any_of(bindings, [&](const auto &b) {
       return std::get<0>(b.first) == pid && std::get<1>(b.first) == principal &&
              b.second.alias == alias;
@@ -717,7 +740,11 @@ struct AgentExecutor::Ingress {
     healthGrants.erase(pid);
     reportVocabularies.erase(pid);
     std::erase_if(lastReportCommit, mine);
-    std::erase_if(highestVerified, mine);
+    pendingReports.erase(pid);
+    std::erase_if(pendingReportsBy, mine);
+    std::erase_if(highestVerified, [&](const auto &entry) {
+      return std::get<0>(entry.first) == pid;
+    });
     std::erase_if(resetMarks, mine);
     std::erase_if(refusedWhileFaulted, mine);
     std::erase_if(latched,

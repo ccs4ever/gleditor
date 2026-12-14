@@ -269,7 +269,8 @@ bool runLineageFile(std::string_view path, const std::vector<SendSpec> &sends,
       [&](std::string_view destination, const ActorMessage &message) -> bool {
         if (destination != node) return false;
         return runtime
-            .receive(identity, message, std::chrono::steady_clock::now(),
+            .receive(identity, message,
+                     xanadu::vagent::runtime::AgentClock::system().steady(),
                      std::chrono::system_clock::now())
             .has_value();
       });

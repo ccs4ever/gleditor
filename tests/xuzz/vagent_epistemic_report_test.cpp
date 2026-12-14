@@ -921,15 +921,21 @@ TEST_F(VagentEpistemicReport, ReportRateLimitRetryableBurstAndZeroDisables) {
             IngestOutcome::Kind::Committed);
   EXPECT_EQ(a.health(principal)->state, HealthState::Nominal);
 
-  // Burst-queued 2nd report: both pass submission before pump, then the 2nd is
-  // rate-limited at delivery and NOT settled at step 4.
+  // Burst-queued 2nd report: SEC-3 caps per-source in-flight reports at 1, so
+  // the 2nd is refused immediately at submission with ReportRateLimited
+  // (Retryable) and NOT settled at step 4.
   a.advanceMs(1100);
   const auto raise3 =
       signReport(a, device, 3, ReportAction::Raise, "temp_high");
   const auto clear4 =
       signReport(a, device, 4, ReportAction::Clear, "temp_high");
   ASSERT_TRUE(ingest(a, *adapter, raise3, std::nullopt, /*pump=*/false));
-  ASSERT_TRUE(ingest(a, *adapter, clear4, std::nullopt, /*pump=*/false));
+  {
+    const auto burst =
+        ingest(a, *adapter, clear4, std::nullopt, /*pump=*/false);
+    ASSERT_FALSE(burst);
+    EXPECT_EQ(burst.error(), EpistemicRefusal::ReportRateLimited);
+  }
   a.host->pump();
   EXPECT_EQ(a.executor().reportOutcome(a.pid, principal, 1, 3)->kind,
             IngestOutcome::Kind::Committed);
@@ -1342,6 +1348,197 @@ TEST_F(VagentEpistemicReport, OperatorClearByOriginRules) {
       IngestOutcome::Kind::NoChange);
   ASSERT_EQ(a.health(principal)->reasons.size(), 1U);
   EXPECT_EQ(a.health(principal)->reasons[0].origin, kReasonOriginEvidence);
+}
+
+// --- M2 Review Regressions: SEC-1/SENS-2/ML-6, SEC-2, SEC-3 ----------------
+
+TEST_F(VagentEpistemicReport,
+       SpoofedUnboundHighIncarnationDoesNotPoisonSeenReportFloorOrSilence) {
+  bindDevice(a, *adapter, principal, /*heartbeatMs=*/1000);
+
+  // Establish inc 1 baseline (seq 10 obs, seq 11 raise).
+  ASSERT_TRUE(ingest(a, *adapter, signObservation(a, device, 10, 1.0, 1)));
+  ASSERT_TRUE(ingest(a, *adapter,
+                     signReport(a, device, 11, ReportAction::Raise, "temp_high",
+                                std::nullopt, 1)));
+  ASSERT_EQ(a.health(principal)->state, HealthState::Degraded);
+
+  // Let the source go SILENT.
+  a.passMs(3500);
+  ASSERT_TRUE(a.health(principal)->silent);
+
+  // Spoofed unbound high-incarnation heartbeat, report, and observation.
+  const std::int64_t hugeInc = (std::int64_t{1} << 62) - 1;
+  {
+    const auto r = ingest(a, *adapter, signHeartbeat(a, device, 999, hugeInc));
+    ASSERT_FALSE(r);
+    EXPECT_EQ(r.error(), EpistemicRefusal::UnboundIncarnation);
+  }
+  {
+    const auto r = ingest(a, *adapter,
+                          signReport(a, device, 888, ReportAction::Raise,
+                                     "temp_high", std::nullopt, 2));
+    ASSERT_FALSE(r);
+    EXPECT_EQ(r.error(), EpistemicRefusal::UnboundIncarnation);
+  }
+  {
+    const auto r = ingest(a, *adapter, signObservation(a, device, 777, 2.0, 2));
+    ASSERT_FALSE(r);
+    EXPECT_EQ(r.error(), EpistemicRefusal::UnboundIncarnation);
+  }
+
+  // SILENT was NOT revived by any spoofed unbound-incarnation message.
+  EXPECT_TRUE(a.health(principal)->silent);
+
+  // Step-4 `seen` was NOT poisoned: legitimate inc 1 seq 12 still commits and
+  // revives SILENT.
+  ASSERT_TRUE(ingest(a, *adapter, signObservation(a, device, 12, 3.0, 1)));
+  EXPECT_FALSE(a.health(principal)->silent);
+
+  // `highestVerified` was NOT poisoned by 777/888/999: operator Clear sets
+  // `report_floor` to 12.
+  const auto tok = grantAll(a, principal);
+  ASSERT_EQ(
+      runOpAction(a, tok, principal, Clear{"temp_high", ClearOrigin::Device})
+          ->kind,
+      IngestOutcome::Kind::Committed);
+  EXPECT_EQ(a.health(principal)->reportFloor, 12U);
+
+  // ML-6: Incarnation advance does NOT carry inc 1's highestVerified (12) into
+  // inc 2's report_floor.
+  bindDevice(a, *adapter, principal, /*heartbeatMs=*/1000, std::nullopt,
+             /*incarnation=*/2);
+  a.advanceMs(1100);
+  ASSERT_TRUE(ingest(a, *adapter,
+                     signReport(a, device, 1, ReportAction::Raise, "temp_high",
+                                std::nullopt, 2)));
+  ASSERT_EQ(
+      runOpAction(a, tok, principal, Clear{"temp_high", ClearOrigin::Device})
+          ->kind,
+      IngestOutcome::Kind::Committed);
+  EXPECT_EQ(a.health(principal)->reportFloor, 1U);
+}
+
+TEST_F(VagentEpistemicReport,
+       StaleIncarnationHeartbeatAndStaleOrInvalidCodeReportDoNotReviveSilent) {
+  bindDevice(a, *adapter, principal, /*heartbeatMs=*/1000, std::nullopt,
+             /*incarnation=*/2);
+  ASSERT_TRUE(ingest(a, *adapter, signObservation(a, device, 1, 1.0, 2)));
+  ASSERT_FALSE(a.health(principal)->silent);
+
+  a.passMs(3500);
+  ASSERT_TRUE(a.health(principal)->silent);
+
+  // Stale-incarnation heartbeat -> StaleIncarnation, stays SILENT.
+  {
+    const auto r = ingest(a, *adapter, signHeartbeat(a, device, 2, 1));
+    ASSERT_FALSE(r);
+    EXPECT_EQ(r.error(), EpistemicRefusal::StaleIncarnation);
+    EXPECT_TRUE(a.health(principal)->silent);
+  }
+  // Stale-incarnation health report -> StaleIncarnation, stays SILENT.
+  {
+    const auto r = ingest(a, *adapter,
+                          signReport(a, device, 3, ReportAction::Raise,
+                                     "temp_high", std::nullopt, 1));
+    ASSERT_FALSE(r);
+    EXPECT_EQ(r.error(), EpistemicRefusal::StaleIncarnation);
+    EXPECT_TRUE(a.health(principal)->silent);
+  }
+  // Current-incarnation health report with unknown code -> InvalidHealthCode,
+  // stays SILENT.
+  {
+    const auto r = ingest(a, *adapter,
+                          signReport(a, device, 4, ReportAction::Raise,
+                                     "bogus_code", std::nullopt, 2));
+    ASSERT_FALSE(r);
+    EXPECT_EQ(r.error(), EpistemicRefusal::InvalidHealthCode);
+    EXPECT_TRUE(a.health(principal)->silent);
+  }
+
+  // Valid current-incarnation heartbeat revives SILENT.
+  ASSERT_TRUE(ingest(a, *adapter, signHeartbeat(a, device, 5, 2)));
+  EXPECT_FALSE(a.health(principal)->silent);
+}
+
+TEST_F(VagentEpistemicReport,
+       ReportInFlightPerSourceAndActorCapsAndNoChangeThrottledAndSettled) {
+  AgentSettings settings;
+  settings.epistemic.maxSources = 128;
+  settings.epistemic.cells      = 256 * 1024;
+  restart(settings);
+  bindDevice(a, *adapter, principal);
+
+  // 1) Per-source max 1 in-flight report -> ReportRateLimited.
+  ASSERT_TRUE(ingest(a, *adapter,
+                     signReport(a, device, 1, ReportAction::Raise, "temp_high"),
+                     std::nullopt, /*pump=*/false));
+  {
+    const auto second = ingest(
+        a, *adapter, signReport(a, device, 2, ReportAction::Clear, "temp_high"),
+        std::nullopt, /*pump=*/false);
+    ASSERT_FALSE(second);
+    EXPECT_EQ(second.error(), EpistemicRefusal::ReportRateLimited);
+  }
+  a.host->pump();
+  ASSERT_EQ(a.executor().reportOutcome(a.pid, principal, 1, 1)->kind,
+            IngestOutcome::Kind::Committed);
+  // Clear so principal returns to nominal.
+  a.advanceMs(1100);
+  ASSERT_TRUE(ingest(
+      a, *adapter, signReport(a, device, 3, ReportAction::Clear, "temp_high")));
+
+  // 2) Actor-wide pending cap (16) -> 17th distinct device gets
+  // IngressBackpressure.
+  std::vector<id::StandardCryptoEngine> swarm;
+  swarm.reserve(17);
+  for (int i = 0; i < 17; ++i) {
+    swarm.push_back(newKey());
+    bindDevice(a, *adapter, issuerOf(swarm.back().publicKey()), std::nullopt,
+               std::nullopt, 1, "swarm:" + std::to_string(i));
+  }
+  for (int i = 0; i < 16; ++i) {
+    const auto r =
+        ingest(a, *adapter,
+               signReport(a, swarm[i], 1, ReportAction::Raise, "temp_high"),
+               std::nullopt, /*pump=*/false);
+    ASSERT_TRUE(r) << "device " << i << ": " << epistemicRefusalName(r.error());
+  }
+  {
+    const auto overflow =
+        ingest(a, *adapter,
+               signReport(a, swarm[16], 1, ReportAction::Raise, "temp_high"),
+               std::nullopt, /*pump=*/false);
+    ASSERT_FALSE(overflow);
+    EXPECT_EQ(overflow.error(), EpistemicRefusal::IngressBackpressure);
+  }
+  a.host->pump();
+
+  // 3) NoChange report is settled at step 4 (exact replay refused) AND updates
+  // S-11 rate-limit stamp (immediate next NoChange refused ReportRateLimited).
+  a.advanceMs(1100);
+  const auto noop50 =
+      signReport(a, device, 50, ReportAction::Clear, "temp_high");
+  ASSERT_TRUE(ingest(a, *adapter, noop50));
+  EXPECT_EQ(a.executor().reportOutcome(a.pid, principal, 1, 50)->kind,
+            IngestOutcome::Kind::NoChange);
+  {
+    const auto replay = ingest(a, *adapter, noop50);
+    ASSERT_FALSE(replay);
+    EXPECT_EQ(replay.error(), EpistemicRefusal::StaleSequence);
+  }
+  a.advanceMs(100);
+  const auto noop51 =
+      signReport(a, device, 51, ReportAction::Clear, "temp_high");
+  {
+    const auto throttled = ingest(a, *adapter, noop51);
+    ASSERT_FALSE(throttled);
+    EXPECT_EQ(throttled.error(), EpistemicRefusal::ReportRateLimited);
+  }
+  a.advanceMs(1100);
+  ASSERT_TRUE(ingest(a, *adapter, noop51));
+  EXPECT_EQ(a.executor().reportOutcome(a.pid, principal, 1, 51)->kind,
+            IngestOutcome::Kind::NoChange);
 }
 
 } // namespace

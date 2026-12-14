@@ -1070,4 +1070,20 @@ TEST(VagentEpistemicLineageSettings, SystemSteadyClockUsesBoottimeOnLinux) {
 #endif
 }
 
+// --- M2 Review Regression: SENS-5 ------------------------------------------
+
+TEST_F(VagentEpistemicLineage, ZeroSteadyAdvanceWallJumpRecordsNewSegment) {
+  bindBoth(a, *adapter);
+  const auto before = a.segments();
+  ASSERT_EQ(before.size(), 1U);
+  // Step wall by 30 s with ZERO steady advance (`s == lastAs`) (SENS-5).
+  a.sim.suspend(30 * kNanosPerSecond);
+  a.host->pump();
+  const auto after = a.segments();
+  ASSERT_EQ(after.size(), 2U);
+  EXPECT_DOUBLE_EQ(after[1].anchorSteady, before[0].anchorSteady);
+  ASSERT_TRUE(after[1].wall.has_value());
+  EXPECT_NEAR(*after[1].wall - after[1].anchorSteady, a.sim.offset(), 1e-6);
+}
+
 } // namespace

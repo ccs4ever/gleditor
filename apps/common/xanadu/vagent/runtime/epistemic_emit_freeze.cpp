@@ -71,15 +71,26 @@ void Gen::emitRtFreezeCheck() {
     place(no);
   };
 
-  std::vector<std::pair<std::string, std::vector<std::size_t>>> contPreds;
+  struct ContPred {
+    std::string name;
+    CellRef cell{};
+    std::size_t nkeys{0};
+    std::vector<std::size_t> slots;
+  };
+  std::vector<ContPred> contPreds;
   for (const auto &[name, info] : preds_) {
     if (!info.arbitrated) continue;
     auto slots = floatArgSlots(info.argTys, info.nkeys);
-    if (!slots.empty()) contPreds.emplace_back(name, std::move(slots));
+    if (!slots.empty())
+      contPreds.push_back({name, info.cell, info.nkeys, std::move(slots)});
   }
   if (contPreds.empty()) {
     jump(writeOut);
   } else {
+    const bool hasKeyless = std::ranges::any_of(
+        contPreds, [](const ContPred &p) { return p.nkeys == 0; });
+    const bool hasKeyed = std::ranges::any_of(
+        contPreds, [](const ContPred &p) { return p.nkeys > 0; });
     // `$turn.freeze_check` fields arrive in fixed host order (predicate,
     // window_start, window_end, min_readings, majority, instance, streams).
     {
@@ -95,12 +106,18 @@ void Gen::emitRtFreezeCheck() {
       }
     }
 
+    const CellRef predCell    = hasKeyed ? reg() : CellRef{};
+    const CellRef predKeyed   = (hasKeyless && hasKeyed) ? reg() : CellRef{};
     const CellRef matchedPred = newLabel();
     for (std::size_t i = 0; i < contPreds.size(); ++i) {
       const CellRef tryNext = newLabel();
-      emit(OpcodeKind::Eq, "", {D(pred), S(cStr(contPreds[i].first))}, {eq});
+      emit(OpcodeKind::Eq, "", {D(pred), S(cStr(contPreds[i].name))}, {eq});
       requireTrue(eq, tryNext);
       movC(predIdx, cInt(static_cast<std::int64_t>(i)));
+      if (hasKeyed && contPreds[i].nkeys > 0)
+        loadRef(predCell, contPreds[i].cell);
+      if (hasKeyless && hasKeyed)
+        movC(predKeyed, contPreds[i].nkeys > 0 ? true_ : false_);
       jump(matchedPred);
       place(tryNext);
     }
@@ -111,13 +128,17 @@ void Gen::emitRtFreezeCheck() {
                   itemUntil = reg(), prof = reg(), same = reg(), vc = reg(),
                   flag = reg(), profInc = reg(), profReset = reg(),
                   srec = reg(), stream = reg();
-    const CellRef v = reg(), count = reg(), hasFirst = reg(), minSteady = reg(),
+    const CellRef v     = hasKeyless ? reg() : CellRef{};
+    const CellRef cl    = hasKeyed ? reg() : CellRef{},
+                  sp    = hasKeyed ? reg() : CellRef{},
+                  r     = hasKeyed ? reg() : CellRef{};
+    const CellRef count = reg(), hasFirst = reg(), minSteady = reg(),
                   moved = reg(), recTuple = reg(), recSteady = reg(),
                   recOk = reg(), tf = reg(), val = reg(), isEarlier = reg(),
-                  diff   = reg();
+                  diff = reg(), streamEval = reg(), streamFrozen = reg();
     std::size_t maxSlots = 0;
-    for (const auto &[name, slots] : contPreds)
-      maxSlots = std::max(maxSlots, slots.size());
+    for (const auto &cp : contPreds)
+      maxSlots = std::max(maxSlots, cp.slots.size());
     std::vector<CellRef> firstVals, minVals, maxVals;
     firstVals.reserve(maxSlots);
     minVals.reserve(maxSlots);
@@ -127,10 +148,17 @@ void Gen::emitRtFreezeCheck() {
       minVals.push_back(reg());
       maxVals.push_back(reg());
     }
-    const CellRef subFindProf = newLabel(), subMatchRec = newLabel();
+    const CellRef subFindProf       = newLabel();
+    const CellRef subMatchFromClone = hasKeyless ? newLabel() : CellRef{};
+    const CellRef subMatchFromRec   = hasKeyed ? newLabel() : CellRef{};
+    const CellRef subAccumRec       = newLabel();
+    const CellRef subCheckMoved     = newLabel();
 
     // -- Pass 1: single-pass evaluation per excited stream using the exact
     //    identity max_i |v_i - v_0| = max(max_i v_i - v_0, v_0 - min_i v_i).
+    //    Keyless predicates walk `prof + d.clone`; keyed predicates walk
+    //    `predCell + d.clause -> d.source (matching prof) -> d.epistemic`
+    //    so distinct keys are evaluated independently (ML-3).
     const CellRef p1Loop = newLabel(), p1Done = newLabel(), p1Next = newLabel();
     mov(S(sf), S(rd(D(streams), vars)));
     place(p1Loop);
@@ -167,142 +195,97 @@ void Gen::emitRtFreezeCheck() {
     mov(S(stream), S(r0_));
     branchIfZero(stream, p1Next);
 
-    movC(count, zero_);
-    movC(hasFirst, false_);
-    movC(minSteady, zero_);
-    {
+    movC(streamEval, false_);
+    movC(streamFrozen, false_);
+    const CellRef streamDone = newLabel();
+    const CellRef keyedPath = (hasKeyless && hasKeyed) ? newLabel() : CellRef{};
+    if (hasKeyless && hasKeyed) branch(S(predKeyed), keyedPath);
+
+    if (hasKeyless) {
+      movC(count, zero_);
+      movC(hasFirst, false_);
+      movC(minSteady, zero_);
       const CellRef rLoop = newLabel(), rDone = newLabel(), rSkip = newLabel();
       mov(S(v), S(rd(D(prof), clone)));
       place(rLoop);
       branchIfZero(v, rDone);
-      callLabel(subMatchRec);
+      callLabel(subMatchFromClone);
       requireTrue(recOk, rSkip);
-      emit(OpcodeKind::Add, "", {S(count), S(one_)}, {count});
-
-      // Decide once whether this record is the earliest seen so far.
-      const CellRef firstInit = newLabel(), steadyChecked = newLabel();
-      movC(isEarlier, false_);
-      branchIfZero(hasFirst, firstInit);
-      emit(OpcodeKind::Lte, "", {D(recSteady), D(minSteady)}, {isEarlier});
-      requireTrue(isEarlier, steadyChecked);
-      mov(S(minSteady), S(recSteady));
-      jump(steadyChecked);
-      place(firstInit);
-      movC(isEarlier, true_);
-      mov(S(minSteady), S(recSteady));
-      place(steadyChecked);
-
-      // Read every non-key Float slot positionally from `recTuple` and update
-      // first/min/max in one pass.
-      for (std::size_t i = 0; i < contPreds.size(); ++i) {
-        const CellRef otherPred = newLabel();
-        if (contPreds.size() > 1) {
-          emit(OpcodeKind::Eq, "",
-               {S(predIdx), S(cInt(static_cast<std::int64_t>(i)))}, {flag});
-          requireTrue(flag, otherPred);
-        }
-        const auto &slots = contPreds[i].second;
-        mov(S(tf), S(rd(D(recTuple), vars))); // kRecordMarker
-        std::size_t pos = 0;
-        for (std::size_t s = 0; s < slots.size(); ++s) {
-          const auto target    = slots[s];
-          const CellRef noSlot = newLabel();
-          for (; pos <= target; ++pos) {
-            mov(S(tf), S(rd(D(tf), vars)));
-            branchIfZero(tf, noSlot);
-          }
-          mov(S(val), S(rd(D(tf), values)));
-          branchIfZero(val, noSlot);
-          const CellRef seedSlot = newLabel(), slotDone = newLabel(),
-                        chkMin = newLabel(), chkMax = newLabel();
-          branchIfZero(hasFirst, seedSlot);
-          {
-            const CellRef keepFirst = newLabel();
-            requireTrue(isEarlier, keepFirst);
-            mov(S(firstVals[s]), D(val));
-            place(keepFirst);
-          }
-          emit(OpcodeKind::Lt, "", {D(val), S(minVals[s])}, {flag});
-          requireTrue(flag, chkMax);
-          mov(S(minVals[s]), D(val));
-          place(chkMax);
-          emit(OpcodeKind::Gt, "", {D(val), S(maxVals[s])}, {flag});
-          requireTrue(flag, slotDone);
-          mov(S(maxVals[s]), D(val));
-          jump(slotDone);
-          place(seedSlot);
-          mov(S(firstVals[s]), D(val));
-          mov(S(minVals[s]), D(val));
-          mov(S(maxVals[s]), D(val));
-          place(chkMin);
-          place(slotDone);
-          place(noSlot);
-        }
-        if (contPreds.size() > 1) {
-          jump(rSkip);
-          place(otherPred);
-        }
-      }
-      movC(hasFirst, true_);
+      callLabel(subAccumRec);
       place(rSkip);
       mov(S(v), S(rd(D(v), clone)));
       jump(rLoop);
       place(rDone);
+      emit(OpcodeKind::Gte, "", {S(count), D(minReadings)}, {flag});
+      requireTrue(flag, streamDone);
+      movC(streamEval, true_);
+      callLabel(subCheckMoved);
+      branch(S(moved), streamDone);
+      movC(streamFrozen, true_);
+      if (hasKeyed) jump(streamDone);
     }
-    emit(OpcodeKind::Gte, "", {S(count), D(minReadings)}, {flag});
-    requireTrue(flag, p1Next);
-    emit(OpcodeKind::Add, "", {S(evaluated), S(one_)}, {evaluated});
 
-    // Check whether any slot moved at least `min_change` from its first value.
-    movC(moved, false_);
-    {
-      const CellRef movedDone = newLabel();
-      for (std::size_t i = 0; i < contPreds.size(); ++i) {
-        const CellRef otherPred = newLabel();
-        if (contPreds.size() > 1) {
-          emit(OpcodeKind::Eq, "",
-               {S(predIdx), S(cInt(static_cast<std::int64_t>(i)))}, {flag});
-          requireTrue(flag, otherPred);
-        }
-        for (std::size_t s = 0; s < contPreds[i].second.size(); ++s) {
-          const CellRef chkDown = newLabel(), nextSlot = newLabel();
-          emit(OpcodeKind::Sub, "", {S(maxVals[s]), S(firstVals[s])}, {diff});
-          emit(OpcodeKind::Gte, "", {S(diff), D(minCh)}, {flag});
-          requireTrue(flag, chkDown);
-          movC(moved, true_);
-          jump(movedDone);
-          place(chkDown);
-          emit(OpcodeKind::Sub, "", {S(firstVals[s]), S(minVals[s])}, {diff});
-          emit(OpcodeKind::Gte, "", {S(diff), D(minCh)}, {flag});
-          requireTrue(flag, nextSlot);
-          movC(moved, true_);
-          jump(movedDone);
-          place(nextSlot);
-        }
-        if (contPreds.size() > 1) {
-          jump(movedDone);
-          place(otherPred);
-        }
-      }
-      place(movedDone);
+    if (hasKeyed) {
+      if (hasKeyless) place(keyedPath);
+      const CellRef clLoop = newLabel(), clNext = newLabel(),
+                    spLoop = newLabel(), spNext = newLabel(),
+                    kLoop = newLabel(), kDone = newLabel(), kSkip = newLabel();
+      mov(S(cl), S(rd(D(predCell), core_.dims().clause)));
+      place(clLoop);
+      branchIfZero(cl, streamDone);
+      mov(S(sp), S(rd(D(cl), dims_.source)));
+      place(spLoop);
+      branchIfZero(sp, clNext);
+      textEq(D(sp), D(prof), same);
+      requireTrue(same, spNext);
+      movC(count, zero_);
+      movC(hasFirst, false_);
+      movC(minSteady, zero_);
+      mov(S(r), S(rd(D(sp), dims_.epistemic)));
+      place(kLoop);
+      branchIfZero(r, kDone);
+      callLabel(subMatchFromRec);
+      requireTrue(recOk, kSkip);
+      callLabel(subAccumRec);
+      place(kSkip);
+      mov(S(r), S(rd(D(r), dims_.epistemic)));
+      jump(kLoop);
+      place(kDone);
+      emit(OpcodeKind::Gte, "", {S(count), D(minReadings)}, {flag});
+      requireTrue(flag, spNext);
+      movC(streamEval, true_);
+      callLabel(subCheckMoved);
+      branch(S(moved), spNext);
+      movC(streamFrozen, true_);
+      jump(streamDone);
+      place(spNext);
+      mov(S(sp), S(rd(D(sp), dims_.source)));
+      jump(spLoop);
+      place(clNext);
+      mov(S(cl), S(rd(D(cl), core_.dims().clause)));
+      jump(clLoop);
     }
-    branch(S(moved), p1Next);
+
+    place(streamDone);
+    requireTrue(streamEval, p1Next);
+    emit(OpcodeKind::Add, "", {S(evaluated), S(one_)}, {evaluated});
+    requireTrue(streamFrozen, p1Next);
     emit(OpcodeKind::Add, "", {S(candidates), S(one_)}, {candidates});
     putScalar(item, kFreezeFlagged, S(true_));
     place(p1Next);
     jump(p1Loop);
     place(p1Done);
 
-    // -- Majority guard (design 5.5): evaluated >= 2 && candidates >= eval * M.
+    // -- Majority guard (design 5.5): evaluated >= 2 && candidates / eval >= M.
     {
       const CellRef okMaj = newLabel();
-      const CellRef evalF = reg(), candF = reg(), thresh = reg();
+      const CellRef evalF = reg(), candF = reg(), ratio = reg();
       emit(OpcodeKind::Gte, "", {S(evaluated), S(cInt(2))}, {flag});
       requireTrue(flag, okMaj);
       emit(OpcodeKind::Add, "", {S(evaluated), S(cFloat(0.0))}, {evalF});
-      emit(OpcodeKind::Mul, "", {S(evalF), D(majority)}, {thresh});
       emit(OpcodeKind::Add, "", {S(candidates), S(cFloat(0.0))}, {candF});
-      emit(OpcodeKind::Gte, "", {S(candF), S(thresh)}, {flag});
+      emit(OpcodeKind::Div, "", {S(candF), S(evalF)}, {ratio});
+      emit(OpcodeKind::Gte, "", {S(ratio), D(majority)}, {flag});
       requireTrue(flag, okMaj);
       movC(unconfirmed, true_);
       place(okMaj);
@@ -382,22 +365,132 @@ void Gen::emitRtFreezeCheck() {
       ret();
     }
 
-    // Local helper: checks record of clone occurrence `v`; sets `recOk`,
-    // `recTuple`, `recSteady`. Steps positionally from `kObsProfile` along
-    // `kObservationOrder` via a compact counter loop (keeping program scratch
-    // small) and walks the short unordered tail once.
-    place(subMatchRec);
+    // Local helper: accumulates one matched record (`recTuple`, `recSteady`)
+    // into `count`, `minSteady`, `firstVals`, `minVals`, `maxVals`, `hasFirst`.
+    place(subAccumRec);
+    {
+      emit(OpcodeKind::Add, "", {S(count), S(one_)}, {count});
+
+      // Decide once whether this record is strictly earlier than minSteady.
+      const CellRef firstInit = newLabel(), steadyChecked = newLabel();
+      movC(isEarlier, false_);
+      branchIfZero(hasFirst, firstInit);
+      emit(OpcodeKind::Lt, "", {D(recSteady), D(minSteady)}, {isEarlier});
+      requireTrue(isEarlier, steadyChecked);
+      mov(S(minSteady), S(recSteady));
+      jump(steadyChecked);
+      place(firstInit);
+      movC(isEarlier, true_);
+      mov(S(minSteady), S(recSteady));
+      place(steadyChecked);
+
+      // Read every non-key Float slot positionally from `recTuple` and update
+      // first/min/max in one pass.
+      const CellRef slotsDone = newLabel();
+      for (std::size_t i = 0; i < contPreds.size(); ++i) {
+        const CellRef otherPred = newLabel();
+        if (contPreds.size() > 1) {
+          emit(OpcodeKind::Eq, "",
+               {S(predIdx), S(cInt(static_cast<std::int64_t>(i)))}, {flag});
+          requireTrue(flag, otherPred);
+        }
+        const auto &slots = contPreds[i].slots;
+        mov(S(tf), S(rd(D(recTuple), vars))); // kRecordMarker
+        std::size_t pos = 0;
+        for (std::size_t s = 0; s < slots.size(); ++s) {
+          const auto target    = slots[s];
+          const CellRef noSlot = newLabel();
+          for (; pos <= target; ++pos) {
+            mov(S(tf), S(rd(D(tf), vars)));
+            branchIfZero(tf, noSlot);
+          }
+          mov(S(val), S(rd(D(tf), values)));
+          branchIfZero(val, noSlot);
+          const CellRef seedSlot = newLabel(), slotDone = newLabel(),
+                        chkMax = newLabel();
+          branchIfZero(hasFirst, seedSlot);
+          {
+            const CellRef keepFirst = newLabel();
+            requireTrue(isEarlier, keepFirst);
+            mov(S(firstVals[s]), D(val));
+            place(keepFirst);
+          }
+          emit(OpcodeKind::Lt, "", {D(val), S(minVals[s])}, {flag});
+          requireTrue(flag, chkMax);
+          mov(S(minVals[s]), D(val));
+          place(chkMax);
+          emit(OpcodeKind::Gt, "", {D(val), S(maxVals[s])}, {flag});
+          requireTrue(flag, slotDone);
+          mov(S(maxVals[s]), D(val));
+          jump(slotDone);
+          place(seedSlot);
+          mov(S(firstVals[s]), D(val));
+          mov(S(minVals[s]), D(val));
+          mov(S(maxVals[s]), D(val));
+          place(slotDone);
+          place(noSlot);
+        }
+        if (contPreds.size() > 1) {
+          jump(slotsDone);
+          place(otherPred);
+        }
+      }
+      place(slotsDone);
+      movC(hasFirst, true_);
+      ret();
+    }
+
+    // Local helper: checks whether any non-key Float slot of `predIdx` moved
+    // at least `minCh` from its first value; sets `moved`.
+    place(subCheckMoved);
+    {
+      movC(moved, false_);
+      const CellRef movedDone = newLabel();
+      for (std::size_t i = 0; i < contPreds.size(); ++i) {
+        const CellRef otherPred = newLabel();
+        if (contPreds.size() > 1) {
+          emit(OpcodeKind::Eq, "",
+               {S(predIdx), S(cInt(static_cast<std::int64_t>(i)))}, {flag});
+          requireTrue(flag, otherPred);
+        }
+        for (std::size_t s = 0; s < contPreds[i].slots.size(); ++s) {
+          const CellRef chkDown = newLabel(), nextSlot = newLabel();
+          emit(OpcodeKind::Sub, "", {S(maxVals[s]), S(firstVals[s])}, {diff});
+          emit(OpcodeKind::Gte, "", {S(diff), D(minCh)}, {flag});
+          requireTrue(flag, chkDown);
+          movC(moved, true_);
+          jump(movedDone);
+          place(chkDown);
+          emit(OpcodeKind::Sub, "", {S(firstVals[s]), S(minVals[s])}, {diff});
+          emit(OpcodeKind::Gte, "", {S(diff), D(minCh)}, {flag});
+          requireTrue(flag, nextSlot);
+          movC(moved, true_);
+          jump(movedDone);
+          place(nextSlot);
+        }
+        if (contPreds.size() > 1) {
+          jump(movedDone);
+          place(otherPred);
+        }
+      }
+      place(movedDone);
+      ret();
+    }
+
+    // Local helper: checks record from clone occurrence `v`
+    // (`subMatchFromClone`) or directly from `d.epistemic` record `r`
+    // (`subMatchFromRec`); sets `recOk`, `recTuple`, `recSteady`. Steps
+    // positionally from `kObsProfile` along `kObservationOrder` via a compact
+    // counter loop (keeping program scratch small) and walks the short
+    // unordered tail once.
     {
       const CellRef f = reg(), steps = reg(), rVal = reg(), rInst = reg(),
                     rCal = reg(), mFlag = reg();
-      const CellRef fail = newLabel(), subStep = newLabel(),
-                    tailLoop = newLabel(), tailDone = newLabel(),
-                    tailNext = newLabel(), chkInst = newLabel(),
-                    chkCal = newLabel(), zeroEpoch = newLabel(),
-                    calOk = newLabel();
-      movC(recOk, false_);
-      mov(S(f), S(rd(D(v), values, true))); // kObsProfile name cell
-      branchIfZero(f, fail);
+      const CellRef matchBody = newLabel(), fail = newLabel(),
+                    subStep = newLabel(), tailLoop = newLabel(),
+                    tailDone = newLabel(), tailNext = newLabel(),
+                    chkInst = newLabel(), chkCal = newLabel(),
+                    zeroEpoch = newLabel(), calOk = newLabel();
 
       constexpr auto kPosProfile = observationPosition(kObsProfile);
       constexpr auto kPosPred    = observationPosition(kObsPredicate);
@@ -408,6 +501,22 @@ void Gen::emitRtFreezeCheck() {
       static_assert(kPosProfile < kPosPred && kPosPred < kPosTuple &&
                     kPosTuple < kPosInc && kPosInc < kPosSteady &&
                     kPosSteady < kPosWall);
+
+      if (hasKeyless) {
+        place(subMatchFromClone);
+        movC(recOk, false_);
+        mov(S(f), S(rd(D(v), values, true))); // kObsProfile name cell
+        if (hasKeyed) jump(matchBody);
+      }
+      if (hasKeyed) {
+        place(subMatchFromRec);
+        movC(recOk, false_);
+        mov(S(f), S(r));
+        movC(steps, cInt(static_cast<std::int64_t>(kPosProfile + 2)));
+        callLabel(subStep);
+      }
+      place(matchBody);
+      branchIfZero(f, fail);
 
       const auto stepBy = [&](std::size_t delta) {
         if (delta == 1) {

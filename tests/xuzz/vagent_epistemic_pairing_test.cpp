@@ -28,6 +28,7 @@
 #include "common/xanadu/store.hpp"
 #include "common/xanadu/system_docs.hpp"
 #include "common/xanadu/vagent/runtime/epistemic_adapter.hpp"
+#include "common/xanadu/vagent/runtime/epistemic_adapter_clock.hpp"
 #include "common/xanadu/vagent/runtime/epistemic_adapter_wire.hpp"
 #include "common/xanadu/vagent/runtime/epistemic_health.hpp"
 #include "common/xanadu/vagent/runtime/program.hpp"
@@ -898,6 +899,105 @@ TEST(VagentEpistemicPairingSettings, EachRangeIsChecked) {
             AdapterLimitError::InvalidWallSyncUncertainty);
   EXPECT_EQ(bad([](auto &l) { l.maxPathLatenessMs = 9; }).error(),
             AdapterLimitError::InvalidMaxPathLateness);
+}
+
+// --- M2 Review Regressions: SEC-6, SENS-4 ----------------------------------
+
+TEST(VagentEpistemicPairingClockTable,
+     InvalidateSteadyClearsPendingResetsSyncUncertaintyAndBackwardWallOmitted) {
+  ClockTableLimits limits{
+      .wallSyncUncertainty = 0.1,
+      .pairTimeout         = 2'000'000'000LL,
+      .pairInterval        = 1'000'000'000LL,
+      .maxEpochs           = 8,
+  };
+  ClockMappingTable table(limits);
+  const ActorPid pid{};
+  const std::string aud(64, 'b');
+  const std::string iss(64, 'c');
+  ClockNonce fixedNonce{};
+  fixedNonce[0]         = 0x42;
+  const NonceSource src = [&]() -> std::optional<ClockNonce> {
+    return fixedNonce;
+  };
+
+  // 1) Backward host wall step during pairing RTT omits wall mapping instead of
+  // producing negative/understated uncertainty (SENS-4).
+  const HostInstant t1{10 * kNanosPerSecond, 1000 * kNanosPerSecond, true};
+  const auto c1 = table.begin(pid, aud, iss, 1, t1, src);
+  ASSERT_TRUE(c1);
+  EXPECT_EQ(table.pending(), 1U);
+
+  const HostInstant t2BackwardWall{
+      10 * kNanosPerSecond + 50 * kNanosPerMilli,
+      1000 * kNanosPerSecond - 500 * kNanosPerMilli, true};
+  ClockPairReply rep1{
+      .issuer      = iss,
+      .incarnation = 1,
+      .epoch       = 0,
+      .basis       = SignedClockBasis::Free,
+      .audience    = aud,
+      .nonce       = c1->nonce,
+      .sent        = 5 * kNanosPerSecond,
+      .driftPpm    = 50.0,
+  };
+  const auto accepted = table.accept(rep1, t2BackwardWall);
+  ASSERT_TRUE(accepted);
+  ASSERT_TRUE((*accepted)->steady.has_value());
+  EXPECT_GE((*accepted)->steady->uncertainty, 0.0);
+  EXPECT_FALSE((*accepted)->wall.has_value());
+
+  // 2) invalidateSteady() clears pending challenges (SEC-6) and resets a
+  // Synchronised mapping's steady uncertainty/drift cleanly (SENS-4).
+  const HostInstant t3{20 * kNanosPerSecond, 1010 * kNanosPerSecond, true};
+  const auto c2 = table.begin(pid, aud, iss, 2, t3, src);
+  ASSERT_TRUE(c2);
+  EXPECT_EQ(table.pending(), 1U);
+
+  const ClockMappingTable::Key syncKey{iss, 1, 0,
+                                       SignedClockBasis::Synchronised};
+  const auto *syncBefore = table.synchronised(syncKey, t3);
+  ASSERT_NE(syncBefore, nullptr);
+  ASSERT_TRUE(syncBefore->steady.has_value());
+  const auto verBefore = syncBefore->version;
+
+  const HostInstant tJump{20 * kNanosPerSecond, 1040 * kNanosPerSecond, true};
+  (void)table.invalidateSteady(tJump);
+  EXPECT_EQ(table.pending(), 0U);
+  ClockPairReply staleRep = rep1;
+  staleRep.incarnation    = 2;
+  staleRep.nonce          = c2->nonce;
+  const auto refused      = table.accept(staleRep, tJump);
+  ASSERT_FALSE(refused);
+  EXPECT_EQ(refused.error(), EpistemicRefusal::ClockPairUnsolicited);
+
+  const auto *syncAfter = table.find(syncKey);
+  ASSERT_NE(syncAfter, nullptr);
+  ASSERT_TRUE(syncAfter->steady.has_value());
+  EXPECT_GT(syncAfter->version, verBefore);
+  EXPECT_DOUBLE_EQ(syncAfter->steady->uncertainty, limits.wallSyncUncertainty);
+  EXPECT_DOUBLE_EQ(syncAfter->steady->driftPpm, 0.0);
+  EXPECT_DOUBLE_EQ(syncAfter->steady->anchor, 0.0);
+
+  // 3) synchronised() recovers steady side when wall sync returns (SENS-4).
+  const HostInstant tUnsync{25 * kNanosPerSecond, 1045 * kNanosPerSecond,
+                            false};
+  const auto dropped = table.invalidateSteady(tUnsync);
+  EXPECT_FALSE(dropped.empty());
+  const auto *whileUnsync = table.find(syncKey);
+  ASSERT_NE(whileUnsync, nullptr);
+  EXPECT_FALSE(whileUnsync->steady.has_value());
+  EXPECT_TRUE(whileUnsync->wall.has_value());
+
+  const HostInstant tResync{30 * kNanosPerSecond, 1050 * kNanosPerSecond, true};
+  const auto *recovered = table.synchronised(syncKey, tResync);
+  ASSERT_NE(recovered, nullptr);
+  ASSERT_TRUE(recovered->steady.has_value());
+  EXPECT_DOUBLE_EQ(recovered->steady->uncertainty, limits.wallSyncUncertainty);
+  EXPECT_NEAR(recovered->steady->offset,
+              static_cast<double>(tResync.steady - tResync.wall) /
+                  static_cast<double>(kNanosPerSecond),
+              1e-9);
 }
 
 } // namespace

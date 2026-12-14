@@ -1200,4 +1200,35 @@ TEST_F(VagentEpistemicLiveness, TheCellsLivenessAddsToAProfileAndAStream) {
   EXPECT_EQ(*a.executor().epistemicCells(a.pid), flagged);
 }
 
+// --- M2 Review Regression: SENS-3 ------------------------------------------
+
+TEST_F(VagentEpistemicLiveness,
+       PostResumeLateRebindUsesRebasedArenaStampInsteadOfFreshGracePeriod) {
+  bindSync(1000, std::nullopt);
+  ASSERT_TRUE(ingest(syncReading(a, "e1")));
+  ASSERT_FALSE(silent(a, syncId));
+
+  const auto saved = a.executor().checkpoint(a.pid);
+  ASSERT_TRUE(saved) << toString(saved.error());
+
+  // Downtime of 5 s exceeds the 1 s heartbeat deadline.
+  Resumed r;
+  Side &b    = r.side;
+  b.sim.wall = a.sim.wall + 5 * kNanosPerSecond;
+  ASSERT_TRUE(b.resume(*saved));
+
+  // Late rebind: advance slightly after resume before rebinding the source.
+  b.advance(200);
+  auto second = makeAdapter(b);
+  bind(b, *second, syncBinding(1000, std::nullopt));
+
+  // Must go SILENT immediately on wake using the rebased arena stamp, NOT wait
+  // for a fresh 1000 ms grace period from bind time (SENS-3).
+  b.wake();
+  const auto health = b.health(syncId);
+  ASSERT_TRUE(health);
+  EXPECT_TRUE(health->silent);
+  EXPECT_EQ(health->silentCause, std::string(kSilentCauseHeartbeat));
+}
+
 } // namespace

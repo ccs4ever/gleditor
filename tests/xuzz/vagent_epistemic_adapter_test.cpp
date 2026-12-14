@@ -675,4 +675,112 @@ TEST(VagentEpistemicAdapterSettings, TheFiveSettingsShipWithTheirDefaults) {
       AdapterLimits{});
 }
 
+// --- M2 Review Regressions: SEC-5, SEC-7 -----------------------------------
+
+TEST_F(VagentEpistemicAdapter,
+       BackdatedDelegatedObservationBeforeCertNotBeforeRefusesUncounted) {
+  const auto master = newKey();
+  auto hexOf        = [](std::span<const std::uint8_t> bytes) {
+    static constexpr char kHex[] = "0123456789abcdef";
+    std::string out;
+    out.reserve(bytes.size() * 2);
+    for (const auto b : bytes) {
+      out.push_back(kHex[b >> 4]);
+      out.push_back(kHex[b & 0x0f]);
+    }
+    return out;
+  };
+  xanadu::IdentityKeyLink link;
+  link.fingerprint      = issuerOf(master.publicKey());
+  link.identity         = "Sensor Owner";
+  link.email            = "owner@test.invalid";
+  link.publicKeyArmored = hexOf(master.publicKey().bytes);
+  link.timestamp        = 1;
+  ledger.appendKey(link);
+
+  const auto nowSec = static_cast<std::uint64_t>(
+      std::chrono::duration_cast<std::chrono::seconds>(
+          std::chrono::system_clock::now().time_since_epoch())
+          .count());
+  id::CertificateConstraints cc;
+  cc.serialNumber = 42;
+  cc.notBefore    = nowSec - 1;
+  cc.notAfter     = nowSec + 3600;
+  cc.deviceId     = "sensor-1";
+  cc.deviceName   = "sensor-1";
+  cc.authorName   = "Sensor Owner";
+  cc.authorEmail  = "owner@test.invalid";
+  const auto cert =
+      master.createDelegationCertificate(master, device.publicKey(), cc);
+  ASSERT_TRUE(cert.has_value());
+
+  auto b  = binding();
+  b.trust = DelegatedTrust{issuerOf(master.publicKey())};
+  bind(a, std::move(b));
+
+  const auto sealWithCert = [&](const SignedHeader &h,
+                                const SignedPayload &p) -> std::string {
+    auto env = signEnvelope(device, encodeSignedBody(h, p), cert->der);
+    EXPECT_TRUE(env.has_value());
+    return encodeSignedEnvelope(*env);
+  };
+
+  // Backdated acquisition: 5 s before cert.notBefore (still within 10 s
+  // max_age). Must refuse uncounted DelegationInvalid (SEC-5).
+  {
+    auto h   = header(audienceOf(a), 1);
+    h.sent   = nowNs() - 100'000'000;
+    auto obs = at("e-backdated", policyOf(a, "at"));
+    obs.acquired =
+        static_cast<std::int64_t>(cc.notBefore - 5) * 1'000'000'000LL;
+    const auto r = ingest(a, sealWithCert(h, obs));
+    ASSERT_FALSE(r);
+    EXPECT_EQ(r.error(), EpistemicRefusal::DelegationInvalid);
+    const auto health = a.executor().sourceHealth(a.pid, principal);
+    if (health) {
+      EXPECT_DOUBLE_EQ(health->weight, 0.0);
+      EXPECT_DOUBLE_EQ(health->refusalFraction, 0.0);
+    }
+  }
+
+  // Observation acquired after cert.notBefore succeeds.
+  {
+    auto h       = header(audienceOf(a), 2);
+    h.sent       = nowNs() - 100'000'000;
+    auto obs     = at("e-valid", policyOf(a, "at"));
+    obs.acquired = nowNs() - 200'000'000;
+    ASSERT_TRUE(ingest(a, sealWithCert(h, obs)));
+    EXPECT_EQ(code(outcome(a, "e-valid")), "Committed");
+  }
+}
+
+TEST_F(VagentEpistemicAdapter,
+       TwoActorsSharingDevicePrincipalHaveIsolatedReplayDomains) {
+  Side b;
+  b.launchBeside(a, "b");
+  bind(a, binding());
+  bind(b, binding());
+  ASSERT_NE(audienceOf(a), audienceOf(b));
+
+  // Actor A receives seq 11 first.
+  const auto msgA11 = reading(a, 11);
+  ASSERT_TRUE(ingest(a, msgA11));
+  EXPECT_EQ(code(outcome(a, "e11")), "Committed");
+
+  // Actor B receives seq 10 (lower than A's 11) — must NOT be blocked by A's
+  // replay window (SEC-7).
+  const auto msgB10 = reading(b, 10);
+  ASSERT_TRUE(ingest(b, msgB10));
+  EXPECT_EQ(code(outcome(b, "e10")), "Committed");
+
+  // Each actor still rejects replays within its own (audience, issuer) domain.
+  const auto replayA = ingest(a, msgA11);
+  ASSERT_FALSE(replayA);
+  EXPECT_EQ(replayA.error(), EpistemicRefusal::Duplicate);
+
+  const auto replayB = ingest(b, msgB10);
+  ASSERT_FALSE(replayB);
+  EXPECT_EQ(replayB.error(), EpistemicRefusal::Duplicate);
+}
+
 } // namespace

@@ -1274,8 +1274,8 @@ std::vector<SettingSpec> defaultSettingSpecs(const SystemDocKind kind) {
          .notes = "vagent: readings, 2 to 4096, a stream must hold inside its "
                   "freeze window for a declared excitation to judge it, so a "
                   "window with one reading decides nothing. The readings come "
-                  "from the retained history, so vagent.epistemic_history must "
-                  "be at least this for any stream to be judged",
+                  "from the retained history, so this should be <= "
+                  "vagent.epistemic_history for single-key streams (default 4)",
          .schemas =
              {{.expectedTypes = {"integer"},
                .defaultValues = {vagent::runtime::kDefaultFreezeMinReadings}}}},

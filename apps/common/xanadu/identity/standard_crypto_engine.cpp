@@ -1206,11 +1206,12 @@ StandardCryptoEngine::certificateFromDer(
   cert.setDer(std::vector<std::uint8_t>(der.begin(), der.end()));
 
   const ASN1_INTEGER *serialAsn = X509_get0_serialNumber(x509.get());
-  if (serialAsn) {
+  if (serialAsn && ASN1_STRING_length(serialAsn) > 0) {
     uint64_t serialVal = 0;
-    if (ASN1_INTEGER_get_uint64(&serialVal, serialAsn) == 1) {
-      cert.setSerial(serialVal);
+    if (ASN1_INTEGER_get_uint64(&serialVal, serialAsn) != 1) {
+      return std::unexpected(ValidationError::CorruptCertificate);
     }
+    cert.setSerial(serialVal);
   }
 
   const ASN1_TIME *nb = X509_get0_notBefore(x509.get());

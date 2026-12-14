@@ -110,8 +110,9 @@ struct Side {
   explicit Side(std::int64_t steadyBias = 0) : sim(steadyBias) {}
 
   void launch(AgentSettings settings = {}, bool synchronised = true,
-              std::uint64_t maxInstructions = 10'000'000) {
-    auto program = CompiledProgram::fromSource(kProgram);
+              std::uint64_t maxInstructions = 10'000'000,
+              const char *source            = kProgram) {
+    auto program = CompiledProgram::fromSource(source);
     ASSERT_TRUE(program) << program.error();
     LocalHost::Options options;
     options.clock           = sim.agentClock();
@@ -1454,6 +1455,246 @@ TEST_F(VagentEpistemicFreeze,
   RecordProperty("freeze_check_128x8_cycles", static_cast<int>(cyclesSpent));
   RecordProperty("freeze_check_128x8_slots", static_cast<int>(slotsSpent));
   RecordProperty("freeze_check_128x8_us", static_cast<int>(elapsedUs));
+}
+
+// --- M2 Review Regressions: SENS-1/ML-1, ML-2, ML-3, ML-5 ------------------
+
+TEST_F(VagentEpistemicFreeze,
+       TwoContinuousPredicatesEvaluateMovementAndStuckWithoutFalseFreeze) {
+  constexpr auto kTwoContProgram = R"vagent(
+predicate at(key who: Str, x: Float)
+  arbitrated by truest(model: "beta_reputation", min_confidence: 0.5,
+    prior_alpha: 1, prior_beta: 1, clock: "wall", max_age: 10s,
+    cluster_tolerance: 0.5, frame: "enu", units: "m",
+    min_variance: 0.0001, max_variance: 100.0)
+predicate temp(t: Float)
+  arbitrated by truest(model: "beta_reputation", min_confidence: 0.5,
+    prior_alpha: 1, prior_beta: 1, clock: "wall", max_age: 10s,
+    cluster_tolerance: 0.5, frame: "enu", units: "m",
+    min_variance: 0.0001, max_variance: 100.0)
+event Quit { }
+agent A {
+  on Quit { terminate }
+}
+)vagent";
+
+  Side two;
+  AgentSettings settings;
+  settings.epistemic.history           = 8;
+  settings.epistemic.freezeMinReadings = 4;
+  settings.epistemic.freezeMajority    = 0.5;
+  two.launch(settings, true, 10'000'000, kTwoContProgram);
+
+  const auto observeTemp = [&](const std::string &principal, double value) {
+    CheckedObservation obs;
+    obs.principal      = principal;
+    obs.incarnation    = 1;
+    obs.sequence       = ++sequence;
+    obs.eventId        = "tmp-" + std::to_string(obs.sequence);
+    obs.predicate      = "temp";
+    obs.tuple          = {WireValue::real(value)};
+    obs.frame          = "enu";
+    obs.units          = "m";
+    obs.variance       = 0.25;
+    const auto wallSec = static_cast<double>(two.sim.wall) /
+                         static_cast<double>(kNanosPerSecond);
+    setTimes(obs, wallSec - 0.05, 0.01);
+    obs.clockBasis     = "wall";
+    const auto receipt = two.executor().observe(two.pid, obs);
+    EXPECT_TRUE(receipt.has_value());
+    two.host->pump();
+  };
+
+  // Predicate 1 (keyed `at`): 3 moving + 1 stuck.
+  const std::vector<std::string> atSrcs = {
+      principalOf(1, 'm'), principalOf(2, 'm'), principalOf(3, 'm'),
+      principalOf(4, 'm')};
+  for (const auto &s : atSrcs) bindDirect(two, s, 1, std::nullopt, 1000, 0.5);
+
+  // Predicate 2 (keyless `temp`): 3 moving + 1 stuck.
+  const std::vector<std::string> tmpSrcs = {
+      principalOf(1, 'n'), principalOf(2, 'n'), principalOf(3, 'n'),
+      principalOf(4, 'n')};
+  for (const auto &s : tmpSrcs)
+    bindDirect(two, s, 1, std::nullopt, 1000, 0.5, "temp");
+
+  const auto from  = two.sim.steadyPoint();
+  const auto until = from + milliseconds(1000);
+  const auto declAt =
+      two.executor().declareExcitation(two.pid, "at", from, until);
+  ASSERT_TRUE(declAt) << epistemicRefusalName(declAt.error());
+  const auto declTmp =
+      two.executor().declareExcitation(two.pid, "temp", from, until);
+  ASSERT_TRUE(declTmp) << epistemicRefusalName(declTmp.error());
+
+  for (int r = 0; r < 5; ++r) {
+    two.advance(150);
+    for (std::size_t i = 0; i < atSrcs.size(); ++i) {
+      const double v = i == 0 ? 10.0 : 10.0 + 0.3 * static_cast<double>(r);
+      ASSERT_EQ(observeAt(two, atSrcs[i], v).kind,
+                IngestOutcome::Kind::Committed);
+    }
+    for (std::size_t i = 0; i < tmpSrcs.size(); ++i) {
+      const double v = i == 0 ? 20.0 : 20.0 + 0.3 * static_cast<double>(r);
+      observeTemp(tmpSrcs[i], v);
+    }
+  }
+
+  two.advance(300);
+  two.wake();
+
+  const auto stAt = two.executor().excitationStatus(two.pid, *declAt);
+  ASSERT_TRUE(stAt);
+  EXPECT_EQ(stAt->lastEvaluated, 4U);
+  EXPECT_EQ(stAt->lastCandidates, 1U);
+  EXPECT_EQ(stAt->flagged, 1U);
+  EXPECT_TRUE(two.health(atSrcs[0])->frozen);
+  for (std::size_t i = 1; i < atSrcs.size(); ++i)
+    EXPECT_FALSE(two.health(atSrcs[i])->frozen);
+
+  const auto stTmp = two.executor().excitationStatus(two.pid, *declTmp);
+  ASSERT_TRUE(stTmp);
+  EXPECT_EQ(stTmp->lastEvaluated, 4U);
+  EXPECT_EQ(stTmp->lastCandidates, 1U);
+  EXPECT_EQ(stTmp->flagged, 1U);
+  EXPECT_TRUE(two.health(tmpSrcs[0])->frozen);
+  for (std::size_t i = 1; i < tmpSrcs.size(); ++i)
+    EXPECT_FALSE(two.health(tmpSrcs[i])->frozen);
+}
+
+TEST_F(VagentEpistemicFreeze,
+       KeyedStreamConstantPerKeyStillFlaggedAndSubThresholdKeysNotEvaluated) {
+  // Subcase A: 1 source emits 2 constant keys differing by 10.0 (>= 0.5).
+  // Per-key evaluation (ML-3) must NOT let cross-key delta mask stuck keys.
+  const auto stuck = principalOf(1, 'k');
+  bindDirect(a, stuck, 1, std::nullopt, 1000, 0.5);
+  const auto from  = a.sim.steadyPoint();
+  const auto until = from + milliseconds(1000);
+  const auto decl  = a.executor().declareExcitation(a.pid, "at", from, until);
+  ASSERT_TRUE(decl) << epistemicRefusalName(decl.error());
+
+  for (int r = 0; r < 8; ++r) {
+    a.advance(100);
+    ASSERT_EQ(observeAt(a, stuck, 10.0, "k1").kind,
+              IngestOutcome::Kind::Committed);
+    ASSERT_EQ(observeAt(a, stuck, 20.0, "k2").kind,
+              IngestOutcome::Kind::Committed);
+  }
+  a.advance(300);
+  a.wake();
+  const auto st = a.executor().excitationStatus(a.pid, *decl);
+  ASSERT_TRUE(st);
+  EXPECT_EQ(st->lastEvaluated, 1U);
+  EXPECT_EQ(st->flagged, 1U);
+  EXPECT_TRUE(a.health(stuck)->frozen);
+
+  // Subcase B: 2 keys each having freezeMinReadings - 1 (7) readings ->
+  // total is 14 >= 8, but neither key reaches 8, so NOT evaluated.
+  Side sub;
+  AgentSettings settings;
+  settings.epistemic.history           = 16;
+  settings.epistemic.freezeMinReadings = 8;
+  settings.epistemic.freezeMajority    = 0.5;
+  sub.launch(settings);
+
+  const auto sparse = principalOf(2, 'k');
+  bindDirect(sub, sparse, 1, std::nullopt, 1000, 0.5);
+  const auto from2  = sub.sim.steadyPoint();
+  const auto until2 = from2 + milliseconds(1000);
+  const auto decl2 =
+      sub.executor().declareExcitation(sub.pid, "at", from2, until2);
+  ASSERT_TRUE(decl2) << epistemicRefusalName(decl2.error());
+
+  for (int r = 0; r < 7; ++r) {
+    sub.advance(100);
+    ASSERT_EQ(observeAt(sub, sparse, 10.0, "k1").kind,
+              IngestOutcome::Kind::Committed);
+    ASSERT_EQ(observeAt(sub, sparse, 20.0, "k2").kind,
+              IngestOutcome::Kind::Committed);
+  }
+  sub.advance(400);
+  sub.wake();
+  const auto st2 = sub.executor().excitationStatus(sub.pid, *decl2);
+  ASSERT_TRUE(st2);
+  EXPECT_EQ(st2->lastEvaluated, 0U);
+  EXPECT_EQ(st2->flagged, 0U);
+  EXPECT_FALSE(sub.health(sparse)->frozen);
+}
+
+TEST_F(VagentEpistemicFreeze,
+       DefaultFreezeMinReadingsWorksOutOfTheBoxWithDefaultHistory) {
+  Side def;
+  const AgentSettings defaults;
+  EXPECT_EQ(defaults.epistemic.history, 4U);
+  EXPECT_EQ(defaults.epistemic.freezeMinReadings, 4);
+  def.launch(defaults);
+
+  const auto s = principalOf(1, 'd');
+  bindDirect(def, s, 1, std::nullopt, 1000, 0.5);
+  const auto from  = def.sim.steadyPoint();
+  const auto until = from + milliseconds(1000);
+  const auto decl =
+      def.executor().declareExcitation(def.pid, "at", from, until);
+  ASSERT_TRUE(decl) << epistemicRefusalName(decl.error());
+
+  for (int r = 0; r < 4; ++r) {
+    def.advance(200);
+    ASSERT_EQ(observeAt(def, s, 10.0).kind, IngestOutcome::Kind::Committed);
+  }
+  def.advance(300);
+  def.wake();
+  const auto st = def.executor().excitationStatus(def.pid, *decl);
+  ASSERT_TRUE(st);
+  EXPECT_EQ(st->lastEvaluated, 1U);
+  EXPECT_EQ(st->flagged, 1U);
+  EXPECT_TRUE(def.health(s)->frozen);
+}
+
+TEST_F(VagentEpistemicFreeze,
+       ExactThreeOfThirtyMajorityBoundaryTriggersUnconfirmed) {
+  Side maj;
+  AgentSettings settings;
+  settings.epistemic.maxSources        = 64;
+  settings.epistemic.history           = 4;
+  settings.epistemic.freezeMinReadings = 4;
+  settings.epistemic.freezeMajority    = 0.1;
+  settings.epistemic.cells             = 128 * 1024;
+  settings.epistemic.ingressQueue      = 128;
+  maj.launch(settings);
+
+  constexpr int kTotal = 30;
+  std::vector<std::string> sources;
+  sources.reserve(kTotal);
+  for (int i = 0; i < kTotal; ++i) {
+    sources.push_back(principalOf(i, 'q'));
+    bindDirect(maj, sources.back(), 1, std::nullopt, 1000, 0.5);
+  }
+
+  const auto from  = maj.sim.steadyPoint();
+  const auto until = from + milliseconds(1000);
+  const auto decl =
+      maj.executor().declareExcitation(maj.pid, "at", from, until);
+  ASSERT_TRUE(decl) << epistemicRefusalName(decl.error());
+
+  // 3 stuck + 27 moving: exact 3/30 == 0.1 boundary must be unconfirmed.
+  for (int r = 0; r < 4; ++r) {
+    maj.advance(200);
+    for (int i = 0; i < kTotal; ++i) {
+      const double v = i < 3 ? 10.0 : 10.0 + 0.3 * static_cast<double>(r);
+      ASSERT_EQ(observeAt(maj, sources[i], v).kind,
+                IngestOutcome::Kind::Committed);
+    }
+  }
+  maj.advance(300);
+  maj.wake();
+
+  const auto st = maj.executor().excitationStatus(maj.pid, *decl);
+  ASSERT_TRUE(st);
+  EXPECT_EQ(st->lastEvaluated, 30U);
+  EXPECT_EQ(st->lastCandidates, 3U);
+  EXPECT_TRUE(st->unconfirmed);
+  EXPECT_EQ(st->flagged, 0U);
+  for (const auto &s : sources) EXPECT_FALSE(maj.health(s)->frozen);
 }
 
 } // namespace

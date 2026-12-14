@@ -237,18 +237,21 @@ void AgentExecutor::livenessBoundLocked(const identity::ActorPid &target,
       if (held.instance == ingress_->clockInstance && !held.latched &&
           !held.retired) {
         for (const auto &[predicate, at] : held.streams)
-          armStreamLocked(pid, principal, predicate, steadyNow(), at);
+          armStreamLocked(pid, principal, predicate, timeOf(at), at);
         for (const auto &[predicate, until] : held.frozenStreams)
           armUnfreezeLocked(pid, principal, predicate, until);
       }
     }
   }
   if (src.silent) return;
-  // The first deadline is the bind plus the expectation; a source already
-  // being timed keeps its own.
+  // The first deadline is anchored on the arena stamp when present (matching
+  // `rearmFromArena`), else the bind time; a source already being timed keeps
+  // its own.
   if (ingress_->liveHeap.find({pid, principal, LivenessKey::Kind::Heartbeat,
                                std::nullopt, 0}) == nullptr)
-    armProfileLocked(pid, principal, steadyNow(), false);
+    armProfileLocked(pid, principal,
+                     src.arenaStamp ? timeOf(*src.arenaStamp) : steadyNow(),
+                     false);
 }
 
 void AgentExecutor::livenessResetLocked(const identity::ActorPid &target,
@@ -326,6 +329,7 @@ void AgentExecutor::postLivenessLocked(const identity::ActorPid &target,
                                        std::vector<LivenessDue> due) {
   if (due.empty()) return;
   WireRecord items;
+  std::vector<std::string> silentPrincipals;
   std::size_t position = 0;
   for (const auto &d : due) {
     WireRecord item;
@@ -337,6 +341,7 @@ void AgentExecutor::postLivenessLocked(const identity::ActorPid &target,
     if (d.stamp)
       item.set(std::string(kLivenessStamp), WireValue::real(*d.stamp));
     if (d.kind == LivenessDue::Kind::Silent) {
+      silentPrincipals.push_back(d.principal);
       item.set(std::string(kLivenessCause), WireValue::text(d.cause));
       // The binding's incarnation, for a source with no profile yet.
       std::optional<std::uint64_t> bound;
@@ -365,7 +370,8 @@ void AgentExecutor::postLivenessLocked(const identity::ActorPid &target,
   fields.set(std::string(kTurnLiveness), WireValue::record(std::move(record)));
   PostBox::Item item;
   item.pid       = target;
-  item.clockTurn = ClockTurn{std::move(fields), std::nullopt, false};
+  item.clockTurn = ClockTurn{std::move(fields), std::nullopt, false,
+                             std::nullopt, std::move(silentPrincipals)};
   posts_->pushControl(std::move(item));
   ++ingress_->livenessItems;
 }
@@ -655,6 +661,16 @@ AgentExecutor::declareExcitation(const identity::ActorPid &target,
   const auto pred = compiled->checked().predicates.find(std::string(predicate));
   if (pred == compiled->checked().predicates.end() || !pred->second.policy)
     return std::unexpected(EpistemicRefusal::NotArbitrated);
+  if (settings_.epistemic.freezeMinReadings >
+      static_cast<std::int64_t>(settings_.epistemic.history)) {
+    GLEDITOR_LOG_WARN(
+        kLog,
+        "epistemic freeze_min_readings ({}) exceeds epistemic_history ({}): "
+        "single-key streams on {} cannot accumulate enough retained readings "
+        "to be evaluated",
+        settings_.epistemic.freezeMinReadings, settings_.epistemic.history,
+        predicate);
+  }
 
   const std::lock_guard lock(ingress_->mutex);
   if (admissionClosedLocked(target))

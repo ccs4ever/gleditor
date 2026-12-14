@@ -283,10 +283,24 @@ AgentExecutor::healthAction(const identity::ActorPid &target,
 
   if (const auto *clr = std::get_if<Clear>(&request.action);
       clr && clr->origin == ClearOrigin::Device) {
-    if (const auto hv =
-            ingress_->highestVerified.find({pid, request.principal});
-        hv != ingress_->highestVerified.end()) {
-      qh.reportFloor = hv->second.second;
+    const auto now = steadyNow();
+    std::optional<std::uint64_t> boundIncarnation;
+    for (auto it = ingress_->bindings.lower_bound(
+             {pid, request.principal, std::string{}});
+         it != ingress_->bindings.end() && std::get<0>(it->first) == pid &&
+         std::get<1>(it->first) == request.principal;
+         ++it) {
+      if (now <= it->second.expiresAt) {
+        boundIncarnation =
+            std::max(boundIncarnation.value_or(0), it->second.incarnation);
+      }
+    }
+    if (boundIncarnation) {
+      if (const auto hv = ingress_->highestVerified.find(
+              {pid, request.principal, *boundIncarnation});
+          hv != ingress_->highestVerified.end()) {
+        qh.reportFloor = hv->second;
+      }
     }
   }
 

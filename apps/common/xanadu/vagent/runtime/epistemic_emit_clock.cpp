@@ -117,7 +117,7 @@ void Gen::emitRtClockNote() {
     requireTrue(same, appendFirst);
     find(last, kSegAnchorSteady, lastAs);
     branchIfZero(lastAs, append);
-    emit(OpcodeKind::Lte, "notnewer?", {D(s), D(lastAs)}, {t});
+    emit(OpcodeKind::Lt, "older?", {D(s), D(lastAs)}, {t});
     requireTrue(t, inPlace);
     jump(done);
     place(inPlace);
