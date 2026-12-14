@@ -98,17 +98,26 @@ bool Parser::isNextTokenComparisonOperand() {
 QueryExpression Parser::parseQuery() {
   std::vector<DefDeclaration> defs;
   std::vector<MountDeclaration> mounts;
-  while (check(TokenKind::KwDef) || check(TokenKind::KwMount)) {
+  std::vector<NamespaceDeclaration> namespaceDeclarations;
+  while (check(TokenKind::KwDef) || check(TokenKind::KwMount) ||
+         check(TokenKind::KwUnmount)) {
     if (check(TokenKind::KwDef)) {
       defs.push_back(parseDefDeclaration());
       match(TokenKind::Semicolon);
     } else {
-      mounts.push_back(parseMountDeclaration());
+      if (check(TokenKind::KwMount)) {
+        auto mount = parseMountDeclaration();
+        mounts.push_back(mount);
+        namespaceDeclarations.emplace_back(std::move(mount));
+      } else {
+        namespaceDeclarations.emplace_back(parseUnmountDeclaration());
+      }
       match(TokenKind::Semicolon);
     }
   }
 
   ScriptBody body = parseScriptBody();
+  consume(TokenKind::EndOfFile, "Expected end of query");
 
   std::variant<ExecutionBlock, PathExpression> expr;
   if (!body.statements.empty()) {
@@ -125,10 +134,11 @@ QueryExpression Parser::parseQuery() {
   }
 
   return QueryExpression{
-      .defs   = std::move(defs),
-      .mounts = std::move(mounts),
-      .body   = std::move(body),
-      .expr   = std::move(expr),
+      .defs                  = std::move(defs),
+      .mounts                = std::move(mounts),
+      .namespaceDeclarations = std::move(namespaceDeclarations),
+      .body                  = std::move(body),
+      .expr                  = std::move(expr),
   };
 }
 
@@ -159,6 +169,14 @@ Statement Parser::parseStatement() {
   if (check(TokenKind::KwFor) || check(TokenKind::KwLet) ||
       check(TokenKind::KwIf) || check(TokenKind::KwReturn)) {
     return parseExecutionBlock();
+  }
+  if (check(TokenKind::Variable) && peekToken().is(TokenKind::OpenParen)) {
+    ValueExpr expression = parseValueOrComparisonExpr();
+    ReturnClause returned;
+    returned.items.push_back(
+        ReturnItem{.item = ReturnValue{.expression = std::move(expression)}});
+    return ExecutionBlock{.action =
+                              ActionClause{.clause = std::move(returned)}};
   }
   return parsePathExpression();
 }
@@ -218,6 +236,7 @@ PerspectiveBlock Parser::parsePerspectiveBlock() {
   consume(TokenKind::OpenParen, "Expected '(' after 'perspective'");
 
   std::string name;
+  bool fromVariable = false;
   if (check(TokenKind::StringLiteral)) {
     Token sTok = advance();
     name       = sTok.stringValue;
@@ -225,8 +244,9 @@ PerspectiveBlock Parser::parsePerspectiveBlock() {
     Token idTok = advance();
     name        = std::string(idTok.text);
   } else if (check(TokenKind::Variable)) {
-    Token vTok = advance();
-    name       = vTok.stringValue;
+    Token vTok   = advance();
+    name         = vTok.stringValue;
+    fromVariable = true;
   } else {
     throw ParseError("Expected perspective name in perspective block",
                      current_.loc);
@@ -248,8 +268,9 @@ PerspectiveBlock Parser::parsePerspectiveBlock() {
   consume(TokenKind::CloseBrace, "Expected '}' to close perspective body");
 
   return PerspectiveBlock{
-      .perspectiveName = std::move(name),
-      .body            = std::make_shared<ScriptBody>(std::move(body)),
+      .perspectiveName       = std::move(name),
+      .perspectiveIsVariable = fromVariable,
+      .body                  = std::make_shared<ScriptBody>(std::move(body)),
   };
 }
 
@@ -322,6 +343,22 @@ MountDeclaration Parser::parseMountDeclaration() {
   };
 }
 
+UnmountDeclaration Parser::parseUnmountDeclaration() {
+  consume(TokenKind::KwUnmount, "Expected 'unmount'");
+  zigzag::DimVector direction = zigzag::DimVector::POS;
+  if (match(TokenKind::Plus)) {
+    direction = zigzag::DimVector::POS;
+  } else if (match(TokenKind::Minus)) {
+    direction = zigzag::DimVector::NEG;
+  } else {
+    throw ParseError("Expected signed dimension after 'unmount'", current_.loc);
+  }
+  const Token dim =
+      consume(TokenKind::Identifier, "Expected dimension name after 'unmount'");
+  return UnmountDeclaration{.dimName   = std::string(dim.text),
+                            .direction = direction};
+}
+
 DefDeclaration Parser::parseDefDeclaration() {
   consume(TokenKind::KwDef, "Expected 'def'");
   DefDeclaration::Effect effect = DefDeclaration::Effect::Inferred;
@@ -390,6 +427,35 @@ PathExpression Parser::parsePathExpression(bool allowCloneTail) {
     }
   }
 
+  std::optional<ShapeLiteral> anchorProjection;
+  std::optional<ShapeLiteral> shapeProjection;
+  const auto hasShapeProjection = [this]() {
+    if (!check(TokenKind::OpenBrace)) return false;
+    const Token nextTok = peekToken();
+    return !nextTok.is(TokenKind::KwWeave) && !nextTok.is(TokenKind::KwFor) &&
+           !nextTok.is(TokenKind::KwLet) && !nextTok.is(TokenKind::KwIf) &&
+           !nextTok.is(TokenKind::KwReturn) && !nextTok.is(TokenKind::KwWatch);
+  };
+  const auto projectionContinuesPath = [this]() {
+    return check(TokenKind::Slash) || check(TokenKind::Arrow) ||
+           check(TokenKind::Transclude) ||
+           (check(TokenKind::Dot) && peekToken().is(TokenKind::OpenBracket));
+  };
+  const auto recordProjection = [&](ShapeLiteral projection) {
+    if (hasShapeProjection())
+      throw ParseError("consecutive shape projections are not supported",
+                       current_.loc);
+    if (!projectionContinuesPath()) {
+      shapeProjection = std::move(projection);
+    } else if (steps.empty()) {
+      anchorProjection = std::move(projection);
+    } else {
+      steps.back().projectionAfter = std::move(projection);
+    }
+  };
+
+  if (hasShapeProjection()) recordProjection(parseShapeLiteral());
+
   while (check(TokenKind::Slash) || check(TokenKind::Dot) ||
          check(TokenKind::Arrow) || check(TokenKind::Transclude)) {
     // Slicing sugar: .[offset, length]
@@ -407,16 +473,18 @@ PathExpression Parser::parsePathExpression(bool allowCloneTail) {
       }
       consume(TokenKind::CloseBracket, "Expected ']' after slice arguments");
 
-      FunctionInvocation fn{.name = "value", .args = std::move(args)};
+      FunctionInvocation fn{
+          .name = "value", .args = std::move(args), .isSliceRead = true};
       PathStep step{.selector = std::move(fn)};
       steps.push_back(std::move(step));
+      if (hasShapeProjection()) recordProjection(parseShapeLiteral());
       continue;
     }
 
     if (check(TokenKind::Arrow) || check(TokenKind::Transclude)) {
       PathStep step = parsePathStep(false /*requireSlash*/);
       if (std::holds_alternative<PathMorphism>(step.selector) &&
-          !steps.empty() &&
+          !steps.empty() && !steps.back().projectionAfter &&
           std::holds_alternative<SignedDimensionStep>(steps.back().selector)) {
         const auto &sd = std::get<SignedDimensionStep>(steps.back().selector);
         auto &m        = std::get<PathMorphism>(step.selector);
@@ -427,23 +495,15 @@ PathExpression Parser::parsePathExpression(bool allowCloneTail) {
         steps.pop_back();
       }
       steps.push_back(std::move(step));
+      if (hasShapeProjection()) recordProjection(parseShapeLiteral());
       continue;
     }
 
     if (check(TokenKind::Slash)) {
       steps.push_back(parsePathStep(true /*requireSlash*/));
+      if (hasShapeProjection()) recordProjection(parseShapeLiteral());
     } else {
       break;
-    }
-  }
-
-  std::optional<ShapeLiteral> shapeProjection;
-  if (check(TokenKind::OpenBrace)) {
-    Token nextTok = peekToken();
-    if (!nextTok.is(TokenKind::KwWeave) && !nextTok.is(TokenKind::KwFor) &&
-        !nextTok.is(TokenKind::KwLet) && !nextTok.is(TokenKind::KwIf) &&
-        !nextTok.is(TokenKind::KwReturn) && !nextTok.is(TokenKind::KwWatch)) {
-      shapeProjection = parseShapeLiteral();
     }
   }
 
@@ -452,9 +512,17 @@ PathExpression Parser::parsePathExpression(bool allowCloneTail) {
     cloneTail = parseCloneTail();
   }
 
+  if (shapeProjection &&
+      (check(TokenKind::Slash) || check(TokenKind::Dot) ||
+       check(TokenKind::Arrow) || check(TokenKind::Transclude)))
+    throw ParseError(
+        "steps after shape projection require an explicit intermediate binding",
+        current_.loc);
+
   return PathExpression{.anchor           = std::move(anchor),
                         .isFunctor        = isFunctor,
                         .anchorPredicates = std::move(anchorPredicates),
+                        .anchorProjection = std::move(anchorProjection),
                         .steps            = std::move(steps),
                         .shapeProjection  = std::move(shapeProjection),
                         .cloneTail        = std::move(cloneTail)};
@@ -908,6 +976,9 @@ StepSelector Parser::parseStepSelector() {
         MacroDimensionGroup{.steps = std::move(macroSteps), .repetition = rep});
   }
 
+  if (check(TokenKind::Variable) && peekToken().is(TokenKind::OpenParen))
+    return parseRuntimeClosureInvocation();
+
   // Function invocation: func(args...) or find(args...)
   if ((check(TokenKind::Identifier) || check(TokenKind::KwFind)) &&
       peekToken().is(TokenKind::OpenParen)) {
@@ -1225,7 +1296,31 @@ ReturnClause Parser::parseReturnClause() {
   std::vector<ReturnItem> items;
 
   while (true) {
-    if (check(TokenKind::Slash)) {
+    if (check(TokenKind::OpenParen) && !peekToken().is(TokenKind::Slash) &&
+        !peekToken().is(TokenKind::CloseParen)) {
+      consume(TokenKind::OpenParen, "Expected '(' before return value");
+      ValueExpr expression = parseValueOrComparisonExpr();
+      const Token closeParen =
+          consume(TokenKind::CloseParen,
+                  "Expected ')' after parenthesized return value");
+      // Newlines separate statements. On the same line, require an item or
+      // clause boundary so a value suffix cannot become a second path query.
+      if (current_.loc.line == closeParen.loc.line &&
+          !check(TokenKind::Comma) && !check(TokenKind::Semicolon) &&
+          !check(TokenKind::CloseBrace) && !check(TokenKind::KwElse) &&
+          !check(TokenKind::EndOfFile)) {
+        throw ParseError("Continuations after a parenthesized return value "
+                         "require a statement separator",
+                         current_.loc);
+      }
+      items.push_back(
+          ReturnItem{.item = ReturnValue{.expression = std::move(expression)}});
+    } else if (check(TokenKind::Variable) &&
+               peekToken().is(TokenKind::OpenParen)) {
+      ValueExpr expression = parseValueOrComparisonExpr();
+      items.push_back(
+          ReturnItem{.item = ReturnValue{.expression = std::move(expression)}});
+    } else if (check(TokenKind::Slash)) {
       // FieldWeave: sequence of PathSteps rooted at result cell
       std::vector<PathStep> steps;
       while (check(TokenKind::Slash)) {
@@ -1422,6 +1517,29 @@ PredicateTest Parser::parsePredicateTest() {
 }
 
 ValueExpr Parser::parseValueExpr() {
+  ValueExpr expression = parseValueAtom();
+  while (match(TokenKind::Plus)) {
+    ValueExpr right = parseValueAtom();
+    auto addition   = std::make_shared<BinaryValueExpr>();
+    addition->left  = std::make_shared<ValueExpr>(std::move(expression));
+    addition->right = std::make_shared<ValueExpr>(std::move(right));
+    expression      = ValueExpr{.kind = std::move(addition)};
+  }
+  return expression;
+}
+
+ValueExpr Parser::parseValueAtom() {
+  if (check(TokenKind::At) && peekToken().is(TokenKind::Identifier) &&
+      peekToken().text == "now") {
+    advance();
+    advance();
+    return ValueExpr{.kind = std::make_shared<FunctionInvocation>(
+                         FunctionInvocation{.name = "#vql-current-timestamp"})};
+  }
+  if (check(TokenKind::KwLens) && peekToken().is(TokenKind::OpenParen)) {
+    return ValueExpr{.kind = std::make_shared<FunctionInvocation>(
+                         parseFunctionInvocation())};
+  }
   if (check(TokenKind::OpenBrace)) {
     return ValueExpr{.kind =
                          std::make_shared<ShapeLiteral>(parseShapeLiteral())};
@@ -1452,7 +1570,9 @@ ValueExpr Parser::parseValueExpr() {
     return ValueExpr{.kind = ScalarLiteral{.value = false}};
   }
   if (check(TokenKind::Variable)) {
+    if (peekToken().is(TokenKind::OpenParen)) return parseRuntimeClosureValue();
     if (peekToken().is(TokenKind::Slash) || peekToken().is(TokenKind::Dot) ||
+        peekToken().is(TokenKind::OpenBrace) ||
         peekToken().is(TokenKind::GreaterThan) ||
         peekToken().is(TokenKind::CloneJoin)) {
       return ValueExpr{
@@ -1523,10 +1643,17 @@ FunctionInvocation Parser::parseFunctionInvocation() {
   Token nameTok = advance();
   consume(TokenKind::OpenParen, "Expected '(' after function name");
   std::vector<ValueExpr> args;
+  std::vector<std::string> names;
 
   if (!check(TokenKind::CloseParen)) {
     while (true) {
-      args.push_back(parseValueExpr());
+      std::string name;
+      if (check(TokenKind::Identifier) && peekToken().is(TokenKind::Colon)) {
+        name = std::string(advance().text);
+        advance();
+      }
+      names.push_back(std::move(name));
+      args.push_back(parseValueOrComparisonExpr());
       if (!match(TokenKind::Comma)) {
         break;
       }
@@ -1539,8 +1666,101 @@ FunctionInvocation Parser::parseFunctionInvocation() {
     args.push_back(
         ValueExpr{.kind = std::make_shared<PathLambda>(parsePathLambda())});
   }
-  return FunctionInvocation{.name = std::string(nameTok.text),
-                            .args = std::move(args)};
+  return FunctionInvocation{.name     = std::string(nameTok.text),
+                            .args     = std::move(args),
+                            .argNames = std::move(names)};
+}
+
+std::shared_ptr<RuntimeClosureInvocation>
+Parser::parseRuntimeClosureInvocation() {
+  Token calleeToken =
+      consume(TokenKind::Variable, "Expected variable closure callee");
+  consume(TokenKind::OpenParen, "Expected '(' after closure callee");
+  std::vector<ValueExpr> args;
+  std::vector<std::string> names;
+  if (!check(TokenKind::CloseParen)) {
+    while (true) {
+      std::string name;
+      if (check(TokenKind::Identifier) && peekToken().is(TokenKind::Colon)) {
+        name = std::string(advance().text);
+        advance();
+      }
+      names.push_back(std::move(name));
+      args.push_back(parseValueOrComparisonExpr());
+      if (!match(TokenKind::Comma)) break;
+    }
+  }
+  consume(TokenKind::CloseParen, "Expected ')' after closure arguments");
+  return std::make_shared<RuntimeClosureInvocation>(RuntimeClosureInvocation{
+      .callee   = ValueExpr{.kind = std::move(calleeToken.stringValue)},
+      .args     = std::move(args),
+      .argNames = std::move(names),
+  });
+}
+
+ValueExpr Parser::parseRuntimeClosureValue() {
+  auto invocation            = parseRuntimeClosureInvocation();
+  const auto pathStepStarter = [](const TokenKind kind) {
+    switch (kind) {
+    case TokenKind::Home:
+    case TokenKind::Root:
+    case TokenKind::Cursor:
+    case TokenKind::NamedCursor:
+    case TokenKind::AllCursors:
+    case TokenKind::AllNamedCursors:
+    case TokenKind::Variable:
+    case TokenKind::Dot:
+    case TokenKind::Slash:
+    case TokenKind::At:
+    case TokenKind::Tilde:
+    case TokenKind::Backslash:
+    case TokenKind::OpenParen:
+    case TokenKind::Plus:
+    case TokenKind::Minus:
+    case TokenKind::KwSlices:
+    case TokenKind::KwDocs:
+    case TokenKind::KwCurrent:
+    case TokenKind::KwLocal:
+    case TokenKind::KwTopic:
+    case TokenKind::KwBtpk:
+    case TokenKind::KwCiting:
+    case TokenKind::KwBacklinks:
+    case TokenKind::KwSystem:
+    case TokenKind::KwBtih:
+    case TokenKind::KwLedger:
+    case TokenKind::KwFind:
+    case TokenKind::Identifier:
+      return true;
+    default:
+      return false;
+    }
+  };
+
+  if (check(TokenKind::Slash)) {
+    const Token next = peekToken();
+    if (!pathStepStarter(next.kind)) {
+      if (next.is(TokenKind::IntegerLiteral) ||
+          next.is(TokenKind::FloatLiteral))
+        throw ParseError(
+            "numeric division after a runtime closure call is not supported "
+            "by the VQL value grammar",
+            current_.loc);
+      return ValueExpr{.kind = std::move(invocation)};
+    }
+  } else if (!check(TokenKind::Arrow) && !check(TokenKind::Transclude)) {
+    return ValueExpr{.kind = std::move(invocation)};
+  }
+
+  PathExpression path{.anchor = AnchorNode{.kind = AnchorKind::Context}};
+  path.steps.push_back(PathStep{.selector = std::move(invocation)});
+  while (check(TokenKind::Slash) || check(TokenKind::Arrow) ||
+         check(TokenKind::Transclude)) {
+    if (check(TokenKind::Slash))
+      path.steps.push_back(parsePathStep(true));
+    else
+      path.steps.push_back(parsePathStep(false));
+  }
+  return ValueExpr{.kind = std::make_shared<PathExpression>(std::move(path))};
 }
 
 DestructurePattern Parser::parseDestructurePattern() {
@@ -1560,9 +1780,18 @@ DestructureField Parser::parseDestructureField() {
   if (match(TokenKind::Dot)) {
     DestructureField field{.isContext = true};
     if (match(TokenKind::Colon)) {
-      field.varName = consume(TokenKind::Variable,
-                              "Expected $variable after '.:' in destructure")
-                          .stringValue;
+      if (check(TokenKind::Variable)) {
+        field.varName = advance().stringValue;
+        if (match(TokenKind::Colon)) {
+          field.type = std::make_shared<TypeExpr>(parseTypeExpr());
+        }
+      } else {
+        field.type = std::make_shared<TypeExpr>(parseTypeExpr());
+      }
+    }
+    if (match(TokenKind::Assign)) {
+      throw ParseError("context destructuring fields cannot have defaults",
+                       current_.loc);
     }
     return field;
   }
@@ -1885,33 +2114,42 @@ VersionExpr Parser::parseVersionExpr() {
     throw ParseError("Expected version expression", current_.loc);
   }
 
-  if (match(TokenKind::Plus)) {
-    Token offsetTok =
-        consume(TokenKind::IntegerLiteral, "Expected integer offset after '+'");
-    VersionExpr nextExpr;
-    nextExpr.op         = VersionExpr::Op::Next;
-    nextExpr.left       = std::make_shared<VersionExpr>(std::move(expr));
-    nextExpr.stepOffset = offsetTok.intValue;
-    return nextExpr;
-  }
-  if (match(TokenKind::Minus)) {
-    Token offsetTok =
-        consume(TokenKind::IntegerLiteral, "Expected integer offset after '-'");
-    VersionExpr parentExpr;
-    parentExpr.op         = VersionExpr::Op::Parent;
-    parentExpr.left       = std::make_shared<VersionExpr>(std::move(expr));
-    parentExpr.stepOffset = offsetTok.intValue;
-    return parentExpr;
-  }
-  if (match(TokenKind::Slash)) {
-    Token bTok = advance();
-    VersionExpr branchExpr;
-    branchExpr.op         = VersionExpr::Op::Branch;
-    branchExpr.left       = std::make_shared<VersionExpr>(std::move(expr));
-    branchExpr.branchName = (bTok.kind == TokenKind::StringLiteral)
-                                ? bTok.stringValue
-                                : std::string(bTok.text);
-    return branchExpr;
+  while (true) {
+    if (match(TokenKind::DotDot)) {
+      VersionExpr rangeExpr;
+      rangeExpr.op    = VersionExpr::Op::Range;
+      rangeExpr.left  = std::make_shared<VersionExpr>(std::move(expr));
+      rangeExpr.right = std::make_shared<VersionExpr>(parseVersionExpr());
+      return rangeExpr;
+    }
+    const bool isNext   = match(TokenKind::Plus);
+    const bool isParent = !isNext && match(TokenKind::Minus);
+    if (isNext || isParent) {
+      Token offsetTok = consume(TokenKind::IntegerLiteral,
+                                "Expected integer offset after version step");
+      VersionExpr stepExpr;
+      stepExpr.op   = isNext ? VersionExpr::Op::Next : VersionExpr::Op::Parent;
+      stepExpr.left = std::make_shared<VersionExpr>(std::move(expr));
+      stepExpr.stepOffset = offsetTok.intValue;
+      expr                = std::move(stepExpr);
+      continue;
+    }
+    if (match(TokenKind::Slash)) {
+      Token bTok = advance();
+      if (bTok.kind != TokenKind::StringLiteral &&
+          bTok.kind != TokenKind::Identifier) {
+        throw ParseError("Expected branch name after version '/'", bTok.loc);
+      }
+      VersionExpr branchExpr;
+      branchExpr.op         = VersionExpr::Op::Branch;
+      branchExpr.left       = std::make_shared<VersionExpr>(std::move(expr));
+      branchExpr.branchName = bTok.kind == TokenKind::StringLiteral
+                                  ? bTok.stringValue
+                                  : std::string(bTok.text);
+      expr                  = std::move(branchExpr);
+      continue;
+    }
+    break;
   }
 
   return expr;
@@ -1932,7 +2170,14 @@ VersionPin Parser::parseVersionPin() {
   bool isRange = false;
 
   while (!check(TokenKind::CloseParen) && !check(TokenKind::EndOfFile)) {
-    versions.push_back(parseVersionExpr());
+    auto expr = parseVersionExpr();
+    if (expr.op == VersionExpr::Op::Range && expr.left && expr.right) {
+      isRange = true;
+      versions.push_back(std::move(*expr.left));
+      versions.push_back(std::move(*expr.right));
+      break;
+    }
+    versions.push_back(std::move(expr));
     if (match(TokenKind::DotDot)) {
       isRange = true;
       versions.push_back(parseVersionExpr());

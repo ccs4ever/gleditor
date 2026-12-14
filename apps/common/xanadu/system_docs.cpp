@@ -866,6 +866,13 @@ std::vector<SettingSpec> defaultSettingSpecs(const SystemDocKind kind) {
                   "contexts (independent goals on private arenas, merged by "
                   "submission index). Default off; serial search is unchanged",
          .schemas = {{.expectedTypes = {"boolean"}, .defaultValues = {false}}}},
+        {.name  = std::string(settings::kVortexLogicMaxCycles),
+         .notes = "VM cycles one vprolog or Vlog solve may spend before it "
+                  "stops with a budget error rather than returning a partial "
+                  "answer set",
+         .schemas =
+             {{.expectedTypes = {"integer"},
+               .defaultValues = {settings::kVortexLogicMaxCyclesDefault}}}},
         {.name    = std::string(settings::kVagentMaxActors),
          .notes   = "vagent: agents per runtime; positive",
          .schemas = {{.expectedTypes = {"integer"},
@@ -1282,6 +1289,47 @@ std::vector<SettingSpec> defaultSettingSpecs(const SystemDocKind kind) {
                     "renders; positive",
          .schemas = {{.expectedTypes = {"integer"},
                       .defaultValues = {std::int64_t{32}}}}},
+        {.name    = std::string(settings::kVagentJournalSize),
+         .notes   = "Bound on the d.seen percept-journal ringrank",
+         .schemas = {{.expectedTypes = {"integer"},
+                      .defaultValues = {std::int64_t{64}}}}},
+        {.name    = std::string(settings::kVagentConditionTurnFuel),
+         .notes   = "Aggregate condition fuel budget per executor turn",
+         .schemas = {{.expectedTypes = {"integer"},
+                      .defaultValues = {std::int64_t{256}}}}},
+        {.name    = std::string(settings::kVagentMaxIntentions),
+         .notes   = "Suspended-intention record bound per agent",
+         .schemas = {{.expectedTypes = {"integer"},
+                      .defaultValues = {std::int64_t{32}}}}},
+        {.name    = std::string(settings::kVagentMaxTimers),
+         .notes   = "Outstanding wait/await timer bound per agent",
+         .schemas = {{.expectedTypes = {"integer"},
+                      .defaultValues = {std::int64_t{16}}}}},
+        {.name    = std::string(settings::kVagentMaxPending),
+         .notes   = "Pending internal-event bound per agent",
+         .schemas = {{.expectedTypes = {"integer"},
+                      .defaultValues = {std::int64_t{64}}}}},
+        {.name    = std::string(settings::kVagentMaxHostDeliveries),
+         .notes   = "Queued host-step deliveries bound per agent",
+         .schemas = {{.expectedTypes = {"integer"},
+                      .defaultValues = {std::int64_t{64}}}}},
+        {.name    = std::string(settings::kVagentMaxClausesPerPredicate),
+         .notes   = "Clause-bank bound per event/predicate symbol",
+         .schemas = {{.expectedTypes = {"integer"},
+                      .defaultValues = {std::int64_t{64}}}}},
+        {.name    = std::string(settings::kVagentMaxClausesPerGoal),
+         .notes   = "Clause-bank bound per goal symbol",
+         .schemas = {{.expectedTypes = {"integer"},
+                      .defaultValues = {std::int64_t{64}}}}},
+        {.name    = std::string(settings::kVagentReclaimDeadline),
+         .notes   = "Pump ticks before a stopped actor's grant is reclaimed",
+         .schemas = {{.expectedTypes = {"integer"},
+                      .defaultValues = {std::int64_t{64}}}}},
+        {.name    = std::string(settings::kVagentMaxLiveCells),
+         .notes   = "Default grant live-cell ceiling when the spawn request "
+                    "carries none; 0 leaves the grant unbounded",
+         .schemas = {{.expectedTypes = {"integer"},
+                      .defaultValues = {std::int64_t{0}}}}},
     };
     break;
 
@@ -1421,6 +1469,19 @@ std::vector<SettingSpec> defaultSettingSpecs(const SystemDocKind kind) {
             settings::kQuotationModalMaxHeightShare,
             "Quotation modal maximum share of safe height, range 0.1 to 1",
             modals.quotationModal.maxHeightShare),
+        lengthSpec(settings::kEvidenceModalWidthPx,
+                   "Evidence modal preferred width in logical pixels",
+                   modals.evidenceModal.widthPx),
+        lengthSpec(settings::kEvidenceModalHeightPx,
+                   "Evidence modal preferred height in logical pixels",
+                   modals.evidenceModal.heightPx),
+        lengthSpec(settings::kEvidenceModalMaxWidthShare,
+                   "Evidence modal maximum share of safe width, range 0.1 to 1",
+                   modals.evidenceModal.maxWidthShare),
+        lengthSpec(
+            settings::kEvidenceModalMaxHeightShare,
+            "Evidence modal maximum share of safe height, range 0.1 to 1",
+            modals.evidenceModal.maxHeightShare),
         lengthSpec(settings::kTelescopeModalWidthPx,
                    "Telescope modal preferred width in logical pixels",
                    modals.telescopeModal.widthPx),
@@ -1696,6 +1757,10 @@ std::vector<SettingSpec> defaultSettingSpecs(const SystemDocKind kind) {
          .notes   = "Function key to toggle swarm telescope overlay",
          .schemas = {{.expectedTypes = {"string"},
                       .defaultValues = {std::string{"F3"}}}}},
+        {.name    = std::string(settings::kKeymapEvidenceCase),
+         .notes   = "Shortcut to open the private evidence case panel",
+         .schemas = {{.expectedTypes = {"string"},
+                      .defaultValues = {std::string{"Ctrl+Alt+Shift+E"}}}}},
         {.name    = std::string(settings::kKeymapPublicationDiscovery),
          .notes   = "Browse signed publications by author key or topic",
          .schemas = {{.expectedTypes = {"string"},
@@ -3373,6 +3438,8 @@ constexpr ActionAlias kActionAliases[] = {
     {.legacy = "telescope-toggle", .canonical = "std:xuzz/telescope_toggle"},
     {.legacy    = "telescope-toggle-f3",
      .canonical = "std:xuzz/telescope_toggle_f3"},
+    {.legacy    = "evidence-case-toggle",
+     .canonical = "std:xuzz/evidence_case_toggle"},
     {.legacy    = "tension-physics-toggle",
      .canonical = "std:xuzz/tension_physics_toggle"},
     {.legacy    = "unlock-transcopyright",
@@ -3993,6 +4060,14 @@ UIConfig UIConfig::fromStore(const Store &store) {
   cfg.quotationModal.maxHeightShare =
       panelShare(settings::kQuotationModalMaxHeightShare,
                  cfg.quotationModal.maxHeightShare);
+  cfg.evidenceModal.widthPx =
+      panelLength(settings::kEvidenceModalWidthPx, cfg.evidenceModal.widthPx);
+  cfg.evidenceModal.heightPx =
+      panelLength(settings::kEvidenceModalHeightPx, cfg.evidenceModal.heightPx);
+  cfg.evidenceModal.maxWidthShare = panelShare(
+      settings::kEvidenceModalMaxWidthShare, cfg.evidenceModal.maxWidthShare);
+  cfg.evidenceModal.maxHeightShare = panelShare(
+      settings::kEvidenceModalMaxHeightShare, cfg.evidenceModal.maxHeightShare);
   cfg.telescopeModal.widthPx =
       panelLength(settings::kTelescopeModalWidthPx, cfg.telescopeModal.widthPx);
   cfg.telescopeModal.heightPx = panelLength(settings::kTelescopeModalHeightPx,

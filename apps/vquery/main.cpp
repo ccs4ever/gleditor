@@ -3,8 +3,7 @@
  * @brief VQL Query Runner and Interactive REPL (vquery).
  *
  * Executes VQL queries against single or multiple xanadoc / slice stores.
- * Supports on-the-fly execution via direct fast-path evaluator (VQLEngine) or
- * by compiling to Vortex bytecode (VQLCompiler) and executing in VortexVM.
+ * Compiles queries to Vortex bytecode and executes them in VortexVM.
  * Features in-place store modification, designated output store
  * creation/update, and ASCII art visualization for terminal debugging.
  */
@@ -22,6 +21,7 @@
 #include <utility>
 #include <vector>
 
+#include "common/xanadu/evidence/evidence_controller.hpp"
 #include "common/xanadu/multi_store.hpp"
 #include "common/xanadu/result_slice.hpp"
 #include "common/xanadu/scalar.hpp"
@@ -33,9 +33,11 @@
 #include "common/xanadu/vortex/vortex_vm.hpp"
 #include "common/xanadu/vql/ascii_visualizer.hpp"
 #include "common/xanadu/vql/compiler.hpp"
+#include "common/xanadu/vql/execution.hpp"
 #include "common/xanadu/vql/parser.hpp"
 #include "common/xanadu/vql/vql_engine.hpp"
 #include "common/xanadu/zigzag/lens_repl.hpp"
+#include "protected_credential_prompt.hpp"
 
 namespace {
 
@@ -115,14 +117,20 @@ void printHelpREPL() {
       << "  :dims [dims]          Inspect or set active viewing "
          "dimensions (e.g. d.1,d.2,d.3)\n"
       << "  :ascii                Toggle ASCII art output mode\n"
-      << "  :engine <dir|vortex>  Switch execution engine (direct or "
-         "vortex)\n"
+      << "  :engine vortex        Select the Vortex VM execution engine\n"
       << "  :store <label> <path> Load additional xanadoc/slice store\n"
       << "  :stores               List currently loaded stores\n"
       << "  :save <path>          Save the last query rows as a result slice\n"
       << zigzag::LensRepl::helpText
       << "  :ast <query>          Print AST dump for query\n"
       << "  :asm <query>          Print compiled bytecode for query\n"
+      << "  :evidence [command]   Private evidence case (use :evidence help)\n"
+      << "  :evidence mail-credential \"NAME\" LIFETIME_MS  Bind IMAP "
+         "credentials privately\n"
+      << "  :evidence mail-submit-credential \"INTENT_ID\" LIFETIME_MS  Bind "
+         "SMTP credentials privately\n"
+      << "  :evidence irc-credential \"NAME\" LIFETIME_MS  Bind IRC SASL "
+         "credentials privately\n"
       << "  :help                 Show this help message\n"
       << "  :quit / :exit         Exit REPL\n";
 }
@@ -246,10 +254,8 @@ int main(int argc, char *argv[]) {
       .implicit_value(true);
 
   program.add_argument("--engine")
-      .help(
-          "Execution engine: 'direct' (fast-path C++) or 'vortex' (compile to "
-          "bytecode and run in VM)")
-      .default_value(std::string("direct"));
+      .help("Execution engine: 'vortex' (compile to bytecode and run in VM)")
+      .default_value(std::string("vortex"));
 
   program.add_argument("--format")
       .help("Output format: 'text', 'ascii', 'view'/'grid', 'cells', 'table'")
@@ -335,8 +341,13 @@ int main(int argc, char *argv[]) {
   std::vector<std::string> viewDimNames = parseDimensionNames(dimsOpt);
 
   auto engineMode = program.get<std::string>("--engine");
-  bool dumpAst    = program.get<bool>("--dump-ast");
-  bool dumpAsm    = program.get<bool>("--dump-asm");
+  if (engineMode != "vortex") {
+    std::cerr << "Unsupported execution engine '" << engineMode
+              << "'; VQL runs through the Vortex VM\n";
+    return 2;
+  }
+  bool dumpAst = program.get<bool>("--dump-ast");
+  bool dumpAsm = program.get<bool>("--dump-asm");
 
   std::vector<std::string> storePaths;
   if (program.present<std::vector<std::string>>("stores")) {
@@ -454,6 +465,7 @@ int main(int argc, char *argv[]) {
 
   // What the last query found: what -o and :save write.
   std::vector<zigzag::CellRef> lastResults;
+  xanadu::vql::VQLEngine engine(coordinator);
   // Query Execution Helper
   bool hasResults = false;
   auto runQuery   = [&](std::string_view qStr) -> bool {
@@ -471,68 +483,20 @@ int main(int argc, char *argv[]) {
       std::cout << xanadu::vql::AsciiVisualizer::renderAST(ast) << "\n";
     }
 
-    std::vector<zigzag::CellRef> results;
-
-    if (engineMode == "vortex") {
-      // Compile on-the-fly and execute in VortexVM
-      zigzag::vortex::VortexVM vm(coordinator.core());
-      xanadu::vql::VQLCompiler compiler(coordinator.core(), vm);
-
-      xanadu::vql::CompilationOptions opts;
-      opts.targetLibrary = false;
-      auto compRes       = compiler.compile(ast, opts);
-
-      if (!compRes.success) {
-        std::cerr << "Compilation failed: " << compRes.errorMessage << "\n";
-        return false;
-      }
-
-      if (dumpAsm) {
-        std::cout << compRes.disassembly << "\n";
-      }
-
-      // Execute in VM
-      auto cursors = vm.activeCursors();
-      if (!cursors.empty()) {
-        auto execRes = vm.run(cursors.front(), 100000);
-        if (!execRes.success && execRes.errorMessage != "Halted" &&
-            execRes.errorMessage != "Finished") {
-          std::cerr << "VortexVM execution failed: " << execRes.errorMessage
-                    << "\n";
-          return false;
-        }
-      }
-
-      // Collect outputs along cursor or results
-      std::optional<zigzag::CellRef> haltOp;
-      for (unsigned int &generatedOpcode :
-           std::views::reverse(compRes.generatedOpcodes)) {
-        auto k = vm.getOpcodeKind(generatedOpcode);
-        if (k && *k == zigzag::vortex::OpcodeKind::Halt) {
-          haltOp = generatedOpcode;
-          break;
-        }
-      }
-      if (haltOp) {
-        results = coordinator.core().inputsOf(*haltOp);
-      } else if (!compRes.generatedOpcodes.empty()) {
-        results.push_back(compRes.generatedOpcodes.front());
-      }
-    } else {
-      // Direct fast-path execution
-      xanadu::vql::VQLEngine engine(coordinator);
-      // An open lens enters the query space as $lens: '$lens/d.contains'
-      // walks the projected tree exactly as if the cells were authored.
-      if (const auto root = lensRepl.root()) {
-        engine.setVariable("lens", *root);
-      }
-      try {
-        results = engine.execute(ast);
-      } catch (const std::runtime_error &err) {
-        std::cerr << "Error: " << err.what() << "\n";
-        return false;
-      }
+    if (const auto root = lensRepl.root()) engine.setVariable("lens", *root);
+    zigzag::vortex::VortexVM vm(coordinator.core());
+    xanadu::vql::QueryExecutionOptions executionOptions;
+    executionOptions.mode = xanadu::vql::QueryExecutionMode::Vortex;
+    xanadu::vql::QueryExecutor executor(engine, vm, executionOptions);
+    const auto execution = executor.execute(ast);
+    if (dumpAsm &&
+        executionOptions.mode == xanadu::vql::QueryExecutionMode::Vortex)
+      std::cout << executor.disassembly() << "\n";
+    if (!execution) {
+      std::cerr << "Query failed: " << execution.error().message << "\n";
+      return false;
     }
+    const auto &results = *execution;
 
     lastResults = results;
     hasResults  = true;
@@ -650,6 +614,7 @@ int main(int argc, char *argv[]) {
   }
 
   // Interactive REPL Mode
+  xanadu::evidence::EvidenceController evidence(permascroll);
   std::cout << "VQL Interactive REPL (vquery v1.0.0)\n"
             << "Type queries or :help for commands. Press Ctrl+D to exit.\n";
 
@@ -668,6 +633,13 @@ int main(int argc, char *argv[]) {
     }
     if (line == ":help") {
       printHelpREPL();
+    } else if (vquery::isMailCredentialCommand(line)) {
+      vquery::handleMailCredentialCommand(evidence, line, std::cout, std::cerr);
+    } else if (line == ":evidence" || line.starts_with(":evidence ")) {
+      const bool success = evidence.execute(line);
+      const auto state   = evidence.snapshot();
+      std::cout << (success ? "" : "Evidence error: ") << state.status << "\n";
+      for (const auto &detail : state.details) std::cout << detail << "\n";
     } else if (line == ":ascii") {
       format = (format == "ascii") ? "text" : "ascii";
       std::cout << "Output mode set to: " << format << "\n";
@@ -709,11 +681,14 @@ int main(int argc, char *argv[]) {
       std::istringstream iss(line);
       std::string cmd, eng;
       iss >> cmd >> eng;
-      if (eng == "direct" || eng == "vortex") {
+      if (eng == "vortex") {
         engineMode = eng;
         std::cout << "Engine set to: " << engineMode << "\n";
+      } else if (eng == "direct") {
+        std::cout << "Unsupported execution engine 'direct'; VQL runs through "
+                     "the Vortex VM\n";
       } else {
-        std::cout << "Unknown engine. Use :engine direct or :engine vortex\n";
+        std::cout << "Unknown engine. Use :engine vortex\n";
       }
     } else if (zigzag::LensRepl::handles(line)) {
       lensRepl.run(line, std::cout, lensMeta);

@@ -599,7 +599,7 @@ private:
   }
   /// Put the ref of state cell @p cell in register @p dst.
   void loadRef(CellRef dst, CellRef cell) {
-    emit(OpcodeKind::Deref, "sref", {S(cell)}, {dst});
+    emitRawRef(OpcodeKind::Deref, "sref", {S(cell)}, dst);
   }
   [[nodiscard]] std::optional<Backing> backingOf(CellRef c) const {
     const auto it = backed_.find(c);
@@ -728,9 +728,9 @@ private:
     }
     if (!src.pointer && isRefLocal(src.cell)) {
       if (!dst.pointer) {
-        emit(OpcodeKind::Deref, "ref", {Hd(src.cell)}, {dst.cell});
+        emitRawRef(OpcodeKind::Deref, "ref", {Hd(src.cell)}, dst.cell);
       } else {
-        emit(OpcodeKind::Deref, "ref", {Hd(src.cell)}, {refTmp_});
+        emitRawRef(OpcodeKind::Deref, "ref", {Hd(src.cell)}, refTmp_);
         emit(OpcodeKind::Value, "mov", {dst, S(zero_), S(negOne_), S(refTmp_)});
       }
       return;
@@ -738,8 +738,23 @@ private:
     emit(OpcodeKind::Value, "mov", {dst, S(zero_), S(negOne_), src});
   }
   void movC(CellRef dst, CellRef constant) { mov(S(dst), S(constant)); }
+  /// Run a reference-returning opcode (3-arg Value or Deref) inside a
+  /// parameter pipeline so @p dst receives the raw Int64 CellRef instead of a
+  /// VM cellReferences_ indirection that later moves or writes would follow.
+  void emitRawRef(OpcodeKind k, std::string_view label,
+                  std::initializer_list<Opd> ins, CellRef dst) {
+    const CellRef p  = transient();
+    const CellRef op = mkOp(k, label);
+    std::vector<Poke> pk;
+    for (const Opd &o : ins) addSlot(op, o, true, &pk);
+    flushPokes(pk);
+    zigzag::expectWritten(
+        arena_.link(p, core_.dims().spin, DimVector::POS, op));
+    mov(S(dst), S(p));
+  }
   void alloc(CellRef dst) {
-    emit(OpcodeKind::Value, "alloc", {S(unit_c_), S(zero_), S(zero_)}, {dst});
+    emitRawRef(OpcodeKind::Value, "alloc", {S(unit_c_), S(zero_), S(zero_)},
+               dst);
   }
   void jump(CellRef target) {
     emit(OpcodeKind::Jump, "jmp", {S(opref(target))});
@@ -945,13 +960,13 @@ private:
     branch(S(p), aText);
     isText(b, p);
     branchIfZero(p, done);
-    emit(OpcodeKind::Value, "txt", {a, S(zero_), S(negOne_)}, {t});
+    emitRawRef(OpcodeKind::Value, "txt", {a, S(zero_), S(negOne_)}, t);
     emit(OpcodeKind::Eq, "teq", {D(t), b}, {out});
     jump(done);
     place(aText);
     isText(b, p);
     branch(S(p), done);
-    emit(OpcodeKind::Value, "txt", {b, S(zero_), S(negOne_)}, {t});
+    emitRawRef(OpcodeKind::Value, "txt", {b, S(zero_), S(negOne_)}, t);
     emit(OpcodeKind::Eq, "teq", {a, D(t)}, {out});
     place(done);
   }

@@ -335,7 +335,7 @@ TEST(VagentBeliefVlogUnificationTest,
 
   // Even if arena is released to m0, actorField (created before m0) is
   // preserved
-  arena.release(m0);
+  zigzag::expectMarkOrder(arena.release(m0));
   auto valAfter = arena.asInt64(actorField);
   ASSERT_TRUE(valAfter.has_value());
   EXPECT_EQ(*valAfter, 100);

@@ -6,9 +6,12 @@
 #include <unordered_set>
 #include <utility>
 
+#include <gleditor/logging.hpp>
+
 #include "common/xanadu/scalar.hpp"
 #include "common/xanadu/truthiness.hpp"
 #include "common/xanadu/zigzag/cell_views.hpp"
+#include "common/xanadu/zigzag/query_scalar.hpp"
 
 namespace zigzag::vortex {
 
@@ -69,20 +72,20 @@ void VortexCore::initGenesis() {
   dims_.scan   = mintNamedDimension("d.scan", lastDim);
   dims_.stores = mintNamedDimension("d.stores", lastDim);
   dims_.role   = mintNamedDimension("d.role", lastDim);
+  dims_.runtimeObjectClaim =
+      mintNamedDimension(zigzag::runtimeObjectClaimDimensionName, lastDim);
 }
 
 CellRef VortexCore::mintDimension(std::string_view name) {
   if (const auto existing = baseDimensionNamed(name)) {
     return *existing;
   }
-  auto named = zigzag::rankAfter(arena_, home_, dims_.dims) |
-               std::views::filter([&](const DimRef dim) {
-                 return arena_.textOf(dim) == name;
-               });
-  if (const auto found = zigzag::firstOf(named)) {
+  if (const auto found = findDimension(name)) {
     return *found;
   }
-  CellRef tail = zigzag::rankTail(arena_, home_, dims_.dims);
+  // Projection can detach home's connector without deleting the directory.
+  // Mint through the same stable rank root that name lookup uses.
+  CellRef tail = zigzag::rankTail(arena_, dims_.dims, dims_.dims);
   return mintNamedDimension(name, tail);
 }
 
@@ -197,11 +200,32 @@ VortexCore::readValue(CellRef cell, const std::int64_t offset,
 std::optional<CellRef>
 VortexCore::writeValue(CellRef cell, const std::int64_t offset,
                        const std::optional<std::int64_t> length,
-                       const CellValue &replacement) {
+                       const CellValue &replacement, WriteFault *fault) {
+  if (fault != nullptr) {
+    *fault = WriteFault::None;
+  }
   if (!arena_.contains(cell)) {
     return std::nullopt;
   }
   const CellRef master = masterOf(cell);
+  // P15 (spec §6.5/M10): kind immutability. The VM-installed predicate
+  // tests opcodeMap_ membership of the resolved master — a clone of a
+  // registered op is unregistered but writes the registered master's
+  // bits, so the master is the cell to test. Restating a registered
+  // cell's content would desync the map's recorded kind, and the map
+  // is VM-private — no trail can undo it. A write to an unregistered
+  // cell stays free: its content is its kind, which is exactly how
+  // New+Value mints runtime ops.
+  if (writeGuard_ && writeGuard_(master)) {
+    if (fault != nullptr) {
+      *fault = WriteFault::OpcodeKind;
+    }
+    GLEDITOR_LOG_DEBUG("vortex.meta",
+                       "P15: program-value write to opcode-kind cell {} "
+                       "refused",
+                       master);
+    return std::nullopt;
+  }
   if (std::holds_alternative<double>(replacement)) {
     zigzag::expectWritten(arena_.setValueBits(
         master, xanadu::ValueKind::Double,
@@ -252,16 +276,19 @@ std::optional<CellRef> VortexCore::breakLink(CellRef cell, DimRef dim,
 
 std::optional<CellRef> VortexCore::splice(CellRef cell, std::int64_t offset,
                                           std::int64_t length,
-                                          const CellValue &val) {
-  return writeValue(cell, offset, length, val);
+                                          const CellValue &val,
+                                          WriteFault *fault) {
+  return writeValue(cell, offset, length, val, fault);
 }
 
 std::optional<CellRef> VortexCore::insert(CellRef cell, std::int64_t offset,
-                                          const CellValue &val) {
-  return writeValue(cell, offset, 0, val);
+                                          const CellValue &val,
+                                          WriteFault *fault) {
+  return writeValue(cell, offset, 0, val, fault);
 }
 
-std::optional<CellRef> VortexCore::append(CellRef cell, const CellValue &val) {
+std::optional<CellRef> VortexCore::append(CellRef cell, const CellValue &val,
+                                          WriteFault *fault) {
   const auto cur = render(cell);
   if (!cur) {
     return std::nullopt;
@@ -270,12 +297,13 @@ std::optional<CellRef> VortexCore::append(CellRef cell, const CellValue &val) {
   if (std::holds_alternative<std::string>(*cur)) {
     end = static_cast<std::int64_t>(std::get<std::string>(*cur).size());
   }
-  return writeValue(cell, end, 0, val);
+  return writeValue(cell, end, 0, val, fault);
 }
 
 std::optional<CellRef> VortexCore::erase(CellRef cell, std::int64_t offset,
-                                         std::int64_t length) {
-  return writeValue(cell, offset, length, CellValue(std::string{}));
+                                         std::int64_t length,
+                                         WriteFault *fault) {
+  return writeValue(cell, offset, length, CellValue(std::string{}), fault);
 }
 
 std::optional<CellValue> VortexCore::get(CellRef cell, std::int64_t offset,
@@ -354,7 +382,8 @@ VortexCore::baseDimensionNamed(const std::string_view name) const {
 }
 
 std::vector<CellRef> VortexCore::wingOf(const CellRef opcode,
-                                        const DimVector side) const {
+                                        const DimVector side,
+                                        const bool followHandles) const {
   // A wing slot holds either an operand reference -- an Int64 naming a cell
   // the arena can reach -- or is itself the operand, read through its master.
   const auto operand = [this](const CellRef slot) {
@@ -368,7 +397,7 @@ std::vector<CellRef> VortexCore::wingOf(const CellRef opcode,
   // P16: an input operand that is a handle reads through to its target, so a
   // run-time-minted cell is usable without poking the program graph. Outputs
   // keep the handle itself, which is what lets #Point rebind it.
-  const bool follow  = DimVector::POS == side;
+  const bool follow  = followHandles && DimVector::POS == side;
   const auto resolve = [this, follow, operand](const CellRef slot) {
     const auto cell = operand(slot);
     if (!follow) return cell;
@@ -402,6 +431,10 @@ VortexCore::rawWingSlotsOf(CellRef opcode, DimVector side,
 
 std::vector<CellRef> VortexCore::inputsOf(CellRef opcode) const {
   return wingOf(opcode, DimVector::POS);
+}
+
+std::vector<CellRef> VortexCore::directInputsOf(CellRef opcode) const {
+  return wingOf(opcode, DimVector::POS, false);
 }
 
 std::vector<CellRef> VortexCore::outputsOf(CellRef opcode) const {

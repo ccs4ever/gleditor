@@ -214,7 +214,7 @@ TEST(VagentCoreChanges, DiscardingTheOnlyMarkClearsTheTrail) {
   EXPECT_TRUE(arena.link(a, dim, false, b));
   EXPECT_GT(arena.trailSize(), 0u);
 
-  arena.discard(mark);
+  EXPECT_TRUE(arena.discard(mark));
 
   EXPECT_EQ(arena.outstandingMarks(), 0u);
   EXPECT_EQ(arena.trailSize(), 0u);
@@ -233,10 +233,10 @@ TEST(VagentCoreChanges, InnerDiscardKeepsTrailForTheOuterRelease) {
   const std::size_t trailed = arena.trailSize();
   EXPECT_GT(trailed, 0u);
 
-  arena.discard(inner);
+  EXPECT_TRUE(arena.discard(inner));
   EXPECT_EQ(arena.trailSize(), trailed);
 
-  arena.release(outer);
+  EXPECT_TRUE(arena.release(outer));
   EXPECT_FALSE(arena.linked(a, dim, false));
   EXPECT_EQ(arena.trailSize(), 0u);
 }

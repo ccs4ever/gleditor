@@ -9,6 +9,19 @@ uses C++23, GNU Make, and pkg-config; there is no CMake build.
 The project is under active development. The [design notes](design/) explain architectural
 decisions; [AGENTS.md](AGENTS.md) is the contributor runbook.
 
+## Table of contents
+
+- [Programs](#programs)
+- [Quick start](#quick-start)
+- [Library and rendering](#library-and-rendering) ([docs/rendering.md](docs/rendering.md))
+- [Xanadu store and application](#xanadu-store-and-application) ([docs/xanadu.md](docs/xanadu.md))
+- [ZigZag and Xuzz presentation](#zigzag-and-xuzz-presentation)
+- [Accessibility and SDL](#accessibility-and-sdl)
+- [Tests and diagnostics](#tests-and-diagnostics) ([docs/testing.md](docs/testing.md))
+- [Installing and project layout](#installing-and-project-layout)
+- [vagent user guide](docs/vagent-user-guide.md)
+- [License](#license)
+
 ## Programs
 
 | Program                         | Purpose                                                                        |
@@ -18,7 +31,7 @@ decisions; [AGENTS.md](AGENTS.md) is the contributor runbook.
 | `build/vquery`, `build/vqueryc` | VQL query runner/REPL and standalone compiler.                                 |
 | `build/vpl`, `build/vplc`       | VPL array-language runner/REPL and compiler.                                   |
 | `build/vprolog`                 | Prolog REPL over the Vortex/Vlog logic runtime.                                |
-| `build/vagent`                  | vagent source-checking frontend; compiler and actor runtime are in progress.   |
+| `build/vagent`                  | vagent agent-language checker, runner, cluster node, packager, and TUI.        |
 | `build/store-dump`              | Inspect a store or `ops.nodes` directly, including one the loader refuses.     |
 | `build/xudu-swarm-peer`         | Peer used by the network-namespace swarm tests.                                |
 
@@ -45,12 +58,17 @@ investigating missing headers under `thirdparty/`. Those directories are git sub
 pointer rather than their contents.
 
 The build needs a C++23 compiler, Make, pkg-config, FreeType, HarfBuzz, libunibreak, FriBidi,
-Fontconfig, GLM, spdlog, SDL2 or SDL3, libtorrent-rasterbar, OpenSSL, LMDB, and the OpenGL headers.
-GoogleTest and GoogleMock are needed for tests. Vulkan and `glslangValidator` are used when
-available; AccessKit is optional unless explicitly required. `gnupg` is needed at run time for
-signed publication. For Ubuntu, the
+Fontconfig, GLM, spdlog, SDL2 or SDL3, libtorrent-rasterbar, OpenSSL, LMDB, SQLite, libcurl, and the
+OpenGL headers. GoogleTest and GoogleMock are needed for tests. Vulkan and `glslangValidator` are
+used when available; AccessKit is optional unless explicitly required. Mail evidence (IMAP capture,
+MIME parsing, draft serialization) wants LibEtPan and GMime 3 and probes for them at configure time;
+without them those adapters compile refusing stubs and the rest of the tree builds normally.
+`GLEDITOR_MAIL=1` makes them required, `GLEDITOR_MAIL=0` skips the probes entirely. `gnupg` is
+needed at run time for signed publication. For Ubuntu, the
 [CI build job's apt package list](.github/workflows/c-cpp.yml#L134) is a tested Linux dependency
-set; other distributions use their equivalent library and tool packages.
+set; other distributions use their equivalent library and tool packages. Native external-source
+adapters require libcurl with asynchronous DNS support; an unsupported resolver is refused
+explicitly.
 
 ```sh
 make -j$(nproc) lib       # shared library
@@ -78,19 +96,33 @@ example `./build/xuzz --lens docs --raster`. The query and language tools also o
 headless execution.
 
 The [vagent user guide](docs/vagent-user-guide.md) introduces its typed agent language and explains
-which commands are implemented. The current frontend can be built and checked with:
+which commands are implemented. Build, check, and run a program with:
 
 ```sh
 make -j$(nproc) vagent vagent_frontend_test
 make -j$(nproc) test/vagent-frontend
 ./build/vagent check tests/samples/vagent/mini_01.vagent
+./build/vagent check-runtime tests/samples/vagent/mini_01.vagent
+./build/vagent run tests/samples/vagent/mini_01.vagent \
+  --send 'Add{amount: 3}' --send 'Add{amount: 2}'
+./build/vagent run --engine=lineage tests/samples/vagent/mini_01.vagent \
+  --send 'Add{amount: 3}' --send 'Add{amount: 2}'
 ```
 
-The actor runtime is available through `vagent run FILE --agent TYPE`; use
-`vagent check-runtime FILE` to check its dialect. The existing `check` command retains the bounded
-source frontend, whose AST differs from the imported runtime compiler. Runtime tests run with
-`make -j$(nproc) test/vagent-actor`. See the
-[implementation progress](design/vagent-implementation.md) for integration boundaries and open work.
+`vagent check` runs the staged frontend pipeline (`parse → resolve → expand → check`), including
+metaprogramming constructs (`cells"..."`, `code"..."`, `splice`, `static`), while
+`vagent check-runtime` validates the runtime compiler dialect (and `--upgrade` schema
+compatibility). `vagent run` defaults to `--engine=runtime` — compiling an agent, `.vnprog`, or
+`.vnpkg` onto a local actor mesh (`--agent`, `--arg`, `--send`, `--advance`) — and accepts
+`--engine=lineage` to seed a fresh local lineage and drive the single-node `MeshActorRuntime` +
+`VagentAdapter` metaprogramming runner until quiescence. Additional subcommands cover concurrent
+cluster nodes (`vagent node`), multi-target packaging (`vagent package` and
+`vagent package inspect`), sandboxed native modules and authority ledgers
+(`vagent native seal|approve|withdraw`), and the interactive terminal dashboard (`vagent tui`).
+Dedicated vagent test targets include `test/vagent-frontend`, `test/vagent-actor`,
+`test/vagent-fragment`, `test/vagent-mutation`, `test/vagent-lineage`, and `test/vagent-genesis`.
+See the [implementation progress](design/vagent-implementation.md) for integration boundaries and
+open work.
 
 ## Library and rendering
 
@@ -112,6 +144,18 @@ The [Xanadu and Xuzz reference](docs/xanadu.md) describes the store formats, hyp
 and link identities, publishing and reader layers, system configuration, and language runtimes. See
 its [disposable-store and backup steps](docs/xanadu.md#create-and-back-up-a-disposable-store) to
 seed, reopen, and back up a scratch store with its permascroll.
+
+VQL compiles supported queries into Vortex graphs and executes them on the VM. Unsupported forms
+fail explicitly. The [VM restoration plan](design/projects/vm-restoration-coordinator-plan.md)
+tracks the remaining language work; the [VQL conformance matrix](design/vql-conformance.md) links
+the executable corpus and historical engine comparisons. The
+[VQL performance spike](design/vql-performance-spike.md), built with
+`make -j$(nproc) vql-spike vql-spike-abi`, measures real traversal/allocation costs and records ABI
+evidence separately from proposed runtime layouts.
+
+The [private evidence case guide](design/vql-evidence-case.md) covers read-only SQLite and REST
+capture, retained field and span annotations, offline reopen, refresh comparison and selected local
+export. Open the Xuzz panel with Ctrl+Alt+Shift+E or use `:evidence help` in the `vquery` REPL.
 
 ## ZigZag and Xuzz presentation
 
@@ -159,7 +203,7 @@ for its build scope.
 | `apps/gleditor/`, `apps/xuzz/`                              | The plain editor and the Xanadu/ZigZag application.                      |
 | `apps/common/ui/`                                           | Xanadoc and cell presentation components linked into `xuzz`.             |
 | `apps/vquery*`, `apps/vpl*`, `apps/vprolog/`                | Language and query front ends.                                           |
-| `tests/lib/`, `tests/xudu/`, `tests/xuzz/`, `tests/zigzag/` | GoogleTest suites.                                                       |
+| `tests/lib/`, `tests/xuzz/`, `tests/zigzag/`, `tests/fuzz/` | GoogleTest suites and libFuzzer targets.                                 |
 | `assets/shaders/`, `tools/`                                 | Shader sources and build, fixture, and diagnostic tools.                 |
 | `design/`                                                   | Architecture, decisions, workflows, and interface prototypes.            |
 | `thirdparty/`                                               | Git submodules; do not edit their contents in place.                     |

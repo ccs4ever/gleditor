@@ -58,11 +58,11 @@ public:
   /// Returns all custom predicate cells defined in this compiler session.
   [[nodiscard]] std::vector<zigzag::CellRef> customPredicates() const;
 
-  /// Runs resolution for a compiled query, returning solutions.
+  /// Runs @p query on the VM; every solution, up to @p maxSolutions.
   std::vector<zigzag::vortex::LogicSolution>
   solve(const CompiledQuery &query, std::size_t maxSolutions = 100);
 
-  /// Solves once, returning true if at least one solution exists.
+  /// True when @p query has a solution.
   bool solveOnce(const CompiledQuery &query);
 
   [[nodiscard]] zigzag::vortex::VortexCore &core() noexcept { return core_; }

@@ -375,7 +375,7 @@ TEST_F(VagentResume, CheckpointIsRefusedInsideAMarkOrChoicePoint) {
   const auto saved = a->executor().checkpoint(pid);
   ASSERT_FALSE(saved);
   EXPECT_EQ(saved.error(), CheckpointRefusal::NotQuiescent);
-  ctx->arena.release(mark);
+  EXPECT_TRUE(ctx->arena.release(mark));
   EXPECT_TRUE(a->executor().checkpoint(pid));
 }
 

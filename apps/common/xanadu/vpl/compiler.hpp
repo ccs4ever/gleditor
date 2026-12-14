@@ -17,12 +17,14 @@
 #include <string>
 #include <string_view>
 #include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
 #include "common/xanadu/store.hpp"
 #include "common/xanadu/vortex/vortex_core.hpp"
 #include "common/xanadu/vortex/vortex_vm.hpp"
 #include "common/xanadu/vpl/ast.hpp"
+#include "common/xanadu/vpl/view.hpp"
 
 namespace xanadu::vpl {
 
@@ -31,6 +33,22 @@ struct CompilationOptions {
   std::string moduleName{"vpl:custom"}; ///< Module name for library store
   std::string symbolName{"main"};       ///< Exported symbol name
   bool optimize{false};                 ///< Enable optimizations
+  std::unordered_map<std::string, VplView> initialBindings;
+};
+
+struct CompiledBinding {
+  zigzag::CellRef cell;
+  std::vector<zigzag::DirectedDim> axes;
+  /// Which axes are read in reverse (card V4b); empty when none is.
+  AxisReversed reversed;
+  std::vector<zigzag::CellRef> dependencies;
+  /// The bound value is an enclosed array: a box cell whose content hangs off
+  /// `d.enclosure`. Valence stays `axes.size()`; enclosure is static because a
+  /// cell cannot carry the flag at run time (card V10).
+  bool enclosed{false};
+  /// Set when the bound value is a dimension (or a vector of dimensions): such
+  /// a value is pure compile-time structure and has no cells (card V4).
+  std::optional<std::vector<zigzag::DirectedDim>> dimensionValues{};
 };
 
 struct CompilationResult {
@@ -39,7 +57,26 @@ struct CompilationResult {
   std::string errorMessage;
   std::vector<zigzag::CellRef> generatedOpcodes;
   std::string disassembly;
+  std::optional<zigzag::CellRef> terminalOpcode;
+  std::optional<zigzag::CellRef> cursor;
+  std::vector<zigzag::CellRef> resultSlots;
+  std::vector<zigzag::DirectedDim> resultAxes;
+  /// The result's reversed axes (see CompiledBinding).
+  AxisReversed resultReversed;
+  std::vector<zigzag::CellRef> resultDependencies;
+  std::unordered_map<zigzag::CellRef, std::vector<zigzag::CellRef>>
+      cellDependencies;
+  std::unordered_map<std::string, CompiledBinding> assignedBindings;
+  /// The final result is an enclosed array (see CompiledBinding::enclosed).
+  bool resultEnclosed{false};
+  /// A `⎕ x` print marker was compiled: the host prints the final result after
+  /// the run. The VM itself performs no I/O (card V13).
+  bool resultPrint{false};
+  /// Set when the final result is a dimension or a vector of dimensions.
+  std::optional<std::vector<zigzag::DirectedDim>> resultDimensionValues{};
 };
+
+class LowerContext;
 
 class VPLCompiler {
 public:
@@ -79,7 +116,16 @@ public:
   [[nodiscard]] static std::string renderAST(const AstNode &node);
 
 private:
+  /// The per-card lowering files (lower_*.cpp, graph_emit.cpp) reach the
+  /// emission helpers and the static side tables only through LowerContext
+  /// (lower_decls.hpp), so a card never edits this header.
+  friend class LowerContext;
+
   // Emission helpers
+  zigzag::CellRef mintOpcode(zigzag::vortex::OpcodeKind kind,
+                             std::string_view label = {});
+  void appendOpcode(zigzag::CellRef op);
+  void recordResultFacts(zigzag::CellRef cell);
   zigzag::CellRef emitOp(zigzag::vortex::OpcodeKind kind,
                          std::string_view label = {});
   void emitInput(zigzag::CellRef op, zigzag::CellRef operand);
@@ -111,7 +157,7 @@ private:
   tryFoldConstant(const AstNode &node) const;
 
   // Library / Executable structure emission
-  void linkAsExecutable(zigzag::CellRef entryOp);
+  zigzag::CellRef linkAsExecutable(zigzag::CellRef entryOp);
   void linkAsLibrary(zigzag::CellRef entryOp, std::string_view moduleName,
                      std::string_view symbolName);
 
@@ -122,9 +168,39 @@ private:
   std::optional<zigzag::CellRef> currentOp_;
   std::vector<zigzag::CellRef> allOps_;
   std::vector<zigzag::CellRef> lastResultCells_;
+  std::vector<zigzag::DirectedDim> lastResultAxes_;
+  AxisReversed lastResultReversed_;
+  std::vector<zigzag::CellRef> lastResultDependencies_;
 
   std::unordered_map<std::string, std::optional<zigzag::CellRef>> varBindings_;
+  std::unordered_map<std::string, std::vector<zigzag::DirectedDim>> varAxes_;
+  std::unordered_map<std::string, AxisReversed> varReversed_;
+  std::unordered_map<std::string, CompiledBinding> assignedBindings_;
+  std::unordered_map<zigzag::CellRef, std::vector<zigzag::DirectedDim>>
+      rankAxes_;
+  /// Reversed axes of a view, keyed like rankAxes_; no entry means none is.
+  std::unordered_map<zigzag::CellRef, AxisReversed> rankReversed_;
+  std::unordered_map<zigzag::CellRef, std::vector<zigzag::CellRef>>
+      rankDependencies_;
+  std::unordered_map<zigzag::CellRef, std::vector<zigzag::CellRef>>
+      cellDependencies_;
+  /// Static array facts, keyed like rankAxes_ by the cell a value lives in.
+  /// Valence is rankAxes_.at(cell).size(); these two cover what axes cannot.
+  std::unordered_set<zigzag::CellRef> enclosedCells_;
+  std::unordered_map<zigzag::CellRef, std::vector<zigzag::DirectedDim>>
+      dimensionValues_;
+  std::unordered_set<std::string> varEnclosed_;
+  std::unordered_map<std::string, std::vector<zigzag::DirectedDim>>
+      varDimensionValues_;
+  bool printRequested_{false};
+  bool lastResultEnclosed_{false};
+  std::optional<std::vector<zigzag::DirectedDim>> lastResultDimensionValues_;
   bool optimize_{false};
+
+  [[nodiscard]] std::vector<zigzag::CellRef>
+  dependenciesOf(zigzag::CellRef cell) const;
+  [[nodiscard]] std::vector<zigzag::CellRef>
+  rankDependenciesOf(zigzag::CellRef cell) const;
 };
 
 } // namespace xanadu::vpl

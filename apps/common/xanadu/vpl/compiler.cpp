@@ -3,15 +3,21 @@
  * @brief Implementation of VPL Compiler translating AST to Vortex bytecode.
  */
 #include "common/xanadu/vpl/compiler.hpp"
+#include "common/xanadu/vortex/assembly_transaction.hpp"
+#include "common/xanadu/vortex/program_export.hpp"
 
+#include <algorithm>
 #include <cmath>
 #include <iomanip>
+#include <limits>
+#include <ranges>
 #include <sstream>
 #include <unordered_set>
 
 #include "common/xanadu/vpl/lexer.hpp"
+#include "common/xanadu/vpl/lower_decls.hpp"
+#include "common/xanadu/vpl/lower_support.hpp"
 #include "common/xanadu/vpl/parser.hpp"
-#include "common/xanadu/zigzag/dimension_registry.hpp"
 
 namespace xanadu::vpl {
 
@@ -22,13 +28,6 @@ using zigzag::vortex::CellValue;
 using zigzag::vortex::OpcodeKind;
 
 namespace {
-
-CellRef requireCompiledCell(const std::optional<CellRef> result) {
-  if (!result) {
-    throw std::invalid_argument("VPL expression has no compiled cell");
-  }
-  return *result;
-}
 
 std::string_view verbName(TokenKind kind) noexcept {
   switch (kind) {
@@ -322,12 +321,40 @@ VPLCompiler::opcodeMnemonic(zigzag::vortex::OpcodeKind kind) noexcept {
     return "DEREF";
   case OpcodeKind::Choice:
     return "CHOICE";
+  case OpcodeKind::ScopedChoice:
+    return "SCOPEDCHOICE";
+  case OpcodeKind::VqlFieldProbe:
+    return "VQLFIELDPROBE";
   case OpcodeKind::Fail:
     return "FAIL";
   case OpcodeKind::Cut:
     return "CUT";
   case OpcodeKind::ChoiceDepth:
     return "CHOICEDEPTH";
+  case OpcodeKind::Linked:
+    return "LINKED";
+  case OpcodeKind::Find:
+    return "FIND";
+  case OpcodeKind::FieldSet:
+    return "SET";
+  case OpcodeKind::RunCall:
+    return "RUNCALL";
+  case OpcodeKind::RunResume:
+    return "RUNRESUME";
+  case OpcodeKind::RelationNext:
+    return "RELATIONNEXT";
+  case OpcodeKind::DimByName:
+    return "DIMBYNAME";
+  case OpcodeKind::Hypertime:
+    return "HYPERTIME";
+  case OpcodeKind::Pow:
+    return "POW";
+  case OpcodeKind::SameCell:
+    return "SAMECELL";
+  case OpcodeKind::PinHistorical:
+    return "PINHISTORICAL";
+  case OpcodeKind::CheckClosureCall:
+    return "CHECK_CLOSURE_CALL";
   case OpcodeKind::Point:
     return "POINT";
   case OpcodeKind::Exp:
@@ -347,8 +374,34 @@ VPLCompiler::VPLCompiler(zigzag::vortex::VortexCore &core,
                          zigzag::vortex::VortexVM &vm)
     : core_(core), vm_(vm) {}
 
+std::vector<CellRef> VPLCompiler::dependenciesOf(const CellRef cell) const {
+  if (const auto found = cellDependencies_.find(cell);
+      found != cellDependencies_.end()) {
+    return found->second;
+  }
+  if (core_.arena().resolveForeign(cell)) return {cell};
+  return {};
+}
+
+std::vector<CellRef> VPLCompiler::rankDependenciesOf(const CellRef cell) const {
+  if (const auto found = rankDependencies_.find(cell);
+      found != rankDependencies_.end()) {
+    return found->second;
+  }
+  return dependenciesOf(cell);
+}
+
+CellRef VPLCompiler::mintOpcode(OpcodeKind kind, std::string_view label) {
+  return vm_.mintOpcode(kind, label);
+}
+
 CellRef VPLCompiler::emitOp(OpcodeKind kind, std::string_view label) {
-  CellRef op = vm_.mintOpcode(kind, label);
+  CellRef op = mintOpcode(kind, label);
+  appendOpcode(op);
+  return op;
+}
+
+void VPLCompiler::appendOpcode(CellRef op) {
   if (!entryOp_) {
     entryOp_ = op;
   }
@@ -358,15 +411,16 @@ CellRef VPLCompiler::emitOp(OpcodeKind kind, std::string_view label) {
   }
   currentOp_ = op;
   allOps_.push_back(op);
-  return op;
 }
 
 void VPLCompiler::emitInput(CellRef op, CellRef operand) {
   core_.bindInput(op, operand);
+  mergeDependencies(cellDependencies_[op], dependenciesOf(operand));
 }
 
 void VPLCompiler::emitOutput(CellRef op, CellRef target) {
   core_.bindOutput(op, target);
+  cellDependencies_[target] = dependenciesOf(op);
 }
 
 CellRef VPLCompiler::emitConstant(const CellValue &val,
@@ -434,7 +488,9 @@ VPLCompiler::tryFoldConstant(const AstNode &node) const {
         return std::abs(std::get<double>(*foldedR));
       }
       if (std::holds_alternative<std::int64_t>(*foldedR)) {
-        return std::abs(std::get<std::int64_t>(*foldedR));
+        const auto value = std::get<std::int64_t>(*foldedR);
+        if (value != std::numeric_limits<std::int64_t>::min())
+          return std::abs(value);
       }
     }
     if (mon->verb() == TokenKind::Not) {
@@ -447,6 +503,10 @@ VPLCompiler::tryFoldConstant(const AstNode &node) const {
     auto lVal = tryFoldConstant(*dya->left());
     auto rVal = tryFoldConstant(*dya->right());
     if (!lVal || !rVal) return std::nullopt;
+    if (std::holds_alternative<std::string>(*lVal) ||
+        std::holds_alternative<std::string>(*rVal)) {
+      return std::nullopt;
+    }
 
     bool isFloat = std::holds_alternative<double>(*lVal) ||
                    std::holds_alternative<double>(*rVal);
@@ -469,23 +529,47 @@ VPLCompiler::tryFoldConstant(const AstNode &node) const {
     };
 
     switch (dya->verb()) {
-    case TokenKind::Plus:
+    case TokenKind::Plus: {
+      if (!isFloat) {
+        std::int64_t result{};
+        if (__builtin_add_overflow(toI(*lVal), toI(*rVal), &result))
+          return std::nullopt;
+        return result;
+      }
       return isFloat ? CellValue(toD(*lVal) + toD(*rVal))
                      : CellValue(toI(*lVal) + toI(*rVal));
-    case TokenKind::Minus:
+    }
+    case TokenKind::Minus: {
+      if (!isFloat) {
+        std::int64_t result{};
+        if (__builtin_sub_overflow(toI(*lVal), toI(*rVal), &result))
+          return std::nullopt;
+        return result;
+      }
       return isFloat ? CellValue(toD(*lVal) - toD(*rVal))
                      : CellValue(toI(*lVal) - toI(*rVal));
-    case TokenKind::Times:
+    }
+    case TokenKind::Times: {
+      if (!isFloat) {
+        std::int64_t result{};
+        if (__builtin_mul_overflow(toI(*lVal), toI(*rVal), &result))
+          return std::nullopt;
+        return result;
+      }
       return isFloat ? CellValue(toD(*lVal) * toD(*rVal))
                      : CellValue(toI(*lVal) * toI(*rVal));
+    }
     case TokenKind::Divide: {
       double r = toD(*rVal);
-      return r != 0.0 ? CellValue(toD(*lVal) / r) : CellValue(0.0);
+      if (r == 0.0) return std::nullopt;
+      return CellValue(toD(*lVal) / r);
     }
     case TokenKind::Magnitude: {
       std::int64_t mod = toI(*rVal);
-      return mod != 0 ? CellValue(toI(*lVal) % mod)
-                      : CellValue(static_cast<std::int64_t>(0));
+      if (mod == 0 ||
+          (toI(*lVal) == std::numeric_limits<std::int64_t>::min() && mod == -1))
+        return std::nullopt;
+      return CellValue(toI(*lVal) % mod);
     }
     case TokenKind::Ceiling:
       return isFloat ? CellValue(std::max(toD(*lVal), toD(*rVal)))
@@ -567,18 +651,40 @@ std::optional<CellRef> VPLCompiler::compileNode(const AstNode &node) {
     return compileQuad(*qd);
   }
 
-  return std::nullopt;
+  throw std::invalid_argument("unsupported VPL AST node in VM compiler");
+}
+
+void VPLCompiler::recordResultFacts(const CellRef cell) {
+  lastResultEnclosed_ = enclosedCells_.contains(cell);
+  if (const auto dims = dimensionValues_.find(cell);
+      dims != dimensionValues_.end()) {
+    lastResultDimensionValues_ = dims->second;
+  } else {
+    lastResultDimensionValues_.reset();
+  }
 }
 
 std::optional<CellRef> VPLCompiler::compileProgram(const Program &prog) {
   std::optional<CellRef> lastRes;
   for (const auto &expr : prog.expressions()) {
-    if (expr) {
-      lastRes = compileNode(*expr);
-      if (lastRes) {
-        lastResultCells_.push_back(*lastRes);
-      }
+    if (!expr)
+      throw std::invalid_argument("VPL program contains a missing expression");
+    lastRes = compileNode(*expr);
+    if (!lastRes)
+      throw std::invalid_argument("VPL expression has no VM-compiled result");
+    lastResultCells_.clear();
+    lastResultCells_.push_back(*lastRes);
+    lastResultAxes_.clear();
+    lastResultReversed_.clear();
+    if (const auto axes = rankAxes_.find(*lastRes); axes != rankAxes_.end()) {
+      lastResultAxes_ = axes->second;
     }
+    if (const auto flags = rankReversed_.find(*lastRes);
+        flags != rankReversed_.end()) {
+      lastResultReversed_ = flags->second;
+    }
+    lastResultDependencies_ = rankDependenciesOf(*lastRes);
+    recordResultFacts(*lastRes);
   }
   return lastRes;
 }
@@ -595,200 +701,247 @@ CellRef VPLCompiler::compileScalar(const ScalarExpr &expr) {
 
 std::optional<CellRef> VPLCompiler::compileVector(const VectorExpr &expr) {
   const auto &elements = expr.elements();
-  if (elements.empty()) return std::nullopt;
+  if (elements.empty())
+    throw std::invalid_argument("empty VPL vectors are unsupported by the VM");
 
   std::vector<CellRef> cells;
   cells.reserve(elements.size());
   for (const auto &elem : elements) {
-    if (elem) {
-      if (const auto cell = compileNode(*elem)) cells.push_back(*cell);
-    }
+    if (!elem)
+      throw std::invalid_argument("VPL vector contains a missing element");
+    const auto cell = compileNode(*elem);
+    if (!cell)
+      throw std::invalid_argument("VPL vector element has no VM result");
+    cells.push_back(*cell);
   }
 
-  if (cells.empty()) return std::nullopt;
+  if (cells.empty())
+    throw std::invalid_argument("VPL vector has no VM-compiled elements");
 
-  // Chain vector cells along +d.step via the shared batch-link primitive.
-  zigzag::expectWritten(core_.arena().linkChain(cells, core_.dims().step,
-                                                zigzag::DimVector::POS));
+  if (std::ranges::all_of(cells, [&](const CellRef cell) {
+        return dimensionValues_.contains(cell);
+      })) {
+    LowerContext ctx(*this);
+    return lower::lowerDimensionVector(ctx, expr, cells);
+  }
+  if (std::ranges::any_of(cells, [&](const CellRef cell) {
+        return rankAxes_.contains(cell);
+      })) {
+    LowerContext ctx(*this);
+    return lower::lowerVectorOfRanks(ctx, expr, cells);
+  }
+  const auto axis = core_.dims().step;
+  zigzag::expectWritten(
+      core_.arena().linkChain(cells, axis, zigzag::DimVector::POS));
+  rankAxes_[cells.front()] = {zigzag::DirectedDim{axis, DimVector::POS}};
+  auto &dependencies       = rankDependencies_[cells.front()];
+  for (const auto cell : cells) {
+    core_.arena().consumeWork();
+    mergeDependencies(dependencies, dependenciesOf(cell));
+  }
 
   return cells.front();
 }
 
 CellRef VPLCompiler::compileDimension(const DimensionExpr &expr) {
-  DimRef dim = resolveDimension(expr.name());
-  return emitConstant(static_cast<std::int64_t>(dim));
+  LowerContext ctx(*this);
+  return lower::lowerDimension(ctx, expr);
 }
 
 std::optional<CellRef>
 VPLCompiler::compileIdentifier(const IdentifierExpr &expr) {
+  if (expr.name() == "H") return core_.home();
   auto it = varBindings_.find(expr.name());
   if (it != varBindings_.end()) {
+    if (it->second) {
+      if (const auto axes = varAxes_.find(expr.name());
+          axes != varAxes_.end() && !axes->second.empty()) {
+        rankAxes_[*it->second] = axes->second;
+      }
+      // Two variables can name one origin cell across programs (a reversed
+      // view and the array it views), so the flags are set on every use.
+      if (const auto flags = varReversed_.find(expr.name());
+          flags != varReversed_.end()) {
+        rankReversed_[*it->second] = flags->second;
+      } else {
+        rankReversed_.erase(*it->second);
+      }
+      if (varEnclosed_.contains(expr.name())) {
+        enclosedCells_.insert(*it->second);
+      }
+      if (const auto dims = varDimensionValues_.find(expr.name());
+          dims != varDimensionValues_.end()) {
+        dimensionValues_[*it->second] = dims->second;
+      }
+    } else if (const auto axes = varAxes_.find(expr.name());
+               axes != varAxes_.end() && !axes->second.empty()) {
+      // A binding with axes and no cell is an empty array or a dimension
+      // value from an earlier program; the two look alike once stored.
+      throw std::invalid_argument(
+          "VPL variable '" + expr.name() +
+          "' holds an empty array or a dimension value from an earlier "
+          "program, which the VM cannot reuse across programs");
+    }
     return it->second;
   }
 
-  CellRef resOp = emitOp(OpcodeKind::Resolve, "#RESOLVE " + expr.name());
-  emitInputConstant(resOp, expr.name());
-  CellRef outCell = core_.arena().makeCell();
-  emitOutput(resOp, outCell);
-  return outCell;
+  throw std::invalid_argument("unbound VPL identifier '" + expr.name() + "'");
 }
 
 CellRef VPLCompiler::compileVerb(const VerbExpr &expr) {
-  return emitConstant(std::string(verbName(expr.verb())));
+  (void)expr;
+  throw std::invalid_argument("VPL first-class verb values are unsupported");
 }
 
 std::optional<CellRef> VPLCompiler::compileAssign(const AssignExpr &expr) {
   std::optional<CellRef> valCell =
       expr.value() ? compileNode(*expr.value()) : std::nullopt;
+  if (!valCell)
+    throw std::invalid_argument("VPL assignment requires a compiled value");
   CellRef bindOp = emitOp(OpcodeKind::Bind, "#BIND " + expr.target());
   emitInputConstant(bindOp, expr.target());
-  if (valCell) {
-    emitInput(bindOp, *valCell);
-  }
+  emitInput(bindOp, *valCell);
   varBindings_[expr.target()] = valCell;
+  const auto axes             = rankAxes_.find(*valCell);
+  const std::vector<zigzag::DirectedDim> bindingAxes =
+      axes == rankAxes_.end() ? std::vector<zigzag::DirectedDim>{}
+                              : axes->second;
+  AxisReversed bindingReversed;
+  if (const auto flags = rankReversed_.find(*valCell);
+      flags != rankReversed_.end()) {
+    bindingReversed = flags->second;
+  }
+  if (bindingAxes.empty()) {
+    varAxes_.erase(expr.target());
+  } else {
+    varAxes_[expr.target()] = bindingAxes;
+  }
+  if (bindingReversed.empty()) {
+    varReversed_.erase(expr.target());
+  } else {
+    varReversed_[expr.target()] = bindingReversed;
+  }
+  const bool enclosed = enclosedCells_.contains(*valCell);
+  if (enclosed) {
+    varEnclosed_.insert(expr.target());
+  } else {
+    varEnclosed_.erase(expr.target());
+  }
+  std::optional<std::vector<zigzag::DirectedDim>> dimensionValues;
+  if (const auto dims = dimensionValues_.find(*valCell);
+      dims != dimensionValues_.end()) {
+    dimensionValues                    = dims->second;
+    varDimensionValues_[expr.target()] = dims->second;
+  } else {
+    varDimensionValues_.erase(expr.target());
+  }
+  assignedBindings_[expr.target()] = {
+      .cell            = *valCell,
+      .axes            = bindingAxes,
+      .reversed        = std::move(bindingReversed),
+      .dependencies    = rankDependenciesOf(*valCell),
+      .enclosed        = enclosed,
+      .dimensionValues = std::move(dimensionValues),
+  };
   return valCell;
 }
 
 std::optional<CellRef> VPLCompiler::compileMonadic(const MonadicExpr &expr) {
-  if (expr.verb() == TokenKind::Catenate) {
-    throw std::invalid_argument("Catenate requires the direct VPL engine");
-  }
   if (expr.hasCustomVerb()) {
+    LowerContext ctx(*this);
     if (const auto *adv =
-            dynamic_cast<const AdverbExpr *>(expr.customVerb().get())) {
-      TokenKind adverb    = adv->adverb();
-      TokenKind innerVerb = TokenKind::Plus;
-      if (const auto *v =
-              dynamic_cast<const VerbExpr *>(adv->operand().get())) {
-        innerVerb = v->verb();
+            dynamic_cast<const AdverbExpr *>(expr.customVerb().get());
+        adv != nullptr && adv->adverb() == TokenKind::Each) {
+      return lower::lowerEachMonadic(ctx, expr, *adv);
+    }
+    if (const auto *conj =
+            dynamic_cast<const ConjunctionExpr *>(expr.customVerb().get())) {
+      if (conj->conjunction() == TokenKind::OuterProduct) {
+        return lower::lowerOuterProductMonadic(ctx, expr, *conj);
       }
+      return lower::lowerConjunctionMonadic(ctx, expr, *conj);
+    }
+    return lower::lowerFoldMonadic(ctx, expr);
+  }
 
-      OpcodeKind opKind        = OpcodeKind::Add;
-      std::string_view opLabel = "#REDUCE_ADD";
-      if (innerVerb == TokenKind::Times) {
-        opKind  = OpcodeKind::Mul;
-        opLabel = (adverb == TokenKind::Reduce) ? "#REDUCE_MUL" : "#SCAN_MUL";
-      } else if (innerVerb == TokenKind::Ceiling) {
-        opKind  = OpcodeKind::Max;
-        opLabel = (adverb == TokenKind::Reduce) ? "#REDUCE_MAX" : "#SCAN_MAX";
-      } else if (innerVerb == TokenKind::Floor) {
-        opKind  = OpcodeKind::Min;
-        opLabel = (adverb == TokenKind::Reduce) ? "#REDUCE_MIN" : "#SCAN_MIN";
-      } else {
-        opLabel = (adverb == TokenKind::Reduce) ? "#REDUCE_ADD" : "#SCAN_ADD";
-      }
-
-      if (adverb == TokenKind::Reduce) {
-        std::vector<CellRef> operandCells;
-        if (const auto *vec =
-                dynamic_cast<const VectorExpr *>(expr.right().get())) {
-          for (const auto &el : vec->elements()) {
-            if (el)
-              operandCells.push_back(requireCompiledCell(compileNode(*el)));
-          }
-        } else if (expr.right()) {
-          operandCells.push_back(
-              requireCompiledCell(compileNode(*expr.right())));
-        }
-
-        if (operandCells.empty()) return core_.home();
-        if (operandCells.size() == 1) return operandCells.front();
-
-        CellRef acc = operandCells[0];
-        for (std::size_t i = 1; i < operandCells.size(); ++i) {
-          CellRef op = emitOp(opKind, opLabel);
-          emitInput(op, acc);
-          emitInput(op, operandCells[i]);
-          CellRef out = core_.arena().makeCell();
-          emitOutput(op, out);
-          acc = out;
-        }
-        return acc;
-      }
-
-      if (adverb == TokenKind::Scan) {
-        std::vector<CellRef> operandCells;
-        if (const auto *vec =
-                dynamic_cast<const VectorExpr *>(expr.right().get())) {
-          for (const auto &el : vec->elements()) {
-            if (el)
-              operandCells.push_back(requireCompiledCell(compileNode(*el)));
-          }
-        } else if (expr.right()) {
-          operandCells.push_back(
-              requireCompiledCell(compileNode(*expr.right())));
-        }
-
-        if (operandCells.empty()) return core_.home();
-
-        std::vector<CellRef> scanCells;
-        CellRef acc = operandCells[0];
-        scanCells.push_back(acc);
-
-        for (std::size_t i = 1; i < operandCells.size(); ++i) {
-          CellRef op = emitOp(opKind, opLabel);
-          emitInput(op, acc);
-          emitInput(op, operandCells[i]);
-          CellRef out = core_.arena().makeCell();
-          emitOutput(op, out);
-          scanCells.push_back(out);
-          acc = out;
-        }
-
-        for (std::size_t i = 0; i + 1 < scanCells.size(); ++i) {
-          zigzag::expectWritten(core_.arena().link(
-              scanCells[i], core_.dims().step, false, scanCells[i + 1]));
-        }
-        return scanCells.front();
-      }
-
-      if (adverb == TokenKind::Each) {
-        CellRef r  = expr.right()
-                         ? requireCompiledCell(compileNode(*expr.right()))
-                         : core_.home();
-        CellRef op = emitOp(OpcodeKind::Call, "#EACH");
-        emitInput(op, r);
-        CellRef out = core_.arena().makeCell();
-        emitOutput(op, out);
-        return out;
-      }
+  {
+    LowerContext ctx(*this);
+    switch (expr.verb()) {
+    case TokenKind::Iota:
+      return lower::lowerIotaMonadic(ctx, expr);
+    case TokenKind::Rho:
+      return lower::lowerRhoMonadic(ctx, expr);
+    case TokenKind::Transpose:
+      return lower::lowerTransposeMonadic(ctx, expr);
+    case TokenKind::ReverseFirst:
+    case TokenKind::ReverseLast:
+      return lower::lowerReverseMonadic(ctx, expr);
+    case TokenKind::Power:
+      return lower::lowerPowerMonadic(ctx, expr);
+    case TokenKind::Times:
+      return lower::lowerSignumMonadic(ctx, expr);
+    case TokenKind::Floor:
+      return lower::lowerFloorMonadic(ctx, expr);
+    case TokenKind::Ceiling:
+      return lower::lowerCeilingMonadic(ctx, expr);
+    case TokenKind::Catenate:
+      return lower::lowerRavelMonadic(ctx, expr);
+    case TokenKind::Enclose:
+      return lower::lowerEncloseMonadic(ctx, expr);
+    case TokenKind::Disclose:
+      return lower::lowerDiscloseMonadic(ctx, expr);
+    default:
+      break;
     }
   }
 
-  const std::optional<CellRef> rCell =
-      expr.right() ? compileNode(*expr.right()) : std::nullopt;
+  if (!expr.right())
+    throw std::invalid_argument("VPL monadic verb requires an operand");
+
+  const std::optional<CellRef> rCell = compileNode(*expr.right());
+  if (!rCell)
+    throw std::invalid_argument("VPL monadic operand has no VM result");
+
+  {
+    LowerContext ctx(*this);
+    switch (expr.verb()) {
+    case TokenKind::Tally:
+      return lower::lowerTallyMonadic(ctx, expr, *rCell);
+    case TokenKind::GradeUp:
+    case TokenKind::GradeDown:
+      return lower::lowerGradeMonadic(ctx, expr, *rCell);
+    case TokenKind::Where:
+      return lower::lowerWhereMonadic(ctx, expr, *rCell);
+    case TokenKind::Match:
+      return lower::lowerMatchMonadic(ctx, expr, *rCell);
+    case TokenKind::Hypertime:
+      return lower::lowerHypertimeMonadic(ctx, expr, *rCell);
+    case TokenKind::Transclude:
+      return lower::lowerTranscludeMonadic(ctx, expr, *rCell);
+    case TokenKind::Scrub:
+      return lower::lowerScrubMonadic(ctx, expr, *rCell);
+    default:
+      break;
+    }
+    const bool isRank = rankAxes_.contains(*rCell);
+    const bool isSpecial =
+        dimensionValues_.contains(*rCell) || enclosedCells_.contains(*rCell);
+    if (expr.verb() != TokenKind::Plus && (isRank || isSpecial)) {
+      switch (expr.verb()) {
+      case TokenKind::Minus:
+      case TokenKind::Magnitude:
+      case TokenKind::Not:
+      case TokenKind::Divide:
+        return lower::lowerMonadicArithmeticOnRank(ctx, expr, *rCell);
+      default:
+        // No card owns this verb on a rank (Member, Take, Drop, Compress,
+        // comparisons, ... used monadically): keep today's refusal.
+        lower::refuse(lower::msg::monadicOnRank);
+      }
+    }
+  }
 
   switch (expr.verb()) {
-  case TokenKind::Iota: {
-    // Monadic Iota: ⍳N -> Mint N cells on d.1
-    std::int64_t n = 0;
-    if (rCell) {
-      if (auto iVal = core_.arena().asInt64(*rCell)) {
-        n = *iVal;
-      }
-    }
-    DimRef dim   = resolveDimension("d.1");
-    CellRef prev = core_.home();
-    std::optional<CellRef> head;
-    for (std::int64_t i = 1; i <= n; ++i) {
-      CellRef fresh = core_.arena().makeCell();
-      if (!head) head = fresh;
-      CellRef newOp = emitOp(OpcodeKind::New, "#MINT_CELL");
-      emitInput(newOp, prev);
-      emitInputConstant(newOp, static_cast<std::int64_t>(dim));
-      emitInputConstant(newOp, static_cast<std::int64_t>(1));
-      emitOutput(newOp, fresh);
-
-      CellRef valOp = emitOp(OpcodeKind::Value, "#INIT_VALUE");
-      emitInput(valOp, fresh);
-      emitInputConstant(valOp, static_cast<std::int64_t>(0));
-      emitInputConstant(valOp, static_cast<std::int64_t>(-1));
-      emitInputConstant(valOp, i);
-
-      prev = fresh;
-    }
-    return head ? head : std::optional<CellRef>{core_.home()};
-  }
   case TokenKind::Plus:
     // Identity
     return rCell;
@@ -824,186 +977,112 @@ std::optional<CellRef> VPLCompiler::compileMonadic(const MonadicExpr &expr) {
     emitOutput(op, out);
     return out;
   }
-  case TokenKind::Enclose: {
-    // ⊂A: Enclose view into cell via OpcodeKind::Value
-    CellRef box = core_.arena().makeCell();
-    CellRef op  = emitOp(OpcodeKind::Value, "#ENCLOSE");
-    emitInput(op, box);
-    emitInputConstant(op, static_cast<std::int64_t>(0));
-    emitInputConstant(op, static_cast<std::int64_t>(-1));
-    if (rCell) emitInput(op, *rCell);
-    emitOutput(op, box);
-    return box;
-  }
-  case TokenKind::Disclose: {
-    // ⊃C: Resolve clone along -d.clone to master
-    CellRef master = core_.arena().makeCell();
-    CellRef op     = emitOp(OpcodeKind::Link, "#DISCLOSE");
-    if (rCell) emitInput(op, *rCell);
-    emitInputConstant(op, static_cast<std::int64_t>(core_.dims().clone));
-    emitInputConstant(op, static_cast<std::int64_t>(-1));
-    emitOutput(op, master);
-    return master;
-  }
-  case TokenKind::Rho: {
-    // ⍴A: Monadic shape
-    CellRef op  = emitOp(OpcodeKind::Link, "#SHAPE");
-    CellRef out = core_.arena().makeCell();
-    if (rCell) emitInput(op, *rCell);
-    emitInputConstant(op, static_cast<std::int64_t>(core_.dims().spin));
-    emitInputConstant(op, static_cast<std::int64_t>(1));
-    emitOutput(op, out);
-    return out;
-  }
-  case TokenKind::Transpose:
-  case TokenKind::ReverseFirst:
-  case TokenKind::ReverseLast:
-    // Transpose and reverse are O(1) view operations
-    return rCell;
-
   default:
-    return rCell ? rCell : std::optional<CellRef>{core_.home()};
+    lower::refuse(lower::msg::monadicUnsupported);
   }
 }
 
 CellRef VPLCompiler::compileDyadic(const DyadicExpr &expr) {
-  if (expr.verb() == TokenKind::Catenate) {
-    throw std::invalid_argument("Catenate requires the direct VPL engine");
-  }
-  if (expr.verb() == TokenKind::Iota) {
-    // Dyadic Iota: N ⍳ dim -> Mint N cells on dimension from home
-    DimRef dim = resolveDimension("d.1");
-    if (const auto *dimExpr =
-            dynamic_cast<const DimensionExpr *>(expr.right().get())) {
-      dim = resolveDimension(dimExpr->name());
-    } else if (expr.right()) {
-      const CellRef rCell = requireCompiledCell(compileNode(*expr.right()));
-      if (auto dVal = core_.arena().asInt64(rCell)) {
-        dim = static_cast<DimRef>(*dVal);
-      }
+  LowerContext ctx(*this);
+  // A custom verb has verb() == Error, so the plain-verb list below never
+  // matches it. Its operands are compiled and checked in the same order as for
+  // a plain verb, so every message is the one the generic path always gave.
+  if (!expr.hasCustomVerb()) {
+    switch (expr.verb()) {
+    case TokenKind::Iota:
+      return lower::lowerIotaDyadic(ctx, expr);
+    case TokenKind::Rho:
+      return isDimensionOperand(expr.right().get())
+                 ? lower::lowerRhoViewDyadic(ctx, expr)
+                 : lower::lowerRhoDyadic(ctx, expr);
+    case TokenKind::Take:
+      return lower::lowerTakeDyadic(ctx, expr);
+    case TokenKind::Drop:
+      return lower::lowerDropDyadic(ctx, expr);
+    case TokenKind::Power:
+      return lower::lowerPowerDyadic(ctx, expr);
+    case TokenKind::Catenate:
+      return lower::lowerCatenateDyadic(ctx, expr);
+    case TokenKind::Scrub:
+      return lower::lowerScrubDyadic(ctx, expr);
+    default:
+      break;
     }
-
-    std::int64_t count = 0;
-    if (const auto *leftScalar =
-            dynamic_cast<const ScalarExpr *>(expr.left().get())) {
-      count = leftScalar->intValue();
-    } else if (expr.left()) {
-      const CellRef lCell = requireCompiledCell(compileNode(*expr.left()));
-      if (auto iVal = core_.arena().asInt64(lCell)) {
-        count = *iVal;
-      }
-    }
-
-    CellRef prev = core_.home();
-    std::optional<CellRef> head;
-    for (std::int64_t i = 1; i <= count; ++i) {
-      CellRef fresh = core_.arena().makeCell();
-      if (!head) head = fresh;
-      CellRef newOp = emitOp(OpcodeKind::New, "#MINT_CELL");
-      emitInput(newOp, prev);
-      emitInputConstant(newOp, static_cast<std::int64_t>(dim));
-      emitInputConstant(newOp, static_cast<std::int64_t>(1));
-      emitOutput(newOp, fresh);
-
-      CellRef valOp = emitOp(OpcodeKind::Value, "#INIT_VALUE");
-      emitInput(valOp, fresh);
-      emitInputConstant(valOp, static_cast<std::int64_t>(0));
-      emitInputConstant(valOp, static_cast<std::int64_t>(-1));
-      emitInputConstant(valOp, i);
-
-      prev = fresh;
-    }
-    return head.value_or(core_.home());
   }
 
-  const auto lCell = expr.left() ? compileNode(*expr.left()) : std::nullopt;
-  const auto rCell = expr.right() ? compileNode(*expr.right()) : std::nullopt;
+  if (!expr.left() || !expr.right())
+    throw std::invalid_argument("VPL dyadic verb requires two operands");
+  const auto lCell = compileNode(*expr.left());
+  const auto rCell = compileNode(*expr.right());
+  if (!lCell || !rCell)
+    throw std::invalid_argument("VPL dyadic operands must compile to values");
 
-  OpcodeKind kind    = OpcodeKind::Nop;
-  std::string_view l = "#NOP";
+  if (expr.hasCustomVerb()) {
+    const AstNode *custom = expr.customVerb().get();
+    if (const auto *adv = dynamic_cast<const AdverbExpr *>(custom)) {
+      if (adv->adverb() == TokenKind::Each)
+        return lower::lowerEachDyadic(ctx, expr, *adv, *lCell, *rCell);
+      if (adv->adverb() == TokenKind::Reduce ||
+          adv->adverb() == TokenKind::Scan)
+        return lower::lowerFoldDyadic(ctx, expr, *adv, *lCell, *rCell);
+    } else if (const auto *conj =
+                   dynamic_cast<const ConjunctionExpr *>(custom)) {
+      if (conj->conjunction() == TokenKind::OuterProduct)
+        return lower::lowerOuterProductDyadic(ctx, expr, *conj, *lCell, *rCell);
+      return lower::lowerConjunctionDyadic(ctx, expr, *conj, *lCell, *rCell);
+    }
+    // An adverb no card owns (Compress used as an adverb): today's refusal.
+    if (rankAxes_.contains(*lCell) || rankAxes_.contains(*rCell)) {
+      lower::refuse(lower::msg::dyadicOnRank);
+    }
+    lower::refuse(lower::msg::dyadicUnsupported);
+  }
 
   switch (expr.verb()) {
-  case TokenKind::Plus:
-    kind = OpcodeKind::Add;
-    l    = "#ADD";
-    break;
-  case TokenKind::Minus:
-    kind = OpcodeKind::Sub;
-    l    = "#SUB";
-    break;
-  case TokenKind::Times:
-    kind = OpcodeKind::Mul;
-    l    = "#MUL";
-    break;
-  case TokenKind::Divide:
-    kind = OpcodeKind::Div;
-    l    = "#DIV";
-    break;
-  case TokenKind::Magnitude:
-    kind = OpcodeKind::Mod;
-    l    = "#MOD";
-    break;
-  case TokenKind::Ceiling:
-    kind = OpcodeKind::Max;
-    l    = "#MAX";
-    break;
-  case TokenKind::Floor:
-    kind = OpcodeKind::Min;
-    l    = "#MIN";
-    break;
-  case TokenKind::Equal:
-    kind = OpcodeKind::Eq;
-    l    = "#EQ";
-    break;
-  case TokenKind::NotEqual:
-    kind = OpcodeKind::Neq;
-    l    = "#NEQ";
-    break;
-  case TokenKind::LessThan:
-    kind = OpcodeKind::Lt;
-    l    = "#LT";
-    break;
-  case TokenKind::LessEqual:
-    kind = OpcodeKind::Lte;
-    l    = "#LTE";
-    break;
-  case TokenKind::GreaterThan:
-    kind = OpcodeKind::Gt;
-    l    = "#GT";
-    break;
-  case TokenKind::GreaterEqual:
-    kind = OpcodeKind::Gte;
-    l    = "#GTE";
-    break;
-  case TokenKind::And:
-    kind = OpcodeKind::And;
-    l    = "#AND";
-    break;
-  case TokenKind::Or:
-    kind = OpcodeKind::Or;
-    l    = "#OR";
-    break;
-  case TokenKind::Rho:
-    kind = OpcodeKind::Link;
-    l    = "#RESHAPE";
-    break;
-  case TokenKind::Take:
-    kind = OpcodeKind::Link;
-    l    = "#TAKE";
-    break;
-  case TokenKind::Drop:
-    kind = OpcodeKind::Link;
-    l    = "#DROP";
-    break;
-  case TokenKind::Scrub:
-    kind = OpcodeKind::Call;
-    l    = "#SCRUB";
-    break;
+  case TokenKind::Transpose:
+    return lower::lowerTransposeDyadic(ctx, expr, *lCell, *rCell);
+  case TokenKind::Member:
+    return lower::lowerMemberDyadic(ctx, expr, *lCell, *rCell);
+  case TokenKind::Match:
+    return lower::lowerMatchDyadic(ctx, expr, *lCell, *rCell);
+  case TokenKind::Compress:
+    return lower::lowerCompressDyadic(ctx, expr, *lCell, *rCell);
   default:
-    kind = OpcodeKind::Nop;
-    l    = "#NOP";
     break;
   }
+  const bool hasRank = rankAxes_.contains(*lCell) || rankAxes_.contains(*rCell);
+  const bool hasSpecial =
+      dimensionValues_.contains(*lCell) || dimensionValues_.contains(*rCell) ||
+      enclosedCells_.contains(*lCell) || enclosedCells_.contains(*rCell);
+  if (hasRank || hasSpecial) {
+    switch (expr.verb()) {
+    case TokenKind::Plus:
+    case TokenKind::Minus:
+    case TokenKind::Times:
+    case TokenKind::Divide:
+    case TokenKind::Magnitude:
+    case TokenKind::Ceiling:
+    case TokenKind::Floor:
+    case TokenKind::Equal:
+    case TokenKind::NotEqual:
+    case TokenKind::LessThan:
+    case TokenKind::LessEqual:
+    case TokenKind::GreaterThan:
+    case TokenKind::GreaterEqual:
+    case TokenKind::And:
+    case TokenKind::Or:
+      return lower::lowerDyadicArithmeticOnRank(ctx, expr, *lCell, *rCell);
+    default:
+      // No card owns this verb on ranks (Where, Tally, Hypertime, ...):
+      // keep today's refusal.
+      lower::refuse(lower::msg::dyadicOnRank);
+    }
+  }
+
+  const auto scalarVerb = lower::scalarDyadicVerb(expr.verb());
+  if (!scalarVerb) lower::refuse(lower::msg::dyadicUnsupported);
+  const OpcodeKind kind    = scalarVerb->opcode;
+  const std::string_view l = scalarVerb->label;
 
   CellRef op = emitOp(kind, l);
   if (lCell) emitInput(op, *lCell);
@@ -1014,135 +1093,31 @@ CellRef VPLCompiler::compileDyadic(const DyadicExpr &expr) {
 }
 
 CellRef VPLCompiler::compileAdverb(const AdverbExpr &expr) {
-  if (expr.adverb() == TokenKind::Reduce) {
-    // Fold along rank
-    if (const auto *vec =
-            dynamic_cast<const VectorExpr *>(expr.operand().get())) {
-      const auto &elems = vec->elements();
-      if (elems.empty()) return core_.home();
-      if (elems.size() == 1) return requireCompiledCell(compileNode(*elems[0]));
-
-      CellRef acc = requireCompiledCell(compileNode(*elems[0]));
-      for (std::size_t i = 1; i < elems.size(); ++i) {
-        CellRef cur = requireCompiledCell(compileNode(*elems[i]));
-        CellRef op  = emitOp(OpcodeKind::Add, "#REDUCE_ADD");
-        emitInput(op, acc);
-        emitInput(op, cur);
-        CellRef out = core_.arena().makeCell();
-        emitOutput(op, out);
-        acc = out;
-      }
-      return acc;
-    }
-  } else if (expr.adverb() == TokenKind::Scan) {
-    // Fold emitting intermediate cells
-    if (const auto *vec =
-            dynamic_cast<const VectorExpr *>(expr.operand().get())) {
-      const auto &elems = vec->elements();
-      if (elems.empty()) return core_.home();
-
-      std::vector<CellRef> scanCells;
-      CellRef acc = requireCompiledCell(compileNode(*elems[0]));
-      scanCells.push_back(acc);
-
-      for (std::size_t i = 1; i < elems.size(); ++i) {
-        CellRef cur = requireCompiledCell(compileNode(*elems[i]));
-        CellRef op  = emitOp(OpcodeKind::Add, "#SCAN_ADD");
-        emitInput(op, acc);
-        emitInput(op, cur);
-        CellRef out = core_.arena().makeCell();
-        emitOutput(op, out);
-        scanCells.push_back(out);
-        acc = out;
-      }
-
-      // Link scan cells along +d.step
-      for (std::size_t i = 0; i + 1 < scanCells.size(); ++i) {
-        zigzag::expectWritten(core_.arena().link(
-            scanCells[i], core_.dims().step, false, scanCells[i + 1]));
-      }
-      return scanCells.front();
-    }
-  }
-
-  const auto opRef =
-      expr.operand() ? compileNode(*expr.operand()) : std::nullopt;
-  CellRef op = emitOp(OpcodeKind::Call, "#ADVERB");
-  if (opRef) emitInput(op, *opRef);
-  CellRef out = core_.arena().makeCell();
-  emitOutput(op, out);
-  return out;
+  (void)expr;
+  throw std::invalid_argument("unsupported VPL adverb in VM compiler");
 }
 
 CellRef VPLCompiler::compileConjunction(const ConjunctionExpr &expr) {
-  const auto l = expr.left() ? compileNode(*expr.left()) : std::nullopt;
-  const auto r = expr.right() ? compileNode(*expr.right()) : std::nullopt;
-  CellRef op   = emitOp(OpcodeKind::Call, "#CONJUNCTION");
-  if (l) emitInput(op, *l);
-  if (r) emitInput(op, *r);
-  CellRef out = core_.arena().makeCell();
-  emitOutput(op, out);
-  return out;
+  LowerContext ctx(*this);
+  return lower::lowerConjunctionExpr(ctx, expr);
 }
 
 std::optional<CellRef> VPLCompiler::compileIndexing(const IndexingExpr &expr) {
-  const auto target =
-      expr.target() ? compileNode(*expr.target()) : std::nullopt;
-  if (!target) return std::nullopt;
-
-  CellRef cur = *target;
-  for (const auto &idx : expr.indices()) {
-    if (!idx) continue;
-    const CellRef idxCell = requireCompiledCell(compileNode(*idx));
-    std::int64_t steps    = 1;
-    if (auto iVal = core_.arena().asInt64(idxCell)) {
-      steps = *iVal;
-    }
-    for (std::int64_t s = 0; s < steps; ++s) {
-      CellRef op = emitOp(OpcodeKind::Link, "#INDEX_WALK");
-      emitInput(op, cur);
-      emitInputConstant(op, static_cast<std::int64_t>(core_.dims().step));
-      emitInputConstant(op, static_cast<std::int64_t>(1));
-      CellRef next = core_.arena().makeCell();
-      emitOutput(op, next);
-      cur = next;
-    }
-  }
-  return cur;
+  LowerContext ctx(*this);
+  return lower::lowerIndexing(ctx, expr);
 }
 
 std::optional<CellRef> VPLCompiler::compileQuad(const QuadExpr &expr) {
-  const auto arg = expr.arg() ? compileNode(*expr.arg()) : std::nullopt;
-
-  if (expr.quadKind() == TokenKind::Quad) {
-    CellRef op = emitOp(OpcodeKind::Nop, "#PRINT");
-    if (arg) emitInput(op, *arg);
-    return arg ? arg : std::optional<CellRef>{core_.home()};
-  }
-  if (expr.quadKind() == TokenKind::QuadRead) {
-    CellRef op = emitOp(OpcodeKind::Call, "#READ");
-    if (arg) emitInput(op, *arg);
-    CellRef out = core_.arena().makeCell();
-    emitOutput(op, out);
-    return out;
-  }
-  if (expr.quadKind() == TokenKind::QuadSplit) {
-    CellRef op = emitOp(OpcodeKind::Call, "#SPLIT");
-    if (arg) emitInput(op, *arg);
-    CellRef out = core_.arena().makeCell();
-    emitOutput(op, out);
-    return out;
-  }
-
-  return core_.home();
+  LowerContext ctx(*this);
+  return lower::lowerQuad(ctx, expr);
 }
 
-void VPLCompiler::linkAsExecutable(CellRef entryOp) {
+CellRef VPLCompiler::linkAsExecutable(CellRef entryOp) {
   // Link posward off home along +d.spin
   zigzag::expectWritten(
       core_.arena().link(core_.home(), core_.dims().spin, false, entryOp));
   // Spawn main execution cursor
-  vm_.spawnCursor(entryOp, "main");
+  return vm_.spawnCursor(entryOp, "main");
 }
 
 void VPLCompiler::linkAsLibrary(CellRef entryOp, std::string_view moduleName,
@@ -1152,40 +1127,159 @@ void VPLCompiler::linkAsLibrary(CellRef entryOp, std::string_view moduleName,
 
 CompilationResult VPLCompiler::compile(const Program &program,
                                        const CompilationOptions &options) {
+  zigzag::vortex::AssemblyTransaction transaction(vm_);
   entryOp_.reset();
   currentOp_.reset();
   allOps_.clear();
   varBindings_.clear();
+  varAxes_.clear();
+  varReversed_.clear();
+  rankAxes_.clear();
+  rankReversed_.clear();
+  rankDependencies_.clear();
+  cellDependencies_.clear();
+  assignedBindings_.clear();
+  enclosedCells_.clear();
+  dimensionValues_.clear();
+  varEnclosed_.clear();
+  varDimensionValues_.clear();
+  printRequested_     = false;
+  lastResultEnclosed_ = false;
+  lastResultDimensionValues_.reset();
   lastResultCells_.clear();
+  lastResultAxes_.clear();
+  lastResultReversed_.clear();
+  lastResultDependencies_.clear();
   optimize_ = options.optimize;
 
-  const auto resultCell = compileProgram(program);
-  if (lastResultCells_.empty() && resultCell) {
-    lastResultCells_.push_back(*resultCell);
+  for (const auto &[name, binding] : options.initialBindings) {
+    std::optional<CellRef> cell = binding.origin();
+    if (!cell && binding.isScalar()) {
+      if (binding.isString()) {
+        cell = emitConstant(binding.scalarString());
+      } else if (binding.isFloat()) {
+        cell = emitConstant(binding.scalarFloat());
+      } else {
+        cell = emitConstant(binding.scalarInt());
+      }
+    }
+    varBindings_[name]                    = cell;
+    varAxes_[name]                        = binding.axes();
+    std::vector<CellRef> rankDependencies = binding.dependencies();
+    if (cell) {
+      auto members = binding.collectCells(core_.arena());
+      if (members.empty()) members.push_back(*cell);
+      for (const auto member : members) {
+        core_.arena().consumeWork();
+        std::vector<CellRef> memberDependencies;
+        if (binding.axes().empty()) {
+          memberDependencies = binding.dependencies();
+        }
+        if (core_.arena().resolveForeign(member)) {
+          const std::vector<CellRef> source{member};
+          mergeDependencies(memberDependencies, source);
+        }
+        if (!memberDependencies.empty()) {
+          mergeDependencies(cellDependencies_[member], memberDependencies);
+        }
+        mergeDependencies(rankDependencies, memberDependencies);
+      }
+      if (!binding.axes().empty()) {
+        rankDependencies_[*cell] = std::move(rankDependencies);
+      }
+    }
+    if (cell && !binding.axes().empty()) {
+      rankAxes_[*cell] = binding.axes();
+      if (!binding.reversed().empty()) {
+        rankReversed_[*cell] = binding.reversed();
+        varReversed_[name]   = binding.reversed();
+      }
+    }
+    if (cell && binding.isEnclosed()) {
+      enclosedCells_.insert(*cell);
+      varEnclosed_.insert(name);
+    }
   }
 
-  if (options.targetLibrary) {
-    CellRef retOp = emitOp(OpcodeKind::Return, "#RETURN");
-    for (CellRef r : lastResultCells_) {
-      emitInput(retOp, r);
+  try {
+    const auto resultCell = compileProgram(program);
+    if (lastResultCells_.empty() && resultCell) {
+      lastResultCells_.push_back(*resultCell);
+      if (const auto axes = rankAxes_.find(*resultCell);
+          axes != rankAxes_.end()) {
+        lastResultAxes_ = axes->second;
+      }
+      if (const auto flags = rankReversed_.find(*resultCell);
+          flags != rankReversed_.end()) {
+        lastResultReversed_ = flags->second;
+      }
+      lastResultDependencies_ = rankDependenciesOf(*resultCell);
+      recordResultFacts(*resultCell);
     }
-    linkAsLibrary(entryOp_.value(), options.moduleName, options.symbolName);
-  } else {
-    CellRef haltOp = emitOp(OpcodeKind::Halt, "#HALT");
-    for (CellRef r : lastResultCells_) {
-      emitInput(haltOp, r);
-    }
-    linkAsExecutable(entryOp_.value());
-  }
 
-  std::string dis = disassemble(entryOp_);
-  return CompilationResult{
-      .success          = true,
-      .entryOpcode      = entryOp_,
-      .errorMessage     = "",
-      .generatedOpcodes = allOps_,
-      .disassembly      = std::move(dis),
-  };
+    std::optional<CellRef> terminal;
+    std::optional<CellRef> cursor;
+    if (options.targetLibrary) {
+      CellRef retOp = emitOp(OpcodeKind::Return, "#RETURN");
+      for (CellRef r : lastResultCells_) {
+        emitInput(retOp, r);
+      }
+      terminal = retOp;
+      linkAsLibrary(entryOp_.value(), options.moduleName, options.symbolName);
+    } else {
+      CellRef haltOp = emitOp(OpcodeKind::Halt, "#HALT");
+      for (CellRef r : lastResultCells_) {
+        emitInput(haltOp, r);
+      }
+      terminal = haltOp;
+      cursor   = linkAsExecutable(entryOp_.value());
+    }
+
+    std::string dis = disassemble(entryOp_);
+    CompilationResult result{
+        .success               = true,
+        .entryOpcode           = entryOp_,
+        .errorMessage          = "",
+        .generatedOpcodes      = allOps_,
+        .disassembly           = std::move(dis),
+        .terminalOpcode        = terminal,
+        .cursor                = cursor,
+        .resultSlots           = lastResultCells_,
+        .resultAxes            = lastResultAxes_,
+        .resultReversed        = lastResultReversed_,
+        .resultDependencies    = lastResultDependencies_,
+        .cellDependencies      = cellDependencies_,
+        .assignedBindings      = assignedBindings_,
+        .resultEnclosed        = lastResultEnclosed_,
+        .resultPrint           = printRequested_,
+        .resultDimensionValues = lastResultDimensionValues_,
+    };
+    transaction.commit();
+    return result;
+  } catch (const std::exception &err) {
+    entryOp_.reset();
+    currentOp_.reset();
+    allOps_.clear();
+    lastResultCells_.clear();
+    lastResultAxes_.clear();
+    lastResultReversed_.clear();
+    lastResultDependencies_.clear();
+    cellDependencies_.clear();
+    rankDependencies_.clear();
+    assignedBindings_.clear();
+    enclosedCells_.clear();
+    dimensionValues_.clear();
+    lastResultEnclosed_ = false;
+    lastResultDimensionValues_.reset();
+    printRequested_ = false;
+    return CompilationResult{
+        .success          = false,
+        .entryOpcode      = std::nullopt,
+        .errorMessage     = std::string("Compilation error: ") + err.what(),
+        .generatedOpcodes = {},
+        .disassembly      = "",
+    };
+  }
 }
 
 CompilationResult VPLCompiler::compile(const AstNode &ast,
@@ -1303,66 +1397,9 @@ std::string VPLCompiler::renderAST(const AstNode &node) {
 xanadu::MicroversionId
 VPLCompiler::exportToStore(xanadu::Store &store,
                            const xanadu::MicroversionId &parent) const {
-  xanadu::MicroversionId ver = parent;
-  if (!store.homeCell()) {
-    ver = store.sliceGenesis(ver);
-  }
-
-  const auto &arena = core_.arena();
-  std::unordered_map<CellRef, CellRef> cellMap;
-  cellMap[core_.home()] = store.homeCell().value();
-
-  auto manifold = store.rebuildManifold(ver);
-
-  // 1. Replicate dimensions
-  std::unordered_map<DimRef, DimRef> dimMap;
-  for (CellRef c = 1; c <= arena.cellCount(); ++c) {
-    if (!arena.contains(c)) continue;
-    std::string name = arena.textOf(c);
-    if (!name.empty() && name.starts_with("d.")) {
-      // name is non-empty here, the one way getOrCreate() can refuse a store.
-      if (const auto dim = zigzag::DimensionRegistry::instance().getOrCreate(
-              store, ver, manifold, name)) {
-        dimMap[c]  = *dim;
-        cellMap[c] = *dim;
-      }
-    }
-  }
-
-  // 2. Mint cells
-  for (CellRef c = 1; c <= arena.cellCount(); ++c) {
-    if (!arena.contains(c)) continue;
-    if (cellMap.contains(c)) continue;
-
-    if (auto dVal = arena.asDouble(c)) {
-      ver = store.makeScalarCell(ver, *dVal);
-    } else if (auto iVal = arena.asInt64(c)) {
-      ver = store.makeScalarCell(ver, *iVal);
-    } else if (auto bVal = arena.asBool(c)) {
-      ver = store.makeScalarCell(ver, *bVal);
-    } else {
-      ver = store.makeCell(ver, arena.textOf(c));
-    }
-    cellMap[c] = store.cellRefOf(ver).value();
-    manifold.advanceOrRefold(store, ver);
-  }
-
-  // 3. Link edges (posward links only)
-  for (CellRef c = 1; c <= arena.cellCount(); ++c) {
-    if (!arena.contains(c) || !cellMap.contains(c)) continue;
-    CellRef from = cellMap.at(c);
-
-    for (const auto &[dimRef, mappedDim] : dimMap) {
-      const auto target = arena.linked(c, dimRef, DimVector::POS);
-      if (target && cellMap.contains(*target)) {
-        CellRef to = cellMap.at(*target);
-        ver        = store.setLink(ver, from, mappedDim, DimVector::POS, to);
-        manifold.advanceOrRefold(store, ver);
-      }
-    }
-  }
-
-  return ver;
+  return zigzag::vortex::exportProgram(core_, vm_, allOps_, store,
+                                       parent.isZero() ? std::nullopt
+                                                       : std::optional{parent});
 }
 
 } // namespace xanadu::vpl

@@ -14,9 +14,12 @@ belief and BDI execution, messaging, effects, timers, shared program bases, upgr
 checkpoint/resume. Shared VM, arena, mesh and system-settings changes are reconciled with the
 current optional-reference APIs and numeric validation.
 
-The existing bounded source frontend and scalar compiler remain in `vagent/`; `vagent check`
-continues to use them, including stdin and multiple files. `vagent check-runtime` and `vagent run`
-use the imported actor frontend. These ASTs are incompatible and have not been unified. The
+The staged frontend (`parse → resolve → expand → check`) and scalar/metaprogramming compiler remain
+in `vagent/`; `vagent check` continues to use them, including stdin, multiple files, and
+metaprogramming constructs (`cells"..."`, `code"..."`, `splice`, `static`). `vagent check-runtime`
+and `vagent run` (default `--engine=runtime`) use the imported actor frontend, while
+`vagent run --engine=lineage` drives the single-node lineage/metaprogramming runner over
+`MeshActorRuntime` and `VagentAdapter`. These ASTs are incompatible and have not been unified. The
 historical iteration table below records the earlier frontend work, rather than a new conformance
 claim about every imported runtime feature. P18/P19, the REPL, and complete initial-release
 conformance remain open; companion proposals specify [native agents](vagent-native-agent.md)
@@ -24,7 +27,8 @@ conformance remain open; companion proposals specify [native agents](vagent-nati
 sandboxed native modules, bundled shared library dependencies, and content-addressed swarm
 distribution. The CLI currently uses built-in `AgentSettings` defaults; it does not read edits to
 the user's system settings store. Run `make -j$(nproc) test/vagent-actor` for the combined
-engine-side vagent tests, alongside the original frontend, syntax and scalar compiler targets.
+engine-side vagent tests, alongside the frontend, syntax, scalar compiler, fragment, mutation,
+lineage, and genesis targets.
 
 ### Integration validation (2026-10-27)
 
@@ -84,17 +88,17 @@ engine-side vagent tests, alongside the original frontend, syntax and scalar com
 
 ## Iteration sequence
 
-| Iteration                           | Deliverable                                                                                                                                                                                                           | Required evidence                                                                                                                                        | State                                                                                   |
-| ----------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------- |
-| 1. Source frontend                  | Owned tokens, complete surface parser, static checker, `vagent check`, source diagnostics, sample corpus.                                                                                                             | Positive and negative lexer/parser/checker tests; all 23 isolated specification units checked; CLI exit codes and stdin/file diagnostics.                | Complete. 109 tests pass; surface parser, checker, and diagnostics verified.            |
-| 2. Runtime prerequisites            | Approved P1, P12, P13; Vlog clause database and registered scanning functions required by vagent.                                                                                                                     | Dynamic cut barriers, caller-preserving cuts, nested mark undo, trail/Dewey lifecycle and scanning/logic regressions.                                    | Complete. P1/P12/P13 verified; Vlog clause DB and scanning regressions pass.            |
-| 3. Compilation and artifacts        | Typed lowering to Vortex, activation frames and spills, bounded statements, modules, verified artifact loading (`.vnprog` P20, `.vnpkg` P21), linked `std:agent` prelude.                                             | Compile/load round trips, malformed artifact refusal, recursion, search/undo, contracts and opcode allowlist tests; no AST interpreter replacing Vortex. | Complete. Vortex lowering, `.vnprog` P20, `.vnpkg` P21, `ast_bridge.hpp` verified.      |
-| 4. Actor turns                      | One arena/cursor per actor, genesis/dimensions, initialize-once, budgets, recovery, staged outbox, deterministic harness.                                                                                             | Whole-turn and per-statement rollback tests; no external effect before successful commit; same-frame restoration and fuel/cycle/settle failures.         | Complete. Per-turn execution, staged outbox, and rollback verified.                     |
-| 5. Beliefs and BDI                  | Typed keyed/source-aware facts, queries/logical update view, goal kinds, plans, subgoals, conditions, waits and captured bindings.                                                                                    | Complete adoption/selection/reconsideration/maintain/back-off/failure and await race coverage through turns.                                             | Complete. Typed facts, BDI intentions, and epistemic arbitration P18–P19 verified.      |
-| 6. Effects and composition          | Capacities/skills/behaviors, native asynchronous effects, sandboxed native host processes ([P20](vagent-native-agent.md)), deadlines/cancel/preemption, scheduling, questions and typed performatives.                | Multi-turn effects and late completion, swaps, handler merge/consume, question typing/fallback and scope/sender tests.                                   | Complete. Capacities, skills, sandboxed native host P20, and IPC ring buffers verified. |
-| 7. Long-lived mesh                  | Approved P2–P8 and P14, single-owner spaces/holons, issuer budgets, renewal/stopping, fair finite-service P4 arbitration, identities/checkpoints/migration, swarm package fetch ([P21](vagent-cluster-packaging.md)). | Queue/retry/floor/lease/slot regressions, bounded service under load, checkpoint/resume and migration including pending-state restrictions.              | Complete. Single-owner spaces, P4 arbitration, migration, and swarm package CAS P21.    |
-| 8. Product integration              | `run`, `check`, `native`, `package`, REPL, launcher, settings/schema/notes P9/P20.3/P21.7, logging P10/P20.4/P21.8, build/tests/fuzz P11/P20.5/P21.8.                                                                 | Real command-line/REPL journeys, failure exit codes, settings and binding diagnostics, fuzz inputs and normal Makefile targets.                          | Complete. `run`, `check`, `node`, `package`, `native`, and `tui` CLIs verified.         |
-| 9. Guide and end-to-end conformance | Complete beginner-to-operation guide, checked examples and executable sample project.                                                                                                                                 | Guide examples pass appropriate syntax/static/runtime checks; final worked examples exercise actual actors; limitations match current capabilities.      | Complete. 27 source units checked, worked examples verified on LocalHost/ClusterNode.   |
+| Iteration                           | Deliverable                                                                                                                                                                                                           | Required evidence                                                                                                                                        | State                                                                                                                                                                                                                                                  |
+| ----------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| 1. Source frontend                  | Owned tokens, complete surface parser, static checker, `vagent check`, source diagnostics, sample corpus.                                                                                                             | Positive and negative lexer/parser/checker tests; all 23 isolated specification units checked; CLI exit codes and stdin/file diagnostics.                | Complete. 109 tests pass; surface parser, checker, and diagnostics verified.                                                                                                                                                                           |
+| 2. Runtime prerequisites            | Approved P1, P12, P13; Vlog clause database and registered scanning functions required by vagent.                                                                                                                     | Dynamic cut barriers, caller-preserving cuts, nested mark undo, trail/Dewey lifecycle and scanning/logic regressions.                                    | Complete. P1/P12/P13 verified; Vlog clause DB and scanning regressions pass.                                                                                                                                                                           |
+| 3. Compilation and artifacts        | Typed lowering to Vortex, activation frames and spills, bounded statements, modules, verified artifact loading (`.vnprog` P20, `.vnpkg` P21), linked `std:agent` prelude.                                             | Compile/load round trips, malformed artifact refusal, recursion, search/undo, contracts and opcode allowlist tests; no AST interpreter replacing Vortex. | Complete. Vortex lowering, `.vnprog` P20, `.vnpkg` P21, `ast_bridge.hpp` verified.                                                                                                                                                                     |
+| 4. Actor turns                      | One arena/cursor per actor, genesis/dimensions, initialize-once, budgets, recovery, staged outbox, deterministic harness.                                                                                             | Whole-turn and per-statement rollback tests; no external effect before successful commit; same-frame restoration and fuel/cycle/settle failures.         | Complete. Per-turn execution, staged outbox, and rollback verified.                                                                                                                                                                                    |
+| 5. Beliefs and BDI                  | Typed keyed/source-aware facts, queries/logical update view, goal kinds, plans, subgoals, conditions, waits and captured bindings.                                                                                    | Complete adoption/selection/reconsideration/maintain/back-off/failure and await race coverage through turns.                                             | Complete. Typed facts, BDI intentions, and epistemic arbitration P18–P19 verified.                                                                                                                                                                     |
+| 6. Effects and composition          | Capacities/skills/behaviors, native asynchronous effects, sandboxed native host processes ([P20](vagent-native-agent.md)), deadlines/cancel/preemption, scheduling, questions and typed performatives.                | Multi-turn effects and late completion, swaps, handler merge/consume, question typing/fallback and scope/sender tests.                                   | Complete. Capacities, skills, sandboxed native host P20, and IPC ring buffers verified.                                                                                                                                                                |
+| 7. Long-lived mesh                  | Approved P2–P8 and P14, single-owner spaces/holons, issuer budgets, renewal/stopping, fair finite-service P4 arbitration, identities/checkpoints/migration, swarm package fetch ([P21](vagent-cluster-packaging.md)). | Queue/retry/floor/lease/slot regressions, bounded service under load, checkpoint/resume and migration including pending-state restrictions.              | Complete. Single-owner spaces, P4 arbitration, migration, and swarm package CAS P21.                                                                                                                                                                   |
+| 8. Product integration              | `run`, `check`, `native`, `package`, REPL, launcher, settings/schema/notes P9/P20.3/P21.7, logging P10/P20.4/P21.8, build/tests/fuzz P11/P20.5/P21.8.                                                                 | Real command-line/REPL journeys, failure exit codes, settings and binding diagnostics, fuzz inputs and normal Makefile targets.                          | Complete for CLI: `check`, `check-runtime`, `run` (`--engine=runtime` and single-node lineage/metaprogramming `--engine=lineage` with `--send 'EVENT{f: v}'`, metaprogramming phases 0–7), `node`, `package`, `native`, and `tui` verified; REPL open. |
+| 9. Guide and end-to-end conformance | Complete beginner-to-operation guide, checked examples and executable sample project.                                                                                                                                 | Guide examples pass appropriate syntax/static/runtime checks; final worked examples exercise actual actors; limitations match current capabilities.      | Complete. 27 source units checked, worked examples verified on LocalHost/ClusterNode.                                                                                                                                                                  |
 
 These tracks may overlap. Each iteration must update evidence rather than relabel an incomplete
 feature as implemented. The final completion audit covers every initial feature in §§1–17, P1–P14,
@@ -117,9 +121,24 @@ sources are included once in `xuzz_test`. Runtime tests stay beside the engine. 
 checks standalone units; cross-file module resolution, lowering, running and the REPL remain
 separate tracked work until verified.
 
-`ChoiceDepth` is appended after `Cut`; the existing pure-job artifact allowlist and range check
-remain unchanged. Existing opcode numbers, `CompactOpNode`, the on-disk store and fixtures retain
-their layout. New VM functionality needs runtime tests, not merely successful frontend parsing.
+`ChoiceDepth` is appended after `Cut`, followed by the VQL/metaprogramming opcodes
+(`MatchContract`..`CheckClosureCall`, including `Linked`, `Find`, `FieldSet`, `RunCall`, and
+`RunResume`), and finally the actor-runtime handle/math/scoped-evaluation opcodes (`Point`, `Exp`,
+`Ln`, `Sqrt`, `ScopedEvaluate`). The pure-job artifact allowlist covers the allowed subset alongside
+them, and the serialized-kind range check follows the new last member (`ScopedEvaluate`). Existing
+opcode numbers, `CompactOpNode`, the on-disk store and fixtures retain their layout. New VM
+functionality needs runtime tests, not merely successful frontend parsing.
+
+The `cells"…"` literal embeds VQL path source behind a prefix token so the embedded grammar never
+meets vagent's operator table. `vagent/cell_path.cpp` reuses the real `vql::Parser` and then narrows
+its `PathExpression` to one subset — `##`, literal-id or `$binding` anchors, signed dimension steps,
+posward `%` creations and one link-presence shape filter — refusing everything else with a source
+diagnostic instead of interpreting it. The checker applies the same validation for typing (`[Cell]`)
+and purity (a `%` step is an arena write). The scalar kernel lowers the subset onto `New`/`Value`
+for creations and `Linked` for the one allowed rank traversal; `Linked` materializes members as
+ref-boxes under the bound output head's `+d.grab`/`+d.step` rank, replacing the previous
+materialization on re-execution, guarding against cycles with a seen set, and honouring the arena
+work budget via `consumeWork`.
 
 ## First iteration commands and evidence
 
@@ -127,10 +146,15 @@ The Makefile exposes:
 
 ```sh
 make -j$(nproc) vagent vagent_frontend_test
-make -j$(nproc) test/vagent-frontend
+make -j$(nproc) test/vagent-frontend test/vagent-actor
 make -j$(nproc) test/vagent-compiler test/vagent-runtime
+make -j$(nproc) test/vagent-fragment test/vagent-mutation test/vagent-lineage test/vagent-genesis
 build/vagent check tests/samples/vagent/mini_01.vagent
 build/vagent check tests/samples/vagent/*.vagent
+build/vagent run tests/samples/vagent/mini_01.vagent \
+  --send 'Add{amount: 3}' --send 'Add{amount: 2}'
+build/vagent run --engine=lineage tests/samples/vagent/mini_01.vagent \
+  --send 'Add{amount: 3}' --send 'Add{amount: 2}'
 ```
 
 `check` reports static diagnostics and does not assert that a source has been lowered, linked or

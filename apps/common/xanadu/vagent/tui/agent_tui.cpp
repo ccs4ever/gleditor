@@ -387,7 +387,7 @@ std::vector<std::string> AgentTui::queryVlog(std::string_view query) {
     queryPagination_.solutionBuffer.push_back(
         std::format("Query error: {}", e.what()));
   }
-  ctx->arena.release(mark);
+  zigzag::expectMarkOrder(ctx->arena.release(mark));
 
   std::vector<std::string> page;
   const auto &buf = queryPagination_.solutionBuffer;

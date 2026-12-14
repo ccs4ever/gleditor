@@ -82,6 +82,8 @@ struct EffectClause;
 struct ShapeLiteral;
 struct VersionExpr;
 struct PathLambda;
+struct RuntimeClosureInvocation;
+struct BinaryValueExpr;
 struct Statement;
 struct ScriptBody;
 struct TypeExpr;
@@ -119,14 +121,31 @@ struct BooleanExpr;
 struct ValueExpr {
   std::variant<std::shared_ptr<PathExpression>, ScalarLiteral,
                std::string /*VariableRef*/, std::shared_ptr<FunctionInvocation>,
+               std::shared_ptr<RuntimeClosureInvocation>,
                std::shared_ptr<ShapeLiteral>, std::shared_ptr<VersionExpr>,
-               std::shared_ptr<PathLambda>, std::shared_ptr<BooleanExpr>>
+               std::shared_ptr<PathLambda>, std::shared_ptr<BooleanExpr>,
+               std::shared_ptr<BinaryValueExpr>>
       kind;
+};
+
+struct BinaryValueExpr {
+  std::shared_ptr<ValueExpr> left;
+  std::shared_ptr<ValueExpr> right;
 };
 
 struct FunctionInvocation {
   std::string name;
   std::vector<ValueExpr> args;
+  std::vector<std::string> argNames;
+  bool isSliceRead{false};
+};
+
+/// A call through a first-class runtime closure value. The callee is an
+/// ordinary expression so bounded walkers can validate it before lowering.
+struct RuntimeClosureInvocation {
+  ValueExpr callee;
+  std::vector<ValueExpr> args;
+  std::vector<std::string> argNames;
 };
 
 // -- First-Class Shapes -------------------------------------------------------
@@ -299,16 +318,22 @@ using StepSelector =
                  FunctionInvocation, GenesisSelector, SliceSelectorStep,
                  DocSelectorStep, PathMorphism, DimensionPivotStep,
                  VirtualDimensionStep, RootSelectorStep, PerspectiveStep,
-                 std::shared_ptr<PathLambda>>;
+                 std::shared_ptr<PathLambda>,
+                 std::shared_ptr<RuntimeClosureInvocation>>;
 
 struct PathStep {
   StepSelector selector;
   bool derefMaster{false}; ///< Suffixed with ">"
   std::vector<BooleanExpr> predicates;
   std::vector<ShapeLiteral> shapePredicates; ///< "[{ ... }]"
+  std::optional<ShapeLiteral>
+      projectionAfter; ///< Applied before the next step.
   std::optional<RangeClamp> rangeClamp{std::nullopt};
   std::optional<VersionPin> versionPin{std::nullopt};
   YieldMode yieldMode{YieldMode::Default};
+  // Internal lexical capture; nested AST nodes are read-only after parsing.
+  // Executable export lowers this body to instructions, never serializes it.
+  std::shared_ptr<const std::vector<PathStep>> capturedFunctor;
 };
 
 struct MacroDimensionGroup {
@@ -333,6 +358,8 @@ struct PathExpression {
   bool isFunctor{false};
   /// `#[...]`: predicates on the anchor's own cells, before any step.
   std::vector<BooleanExpr> anchorPredicates;
+  std::optional<ShapeLiteral>
+      anchorProjection; ///< Applied before the first step.
   std::vector<PathStep> steps;
   std::optional<ShapeLiteral> shapeProjection{std::nullopt}; ///< "$path{ ... }"
   std::optional<CloneTail> cloneTail{std::nullopt};
@@ -344,8 +371,12 @@ struct FieldWeave {
   std::vector<PathStep> steps;
 };
 
+struct ReturnValue {
+  ValueExpr expression;
+};
+
 struct ReturnItem {
-  std::variant<PathExpression, FieldWeave> item;
+  std::variant<PathExpression, FieldWeave, ReturnValue> item;
 };
 
 struct ReturnClause {
@@ -470,6 +501,9 @@ struct WatchStatement {
 
 struct PerspectiveBlock {
   std::string perspectiveName;
+  /// The name was written as `$variable`, so perspectiveName is the
+  /// variable's name and not a perspective's.
+  bool perspectiveIsVariable{false};
   std::shared_ptr<ScriptBody> body{nullptr};
 };
 
@@ -478,6 +512,13 @@ struct MountDeclaration {
   std::string dimName;
   zigzag::DimVector direction{zigzag::DimVector::POS};
 };
+
+struct UnmountDeclaration {
+  std::string dimName;
+  zigzag::DimVector direction{zigzag::DimVector::POS};
+};
+
+using NamespaceDeclaration = std::variant<MountDeclaration, UnmountDeclaration>;
 
 struct WeaveStatement {
   EffectClause effect;
@@ -517,6 +558,7 @@ struct DefDeclaration {
 struct QueryExpression {
   std::vector<DefDeclaration> defs;
   std::vector<MountDeclaration> mounts;
+  std::vector<NamespaceDeclaration> namespaceDeclarations;
   ScriptBody body;
   std::variant<ExecutionBlock, PathExpression> expr;
 };

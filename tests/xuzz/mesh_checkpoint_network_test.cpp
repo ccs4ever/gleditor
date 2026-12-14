@@ -147,15 +147,17 @@ protected:
               message.capability !=
                   (fresh ? "fresh-checkpoint-grant" : "initial-counter-grant"))
             return std::unexpected(ActorError::NotAuthorized);
-          return ActorGrant{message.programRef,
-                            fresh ? checkpointHash : "initial-counter-base",
-                            100000,
-                            10000,
-                            32768,
-                            100,
-                            65536,
-                            std::chrono::system_clock::now() + 60s,
-                            true};
+          return ActorGrant{.programRef = message.programRef,
+                            .baseRef =
+                                fresh ? checkpointHash : "initial-counter-base",
+                            .maxInstructions = 100000,
+                            .maxCells        = 10000,
+                            .maxOutputBytes  = 32768,
+                            .maxSolutions    = 100,
+                            .maxMailboxBytes = 65536,
+                            .expiresAt = std::chrono::system_clock::now() + 60s,
+                            .immutable = true,
+                            .maxLiveCells = 0};
         });
     runtime.setSender([this](std::string_view, const auto &message) {
       replies.push_back(message);
@@ -165,7 +167,7 @@ protected:
         [this, target = &runtime](
             const ActorExecution &execution,
             WorkerContext &context) -> std::expected<std::string, ActorError> {
-          if (execution.message.value().value != "increment")
+          if (!execution.message || execution.message->value != "increment")
             return std::unexpected(ActorError::InvalidMessage);
           ++executions;
           CellRef root;

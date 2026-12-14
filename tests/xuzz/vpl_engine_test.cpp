@@ -163,11 +163,14 @@ TEST(VPLEngineTest, TransposeAndReverse) {
 
   // Reverse: ⌽A
   auto revA = engine.evaluate("⌽A");
-  EXPECT_EQ(revA.axes()[0].dir, zigzag::DimVector::NEG);
+  // Reverse is a flag on the axis (card V4b); the walk direction is the
+  // dimension's own and stays positive.
+  EXPECT_TRUE(revA.isReversed(0));
+  EXPECT_EQ(revA.axes()[0].dir, zigzag::DimVector::POS);
 
   // Reverse ASCII: |. A
   auto revAscii = engine.evaluate("|. A");
-  EXPECT_EQ(revAscii.axes()[0].dir, zigzag::DimVector::NEG);
+  EXPECT_TRUE(revAscii.isReversed(0));
 
   // Transpose: ⍉ and |:
   engine.evaluate("V ← H ⍴ (d.1 d.2 d.3)");
@@ -180,19 +183,10 @@ TEST(VPLEngineTest, TransposeAndReverse) {
   EXPECT_EQ(vTransAscii.axes()[0].dim, engine.resolveDimension("d.3"));
 }
 
-TEST(VPLEngineTest, TakeAndDrop) {
+TEST(VPLEngineTest, Drop) {
   VPLEngine engine;
 
   engine.evaluate("A ← 5⍳d.1");
-
-  // Take 3: 3 ↑ A
-  auto take3 = engine.evaluate("3 ↑ A");
-  EXPECT_EQ(take3.extents().size(), 1u);
-  EXPECT_EQ(take3.extents()[0], 3u);
-
-  // Take ASCII: 3 {. A
-  auto takeAscii = engine.evaluate("3 {. A");
-  EXPECT_EQ(takeAscii.extents()[0], 3u);
 
   // Drop 2: 2 ↓ A
   auto drop2 = engine.evaluate("2 ↓ A");
@@ -202,6 +196,37 @@ TEST(VPLEngineTest, TakeAndDrop) {
   // Drop ASCII: 2 }. A
   auto dropAscii = engine.evaluate("2 }. A");
   EXPECT_EQ(dropAscii.extents()[0], 3u);
+}
+
+TEST(VPLEngineTest, TakeRefused) {
+  VPLEngine engine;
+
+  engine.evaluate("A ← 5⍳d.1");
+
+  // Take 3: 3 ↑ A is refused until views can carry far-end bounds
+  EXPECT_THROW(
+      {
+        try {
+          engine.evaluate("3 ↑ A");
+        } catch (const VPLExecutionError &e) {
+          EXPECT_NE(std::string_view(e.what()).find("VPL take is unsupported"),
+                    std::string_view::npos);
+          throw;
+        }
+      },
+      VPLExecutionError);
+
+  EXPECT_THROW(
+      {
+        try {
+          engine.evaluate("3 {. A");
+        } catch (const VPLExecutionError &e) {
+          EXPECT_NE(std::string_view(e.what()).find("VPL take is unsupported"),
+                    std::string_view::npos);
+          throw;
+        }
+      },
+      VPLExecutionError);
 }
 
 TEST(VPLEngineTest, ReductionsAndScans) {
@@ -345,4 +370,95 @@ TEST(VPLEngineCellPresenceTest,
   const auto text = engine.arena().makeCell("");
   EXPECT_THAT(VplView(text, axes).collectCells(engine.arena()),
               testing::ElementsAre(text));
+}
+
+// Intent (rewritten from "evaluation throws"): VPLEngine::evaluate is a facade,
+// so everything it answers must come from the Vortex VM. A host-side
+// interpreter would not spend VM cycles, would not hit a VM cycle budget, and
+// would not be refused by the compiler's named messages; each of the three
+// checks below is something only the VM path does.
+TEST(VPLEngineTest, SourceEvaluationRunsOnTheVmAndNothingElse) {
+  zigzag::ArenaManifold arena;
+  VPLEngine engine(arena);
+
+  const auto before = engine.totalCycles();
+  const auto sum    = engine.evaluate("1 + 2");
+  EXPECT_TRUE(sum.isScalar());
+  EXPECT_EQ(sum.scalarInt(), 3);
+  EXPECT_GT(engine.totalCycles(), before);
+
+  engine.setCycleBudget(1);
+  try {
+    static_cast<void>(engine.evaluate("1 + 2"));
+    FAIL() << "a one-cycle budget must stop the VM";
+  } catch (const VPLExecutionError &error) {
+    EXPECT_EQ(error.stage(), ExecutionError::Stage::Budget) << error.what();
+  }
+  engine.setCycleBudget(kDefaultCycleBudget);
+
+  // Forms the compiler does not lower are refused at compile time, by name,
+  // and never interpreted: a rank conjunction (⍤) has no lowering, and an
+  // unbound name has no cell to read.
+  try {
+    static_cast<void>(engine.evaluate("1 2 ⍤ 1 3"));
+    FAIL() << "an unlowered verb must be refused";
+  } catch (const VPLExecutionError &error) {
+    EXPECT_EQ(error.stage(), ExecutionError::Stage::Compile);
+    EXPECT_THAT(error.what(), testing::HasSubstr("conjunction"));
+    EXPECT_THAT(error.what(), testing::Not(testing::HasSubstr("unbound")));
+  }
+  try {
+    static_cast<void>(engine.evaluate("missing"));
+    FAIL() << "an unbound name must be refused";
+  } catch (const VPLExecutionError &error) {
+    EXPECT_EQ(error.stage(), ExecutionError::Stage::Compile);
+    EXPECT_THAT(error.what(),
+                testing::HasSubstr("unbound VPL identifier 'missing'"));
+  }
+}
+
+TEST(VPLEngineTest, AstEvaluationRunsOnTheVmAndNothingElse) {
+  zigzag::ArenaManifold arena;
+  VPLEngine engine(arena);
+  Parser parser("1 + 2");
+  const auto ast = parser.parseProgram();
+  ASSERT_NE(ast, nullptr);
+
+  const auto before = engine.totalCycles();
+  const auto sum    = engine.evaluate(*ast);
+  EXPECT_TRUE(sum.isScalar());
+  EXPECT_EQ(sum.scalarInt(), 3);
+  EXPECT_GT(engine.totalCycles(), before);
+
+  engine.setCycleBudget(1);
+  try {
+    static_cast<void>(engine.evaluate(*ast));
+    FAIL() << "a one-cycle budget must stop the VM";
+  } catch (const VPLExecutionError &error) {
+    EXPECT_EQ(error.stage(), ExecutionError::Stage::Budget) << error.what();
+  }
+  engine.setCycleBudget(kDefaultCycleBudget);
+
+  Parser scrubParser("1 2 ⍤ 1 3");
+  const auto scrub = scrubParser.parseProgram();
+  ASSERT_NE(scrub, nullptr);
+  try {
+    static_cast<void>(engine.evaluate(*scrub));
+    FAIL() << "an unlowered verb must be refused";
+  } catch (const VPLExecutionError &error) {
+    EXPECT_EQ(error.stage(), ExecutionError::Stage::Compile);
+    EXPECT_THAT(error.what(), testing::HasSubstr("conjunction"));
+    EXPECT_THAT(error.what(), testing::Not(testing::HasSubstr("unbound")));
+  }
+  Parser unboundParser("missing");
+  const auto unbound = unboundParser.parseProgram();
+  ASSERT_NE(unbound, nullptr);
+  try {
+    static_cast<void>(engine.evaluate(*unbound));
+    FAIL() << "an unbound name must be refused";
+  } catch (const VPLExecutionError &error) {
+    EXPECT_EQ(error.stage(), ExecutionError::Stage::Compile);
+    EXPECT_THAT(error.what(),
+                testing::HasSubstr("unbound VPL identifier 'missing'"));
+  }
 }

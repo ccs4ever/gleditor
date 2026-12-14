@@ -17,8 +17,11 @@
 #include <gmock/gmock.h>
 #include <gtest/gtest.h>
 
+#include <array>
 #include <cstdint>
+#include <limits>
 #include <optional>
+#include <span>
 #include <stdexcept>
 #include <string>
 #include <string_view>
@@ -30,6 +33,7 @@
 #include "common/xanadu/scalar.hpp"
 #include "common/xanadu/store.hpp"
 #include "common/xanadu/zigzag/arena_manifold.hpp"
+#include "common/xanadu/zigzag/arena_prefix_wire.hpp"
 #include "common/xanadu/zigzag/manifold.hpp"
 
 namespace {
@@ -176,6 +180,51 @@ TEST(ArenaManifoldTest, aLinkEvictsWhateverEitherEndHeld) {
   EXPECT_EQ(arena.m.linked(b, arena.step, DimVector::NEG), std::nullopt);
 }
 
+TEST(ArenaManifoldTest,
+     FullDimensionRunRefusesNewAxisWithoutWritingOnlyOneLinkEnd) {
+  constexpr std::size_t maxDimensions =
+      std::numeric_limits<std::uint16_t>::max();
+  ArenaManifold source;
+  std::vector<CellRef> refs;
+  refs.reserve(maxDimensions + 2);
+  for (std::size_t index = 0; index < maxDimensions + 2; ++index) {
+    refs.push_back(source.makeCell());
+  }
+
+  const auto mark = source.mark();
+  auto snapshot   = source.exportPrefix(mark);
+  ASSERT_TRUE(snapshot);
+  snapshot->links.reserve(maxDimensions);
+  for (std::size_t index = 0; index < maxDimensions; ++index) {
+    snapshot->links.push_back(zigzag::DimLink{.dim = refs[index + 1]});
+  }
+  auto &owner              = snapshot->slots.front();
+  owner.linkOffset         = 0;
+  owner.linkCount          = static_cast<std::uint16_t>(maxDimensions);
+  snapshot->mark.linkSize  = static_cast<std::uint32_t>(maxDimensions);
+  snapshot->mark.liveLinks = static_cast<std::uint32_t>(maxDimensions);
+
+  ArenaManifold arena;
+  ASSERT_TRUE(arena.hydratePrefix(*snapshot));
+  const CellRef fullOwner = refs.front();
+  const CellRef target    = refs.back();
+  const DimRef newDim     = target;
+
+  EXPECT_THROW((void)arena.link(fullOwner, newDim, DimVector::POS, target),
+               std::length_error);
+  EXPECT_FALSE(arena.linked(fullOwner, newDim, DimVector::POS));
+  EXPECT_FALSE(arena.linked(target, newDim, DimVector::NEG));
+  ASSERT_TRUE(arena.slot(fullOwner));
+  EXPECT_EQ(arena.slot(fullOwner)->linkCount, maxDimensions);
+  ASSERT_TRUE(arena.slot(target));
+  EXPECT_EQ(arena.slot(target)->linkCount, 0U);
+
+  const DimRef existingDim = refs[1];
+  ASSERT_TRUE(arena.link(fullOwner, existingDim, DimVector::POS, target));
+  EXPECT_EQ(arena.linked(fullOwner, existingDim, DimVector::POS), target);
+  EXPECT_EQ(arena.linked(target, existingDim, DimVector::NEG), fullOwner);
+}
+
 TEST(ArenaManifoldTest, aLinkNeedsCellsThisArenaHolds) {
   Arena arena;
   const auto a = arena.m.makeCell("a");
@@ -248,7 +297,7 @@ TEST(ArenaManifoldTest, releaseTruncatesCellsMintedUnderTheMark) {
   ASSERT_TRUE(arena.m.link(a, arena.step, DimVector::POS, b));
   EXPECT_EQ(arena.m.cellCount(), before + 2);
 
-  arena.m.release(mark);
+  EXPECT_TRUE(arena.m.release(mark));
 
   // Gone, not garbage: there is nothing to collect afterwards.
   EXPECT_EQ(arena.m.cellCount(), before);
@@ -269,7 +318,7 @@ TEST(ArenaManifoldTest, theTrailStaysEmptyWhileOnlyYoungCellsAreWritten) {
   // writes no trail entry, because the truncation that removes the cell is
   // already the undo. This is the WAM's conditional-trailing rule.
   EXPECT_EQ(arena.m.trailSize(), 0U);
-  arena.m.release(mark);
+  EXPECT_TRUE(arena.m.release(mark));
 }
 
 TEST(ArenaManifoldTest, writingAnOlderCellTrailsItOnceAndReleaseRestoresIt) {
@@ -299,7 +348,7 @@ TEST(ArenaManifoldTest, writingAnOlderCellTrailsItOnceAndReleaseRestoresIt) {
   ASSERT_TRUE(arena.m.link(old, arena.clone, DimVector::POS, next));
   EXPECT_EQ(arena.m.trailSize(), 2U);
 
-  arena.m.release(mark);
+  EXPECT_TRUE(arena.m.release(mark));
 
   // The link *inside a run below the mark* is what a header-only trail entry
   // would have got wrong: truncating the arena cannot unwrite a DimLink that
@@ -311,6 +360,88 @@ TEST(ArenaManifoldTest, writingAnOlderCellTrailsItOnceAndReleaseRestoresIt) {
   EXPECT_EQ(arena.m.trailSize(), 0U);
 }
 
+TEST(ArenaManifoldTest, releaseRestoresScalarBitsForEmptyRunsAtTheFloor) {
+  ArenaManifold arena;
+  const auto scalar = arena.makeScalarCell(std::int64_t{37});
+  const auto before = arena.slot(scalar);
+  ASSERT_TRUE(before);
+  ASSERT_EQ(before->linkCount, 0U);
+  ASSERT_EQ(before->spanCount, 0U);
+
+  const auto mark = arena.mark();
+  ASSERT_TRUE(arena.setValueBits(scalar, ValueKind::Bool, 1));
+  EXPECT_EQ(arena.slot(scalar)->valueKind,
+            static_cast<std::uint8_t>(ValueKind::Bool));
+  EXPECT_TRUE(arena.release(mark));
+
+  ASSERT_TRUE(arena.slot(scalar));
+  EXPECT_EQ(arena.slot(scalar)->valueKind,
+            static_cast<std::uint8_t>(ValueKind::Int64));
+  EXPECT_EQ(arena.slot(scalar)->valueBits, 37U);
+}
+
+TEST(ArenaManifoldTest, repeatedScalarWritesRestoreAcrossNestedMarks) {
+  ArenaManifold arena;
+  const auto scalar = arena.makeScalarCell(std::int64_t{7});
+  const auto outer  = arena.mark();
+  ASSERT_TRUE(arena.setValueBits(scalar, ValueKind::Int64, 11));
+
+  const auto inner = arena.mark();
+  ASSERT_TRUE(arena.setValueBits(scalar, ValueKind::Bool, 1));
+  ASSERT_TRUE(arena.setValueBits(scalar, ValueKind::Int64, 19));
+  EXPECT_TRUE(arena.release(inner));
+  EXPECT_EQ(arena.slot(scalar)->valueKind,
+            static_cast<std::uint8_t>(ValueKind::Int64));
+  EXPECT_EQ(arena.slot(scalar)->valueBits, 11U);
+
+  EXPECT_TRUE(arena.release(outer));
+  EXPECT_EQ(arena.slot(scalar)->valueKind,
+            static_cast<std::uint8_t>(ValueKind::Int64));
+  EXPECT_EQ(arena.slot(scalar)->valueBits, 7U);
+}
+
+TEST(ArenaManifoldTest, hydratedPrefixTrailsEmptyRunSlotHeaders) {
+  ArenaManifold source;
+  const auto scalar = source.makeScalarCell(std::int64_t{23});
+  const auto outer  = source.mark();
+  ASSERT_TRUE(source.setValueBits(scalar, ValueKind::Int64, 31));
+  const auto mark = source.mark();
+  ASSERT_GT(mark.trailSize, 0U);
+  ASSERT_TRUE(source.setValueBits(scalar, ValueKind::Bool, 1));
+  ASSERT_GT(source.trailSize(), 0U);
+
+  const auto exported = source.exportPrefix(mark);
+  ASSERT_TRUE(exported.has_value())
+      << (exported ? "" : zigzag::toString(exported.error()));
+  EXPECT_EQ(exported->mark.trailSize, 0U);
+  const auto decoded =
+      zigzag::decodeArenaPrefix(zigzag::encodeArenaPrefix(*exported));
+  ASSERT_TRUE(decoded);
+  EXPECT_EQ(decoded->mark.trailSize, 0U);
+
+  ArenaManifold hydrated;
+  hydrated.makeCell("replaced destination");
+  hydrated.makeCell("also replaced");
+  ASSERT_TRUE(hydrated.hydratePrefix(*decoded));
+  EXPECT_EQ(hydrated.cellCount(), 1U);
+  ASSERT_TRUE(hydrated.setValueBits(scalar, ValueKind::Bool, 1));
+  EXPECT_TRUE(hydrated.release(decoded->mark));
+
+  EXPECT_EQ(hydrated.slot(scalar)->valueKind,
+            static_cast<std::uint8_t>(ValueKind::Int64));
+  EXPECT_EQ(hydrated.slot(scalar)->valueBits, 31U);
+  EXPECT_EQ(source.slot(scalar)->valueKind,
+            static_cast<std::uint8_t>(ValueKind::Bool));
+  EXPECT_TRUE(source.release(mark));
+  EXPECT_EQ(source.slot(scalar)->valueKind,
+            static_cast<std::uint8_t>(ValueKind::Int64));
+  EXPECT_EQ(source.slot(scalar)->valueBits, 31U);
+  EXPECT_TRUE(source.release(outer));
+  EXPECT_EQ(source.slot(scalar)->valueKind,
+            static_cast<std::uint8_t>(ValueKind::Int64));
+  EXPECT_EQ(source.slot(scalar)->valueBits, 23U);
+}
+
 TEST(ArenaManifoldTest, releaseRestoresContentRestatedUnderTheMark) {
   Arena arena;
   const auto cell = arena.m.makeCell("before");
@@ -320,8 +451,74 @@ TEST(ArenaManifoldTest, releaseRestoresContentRestatedUnderTheMark) {
   ASSERT_TRUE(arena.m.setContent(cell, std::span{&after, 1}));
   EXPECT_EQ(arena.m.textOf(cell), "after");
 
-  arena.m.release(mark);
+  EXPECT_TRUE(arena.m.release(mark));
   EXPECT_EQ(arena.m.textOf(cell), "before");
+}
+
+TEST(ArenaManifoldTest, contentRunAtTheUint16LimitIsPreserved) {
+  Arena arena;
+  const auto cell = arena.m.makeCell();
+  std::vector<PrimediaSpan> spans(65'535);
+  for (std::size_t i = 0; i < spans.size(); ++i) {
+    spans[i] = PrimediaSpan{.start = i, .length = i + 1};
+  }
+
+  ASSERT_TRUE(arena.m.setContent(cell, spans));
+
+  ASSERT_TRUE(arena.m.slot(cell));
+  EXPECT_EQ(arena.m.slot(cell)->spanCount, 65'535U);
+  EXPECT_THAT(arena.m.contentOf(cell), testing::ElementsAreArray(spans));
+}
+
+TEST(ArenaManifoldTest, oversizedContentRunRefusesBeforeChangingAnOwnCell) {
+  Arena arena;
+  const auto cell             = arena.m.makeCell("original");
+  const auto originalSlotView = arena.m.slot(cell);
+  ASSERT_TRUE(originalSlotView);
+  const zigzag::CellSlot originalSlot = *originalSlotView;
+  const std::vector<PrimediaSpan> originalContent{
+      arena.m.contentOf(cell).begin(), arena.m.contentOf(cell).end()};
+  const auto mark = arena.m.mark();
+  std::vector<PrimediaSpan> oversized(65'536);
+
+  const auto refused = arena.m.setContent(cell, oversized);
+
+  ASSERT_FALSE(refused);
+  EXPECT_EQ(refused.error(), zigzag::ArenaRefusal::ContentRunTooLong);
+  EXPECT_EQ(arena.m.cellCount(), mark.cellCount);
+  EXPECT_EQ(arena.m.cells()[*arena.m.denseOf(cell)], originalSlot);
+  EXPECT_THAT(arena.m.contentOf(cell),
+              testing::ElementsAreArray(originalContent));
+  EXPECT_EQ(arena.m.trailSize(), mark.trailSize);
+  EXPECT_EQ(arena.m.slot(cell)->spanOffset, originalSlot.spanOffset);
+  EXPECT_EQ(arena.m.slot(cell)->spanCount, originalSlot.spanCount);
+  const auto refusedState = arena.m.mark();
+  EXPECT_EQ(refusedState.contentSize, mark.contentSize);
+  EXPECT_EQ(refusedState.liveContent, mark.liveContent);
+  EXPECT_EQ(refusedState.trailSize, mark.trailSize);
+  EXPECT_TRUE(arena.m.discard(refusedState));
+
+  // A later valid write under this same choice point still trails and rolls
+  // back normally; the refusal did not partially consume the run or trail.
+  const auto replacement = arena.m.intern("replacement");
+  ASSERT_TRUE(arena.m.setContent(cell, std::span{&replacement, 1}));
+  EXPECT_TRUE(arena.m.release(mark));
+  EXPECT_THAT(arena.m.contentOf(cell),
+              testing::ElementsAreArray(originalContent));
+}
+
+TEST(ArenaManifoldTest, oversizedQuoteRefusesBeforeMintingOrSpendingWork) {
+  ArenaManifold arena;
+  arena.setExecutionLimits(8, 1, 0);
+  std::vector<PrimediaSpan> oversized(65'536);
+
+  EXPECT_THROW(arena.makeQuote(0, oversized), std::length_error);
+  EXPECT_EQ(arena.cellCount(), 0U);
+
+  // The one unit of work remains available because the rejected quote did not
+  // reach mintSlot()'s work consumption.
+  EXPECT_TRUE(isEphemeral(arena.makeCell()));
+  EXPECT_EQ(arena.cellCount(), 1U);
 }
 
 TEST(ArenaManifoldTest, marksNestAndReleaseInReverse) {
@@ -337,13 +534,247 @@ TEST(ArenaManifoldTest, marksNestAndReleaseInReverse) {
   ASSERT_TRUE(arena.m.link(base, arena.step, DimVector::POS, two));
   EXPECT_EQ(arena.m.outstandingMarks(), 2U);
 
-  arena.m.release(inner);
+  EXPECT_TRUE(arena.m.release(inner));
   EXPECT_EQ(arena.m.linked(base, arena.step, DimVector::POS), one);
   EXPECT_TRUE(arena.m.contains(one));
 
-  arena.m.release(outer);
+  EXPECT_TRUE(arena.m.release(outer));
   EXPECT_EQ(arena.m.linked(base, arena.step, DimVector::POS), std::nullopt);
   EXPECT_FALSE(arena.m.contains(one));
+}
+
+TEST(ArenaManifoldTest, releaseRemovesDimensionsMintedUnderTheMark) {
+  ArenaManifold arena;
+  const auto existing   = arena.ensureDimension("d.existing");
+  const auto mark       = arena.mark();
+  const auto rolledBack = arena.ensureDimension("d.temporary");
+
+  EXPECT_EQ(arena.dimensionNamed("d.existing"), existing);
+  EXPECT_EQ(arena.dimensionNamed("d.temporary"), rolledBack);
+  EXPECT_TRUE(arena.release(mark));
+
+  EXPECT_EQ(arena.dimensionNamed("d.existing"), existing);
+  EXPECT_EQ(arena.dimensionNamed("d.temporary"), std::nullopt);
+  const auto reminted = arena.ensureDimension("d.temporary");
+  EXPECT_EQ(arena.dimensionNamed("d.temporary"), reminted);
+  EXPECT_EQ(arena.textOf(reminted), "d.temporary");
+}
+
+TEST(ArenaManifoldTest, nestedDimensionJournalFollowsReleaseAndDiscard) {
+  ArenaManifold arena;
+  const auto outer     = arena.mark();
+  const auto retained  = arena.ensureDimension("d.outer");
+  const auto inner     = arena.mark();
+  const auto discarded = arena.ensureDimension("d.inner");
+
+  EXPECT_TRUE(arena.discard(inner));
+  EXPECT_EQ(arena.dimensionNamed("d.inner"), discarded);
+  EXPECT_TRUE(arena.release(outer));
+  EXPECT_EQ(arena.dimensionNamed("d.outer"), std::nullopt);
+  EXPECT_EQ(arena.dimensionNamed("d.inner"), std::nullopt);
+
+  const auto nextOuter = arena.mark();
+  const auto committed = arena.ensureDimension("d.committed");
+  EXPECT_TRUE(arena.discard(nextOuter));
+  EXPECT_EQ(arena.dimensionNamed("d.committed"), committed);
+
+  const auto probe     = arena.mark();
+  const auto temporary = arena.ensureDimension("d.probe");
+  EXPECT_TRUE(arena.release(probe));
+  EXPECT_EQ(arena.dimensionNamed("d.committed"), committed);
+  EXPECT_EQ(arena.dimensionNamed("d.probe"), std::nullopt);
+  EXPECT_NE(retained, discarded);
+  EXPECT_FALSE(arena.contains(temporary));
+}
+
+TEST(ArenaManifoldTest, hydratedPrefixTreatsItsDimensionMapAsCommitted) {
+  ArenaManifold source;
+  const auto inherited = source.ensureDimension("d.inherited");
+  const auto mark      = source.mark();
+  source.ensureDimension("d.after-mark");
+
+  const auto exported = source.exportPrefix(mark);
+  ASSERT_TRUE(exported.has_value())
+      << (exported ? "" : zigzag::toString(exported.error()));
+  EXPECT_EQ(exported->mark.dimensionCount, 0U);
+  const auto wire = zigzag::encodeArenaPrefix(*exported);
+  EXPECT_EQ(wire.substr(0, 4), "APF2");
+  EXPECT_FALSE(zigzag::decodeArenaPrefix("APFX"));
+  const auto decoded = zigzag::decodeArenaPrefix(wire);
+  ASSERT_TRUE(decoded);
+  EXPECT_EQ(decoded->mark.dimensionCount, 0U);
+
+  ArenaManifold hydrated;
+  ASSERT_TRUE(hydrated.hydratePrefix(*decoded));
+  EXPECT_EQ(hydrated.dimensionNamed("d.inherited"), inherited);
+  EXPECT_EQ(hydrated.dimensionNamed("d.after-mark"), std::nullopt);
+  const auto child = hydrated.mark();
+  EXPECT_TRUE(hydrated.release(child));
+  EXPECT_EQ(hydrated.dimensionNamed("d.inherited"), inherited);
+}
+
+TEST(ArenaManifoldTest, malformedPrefixRefusesWithoutChangingAPopulatedArena) {
+  ArenaManifold source;
+  const auto first  = source.makeCell("first");
+  const auto second = source.makeCell("second");
+  const auto dim    = source.makeCell("d.snapshot");
+  ASSERT_TRUE(source.link(first, dim, DimVector::POS, second));
+  const auto sourceMark = source.mark();
+  const auto exported   = source.exportPrefix(sourceMark);
+  ASSERT_TRUE(exported.has_value())
+      << (exported ? "" : zigzag::toString(exported.error()));
+
+  const auto assertRejectedPreservingDestination =
+      [&](const ArenaManifold::PrefixSnapshot &malformed) {
+        ArenaManifold destination;
+        const auto keep    = destination.makeCell("keep");
+        const auto other   = destination.makeCell("other");
+        const auto linkDim = destination.makeCell("d.keep");
+        ASSERT_TRUE(destination.link(keep, linkDim, DimVector::POS, other));
+        const auto originalSlot = *destination.slot(keep);
+        const std::vector<PrimediaSpan> originalContent{
+            destination.contentOf(keep).begin(),
+            destination.contentOf(keep).end()};
+        const std::vector<zigzag::DimLink> originalLinks{
+            destination.dimensionsOf(keep).begin(),
+            destination.dimensionsOf(keep).end()};
+
+        const auto refused = destination.hydratePrefix(malformed);
+
+        ASSERT_FALSE(refused.has_value());
+        EXPECT_EQ(refused.error(), zigzag::ArenaRefusal::MalformedPrefix);
+        EXPECT_EQ(destination.cellCount(), 3U);
+        ASSERT_TRUE(destination.slot(keep));
+        EXPECT_EQ(*destination.slot(keep), originalSlot);
+        EXPECT_THAT(destination.contentOf(keep),
+                    testing::ElementsAreArray(originalContent));
+        EXPECT_THAT(destination.dimensionsOf(keep),
+                    testing::ElementsAreArray(originalLinks));
+        EXPECT_EQ(destination.linked(keep, linkDim, DimVector::POS), other);
+        EXPECT_EQ(destination.outstandingMarks(), 0U);
+      };
+
+  auto badFloor = *exported;
+  badFloor.mark.cellCount++;
+  assertRejectedPreservingDestination(badFloor);
+
+  auto badContentRange = *exported;
+  badContentRange.slots.front().spanOffset =
+      static_cast<std::uint32_t>(badContentRange.content.size() + 1);
+  assertRejectedPreservingDestination(badContentRange);
+
+  auto badLinkRange = *exported;
+  badLinkRange.slots.front().linkOffset =
+      static_cast<std::uint32_t>(badLinkRange.links.size() + 1);
+  assertRejectedPreservingDestination(badLinkRange);
+
+  auto badLastOp                 = *exported;
+  badLastOp.slots.front().lastOp = ArenaManifold::refOf(1);
+  assertRejectedPreservingDestination(badLastOp);
+
+  auto badLiveCount = *exported;
+  badLiveCount.mark.liveContent++;
+  assertRejectedPreservingDestination(badLiveCount);
+
+  auto badScratchRange = *exported;
+  ASSERT_FALSE(badScratchRange.content.empty());
+  ASSERT_FALSE(badScratchRange.scratch.empty());
+  badScratchRange.content.front().length = badScratchRange.scratch.size() + 1;
+  assertRejectedPreservingDestination(badScratchRange);
+
+  auto overlappingRuns                = *exported;
+  overlappingRuns.slots[1].spanOffset = overlappingRuns.slots[0].spanOffset;
+  assertRejectedPreservingDestination(overlappingRuns);
+}
+
+TEST(ArenaManifoldTest, prefixExportRefusesARealQuoteWithoutConsumingItsMark) {
+  ArenaManifold arena;
+  const PrimediaSpan quoteSpan{.start = 0, .length = 1};
+  const auto quote =
+      arena.makeQuote(0, std::span<const PrimediaSpan>{&quoteSpan, 1});
+  const auto mark = arena.mark();
+
+  const auto refused = arena.exportPrefix(mark);
+
+  ASSERT_FALSE(refused.has_value());
+  EXPECT_EQ(refused.error(), zigzag::ArenaRefusal::UnsupportedPrefixState);
+  EXPECT_EQ(arena.outstandingMarks(), 1U);
+  EXPECT_TRUE(arena.contains(quote));
+  ASSERT_TRUE(arena.setValueBits(quote, ValueKind::Bool, 1));
+  EXPECT_TRUE(arena.release(mark));
+  EXPECT_EQ(arena.valueKindOf(quote), ValueKind::None);
+  EXPECT_THAT(arena.contentOf(quote), testing::ElementsAre(quoteSpan));
+}
+
+TEST(ArenaManifoldTest, prefixExportExcludesQuoteStateCreatedAfterItsMark) {
+  ArenaManifold arena;
+  const auto mark = arena.mark();
+  const PrimediaSpan quoteSpan{.start = 0, .length = 1};
+  const auto quote =
+      arena.makeQuote(0, std::span<const PrimediaSpan>{&quoteSpan, 1});
+
+  const auto exported = arena.exportPrefix(mark);
+
+  ASSERT_TRUE(exported.has_value())
+      << (exported ? "" : zigzag::toString(exported.error()));
+  EXPECT_EQ(exported->mark.cellCount, mark.cellCount);
+  EXPECT_EQ(exported->mark.quoteSpaceCount, 0U);
+  EXPECT_TRUE(exported->slots.empty());
+  EXPECT_TRUE(arena.contains(quote));
+  EXPECT_TRUE(arena.release(mark));
+  EXPECT_FALSE(arena.contains(quote));
+}
+
+TEST(ArenaManifoldTest, arenaPrefixWireSizeChecksTheUint32FrameBoundary) {
+  constexpr std::uint64_t maxWireSize =
+      std::numeric_limits<std::uint32_t>::max();
+  const zigzag::detail::ArenaPrefixWireCounts exact{
+      .slots        = 1,
+      .scratchBytes = maxWireSize - 80 - 32,
+  };
+
+  const auto exactSize = zigzag::detail::arenaPrefixWireSize(exact);
+  ASSERT_TRUE(exactSize);
+  EXPECT_EQ(*exactSize, maxWireSize);
+
+  auto tooLarge = exact;
+  tooLarge.scratchBytes++;
+  EXPECT_FALSE(zigzag::detail::arenaPrefixWireSize(tooLarge));
+
+  const zigzag::detail::ArenaPrefixWireCounts unrepresentable{
+      .slots = std::numeric_limits<std::uint64_t>::max(),
+  };
+  EXPECT_FALSE(zigzag::detail::arenaPrefixWireSize(unrepresentable));
+}
+
+TEST(ArenaManifoldTest, arenaPrefixWireSizeMatchesAnEncodedSmallPrefix) {
+  ArenaManifold source;
+  const auto first  = source.makeCell("payload");
+  const auto second = source.makeCell("neighbor");
+  const auto dim    = source.ensureDimension("d.wire");
+  ASSERT_TRUE(source.link(first, dim, DimVector::POS, second));
+  const auto mark     = source.mark();
+  const auto exported = source.exportPrefix(mark);
+  ASSERT_TRUE(exported.has_value());
+
+  std::uint64_t dimensionNameBytes = 0;
+  for (const auto &entry : exported->arenaDims) {
+    dimensionNameBytes += entry.first.size();
+  }
+  const zigzag::detail::ArenaPrefixWireCounts counts{
+      .slots              = exported->slots.size(),
+      .links              = exported->links.size(),
+      .content            = exported->content.size(),
+      .scratchBytes       = exported->scratch.size(),
+      .shadows            = exported->shadowOrder.size(),
+      .dimensions         = exported->arenaDims.size(),
+      .dimensionNameBytes = dimensionNameBytes,
+  };
+  const auto predicted = zigzag::detail::arenaPrefixWireSize(counts);
+  ASSERT_TRUE(predicted);
+
+  const auto encoded = zigzag::encodeArenaPrefix(*exported);
+  EXPECT_EQ(*predicted, encoded.size());
 }
 
 TEST(ArenaManifoldTest, discardKeepsTheBindingsMadeUnderTheChoicePoint) {
@@ -356,7 +787,7 @@ TEST(ArenaManifoldTest, discardKeepsTheBindingsMadeUnderTheChoicePoint) {
 
   // Cut, and success: §5.4's distinction. What is thrown away is the ability
   // to retry, not the work.
-  arena.m.discard(mark);
+  EXPECT_TRUE(arena.m.discard(mark));
   EXPECT_EQ(arena.m.outstandingMarks(), 0U);
   EXPECT_EQ(arena.m.linked(base, arena.step, DimVector::POS), bound);
   EXPECT_TRUE(arena.m.contains(bound));
@@ -371,7 +802,7 @@ TEST(ArenaManifoldTest,
   ASSERT_TRUE(arena.m.link(base, arena.step, DimVector::POS, bound));
   ASSERT_GT(arena.m.trailSize(), 0U);
 
-  arena.m.discard(mark);
+  EXPECT_TRUE(arena.m.discard(mark));
   EXPECT_EQ(arena.m.outstandingMarks(), 0U);
   EXPECT_EQ(arena.m.trailSize(), 0U);
   EXPECT_EQ(arena.m.linked(base, arena.step, DimVector::POS), bound);
@@ -381,7 +812,7 @@ TEST(ArenaManifoldTest,
   EXPECT_EQ(nextMark.trailSize, 0U);
   const auto rejected = arena.m.makeCell("rejected");
   ASSERT_TRUE(arena.m.link(base, arena.step, DimVector::POS, rejected));
-  arena.m.release(nextMark);
+  EXPECT_TRUE(arena.m.release(nextMark));
   EXPECT_EQ(arena.m.linked(base, arena.step, DimVector::POS), bound);
   EXPECT_EQ(arena.m.linked(bound, arena.step, DimVector::NEG), base);
   EXPECT_FALSE(arena.m.contains(rejected));
@@ -401,15 +832,15 @@ TEST(ArenaManifoldTest, discardNestedMarkKeepsUndoForTheEnclosingMark) {
   ASSERT_TRUE(arena.m.link(base, arena.step, DimVector::POS, innerValue));
   ASSERT_GT(arena.m.trailSize(), inner.trailSize);
 
-  arena.m.discard(inner);
+  EXPECT_TRUE(arena.m.discard(inner));
   EXPECT_EQ(arena.m.outstandingMarks(), 1U);
   EXPECT_GT(arena.m.trailSize(), inner.trailSize);
   EXPECT_EQ(arena.m.linked(base, arena.step, DimVector::POS), innerValue);
   const auto probe = arena.m.mark();
   EXPECT_GT(probe.trailSize, 0U);
-  arena.m.release(probe);
+  EXPECT_TRUE(arena.m.release(probe));
 
-  arena.m.release(outer);
+  EXPECT_TRUE(arena.m.release(outer));
   EXPECT_EQ(arena.m.linked(base, arena.step, DimVector::POS), original);
   EXPECT_EQ(arena.m.linked(original, arena.step, DimVector::NEG), base);
   EXPECT_FALSE(arena.m.contains(outerValue));
@@ -429,7 +860,7 @@ TEST(ArenaManifoldTest, committedTurnsDoNotRetainUnusableUndoRecords) {
     const auto content = arena.m.intern(text);
     ASSERT_TRUE(arena.m.setContent(cell, std::span{&content, 1}));
     ASSERT_GT(arena.m.trailSize(), 0U);
-    arena.m.discard(mark);
+    EXPECT_TRUE(arena.m.discard(mark));
     EXPECT_EQ(arena.m.trailSize(), 0U);
     EXPECT_EQ(arena.m.textOf(cell), text);
   }
@@ -445,7 +876,7 @@ TEST(ArenaManifoldTest, compactionIsRefusedWhileAChoicePointIsOutstanding) {
   // compaction moves every run those offsets name.
   EXPECT_FALSE(arena.m.compact());
 
-  arena.m.release(mark);
+  EXPECT_TRUE(arena.m.release(mark));
   EXPECT_TRUE(arena.m.compact());
 }
 
@@ -465,7 +896,7 @@ TEST(ArenaManifoldTest, releaseReclaimsTheDeadRunsAFailedBranchLeft) {
 
   // Which is why refusing to compact costs nothing: the truncation is the
   // reclamation.
-  arena.m.release(mark);
+  EXPECT_TRUE(arena.m.release(mark));
   EXPECT_EQ(arena.m.deadLinks(), tightBefore);
 }
 
@@ -831,6 +1262,111 @@ struct Document {
   [[nodiscard]] Manifold manifold() const { return store.rebuildManifold(at); }
 };
 
+TEST(ArenaManifoldTest,
+     baseBackedPrefixRoundTripRestoresShadowsAndRejectsDuplicates) {
+  Document doc;
+  const auto base = doc.manifold();
+  const auto originalFirstLink =
+      base.linked(doc.first, doc.dim, DimVector::POS);
+  const auto originalSecondLink =
+      base.linked(doc.second, doc.dim, DimVector::NEG);
+  ArenaManifold source{&base};
+  ASSERT_TRUE(source.setValueBits(doc.first, ValueKind::Int64, 41));
+  ASSERT_TRUE(source.setValueBits(doc.second, ValueKind::Int64, 73));
+  const auto mark     = source.mark();
+  const auto exported = source.exportPrefix(mark);
+  ASSERT_TRUE(exported.has_value())
+      << (exported ? "" : zigzag::toString(exported.error()));
+  ASSERT_THAT(exported->shadowOrder,
+              testing::ElementsAre(doc.first, doc.second));
+
+  const auto decoded =
+      zigzag::decodeArenaPrefix(zigzag::encodeArenaPrefix(*exported));
+  ASSERT_TRUE(decoded);
+
+  ArenaManifold hydrated{&base};
+  ASSERT_TRUE(hydrated.hydratePrefix(*decoded));
+  EXPECT_TRUE(hydrated.holdsOwn(doc.first));
+  EXPECT_TRUE(hydrated.holdsOwn(doc.second));
+  ASSERT_TRUE(hydrated.slot(doc.first));
+  EXPECT_EQ(hydrated.slot(doc.first)->valueKind,
+            static_cast<std::uint8_t>(ValueKind::Int64));
+  EXPECT_EQ(hydrated.slot(doc.first)->valueBits, 41U);
+  ASSERT_TRUE(hydrated.slot(doc.second));
+  EXPECT_EQ(hydrated.slot(doc.second)->valueKind,
+            static_cast<std::uint8_t>(ValueKind::Int64));
+  EXPECT_EQ(hydrated.slot(doc.second)->valueBits, 73U);
+  EXPECT_EQ(hydrated.linked(doc.first, doc.dim, DimVector::POS),
+            originalFirstLink);
+  EXPECT_EQ(hydrated.linked(doc.second, doc.dim, DimVector::NEG),
+            originalSecondLink);
+  EXPECT_EQ(base.linked(doc.first, doc.dim, DimVector::POS), doc.second);
+  EXPECT_EQ(base.linked(doc.second, doc.dim, DimVector::NEG), doc.first);
+
+  ASSERT_TRUE(hydrated.setValueBits(doc.first, ValueKind::Bool, 1));
+  ASSERT_TRUE(hydrated.setValueBits(doc.second, ValueKind::Bool, 1));
+  EXPECT_TRUE(hydrated.release(decoded->mark));
+  EXPECT_EQ(hydrated.slot(doc.first)->valueKind,
+            static_cast<std::uint8_t>(ValueKind::Int64));
+  EXPECT_EQ(hydrated.slot(doc.first)->valueBits, 41U);
+  EXPECT_EQ(hydrated.slot(doc.second)->valueKind,
+            static_cast<std::uint8_t>(ValueKind::Int64));
+  EXPECT_EQ(hydrated.slot(doc.second)->valueBits, 73U);
+  EXPECT_EQ(base.linked(doc.first, doc.dim, DimVector::POS), doc.second);
+  EXPECT_EQ(base.linked(doc.second, doc.dim, DimVector::NEG), doc.first);
+
+  auto malformed        = *decoded;
+  malformed.shadowOrder = {doc.first, doc.first};
+  ArenaManifold destination{&base};
+  ASSERT_TRUE(destination.setValueBits(doc.first, ValueKind::Int64, 99));
+  const auto originalSlot = *destination.slot(doc.first);
+  const std::vector<PrimediaSpan> originalContent{
+      destination.contentOf(doc.first).begin(),
+      destination.contentOf(doc.first).end()};
+
+  const auto refused = destination.hydratePrefix(malformed);
+
+  ASSERT_FALSE(refused.has_value());
+  EXPECT_EQ(refused.error(), zigzag::ArenaRefusal::MalformedPrefix);
+  ASSERT_TRUE(destination.slot(doc.first));
+  EXPECT_EQ(*destination.slot(doc.first), originalSlot);
+  EXPECT_THAT(destination.contentOf(doc.first),
+              testing::ElementsAreArray(originalContent));
+  EXPECT_EQ(destination.slot(doc.first)->valueKind,
+            static_cast<std::uint8_t>(ValueKind::Int64));
+  EXPECT_EQ(destination.slot(doc.first)->valueBits, 99U);
+  EXPECT_EQ(destination.linked(doc.first, doc.dim, DimVector::POS), doc.second);
+  EXPECT_EQ(destination.outstandingMarks(), 0U);
+}
+
+TEST(ArenaManifoldTest, oversizedContentRunDoesNotShadowABaseCell) {
+  Document doc;
+  const auto base = doc.manifold();
+  ArenaManifold arena{&base};
+  const std::vector<PrimediaSpan> originalContent{
+      base.contentOf(doc.first).begin(), base.contentOf(doc.first).end()};
+  const auto originalLink = base.linked(doc.first, doc.dim, DimVector::POS);
+  const auto mark         = arena.mark();
+  std::vector<PrimediaSpan> oversized(65'536);
+
+  const auto refused = arena.setContent(doc.first, oversized);
+
+  ASSERT_FALSE(refused);
+  EXPECT_EQ(refused.error(), zigzag::ArenaRefusal::ContentRunTooLong);
+  EXPECT_EQ(arena.cellCount(), 0U);
+  EXPECT_EQ(arena.shadowCount(), 0U);
+  EXPECT_FALSE(arena.holdsOwn(doc.first));
+  EXPECT_THAT(arena.contentOf(doc.first),
+              testing::ElementsAreArray(originalContent));
+  EXPECT_EQ(arena.linked(doc.first, doc.dim, DimVector::POS), originalLink);
+  const auto refusedState = arena.mark();
+  EXPECT_EQ(refusedState.contentSize, mark.contentSize);
+  EXPECT_EQ(refusedState.liveContent, mark.liveContent);
+  EXPECT_EQ(refusedState.shadowCount, mark.shadowCount);
+  EXPECT_TRUE(arena.discard(refusedState));
+  EXPECT_TRUE(arena.discard(mark));
+}
+
 TEST(ArenaManifoldTest, anOverlayReadsThroughToTheDocument) {
   Document doc;
   const auto base = doc.manifold();
@@ -881,7 +1417,7 @@ TEST(ArenaManifoldTest, releasingDropsTheShadowsAFailedBranchTook) {
   ASSERT_TRUE(arena.link(doc.first, doc.dim, DimVector::POS, fresh));
   EXPECT_TRUE(arena.holdsOwn(doc.first));
 
-  arena.release(mark);
+  EXPECT_TRUE(arena.release(mark));
 
   // Dropping the shadow *is* the undo for an overlaid cell: the unmodified
   // state was never moved out of the base, so nothing had to be saved to
@@ -906,7 +1442,7 @@ TEST(ArenaManifoldTest, aShadowedCellIsStillTrailedWhenItIsOlderThanTheMark) {
   ASSERT_TRUE(arena.link(doc.first, doc.dim, DimVector::POS, late));
   EXPECT_GT(arena.trailSize(), 0U);
 
-  arena.release(mark);
+  EXPECT_TRUE(arena.release(mark));
   EXPECT_EQ(arena.linked(doc.first, doc.dim, DimVector::POS), early);
 }
 
@@ -929,6 +1465,417 @@ TEST(ArenaManifoldTest, promotingAnOverlayMintsOnlyWhatTheEvaluationInvented) {
             promoted->cells.front());
   EXPECT_EQ(after.textOf(promoted->cells.front(), doc.store), "answer");
   EXPECT_EQ(after.refusedOps(), 0U);
+}
+
+// -- durable edge clears (delta-completeness §4.1) ----------------------------
+//
+// promote() commits only additive setLink deltas by default; a caller that opts
+// a shadowed persistent cell into ShadowCommit::Clears also gets its dropped
+// edges emitted as setLink(..., std::nullopt). These pin that boundary.
+
+/// A document with two disjoint pos links on one dimension.
+struct TwoLinkDocument {
+  Store store;
+  MicroversionId at;
+  DimRef dim{noCell};
+  CellRef a{noCell};
+  CellRef b{noCell};
+  CellRef c{noCell};
+  CellRef d{noCell};
+
+  TwoLinkDocument() {
+    at                = store.sliceGenesis(MicroversionId{});
+    const auto minted = store.makeDimension(at, "d.step");
+    at                = minted.version;
+    dim               = minted.dim;
+    at                = store.makeCell(at, "a");
+    a                 = store.cellRefOf(at).value();
+    at                = store.makeCell(at, "b");
+    b                 = store.cellRefOf(at).value();
+    at                = store.makeCell(at, "c");
+    c                 = store.cellRefOf(at).value();
+    at                = store.makeCell(at, "d");
+    d                 = store.cellRefOf(at).value();
+    at                = store.setLink(at, a, dim, DimVector::POS, b);
+    at                = store.setLink(at, c, dim, DimVector::POS, d);
+  }
+
+  [[nodiscard]] Manifold manifold() const { return store.rebuildManifold(at); }
+};
+
+TEST(ArenaManifoldTest, promotingAnOverlayCommitsADroppedEdge) {
+  Document doc;
+  const auto base = doc.manifold();
+  ArenaManifold arena{&base};
+  // Shadow first and clear its pos edge: first ->dim-> second is gone locally.
+  ASSERT_TRUE(arena.unlink(doc.first, doc.dim, DimVector::POS));
+  ASSERT_EQ(arena.linked(doc.first, doc.dim, DimVector::POS), std::nullopt);
+
+  zigzag::PromotionBudget budget{};
+  const auto predicate  = zigzag::commitStateSide(0); // every persistent shadow
+  budget.commitShadowed = predicate;                  // reads "> 0" -> Clears
+
+  const auto promoted =
+      zigzag::promote(doc.store, doc.at, arena, doc.first, budget);
+  ASSERT_TRUE(promoted.has_value());
+
+  const auto after = doc.store.rebuildManifold(promoted->version);
+  // The clear committed durably, and the fold repaired second's backlink.
+  EXPECT_EQ(after.linked(doc.first, doc.dim, DimVector::POS), std::nullopt);
+  EXPECT_EQ(after.linked(doc.second, doc.dim, DimVector::NEG), std::nullopt);
+  EXPECT_EQ(after.refusedOps(), 0U);
+}
+
+TEST(ArenaManifoldTest, commitShadowedNulloptKeepsAdditiveOnly) {
+  Document doc;
+  const auto base = doc.manifold();
+  ArenaManifold arena{&base};
+  ASSERT_TRUE(arena.unlink(doc.first, doc.dim, DimVector::POS));
+
+  // No commitShadowed: the legacy additive path leaves the base edge alone.
+  const auto promoted = zigzag::promote(doc.store, doc.at, arena, doc.first);
+  ASSERT_TRUE(promoted.has_value());
+
+  const auto after = doc.store.rebuildManifold(promoted->version);
+  EXPECT_EQ(after.linked(doc.first, doc.dim, DimVector::POS), doc.second);
+  EXPECT_EQ(after.refusedOps(), 0U);
+}
+
+TEST(ArenaManifoldTest, predicateSelectivityCommitsOnlyTheAdmittedShadow) {
+  TwoLinkDocument doc;
+  const auto base = doc.manifold();
+  ArenaManifold arena{&base};
+  ASSERT_TRUE(arena.unlink(doc.a, doc.dim, DimVector::POS));
+  ASSERT_TRUE(arena.unlink(doc.c, doc.dim, DimVector::POS));
+
+  // Both a and c carry dropped edges; the predicate admits only a.
+  zigzag::PromotionBudget budget{};
+  const auto predicate = [admit = doc.a](const CellRef c) {
+    return c == admit ? zigzag::ShadowCommit::Clears
+                      : zigzag::ShadowCommit::Additive;
+  };
+  budget.commitShadowed = predicate;
+  // Root at a; pull c in via extraRoots so both shadows are in scope.
+  const std::array extras{doc.c};
+  const auto promoted =
+      zigzag::promote(doc.store, doc.at, arena, doc.a, budget, extras);
+  ASSERT_TRUE(promoted.has_value());
+
+  const auto after = doc.store.rebuildManifold(promoted->version);
+  EXPECT_EQ(after.linked(doc.a, doc.dim, DimVector::POS), std::nullopt);
+  EXPECT_EQ(after.linked(doc.c, doc.dim, DimVector::POS), doc.d);
+  EXPECT_EQ(after.refusedOps(), 0U);
+}
+
+TEST(ArenaManifoldTest, suppressEmitsNothingNotEvenAdds) {
+  Document doc;
+  const auto base = doc.manifold();
+  ArenaManifold arena{&base};
+  // Re-point first onto a fresh cell -- an add/repoint, not a clear. Suppress
+  // must suppress that too, not only clears.
+  const auto fresh = arena.makeCell("fresh");
+  ASSERT_TRUE(arena.link(doc.first, doc.dim, DimVector::POS, fresh));
+
+  zigzag::PromotionBudget budget{};
+  const auto predicate = [](const CellRef) {
+    return zigzag::ShadowCommit::Suppress;
+  };
+  budget.commitShadowed = predicate;
+
+  const auto promoted =
+      zigzag::promote(doc.store, doc.at, arena, doc.first, budget);
+  ASSERT_TRUE(promoted.has_value());
+
+  const auto after = doc.store.rebuildManifold(promoted->version);
+  // first's repoint never committed: the base edge is still to second.
+  EXPECT_EQ(after.linked(doc.first, doc.dim, DimVector::POS), doc.second);
+  EXPECT_EQ(after.refusedOps(), 0U);
+}
+
+TEST(ArenaManifoldTest, netIdenticalShadowEmitsNothing) {
+  Document doc;
+  const auto base = doc.manifold();
+  ArenaManifold arena{&base};
+  // Shadow first but leave it pointing at second -- a copied-but-identical
+  // shadow must emit no ops at all.
+  ASSERT_TRUE(arena.link(doc.first, doc.dim, DimVector::POS, doc.second));
+
+  zigzag::PromotionBudget budget{};
+  const auto predicate  = zigzag::commitStateSide(0);
+  budget.commitShadowed = predicate;
+
+  const auto promoted =
+      zigzag::promote(doc.store, doc.at, arena, doc.first, budget);
+  ASSERT_TRUE(promoted.has_value());
+  // Nothing emitted: the version is the parent unchanged.
+  EXPECT_EQ(promoted->version, doc.at);
+}
+
+TEST(ArenaManifoldTest, crossStoreBaseIsRefusedWhenCommitting) {
+  Document doc; // doc.store owns the base manifold
+  Store dest;   // a different destination store
+  const auto base = doc.manifold();
+  ArenaManifold arena{&base};
+  ASSERT_TRUE(arena.unlink(doc.first, doc.dim, DimVector::POS));
+
+  zigzag::PromotionBudget budget{};
+  const auto predicate  = zigzag::commitStateSide(0);
+  budget.commitShadowed = predicate;
+  const auto destAt     = dest.sliceGenesis(MicroversionId{});
+  // base()->store() == &doc.store != &dest: a planning-time refusal.
+  EXPECT_FALSE(
+      zigzag::promote(dest, destAt, arena, doc.first, budget).has_value());
+}
+
+TEST(ArenaManifoldTest, promotingAnOverlayDoesNotDoubleEmitARepoint) {
+  Document doc;
+  const auto base = doc.manifold();
+  ArenaManifold arena{&base};
+  // Re-point first onto an unoccupied fresh target. (An occupied one would
+  // trigger the designed-for redundant displaced-occupant clear, M5.)
+  const auto fresh = arena.makeCell("fresh");
+  ASSERT_TRUE(arena.link(doc.first, doc.dim, DimVector::POS, fresh));
+
+  zigzag::PromotionBudget budget{};
+  const auto predicate  = zigzag::commitStateSide(0);
+  budget.commitShadowed = predicate;
+
+  const auto promoted =
+      zigzag::promote(doc.store, doc.at, arena, doc.first, budget);
+  ASSERT_TRUE(promoted.has_value());
+
+  const auto after = doc.store.rebuildManifold(promoted->version);
+  // The repoint committed cleanly: first ->dim-> fresh, second detached.
+  EXPECT_EQ(after.linked(doc.first, doc.dim, DimVector::POS),
+            promoted->cells.front());
+  EXPECT_EQ(after.linked(doc.second, doc.dim, DimVector::NEG), std::nullopt);
+  EXPECT_EQ(after.textOf(promoted->cells.front(), doc.store), "fresh");
+  EXPECT_EQ(after.refusedOps(), 0U);
+}
+
+// -- space attaches under a mark ---------------------------------------------
+
+TEST(ArenaManifoldTest, releaseDetachesSpacesAttachedAfterTheMark) {
+  ArenaManifold arena;
+  const auto mark  = arena.mark();
+  const auto space = arena.attach(Space{.label = "pinned"});
+  const auto proxy = arena.proxyFor(space, 42);
+  ASSERT_EQ(arena.spaceCount(), 1U);
+  ASSERT_TRUE(arena.foreignOf(proxy));
+
+  EXPECT_TRUE(arena.release(mark));
+
+  EXPECT_EQ(arena.spaceCount(), 0U);
+  EXPECT_FALSE(arena.spaceAt(space));
+  EXPECT_FALSE(arena.findExistingProxy(space, 42));
+  EXPECT_FALSE(arena.foreignOf(proxy));
+  EXPECT_FALSE(arena.contains(proxy));
+  EXPECT_FALSE(arena.storeRefsDimension(space));
+  // The id is free again and the arena attaches as if nothing had happened.
+  EXPECT_EQ(arena.attach(Space{.label = "again"}), space);
+  EXPECT_EQ(arena.spaceCount(), 1U);
+}
+
+TEST(ArenaManifoldTest, releaseKeepsSpacesAttachedBeforeTheMark) {
+  ArenaManifold arena;
+  const auto kept      = arena.attach(Space{.label = "kept"});
+  const auto keptProxy = arena.proxyFor(kept, 7);
+  const auto mark      = arena.mark();
+  const auto dropped   = arena.attach(Space{.label = "dropped"});
+  (void)arena.proxyFor(dropped, 9);
+  (void)arena.proxyFor(kept, 8);
+
+  EXPECT_TRUE(arena.release(mark));
+
+  EXPECT_EQ(arena.spaceCount(), 1U);
+  EXPECT_TRUE(arena.spaceAt(kept));
+  EXPECT_EQ(arena.findExistingProxy(kept, 7), keptProxy);
+  EXPECT_FALSE(arena.findExistingProxy(kept, 8));
+  EXPECT_TRUE(arena.storeRefsDimension(kept));
+}
+
+TEST(ArenaManifoldTest, nestedMarksEachTruncateToTheirOwnSpaceCount) {
+  ArenaManifold arena;
+  (void)arena.attach(Space{.label = "a"});
+  const auto outer = arena.mark();
+  (void)arena.attach(Space{.label = "b"});
+  const auto inner = arena.mark();
+  (void)arena.attach(Space{.label = "c"});
+  ASSERT_EQ(arena.spaceCount(), 3U);
+
+  EXPECT_TRUE(arena.release(inner));
+  EXPECT_EQ(arena.spaceCount(), 2U);
+  EXPECT_TRUE(arena.release(outer));
+  EXPECT_EQ(arena.spaceCount(), 1U);
+  EXPECT_EQ(arena.spaceAt(1)->label, "a");
+  EXPECT_EQ(arena.outstandingMarks(), 0U);
+}
+
+TEST(ArenaManifoldTest, discardKeepsTheAttachesLikeItKeepsTheCells) {
+  ArenaManifold arena;
+  const auto mark  = arena.mark();
+  const auto space = arena.attach(Space{.label = "cut"});
+  const auto proxy = arena.proxyFor(space, 5);
+
+  EXPECT_TRUE(arena.discard(mark));
+
+  EXPECT_EQ(arena.spaceCount(), 1U);
+  EXPECT_EQ(arena.findExistingProxy(space, 5), proxy);
+  EXPECT_TRUE(arena.contains(proxy));
+}
+
+TEST(ArenaManifoldTest, aDiscardedInnerMarkLeavesItsAttachesToTheOuterRelease) {
+  ArenaManifold arena;
+  const auto outer = arena.mark();
+  const auto inner = arena.mark();
+  (void)arena.attach(Space{.label = "inner"});
+  EXPECT_TRUE(arena.discard(inner));
+  ASSERT_EQ(arena.spaceCount(), 1U);
+  EXPECT_TRUE(arena.release(outer));
+  EXPECT_EQ(arena.spaceCount(), 0U);
+}
+
+TEST(ArenaManifoldTest, compactIsStillRefusedWhileAMarkIsOutstanding) {
+  ArenaManifold arena;
+  const auto mark = arena.mark();
+  (void)arena.attach(Space{.label = "pinned"});
+  const auto refused = arena.compact();
+  ASSERT_FALSE(refused);
+  EXPECT_EQ(refused.error(), zigzag::ArenaRefusal::MarksOutstanding);
+  EXPECT_TRUE(arena.release(mark));
+  EXPECT_TRUE(arena.compact());
+}
+
+TEST(ArenaManifoldTest, releaseUnbindsDimensionsOfADetachedSpace) {
+  ArenaManifold arena;
+  const auto kept     = arena.attach(Space{.label = "kept"});
+  const auto sharedAs = arena.ensureDimension("d.shared");
+  arena.bindDimension(sharedAs, kept, 11);
+  const auto mark    = arena.mark();
+  const auto dropped = arena.attach(Space{.label = "dropped"});
+  arena.bindDimension(sharedAs, dropped, 12);
+  const auto only = arena.ensureDimension("d.only-dropped");
+  arena.bindDimension(only, dropped, 13);
+
+  EXPECT_TRUE(arena.release(mark));
+
+  EXPECT_EQ(arena.arenaDimFor(kept, 11), std::optional<DimRef>{sharedAs});
+  EXPECT_FALSE(arena.arenaDimFor(std::nullopt, 12));
+  EXPECT_FALSE(arena.arenaDimFor(std::nullopt, 13));
+}
+
+TEST(ArenaManifoldTest, releaseHandsBackTheBaseAndStoreAnAttachAdopted) {
+  Document doc;
+  const auto base = doc.manifold();
+  ArenaManifold arena;
+  ASSERT_EQ(arena.base(), nullptr);
+  const auto mark = arena.mark();
+  (void)arena.attach(Space{.manifold = &base, .store = &doc.store});
+  ASSERT_EQ(arena.base(), &base);
+
+  EXPECT_TRUE(arena.release(mark));
+
+  EXPECT_EQ(arena.base(), nullptr);
+  EXPECT_EQ(arena.store(), nullptr);
+}
+
+TEST(ArenaManifoldTest, releaseKeepsABaseTheArenaWasBuiltOver) {
+  Document doc;
+  const auto base = doc.manifold();
+  ArenaManifold arena{&base, &doc.store};
+  const auto mark = arena.mark();
+  (void)arena.attach(Space{.manifold = &base, .store = &doc.store});
+
+  EXPECT_TRUE(arena.release(mark));
+
+  EXPECT_EQ(arena.spaceCount(), 0U);
+  EXPECT_EQ(arena.base(), &base);
+  EXPECT_EQ(arena.store(), &doc.store);
+}
+
+TEST(ArenaManifoldTest, releaseLeavesNothingDanglingToADetachedSpacesProxy) {
+  ArenaManifold arena;
+  const auto dim    = arena.ensureDimension("d.link");
+  const auto anchor = arena.makeCell("older than the mark");
+  const auto cells  = arena.cellCount();
+  const auto mark   = arena.mark();
+  const auto space  = arena.attach(Space{.label = "pinned"});
+  const auto proxy  = arena.proxyFor(space, 11);
+  const auto young  = arena.makeCell("younger");
+  zigzag::expectWritten(arena.link(young, dim, DimVector::POS, proxy));
+  zigzag::expectWritten(arena.link(anchor, dim, DimVector::POS, proxy));
+
+  EXPECT_TRUE(arena.release(mark));
+
+  EXPECT_EQ(arena.cellCount(), cells);
+  EXPECT_FALSE(arena.contains(young));
+  EXPECT_FALSE(arena.contains(proxy));
+  EXPECT_FALSE(arena.linked(anchor, dim, DimVector::POS));
+  EXPECT_EQ(arena.spaceCount(), 0U);
+  // The arena is whole: the same work done again lands on the same ids.
+  const auto again = arena.attach(Space{.label = "pinned"});
+  EXPECT_EQ(again, space);
+  EXPECT_EQ(arena.proxyFor(again, 11), proxy);
+}
+
+TEST(ArenaManifoldTest, marksReleasedOutOfOrderAreRefusedAndKeepTheSpaces) {
+  ArenaManifold arena;
+  const auto outer = arena.mark();
+  (void)arena.attach(Space{.label = "a"});
+  const auto inner = arena.mark();
+  (void)arena.attach(Space{.label = "b"});
+  // Releasing the outer mark under a live inner one is refused by name; it
+  // used to detach every space and leave the inner mark naming a state that
+  // was gone.
+  EXPECT_FALSE(arena.release(outer));
+  EXPECT_EQ(arena.spaceCount(), 2U);
+  EXPECT_TRUE(arena.release(inner));
+  EXPECT_EQ(arena.spaceCount(), 1U);
+  EXPECT_TRUE(arena.release(outer));
+  EXPECT_EQ(arena.spaceCount(), 0U);
+  EXPECT_EQ(arena.outstandingMarks(), 0U);
+}
+
+TEST(ArenaManifoldTest, aPrefixRefusesAMarkNamingMoreSpacesThanAreAttached) {
+  ArenaManifold arena;
+  auto stale         = arena.mark();
+  stale.spaceCount   = 3;
+  const auto refused = arena.exportPrefix(stale);
+  ASSERT_FALSE(refused);
+  EXPECT_EQ(refused.error(), zigzag::ArenaRefusal::MalformedPrefix);
+}
+
+TEST(ArenaManifoldTest, aHydratedPrefixRefusesAMarkNamingSpaces) {
+  ArenaManifold source;
+  auto snapshot = source.exportPrefix(source.mark());
+  ASSERT_TRUE(snapshot);
+  snapshot->mark.spaceCount = 1;
+  ArenaManifold target;
+  const auto refused = target.hydratePrefix(*snapshot);
+  ASSERT_FALSE(refused);
+  EXPECT_EQ(refused.error(), zigzag::ArenaRefusal::UnsupportedPrefixState);
+}
+
+TEST(ArenaManifoldTest, promoteStillWorksAfterAReleaseDetachedASpace) {
+  Document doc;
+  const auto base = doc.manifold();
+  ArenaManifold arena{&base};
+  const auto mark  = arena.mark();
+  const auto space = arena.attach(Space{.label = "pinned"});
+  (void)arena.proxyFor(space, 3);
+  EXPECT_TRUE(arena.release(mark));
+  ASSERT_EQ(arena.spaceCount(), 0U);
+
+  const auto fresh = arena.makeCell("fresh");
+  ASSERT_TRUE(arena.link(doc.first, doc.dim, DimVector::POS, fresh));
+  zigzag::PromotionBudget budget{};
+  const auto predicate  = zigzag::commitStateSide(0);
+  budget.commitShadowed = predicate;
+  const auto promoted =
+      zigzag::promote(doc.store, doc.at, arena, doc.first, budget);
+  ASSERT_TRUE(promoted.has_value());
+  const auto after = doc.store.rebuildManifold(promoted->version);
+  EXPECT_EQ(after.textOf(promoted->cells.front(), doc.store), "fresh");
 }
 
 } // namespace

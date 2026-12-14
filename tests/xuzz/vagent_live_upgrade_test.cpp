@@ -278,7 +278,7 @@ TEST(VagentLiveUpgrade, RefusesActiveArenaMarkAndQueuedSchemaChange) {
   const auto status = host.upgrade(*pid, held);
   ASSERT_FALSE(status);
   EXPECT_EQ(status.error().actor, ActorError::NotQuiescent);
-  context->arena.discard(mark);
+  EXPECT_TRUE(context->arena.discard(mark));
   auto changed = CompiledProgram::fromSource(R"(
 event Ping { n: Int, extra: Int }
 agent A { var count: Int := 7 }

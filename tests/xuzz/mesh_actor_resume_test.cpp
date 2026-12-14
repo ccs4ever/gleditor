@@ -47,19 +47,23 @@ protected:
   WorkerContext *previousContext{};
   std::size_t resumedExecutions{};
   std::vector<ActorMessage> replies;
+  // [0] = spawn path, [1] = resume path — the genesis hook must run on both
+  // before any turn.
+  std::size_t genesisWires[2]{};
 
   ~MeshActorResumeTest() override { std::filesystem::remove_all(directory); }
 
   ActorGrant grant(const ActorMessage &message, std::string base) {
-    return {message.programRef,
-            std::move(base),
-            100000,
-            10000,
-            32768,
-            100,
-            65536,
-            wall + 100s,
-            true};
+    return {.programRef      = message.programRef,
+            .baseRef         = std::move(base),
+            .maxInstructions = 100000,
+            .maxCells        = 10000,
+            .maxOutputBytes  = 32768,
+            .maxSolutions    = 100,
+            .maxMailboxBytes = 65536,
+            .expiresAt       = wall + 100s,
+            .immutable       = true,
+            .maxLiveCells    = 0};
   }
 
   void configure(MeshActorRuntime &runtime, bool resuming = false) {
@@ -79,6 +83,21 @@ protected:
       return true;
     });
     auto *runtimePointer = &runtime;
+    runtime.setGenesisHook(
+        [&,
+         resuming](const ActorGenesis &genesis,
+                   WorkerContext &context) -> std::expected<void, ActorError> {
+          ++genesisWires[resuming ? 1 : 0];
+          EXPECT_EQ(genesis.transported != nullptr, resuming);
+          if (resuming) {
+            // The retained lineage is the rebuild behind the fresh base —
+            // distinct from the transported comparand but the same content.
+            const auto *base = context.arena.base();
+            EXPECT_NE(base, nullptr);
+            EXPECT_NE(base->store(), nullptr);
+          }
+          return {};
+        });
     runtime.setExecutor(
         [&, resuming, runtimePointer](
             const ActorExecution &execution,
@@ -161,6 +180,7 @@ TEST_F(MeshActorResumeTest, ReactivationPreservesStateDedupAndChangesPid) {
   const auto pid = resumed.resume(owner, freshRequest(), std::move(*checkpoint),
                                   source, wall);
   ASSERT_TRUE(pid);
+  EXPECT_EQ(genesisWires[1], 1U);
   EXPECT_EQ(pid->node, "new-device-node");
   EXPECT_EQ(pid->epoch, 11);
   EXPECT_NE(*pid, continuation->pid);
@@ -288,7 +308,7 @@ TEST_F(MeshActorResumeTest,
   const auto mark = previousContext->arena.mark();
   EXPECT_EQ(previous.checkpointView(*pid, *root).error(),
             ActorError::NotQuiescent);
-  previousContext->arena.release(mark);
+  EXPECT_TRUE(previousContext->arena.release(mark));
   EXPECT_TRUE(previous.checkpointView(*pid, *root));
 }
 

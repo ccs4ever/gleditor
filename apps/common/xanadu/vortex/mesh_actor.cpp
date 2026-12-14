@@ -4,6 +4,7 @@
 #include "common/xanadu/provenance.hpp"
 #include "common/xanadu/vortex/mesh_checkpoint.hpp"
 #include "common/xanadu/vortex/mesh_value.hpp"
+#include "common/xanadu/vortex/p16_ceremony.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -68,12 +69,23 @@ struct MeshActorRuntime::Actor {
   std::optional<CellRef> stateRoot;
   std::deque<std::pair<ActorMessage, std::size_t>> mailbox;
   std::size_t mailboxBytes{};
+  // P4 local wakes — counted, never mailbox entries: a queued wake owes
+  // one executor turn with an absent message and costs no slot.
+  std::size_t wakes{0};
+  // §4.1 deficit counters — consecutive same-source services; the pump
+  // resets the opposite streak on each pick.
+  std::size_t wakeStreak{0};
+  std::size_t msgStreak{0};
   std::map<std::string, Remembered> remembered;
   /// Highest floor seen per sender prefix. A forgotten id must stay refused,
   /// or a replayed request would run again once its dedup entry is gone.
   std::map<std::string, std::string> floors;
   std::optional<std::string> executingId;
   std::vector<std::string> deferredErase;
+  // P16 seam: the adapter-installed ceremony and the flag the pump drives
+  // around the flagged turn (vortex/p16_ceremony.hpp).
+  P16Ceremony *p16{nullptr};
+  P16Flag p16Flag{P16Flag::Clear};
   bool stopped{false};
   bool running{false};
   bool reapRequested{false};
@@ -128,6 +140,19 @@ MeshActorRuntime *MeshActorRuntime::setSender(Sender sender) {
   sender_ = std::move(sender);
   return this;
 }
+MeshActorRuntime *MeshActorRuntime::setGenesisHook(GenesisHook hook) {
+  genesisHook_ = std::move(hook);
+  return this;
+}
+MeshActorRuntime *MeshActorRuntime::setSpawnResultHook(SpawnResultHook hook) {
+  spawnResultHook_ = std::move(hook);
+  return this;
+}
+MeshActorRuntime *MeshActorRuntime::setSettingReader(
+    std::function<std::optional<std::int64_t>(std::string_view)> reader) {
+  settingReader_ = std::move(reader);
+  return this;
+}
 MeshActorRuntime *
 MeshActorRuntime::setProgramResolver(ProgramManifoldResolver resolver) {
   programResolver_ = std::move(resolver);
@@ -158,8 +183,13 @@ MeshActorRuntime::find(const ActorPid &pid) const {
 std::expected<ActorPid, ActorError>
 MeshActorRuntime::spawn(const xanadu::identity::Fingerprint &identity,
                         const ActorMessage &request,
-                        std::chrono::system_clock::time_point wallNow) {
+                        std::chrono::system_clock::time_point wallNow,
+                        std::optional<ActorLineage> lineage) {
   if (!request.isValid() || request.type != MessageType::ActorSpawn) {
+    return std::unexpected(ActorError::InvalidMessage);
+  }
+  if (lineage && lineage->base != nullptr &&
+      lineage->base->store() == nullptr) {
     return std::unexpected(ActorError::InvalidMessage);
   }
   const auto owner = trustedNodes_.find(request.source->node);
@@ -192,9 +222,17 @@ MeshActorRuntime::spawn(const xanadu::identity::Fingerprint &identity,
   actor->owner        = identity;
   actor->grant        = *grant;
   actor->spawnRequest = request;
+  // Phase-6 (i): the pin on the spawn lineage — the folded lineage
+  // manifold as the arena's base, the lineage Store as its span reader,
+  // both through the two-argument WorkerContext ctor before initGenesis's
+  // first-resolution ran inside VortexCore's construction. When no lineage
+  // base is supplied, fall back to any installed program manifold resolver.
   const zigzag::Manifold *baseManifold =
-      programResolver_ ? programResolver_(request.programRef) : nullptr;
-  actor->context = std::make_unique<WorkerContext>(baseManifold);
+      (lineage && lineage->base != nullptr)
+          ? lineage->base
+          : (programResolver_ ? programResolver_(request.programRef) : nullptr);
+  actor->context = std::make_unique<WorkerContext>(
+      baseManifold, lineage ? lineage->reader : nullptr);
   // The opaque handle is derived from immutable spawn identity, never from
   // an arena address. Restart epoch and monotonic sequence prevent ABA reuse.
   actor->pid                = ActorPid{node_, content, epoch_, nextSpawn_++};
@@ -212,6 +250,10 @@ MeshActorRuntime::spawn(const xanadu::identity::Fingerprint &identity,
   try {
     const auto entry = context.arena.makeCell("actor:await-message");
     actor->cursor    = context.vm.spawnCursor(entry, actor->pid.cursor);
+    // §5.2: on a resumed image the rank still carries prior incarnations'
+    // dead cursor cells; prune them before this incarnation's work can
+    // accrete another twin under the next promote.
+    context.vm.pruneCursors(actor->cursor);
   } catch (const std::exception &) {
     return std::unexpected(ActorError::ResourceLimit);
   }
@@ -220,6 +262,17 @@ MeshActorRuntime::spawn(const xanadu::identity::Fingerprint &identity,
     actor->pendingSince   = wallNow;
   }
   const auto pid = actor->pid;
+  if (genesisHook_) {
+    try {
+      if (const auto wired =
+              genesisHook_(ActorGenesis{pid, nullptr, &request}, context);
+          !wired) {
+        return std::unexpected(wired.error());
+      }
+    } catch (const std::exception &) {
+      return std::unexpected(ActorError::ExecutionFailed);
+    }
+  }
   actors_.emplace(pidKey(pid), std::move(actor));
   spawns_.emplace(requestKey, std::pair{content, pid});
   return pid;
@@ -303,8 +356,8 @@ std::expected<ActorPid, ActorError> MeshActorRuntime::resume(
   // mutable Manifold or its receiver-local numeric root as authority.
   ValueLimits limits = options_.valueLimits;
   limits.operations  = std::min(limits.operations, grant->maxCells);
-  auto verified = receiveValue(manifest, *sourceLease,
-                               checkpoint.store->userPermascrollPtr(), limits);
+  auto verified      = receiveValue(manifest, *sourceLease,
+                                    checkpoint.store->userPermascrollPtr(), limits);
   if (!verified) return std::unexpected(ActorError::InvalidMessage);
   try {
     auto actor          = std::make_unique<Actor>();
@@ -313,10 +366,12 @@ std::expected<ActorPid, ActorError> MeshActorRuntime::resume(
     actor->spawnRequest = request;
     actor->sourceLease  = std::move(sourceLease);
     actor->checkpoint   = std::make_unique<ReceivedValue>(std::move(*verified));
-    actor->context =
-        std::make_unique<WorkerContext>(actor->checkpoint->manifold.get());
-    auto &context = *actor->context;
-    context.arena.setDefaultSpanReader(actor->checkpoint->store.get());
+    // Same pin shape as the spawn lineage (phase-6 (ii)): the rebuilt fold
+    // as base, the rebuilt Store as the default span reader — both through
+    // the two-argument ctor rather than a post-construction bind.
+    actor->context = std::make_unique<WorkerContext>(
+        actor->checkpoint->manifold.get(), actor->checkpoint->store.get());
+    auto &context             = *actor->context;
     const auto initial        = context.arena.cellCount();
     const auto initialScratch = context.arena.scratchBytes();
     if (grant->maxCells >= ephemeralBit - initial) {
@@ -333,6 +388,9 @@ std::expected<ActorPid, ActorError> MeshActorRuntime::resume(
     }
     const auto entry = context.arena.makeCell("actor:await-message");
     actor->cursor    = context.vm.spawnCursor(entry, actor->pid.cursor);
+    // §5.2: the persisted rank carries the previous incarnation's dead
+    // cursor twin; the fresh cursor is the only live member.
+    context.vm.pruneCursors(actor->cursor);
     actor->stateRoot = actor->checkpoint->root;
     for (const auto &record : continuation->completed) {
       auto response = record.response;
@@ -344,6 +402,23 @@ std::expected<ActorPid, ActorError> MeshActorRuntime::resume(
     if (isProgramPending(request.programRef)) {
       actor->programPending = true;
       actor->pendingSince   = wallNow;
+    }
+    if (genesisHook_) {
+      try {
+        // `checkpoint.store` is the caller-transported Store — the
+        // take-or-verify comparand; the retained lineage is the rebuild in
+        // `actor->checkpoint->store`, reachable from the hook as
+        // `context.arena.base()->store()`.
+        if (const auto wired =
+                genesisHook_(ActorGenesis{actor->pid, checkpoint.store.get(),
+                                          &actor->spawnRequest},
+                             context);
+            !wired) {
+          return std::unexpected(wired.error());
+        }
+      } catch (const std::exception &) {
+        return std::unexpected(ActorError::ExecutionFailed);
+      }
     }
     const auto pid = actor->pid;
     actors_.emplace(pidKey(pid), std::move(actor));
@@ -439,8 +514,23 @@ MeshActorRuntime::receive(const xanadu::identity::Fingerprint &identity,
         (message.target && message.target->node != prior->second.destination)) {
       return std::unexpected(ActorError::NotAuthorized);
     }
+    const auto req = prior->second.message;
     deliveries_.erase(prior);
     reapStopped();
+    // The requester's window onto the outcome — the ack never
+    // enqueues to the requesting actor's mailbox, so without the
+    // hook a refused spawn leaves its staged deliveries parked
+    // forever. The grant carries the child's real mesh pid (the
+    // member's `pid` record); the refusal maps to Refused — the
+    // wire's free-text reason is not a typed error.
+    if (spawnResultHook_) {
+      if (message.target)
+        spawnResultHook_(req,
+                         std::expected<ActorPid, ActorError>{*message.target});
+      else
+        spawnResultHook_(req, std::expected<ActorPid, ActorError>{
+                                  std::unexpected(ActorError::Refused)});
+    }
     return {};
   }
   if (!message.source || !message.target || message.target->node != node_) {
@@ -546,9 +636,9 @@ MeshActorRuntime::receive(const xanadu::identity::Fingerprint &identity,
   return {};
 }
 
-std::expected<std::string, ActorError>
-MeshActorRuntime::execute(Actor &actor,
-                          const std::optional<ActorMessage> &message) {
+std::expected<std::string, ActorError> MeshActorRuntime::execute(
+    Actor &actor, const std::optional<ActorMessage> &message,
+    const std::size_t pickedWakeStreak, const std::size_t pickedMsgStreak) {
   std::expected<std::string, ActorError> result =
       std::unexpected(ActorError::ExecutionFailed);
   actor.running = true;
@@ -556,7 +646,8 @@ MeshActorRuntime::execute(Actor &actor,
   try {
     result =
         executor_(ActorExecution{actor.pid, actor.grant, actor.spawnRequest,
-                                 message, actor.cursor, actor.stateRoot},
+                                 message, actor.cursor, actor.stateRoot,
+                                 pickedWakeStreak, pickedMsgStreak},
                   *actor.context);
   } catch (const std::exception &) {
     result = std::unexpected(ActorError::ExecutionFailed);
@@ -573,59 +664,146 @@ MeshActorRuntime::execute(Actor &actor,
 
 std::expected<bool, ActorError>
 MeshActorRuntime::pumpOne(std::chrono::system_clock::time_point wallNow) {
-  // Resume after the last actor served so one busy mailbox cannot starve the
-  // rest. A key, not an iterator, carries the position: the executor may
-  // spawn or erase other actors.
+  // §4.1 deficit arbitration: ready_per_message consecutive mailbox
+  // services force one wake service, so P4 wakes cannot starve behind a
+  // busy mailbox. P8 rotates the busy-actor scan off the last-served key,
+  // so every actor is reached within |actors_| pump calls.
+  // A key, not an iterator, carries the position: the executor may spawn
+  // or erase other actors.
+  if (actors_.empty()) return false;
+  const std::size_t readyPerMessage = [this] {
+    constexpr std::int64_t fallback = 4;
+    if (!settingReader_) return static_cast<std::size_t>(fallback);
+    const auto value = settingReader_("vagent.ready_per_message");
+    return (value && *value > 0) ? static_cast<std::size_t>(*value)
+                                 : static_cast<std::size_t>(fallback);
+  }();
   Actor *chosen = nullptr;
   std::string chosenKey;
   const auto pick = [&](auto first, auto last) {
     for (; first != last && !chosen; ++first) {
       const Actor &candidate = *first->second;
       if (!candidate.stopped && !candidate.programPending &&
-          !candidate.mailbox.empty()) {
+          (!candidate.mailbox.empty() || candidate.wakes > 0)) {
         chosen    = first->second.get();
         chosenKey = first->first;
       }
     }
   };
-  const auto split = actors_.upper_bound(lastServed_);
+  const auto split = actors_.upper_bound(scanCursorKey_);
   pick(split, actors_.end());
   pick(actors_.begin(), split);
   if (!chosen) return false;
-  Actor &actor = *chosen;
-  lastServed_  = std::move(chosenKey);
+  Actor &actor   = *chosen;
+  scanCursorKey_ = std::move(chosenKey);
   if (wallNow >= actor.grant.expiresAt) {
     actor.stopped      = true;
     actor.leaseExpired = true;
     return std::unexpected(ActorError::NotAuthorized);
   }
-  auto [message, size] = std::move(actor.mailbox.front());
-  actor.mailbox.pop_front();
-  actor.mailboxBytes -= size;
+  // The streaks as this turn was picked — the replay record reads them
+  // verbatim, so the service updates them only after the snapshot.
+  const std::size_t pickedWakeStreak = actor.wakeStreak;
+  const std::size_t pickedMsgStreak  = actor.msgStreak;
+  std::optional<ActorMessage> message;
+  // An idle actor never reaches here, so an empty mailbox implies wakes
+  // pending; with both sources live the deficit rule decides.
+  const bool serveWake =
+      actor.mailbox.empty() ||
+      (actor.wakes > 0 && actor.msgStreak >= readyPerMessage);
+  if (serveWake) {
+    // P4 wake: a queued wake consumes no mailbox slot and carries no
+    // request id — the executor sees `message` absent and no reply is
+    // owed. The same lease check above already applied.
+    --actor.wakes;
+    ++actor.wakeStreak;
+    actor.msgStreak = 0;
+  } else {
+    auto [popped, size] = std::move(actor.mailbox.front());
+    actor.mailbox.pop_front();
+    actor.mailboxBytes -= size;
+    message = std::move(popped);
+    ++actor.msgStreak;
+    actor.wakeStreak = 0;
+  }
+  // Sole-queued per the P16 contract: pending(pid)==0 after the pop —
+  // the flag-time "pending==1" test the adapter sampled before arming.
+  const bool soleQueued = actor.mailbox.empty();
+  if (actor.p16Flag == P16Flag::Checkpoint) {
+    // A restore pending from an aborted flagged window drains at the
+    // head of the next turn; the ceremony's kind guard makes it
+    // idempotent when nothing stayed re-kinded.
+    if (actor.p16) actor.p16->restoreAll();
+    actor.p16Flag = P16Flag::Clear;
+  }
   const auto pid = actor.pid;
-  auto result    = execute(actor, message);
-  ActorMessage response;
-  response.type =
-      result ? MessageType::ActorDeliverValue : MessageType::ActorDown;
-  response.requestId = message.requestId;
-  response.source    = pid;
-  response.target    = message.source;
-  if (result)
-    response.value = std::move(*result);
-  else
-    response.reason = "execution failed";
-  // Result delivery and monitor notifications are mailbox events, never
-  // requests for another result. Replying to replies creates an unbounded
-  // ping-pong between otherwise bounded actors.
-  if (message.type == MessageType::ActorSend) {
+  auto result    = execute(actor, message, pickedWakeStreak, pickedMsgStreak);
+  // P16 end-of-turn windows (spec :2163-2179): only a flagged turn that
+  // was sole-queued when it ran counts; the hooks run inside this
+  // executor-callback frame so the ceremony's synchronous publish cannot
+  // be interleaved by another turn of either kind.
+  if (result && soleQueued && actor.p16 != nullptr &&
+      actor.p16Flag == P16Flag::Raised) {
+    bool rekinded = false;
+    try {
+      rekinded = actor.p16->onFlagged();
+    } catch (const std::exception &) {
+      rekinded = false;
+    }
+    if (rekinded) {
+      actor.p16Flag = P16Flag::Checkpoint;
+      if (actor.mailbox.empty()) {
+        // The pending(pid)==0 re-check passed; a self-send inside the
+        // flagged turn is the veto this samples for.
+        bool published = false;
+        try {
+          published = actor.p16->onFlaggedTurnEnd().has_value();
+        } catch (const std::exception &) {
+          published = false;
+        }
+        if (published) {
+          actor.p16Flag = P16Flag::Clear;
+        } else {
+          // Publish refused or failed: restore what the re-kind touched
+          // and keep the flag armed for the next attempt.
+          actor.p16->restoreAll();
+          actor.p16Flag = P16Flag::Raised;
+        }
+      } else {
+        actor.p16->restoreAll();
+        actor.p16Flag = P16Flag::Raised;
+      }
+    } else {
+      actor.p16->restoreAll();
+    }
+  }
+  if (message && message->type == MessageType::ActorSend) {
+    ActorMessage response;
+    response.type =
+        result ? MessageType::ActorDeliverValue : MessageType::ActorDown;
+    response.requestId = message->requestId;
+    response.source    = pid;
+    response.target    = message->source;
+    if (result)
+      response.value = std::move(*result);
+    else
+      response.reason = "execution failed";
+    // Result delivery and monitor notifications are mailbox events, never
+    // requests for another result. Replying to replies creates an unbounded
+    // ping-pong between otherwise bounded actors.
     // A floor may have forgotten the entry while the message waited.
-    if (const auto entry = actor.remembered.find(message.requestId);
+    if (const auto entry = actor.remembered.find(message->requestId);
         entry != actor.remembered.end()) {
       entry->second.response = response;
     }
-    if (message.source) emit(message.source->node, response);
+    if (message->source) emit(message->source->node, response);
   }
-  if (!result) actor.stopped = true;
+  if (!result) {
+    // ActorDown clears the flag outright — a stopped actor never
+    // re-enters pumpOne, so no restore is owed.
+    actor.p16Flag = P16Flag::Clear;
+    actor.stopped = true;
+  }
   reapStopped();
   return true;
 }
@@ -647,8 +825,12 @@ MeshActorRuntime::wake(const ActorPid &pid,
     actor->leaseExpired = true;
     return std::unexpected(ActorError::NotAuthorized);
   }
-  const auto result = execute(*actor, std::nullopt);
-  if (!result) actor->stopped = true;
+  const auto result =
+      execute(*actor, std::nullopt, actor->wakeStreak, actor->msgStreak);
+  if (!result) {
+    actor->p16Flag = P16Flag::Clear;
+    actor->stopped = true;
+  }
   reapStopped();
   if (!result) return std::unexpected(result.error());
   return {};
@@ -705,7 +887,7 @@ MeshActorRuntime::upgrade(const ActorPid &pid, const ActorGrant &newGrant,
   if (!actor || (actor->stopped && !actor->leaseExpired)) {
     return std::unexpected(ActorError::UnknownProcess);
   }
-  if (actor->running) {
+  if (actor->running || actor->wakes != 0 || actor->p16Flag != P16Flag::Clear) {
     return std::unexpected(ActorError::NotQuiescent);
   }
   if (!reconciler || newGrant.programRef.empty() || newGrant.baseRef.empty() ||
@@ -764,7 +946,8 @@ MeshActorRuntime::upgrade(const ActorPid &pid, const ActorGrant &newGrant,
   auto *actor = find(pid);
   if (!actor || (actor->stopped && !actor->leaseExpired))
     return std::unexpected(ActorError::UnknownProcess);
-  if (actor->running || !drained(pid) ||
+  if (actor->running || !drained(pid) || actor->wakes != 0 ||
+      actor->p16Flag != P16Flag::Clear ||
       actor->context->vm.choiceDepth() != 0 ||
       actor->context->arena.outstandingMarks() != 0)
     return std::unexpected(ActorError::NotQuiescent);
@@ -1062,6 +1245,49 @@ std::size_t MeshActorRuntime::pending(const ActorPid &pid) const {
   const auto *actor = find(pid);
   return actor ? actor->mailbox.size() : 0;
 }
+
+std::expected<void, ActorError> MeshActorRuntime::wake(const ActorPid &pid) {
+  auto *actor = find(pid);
+  if (!actor || actor->stopped) {
+    return std::unexpected(ActorError::UnknownProcess);
+  }
+  ++actor->wakes;
+  return {};
+}
+
+std::size_t MeshActorRuntime::pendingWakes(const ActorPid &pid) const {
+  const auto *actor = find(pid);
+  return actor ? actor->wakes : 0;
+}
+
+std::expected<MeshActorRuntime *, ActorError>
+MeshActorRuntime::setP16Ceremony(const ActorPid &pid,
+                                 P16Ceremony *const ceremony) {
+  auto *actor = find(pid);
+  if (!actor) return std::unexpected(ActorError::UnknownProcess);
+  actor->p16 = ceremony;
+  return this;
+}
+
+P16Ceremony *MeshActorRuntime::p16Ceremony(const ActorPid &pid) const {
+  const auto *actor = find(pid);
+  return actor ? actor->p16 : nullptr;
+}
+
+std::expected<void, ActorError>
+MeshActorRuntime::raiseP16Flag(const ActorPid &pid) {
+  auto *actor = find(pid);
+  if (!actor || actor->stopped) {
+    return std::unexpected(ActorError::UnknownProcess);
+  }
+  actor->p16Flag = P16Flag::Raised;
+  return {};
+}
+
+P16Flag MeshActorRuntime::p16Flag(const ActorPid &pid) const {
+  const auto *actor = find(pid);
+  return actor ? actor->p16Flag : P16Flag::Clear;
+}
 std::optional<CellRef>
 MeshActorRuntime::localCursor(const ActorPid &pid) const {
   const auto *actor = find(pid);
@@ -1080,7 +1306,7 @@ MeshActorRuntime::checkpointView(const ActorPid &pid, CellRef stateRoot) const {
   const auto *actor = find(pid);
   if (!actor) return std::unexpected(ActorError::UnknownProcess);
   if (actor->stopped || actor->running || !actor->mailbox.empty() ||
-      actor->context->vm.choiceDepth() != 0 ||
+      actor->wakes != 0 || actor->context->vm.choiceDepth() != 0 ||
       actor->context->arena.outstandingMarks() != 0 ||
       !actor->context->arena.contains(stateRoot)) {
     return std::unexpected(ActorError::NotQuiescent);

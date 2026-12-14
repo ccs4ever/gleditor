@@ -13,6 +13,7 @@
 #include "common/xanadu/vagent/runtime/reconciler.hpp"
 #include "common/xanadu/vagent/runtime/settle_discard.hpp"
 #include "common/xanadu/vagent/runtime/upgrade_schema.hpp"
+#include "common/xanadu/zigzag/arena_savepoint.hpp"
 #include "common/xanadu/zigzag/manifold.hpp"
 
 #include <cstdio>
@@ -112,6 +113,12 @@ constexpr std::string_view kFailStatement  = "fail";
 constexpr std::string_view kFailUnfinished = "unfinished";
 
 constexpr std::string_view kVmMaxCycles = "Exceeded max cycles";
+
+bool isVmFuelFailure(std::string_view message) noexcept {
+  return message == "Vortex evaluation work budget exhausted" ||
+         message == "Vortex evaluation byte budget exhausted" ||
+         message.starts_with("ArenaManifold exhausted:");
+}
 
 /// Intentions are cells; the adapter reads and marks them between turns.
 /// A top-level intention is on the agent's `d.intention` rank and its subgoal
@@ -2216,9 +2223,13 @@ AgentExecutor::TurnOutcome AgentExecutor::runTurnOnce(State &state,
           // base choice point guarantees there is somewhere to land.
           if (vm.backtrack(cursor)) continue;
         }
-        failure = result.errorMessage == kVmMaxCycles
-                      ? std::string(kFailCycles)
-                      : std::string(kFailStatement);
+        if (result.errorMessage == kVmMaxCycles) {
+          failure = std::string(kFailCycles);
+        } else if (isVmFuelFailure(result.errorMessage)) {
+          failure = std::string(kFailFuel);
+        } else {
+          failure = std::string(kFailStatement);
+        }
         break;
       }
       GLEDITOR_LOG_TRACE(kLog, "{} turn ran {} cycles", state.name,
@@ -2279,7 +2290,7 @@ AgentExecutor::TurnOutcome AgentExecutor::runTurnOnce(State &state,
     // 7. Commit or undo. Either way no choice point survives the turn.
     vm.clearChoicePoints();
     if (failure || spec.readOnly || refusal) {
-      arena.release(m0);
+      zigzag::expectMarkOrder(arena.release(m0));
       vm.setCursorOpcode(cursor, *spec.entry);
       outcome = {.committed = !failure && !refusal,
                  .cause     = failure.value_or(std::string{}),
@@ -2291,7 +2302,7 @@ AgentExecutor::TurnOutcome AgentExecutor::runTurnOnce(State &state,
               fieldValue(arena, state.vd, agent.agentCell, kFieldTurnResult))
         zigzag::expectWritten(
             arena.setContent(*cell, std::array{arena.intern("")}));
-      arena.discard(m0);
+      zigzag::expectMarkOrder(arena.discard(m0));
     }
     if (!spec.deferDrain) liftLimits(context);
     // 8. Scope: the activation frames of this turn only.

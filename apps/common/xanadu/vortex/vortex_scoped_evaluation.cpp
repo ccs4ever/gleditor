@@ -1,5 +1,6 @@
 #include "common/xanadu/foreign_op_handle.hpp"
 #include "common/xanadu/vortex/vortex_vm.hpp"
+#include "common/xanadu/zigzag/arena_savepoint.hpp"
 #include <algorithm>
 #include <bit>
 #include <cmath>
@@ -269,6 +270,12 @@ ExecutionResult VortexVM::enterScope(CellRef cursor, CellRef opcode) {
   if (!scopeLimits_)
     return refusalResult(ScopedRefusal::ResourceLimit,
                          "ScopedEvaluate requires a validated host grant");
+  if (hasActiveGuards() || hasActiveFrames() || hasScopedChoices() ||
+      mutationGroupActive(cursor))
+    return refusalResult(
+        ScopedRefusal::InvalidGraph,
+        "ScopedEvaluate cannot run while guards, frames, or scoped choices are "
+        "active");
   auto limits = *scopeLimits_;
   if (const auto work = a.remainingExecutionWork()) {
     limits.traversalWork = std::min(limits.traversalWork, *work);
@@ -814,11 +821,12 @@ ExecutionResult VortexVM::finishScope(ScopedOutcome outcome,
   }
   // Unwinding itself has no graph walk, allocation, callback, or fuel charge.
   while (choiceStack_.size() > live.choiceFloor) {
-    a.discard(choiceStack_.back().mark);
+    zigzag::expectMarkOrder(a.discard(choiceStack_.back().mark));
     choiceStack_.pop_back();
   }
   auto saved = std::move(live);
-  a.release(saved.mark);
+  zigzag::expectMarkOrder(a.release(saved.mark));
+  pruneResumeState();
   scopedFrames_.pop_back();
   currentDeweyPath_ = std::move(saved.dewey);
   oraclePath_       = std::move(saved.oracle);
@@ -850,14 +858,14 @@ ExecutionResult VortexVM::finishScope(ScopedOutcome outcome,
     codec.replaceRecord(saved.destination, fields);
     if (outcome != ScopedOutcome::Refused && !scopedFrames_.empty())
       assignScopedValue(scopedFrames_.back(), saved.destination, codec);
-    a.discard(publication);
+    zigzag::expectMarkOrder(a.discard(publication));
   } catch (const ScopeError &error) {
-    a.release(publication);
+    zigzag::expectMarkOrder(a.release(publication));
     if (parentAssignmentTail) restoreScopedAssignments(*parentAssignmentTail);
     return refusalResult(error.code,
                          "Scoped result publication refused atomically");
   } catch (const std::exception &) {
-    a.release(publication);
+    zigzag::expectMarkOrder(a.release(publication));
     if (parentAssignmentTail) restoreScopedAssignments(*parentAssignmentTail);
     const auto exhausted = a.remainingExecutionWork() == 0 ||
                            a.remainingScratchBytes() == 0 ||

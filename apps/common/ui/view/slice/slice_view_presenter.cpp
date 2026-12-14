@@ -24,7 +24,7 @@ void SliceViewPresenter::deviceReady(
   const std::string resolvedFont =
       fontName_.empty()
           ? gleditor::ui::UiMetrics{}.fontDescription(
-                gleditor::ui::FontRole::Body, gleditor::ui::defaultTheme())
+                gleditor::ui::FontRole::Label, gleditor::ui::defaultTheme())
           : fontName_;
   canvas_ = std::make_unique<gleditor::Canvas>(&device, resolvedFont);
   canvas_->createPipeline(documentPipeline, false);

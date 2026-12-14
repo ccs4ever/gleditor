@@ -5,6 +5,7 @@
  */
 #include <chrono>
 #include <filesystem>
+#include <functional>
 #include <gtest/gtest.h>
 #include <memory>
 
@@ -14,6 +15,7 @@
 #include "common/xanadu/vortex/vortex_vm.hpp"
 #include "common/xanadu/vpl/compiler.hpp"
 #include "common/xanadu/vpl/parser.hpp"
+#include "common/xanadu/vpl/vpl_engine.hpp"
 #include "common/xanadu/zigzag/arena_manifold.hpp"
 
 namespace xanadu::vpl {
@@ -110,28 +112,38 @@ TEST_F(VPLCompilerTest, CompileLibraryStore) {
   EXPECT_EQ(*kind, OpcodeKind::Return);
 }
 
-TEST_F(VPLCompilerTest, CompileDyadicIotaAndAssignment) {
-  VPLCompiler compiler(*core, *vm);
+TEST_F(VPLCompilerTest,
+       CompilesDyadicIotaToAGraphInBothSyntaxesWithoutRunningIt) {
+  const auto dimension   = core->findOrMintDimension("d.1");
+  const auto expectGraph = [&](const std::string &source, std::size_t count,
+                               std::size_t &opcodeCount) {
+    VPLCompiler compiler(*core, *vm);
+    const auto result = compiler.compile(source);
+    ASSERT_TRUE(result.success) << source << ": " << result.errorMessage;
+    ASSERT_TRUE(result.entryOpcode);
+    EXPECT_NE(result.disassembly.find("#MINT_CELL"), std::string::npos);
+    EXPECT_NE(result.disassembly.find("#BIND A"), std::string::npos);
+    ASSERT_TRUE(result.terminalOpcode);
+    EXPECT_EQ(vm->getOpcodeKind(*result.terminalOpcode), OpcodeKind::Halt);
+    ASSERT_EQ(result.resultAxes.size(), 1U);
+    EXPECT_EQ(result.resultAxes.front().dim, dimension);
+    EXPECT_EQ(result.resultAxes.front().dir, zigzag::DimVector::POS);
+    // Compiling mints no element: the work waits for the VM.
+    EXPECT_FALSE(
+        core->arena().linked(core->home(), dimension, zigzag::DimVector::POS))
+        << "N=" << count;
+    opcodeCount = result.generatedOpcodes.size();
+  };
 
-  // Both APL and J-style syntax
-  auto resultApl = compiler.compile("A ← 5⍳d.1");
-  ASSERT_TRUE(resultApl.success) << resultApl.errorMessage;
-  EXPECT_NE(resultApl.disassembly.find("#NEW"), std::string::npos);
-  EXPECT_NE(resultApl.disassembly.find("#VALUE"), std::string::npos);
-  EXPECT_NE(resultApl.disassembly.find("#BIND A"), std::string::npos);
-  EXPECT_NE(resultApl.disassembly.find("#HALT"), std::string::npos);
-
-  // Re-instantiate for clean manifold
-  zigzag::ArenaManifold arena2;
-  VortexCore core2(arena2);
-  VortexVM vm2(core2);
-  VPLCompiler compiler2(core2, vm2);
-
-  auto resultJ = compiler2.compile("A =. 5 i. d.1");
-  ASSERT_TRUE(resultJ.success) << resultJ.errorMessage;
-  EXPECT_NE(resultJ.disassembly.find("#NEW"), std::string::npos);
-  EXPECT_NE(resultJ.disassembly.find("#VALUE"), std::string::npos);
-  EXPECT_NE(resultJ.disassembly.find("#BIND A"), std::string::npos);
+  std::size_t small{};
+  std::size_t large{};
+  expectGraph("A ← 5⍳d.1", 5, small);
+  expectGraph("A ← 500⍳d.1", 500, large);
+  // The program size does not grow with N, so the elements are a loop.
+  EXPECT_EQ(small, large);
+  std::size_t jSyntax{};
+  expectGraph("A =. 5 i. d.1", 5, jSyntax);
+  EXPECT_EQ(jSyntax, small);
 }
 
 TEST_F(VPLCompilerTest, CompileMonadicOperations) {
@@ -164,6 +176,74 @@ TEST_F(VPLCompilerTest, CompileReduceAndScan) {
   auto resScan = compiler.compile("+\\ 1 2 3 4 5");
   ASSERT_TRUE(resScan.success);
   EXPECT_NE(resScan.disassembly.find("#SCAN_ADD"), std::string::npos);
+  ASSERT_EQ(resRed.resultSlots.size(), 1u);
+  EXPECT_TRUE(resRed.resultAxes.empty());
+  ASSERT_EQ(resScan.resultSlots.size(), 1u);
+  ASSERT_EQ(resScan.resultAxes.size(), 1u);
+  EXPECT_EQ(resScan.resultAxes.front(),
+            (zigzag::DirectedDim{core->dims().step, zigzag::DimVector::POS}));
+}
+
+TEST_F(VPLCompilerTest, ProgramExposesOnlyFinalResultAndRankAxes) {
+  VPLCompiler compiler(*core, *vm);
+
+  const auto result = compiler.compile("A ← 1 2 3; B ← A; B");
+  ASSERT_TRUE(result.success) << result.errorMessage;
+  ASSERT_EQ(result.resultSlots.size(), 1u);
+  ASSERT_EQ(result.resultAxes.size(), 1u);
+  EXPECT_EQ(result.resultAxes.front(),
+            (zigzag::DirectedDim{core->dims().step, zigzag::DimVector::POS}));
+  ASSERT_TRUE(result.assignedBindings.contains("A"));
+  ASSERT_TRUE(result.assignedBindings.contains("B"));
+  ASSERT_EQ(result.assignedBindings.at("A").axes.size(), 1u);
+  EXPECT_EQ(result.assignedBindings.at("A").axes.front(),
+            result.resultAxes.front());
+  EXPECT_EQ(result.assignedBindings.at("B").axes,
+            result.assignedBindings.at("A").axes);
+
+  const auto multiple = compiler.compile("1; 2; 3");
+  ASSERT_TRUE(multiple.success) << multiple.errorMessage;
+  ASSERT_EQ(multiple.resultSlots.size(), 1u);
+  EXPECT_TRUE(multiple.resultAxes.empty());
+}
+
+TEST_F(VPLCompilerTest, ScalarArithmeticExplicitlyRefusesRankOperands) {
+  VPLCompiler compiler(*core, *vm);
+
+  const auto dyadic = compiler.compile("1 2 3 + 4 5 6");
+  ASSERT_TRUE(dyadic.success) << dyadic.errorMessage;
+  ASSERT_EQ(dyadic.resultSlots.size(), 1u);
+  ASSERT_EQ(dyadic.resultAxes.size(), 1u);
+  EXPECT_EQ(dyadic.resultAxes.front(),
+            (zigzag::DirectedDim{core->dims().step, zigzag::DimVector::POS}));
+
+  const auto monadic = compiler.compile("- 1 2 3");
+  ASSERT_TRUE(monadic.success) << monadic.errorMessage;
+  ASSERT_EQ(monadic.resultSlots.size(), 1u);
+  ASSERT_EQ(monadic.resultAxes.size(), 1u);
+  EXPECT_EQ(monadic.resultAxes.front(),
+            (zigzag::DirectedDim{core->dims().step, zigzag::DimVector::POS}));
+
+  const auto dimLeft = compiler.compile("d.1 + 1 2 3");
+  EXPECT_FALSE(dimLeft.success);
+  EXPECT_NE(dimLeft.errorMessage.find("dimension value"), std::string::npos);
+
+  const auto dimRight = compiler.compile("1 2 3 + d.1");
+  EXPECT_FALSE(dimRight.success);
+  EXPECT_NE(dimRight.errorMessage.find("dimension value"), std::string::npos);
+
+  const auto dimMonadic = compiler.compile("- d.1");
+  EXPECT_FALSE(dimMonadic.success);
+  EXPECT_NE(dimMonadic.errorMessage.find("dimension value"), std::string::npos);
+}
+
+TEST_F(VPLCompilerTest, UnboundIdentifierIsRefused) {
+  VPLCompiler compiler(*core, *vm);
+
+  const auto unbound = compiler.compile("missing");
+  EXPECT_FALSE(unbound.success);
+  EXPECT_NE(unbound.errorMessage.find("unbound VPL identifier"),
+            std::string::npos);
 }
 
 TEST_F(VPLCompilerTest, CompileOptimizationConstantFolding) {
@@ -190,20 +270,90 @@ TEST_F(VPLCompilerTest, CompileOptimizationConstantFolding) {
   EXPECT_EQ(resOpt.generatedOpcodes.size(), 1u); // Only Halt
 }
 
-TEST_F(VPLCompilerTest, CompileIndexingAndEnclose) {
+TEST_F(VPLCompilerTest, EncloseAndDiscloseLowering) {
   VPLCompiler compiler(*core, *vm);
 
-  auto resEnc = compiler.compile("⊂ 42");
-  ASSERT_TRUE(resEnc.success);
-  EXPECT_NE(resEnc.disassembly.find("#ENCLOSE"), std::string::npos);
+  const auto enclose = compiler.compile("⊂ 42");
+  EXPECT_TRUE(enclose.success) << enclose.errorMessage;
+  EXPECT_TRUE(enclose.resultEnclosed);
 
-  auto resDisc = compiler.compile("⊃ C");
-  ASSERT_TRUE(resDisc.success);
-  EXPECT_NE(resDisc.disassembly.find("#DISCLOSE"), std::string::npos);
+  EXPECT_FALSE(compiler.compile("⊃ C").success);
+}
 
-  auto resIdx = compiler.compile("A[3]");
-  ASSERT_TRUE(resIdx.success);
-  EXPECT_NE(resIdx.disassembly.find("#INDEX_WALK"), std::string::npos);
+TEST_F(VPLCompilerTest, IndexingLowering) {
+  VPLCompiler compiler(*core, *vm);
+
+  const auto unbound = compiler.compile("A[3]");
+  EXPECT_FALSE(unbound.success);
+  EXPECT_NE(unbound.errorMessage.find("unbound VPL identifier"),
+            std::string::npos);
+
+  const auto bound = compiler.compile("A ← 10 20 30; A[1]");
+  EXPECT_TRUE(bound.success) << bound.errorMessage;
+  EXPECT_TRUE(bound.resultAxes.empty());
+}
+
+// A dimension is lowered: its value is compile-time structure (no cells), so
+// the compiled program carries it as a dimension value, not as an error.
+TEST_F(VPLCompilerTest, LowersDimensionValue) {
+  VPLCompiler compiler(*core, *vm);
+
+  const auto dimension = compiler.compile("d.1");
+  EXPECT_TRUE(dimension.success) << dimension.errorMessage;
+  ASSERT_TRUE(dimension.resultDimensionValues.has_value());
+  ASSERT_EQ(dimension.resultDimensionValues->size(), 1U);
+  EXPECT_EQ(dimension.resultDimensionValues->front().dim,
+            core->findOrMintDimension("d.1"));
+}
+
+// Intent (rewritten from "both entry points throw"): the facade's AST and
+// source entry points must be the VM and nothing else. Evaluation advances the
+// VM's cycle counter, a tiny cycle budget stops it (a host interpreter has no
+// such budget), and forms the compiler does not lower are refused through the
+// same path at compile time.
+TEST_F(VPLCompilerTest, DirectEvaluationEntryPointsRunOnTheVmOnly) {
+  VPLEngine engine(*core);
+  Parser parser("1 + 2");
+  const auto ast = parser.parseProgram();
+  ASSERT_NE(ast, nullptr);
+
+  const auto before = engine.totalCycles();
+  EXPECT_EQ(engine.evaluate(*ast).scalarInt(), 3);
+  const auto afterAst = engine.totalCycles();
+  EXPECT_GT(afterAst, before);
+  EXPECT_EQ(engine.evaluate("1 + 2").scalarInt(), 3);
+  EXPECT_GT(engine.totalCycles(), afterAst);
+
+  engine.setCycleBudget(1);
+  for (const auto &attempt :
+       {std::function<VplView()>{[&] { return engine.evaluate(*ast); }},
+        std::function<VplView()>{[&] { return engine.evaluate("1 + 2"); }}}) {
+    try {
+      static_cast<void>(attempt());
+      FAIL() << "a one-cycle budget must stop the VM";
+    } catch (const VPLExecutionError &error) {
+      EXPECT_EQ(error.stage(), ExecutionError::Stage::Budget) << error.what();
+    }
+  }
+  engine.setCycleBudget(kDefaultCycleBudget);
+
+  try {
+    static_cast<void>(engine.evaluate("1 2 ⍤ 1 3"));
+    FAIL() << "an unlowered verb must be refused";
+  } catch (const VPLExecutionError &error) {
+    EXPECT_EQ(error.stage(), ExecutionError::Stage::Compile);
+    EXPECT_NE(std::string(error.what()).find("conjunction"), std::string::npos);
+    EXPECT_EQ(std::string(error.what()).find("unbound"), std::string::npos);
+  }
+  try {
+    static_cast<void>(engine.evaluate("missing"));
+    FAIL() << "an unbound name must be refused";
+  } catch (const VPLExecutionError &error) {
+    EXPECT_EQ(error.stage(), ExecutionError::Stage::Compile);
+    EXPECT_NE(
+        std::string(error.what()).find("unbound VPL identifier 'missing'"),
+        std::string::npos);
+  }
 }
 
 TEST_F(VPLCompilerTest, RenderASTFormatting) {

@@ -636,7 +636,7 @@ void Gen::emitRtStrLen() {
   mov(S(s), S(a0_));
   movC(len, zero_);
   place(loop);
-  emit(OpcodeKind::Value, "ch", {S(s), S(len), S(one_)}, {ch});
+  emitRawRef(OpcodeKind::Value, "ch", {S(s), S(len), S(one_)}, ch);
   emit(OpcodeKind::Eq, "end?", {D(ch), S(cStr(""))}, {eq});
   branch(S(eq), done);
   emit(OpcodeKind::Add, "len+", {S(len), S(one_)}, {len});
@@ -1411,7 +1411,8 @@ Ty Gen::call(const ECall &c, CellRef out, SourceLocation loc) {
     branchIfZero(len, emptySub);
     emit(OpcodeKind::Sub, "lo0", {S(lo), S(one_)}, {loZero});
     const CellRef slice = reg();
-    emit(OpcodeKind::Value, "sub", {S(scanSubjG_), S(loZero), S(len)}, {slice});
+    emitRawRef(OpcodeKind::Value, "sub", {S(scanSubjG_), S(loZero), S(len)},
+               slice);
     mov(S(out), D(slice));
     jump(done);
     place(emptySub);
@@ -1437,7 +1438,8 @@ Ty Gen::call(const ECall &c, CellRef out, SourceLocation loc) {
     place(inBounds);
     branchIfZero(plen, emptyPref);
     emit(OpcodeKind::Sub, "pos0", {S(scanPosG_), S(one_)}, {posZero});
-    emit(OpcodeKind::Value, "sub", {S(scanSubjG_), S(posZero), S(plen)}, {sub});
+    emitRawRef(OpcodeKind::Value, "sub", {S(scanSubjG_), S(posZero), S(plen)},
+               sub);
     jump(checkSub);
     place(emptyPref);
     movC(sub, cStr(""));
@@ -1465,12 +1467,12 @@ Ty Gen::call(const ECall &c, CellRef out, SourceLocation loc) {
     emitCondTick();
     emit(OpcodeKind::Gte, "i>=len", {S(i), S(scanLenG_)}, {cmp});
     branch(S(cmp), done);
-    emit(OpcodeKind::Value, "ch", {S(scanSubjG_), S(i), S(one_)}, {ch});
+    emitRawRef(OpcodeKind::Value, "ch", {S(scanSubjG_), S(i), S(one_)}, ch);
     movC(j, zero_);
     place(iloop);
     emit(OpcodeKind::Gte, "j>=clen", {S(j), S(clen)}, {cmp});
     branch(S(cmp), onext);
-    emit(OpcodeKind::Value, "cch", {S(cset), S(j), S(one_)}, {cch});
+    emitRawRef(OpcodeKind::Value, "cch", {S(cset), S(j), S(one_)}, cch);
     emit(OpcodeKind::Eq, "hit?", {D(ch), D(cch)}, {cmp});
     branch(S(cmp), found);
     place(inext);
@@ -1506,7 +1508,7 @@ Ty Gen::call(const ECall &c, CellRef out, SourceLocation loc) {
     emit(OpcodeKind::Gt, "end>len", {S(endPos), S(scanLenG_)}, {cmp});
     branch(S(cmp), done);
     branchIfZero(slen, emptySub);
-    emit(OpcodeKind::Value, "cand", {S(scanSubjG_), S(i), S(slen)}, {cand});
+    emitRawRef(OpcodeKind::Value, "cand", {S(scanSubjG_), S(i), S(slen)}, cand);
     jump(checkCand);
     place(emptySub);
     alloc(cand);
@@ -1542,12 +1544,13 @@ Ty Gen::call(const ECall &c, CellRef out, SourceLocation loc) {
     branch(S(cmp), inBounds);
     failNow();
     place(inBounds);
-    emit(OpcodeKind::Value, "ch", {S(scanSubjG_), S(posZero), S(one_)}, {ch});
+    emitRawRef(OpcodeKind::Value, "ch", {S(scanSubjG_), S(posZero), S(one_)},
+               ch);
     movC(j, zero_);
     place(loop);
     emit(OpcodeKind::Gte, "j>=clen", {S(j), S(clen)}, {cmp});
     branch(S(cmp), done);
-    emit(OpcodeKind::Value, "cch", {S(cset), S(j), S(one_)}, {cch});
+    emitRawRef(OpcodeKind::Value, "cch", {S(cset), S(j), S(one_)}, cch);
     emit(OpcodeKind::Eq, "hit?", {D(ch), D(cch)}, {cmp});
     branch(S(cmp), hit);
     emit(OpcodeKind::Add, "j+", {S(j), S(one_)}, {j});
@@ -1574,12 +1577,12 @@ Ty Gen::call(const ECall &c, CellRef out, SourceLocation loc) {
     emitCondTick();
     emit(OpcodeKind::Gte, "i>=len", {S(i), S(scanLenG_)}, {cmp});
     branch(S(cmp), stopScan);
-    emit(OpcodeKind::Value, "ch", {S(scanSubjG_), S(i), S(one_)}, {ch});
+    emitRawRef(OpcodeKind::Value, "ch", {S(scanSubjG_), S(i), S(one_)}, ch);
     movC(j, zero_);
     place(iloop);
     emit(OpcodeKind::Gte, "j>=clen", {S(j), S(clen)}, {cmp});
     branch(S(cmp), stopScan);
-    emit(OpcodeKind::Value, "cch", {S(cset), S(j), S(one_)}, {cch});
+    emitRawRef(OpcodeKind::Value, "cch", {S(cset), S(j), S(one_)}, cch);
     emit(OpcodeKind::Eq, "hit?", {D(ch), D(cch)}, {cmp});
     branch(S(cmp), advance);
     emit(OpcodeKind::Add, "j+", {S(j), S(one_)}, {j});
@@ -1630,7 +1633,7 @@ Ty Gen::call(const ECall &c, CellRef out, SourceLocation loc) {
     emitCondTick();
     emit(OpcodeKind::Gte, "i>=len", {S(i), S(scanLenG_)}, {cmp});
     branch(S(cmp), done);
-    emit(OpcodeKind::Value, "ch", {S(scanSubjG_), S(i), S(one_)}, {ch});
+    emitRawRef(OpcodeKind::Value, "ch", {S(scanSubjG_), S(i), S(one_)}, ch);
 
     // If depth == 0, check if ch is in cset
     branchIfZero(depth, checkC1);
@@ -1642,7 +1645,7 @@ Ty Gen::call(const ECall &c, CellRef out, SourceLocation loc) {
     place(c1Loop);
     emit(OpcodeKind::Gte, "j>=clen", {S(j), S(clen)}, {cmp});
     branch(S(cmp), checkOpen);
-    emit(OpcodeKind::Value, "cch", {S(cset), S(j), S(one_)}, {cch});
+    emitRawRef(OpcodeKind::Value, "cch", {S(cset), S(j), S(one_)}, cch);
     emit(OpcodeKind::Eq, "c1?", {D(ch), D(cch)}, {cmp});
     branch(S(cmp), inC1);
     emit(OpcodeKind::Add, "j+", {S(j), S(one_)}, {j});
@@ -1663,7 +1666,7 @@ Ty Gen::call(const ECall &c, CellRef out, SourceLocation loc) {
     place(openLoop);
     emit(OpcodeKind::Gte, "j>=olen", {S(j), S(openLen)}, {cmp});
     branch(S(cmp), checkClose);
-    emit(OpcodeKind::Value, "cch", {S(copen), S(j), S(one_)}, {cch});
+    emitRawRef(OpcodeKind::Value, "cch", {S(copen), S(j), S(one_)}, cch);
     emit(OpcodeKind::Eq, "open?", {D(ch), D(cch)}, {cmp});
     branch(S(cmp), inOpen);
     emit(OpcodeKind::Add, "j+", {S(j), S(one_)}, {j});
@@ -1679,7 +1682,7 @@ Ty Gen::call(const ECall &c, CellRef out, SourceLocation loc) {
     place(closeLoop);
     emit(OpcodeKind::Gte, "j>=closeLen", {S(j), S(closeLen)}, {cmp});
     branch(S(cmp), stepI);
-    emit(OpcodeKind::Value, "cch", {S(cclose), S(j), S(one_)}, {cch});
+    emitRawRef(OpcodeKind::Value, "cch", {S(cclose), S(j), S(one_)}, cch);
     emit(OpcodeKind::Eq, "close?", {D(ch), D(cch)}, {cmp});
     branch(S(cmp), inClose);
     emit(OpcodeKind::Add, "j+", {S(j), S(one_)}, {j});
@@ -5546,7 +5549,7 @@ void Gen::emitFrameBody(MethodInfo &m) {
   for (std::size_t i = 0; i < m.paramHandles.size(); ++i) {
     mov(S(m.paramHandles[i]), S(m.argRegs[i]));
   }
-  emit(OpcodeKind::Deref, "fref", {S(frameH_)}, {refTmp_});
+  emitRawRef(OpcodeKind::Deref, "fref", {S(frameH_)}, refTmp_);
   pointOp(fb.frame, refTmp_);
   emitFramePop();
   ret();
@@ -5557,7 +5560,7 @@ void Gen::emitFrameBody(MethodInfo &m) {
   jump(haltOp_);
   tail_ = std::nullopt;
   place(enterBody);
-  emit(OpcodeKind::Deref, "fref", {S(fb.frame)}, {refTmp_});
+  emitRawRef(OpcodeKind::Deref, "fref", {S(fb.frame)}, refTmp_);
   emit(OpcodeKind::Link, "fadopt",
        {S(fb.frame), S(cInt(core_.dims().stack)), S(one_), S(frameH_)});
   pointOp(frameH_, refTmp_);

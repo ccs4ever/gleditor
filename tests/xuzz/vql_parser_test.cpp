@@ -425,6 +425,18 @@ TEST(VQLParserTest, VersionPinningAndMicroversionLiterals) {
   EXPECT_EQ(path3.steps[0].versionPin->versions.size(), 2u);
   EXPECT_EQ(path3.steps[0].versionPin->versions[0].versionStr, "88");
   EXPECT_EQ(path3.steps[0].versionPin->versions[1].versionStr, "2a9");
+
+  Parser p4("##@(@2a4 + 1 - 1 / \"b\")");
+  auto q4 = p4.parseQuery();
+  ASSERT_TRUE(std::holds_alternative<PathExpression>(q4.expr));
+  const auto &path4 = std::get<PathExpression>(q4.expr);
+  ASSERT_TRUE(path4.anchor.versionPin.has_value());
+  const auto &expr = path4.anchor.versionPin->versions.front();
+  EXPECT_EQ(expr.op, VersionExpr::Op::Branch);
+  ASSERT_NE(expr.left, nullptr);
+  EXPECT_EQ(expr.left->op, VersionExpr::Op::Parent);
+  ASSERT_NE(expr.left->left, nullptr);
+  EXPECT_EQ(expr.left->left->op, VersionExpr::Op::Next);
 }
 
 TEST(VQLParserTest, DestructuringInForClause) {
@@ -451,6 +463,31 @@ TEST(VQLParserTest, DestructuringInForClause) {
   EXPECT_EQ(pattern.fields[2].dimName, "d.1");
   EXPECT_EQ(pattern.fields[2].direction, zigzag::DimVector::NEG);
   EXPECT_EQ(pattern.fields[2].varName, "prev");
+}
+
+TEST(VQLParserTest, ContextDestructureFieldsCanCarryTypesAndAliases) {
+  Parser parser("def typed($value: Cell { .: String }) := $value; "
+                "def captured({ .: $self: Int }) := $self; ##");
+  const auto query = parser.parseQuery();
+  ASSERT_EQ(query.defs.size(), 2u);
+
+  const auto &typed = query.defs[0].params[0].type->unionType.members.front();
+  ASSERT_TRUE(typed.refinement);
+  const auto &typedField = typed.refinement->pattern.fields.front();
+  EXPECT_TRUE(typedField.isContext);
+  ASSERT_TRUE(typedField.type);
+
+  const auto &pattern =
+      std::get<DestructurePattern>(query.defs[1].params[0].target);
+  ASSERT_EQ(pattern.fields.size(), 1u);
+  EXPECT_TRUE(pattern.fields.front().isContext);
+  EXPECT_EQ(pattern.fields.front().varName, "self");
+  ASSERT_TRUE(pattern.fields.front().type);
+}
+
+TEST(VQLParserTest, ContextDestructureFieldsRejectDefaults) {
+  Parser parser("def invalid({ .: $self := \"fallback\" }) := $self; ##");
+  EXPECT_THROW((void)parser.parseQuery(), ParseError);
 }
 
 TEST(VQLParserTest, MorphismsAndVirtualDimensions) {
@@ -554,6 +591,25 @@ TEST(VQLParserTest, MultiStatementScriptAndMounts) {
   ASSERT_EQ(watchStmt.body->statements.size(), 1u);
   EXPECT_TRUE(
       std::holds_alternative<WeaveStatement>(watchStmt.body->statements[0]));
+}
+
+TEST(VQLParserTest, NamespaceDeclarationsPreserveMountAndUnmountOrder) {
+  Parser parser("mount current() as +d.cluster; "
+                "unmount +d.cluster; "
+                "mount current() as +d.cluster; ##/+d.cluster");
+  const auto query = parser.parseQuery();
+
+  ASSERT_EQ(query.namespaceDeclarations.size(), 3u);
+  EXPECT_TRUE(
+      std::holds_alternative<MountDeclaration>(query.namespaceDeclarations[0]));
+  ASSERT_TRUE(std::holds_alternative<UnmountDeclaration>(
+      query.namespaceDeclarations[1]));
+  const auto &unmount =
+      std::get<UnmountDeclaration>(query.namespaceDeclarations[1]);
+  EXPECT_EQ(unmount.dimName, "d.cluster");
+  EXPECT_EQ(unmount.direction, zigzag::DimVector::POS);
+  EXPECT_TRUE(
+      std::holds_alternative<MountDeclaration>(query.namespaceDeclarations[2]));
 }
 
 TEST(VQLParserTest, WatchStatementWithSinceAndUntil) {
@@ -779,6 +835,63 @@ TEST(VQLParserTest, TrailingLambdaInFunctionInvocation) {
   ASSERT_EQ(fn.args.size(), 2u);
   ASSERT_TRUE(
       std::holds_alternative<std::shared_ptr<PathLambda>>(fn.args[1].kind));
+}
+
+TEST(VQLParserTest, ProjectionStaysInsideExpressionBodiedFunction) {
+  Parser parser(
+      "def weave tag($owner) := $owner{+d.tag: \"new\"}; tag($owner)");
+  const auto query = parser.parseQuery();
+  ASSERT_EQ(query.defs.size(), 1U);
+  const auto *body =
+      std::get_if<std::shared_ptr<ValueExpr>>(&query.defs.front().body);
+  ASSERT_TRUE(body);
+  ASSERT_TRUE(*body);
+  const auto *path =
+      std::get_if<std::shared_ptr<PathExpression>>(&(*body)->kind);
+  ASSERT_TRUE(path);
+  ASSERT_TRUE(*path);
+  EXPECT_EQ((*path)->anchor.kind, AnchorKind::Variable);
+  EXPECT_EQ((*path)->anchor.name, "owner");
+  ASSERT_TRUE((*path)->shapeProjection);
+  EXPECT_EQ((*path)->shapeProjection->rules.size(), 1U);
+  EXPECT_EQ(query.body.statements.size(), 1U);
+}
+
+TEST(VQLParserTest, ProjectionContinuationIsRecordedAtItsPathPosition) {
+  Parser afterAnchor("$owner{*}/+d.tag");
+  const auto anchorQuery = afterAnchor.parseQuery();
+  ASSERT_TRUE(std::holds_alternative<PathExpression>(anchorQuery.expr));
+  const auto &anchorPath = std::get<PathExpression>(anchorQuery.expr);
+  ASSERT_TRUE(anchorPath.anchorProjection);
+  ASSERT_EQ(anchorPath.steps.size(), 1U);
+
+  Parser afterStep("##/d.owner{*}/+d.tag");
+  const auto stepQuery = afterStep.parseQuery();
+  ASSERT_TRUE(std::holds_alternative<PathExpression>(stepQuery.expr));
+  const auto &stepPath = std::get<PathExpression>(stepQuery.expr);
+  ASSERT_EQ(stepPath.steps.size(), 2U);
+  EXPECT_TRUE(stepPath.steps.front().projectionAfter);
+  EXPECT_FALSE(stepPath.shapeProjection);
+
+  for (const auto source :
+       {"$owner{*} => $target", "$owner{*} <~ $target", "$owner{*}.[1]"}) {
+    Parser parser(source);
+    const auto query = parser.parseQuery();
+    ASSERT_TRUE(std::holds_alternative<PathExpression>(query.expr)) << source;
+    const auto &path = std::get<PathExpression>(query.expr);
+    ASSERT_TRUE(path.anchorProjection) << source;
+    EXPECT_FALSE(path.shapeProjection) << source;
+  }
+
+  Parser rawCall("$owner{*}.value()");
+  EXPECT_THROW(rawCall.parseQuery(), ParseError);
+
+  Parser cloneTail("$owner{*} >< %\"clone\"");
+  const auto cloneQuery = cloneTail.parseQuery();
+  ASSERT_TRUE(std::holds_alternative<PathExpression>(cloneQuery.expr));
+  const auto &clonePath = std::get<PathExpression>(cloneQuery.expr);
+  ASSERT_TRUE(clonePath.shapeProjection);
+  ASSERT_TRUE(clonePath.cloneTail);
 }
 
 } // namespace

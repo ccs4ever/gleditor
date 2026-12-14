@@ -61,6 +61,7 @@
 #include <unordered_map>
 #include <unordered_set>
 #include <utility>
+#include <variant>
 #include <vector>
 
 #include <gleditor/cpp26.hpp>
@@ -128,6 +129,40 @@ struct BoundDimensionSet {
   std::vector<BoundDimensionMember> members;
 };
 
+enum class DimensionMappingRefusal : std::uint8_t {
+  Ambiguous,
+  WorkLimitExceeded,
+  FuelLimitExceeded,
+};
+
+enum class EffectiveLinkRefusal : std::uint8_t {
+  UnknownOwner,
+  UnmappedDimension,
+  AmbiguousDimension,
+  NameResolutionRequired,
+  LimitExceeded,
+  InvalidDimensionDirectory,
+};
+
+struct DimensionDirectory {
+  CellRef head;
+  DimRef axis;
+};
+
+struct EffectiveLinkLimits {
+  std::size_t maxCandidates; ///< candidate insertion attempts, before dedupe
+  std::size_t maxLinks;      ///< nonempty POS and NEG endpoints in the result
+  std::size_t maxWork;       ///< scan work, also charged to active arena fuel
+};
+
+using EffectiveLinkNeighbor = std::variant<CellRef, ForeignRef>;
+
+struct EffectiveLinkRow {
+  DimRef dim;
+  std::optional<EffectiveLinkNeighbor> pos;
+  std::optional<EffectiveLinkNeighbor> neg;
+};
+
 struct ProxyEntry {
   std::uint32_t space{0};
   CellRef foreignIndex{noCell};
@@ -155,12 +190,10 @@ struct TrailEntry {
 static_assert(sizeof(TrailEntry) == 40);
 
 /**
- * @brief A choice point: the arena's high-water marks.
+ * @brief A choice point: the arena's high-water marks and undo journals.
  *
- * Undo is truncation, so a choice point is the set of lengths to truncate back
- * to. Taking one allocates nothing and writes nothing, which is the property
- * that lets a resolution engine take a million of them (vlog §5.2); a
- * MicroversionId is a choice point too and cannot be taken a million times.
+ * Undo truncates arena vectors and journals to these sizes. A choice point
+ * stays constant-size; its floor stack may grow as marks are nested.
  *
  * liveLinks and liveContent are carried rather than recomputed so that
  * release() is O(trail) instead of O(cells): every slot above the mark is
@@ -183,16 +216,46 @@ struct Mark {
   std::uint32_t quoteOccurrenceCount{0};
   std::uint32_t proxyShadowedEdgeCount{0};
   std::uint32_t quoteSpaceCount{0};
+  std::uint32_t dimensionCount{0};
+  /// How many spaces were attached. Release detaches the later ones, so a
+  /// failed branch that pinned a historical space leaves none behind; discard
+  /// keeps them, as it keeps the cells.
+  std::uint32_t spaceCount{0};
+  /// Which choice point this is, so release() and discard() can tell the
+  /// innermost one from an earlier one. Counts and sizes cannot: two marks
+  /// taken with nothing between them are equal in every other field. Not part
+  /// of the APF2 prefix wire (a hydrated arena adopts whatever its mark says).
+  std::uint64_t serial{0};
 };
+
+/// Why release() or discard() changed nothing: marks are a stack.
+struct MarkRefusal {
+  enum class Reason : std::uint8_t {
+    LaterMarkOutstanding, ///< a mark taken after the requested one is live
+    NotOutstanding,       ///< the requested mark was already released,
+                          ///< discarded or evicted, or never taken here
+  };
+  Reason reason{Reason::NotOutstanding};
+  std::uint64_t requested{0};
+  /// The innermost outstanding mark, absent when none is.
+  std::optional<std::uint64_t> outstanding;
+};
+
+/// A sentence that names both marks, for logs and exceptions.
+[[nodiscard]] std::string toString(const MarkRefusal &refusal);
 
 /// What promote() refuses above, so that a runaway evaluation cannot write an
 /// unbounded number of operations into a document.
 /// Why an ArenaManifold write changed nothing.
 enum class ArenaRefusal : std::uint8_t {
-  UnknownCell,      ///< the subject is not a cell this arena can reach
-  UnknownDimension, ///< the dimension is not a cell this arena can reach
-  UnknownTarget,    ///< the far end is not a cell this arena can reach
-  MarksOutstanding, ///< compact() inside a choice point would corrupt undo
+  UnknownCell,       ///< the subject is not a cell this arena can reach
+  UnknownDimension,  ///< the dimension is not a cell this arena can reach
+  UnknownTarget,     ///< the far end is not a cell this arena can reach
+  MarksOutstanding,  ///< compact() inside a choice point would corrupt undo
+  ContentRunTooLong, ///< a cell's CSR content count does not fit CellSlot
+  MalformedPrefix,   ///< a prefix snapshot has inconsistent floors or ranges
+  UnsupportedPrefixState, ///< the prefix would omit foreign identity state
+  PrefixLimitExceeded,    ///< the prefix exceeds the APF2 decoder's size limits
 };
 
 class ArenaManifold;
@@ -200,6 +263,9 @@ class ArenaManifold;
 /// An arena write: pointer to the arena on success for fluid chaining, refusal
 /// reason if not.
 using ArenaResult = std::expected<ArenaManifold *, ArenaRefusal>;
+
+/// release() and discard(): the arena on success, the named refusal if not.
+using MarkResult = std::expected<ArenaManifold *, MarkRefusal>;
 
 [[nodiscard]] constexpr std::string_view
 toString(const ArenaRefusal refusal) noexcept {
@@ -212,9 +278,24 @@ toString(const ArenaRefusal refusal) noexcept {
     return "unknown target";
   case ArenaRefusal::MarksOutstanding:
     return "marks outstanding";
+  case ArenaRefusal::ContentRunTooLong:
+    return "content run too long";
+  case ArenaRefusal::MalformedPrefix:
+    return "malformed arena prefix";
+  case ArenaRefusal::UnsupportedPrefixState:
+    return "unsupported arena prefix state";
+  case ArenaRefusal::PrefixLimitExceeded:
+    return "arena prefix exceeds codec limits";
   }
   return "unknown refusal";
 }
+
+/// Log a refused release() or discard(). Callers that unwind (destructors,
+/// catch blocks) cannot recover from one, and the arena is unchanged, so the
+/// refusal is made loud instead of dropped.
+void expectMarkOrder(
+    const MarkResult &result,
+    std::source_location where = std::source_location::current()) noexcept;
 
 /**
  * @brief Accept a write the caller has already made valid -- linking cells it
@@ -229,15 +310,81 @@ void expectWritten(
     const ArenaResult &result,
     std::source_location where = std::source_location::current()) noexcept;
 
+/// What a shadowed persistent cell may emit during promote(), per cell.
+/// Flags compose: a caller may allow clears but not values, or vice versa.
+/// See design/arena-promotion-delta-completeness.md §4.0.
+enum class ShadowCommit : std::uint8_t {
+  Additive = 0,      ///< adds + repoints only (the legacy behavior)
+  Clears   = 1 << 0, ///< + edge clears (e.pos == noCell on a changed edge)
+  Values   = 1 << 1, ///< + value/content restatement (the deferred stage)
+  Suppress = 1 << 2, ///< emit nothing for this cell (not even adds)
+};
+
+[[nodiscard]] constexpr ShadowCommit operator|(const ShadowCommit a,
+                                               const ShadowCommit b) noexcept {
+  return static_cast<ShadowCommit>(static_cast<std::uint8_t>(a) |
+                                   static_cast<std::uint8_t>(b));
+}
+[[nodiscard]] constexpr ShadowCommit operator&(const ShadowCommit a,
+                                               const ShadowCommit b) noexcept {
+  return static_cast<ShadowCommit>(static_cast<std::uint8_t>(a) &
+                                   static_cast<std::uint8_t>(b));
+}
+[[nodiscard]] constexpr ShadowCommit operator~(const ShadowCommit a) noexcept {
+  return static_cast<ShadowCommit>(
+      static_cast<std::uint8_t>(~static_cast<std::uint8_t>(a)) &
+      0x0fU); // mask to the defined bits
+}
+constexpr ShadowCommit &operator|=(ShadowCommit &a,
+                                   const ShadowCommit b) noexcept {
+  return a = a | b;
+}
+constexpr ShadowCommit &operator&=(ShadowCommit &a,
+                                   const ShadowCommit b) noexcept {
+  return a = a & b;
+}
+
+/// Is flag `f` set in flag set `p`?
+[[nodiscard]] constexpr bool policyHas(const ShadowCommit p,
+                                       const ShadowCommit f) noexcept {
+  return (p & f) != ShadowCommit::Additive;
+}
+
+/// The common per-cell policy: state-side cells (a ref above the program-image
+/// `extent`) commit edge-clears; image-side and everything else stays
+/// additive. `ref > extent` is the same sideness test regenesisCycle applies
+/// when seeding extraRoots (lineage.cpp). isEphemeral/isProxy/!holdsOwn cells
+/// never reach the predicate -- promote() consults it only for persistent
+/// shadowed cells, so an ephemeralBit-set ref cannot read "> extent" here.
+[[nodiscard]] inline auto commitStateSide(const CellRef extent) noexcept {
+  return [extent](const CellRef ref) noexcept {
+    return ref > extent ? ShadowCommit::Clears : ShadowCommit::Additive;
+  };
+}
+
 struct PromotionBudget {
-  std::uint32_t maxOps{65536};
+  std::uint32_t maxOps{65536}; ///< reachable-cell bound (NOT an op count)
+  /// Per-cell emission policy for shadowed persistent cells.
+  /// std::nullopt (the default) is the legacy additive-everything path,
+  /// bit-identical to the behavior before this field existed. When set, it
+  /// governs all emission for a shadowed cell: Additive = adds/repoints,
+  /// Clears = +clears, Values = +value/content, Suppress = nothing.
+  /// Borrowed, not owned -- call-scoped only.
+  gleditor::cpp26::optional<
+      gleditor::cpp26::function_ref<ShadowCommit(CellRef)>>
+      commitShadowed{};
 };
 
 /// What promote() produced: the state the store reached, and the real CellRef
-/// for each arena cell it wrote, in the order they were minted.
+/// for each arena cell it wrote, in the order they were minted. `arena` is
+/// the same order's ephemeral side — `cells[i]` is `real.at(arena[i])` — so
+/// a caller that recorded arena refs (an op enumeration's Int64 positions)
+/// can find each one's persistent twin. Base cells never appear: they were
+/// not minted.
 struct Promoted {
   xanadu::MicroversionId version;
   std::vector<CellRef> cells;
+  std::vector<CellRef> arena;
   std::unordered_map<CellRef, CellRef> mapping{};
 };
 
@@ -261,8 +408,7 @@ public:
   ArenaManifold(const Manifold *base, const xanadu::Store &store)
       : ArenaManifold(base, &store) {}
 
-  ArenaManifold *
-  setDefaultSpanReader(const xanadu::SpanReader *reader) noexcept {
+  ArenaManifold *setDefaultSpanReader(const xanadu::SpanReader *reader) {
     defaultReader_ = reader;
     if (base_ != nullptr && reader != nullptr) {
       for (const auto dim : base_->dimensions()) {
@@ -292,6 +438,14 @@ public:
                  const xanadu::SpanReader *reader = nullptr) const;
   [[nodiscard]] std::optional<DimRef>
   dimensionNamed(std::string_view name, const xanadu::SpanReader &reader) const;
+  [[nodiscard]] DimensionLookupLimits dimensionLookupLimits() const noexcept {
+    return dimensionLookupLimits_;
+  }
+  ArenaManifold *
+  setDimensionLookupLimits(DimensionLookupLimits limits) noexcept {
+    dimensionLookupLimits_ = limits;
+    return this;
+  }
   DimRef ensureDimension(std::string_view name);
 
   /// Provenance root projected into this arena, when verified provenance is
@@ -314,6 +468,11 @@ public:
   spaceAt(std::uint32_t id) const noexcept;
   [[nodiscard]] gleditor::cpp26::optional<Space &>
   spaceAt(std::uint32_t id) noexcept;
+
+  /// The exact arena dimension used by this space's proxy index, if the
+  /// attached identity is still valid. This never resolves the axis by name.
+  [[nodiscard]] std::optional<DimRef>
+  storeRefsDimension(std::uint32_t space) const noexcept;
 
   [[nodiscard]] std::size_t spaceCount() const noexcept {
     return spaces_.size();
@@ -389,6 +548,25 @@ public:
   /// Resolves the corresponding dimension in @p space for @p dim.
   [[nodiscard]] std::optional<DimRef> dimIn(std::uint32_t space,
                                             DimRef dim) const noexcept;
+
+  /// Resolve explicit/raw-member bindings without allocating. Each map or
+  /// member inspection consumes one unit from the caller-owned budget.
+  [[nodiscard]] std::expected<std::optional<DimRef>, DimensionMappingRefusal>
+  checkedDimensionMapping(
+      std::uint32_t space, DimRef dim, std::size_t &workRemaining,
+      std::optional<gleditor::cpp26::function_ref<bool(std::size_t)>> charge =
+          std::nullopt) const noexcept;
+
+  /// Read effective edges without minting proxies or changing overlays.
+  /// Limits must be positive. A one-space proxy may use the supplied bounded
+  /// dimension directory to resolve authored names; the head itself is part
+  /// of that rank. Local and quotation snapshots ignore the descriptor.
+  /// Each result row has at least one nonempty endpoint.
+  [[nodiscard]] std::expected<std::vector<EffectiveLinkRow>,
+                              EffectiveLinkRefusal>
+  snapshotLinks(
+      CellRef owner, const EffectiveLinkLimits &limits,
+      std::optional<DimensionDirectory> directory = std::nullopt) const;
 
   /// Resolves the arena dimension bound to @p foreignDim in @p space.
   /// An absent space searches every attached space and accepts an arena-local
@@ -487,6 +665,15 @@ public:
     return shadowOrder_.size();
   }
 
+  /// The base cells this arena has shadowed, in write order. A promote()
+  /// call folding session mutations passes this as @p extraRoots so a
+  /// shadowed cell reachable only through an unshadowed base cell's
+  /// persistent edges — which the root walk deliberately does not
+  /// traverse — still folds.
+  [[nodiscard]] std::span<const CellRef> shadowOrder() const noexcept {
+    return shadowOrder_;
+  }
+
   // -- read path: the same questions Manifold answers ------------------------
 
   /// The dense id for @p ref, or nullopt. Arithmetic, not a lookup: an arena
@@ -507,6 +694,11 @@ public:
   }
 
   [[nodiscard]] std::size_t cellCount() const noexcept { return slots_.size(); }
+
+  /// Live arena-local cells for the grant's `vagent.max_live_cells` bound —
+  /// minted minus rolled-back (release() truncates dead tail slots). Durable
+  /// base cells are not live allocations, so the count stays arena-local.
+  [[nodiscard]] std::size_t liveCells() const noexcept { return cellCount(); }
 
   /// How many cells a walk through this arena could visit: its own and every
   /// base cell it reads through. cellCount() alone would cut a walk over base
@@ -675,16 +867,21 @@ public:
 
   // -- choice points ---------------------------------------------------------
 
-  /// Take a choice point. Reads seven lengths; allocates nothing.
-  [[nodiscard]] Mark mark() noexcept;
+  /// Take a choice point by recording the current arena and journal sizes.
+  [[nodiscard]] Mark mark();
 
   /// Undo everything since @p m: replay its trail tail in reverse, then
   /// truncate. Cells minted under the mark are *gone*, not garbage.
-  ArenaManifold *release(const Mark &m) noexcept;
+  ///
+  /// Refused unless @p m is the innermost outstanding mark: unwinding past a
+  /// later mark would leave its floor behind and a later release would regrow
+  /// the cells this one truncated.
+  [[nodiscard]] MarkResult release(const Mark &m) noexcept;
 
   /// Give up a choice point without undoing it -- success, or a cut. The
   /// bindings made under it stand; only the ability to retry is discarded.
-  ArenaManifold *discard(const Mark &m) noexcept;
+  /// Refused under the same rule as release().
+  [[nodiscard]] MarkResult discard(const Mark &m) noexcept;
 
   /// How many choice points are outstanding. Nonzero forbids compaction.
   [[nodiscard]] std::uint32_t outstandingMarks() const noexcept {
@@ -730,22 +927,40 @@ public:
 
   /// Export the exact [0..m) arena prefix as of @p m without mutating this
   /// arena, replaying any newer trail entries in reverse onto the exported
-  /// slot copy.
-  [[nodiscard]] PrefixSnapshot exportPrefix(const Mark &m) const;
+  /// slot copy. Refuses marks whose prefix contains state this snapshot cannot
+  /// represent.
+  [[nodiscard]] std::expected<PrefixSnapshot, ArenaRefusal>
+  exportPrefix(const Mark &m) const;
 
-  /// Hydrate this arena with a parent's [0..m) prefix snapshot, rebuilding
-  /// overlay_ from shadowed base cells and pushing a split floor on floors_ so
-  /// subsequent child branch writes are trailed properly.
-  ArenaManifold *hydratePrefix(const PrefixSnapshot &snapshot);
+  /// Hydrate this arena with a parent's prefix snapshot, rebuilding overlay_
+  /// from shadowed base cells and pushing a split floor on floors_ so
+  /// subsequent child branch writes are trailed properly. A refusal leaves
+  /// this arena unchanged.
+  ArenaResult hydratePrefix(const PrefixSnapshot &snapshot);
 
   /// Evict the oldest mark floor when a near-root choice point is stolen by
   /// another OR-parallel worker and will never be backtracked locally.
   ArenaManifold *evictOldestMark() noexcept;
 
 private:
+  [[nodiscard]] std::expected<std::string, DimensionLookupRefusal>
+  boundedTextOf(CellRef ref, DimensionLookupBudget &budget,
+                std::optional<gleditor::cpp26::function_ref<bool(std::size_t)>>
+                    charge) const;
+
+  [[nodiscard]] bool hasUnsupportedUntrackedPrefixIdentity() const noexcept;
   [[nodiscard]] DimLink *existingLink(std::uint32_t dense, DimRef dim) noexcept;
   [[nodiscard]] DimLink *linkFor(std::uint32_t dense, DimRef dim);
   void setOneSide(std::uint32_t dense, DimRef dim, DimVector dir, CellRef to);
+  struct SideWrite {
+    CellRef cell;
+    DimVector dir;
+    std::optional<CellRef> neighbor;
+  };
+  [[nodiscard]] std::optional<DimLink> localLink(CellRef cell,
+                                                 DimRef dim) const;
+  void applyLinkWrites(DimRef dim, std::span<const SideWrite> writes);
+  void appendLocalLink(CellRef from, DimRef dim, DimVector dir, CellRef to);
   void setContentAt(std::uint32_t dense,
                     std::span<const xanadu::PrimediaSpan> spans);
 
@@ -785,6 +1000,13 @@ private:
   std::optional<CellRef> authorshipRoot_;
   std::unordered_set<CellRef> provenanceCells_;
   std::unordered_map<std::string, DimRef> arenaDims_;
+  struct DimensionEntry {
+    std::string name;
+    DimRef dim{noCell};
+  };
+  /// Dimension-name mappings added under a mark, so release can remove only
+  /// entries introduced by the failed branch without copying the whole map.
+  std::vector<DimensionEntry> dimensionOrder_;
   /// base CellRef -> the dense slot shadowing it.
   std::unordered_map<CellRef, std::uint32_t> overlay_;
   /// The same refs in the order they were shadowed, so release() can drop the
@@ -803,17 +1025,31 @@ private:
   /// *innermost* mark and nesting is how a resolution engine uses these. Marks
   /// are assumed well nested: release() and discard() pop.
   struct Floors {
+    std::uint64_t serial{0};
     std::uint32_t cells{0};
     std::uint32_t links{0};
     std::uint32_t content{0};
   };
   std::vector<Floors> floors_;
+  std::uint64_t lastMarkSerial_{0};
+
+  /// The refusal for releasing or discarding @p m now, if any.
+  [[nodiscard]] std::optional<MarkRefusal>
+  markOrderRefusal(const Mark &m) const noexcept;
 
   // Federation storage (§5.7)
   std::vector<Space> spaces_;
+  /// Whether attaching each space is what first gave this arena its base or
+  /// store, so detaching it can hand them back.
+  struct SpaceAdoption {
+    bool base{false};
+    bool store{false};
+  };
+  std::vector<SpaceAdoption> spaceAdoptions_;
   std::vector<std::unordered_map<CellRef, CellRef>> spaceProxies_;
   std::vector<ProxyEntry> proxyOrder_;
   std::vector<CellRef> spaceStoreRefsTail_;
+  std::vector<std::optional<DimRef>> spaceStoreRefsDimensions_;
 
   std::unordered_map<CellRef, CellRef> occurrenceToCanonical_;
   std::unordered_map<CellRef, QuoteViewId> occurrenceToView_;
@@ -841,6 +1077,7 @@ private:
   const xanadu::SpanReader *defaultReader_{nullptr};
   mutable std::optional<std::size_t> workRemaining_;
   std::optional<std::size_t> scratchLimit_;
+  DimensionLookupLimits dimensionLookupLimits_{};
 };
 
 /**
@@ -881,6 +1118,12 @@ private:
  *        along any dimension is promoted -- a failed branch's cells are not
  *        reachable from an answer, which is what makes "promote the answer,
  *        not the search" a graph walk rather than a bookkeeping problem.
+ * @param extraRoots additional cells to promote as if reachable. Only cells
+ *        this arena holds (minted or shadowed) qualify; an unshadowed base
+ *        cell is skipped because expanding it would walk the base document
+ *        the walk is written to avoid. Session-mutation folding passes
+ *        shadowOrder(): a rank append sitting on a shadowed cell behind
+ *        unshadowed base records is invisible to the root walk alone.
  * @return nothing, having written nothing, when the reachable subgraph exceeds
  *         @p budget, or when @p root is not a cell of @p from.
  *
@@ -890,7 +1133,8 @@ private:
  */
 [[nodiscard]] std::optional<Promoted>
 promote(xanadu::Store &store, const xanadu::MicroversionId &parent,
-        const ArenaManifold &from, CellRef root, PromotionBudget budget = {});
+        const ArenaManifold &from, CellRef root, PromotionBudget budget = {},
+        std::span<const CellRef> extraRoots = {});
 
 /**
  * @brief Write only the overlay cells reachable from @p root into @p

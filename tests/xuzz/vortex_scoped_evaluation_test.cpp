@@ -179,11 +179,11 @@ protected:
     const auto childFrame      = frameReg;
     auto field                 = [&](std::string_view name) {
       std::vector<std::pair<std::string, CellRef>> values{
-          {"name", arena.makeCell(name)},
-          {"kind", arena.makeCell(strings ? "Str" : "Float")}};
+                          {"name", arena.makeCell(name)},
+                          {"kind", arena.makeCell(strings ? "Str" : "Float")}};
       if (strings)
         values.emplace_back("max_bytes",
-                            arena.makeScalarCell(std::int64_t{512}));
+                                            arena.makeScalarCell(std::int64_t{512}));
       return codec.record("ScopeFieldSchema", values);
     };
     auto bind = [&](CellRef reg, std::string_view target,
@@ -473,7 +473,7 @@ TEST_F(ScopedEvaluationTest, StablePrimediaSpansRetainTheirIdentity) {
   const auto mark = arena.mark();
   ScopeCodec snapshotter(core, limits, mark.scratchSize);
   auto value = snapshotter.snapshot(source, str);
-  arena.release(mark);
+  EXPECT_TRUE(arena.release(mark));
   auto copy = codec.materialize(value, str);
   ASSERT_EQ(arena.contentOf(copy).size(), 1u);
   EXPECT_EQ(arena.contentOf(copy)[0].scroll, stable.scroll);
@@ -491,7 +491,7 @@ TEST_F(ScopedEvaluationTest, PreMarkScratchKeepsItsSpanAndInnerTextSurvives) {
   ScopeCodec snapshotter(core, limits, mark.scratchSize);
   auto oldValue   = snapshotter.snapshot(old, str);
   auto innerValue = snapshotter.snapshot(inner, str);
-  arena.release(mark);
+  EXPECT_TRUE(arena.release(mark));
   auto oldCopy   = codec.materialize(oldValue, str);
   auto innerCopy = codec.materialize(innerValue, str);
   ASSERT_EQ(arena.contentOf(oldCopy).size(), 1u);
@@ -559,7 +559,7 @@ TEST_F(ScopedEvaluationTest, StorelessMixedQuotationKeepsReaderAndStableSpan) {
   str.root().limit = limits.bytes;
   ScopeCodec snapshotter(core, limits, mark.scratchSize);
   auto value = snapshotter.snapshot(source, str);
-  arena.release(mark);
+  EXPECT_TRUE(arena.release(mark));
   auto result = codec.materialize(value, str);
   EXPECT_EQ(arena.contentSpaceOf(result), space);
   ASSERT_EQ(arena.contentOf(result).size(), spans.size());
@@ -797,7 +797,7 @@ TEST_F(ScopedEvaluationTest, ScratchSpanCrossingFloorRetainsCallerPrefix) {
   ASSERT_TRUE(arena.setContent(source, std::span{&crossing, 1}));
   ScopeCodec snapshotter(core, limits, mark.scratchSize);
   auto value = snapshotter.snapshot(source, str);
-  arena.release(mark);
+  EXPECT_TRUE(arena.release(mark));
   auto result = codec.materialize(value, str);
   ASSERT_EQ(arena.contentOf(result).size(), 2u);
   EXPECT_EQ(arena.contentOf(result)[0], prefix);
@@ -1230,10 +1230,10 @@ TEST_F(ScopedEvaluationTest, NumericConstantFlagCannotLaunderDefaultZero) {
   setup();
   auto invocation       = codec.wing(invoke, DimVector::POS);
   auto descriptorFields = codec.fields(invocation[3]);
-  auto field = codec.record("ScopeFieldSchema",
-                            {{"name", arena.makeCell("x")},
-                             {"kind", arena.makeCell("Float")},
-                             {"constant", arena.makeScalarCell(true)}});
+  auto field            = codec.record("ScopeFieldSchema",
+                                       {{"name", arena.makeCell("x")},
+                                        {"kind", arena.makeCell("Float")},
+                                        {"constant", arena.makeScalarCell(true)}});
   auto resultSchema =
       codec.record("ScopeRecordSchema", {{"fields", list({field})}});
   codec.replaceRecord(invocation[3],

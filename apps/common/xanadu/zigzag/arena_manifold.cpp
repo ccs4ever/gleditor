@@ -1,8 +1,10 @@
 #include "common/xanadu/zigzag/arena_manifold.hpp"
 
 #include <algorithm>
+#include <array>
 #include <bit>
 #include <cstddef>
+#include <format>
 #include <limits>
 #include <span>
 #include <sstream>
@@ -15,6 +17,7 @@
 #include "common/xanadu/publication.hpp"
 #include "common/xanadu/scalar.hpp"
 #include "common/xanadu/store.hpp"
+#include "common/xanadu/zigzag/arena_prefix_wire.hpp"
 #include "common/xanadu/zigzag/cell_views.hpp"
 #include "common/xanadu/zigzag/dimension_registry.hpp"
 #include <gleditor/logging.hpp>
@@ -101,9 +104,21 @@ DimRef ArenaManifold::ensureDimension(const std::string_view name) {
   if (it != arenaDims_.end()) {
     return it->second;
   }
-  const auto span               = intern(name);
-  const auto dim                = makeCell(span);
-  arenaDims_[std::string(name)] = dim;
+  const auto span                   = intern(name);
+  const auto dim                    = makeCell(span);
+  const auto key                    = std::string(name);
+  const auto [insertedAt, inserted] = arenaDims_.emplace(key, dim);
+  if (!inserted) {
+    return insertedAt->second;
+  }
+  if (outstandingMarks_ > 0) {
+    try {
+      dimensionOrder_.push_back(DimensionEntry{.name = key, .dim = dim});
+    } catch (...) {
+      arenaDims_.erase(insertedAt);
+      throw;
+    }
+  }
 
   const auto dimDims = dimensionNamed("d.dims");
   const auto home    = homeCell();
@@ -261,6 +276,15 @@ ArenaManifold *ArenaManifold::projectProvenance(const xanadu::Store &store) {
   return this;
 }
 
+void expectMarkOrder(const MarkResult &result,
+                     const std::source_location where) noexcept {
+  if (!result) {
+    GLEDITOR_LOG_ERROR("zigzag.arena", "mark release refused ({}) at {}:{}",
+                       toString(result.error()), where.file_name(),
+                       where.line());
+  }
+}
+
 void expectWritten(const ArenaResult &result,
                    const std::source_location where) noexcept {
   if (!result) {
@@ -293,18 +317,21 @@ std::uint32_t ArenaManifold::attach(Space space) {
   if (space.manifold == nullptr && space.ownedManifold != nullptr) {
     space.manifold = space.ownedManifold.get();
   }
+  SpaceAdoption adoption;
   if (base_ == nullptr && space.manifold != nullptr) {
-    base_ = space.manifold;
+    base_         = space.manifold;
+    adoption.base = true;
   }
   if (store_ == nullptr && space.store != nullptr) {
-    store_ = space.store;
+    store_         = space.store;
+    adoption.store = true;
   }
   if (space.reader == nullptr && space.store != nullptr) {
     space.reader = space.store;
   }
 
-  const auto dimStores = ensureDimension("d.stores");
-  ensureDimension("d.store-refs");
+  const auto dimStores    = ensureDimension("d.stores");
+  const auto dimStoreRefs = ensureDimension("d.store-refs");
 
   if (space.storeCell && *space.storeCell == noCell) {
     throw std::invalid_argument("a space store cell cannot be noCell");
@@ -342,7 +369,9 @@ std::uint32_t ArenaManifold::attach(Space space) {
   storesRankTail_ = *space.storeCell;
 
   spaceStoreRefsTail_.push_back(*space.storeCell);
+  spaceStoreRefsDimensions_.push_back(dimStoreRefs);
   spaceProxies_.emplace_back();
+  spaceAdoptions_.push_back(adoption);
   spaces_.push_back(space);
   return id;
 }
@@ -363,6 +392,20 @@ ArenaManifold::spaceAt(const std::uint32_t id) noexcept {
   return spaces_[id - 1];
 }
 
+std::optional<DimRef>
+ArenaManifold::storeRefsDimension(const std::uint32_t space) const noexcept {
+  if (space == 0 || space > spaces_.size() ||
+      space > spaceStoreRefsDimensions_.size()) {
+    return std::nullopt;
+  }
+  const auto cachedDimension = spaceStoreRefsDimensions_[space - 1];
+  if (!cachedDimension) {
+    return std::nullopt;
+  }
+  const DimRef dimension = *cachedDimension;
+  return contains(dimension) ? std::optional<DimRef>{dimension} : std::nullopt;
+}
+
 CellRef ArenaManifold::proxyFor(const std::uint32_t space,
                                 const CellRef foreignIndex) {
   if (space == 0 || space > spaces_.size()) {
@@ -376,19 +419,129 @@ CellRef ArenaManifold::proxyFor(const std::uint32_t space,
     return it->second;
   }
 
-  const auto bits     = (static_cast<std::uint64_t>(space) << 32) |
-                        static_cast<std::uint64_t>(foreignIndex);
-  const CellRef proxy = mintSlot(xanadu::ValueKind::ExternRef, bits, {});
+  const Mark savepoint = mark();
+  try {
+    const auto chargeLookupWork = [&](const std::size_t amount) {
+      try {
+        for (std::size_t i = 0; i < amount; ++i) {
+          consumeWork();
+        }
+      } catch (const std::runtime_error &) {
+        return false;
+      }
+      return true;
+    };
+    DimensionLookupBudget lookupBudget{dimensionLookupLimits_};
+    const auto chargeProbe = [&](const Manifold &manifold,
+                                 const CellRef owner) {
+      const std::size_t amount = 1 + manifold.dimensionsOf(owner).size();
+      if (amount > lookupBudget.workRemaining || !chargeLookupWork(amount)) {
+        throw std::runtime_error(
+            "proxy collision edge probe exhausted its configured budget");
+      }
+      lookupBudget.workRemaining -= amount;
+    };
+    const auto dimStoreRefs = storeRefsDimension(space);
+    if (!dimStoreRefs) {
+      throw std::logic_error("proxy store-ref index dimension is unavailable");
+    }
+    const auto &source = spaces_[space - 1];
+    const auto sourceDimension =
+        [&](const std::uint32_t sourceId) -> std::optional<DimRef> {
+      const auto mapping =
+          checkedDimensionMapping(sourceId, *dimStoreRefs,
+                                  lookupBudget.workRemaining, chargeLookupWork);
+      if (!mapping) {
+        throw std::runtime_error(
+            mapping.error() == DimensionMappingRefusal::Ambiguous
+                ? "proxy collision lookup found ambiguous dimension mapping"
+                : "proxy collision lookup exhausted its configured budget");
+      }
+      if (mapping->has_value()) {
+        return **mapping;
+      }
+      const auto sourceSpace = spaceAt(sourceId);
+      if (!sourceSpace || !sourceSpace->manifold) {
+        return std::nullopt;
+      }
+      const auto *reader = sourceSpace->reader;
+      if (reader == nullptr) {
+        reader = sourceSpace->store != nullptr ? sourceSpace->store
+                                               : sourceSpace->manifold->store();
+      }
+      if (reader == nullptr) {
+        return std::nullopt;
+      }
+      const auto named = sourceSpace->manifold->dimensionNamedBounded(
+          "d.store-refs", *reader, lookupBudget, chargeLookupWork);
+      if (!named) {
+        throw std::runtime_error("proxy collision dimension lookup refused by "
+                                 "its configured budget");
+      }
+      return *named;
+    };
+    const auto sourceDim = sourceDimension(space);
+    if (sourceDim && source.manifold) {
+      chargeProbe(*source.manifold, foreignIndex);
+      if (source.manifold->linked(foreignIndex, *sourceDim, DimVector::POS)) {
+        throw std::logic_error(
+            "proxy store-ref append conflicts with a source-axis neighbor");
+      }
+      chargeProbe(*source.manifold, foreignIndex);
+      if (source.manifold->linked(foreignIndex, *sourceDim, DimVector::NEG)) {
+        throw std::logic_error(
+            "proxy store-ref append conflicts with a source-axis neighbor");
+      }
+    }
 
-  const auto dimStoreRefs = ensureDimension("d.store-refs");
-  CellRef tail            = spaceStoreRefsTail_[space - 1];
-  zigzag::expectWritten(link(tail, dimStoreRefs, DimVector::POS, proxy));
-  spaceStoreRefsTail_[space - 1] = proxy;
+    const CellRef tail = spaceStoreRefsTail_[space - 1];
+    if (isProxy(tail)) {
+      const auto dense = denseOf(tail);
+      const bool posShadowed =
+          dense.has_value() &&
+          proxyShadowedEdges_.contains(ShadowEdgeKey{
+              .dense = *dense, .dim = *dimStoreRefs, .dir = DimVector::POS});
+      if (!posShadowed) {
+        if (const auto origin = foreignOf(tail); origin.has_value()) {
+          const auto originSpace = spaceAt(origin->space);
+          const auto originDim   = sourceDimension(origin->space);
+          if (originSpace && originSpace->manifold && originDim) {
+            chargeProbe(*originSpace->manifold, origin->index);
+            if (originSpace->manifold->linked(origin->index, *originDim,
+                                              DimVector::POS)) {
+              throw std::logic_error(
+                  "proxy store-ref tail has a source POS neighbor");
+            }
+          }
+        }
+      }
+    }
 
-  map[foreignIndex] = proxy;
-  proxyOrder_.push_back(
-      ProxyEntry{.space = space, .foreignIndex = foreignIndex, .proxy = proxy});
-  return proxy;
+    const auto bits = (static_cast<std::uint64_t>(space) << 32) |
+                      static_cast<std::uint64_t>(foreignIndex);
+    const CellRef proxy = mintSlot(xanadu::ValueKind::ExternRef, bits, {});
+
+    appendLocalLink(tail, *dimStoreRefs, DimVector::POS, proxy);
+
+    // Record the undo key before publishing into the map. If node allocation
+    // fails, release() can erase the absent key and remove the minted slot.
+    proxyOrder_.push_back(ProxyEntry{
+        .space = space, .foreignIndex = foreignIndex, .proxy = proxy});
+    const auto [it, inserted] = map.emplace(foreignIndex, proxy);
+    if (!inserted) {
+      const CellRef existing = it->second;
+      proxyOrder_.pop_back();
+      expectMarkOrder(release(savepoint));
+      return existing;
+    }
+    spaceStoreRefsTail_[space - 1] = proxy;
+    expectMarkOrder(discard(savepoint));
+  } catch (...) {
+    expectMarkOrder(release(savepoint));
+    throw;
+  }
+  const auto found = map.find(foreignIndex);
+  return found->second;
 }
 
 std::optional<CellRef>
@@ -515,35 +668,20 @@ std::optional<DimRef> ArenaManifold::dimIn(const std::uint32_t space,
   if (space == 0 || space > spaces_.size() || dim == noCell) {
     return std::nullopt;
   }
-  for (const auto &[arenaDim, bSet] : boundDimensions_) {
-    bool matches = (arenaDim == dim);
-    if (!matches) {
-      for (const auto &member : bSet.members) {
-        if (member.dim == dim) {
-          matches = true;
-          break;
-        }
-      }
-    }
-    if (matches) {
-      for (const auto &member : bSet.members) {
-        if (member.space == space) {
-          return member.dim;
-        }
-      }
-    }
+  auto mappingWork   = std::numeric_limits<std::size_t>::max();
+  const auto mapping = checkedDimensionMapping(space, dim, mappingWork);
+  if (!mapping.has_value()) {
+    return std::nullopt;
   }
-
+  if (mapping->has_value()) {
+    return **mapping;
+  }
   const auto s = spaceAt(space);
   if (!s || !s->manifold) {
     return std::nullopt;
   }
 
   if (spaces_.size() == 1) {
-    const auto dims = s->manifold->dimensions();
-    if (std::ranges::find(dims, dim) != dims.end()) {
-      return dim;
-    }
     std::string_view name;
     for (const auto &[k, v] : arenaDims_) {
       if (v == dim) {
@@ -572,6 +710,528 @@ std::optional<DimRef> ArenaManifold::dimIn(const std::uint32_t space,
   }
 
   return std::nullopt;
+}
+
+std::expected<std::optional<DimRef>, DimensionMappingRefusal>
+ArenaManifold::checkedDimensionMapping(
+    const std::uint32_t space, const DimRef dim, std::size_t &workRemaining,
+    const std::optional<gleditor::cpp26::function_ref<bool(std::size_t)>>
+        charge) const noexcept {
+  if (space == 0 || space > spaces_.size() || dim == noCell) {
+    return std::nullopt;
+  }
+  bool fuelFailed    = false;
+  const auto refusal = [&]() {
+    return fuelFailed ? DimensionMappingRefusal::FuelLimitExceeded
+                      : DimensionMappingRefusal::WorkLimitExceeded;
+  };
+  const auto spend = [&](const std::size_t amount = 1) {
+    if (amount > workRemaining) {
+      return false;
+    }
+    if (charge) {
+      try {
+        if (!(*charge)(amount)) {
+          fuelFailed = true;
+          return false;
+        }
+      } catch (...) {
+        fuelFailed = true;
+        return false;
+      }
+    }
+    workRemaining -= amount;
+    return true;
+  };
+
+  if (!spend()) {
+    return std::unexpected{refusal()};
+  }
+  if (const auto exact = boundDimensions_.find(dim);
+      exact != boundDimensions_.end()) {
+    for (const auto &member : exact->second.members) {
+      if (!spend()) {
+        return std::unexpected{refusal()};
+      }
+      if (member.space == space) {
+        return std::optional<DimRef>{member.dim};
+      }
+    }
+    return std::nullopt;
+  }
+
+  std::optional<DimRef> alias;
+  for (const auto &[arenaDim, set] : boundDimensions_) {
+    std::ignore = arenaDim;
+    if (!spend()) {
+      return std::unexpected{refusal()};
+    }
+    bool inputMember = false;
+    std::optional<DimRef> targetMember;
+    for (const auto &member : set.members) {
+      if (!spend()) {
+        return std::unexpected{refusal()};
+      }
+      inputMember = inputMember || member.dim == dim;
+      if (member.space == space) {
+        targetMember = member.dim;
+      }
+    }
+    if (!inputMember || !targetMember) {
+      continue;
+    }
+    if (alias && *alias != *targetMember) {
+      return std::unexpected{DimensionMappingRefusal::Ambiguous};
+    }
+    alias = targetMember;
+  }
+  if (alias) {
+    return alias;
+  }
+
+  if (spaces_.size() != 1) {
+    return std::nullopt;
+  }
+  const auto source = spaceAt(space);
+  if (!source || !source->manifold) {
+    return std::nullopt;
+  }
+  const auto home = source->manifold->home();
+  const auto dims = source->manifold->dimsDimension();
+  if (!home || !dims) {
+    return std::nullopt;
+  }
+  CellRef current       = *home;
+  std::size_t remaining = source->manifold->traversalBound();
+  while (remaining-- > 0) {
+    const auto rowSize = source->manifold->dimensionsOf(current).size();
+    if (!spend(rowSize + 1)) {
+      return std::unexpected{refusal()};
+    }
+    const auto next = source->manifold->linked(current, *dims, DimVector::POS);
+    if (!next || *next == current || *next == *home) {
+      return std::nullopt;
+    }
+    if (*next == dim) {
+      return std::optional<DimRef>{dim};
+    }
+    current = *next;
+  }
+  return std::nullopt;
+}
+
+std::expected<std::vector<EffectiveLinkRow>, EffectiveLinkRefusal>
+ArenaManifold::snapshotLinks(
+    const CellRef owner, const EffectiveLinkLimits &limits,
+    const std::optional<DimensionDirectory> directory) const {
+  if (limits.maxCandidates == 0 || limits.maxLinks == 0 ||
+      limits.maxWork == 0) {
+    return std::unexpected{EffectiveLinkRefusal::LimitExceeded};
+  }
+  if (!contains(owner)) {
+    return std::unexpected{EffectiveLinkRefusal::UnknownOwner};
+  }
+  const auto foreignOwner = isProxy(owner) ? foreignOf(owner) : std::nullopt;
+
+  std::size_t workRemaining     = limits.maxWork;
+  std::size_t candidateAttempts = 0;
+  DimensionLookupBudget nameBudget{dimensionLookupLimits_};
+  std::vector<DimRef> candidates;
+  auto spend = [&](const std::size_t amount = 1) {
+    if (amount > workRemaining) {
+      return false;
+    }
+    workRemaining -= amount;
+    try {
+      for (std::size_t i = 0; i < amount; i++) {
+        consumeWork();
+      }
+    } catch (const std::runtime_error &) {
+      return false;
+    }
+    return true;
+  };
+  const auto chargeNameWork = [&](const std::size_t amount) {
+    return spend(amount);
+  };
+  const auto spendNameWork = [&](const std::size_t amount = 1) {
+    if (amount > nameBudget.workRemaining) {
+      return false;
+    }
+    if (!chargeNameWork(amount)) {
+      return false;
+    }
+    nameBudget.workRemaining -= amount;
+    return true;
+  };
+  const auto resolveName = [&](const DimRef arenaDim, const Space &sourceSpace)
+      -> std::expected<std::optional<DimRef>, DimensionLookupRefusal> {
+    std::string_view name;
+    for (const auto &[key, dim] : arenaDims_) {
+      if (!spendNameWork()) {
+        return std::unexpected{DimensionLookupRefusal::FuelLimitExceeded};
+      }
+      if (dim == arenaDim) {
+        name = key;
+        break;
+      }
+    }
+    std::string extractedName;
+    if (name.empty()) {
+      auto text = boundedTextOf(arenaDim, nameBudget, chargeNameWork);
+      if (!text) {
+        return std::unexpected{text.error()};
+      }
+      extractedName = std::move(*text);
+      name          = extractedName;
+    }
+    if (name.empty()) {
+      return std::optional<DimRef>{};
+    }
+    const xanadu::SpanReader *reader = sourceSpace.reader;
+    if (reader == nullptr) {
+      reader = sourceSpace.store != nullptr ? sourceSpace.store
+                                            : sourceSpace.manifold->store();
+    }
+    if (reader == nullptr) {
+      return std::optional<DimRef>{};
+    }
+    return sourceSpace.manifold->dimensionNamedBounded(
+        name, *reader, nameBudget, chargeNameWork);
+  };
+  auto addCandidate = [&](const DimRef dim) {
+    if (dim == noCell) {
+      return true;
+    }
+    if (candidateAttempts >= limits.maxCandidates || !spend()) {
+      return false;
+    }
+    candidateAttempts++;
+    for (const DimRef current : candidates) {
+      if (!spend()) {
+        return false;
+      }
+      if (current == dim) {
+        return true;
+      }
+    }
+    candidates.push_back(dim);
+    return true;
+  };
+
+  // Manifold::dimensions() fills a cache by walking the whole rank. Walk its
+  // public rank endpoints directly so the caller's limits apply before any
+  // candidate vector grows.
+  if (base_ != nullptr) {
+    const auto home = base_->home();
+    const auto dims = base_->dimsDimension();
+    if (home && dims) {
+      CellRef current       = *home;
+      std::size_t remaining = base_->traversalBound();
+      while (remaining-- > 0) {
+        const auto rowSize = base_->dimensionsOf(current).size();
+        if (!spend(rowSize + 1)) {
+          return std::unexpected{EffectiveLinkRefusal::LimitExceeded};
+        }
+        const auto next = base_->linked(current, *dims, DimVector::POS);
+        if (!next || *next == current || *next == *home) {
+          break;
+        }
+        if (!addCandidate(*next)) {
+          return std::unexpected{EffectiveLinkRefusal::LimitExceeded};
+        }
+        current = *next;
+      }
+    }
+  }
+  if (foreignOwner && directory) {
+    const CellRef head = directory->head;
+    if (head == noCell || directory->axis == noCell || !contains(head) ||
+        !contains(directory->axis) || isProxy(head) ||
+        isQuoteOccurrence(head) || isProxy(directory->axis) ||
+        isQuoteOccurrence(directory->axis)) {
+      return std::unexpected{EffectiveLinkRefusal::InvalidDimensionDirectory};
+    }
+    CellRef current = head;
+    while (true) {
+      if (!contains(current) || isProxy(current) ||
+          isQuoteOccurrence(current)) {
+        return std::unexpected{EffectiveLinkRefusal::InvalidDimensionDirectory};
+      }
+      if (!addCandidate(current)) {
+        return std::unexpected{EffectiveLinkRefusal::LimitExceeded};
+      }
+      const auto directoryRows = dimensionsOf(current);
+      if (!spend(1 + directoryRows.size())) {
+        return std::unexpected{EffectiveLinkRefusal::LimitExceeded};
+      }
+      std::optional<CellRef> next;
+      bool axisRowFound = false;
+      for (const auto &edge : directoryRows) {
+        if (edge.dim != directory->axis) {
+          continue;
+        }
+        if (axisRowFound) {
+          return std::unexpected{
+              EffectiveLinkRefusal::InvalidDimensionDirectory};
+        }
+        axisRowFound = true;
+        if (edge.pos != noCell) {
+          next = edge.pos;
+        }
+      }
+      if (!next || *next == current || *next == head) {
+        break;
+      }
+      current = *next;
+    }
+  }
+  for (const auto &[name, dim] : arenaDims_) {
+    std::ignore = name;
+    if (!spend()) {
+      return std::unexpected{EffectiveLinkRefusal::LimitExceeded};
+    }
+    if (contains(dim) && !addCandidate(dim)) {
+      return std::unexpected{EffectiveLinkRefusal::LimitExceeded};
+    }
+  }
+  for (const auto &[dim, set] : boundDimensions_) {
+    std::ignore = set;
+    if (!spend()) {
+      return std::unexpected{EffectiveLinkRefusal::LimitExceeded};
+    }
+    if (contains(dim) && !addCandidate(dim)) {
+      return std::unexpected{EffectiveLinkRefusal::LimitExceeded};
+    }
+  }
+  for (const auto &[arenaDim, set] : boundDimensions_) {
+    std::ignore = arenaDim;
+    for (const auto &member : set.members) {
+      if (!spend()) {
+        return std::unexpected{EffectiveLinkRefusal::LimitExceeded};
+      }
+      if (contains(member.dim) && !addCandidate(member.dim)) {
+        return std::unexpected{EffectiveLinkRefusal::LimitExceeded};
+      }
+    }
+  }
+
+  std::span<const DimLink> ownerRows;
+  if (const auto dense = denseOf(owner); dense.has_value()) {
+    const auto &slot = slots_[*dense];
+    ownerRows        = std::span<const DimLink>{links_.data() + slot.linkOffset,
+                                                slot.linkCount};
+  } else if (base_ != nullptr) {
+    ownerRows = base_->dimensionsOf(owner);
+  }
+  for (const auto &edge : ownerRows) {
+    if (!spend()) {
+      return std::unexpected{EffectiveLinkRefusal::LimitExceeded};
+    }
+    if (!contains(edge.dim)) {
+      return std::unexpected{EffectiveLinkRefusal::UnmappedDimension};
+    }
+    if (!addCandidate(edge.dim)) {
+      return std::unexpected{EffectiveLinkRefusal::LimitExceeded};
+    }
+  }
+
+  // A deterministic row order is part of the snapshot. Insertion sort keeps
+  // its comparison work visible to the same budget and needs no second buffer.
+  for (std::size_t i = 1; i < candidates.size(); i++) {
+    const DimRef value = candidates[i];
+    std::size_t at     = i;
+    while (at > 0) {
+      if (!spend()) {
+        return std::unexpected{EffectiveLinkRefusal::LimitExceeded};
+      }
+      if (candidates[at - 1] <= value) {
+        break;
+      }
+      candidates[at] = candidates[at - 1];
+      at--;
+    }
+    candidates[at] = value;
+  }
+
+  const Space *foreignSpace = nullptr;
+  if (isProxy(owner)) {
+    if (!foreignOwner) {
+      return std::unexpected{EffectiveLinkRefusal::UnknownOwner};
+    }
+    const auto attached = spaceAt(foreignOwner->space);
+    if (!attached || !attached->manifold) {
+      return std::unexpected{EffectiveLinkRefusal::UnknownOwner};
+    }
+    foreignSpace = &*attached;
+  }
+
+  std::vector<EffectiveLinkRow> rows;
+  rows.reserve(candidates.size());
+  std::vector<std::optional<DimRef>> sourceDims(candidates.size());
+  std::vector<bool> posShadowedRows(candidates.size());
+  std::vector<bool> negShadowedRows(candidates.size());
+  std::size_t linkedCount = 0;
+  auto accountLink        = [&](std::optional<EffectiveLinkNeighbor> &side,
+                         const std::optional<CellRef> neighbor) {
+    if (!neighbor) {
+      return true;
+    }
+    if (linkedCount >= limits.maxLinks) {
+      return false;
+    }
+    linkedCount++;
+    side = EffectiveLinkNeighbor{*neighbor};
+    return true;
+  };
+
+  if (foreignOwner) {
+    const auto dense = denseOf(owner);
+    for (std::size_t i = 0; i < candidates.size(); i++) {
+      const DimRef dim = candidates[i];
+      if (!spend(2)) {
+        return std::unexpected{EffectiveLinkRefusal::LimitExceeded};
+      }
+      posShadowedRows[i] =
+          dense.has_value() &&
+          proxyShadowedEdges_.contains(ShadowEdgeKey{
+              .dense = *dense, .dim = dim, .dir = DimVector::POS});
+      negShadowedRows[i] =
+          dense.has_value() &&
+          proxyShadowedEdges_.contains(ShadowEdgeKey{
+              .dense = *dense, .dim = dim, .dir = DimVector::NEG});
+      std::size_t mappingWork = workRemaining;
+      const auto mapped =
+          checkedDimensionMapping(foreignOwner->space, dim, mappingWork);
+      const std::size_t usedWork = workRemaining - mappingWork;
+      if (!spend(usedWork)) {
+        return std::unexpected{EffectiveLinkRefusal::LimitExceeded};
+      }
+      if (!mapped.has_value()) {
+        return std::unexpected{mapped.error() ==
+                                       DimensionMappingRefusal::Ambiguous
+                                   ? EffectiveLinkRefusal::AmbiguousDimension
+                                   : EffectiveLinkRefusal::LimitExceeded};
+      }
+      sourceDims[i] = *mapped;
+      if (!sourceDims[i] && spaces_.size() == 1) {
+        const auto named = resolveName(dim, *foreignSpace);
+        if (!named) {
+          return std::unexpected{EffectiveLinkRefusal::LimitExceeded};
+        }
+        sourceDims[i] = *named;
+      }
+    }
+  }
+
+  for (std::size_t i = 0; i < candidates.size(); i++) {
+    const DimRef dim = candidates[i];
+    EffectiveLinkRow row{.dim = dim};
+    std::optional<DimLink> local;
+    for (const auto &edge : ownerRows) {
+      if (!spend()) {
+        return std::unexpected{EffectiveLinkRefusal::LimitExceeded};
+      }
+      if (edge.dim == dim) {
+        local = edge;
+        break;
+      }
+    }
+    if (!foreignOwner) {
+      if (local.has_value()) {
+        if (!spend(2)) {
+          return std::unexpected{EffectiveLinkRefusal::LimitExceeded};
+        }
+        if (!accountLink(row.pos, local->neighbor(DimVector::POS)) ||
+            !accountLink(row.neg, local->neighbor(DimVector::NEG))) {
+          return std::unexpected{EffectiveLinkRefusal::LimitExceeded};
+        }
+      }
+      rows.push_back(std::move(row));
+      continue;
+    }
+
+    const bool posShadowed = posShadowedRows[i];
+    const bool negShadowed = negShadowedRows[i];
+    if (posShadowed &&
+        !accountLink(row.pos,
+                     local ? local->neighbor(DimVector::POS) : std::nullopt)) {
+      return std::unexpected{EffectiveLinkRefusal::LimitExceeded};
+    }
+    if (negShadowed &&
+        !accountLink(row.neg,
+                     local ? local->neighbor(DimVector::NEG) : std::nullopt)) {
+      return std::unexpected{EffectiveLinkRefusal::LimitExceeded};
+    }
+
+    if (sourceDims[i].has_value()) {
+      const auto sourceRows =
+          foreignSpace->manifold->dimensionsOf(foreignOwner->index);
+      if (!spend(sourceRows.size())) {
+        return std::unexpected{EffectiveLinkRefusal::LimitExceeded};
+      }
+      for (const auto &edge : sourceRows) {
+        if (edge.dim != *sourceDims[i]) {
+          continue;
+        }
+        if (!posShadowed && edge.pos != noCell) {
+          if (linkedCount >= limits.maxLinks) {
+            return std::unexpected{EffectiveLinkRefusal::LimitExceeded};
+          }
+          row.pos = EffectiveLinkNeighbor{
+              ForeignRef{.space = foreignOwner->space, .index = edge.pos}};
+          linkedCount++;
+        }
+        if (!negShadowed && edge.neg != noCell) {
+          if (linkedCount >= limits.maxLinks) {
+            return std::unexpected{EffectiveLinkRefusal::LimitExceeded};
+          }
+          row.neg = EffectiveLinkNeighbor{
+              ForeignRef{.space = foreignOwner->space, .index = edge.neg}};
+          linkedCount++;
+        }
+        break;
+      }
+    }
+    rows.push_back(std::move(row));
+  }
+
+  // Every nonempty source CSR axis must be represented by at least one
+  // effective row; otherwise the snapshot would silently omit a foreign edge.
+  if (foreignOwner) {
+    const auto sourceRows =
+        foreignSpace->manifold->dimensionsOf(foreignOwner->index);
+    if (!spend(sourceRows.size())) {
+      return std::unexpected{EffectiveLinkRefusal::LimitExceeded};
+    }
+    for (const auto &edge : sourceRows) {
+      if (edge.pos == noCell && edge.neg == noCell) {
+        continue;
+      }
+      bool represented = false;
+      for (std::size_t i = 0; i < candidates.size(); i++) {
+        if (!spend()) {
+          return std::unexpected{EffectiveLinkRefusal::LimitExceeded};
+        }
+        if (sourceDims[i] && *sourceDims[i] == edge.dim) {
+          represented = true;
+          break;
+        }
+      }
+      if (!represented) {
+        return std::unexpected{
+            spaces_.size() == 1 ? EffectiveLinkRefusal::NameResolutionRequired
+                                : EffectiveLinkRefusal::UnmappedDimension};
+      }
+    }
+  }
+  if (!spend(rows.size())) {
+    return std::unexpected{EffectiveLinkRefusal::LimitExceeded};
+  }
+  std::erase_if(rows, [](const EffectiveLinkRow &row) {
+    return !row.pos.has_value() && !row.neg.has_value();
+  });
+  return rows;
 }
 
 std::optional<DimRef>
@@ -868,15 +1528,115 @@ void ArenaManifold::setOneSide(const std::uint32_t dense, const DimRef dim,
   trail(dense);
   if (isProxy(refOf(dense))) {
     const ShadowEdgeKey key{.dense = dense, .dim = dim, .dir = dir};
-    if (proxyShadowedEdges_.insert(key).second) {
+    if (!proxyShadowedEdges_.contains(key)) {
       proxyShadowedEdgeOrder_.push_back(key);
+      try {
+        proxyShadowedEdges_.insert(key);
+      } catch (...) {
+        proxyShadowedEdgeOrder_.pop_back();
+        throw;
+      }
     }
   }
   DimLink *const edge = linkFor(dense, dim);
   if (nullptr == edge) {
-    return;
+    throw std::length_error(
+        "arena cell link run exceeds CellSlot::linkCount limit " +
+        std::to_string(maxCellLinkRunCount));
   }
   edge->encodedNeighbor(dir) = to;
+}
+
+void ArenaManifold::appendLocalLink(const CellRef from, const DimRef dim,
+                                    const DimVector dir, const CellRef to) {
+  const auto fromOld = localLink(from, dim);
+  const auto toOld   = localLink(to, dim);
+  const auto displacedFrom =
+      fromOld.has_value() ? fromOld->neighbor(dir) : std::nullopt;
+  const auto displacedTo =
+      toOld.has_value() ? toOld->neighbor(-dir) : std::nullopt;
+
+  std::array<SideWrite, 4> writes{};
+  std::size_t writeCount = 0;
+  auto add               = [&](const CellRef cell, const DimVector side,
+                 const std::optional<CellRef> neighbor) {
+    writes[writeCount++] =
+        SideWrite{.cell = cell, .dir = side, .neighbor = neighbor};
+  };
+
+  if (displacedFrom && displacedFrom != to) {
+    add(*displacedFrom, -dir, std::nullopt);
+  }
+  if (displacedTo && displacedTo != from) {
+    add(*displacedTo, dir, std::nullopt);
+  }
+  add(to, -dir, from);
+  add(from, dir, to);
+
+  applyLinkWrites(dim, std::span{writes}.first(writeCount));
+}
+
+std::optional<DimLink> ArenaManifold::localLink(const CellRef cell,
+                                                const DimRef dim) const {
+  if (const auto dense = denseOf(cell); dense.has_value()) {
+    const auto &slot = slots_[*dense];
+    for (std::uint16_t i = 0; i < slot.linkCount; i++) {
+      const auto &edge = links_[static_cast<std::size_t>(slot.linkOffset) + i];
+      if (edge.dim == dim) {
+        return edge;
+      }
+    }
+    return std::nullopt;
+  }
+  if (base_ != nullptr && base_->contains(cell)) {
+    for (const auto &edge : base_->dimensionsOf(cell)) {
+      if (edge.dim == dim) {
+        return edge;
+      }
+    }
+  }
+  return std::nullopt;
+}
+
+void ArenaManifold::applyLinkWrites(const DimRef dim,
+                                    const std::span<const SideWrite> writes) {
+  std::array<std::uint32_t, 4> denseRows{};
+  if (writes.size() > denseRows.size()) {
+    throw std::logic_error("arena link write plan exceeds four sides");
+  }
+
+  // Capacity is checked against the current owner before shadow() can create
+  // a COW slot, so a full base row leaves the overlay unchanged on refusal.
+  for (std::size_t i = 0; i < writes.size(); i++) {
+    const auto &write     = writes[i];
+    std::size_t linkCount = 0;
+    if (const auto dense = denseOf(write.cell); dense.has_value()) {
+      linkCount = slots_[*dense].linkCount;
+    } else if (base_ != nullptr && base_->contains(write.cell)) {
+      linkCount = base_->dimensionsOf(write.cell).size();
+    } else {
+      throw std::logic_error("arena link write plan names an unknown cell");
+    }
+    if (!localLink(write.cell, dim).has_value() &&
+        linkCount >= maxCellLinkRunCount) {
+      throw std::length_error(
+          "arena cell link run exceeds CellSlot::linkCount limit " +
+          std::to_string(maxCellLinkRunCount));
+    }
+  }
+
+  for (std::size_t i = 0; i < writes.size(); i++) {
+    const auto dense = shadow(writes[i].cell);
+    if (!dense.has_value()) {
+      throw std::logic_error("arena link write cell could not be shadowed");
+    }
+    denseRows[i] = *dense;
+  }
+
+  for (std::size_t i = 0; i < writes.size(); i++) {
+    const auto &write = writes[i];
+    setOneSide(denseRows[i], dim, write.dir, write.neighbor.value_or(noCell));
+  }
 }
 
 OptionalCell ArenaManifold::linked(const CellRef from, const DimRef dim,
@@ -1172,6 +1932,58 @@ std::string ArenaManifold::textOf(const CellRef ref,
   return out;
 }
 
+std::expected<std::string, DimensionLookupRefusal> ArenaManifold::boundedTextOf(
+    const CellRef ref, DimensionLookupBudget &budget,
+    const std::optional<gleditor::cpp26::function_ref<bool(std::size_t)>>
+        charge) const {
+  const xanadu::SpanReader *reader = defaultReader_;
+  CellRef target                   = ref;
+  bool directSourceRead            = false;
+  if (isQuoteOccurrence(ref)) {
+    target = canonicalProxyOf(ref).value();
+  }
+  if (isProxy(target)) {
+    const auto foreign = foreignOf(target);
+    if (foreign) {
+      if (const auto s = spaceAt(foreign->space)) {
+        if (s->reader != nullptr) {
+          reader = s->reader;
+        } else if (s->store != nullptr) {
+          reader = s->store;
+        }
+        directSourceRead = s->manifold != nullptr && reader != nullptr;
+      }
+    }
+  }
+  if (!directSourceRead) {
+    if (const auto quoted = quoteSpace_.find(target);
+        quoteSpace_.end() != quoted) {
+      if (const auto s = spaceAt(quoted->second)) {
+        if (s->reader != nullptr) {
+          reader = s->reader;
+        } else if (s->store != nullptr) {
+          reader = s->store;
+        }
+      }
+    }
+  }
+  if (reader == nullptr) {
+    reader = store_ != nullptr ? store_
+                               : (base_ != nullptr ? base_->store() : nullptr);
+  }
+
+  const auto spans = contentOf(ref);
+  return readDimensionTextBounded(
+      spans, budget,
+      [&](const xanadu::PrimediaSpan &span) {
+        if (!directSourceRead && span.scroll == xanadu::scratchScroll) {
+          return std::string{scratchTextOf(span)};
+        }
+        return reader != nullptr ? reader->read(span) : std::string{};
+      },
+      charge);
+}
+
 xanadu::PrimediaSpan ArenaManifold::intern(const std::string_view text) {
   consumeWork();
   if (scratchLimit_ && (scratch_.size() > *scratchLimit_ ||
@@ -1186,6 +1998,9 @@ xanadu::PrimediaSpan ArenaManifold::intern(const std::string_view text) {
 CellRef
 ArenaManifold::mintSlot(const xanadu::ValueKind kind, const std::uint64_t bits,
                         const std::span<const xanadu::PrimediaSpan> content) {
+  if (content.size() > maxCellContentSpanCount) {
+    throw std::length_error("ArenaManifold content run exceeds CellSlot");
+  }
   consumeWork();
   if (slots_.size() >= allocationLimit_) {
     throw std::runtime_error(
@@ -1300,6 +2115,10 @@ CellRef ArenaManifold::makeScalarCell(const std::int64_t value) {
 void ArenaManifold::setContentAt(
     const std::uint32_t dense,
     const std::span<const xanadu::PrimediaSpan> spans) {
+  if (spans.size() > maxCellContentSpanCount) {
+    throw std::length_error("ArenaManifold content run exceeds CellSlot");
+  }
+
   auto &cell = slots_[dense];
   liveContent_ -= cell.spanCount;
 
@@ -1328,6 +2147,13 @@ void ArenaManifold::setContentAt(
 ArenaResult
 ArenaManifold::setContent(const CellRef cell,
                           const std::span<const xanadu::PrimediaSpan> spans) {
+  if (!contains(cell)) {
+    return std::unexpected{ArenaRefusal::UnknownCell};
+  }
+  if (spans.size() > maxCellContentSpanCount) {
+    return std::unexpected{ArenaRefusal::ContentRunTooLong};
+  }
+
   const auto dense = shadow(cell);
   if (!dense.has_value()) {
     return std::unexpected{ArenaRefusal::UnknownCell};
@@ -1353,9 +2179,8 @@ ArenaResult ArenaManifold::setValueBits(const CellRef cell,
 ArenaResult ArenaManifold::link(const CellRef from, const DimRef dim,
                                 const DimVector dir,
                                 const std::optional<CellRef> to) {
-  // The dimension and the far end are only *read* here, so they are resolved
-  // rather than shadowed -- a link to a base cell shadows that cell because
-  // its reciprocal end changes, which is what the second shadow() below is.
+  // Resolve visible occupants first, then preflight every affected row before
+  // applyLinkWrites() creates any copy-on-write shadows.
   if (!contains(from)) {
     return std::unexpected{ArenaRefusal::UnknownCell};
   }
@@ -1366,46 +2191,76 @@ ArenaResult ArenaManifold::link(const CellRef from, const DimRef dim,
   if (to.has_value() && !contains(*to)) {
     return std::unexpected{ArenaRefusal::UnknownTarget};
   }
-  const auto dense = shadow(from);
-  if (!dense.has_value()) {
-    return std::unexpected{ArenaRefusal::UnknownCell};
-  }
-  const auto target = to.has_value() ? shadow(*to) : std::nullopt;
+  const auto needsForeignResolution = [&](const CellRef ref,
+                                          const DimVector side) {
+    const auto dense = denseOf(ref);
+    return dense.has_value() && isProxy(ref) &&
+           !proxyShadowedEdges_.contains(
+               ShadowEdgeKey{.dense = *dense, .dim = dim, .dir = side});
+  };
+  const auto visibleFrom = linked(from, dim, dir);
+  const auto visibleTo = to.has_value() ? linked(*to, dim, -dir) : std::nullopt;
+  const bool needsSavepoint =
+      needsForeignResolution(from, dir) ||
+      (to.has_value() && needsForeignResolution(*to, -dir)) ||
+      (visibleFrom.has_value() && needsForeignResolution(*visibleFrom, -dir)) ||
+      (visibleTo.has_value() && needsForeignResolution(*visibleTo, dir));
+  const std::optional<Mark> savepoint =
+      needsSavepoint ? std::optional<Mark>{mark()} : std::nullopt;
 
-  const auto d = *dense;
-  // Both sides read out before anything is touched: linkFor() can grow a run,
-  // and growing a run can move every DimLink in the arena.
-  std::optional<CellRef> displacedUs;
-  std::optional<CellRef> displacedIt;
-  if (const DimLink *const mine = existingLink(d, dim); nullptr != mine) {
-    displacedUs = mine->neighbor(dir);
-  }
-  if (target.has_value()) {
-    if (const DimLink *const theirs = existingLink(*target, dim);
-        nullptr != theirs) {
-      displacedIt = theirs->neighbor(-dir);
+  try {
+    // Resolve visible old occupants before shadowing or writing. A proxy may
+    // inherit either end from its foreign manifold, and linkedMinting gives
+    // that occupant its canonical arena identity.
+    const auto displacedUs = linkedMinting(from, dim, dir);
+    const auto displacedIt =
+        to.has_value() ? linkedMinting(*to, dim, -dir) : std::nullopt;
+
+    if (displacedUs && displacedUs != toCell) {
+      const auto inverse = linkedMinting(*displacedUs, dim, -dir);
+      if (inverse != from) {
+        throw std::logic_error("arena link has a mismatched visible inverse");
+      }
     }
+    if (to.has_value() && displacedIt && displacedIt != from) {
+      const auto inverse = linkedMinting(*displacedIt, dim, dir);
+      if (inverse != *to) {
+        throw std::logic_error("arena link has a mismatched visible inverse");
+      }
+    }
+
+    std::array<SideWrite, 4> writes{};
+    std::size_t writeCount = 0;
+    auto add               = [&](const CellRef cell, const DimVector side,
+                   const std::optional<CellRef> neighbor) {
+      writes[writeCount++] =
+          SideWrite{.cell = cell, .dir = side, .neighbor = neighbor};
+    };
+
+    // A link is one edge two cells share, so setting it breaks whatever each
+    // end held. Plan all clears before either new reciprocal end is written.
+    if (displacedUs && displacedUs != toCell) {
+      add(*displacedUs, -dir, std::nullopt);
+    }
+    if (displacedIt && displacedIt != from) {
+      add(*displacedIt, dir, std::nullopt);
+    }
+    if (to.has_value()) {
+      writes[writeCount++] =
+          SideWrite{.cell = *to, .dir = -dir, .neighbor = from};
+    }
+    writes[writeCount++] = SideWrite{.cell = from, .dir = dir, .neighbor = to};
+    applyLinkWrites(dim, std::span{writes}.first(writeCount));
+  } catch (...) {
+    if (savepoint.has_value()) {
+      expectMarkOrder(release(*savepoint));
+    }
+    throw;
   }
 
-  // A link is one edge two cells share, so setting it breaks whatever each end
-  // held: the invariant is linked(a, d, dir) == b exactly when
-  // linked(b, d, -dir) == a. Maintained rather than derived, same as Manifold.
-  // shadow(), not denseOf(): a displaced occupant may still be living in the
-  // base, and clearing its end of the edge is a write like any other.
-  if (displacedUs && displacedUs != toCell) {
-    if (const auto other = shadow(*displacedUs); other.has_value()) {
-      setOneSide(*other, dim, -dir, noCell);
-    }
+  if (savepoint.has_value()) {
+    expectMarkOrder(discard(*savepoint));
   }
-  if (displacedIt && displacedIt != from) {
-    if (const auto other = shadow(*displacedIt); other.has_value()) {
-      setOneSide(*other, dim, dir, noCell);
-    }
-  }
-  if (target.has_value()) {
-    setOneSide(*target, dim, -dir, from);
-  }
-  setOneSide(d, dim, dir, toCell);
   return this;
 }
 
@@ -1547,11 +2402,12 @@ void ArenaManifold::trail(const std::uint32_t dense) {
   }
 
   auto &cell = slots_[dense];
-  // Already copied out under this mark -- both runs sit above the floor, so
-  // every write to them is already in territory release() truncates. Exact
-  // rather than a heuristic, and it is what keeps one trail entry per old cell
-  // per choice point instead of one per write.
-  if (cell.linkOffset >= floor.links && cell.spanOffset >= floor.content) {
+  // Already copied out under this mark -- a nonempty run above the floor is
+  // reclaimed by truncation, and its header already has an undo entry. Empty
+  // runs can sit exactly at both floors without any copy, so they still need a
+  // saved header (notably for scalar value bits).
+  if ((cell.linkCount > 0 || cell.spanCount > 0) &&
+      cell.linkOffset >= floor.links && cell.spanOffset >= floor.content) {
     return;
   }
 
@@ -1600,8 +2456,8 @@ void ArenaManifold::trail(const std::uint32_t dense) {
   }
 }
 
-Mark ArenaManifold::mark() noexcept {
-  const Mark taken{
+Mark ArenaManifold::mark() {
+  Mark taken{
       .cellCount   = static_cast<std::uint32_t>(slots_.size()),
       .linkSize    = static_cast<std::uint32_t>(links_.size()),
       .contentSize = static_cast<std::uint32_t>(content_.size()),
@@ -1616,18 +2472,49 @@ Mark ArenaManifold::mark() noexcept {
       .proxyShadowedEdgeCount =
           static_cast<std::uint32_t>(proxyShadowedEdgeOrder_.size()),
       .quoteSpaceCount = static_cast<std::uint32_t>(quoteSpaceOrder_.size()),
+      .dimensionCount  = static_cast<std::uint32_t>(dimensionOrder_.size()),
+      .spaceCount      = static_cast<std::uint32_t>(spaces_.size()),
   };
-  floors_.push_back(Floors{.cells   = taken.cellCount,
+  taken.serial = ++lastMarkSerial_;
+  floors_.push_back(Floors{.serial  = taken.serial,
+                           .cells   = taken.cellCount,
                            .links   = taken.linkSize,
                            .content = taken.contentSize});
   outstandingMarks_++;
   return taken;
 }
 
-ArenaManifold *ArenaManifold::discard(const Mark &m) noexcept {
-  std::ignore = m;
-  if (0 == outstandingMarks_) {
-    return this;
+std::optional<MarkRefusal>
+ArenaManifold::markOrderRefusal(const Mark &m) const noexcept {
+  const std::optional<std::uint64_t> innermost =
+      floors_.empty() ? std::nullopt
+                      : std::optional<std::uint64_t>{floors_.back().serial};
+  if (innermost == m.serial) {
+    return std::nullopt;
+  }
+  const bool live = std::ranges::any_of(
+      floors_, [&](const Floors &f) { return f.serial == m.serial; });
+  return MarkRefusal{.reason = live ? MarkRefusal::Reason::LaterMarkOutstanding
+                                    : MarkRefusal::Reason::NotOutstanding,
+                     .requested   = m.serial,
+                     .outstanding = innermost};
+}
+
+std::string toString(const MarkRefusal &refusal) {
+  const std::string outstanding =
+      refusal.outstanding ? std::to_string(*refusal.outstanding) : "none";
+  return std::format(
+      "mark {} cannot be released: {} (innermost outstanding mark: {})",
+      refusal.requested,
+      refusal.reason == MarkRefusal::Reason::LaterMarkOutstanding
+          ? "a later mark is still outstanding"
+          : "it is not outstanding",
+      outstanding);
+}
+
+MarkResult ArenaManifold::discard(const Mark &m) noexcept {
+  if (const auto refusal = markOrderRefusal(m)) {
+    return std::unexpected{*refusal};
   }
   outstandingMarks_--;
   floors_.pop_back();
@@ -1636,11 +2523,24 @@ ArenaManifold *ArenaManifold::discard(const Mark &m) noexcept {
   // not retain an ever-growing trail.
   if (0 == outstandingMarks_) {
     trail_.clear();
+    dimensionOrder_.clear();
   }
   return this;
 }
 
-ArenaManifold *ArenaManifold::release(const Mark &m) noexcept {
+MarkResult ArenaManifold::release(const Mark &m) noexcept {
+  if (const auto refusal = markOrderRefusal(m)) {
+    return std::unexpected{*refusal};
+  }
+  for (std::size_t i = dimensionOrder_.size(); i > m.dimensionCount; i--) {
+    const auto &entry = dimensionOrder_[i - 1];
+    const auto found  = arenaDims_.find(entry.name);
+    if (found != arenaDims_.end() && found->second == entry.dim) {
+      arenaDims_.erase(found);
+    }
+  }
+  dimensionOrder_.resize(m.dimensionCount);
+
   for (std::size_t i = quoteSpaceOrder_.size(); i > m.quoteSpaceCount; i--) {
     quoteSpace_.erase(quoteSpaceOrder_[i - 1]);
   }
@@ -1681,6 +2581,43 @@ ArenaManifold *ArenaManifold::release(const Mark &m) noexcept {
   }
   proxyOrder_.resize(m.proxyCount);
 
+  // Detach the spaces attached under the mark, newest first, now that their
+  // proxies are gone. Their store cells and rank links are cell and link
+  // writes, undone below with everything else; what is left to hand back is
+  // the base and store an attach may have adopted and the stores-rank tail.
+  for (std::size_t i = spaces_.size(); i > m.spaceCount; i--) {
+    const auto &adoption = spaceAdoptions_[i - 1];
+    if (adoption.base) base_ = nullptr;
+    if (adoption.store) store_ = nullptr;
+  }
+  if (spaces_.size() > m.spaceCount) {
+    const auto keep = static_cast<std::ptrdiff_t>(m.spaceCount);
+    spaces_.erase(spaces_.begin() + keep, spaces_.end());
+    spaceAdoptions_.erase(spaceAdoptions_.begin() + keep,
+                          spaceAdoptions_.end());
+    spaceProxies_.erase(spaceProxies_.begin() + keep, spaceProxies_.end());
+    spaceStoreRefsTail_.erase(spaceStoreRefsTail_.begin() + keep,
+                              spaceStoreRefsTail_.end());
+    spaceStoreRefsDimensions_.erase(spaceStoreRefsDimensions_.begin() + keep,
+                                    spaceStoreRefsDimensions_.end());
+    // Dimension bindings that named a detached space would dangle.
+    for (auto it = boundDimensions_.begin(); it != boundDimensions_.end();) {
+      auto &members     = it->second.members;
+      const bool before = !members.empty();
+      std::erase_if(members, [&](const BoundDimensionMember &b) {
+        return b.space > m.spaceCount;
+      });
+      // Only a set this sweep emptied goes; one that was empty before is not
+      // this mark's to undo.
+      it = before && members.empty() ? boundDimensions_.erase(it)
+                                     : std::next(it);
+    }
+    if (spaces_.empty())
+      storesRankTail_.reset();
+    else
+      storesRankTail_ = spaces_.back().storeCell;
+  }
+
   // Reverse, so that a cell written more than once under this mark ends up
   // holding the value it had when the mark was taken rather than the one it
   // held in between. Duplicates in the trail are what make this necessary and
@@ -1706,11 +2643,21 @@ ArenaManifold *ArenaManifold::release(const Mark &m) noexcept {
   liveLinks_   = m.liveLinks;
   liveContent_ = m.liveContent;
 
-  const auto dimStoreRefs = dimensionNamed("d.store-refs");
-  if (dimStoreRefs) {
-    for (std::size_t s = 0; s < spaces_.size(); ++s) {
-      CellRef cur = *spaces_[s].storeCell;
-      while (cur != noCell) {
+  for (auto &dimension : spaceStoreRefsDimensions_) {
+    if (dimension && isEphemeral(*dimension) && !contains(*dimension)) {
+      dimension.reset();
+    }
+  }
+
+  for (std::size_t s = 0; s < spaces_.size(); ++s) {
+    const auto dimStoreRefs =
+        s < std::numeric_limits<std::uint32_t>::max()
+            ? storeRefsDimension(static_cast<std::uint32_t>(s + 1))
+            : std::nullopt;
+    if (dimStoreRefs.has_value()) {
+      CellRef cur       = *spaces_[s].storeCell;
+      std::size_t limit = traversalBound();
+      while (cur != noCell && limit-- > 0) {
         const auto nxt = linked(cur, *dimStoreRefs, DimVector::POS);
         if (!nxt) {
           break;
@@ -1720,12 +2667,17 @@ ArenaManifold *ArenaManifold::release(const Mark &m) noexcept {
       if (s < spaceStoreRefsTail_.size()) {
         spaceStoreRefsTail_[s] = cur;
       }
+    } else if (s < spaceStoreRefsTail_.size() && spaces_[s].storeCell) {
+      spaceStoreRefsTail_[s] = *spaces_[s].storeCell;
     }
   }
 
   if (outstandingMarks_ > 0) {
     outstandingMarks_--;
     floors_.pop_back();
+    if (outstandingMarks_ == 0) {
+      dimensionOrder_.clear();
+    }
   }
   return this;
 }
@@ -1877,7 +2829,8 @@ mintRenderedScalar(xanadu::Store &store, const xanadu::MicroversionId &parent,
 std::optional<Promoted> promote(xanadu::Store &store,
                                 const xanadu::MicroversionId &parent,
                                 const ArenaManifold &from, const CellRef root,
-                                const PromotionBudget budget) {
+                                const PromotionBudget budget,
+                                const std::span<const CellRef> extraRoots) {
   if (!from.contains(root) || from.isProvenanceCell(root)) {
     return std::nullopt;
   }
@@ -1889,6 +2842,18 @@ std::optional<Promoted> promote(xanadu::Store &store,
   std::vector<CellRef> frontier{root};
   std::unordered_set<CellRef> seen{root};
   std::unordered_set<CellRef> queued{root};
+  // extraRoots seed the walk with cells the caller knows hold writes the
+  // root walk cannot reach — a shadowed base cell behind an unshadowed
+  // one. Only held cells qualify: expanding an unshadowed base would
+  // recurse into the document the terminal condition exists to avoid.
+  for (const CellRef extra : extraRoots) {
+    if (!from.contains(extra) || from.isProvenanceCell(extra) ||
+        !from.holdsOwn(extra)) {
+      continue;
+    }
+    if (seen.insert(extra).second) order.push_back(extra);
+    if (queued.insert(extra).second) frontier.push_back(extra);
+  }
   for (std::size_t i = 0; i < frontier.size(); i++) {
     const CellRef current = frontier[i];
     // A base cell only read through the overlay is an existing endpoint, not
@@ -1995,6 +2960,27 @@ std::optional<Promoted> promote(xanadu::Store &store,
             })) {
       return std::nullopt;
     }
+  }
+
+  // Cross-store guard (delta-completeness §4.5): when a caller opts into
+  // committing shadowed-cell diffs, a base store that differs from the
+  // destination is a wrong-cell write -- setLink resolves refs in the
+  // destination index space, so an identity-mapped persistent ref would graft
+  // onto an unrelated cell. Refuse outright: a refusal writes nothing. The
+  // non-opted-in additive path carries the same latent hazard for re-points
+  // today; rather than change those callers (export*ToStore relies on it) we
+  // warn and stay bit-identical. mesh_jobs is exempt: there base==dest.
+  if (nullptr != from.base() && nullptr != from.base()->store() &&
+      from.base()->store() != &store) {
+    if (budget.commitShadowed) {
+      GLEDITOR_LOG_WARN("zigzag.arena",
+                        "promote: refusing -- base manifold's store differs "
+                        "from the destination store");
+      return std::nullopt;
+    }
+    GLEDITOR_LOG_WARN("zigzag.arena",
+                      "promote: base store != destination (latent wrong-cell "
+                      "hazard for repoints)");
   }
 
   // Nothing is written until the walk has finished and the budget has held, so
@@ -2151,8 +3137,12 @@ std::optional<Promoted> promote(xanadu::Store &store,
     }
   }
   out.cells.clear();
+  out.arena.clear();
   for (const auto cell : order) {
-    if (isEphemeral(cell)) out.cells.push_back(real.at(cell));
+    if (isEphemeral(cell)) {
+      out.arena.push_back(cell);
+      out.cells.push_back(real.at(cell));
+    }
   }
 
   // Links last: both ends have to exist, and every ref is translated rather
@@ -2169,25 +3159,52 @@ std::optional<Promoted> promote(xanadu::Store &store,
     if (!from.holdsOwn(arena) || from.isProxy(arena)) {
       continue;
     }
+    // Per-cell emission policy. Only persistent shadowed cells (an owned slot
+    // under a non-ephemeral name) consult commitShadowed -- mints, proxies and
+    // untouched base fall-throughs stay additive. Suppress wins outright.
+    const bool persistentShadow = !isEphemeral(arena);
+    const ShadowCommit policy   = persistentShadow && budget.commitShadowed
+                                      ? (*budget.commitShadowed)(arena)
+                                      : ShadowCommit::Additive;
+    if (policyHas(policy, ShadowCommit::Suppress)) {
+      continue;
+    }
+    const bool mayClear = policyHas(policy, ShadowCommit::Clears);
     for (const auto &edge : from.dimensionsOf(arena)) {
-      // Only the posward side: the negward one is the same edge read from the
-      // other end, and setLink() maintains both.
-      if (noCell == edge.pos) {
+      // Net-state diff against the base: emit only edges whose posward target
+      // changed. A shadow is a whole-cell copy, so shadow-vs-base is complete.
+      // For a persistent shadow the base lookup sees the original edge; for a
+      // minted/ephemeral cell (or a base-less arena) there is no base edge.
+      const CellRef basePos =
+          persistentShadow && nullptr != from.base()
+              ? from.base()
+                    ->linked(arena, edge.dim, DimVector::POS)
+                    .value_or(noCell)
+              : noCell;
+      if (edge.pos == basePos) {
+        continue; // unchanged -- the additive dedup case
+      }
+      // A changed edge: add/repoint always (unless Suppress, handled above);
+      // a dropped edge (pos == noCell) emits a durable clear only under Clears.
+      const bool isClear = (noCell == edge.pos);
+      if (isClear && !mayClear) {
         continue;
       }
       const auto dim = real.find(edge.dim);
-      const auto to  = real.find(edge.pos);
-      if (dim == real.end() || to == real.end()) {
+      if (dim == real.end()) {
         continue;
       }
-      if (nullptr != from.base() && !isEphemeral(arena) &&
-          !isEphemeral(edge.dim) && !isEphemeral(edge.pos)) {
-        if (from.base()->linked(arena, edge.dim, DimVector::POS) == edge.pos) {
+      if (isClear) {
+        out.version = store.setLink(out.version, real.at(arena), dim->second,
+                                    false, std::nullopt);
+      } else {
+        const auto to = real.find(edge.pos);
+        if (to == real.end()) {
           continue;
         }
+        out.version = store.setLink(out.version, real.at(arena), dim->second,
+                                    false, to->second);
       }
-      out.version = store.setLink(out.version, real.at(arena), dim->second,
-                                  false, to->second);
       // The next setLink reads `known`, so a link it failed to fold would
       // make every later one validate against a stale view.
       if (const auto stepped = known.advance(store, out.version); !stepped) {
@@ -2204,7 +3221,7 @@ std::optional<Promoted> promote(xanadu::Store &store,
 }
 
 namespace {
-constexpr std::array<std::string_view, 33> kCanonicalVortexDimensions{
+constexpr std::array<std::string_view, 34> kCanonicalVortexDimensions{
     "d.grab",
     "d.step",
     "d.spin",
@@ -2222,6 +3239,7 @@ constexpr std::array<std::string_view, 33> kCanonicalVortexDimensions{
     "d.scan",
     "d.stores",
     "d.role",
+    "d.runtime-object",
     "d.mesh.items",
     "d.mesh.value",
     "d.mesh.arguments",
@@ -2499,11 +3517,11 @@ std::optional<Promoted> promoteOverlay(const ArenaManifold &from,
         minted = store.makeCell(out.version, spans.front());
     } else if (xanadu::ValueKind::OpHandle == kind) {
       const auto target = *from.handleTarget(arena);
-      minted = store.makeOpHandle(out.version,
+      minted            = store.makeOpHandle(out.version,
                                   (isEphemeral(target) || from.holdsOwn(target))
-                                      ? real.at(target)
-                                      : target,
-                                  from.textOf(arena));
+                                                 ? real.at(target)
+                                                 : target,
+                                             from.textOf(arena));
     } else if (xanadu::ValueKind::ForeignOpHandle == kind) {
       const auto target = xanadu::foreignOpTarget(from, arena);
       minted            = store.makeForeignOpHandle(out.version, *target);
@@ -2551,7 +3569,7 @@ std::optional<Promoted> promoteOverlay(const ArenaManifold &from,
           spans.empty() ? xanadu::PrimediaSpan{} : spans.front(),
           xanadu::ValueKind::OpHandle,
           (isEphemeral(target) || from.holdsOwn(target)) ? real.at(target)
-                                                         : target);
+                                                               : target);
       std::uint64_t offset = spans.empty() ? 0 : spans.front().length;
       for (std::size_t i = 1; i < spans.size(); ++i) {
         out.version =
@@ -2561,9 +3579,12 @@ std::optional<Promoted> promoteOverlay(const ArenaManifold &from,
     }
   }
   out.cells.clear();
+  out.arena.clear();
   for (const auto cell : order) {
-    if (isEphemeral(cell) || from.holdsOwn(cell))
+    if (isEphemeral(cell) || from.holdsOwn(cell)) {
+      out.arena.push_back(cell);
       out.cells.push_back(real.at(cell));
+    }
   }
 
   auto known = store.rebuildManifold(out.version);
@@ -2604,11 +3625,262 @@ std::optional<Promoted> promoteOverlay(const ArenaManifold &from,
   return out;
 }
 
-ArenaManifold::PrefixSnapshot ArenaManifold::exportPrefix(const Mark &m) const {
+namespace {
+
+struct PrefixRunRange {
+  std::uint64_t begin{0};
+  std::uint64_t end{0};
+};
+
+struct ArenaPrefixCodecLimits {
+  static constexpr std::uint32_t maxSlots   = 1'000'000;
+  static constexpr std::uint32_t maxLinks   = 4'000'000;
+  static constexpr std::uint32_t maxContent = 4'000'000;
+  static constexpr std::uint32_t maxShadows = 1'000'000;
+  static constexpr std::uint32_t maxDims    = 100'000;
+};
+
+bool disjointRuns(std::vector<PrefixRunRange> &ranges) {
+  std::ranges::sort(ranges, {}, &PrefixRunRange::begin);
+  for (std::size_t i = 1; i < ranges.size(); i++) {
+    if (ranges[i].begin < ranges[i - 1].end) {
+      return false;
+    }
+  }
+  return true;
+}
+
+bool prefixHasRepresentableSizes(
+    const ArenaManifold::PrefixSnapshot &snapshot) noexcept {
+  constexpr auto maxSize = std::numeric_limits<std::uint32_t>::max();
+  return snapshot.slots.size() <= ephemeralBit &&
+         snapshot.links.size() <= maxSize &&
+         snapshot.content.size() <= maxSize &&
+         snapshot.scratch.size() <= maxSize &&
+         snapshot.shadowOrder.size() <= maxSize &&
+         snapshot.arenaDims.size() <= maxSize &&
+         std::ranges::all_of(snapshot.arenaDims, [&](const auto &entry) {
+           return entry.first.size() <= maxSize;
+         });
+}
+
+bool prefixWithinCodecLimits(
+    const ArenaManifold::PrefixSnapshot &snapshot) noexcept {
+  return snapshot.slots.size() <= ArenaPrefixCodecLimits::maxSlots &&
+         snapshot.links.size() <= ArenaPrefixCodecLimits::maxLinks &&
+         snapshot.content.size() <= ArenaPrefixCodecLimits::maxContent &&
+         snapshot.shadowOrder.size() <= ArenaPrefixCodecLimits::maxShadows &&
+         snapshot.arenaDims.size() <= ArenaPrefixCodecLimits::maxDims &&
+         snapshot.scratch.size() <= std::numeric_limits<std::uint32_t>::max() &&
+         std::ranges::all_of(snapshot.arenaDims, [&](const auto &entry) {
+           return entry.first.size() <=
+                  std::numeric_limits<std::uint32_t>::max();
+         });
+}
+
+std::optional<std::uint32_t>
+prefixWireSize(const ArenaManifold::PrefixSnapshot &snapshot) noexcept {
+  std::uint64_t dimensionNameBytes = 0;
+  for (const auto &[name, dim] : snapshot.arenaDims) {
+    std::ignore = dim;
+    if (name.size() >
+        std::numeric_limits<std::uint64_t>::max() - dimensionNameBytes) {
+      return std::nullopt;
+    }
+    dimensionNameBytes += name.size();
+  }
+  return detail::arenaPrefixWireSize(detail::ArenaPrefixWireCounts{
+      .slots              = snapshot.slots.size(),
+      .links              = snapshot.links.size(),
+      .content            = snapshot.content.size(),
+      .scratchBytes       = snapshot.scratch.size(),
+      .shadows            = snapshot.shadowOrder.size(),
+      .dimensions         = snapshot.arenaDims.size(),
+      .dimensionNameBytes = dimensionNameBytes,
+  });
+}
+
+bool prefixRefExists(const CellRef ref,
+                     const ArenaManifold::PrefixSnapshot &snapshot,
+                     const Manifold *base) noexcept {
+  if (ref == noCell) {
+    return true;
+  }
+  if (isEphemeral(ref)) {
+    const auto dense = ref & ~ephemeralBit;
+    return dense < snapshot.slots.size() &&
+           snapshot.slots[dense].birthOp == ref;
+  }
+  return base != nullptr && base->contains(ref);
+}
+
+bool prefixRunsAreWellFormed(
+    const ArenaManifold::PrefixSnapshot &snapshot, const Manifold *base,
+    std::unordered_map<CellRef, std::uint32_t> &overlay) {
+  std::vector<PrefixRunRange> linkRanges;
+  std::vector<PrefixRunRange> contentRanges;
+  linkRanges.reserve(snapshot.slots.size());
+  contentRanges.reserve(snapshot.slots.size());
+
+  std::uint64_t liveLinks   = 0;
+  std::uint64_t liveContent = 0;
+  for (std::size_t dense = 0; dense < snapshot.slots.size(); dense++) {
+    const auto &slot              = snapshot.slots[dense];
+    const std::uint64_t linkBegin = slot.linkOffset;
+    const std::uint64_t spanBegin = slot.spanOffset;
+    if (linkBegin > snapshot.links.size() ||
+        slot.linkCount > snapshot.links.size() - linkBegin ||
+        spanBegin > snapshot.content.size() ||
+        slot.spanCount > snapshot.content.size() - spanBegin) {
+      return false;
+    }
+    if (slot.linkCount > 0) {
+      linkRanges.push_back(
+          PrefixRunRange{linkBegin, linkBegin + slot.linkCount});
+    }
+    if (slot.spanCount > 0) {
+      contentRanges.push_back(
+          PrefixRunRange{spanBegin, spanBegin + slot.spanCount});
+    }
+    liveLinks += slot.linkCount;
+    liveContent += slot.spanCount;
+
+    if (isEphemeral(slot.birthOp)) {
+      if (slot.birthOp !=
+              ArenaManifold::refOf(static_cast<std::uint32_t>(dense)) ||
+          slot.lastOp != slot.birthOp) {
+        return false;
+      }
+    } else {
+      const auto baseSlot = base ? base->slot(slot.birthOp) : SlotRef{};
+      if (!baseSlot || baseSlot->birthOp != slot.birthOp ||
+          baseSlot->lastOp != slot.lastOp ||
+          !overlay.emplace(slot.birthOp, static_cast<std::uint32_t>(dense))
+               .second) {
+        return false;
+      }
+    }
+  }
+  if (!disjointRuns(linkRanges) || !disjointRuns(contentRanges) ||
+      liveLinks != snapshot.mark.liveLinks ||
+      liveContent != snapshot.mark.liveContent) {
+    return false;
+  }
+
+  for (const auto &edge : snapshot.links) {
+    if (edge.dim == noCell || !prefixRefExists(edge.dim, snapshot, base) ||
+        !prefixRefExists(edge.pos, snapshot, base) ||
+        !prefixRefExists(edge.neg, snapshot, base)) {
+      return false;
+    }
+  }
+  for (const auto &span : snapshot.content) {
+    if (span.length > std::numeric_limits<std::uint64_t>::max() - span.start) {
+      return false;
+    }
+    if (span.scroll == xanadu::scratchScroll &&
+        (span.start > snapshot.scratch.size() ||
+         span.length > snapshot.scratch.size() - span.start)) {
+      return false;
+    }
+  }
+  std::unordered_set<CellRef> shadowSet;
+  shadowSet.reserve(snapshot.shadowOrder.size());
+  for (const CellRef ref : snapshot.shadowOrder) {
+    if (isEphemeral(ref) || !base || !base->contains(ref) ||
+        !overlay.contains(ref) || !shadowSet.insert(ref).second) {
+      return false;
+    }
+  }
+  if (overlay.size() != shadowSet.size()) {
+    return false;
+  }
+  for (const auto &[name, dim] : snapshot.arenaDims) {
+    std::ignore = name;
+    if (dim == noCell || !prefixRefExists(dim, snapshot, base)) {
+      return false;
+    }
+  }
+  return true;
+}
+
+} // namespace
+
+bool ArenaManifold::hasUnsupportedUntrackedPrefixIdentity() const noexcept {
+  return !spaces_.empty() || !spaceProxies_.empty() ||
+         !spaceStoreRefsTail_.empty() || !spaceStoreRefsDimensions_.empty() ||
+         !boundDimensions_.empty() || !provenanceCells_.empty() ||
+         authorshipRoot_.has_value() || storesRankTail_.has_value();
+}
+
+std::expected<ArenaManifold::PrefixSnapshot, ArenaRefusal>
+ArenaManifold::exportPrefix(const Mark &m) const {
+  if (m.cellCount > slots_.size() || m.linkSize > links_.size() ||
+      m.contentSize > content_.size() || m.scratchSize > scratch_.size() ||
+      m.trailSize > trail_.size() || m.shadowCount > shadowOrder_.size() ||
+      m.proxyCount > proxyOrder_.size() ||
+      m.quoteOccurrenceCount > quoteOccurrenceOrder_.size() ||
+      m.proxyShadowedEdgeCount > proxyShadowedEdgeOrder_.size() ||
+      m.quoteSpaceCount > quoteSpaceOrder_.size() ||
+      m.dimensionCount > dimensionOrder_.size() ||
+      m.spaceCount > spaces_.size() || m.cellCount > ephemeralBit ||
+      m.liveLinks > m.linkSize || m.liveContent > m.contentSize) {
+    return std::unexpected{ArenaRefusal::MalformedPrefix};
+  }
+  const auto prefixDimCount =
+      std::ranges::count_if(arenaDims_, [&](const auto &entry) {
+        const DimRef dim = entry.second;
+        return !isEphemeral(dim) || (dim & ~ephemeralBit) < m.cellCount;
+      });
+  if (m.cellCount > ArenaPrefixCodecLimits::maxSlots ||
+      m.linkSize > ArenaPrefixCodecLimits::maxLinks ||
+      m.contentSize > ArenaPrefixCodecLimits::maxContent ||
+      m.shadowCount > ArenaPrefixCodecLimits::maxShadows ||
+      prefixDimCount > ArenaPrefixCodecLimits::maxDims ||
+      m.scratchSize > std::numeric_limits<std::uint32_t>::max()) {
+    return std::unexpected{ArenaRefusal::PrefixLimitExceeded};
+  }
+  if (m.proxyCount != 0 || m.quoteOccurrenceCount != 0 ||
+      m.proxyShadowedEdgeCount != 0 || m.quoteSpaceCount != 0 ||
+      hasUnsupportedUntrackedPrefixIdentity()) {
+    return std::unexpected{ArenaRefusal::UnsupportedPrefixState};
+  }
+
+  std::uint64_t dimensionNameBytes = 0;
+  for (const auto &[name, dim] : arenaDims_) {
+    if (isEphemeral(dim) && (dim & ~ephemeralBit) >= m.cellCount) {
+      continue;
+    }
+    if (name.size() >
+        std::numeric_limits<std::uint32_t>::max() - dimensionNameBytes) {
+      return std::unexpected{ArenaRefusal::PrefixLimitExceeded};
+    }
+    dimensionNameBytes += name.size();
+  }
+  if (!detail::arenaPrefixWireSize(detail::ArenaPrefixWireCounts{
+          .slots              = m.cellCount,
+          .links              = m.linkSize,
+          .content            = m.contentSize,
+          .scratchBytes       = m.scratchSize,
+          .shadows            = m.shadowCount,
+          .dimensions         = static_cast<std::uint64_t>(prefixDimCount),
+          .dimensionNameBytes = dimensionNameBytes,
+      })) {
+    return std::unexpected{ArenaRefusal::PrefixLimitExceeded};
+  }
+
   PrefixSnapshot out{};
   out.mark = m;
+  // The snapshot carries the full name map, so a hydrated worker starts with
+  // no dimension-cache undo entries of its own.
+  // The trail itself is not serialized: the exported slots already contain
+  // the state at the mark, and therefore form a fresh rollback baseline.
+  out.mark.trailSize      = 0;
+  out.mark.dimensionCount = 0;
+  // A prefix carries no spaces (hasUnsupportedUntrackedPrefixIdentity).
+  out.mark.spaceCount = 0;
 
-  const auto cellCount = std::min<std::size_t>(m.cellCount, slots_.size());
+  const auto cellCount = static_cast<std::size_t>(m.cellCount);
   out.slots.assign(slots_.begin(),
                    slots_.begin() + static_cast<std::ptrdiff_t>(cellCount));
   for (std::size_t i = trail_.size(); i > m.trailSize; --i) {
@@ -2618,22 +3890,19 @@ ArenaManifold::PrefixSnapshot ArenaManifold::exportPrefix(const Mark &m) const {
     }
   }
 
-  const auto linkSize = std::min<std::size_t>(m.linkSize, links_.size());
+  const auto linkSize = static_cast<std::size_t>(m.linkSize);
   out.links.assign(links_.begin(),
                    links_.begin() + static_cast<std::ptrdiff_t>(linkSize));
 
-  const auto contentSize =
-      std::min<std::size_t>(m.contentSize, content_.size());
+  const auto contentSize = static_cast<std::size_t>(m.contentSize);
   out.content.assign(content_.begin(),
                      content_.begin() +
                          static_cast<std::ptrdiff_t>(contentSize));
 
-  const auto scratchSize =
-      std::min<std::size_t>(m.scratchSize, scratch_.size());
+  const auto scratchSize = static_cast<std::size_t>(m.scratchSize);
   out.scratch.assign(scratch_.data(), scratchSize);
 
-  const auto shadowCount =
-      std::min<std::size_t>(m.shadowCount, shadowOrder_.size());
+  const auto shadowCount = static_cast<std::size_t>(m.shadowCount);
   out.shadowOrder.assign(shadowOrder_.begin(),
                          shadowOrder_.begin() +
                              static_cast<std::ptrdiff_t>(shadowCount));
@@ -2643,33 +3912,94 @@ ArenaManifold::PrefixSnapshot ArenaManifold::exportPrefix(const Mark &m) const {
       out.arenaDims.emplace(name, dim);
     }
   }
+  std::unordered_map<CellRef, std::uint32_t> overlay;
+  if (!prefixHasRepresentableSizes(out) || !prefixWithinCodecLimits(out) ||
+      !prefixWireSize(out) || !prefixRunsAreWellFormed(out, base_, overlay)) {
+    return std::unexpected{ArenaRefusal::MalformedPrefix};
+  }
   return out;
 }
 
-ArenaManifold *ArenaManifold::hydratePrefix(const PrefixSnapshot &snapshot) {
-  slots_       = snapshot.slots;
-  links_       = snapshot.links;
-  content_     = snapshot.content;
-  scratch_     = snapshot.scratch;
-  shadowOrder_ = snapshot.shadowOrder;
-  arenaDims_   = snapshot.arenaDims;
-  liveLinks_   = snapshot.mark.liveLinks;
-  liveContent_ = snapshot.mark.liveContent;
-
-  overlay_.clear();
-  for (std::uint32_t dense = 0; dense < slots_.size(); ++dense) {
-    if (!isEphemeral(slots_[dense].birthOp)) {
-      overlay_[slots_[dense].birthOp] = dense;
-    }
+ArenaResult ArenaManifold::hydratePrefix(const PrefixSnapshot &snapshot) {
+  if (outstandingMarks_ != 0) {
+    return std::unexpected{ArenaRefusal::MarksOutstanding};
+  }
+  if (hasUnsupportedUntrackedPrefixIdentity() || !proxyOrder_.empty() ||
+      !occurrenceToCanonical_.empty() || !occurrenceToView_.empty() ||
+      !viewCanonicalToOccurrence_.empty() || !quoteOccurrenceOrder_.empty() ||
+      !quoteSpace_.empty() || !quoteSpaceOrder_.empty() ||
+      !proxyShadowedEdges_.empty() || !proxyShadowedEdgeOrder_.empty()) {
+    return std::unexpected{ArenaRefusal::UnsupportedPrefixState};
+  }
+  const auto &m = snapshot.mark;
+  if (m.proxyCount != 0 || m.quoteOccurrenceCount != 0 ||
+      m.proxyShadowedEdgeCount != 0 || m.quoteSpaceCount != 0 ||
+      m.spaceCount != 0) {
+    return std::unexpected{ArenaRefusal::UnsupportedPrefixState};
+  }
+  if (!prefixHasRepresentableSizes(snapshot) ||
+      !prefixWithinCodecLimits(snapshot) || !prefixWireSize(snapshot)) {
+    return std::unexpected{ArenaRefusal::PrefixLimitExceeded};
+  }
+  if (snapshot.slots.size() != m.cellCount ||
+      snapshot.links.size() != m.linkSize ||
+      snapshot.content.size() != m.contentSize ||
+      snapshot.scratch.size() != m.scratchSize ||
+      snapshot.shadowOrder.size() != m.shadowCount || m.trailSize != 0 ||
+      m.dimensionCount != 0 || m.cellCount > ephemeralBit ||
+      m.liveLinks > m.linkSize || m.liveContent > m.contentSize) {
+    return std::unexpected{ArenaRefusal::MalformedPrefix};
   }
 
+  std::unordered_map<CellRef, std::uint32_t> overlay;
+  overlay.reserve(snapshot.slots.size());
+  if (!prefixRunsAreWellFormed(snapshot, base_, overlay)) {
+    return std::unexpected{ArenaRefusal::MalformedPrefix};
+  }
+
+  std::vector<CellSlot> slots(snapshot.slots);
+  std::vector<DimLink> links(snapshot.links);
+  std::vector<xanadu::PrimediaSpan> content(snapshot.content);
+  std::string scratch(snapshot.scratch);
+  std::vector<CellRef> shadowOrder(snapshot.shadowOrder);
+  std::unordered_map<std::string, DimRef> arenaDims(snapshot.arenaDims);
+  std::vector<Floors> floors;
+  floors.push_back(Floors{.serial  = m.serial,
+                          .cells   = m.cellCount,
+                          .links   = m.linkSize,
+                          .content = m.contentSize});
+
+  slots_.swap(slots);
+  links_.swap(links);
+  content_.swap(content);
+  scratch_.swap(scratch);
+  shadowOrder_.swap(shadowOrder);
+  arenaDims_.swap(arenaDims);
+  overlay_.swap(overlay);
   trail_.clear();
-  floors_.clear();
-  floors_.push_back(Floors{
-      .cells   = static_cast<std::uint32_t>(slots_.size()),
-      .links   = static_cast<std::uint32_t>(links_.size()),
-      .content = static_cast<std::uint32_t>(content_.size()),
-  });
+  dimensionOrder_.clear();
+  spaces_.clear();
+  spaceAdoptions_.clear();
+  spaceProxies_.clear();
+  spaceStoreRefsTail_.clear();
+  spaceStoreRefsDimensions_.clear();
+  proxyOrder_.clear();
+  occurrenceToCanonical_.clear();
+  occurrenceToView_.clear();
+  viewCanonicalToOccurrence_.clear();
+  quoteOccurrenceOrder_.clear();
+  quoteSpace_.clear();
+  quoteSpaceOrder_.clear();
+  boundDimensions_.clear();
+  proxyShadowedEdges_.clear();
+  proxyShadowedEdgeOrder_.clear();
+  provenanceCells_.clear();
+  authorshipRoot_.reset();
+  storesRankTail_.reset();
+  floors_.swap(floors);
+  lastMarkSerial_   = std::max(lastMarkSerial_, m.serial);
+  liveLinks_        = m.liveLinks;
+  liveContent_      = m.liveContent;
   outstandingMarks_ = 1;
   return this;
 }
@@ -2707,6 +4037,9 @@ void writeU64(std::string &out, const std::uint64_t v) {
 }
 
 void writeStr(std::string &out, const std::string_view s) {
+  if (s.size() > std::numeric_limits<std::uint32_t>::max()) {
+    throw std::length_error("APF2 string exceeds u32 length");
+  }
   writeU32(out, static_cast<std::uint32_t>(s.size()));
   out.append(s.data(), s.size());
 }
@@ -2760,8 +4093,12 @@ bool readStr(std::string_view &in, std::string &out) {
 } // namespace
 
 std::string encodeArenaPrefix(const ArenaManifold::PrefixSnapshot &snapshot) {
+  if (!prefixHasRepresentableSizes(snapshot) ||
+      !prefixWithinCodecLimits(snapshot) || !prefixWireSize(snapshot)) {
+    throw std::length_error("arena prefix exceeds APF2 codec limits");
+  }
   std::string out;
-  out.append("APFX", 4);
+  out.append("APF2", 4);
   writeU32(out, snapshot.mark.cellCount);
   writeU32(out, snapshot.mark.linkSize);
   writeU32(out, snapshot.mark.contentSize);
@@ -2774,6 +4111,7 @@ std::string encodeArenaPrefix(const ArenaManifold::PrefixSnapshot &snapshot) {
   writeU32(out, snapshot.mark.quoteOccurrenceCount);
   writeU32(out, snapshot.mark.proxyShadowedEdgeCount);
   writeU32(out, snapshot.mark.quoteSpaceCount);
+  writeU32(out, snapshot.mark.dimensionCount);
 
   writeU32(out, static_cast<std::uint32_t>(snapshot.slots.size()));
   for (const auto &s : snapshot.slots) {
@@ -2820,7 +4158,8 @@ std::string encodeArenaPrefix(const ArenaManifold::PrefixSnapshot &snapshot) {
 
 std::optional<ArenaManifold::PrefixSnapshot>
 decodeArenaPrefix(std::string_view bytes) {
-  if (bytes.size() < 4 || bytes.substr(0, 4) != "APFX") {
+  if (bytes.size() > std::numeric_limits<std::uint32_t>::max() ||
+      bytes.size() < 4 || bytes.substr(0, 4) != "APF2") {
     return std::nullopt;
   }
   bytes.remove_prefix(4);
@@ -2837,12 +4176,14 @@ decodeArenaPrefix(std::string_view bytes) {
       !readU32(bytes, out.mark.proxyCount) ||
       !readU32(bytes, out.mark.quoteOccurrenceCount) ||
       !readU32(bytes, out.mark.proxyShadowedEdgeCount) ||
-      !readU32(bytes, out.mark.quoteSpaceCount)) {
+      !readU32(bytes, out.mark.quoteSpaceCount) ||
+      !readU32(bytes, out.mark.dimensionCount)) {
     return std::nullopt;
   }
 
   std::uint32_t slotCount = 0;
-  if (!readU32(bytes, slotCount) || slotCount > 1000000U) {
+  if (!readU32(bytes, slotCount) ||
+      slotCount > ArenaPrefixCodecLimits::maxSlots) {
     return std::nullopt;
   }
   out.slots.resize(slotCount);
@@ -2858,7 +4199,8 @@ decodeArenaPrefix(std::string_view bytes) {
   }
 
   std::uint32_t linkCount = 0;
-  if (!readU32(bytes, linkCount) || linkCount > 4000000U) {
+  if (!readU32(bytes, linkCount) ||
+      linkCount > ArenaPrefixCodecLimits::maxLinks) {
     return std::nullopt;
   }
   out.links.resize(linkCount);
@@ -2871,7 +4213,8 @@ decodeArenaPrefix(std::string_view bytes) {
   }
 
   std::uint32_t contentCount = 0;
-  if (!readU32(bytes, contentCount) || contentCount > 4000000U) {
+  if (!readU32(bytes, contentCount) ||
+      contentCount > ArenaPrefixCodecLimits::maxContent) {
     return std::nullopt;
   }
   out.content.resize(contentCount);
@@ -2888,7 +4231,8 @@ decodeArenaPrefix(std::string_view bytes) {
   }
 
   std::uint32_t shadowCount = 0;
-  if (!readU32(bytes, shadowCount) || shadowCount > 1000000U) {
+  if (!readU32(bytes, shadowCount) ||
+      shadowCount > ArenaPrefixCodecLimits::maxShadows) {
     return std::nullopt;
   }
   out.shadowOrder.resize(shadowCount);
@@ -2899,7 +4243,7 @@ decodeArenaPrefix(std::string_view bytes) {
   }
 
   std::uint32_t dimCount = 0;
-  if (!readU32(bytes, dimCount) || dimCount > 100000U) {
+  if (!readU32(bytes, dimCount) || dimCount > ArenaPrefixCodecLimits::maxDims) {
     return std::nullopt;
   }
   for (std::uint32_t i = 0; i < dimCount; ++i) {
@@ -2908,7 +4252,12 @@ decodeArenaPrefix(std::string_view bytes) {
     if (!readStr(bytes, name) || !readU32(bytes, dim)) {
       return std::nullopt;
     }
-    out.arenaDims.emplace(std::move(name), dim);
+    if (!out.arenaDims.emplace(std::move(name), dim).second) {
+      return std::nullopt;
+    }
+  }
+  if (!bytes.empty()) {
+    return std::nullopt;
   }
   return out;
 }

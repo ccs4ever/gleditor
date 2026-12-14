@@ -968,6 +968,10 @@ std::expected<runtime::ExprPtr, Diagnostic> lowerExpr(const Expr &expr) {
   }
   case ExprKind::Let:
   case ExprKind::LogicVariable:
+  case ExprKind::Cells:
+  case ExprKind::Code:
+  case ExprKind::Splice:
+  case ExprKind::Static:
     break;
   }
   return std::unexpected(Diagnostic{DiagnosticCode::Syntax,
