@@ -21,6 +21,7 @@
 #include "common/xanadu/user_permascroll.hpp"
 #include "common/xanadu/vortex/module_loader.hpp"
 #include "common/xanadu/vortex/program_export.hpp"
+#include "common/xanadu/vql/contract_executor.hpp"
 #include "common/xanadu/zigzag/cell_views.hpp"
 #include "common/xanadu/zigzag/dimension_registry.hpp"
 
@@ -171,6 +172,9 @@ VortexHost::VortexHost(const Manifold *baseManifold)
       vqlCompiler_(vqlEngine_.coordinator(), primary_.vm),
       vplExecutor_(
           std::make_unique<xanadu::vpl::Executor>(primary_.core, primary_.vm)) {
+  // The host runs exported and promoted VQL on primary_ with no compile, so
+  // its executor must not depend on vqlCompiler_ having been built first.
+  xanadu::vql::installContractExecutor(primary_.vm);
   initHostServices();
 }
 
@@ -180,6 +184,8 @@ WorkerContext &VortexHost::makeWorkerContext() {
   // it only lets the host own more than one execution context. unique_ptr in a
   // deque keeps the returned reference stable as more are added.
   extraContexts_.push_back(std::make_unique<WorkerContext>(baseManifold_));
+  // A worker runs sealed VQL that no compiler on it ever saw.
+  xanadu::vql::installContractExecutor(extraContexts_.back()->vm);
   extraContexts_.back()->stdlib.bootstrap();
   applyRuntimeLimits(extraContexts_.back()->stdlib);
   return *extraContexts_.back();

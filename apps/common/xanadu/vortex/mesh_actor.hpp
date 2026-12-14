@@ -1,6 +1,7 @@
 #pragma once
 
 #include "common/xanadu/identity/identity_layout.hpp"
+#include "common/xanadu/vortex/module_builder.hpp"
 #include "common/xanadu/vortex/worker_context.hpp"
 
 #include <chrono>
@@ -82,6 +83,10 @@ struct ActorOptions {
   std::chrono::milliseconds initialHeartbeatInterval{1000};
   std::chrono::milliseconds leaseDuration{60000};
   double suspectPhi{8.0};
+  /// Runs on every actor VM, spawned or resumed, before its first cursor;
+  /// its services are ignored. The composition root passes what the
+  /// programs it admits need (a VQL program's contract executor, §7.9).
+  abi::VmSetup vmSetup;
 };
 
 enum class ActorLiveness { Alive, Suspect, Gone };

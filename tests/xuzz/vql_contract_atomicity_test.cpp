@@ -12,6 +12,7 @@
 #include <system_error>
 #include <vector>
 
+#include "../support/contract_executor.hpp"
 #include "../support/scratch_dir.hpp"
 #include "common/xanadu/multi_store.hpp"
 #include "common/xanadu/store.hpp"
@@ -39,10 +40,12 @@ struct Harness {
   zigzag::vortex::VortexVM vm{core};
   std::size_t named{0};
 
-  Harness() { vm.setContractCoordinator(coordinator); }
+  Harness() {
+    test_support::withContractExecutor(vm).setContractCoordinator(coordinator);
+  }
   Harness(const zigzag::Manifold &base, const xanadu::Store &store)
       : arena(&base, store) {
-    vm.setContractCoordinator(coordinator);
+    test_support::withContractExecutor(vm).setContractCoordinator(coordinator);
   }
 
   Program compile(const std::string_view syntax, const bool required = false) {

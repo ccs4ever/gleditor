@@ -109,8 +109,10 @@ std::optional<MeshMessage> LoopbackChannel::receive() {
   return front;
 }
 
-MeshNode::MeshNode(NodeId id, const Manifold *base)
-    : id_(std::move(id)), ctx_(std::make_unique<WorkerContext>(base)) {}
+MeshNode::MeshNode(NodeId id, const Manifold *base, const abi::VmSetup &setup)
+    : id_(std::move(id)), ctx_(std::make_unique<WorkerContext>(base)) {
+  if (setup) (void)setup(ctx_->vm);
+}
 
 MeshMessage MeshNode::seal(CellRef cell) const {
   // Read the cell's content as bytes (what a node would publish). The message

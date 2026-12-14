@@ -41,6 +41,7 @@
 #include <unordered_map>
 #include <vector>
 
+#include "common/xanadu/vortex/module_builder.hpp"
 #include "common/xanadu/vortex/worker_context.hpp"
 #include "common/xanadu/zigzag/dim_vector.hpp"
 
@@ -146,7 +147,9 @@ private:
 /// cells -- never by accepting a foreign ref.
 class MeshNode {
 public:
-  explicit MeshNode(NodeId id, const Manifold *base = nullptr);
+  /// @p setup runs once on the node's VM; its services are ignored.
+  explicit MeshNode(NodeId id, const Manifold *base = nullptr,
+                    const abi::VmSetup &setup = {});
 
   [[nodiscard]] const NodeId &id() const noexcept { return id_; }
   [[nodiscard]] WorkerContext &context() noexcept { return *ctx_; }

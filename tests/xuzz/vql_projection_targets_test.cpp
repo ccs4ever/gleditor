@@ -18,6 +18,7 @@
 #include <utility>
 #include <vector>
 
+#include "../support/contract_executor.hpp"
 #include "../support/scratch_dir.hpp"
 #include "../support/vortex_result_probe.hpp"
 #include "common/xanadu/multi_store.hpp"
@@ -460,6 +461,7 @@ TEST(VQLProjectionTargetsTest, HostMeshAndFreshVMExportExecutePathTargets) {
   zigzag::vortex::VortexCore core(arena);
   MultiStoreCoordinator coordinator(core);
   zigzag::vortex::VortexVM vm(core);
+  test_support::withContractExecutor(vm);
   const auto entry =
       arena.linked(core.home(), core.dims().spin, DimVector::POS);
   ASSERT_TRUE(entry);
