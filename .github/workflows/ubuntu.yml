@@ -37,9 +37,12 @@ jobs:
         - ubuntu: '26.04'
           sdl: 3
           xanadu: true
+        # clang 18, 24.04's default, has no std::expected with its libstdc++ 13;
+        # clang 19 has.
         - ubuntu: '24.04'
           sdl: 2
           xanadu: false
+          clang: 19
 
     name: build (Ubuntu ${{ matrix.ubuntu }}, SDL${{ matrix.sdl }})
 
@@ -120,6 +123,7 @@ jobs:
           libmagic-dev libvlc-dev \
           libsqlite3-dev libzstd-dev libzmq3-dev \
           ${{ matrix.xanadu && 'libblake3-dev libngtcp2-dev libngtcp2-crypto-ossl-dev' || '' }} \
+          ${{ matrix.clang && format('clang-{0}', matrix.clang) || '' }} \
           libpq-dev libsystemd-dev \
           libgmock-dev libgtest-dev \
           libtorrent-rasterbar-dev libcurl4-gnutls-dev \
@@ -157,6 +161,7 @@ jobs:
     - name: make
       run: |
         make -j$(nproc) GLEDITOR_SDL=${{ matrix.sdl }} GLEDITOR_ENABLE_VULKAN=1 \
+          ${{ matrix.clang && format('CXX=clang++-{0} CC=clang-{0}', matrix.clang) || '' }} \
           ${{ !matrix.xanadu && 'gleditor gleditor_test' || '' }}
     # test/all rather than test: `make test` leaves the network suites out so
     # that the tests a person runs after every change stay quick, and the pull
