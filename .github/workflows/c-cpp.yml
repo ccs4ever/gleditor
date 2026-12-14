@@ -109,9 +109,13 @@ jobs:
         restore-keys: apt-26.04-sdl${{ matrix.sdl }}-
     # PKGS in the Makefile is: freetype2 harfbuzz fribidi libunibreak fontconfig
     # poppler-cpp poppler libmagic libvlc openssl spdlog <sdl2|sdl3> gl (+ vulkan
-    # when GLEDITOR_ENABLE_VULKAN is set). SDL_image is optional, so it is left
-    # out of both jobs to keep them comparable; the window icon is skipped
-    # without it. The GL and GLES entry points are resolved at runtime
+    # when GLEDITOR_ENABLE_VULKAN is set). SDL_image and giflib are optional
+    # to the build but not to the tests: PDF figure extraction encodes through
+    # SDL_image and the animated-GIF test writes its input with giflib, so
+    # both jobs install them, each with its own SDL_image. fonts-dejavu-core
+    # is named because the 26.04 image no longer ships it, and the glyph and
+    # layout tests measure fontconfig's "Sans", which needs to be the same
+    # font everywhere. The GL and GLES entry points are resolved at runtime
     # through SDL, so no GL library is linked; libgl-dev is still needed for
     # GL/glcorearb.h. mesa-vulkan-drivers provides lavapipe, a software Vulkan
     # device, and the validation layers catch API misuse that would otherwise only
@@ -135,7 +139,9 @@ jobs:
         # libcurl.pc. libpq-dev / libsystemd-dev activate the PG and journald
         # lens backends (Makefile probes), so the real halves compile in CI.
         sudo apt-get install -y \
-          ${{ matrix.sdl == 3 && 'libsdl3-dev' || 'libsdl2-dev' }} \
+          ${{ matrix.sdl == 3 && 'libsdl3-dev libsdl3-image-dev' || 'libsdl2-dev' }} \
+          ${{ matrix.sdl == 2 && 'libsdl2-image-dev' || '' }} \
+          libgif-dev fonts-dejavu-core \
           libglm-dev libfreetype-dev libharfbuzz-dev \
           libfribidi-dev libunibreak-dev libfontconfig-dev \
           libgl-dev libgl1-mesa-dev libglu1-mesa-dev \
@@ -194,14 +200,24 @@ jobs:
     # context under both, verified locally to produce byte-identical output to
     # whatever SDL2 was implicitly choosing -- so this is not a behaviour
     # change for the SDL2 job, only a fix for the SDL3 one.
+    #
+    # Except that SDL2's offscreen driver has no Vulkan support, so the device
+    # tests that open a Vulkan window fail there. The SDL2 job runs under Xvfb
+    # with SDL's X11 driver instead, which gives lavapipe a real surface and
+    # llvmpipe a real GL context. The end-to-end tests that launch xudu still
+    # ask for offscreen themselves, so their screenshots are unchanged.
     - name: make test
       env:
-        SDL_VIDEODRIVER: offscreen
-      run: make -j$(nproc) GLEDITOR_SDL=${{ matrix.sdl }} GLEDITOR_ENABLE_VULKAN=1 test/all
+        SDL_VIDEODRIVER: ${{ matrix.sdl == 2 && 'x11' || 'offscreen' }}
+      run: |
+        if [ "${{ matrix.sdl }}" = 2 ]; then
+          set -- xvfb-run -a -s "-screen 0 1024x768x24"
+        fi
+        "$@" make -j"$(nproc)" GLEDITOR_SDL=${{ matrix.sdl }} GLEDITOR_ENABLE_VULKAN=1 test/all
     - name: C++26 fallback compatibility
       if: matrix.sdl == 2
       env:
-        SDL_VIDEODRIVER: offscreen
+        SDL_VIDEODRIVER: x11
         SDL_AUDIODRIVER: dummy
         LIBGL_ALWAYS_SOFTWARE: 1
         XDG_DATA_HOME: ${{ github.workspace }}/build/xdg/data
@@ -213,9 +229,11 @@ jobs:
         # Whole suites, not a filter: optional references now carry the
         # manifold's slot lookup, page lookup and most engine finds, so the
         # fallback path is exercised by nearly every test.
-        ./build/gleditor_test
-        ./build/xuzz_test
-        ./build/zigzag_test
+        # Under Xvfb for the same reason as the test step above: these are
+        # SDL2 builds, and SDL2's offscreen driver cannot open a Vulkan window.
+        xvfb-run -a -s "-screen 0 1024x768x24" ./build/gleditor_test
+        xvfb-run -a -s "-screen 0 1024x768x24" ./build/xuzz_test
+        xvfb-run -a -s "-screen 0 1024x768x24" ./build/zigzag_test
     # Render the sample document through each backend and require that they
     # agree. A backend that silently stops drawing still exits zero, so the
     # comparison -- not the exit code -- is what actually proves it works.
