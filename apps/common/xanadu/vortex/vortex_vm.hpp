@@ -579,7 +579,14 @@ public:
   // -- Vlog Logic Programming & Choice Points ---------------------------------
   void pushChoicePoint(std::optional<CellRef> cursor, CellRef altOp);
   bool backtrack(std::optional<CellRef> cursor);
+  /// Pops choice points down to max(cutBarrier, cutFloor()).
   void cut(std::size_t cutBarrier = 0);
+  /// The depth no cut pops below. A context entering a call or a stream pull
+  /// raises it to just above its own choice point and restores it on exit, so
+  /// a barrier-0 Cut in the callee cannot destroy the caller's choices and
+  /// marks (module ABI §7.5); the context lowers it around its own unwinds.
+  VortexVM *setCutFloor(std::size_t floor) noexcept;
+  [[nodiscard]] std::size_t cutFloor() const noexcept { return cutFloor_; }
   /// Restore and discard choice points owned by a failed, nonresumable request.
   /// The caller must immediately close the cursor before executing again.
   VortexVM *abortScopedChoices(CellRef cursor) noexcept;
@@ -1056,6 +1063,7 @@ private:
   /// failpoint; inert unless a test arms it through FrameTestAccess.
   FrameProbe frameProbe_;
   std::vector<ChoicePoint> choiceStack_;
+  std::size_t cutFloor_{0};
   std::vector<std::uint16_t> currentDeweyPath_;
   std::vector<std::uint16_t> oraclePath_;
   std::size_t oracleCursor_{0};

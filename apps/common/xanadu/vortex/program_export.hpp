@@ -5,6 +5,7 @@
 #include <optional>
 #include <set>
 #include <span>
+#include <string>
 #include <vector>
 
 #include "common/xanadu/store.hpp"
@@ -34,6 +35,16 @@ struct ProgramRelocations {
   /// `dimensionOperands`), which join the exported axes.
   std::set<DimRef> dimensionOperands;
 };
+
+/// Module ABI §7.5: a Cut's barrier is a depth the program read, never a
+/// literal. It is accepted when every instruction among `instructions` that
+/// writes it is a ChoiceDepth, or an Add or Sub of a ChoiceDepth output and an
+/// integer constant (VQL's contract depth offset, Prolog's negation barrier).
+/// A literal barrier, or one no instruction writes, would cut to a fixed depth
+/// whatever scope the program runs in. Returns the first refusal, by name.
+[[nodiscard]] std::optional<std::string>
+cutBarrierRefusal(const VortexCore &core, const VortexVM &vm,
+                  std::span<const CellRef> instructions);
 
 [[nodiscard]] ProgramRelocations
 collectProgramRelocations(const VortexCore &core, const VortexVM &vm,

@@ -235,7 +235,10 @@ struct Scenario {
       seeded(label, choice);
     }
     seeded("fail", op(OpcodeKind::Fail));
-    seeded("cut", op(OpcodeKind::Cut));
+    // Cut always names its barrier; 0 is the depth its sequences cut to.
+    const auto cut = op(OpcodeKind::Cut);
+    core.bindInput(cut, literal(0));
+    seeded("cut", cut);
     RuntimeBindingSnapshot snapshot;
     snapshot.cellReferences.emplace(plain, value);
     snapshot.streams.emplace(m1, std::vector<CellRef>{value, plain});

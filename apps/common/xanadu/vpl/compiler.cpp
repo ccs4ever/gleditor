@@ -811,40 +811,37 @@ std::optional<CellRef> VPLCompiler::compileMonadic(const MonadicExpr &expr) {
     // Identity
     return rCell;
 
+  // A scalar operand only: a rank, an empty one included, took the
+  // elementwise walk above, so Neg, Abs and Not always carry their input.
   case TokenKind::Minus: {
-    if (rCell) {
-      LowerContext guardCtx(*this);
-      lower::assertNumeric(guardCtx, *rCell, "#NEG_NUMBER",
-                           lower::textArithmeticMessage(TokenKind::Minus));
-    }
+    LowerContext guardCtx(*this);
+    lower::assertNumeric(guardCtx, *rCell, "#NEG_NUMBER",
+                         lower::textArithmeticMessage(TokenKind::Minus));
     CellRef op  = emitOp(OpcodeKind::Neg, "#NEG");
     CellRef out = core_.arena().makeCell();
-    if (rCell) emitInput(op, *rCell);
+    emitInput(op, *rCell);
     emitOutput(op, out);
     return out;
   }
   case TokenKind::Magnitude: {
-    if (rCell) {
-      LowerContext guardCtx(*this);
-      lower::assertNumeric(guardCtx, *rCell, "#ABS_NUMBER",
-                           lower::textArithmeticMessage(TokenKind::Magnitude));
-    }
+    LowerContext guardCtx(*this);
+    lower::assertNumeric(guardCtx, *rCell, "#ABS_NUMBER",
+                         lower::textArithmeticMessage(TokenKind::Magnitude));
     CellRef op  = emitOp(OpcodeKind::Abs, "#ABS");
     CellRef out = core_.arena().makeCell();
-    if (rCell) emitInput(op, *rCell);
+    emitInput(op, *rCell);
     emitOutput(op, out);
     return out;
   }
   case TokenKind::Not: {
     CellRef op  = emitOp(OpcodeKind::Not, "#NOT");
     CellRef out = core_.arena().makeCell();
-    if (rCell) emitInput(op, *rCell);
+    emitInput(op, *rCell);
     emitOutput(op, out);
     return out;
   }
   case TokenKind::Divide: {
     // Reciprocal on doubles, refusing a zero and text as the dyadic form does.
-    if (!rCell) lower::refuse(lower::msg::monadicUnsupported);
     LowerContext scalarCtx(*this);
     lower::assertNumeric(scalarCtx, *rCell, "#RECIPROCAL_NUMBER",
                          lower::textArithmeticMessage(TokenKind::Divide));

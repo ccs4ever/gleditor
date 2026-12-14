@@ -15,6 +15,7 @@
  */
 #include <gtest/gtest.h>
 
+#include <algorithm>
 #include <cstddef>
 #include <cstdint>
 #include <map>
@@ -34,6 +35,7 @@
 #include "common/xanadu/vicon/compiler.hpp"
 #include "common/xanadu/vlace/compiler.hpp"
 #include "common/xanadu/vlace/parser.hpp"
+#include "common/xanadu/vortex/program_export.hpp"
 #include "common/xanadu/vortex/vortex_core.hpp"
 #include "common/xanadu/vortex/vortex_stdlib.hpp"
 #include "common/xanadu/vortex/vortex_vm.hpp"
@@ -112,6 +114,30 @@ void expectAcceptedShapes(std::string_view frontEnd, const ShapeMap &shapes,
   }
 }
 
+/// Every Cut among `ops` names a depth the program read (module ABI §7.5):
+/// no front end emits a literal or unproduced barrier. Returns the Cut count
+/// so a case that must reach the logic path can say so.
+std::size_t expectCutBarriersVerify(std::string_view frontEnd,
+                                    zigzag::vortex::VortexCore &core,
+                                    zigzag::vortex::VortexVM &vm,
+                                    const std::vector<CellRef> &ops) {
+  const auto refusal = zigzag::vortex::cutBarrierRefusal(core, vm, ops);
+  EXPECT_EQ(refusal, std::nullopt) << frontEnd << ": " << refusal.value_or("");
+  return static_cast<std::size_t>(
+      std::ranges::count_if(ops, [&](const CellRef op) {
+        return vm.getOpcodeKind(op) == OpcodeKind::Cut;
+      }));
+}
+
+std::vector<CellRef> freshOps(zigzag::ArenaManifold &arena,
+                              zigzag::vortex::VortexVM &vm,
+                              const CellRefSet &before) {
+  std::vector<CellRef> fresh;
+  for (const auto op : opcodeCells(arena, vm))
+    if (!before.contains(op)) fresh.push_back(op);
+  return fresh;
+}
+
 void expectTerminal(std::string_view frontEnd, zigzag::vortex::VortexCore &core,
                     zigzag::vortex::VortexVM &vm,
                     const std::optional<CellRef> &terminal,
@@ -139,7 +165,13 @@ TEST(EmittedShapeConformanceTest, VqlExecutableAndLibrary) {
       "$person/d.name",
       "return ##/d.people, ##/d.tags",
       "def pure show($value: Int): String := string($value); show(7)",
+      // A destructuring contract: its scopes cut to ChoiceDepth and to the
+      // depth offsets VQL adds to it.
+      "def reveal($items: Stream<Cell { .: $title: String }>): String := "
+      "$title; let $p := %\"paper\"; $p/d.items%\"first\"; "
+      "reveal($p/d.items)",
   };
+  std::size_t cuts = 0;
   for (const auto &source : sources) {
     SCOPED_TRACE(source);
     xanadu::vql::VQLCompiler compiler(coordinator, vm);
@@ -153,7 +185,10 @@ TEST(EmittedShapeConformanceTest, VqlExecutableAndLibrary) {
         false);
     expectTerminal("VQL executable", core, vm, compiled.terminalOpcode,
                    OpcodeKind::Halt);
+    cuts += expectCutBarriersVerify("VQL executable", core, vm,
+                                    opcodeCells(arena, vm));
   }
+  EXPECT_GT(cuts, 0U) << "no VQL case reached a contract Cut";
 
   xanadu::vql::VQLCompiler compiler(coordinator, vm);
   xanadu::vql::CompilationOptions options;
@@ -178,7 +213,7 @@ TEST(EmittedShapeConformanceTest, VplExecutableAndLibrary) {
   zigzag::vortex::VortexVM vm{core};
   const std::vector<std::string> sources = {
       "3 + 4",   "- 42", "1 2 3 + 4 5 6", "+/ 1 2 3 4 5", "A ← 1 2 3; B ← A; B",
-      "1; 2; 3",
+      "1; 2; 3", "- ⍳0", "| ⍳0",          "~ ⍳0",
   };
   for (const auto &source : sources) {
     SCOPED_TRACE(source);
@@ -292,6 +327,7 @@ TEST(EmittedShapeConformanceTest, Vicon) {
       "if 1 to 2 then 7 else 9",
       "(1 to 10) \\ 3",
       "every (1 to 2) do write((1 to 10) \\ 2)",
+      "until 2 > 1 do write(4)",
   };
   for (const auto &source : sources) {
     SCOPED_TRACE(source);
@@ -304,6 +340,10 @@ TEST(EmittedShapeConformanceTest, Vicon) {
       freshShapes(core, arena, compiler.vm(), beforeSet,
                   [&](CellRef op) { return compiler.vm().getOpcodeKind(op); }),
       false);
+  EXPECT_GT(expectCutBarriersVerify("Vicon", core, compiler.vm(),
+                                    freshOps(arena, compiler.vm(), beforeSet)),
+            0U)
+      << "until emitted no Cut";
 }
 
 TEST(EmittedShapeConformanceTest, Vprolog) {
@@ -319,28 +359,52 @@ TEST(EmittedShapeConformanceTest, Vprolog) {
     parent(bob, ann).
     ancestor(X, Y) :- parent(X, Y).
     ancestor(X, Y) :- parent(X, Z), ancestor(Z, Y).
+    first(X) :- parent(X, _), !.
+    root(X) :- parent(X, _), \+ parent(_, X).
   )";
   xanadu::vprolog::Parser parser(programSource);
   compiler.compileProgram(parser.parseProgram());
-  auto query = compiler.compileQuery("ancestor(pam, Descendant)");
   ShapeMap captured;
-  std::size_t solutionCount = 0;
-  stdlib.solve(
-      query.goals,
-      [&](const zigzag::vortex::LogicSolution &) {
-        ++solutionCount;
-        for (const auto op : opcodeCells(arena, vm)) {
-          if (beforeSet.contains(op)) continue;
-          const auto kind = vm.getOpcodeKind(op);
-          if (!kind) continue;
-          captured[*kind].insert(
-              {core.inputsOf(op).size(), core.outputsOf(op).size()});
-        }
-        return true;
-      },
-      compiler.customPredicates(), 10);
-  EXPECT_GT(solutionCount, 0U);
+  std::size_t cuts      = 0;
+  bool offsetBarrier    = false;
+  const auto readsDepth = [&](const std::vector<CellRef> &ops, CellRef op) {
+    return std::ranges::any_of(core.inputsOf(op), [&](CellRef input) {
+      return std::ranges::any_of(ops, [&](CellRef writer) {
+        return vm.getOpcodeKind(writer) == OpcodeKind::ChoiceDepth &&
+               std::ranges::contains(core.outputsOf(writer), input);
+      });
+    });
+  };
+  // The cut and negation barriers are ChoiceDepth reads and, inside a
+  // negation, the read plus one (logic_compile_core's afterChoice). A query's
+  // instructions live only while it runs, so each is checked from inside.
+  for (const auto *goal :
+       {"ancestor(pam, Descendant)", "first(F)", "root(R)"}) {
+    SCOPED_TRACE(goal);
+    auto query                = compiler.compileQuery(goal);
+    std::size_t solutionCount = 0;
+    stdlib.solve(
+        query.goals,
+        [&](const zigzag::vortex::LogicSolution &) {
+          ++solutionCount;
+          const auto emitted = freshOps(arena, vm, beforeSet);
+          for (const auto op : emitted) {
+            const auto kind = vm.getOpcodeKind(op);
+            if (!kind) continue;
+            captured[*kind].insert(
+                {core.inputsOf(op).size(), core.outputsOf(op).size()});
+            offsetBarrier |=
+                *kind == OpcodeKind::Add && readsDepth(emitted, op);
+          }
+          cuts += expectCutBarriersVerify("Vprolog", core, vm, emitted);
+          return true;
+        },
+        compiler.customPredicates(), 10);
+    EXPECT_GT(solutionCount, 0U);
+  }
   expectAcceptedShapes("Vprolog", captured, false);
+  EXPECT_GT(cuts, 0U) << "no Vprolog case emitted a Cut";
+  EXPECT_TRUE(offsetBarrier) << "the negation emitted no depth offset";
 }
 
 TEST(EmittedShapeConformanceTest, Vlace) {

@@ -763,8 +763,15 @@ std::expected<CellRef, CompileFailure> Compiler::emitUntil(const EUntil &e) {
   // `until e1 do e2`: loop condition is evaluated at each iteration.
   // When e1 fails, #Fail pops to body and loops back.
   // When e1 succeeds, it cuts the loop choice point and finishes with &null.
-  CellRef loopHead    = mintOp(OpcodeKind::Choice, "VICON_UNTIL_HEAD");
-  CellRef cutOp       = mintOp(OpcodeKind::Cut, "VICON_UNTIL_CUT");
+  // The barrier is the depth read once at loop entry, so the cut removes the
+  // loop's own choices and nothing an enclosing generator or call pushed.
+  const CellRef entryDepth = core_.arena().makeCell();
+  const CellRef readDepth =
+      mintOp(OpcodeKind::ChoiceDepth, "VICON_UNTIL_DEPTH");
+  core_.bindOutput(readDepth, entryDepth);
+  CellRef loopHead = mintOp(OpcodeKind::Choice, "VICON_UNTIL_HEAD");
+  CellRef cutOp    = mintOp(OpcodeKind::Cut, "VICON_UNTIL_CUT");
+  core_.bindInput(cutOp, entryDepth);
   CellRef loopBack    = mintOp(OpcodeKind::Jump, "VICON_UNTIL_LOOP");
   const CellRef prodE = emitProduce(plumbing().nullCell);
 
@@ -780,14 +787,16 @@ std::expected<CellRef, CompileFailure> Compiler::emitUntil(const EUntil &e) {
     return cond;
   }
 
+  // loopBack reaches loopHead by its Jump operand; a spin link too would take
+  // loopHead's one -spin neighbor from readDepth.
+  spin(readDepth, loopHead);
   spin(loopHead, *cond);
   spin(cutOp, prodE);
-  spin(loopBack, loopHead);
 
   core_.bindInput(loopHead, opref(guardedAlt(*body)));
   core_.bindInput(loopBack, opref(loopHead));
 
-  return loopHead;
+  return readDepth;
 }
 
 // -- Calls

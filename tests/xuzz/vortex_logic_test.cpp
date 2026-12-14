@@ -7,11 +7,16 @@
 
 #include <chrono>
 #include <iostream>
+#include <optional>
+#include <stdexcept>
 #include <string>
+#include <string_view>
+#include <utility>
 #include <vector>
 
 #include "common/xanadu/store.hpp"
 #include "common/xanadu/system_docs.hpp"
+#include "common/xanadu/vortex/program_export.hpp"
 #include "common/xanadu/vortex/vortex_core.hpp"
 #include "common/xanadu/vortex/vortex_stdlib.hpp"
 #include "common/xanadu/vortex/vortex_vm.hpp"
@@ -402,6 +407,133 @@ TEST(VortexLogicTest, RecordedBarrierCutsStatementChoicesButKeepsTheCaller) {
   ASSERT_TRUE(h.vm.step(cursor).success);
   EXPECT_EQ(h.vm.choiceDepth(), 1U);
   h.vm.clearChoicePoints();
+}
+
+// OAF-3: the floor is read inside cut(), so a barrier-0 Cut cannot pop the
+// choice points an enclosing call or stream left below it.
+TEST(VortexLogicTest, CutFloorClampsEveryBarrierAndRestores) {
+  LogicHarness h;
+  EXPECT_EQ(h.vm.cutFloor(), 0U);
+  const auto alternative = h.vm.mintOpcode(OpcodeKind::Nop);
+  const auto cursor      = h.vm.spawnCursor(alternative);
+  for (int index = 0; index < 3; ++index)
+    h.vm.pushChoicePoint(cursor, alternative);
+  const auto marks = h.arena.outstandingMarks();
+  EXPECT_EQ(h.vm.setCutFloor(2), &h.vm);
+  EXPECT_EQ(h.vm.cutFloor(), 2U);
+
+  const auto cut = h.vm.mintOpcode(OpcodeKind::Cut);
+  h.core.bindInput(cut, h.arena.makeScalarCell(std::int64_t{0}));
+  h.vm.setCursorOpcode(cursor, cut);
+  ASSERT_TRUE(h.vm.step(cursor).success);
+  EXPECT_EQ(h.vm.choiceDepth(), 2U);
+  EXPECT_EQ(h.arena.outstandingMarks(), marks - 1);
+  h.vm.clearChoicePoints();
+  EXPECT_EQ(h.vm.choiceDepth(), 2U) << "the host's cut is clamped as well";
+
+  // A barrier above the floor cuts to itself; lowering the floor lets the
+  // owner of the choices below unwind them.
+  h.vm.pushChoicePoint(cursor, alternative);
+  h.vm.cut(3);
+  EXPECT_EQ(h.vm.choiceDepth(), 3U);
+  h.vm.setCutFloor(0)->cut(0);
+  EXPECT_EQ(h.vm.choiceDepth(), 0U);
+}
+
+TEST(VortexLogicTest, CutWritesNothingAndRefusesAMissingBarrier) {
+  LogicHarness h;
+  const auto cut      = h.vm.mintOpcode(OpcodeKind::Cut);
+  const auto cursor   = h.vm.spawnCursor(cut);
+  const auto executed = h.vm.step(cursor);
+  EXPECT_FALSE(executed.success);
+  EXPECT_NE(executed.errorMessage.find("Cut rejects 0 input"),
+            std::string::npos)
+      << executed.errorMessage;
+
+  const auto routine = h.stdlib.resolve("std:logic/cut");
+  ASSERT_TRUE(routine.has_value());
+  EXPECT_EQ(h.core.inputsOf(*routine).size(), 1U);
+  EXPECT_TRUE(h.core.outputsOf(*routine).empty());
+  EXPECT_TRUE(h.stdlib.call("std:logic/cut", {std::int64_t{0}}).empty());
+}
+
+// The verify fallback of PR-3: the barrier is a depth the program read.
+TEST(VortexLogicTest, CutBarrierMustBeAReadDepthOrAConstantOffsetOfOne) {
+  LogicHarness h;
+  const auto depthOp = h.vm.mintOpcode(OpcodeKind::ChoiceDepth);
+  const auto depth   = h.arena.makeCell();
+  h.core.bindOutput(depthOp, depth);
+  const auto offset = [&](const OpcodeKind kind, const bool depthFirst) {
+    const auto op       = h.vm.mintOpcode(kind);
+    const auto constant = h.arena.makeScalarCell(std::int64_t{1});
+    h.core.bindInput(op, depthFirst ? depth : constant);
+    h.core.bindInput(op, depthFirst ? constant : depth);
+    const auto out = h.arena.makeCell();
+    h.core.bindOutput(op, out);
+    return std::pair{op, out};
+  };
+  const auto cutTo = [&](const CellRef barrier) {
+    const auto op = h.vm.mintOpcode(OpcodeKind::Cut);
+    h.core.bindInput(op, barrier);
+    return op;
+  };
+  const auto verify = [&](std::vector<CellRef> program) {
+    return cutBarrierRefusal(h.core, h.vm, program);
+  };
+
+  EXPECT_EQ(verify({depthOp, cutTo(depth)}), std::nullopt);
+  for (const auto &[kind, depthFirst] :
+       {std::pair{OpcodeKind::Add, true}, std::pair{OpcodeKind::Add, false},
+        std::pair{OpcodeKind::Sub, true}}) {
+    const auto [op, out] = offset(kind, depthFirst);
+    EXPECT_EQ(verify({depthOp, op, cutTo(out)}), std::nullopt)
+        << opcodeInfo(kind).identifier
+        << (depthFirst ? " depth+c" : " c+depth");
+  }
+
+  const auto refused = [&](std::vector<CellRef> program,
+                           const std::string_view why) {
+    const auto refusal = verify(std::move(program));
+    ASSERT_TRUE(refusal.has_value()) << why;
+    EXPECT_NE(refusal->find("Cut "), std::string::npos) << *refusal;
+  };
+  refused({cutTo(h.arena.makeScalarCell(std::int64_t{0}))}, "literal");
+  refused({cutTo(h.arena.makeCell())}, "unproduced");
+  refused({cutTo(depth)}, "depth not read by the program");
+  {
+    const auto [op, out] = offset(OpcodeKind::Sub, false);
+    refused({depthOp, op, cutTo(out)}, "constant minus depth");
+  }
+  {
+    const auto scale = h.vm.mintOpcode(OpcodeKind::Mul);
+    h.core.bindInput(scale, depth);
+    h.core.bindInput(scale, h.arena.makeScalarCell(std::int64_t{1}));
+    const auto out = h.arena.makeCell();
+    h.core.bindOutput(scale, out);
+    refused({depthOp, scale, cutTo(out)}, "only Add and Sub offset a depth");
+  }
+  {
+    const auto twice   = h.vm.mintOpcode(OpcodeKind::Add);
+    const auto doubled = h.arena.makeCell();
+    h.core.bindInput(twice, depth);
+    h.core.bindInput(twice, depth);
+    h.core.bindOutput(twice, doubled);
+    refused({depthOp, twice, cutTo(doubled)}, "depth plus depth");
+  }
+
+  // Export runs the same check over the instructions its walk reaches.
+  const std::vector<CellRef> literal{
+      cutTo(h.arena.makeScalarCell(std::int64_t{0}))};
+  try {
+    (void)collectProgramRelocations(h.core, h.vm, literal);
+    ADD_FAILURE() << "a literal barrier exported";
+  } catch (const std::runtime_error &error) {
+    EXPECT_NE(std::string_view{error.what()}.find("cannot export: Cut"),
+              std::string_view::npos)
+        << error.what();
+  }
+  const std::vector<CellRef> read{depthOp, cutTo(depth)};
+  EXPECT_NO_THROW((void)collectProgramRelocations(h.core, h.vm, read));
 }
 
 TEST(VortexLogicTest, StdLogicModuleRegistrationAndDiscovery) {

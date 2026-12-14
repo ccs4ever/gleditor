@@ -2195,6 +2195,9 @@ bool VortexVM::backtrack(const std::optional<CellRef> cursor) {
 }
 
 void VortexVM::cut(std::size_t cutBarrier) {
+  // Read here, not by the opcode, so no caller of cut can reach below the
+  // floor an enclosing call or stream set (module ABI §7.5).
+  cutBarrier = std::max(cutBarrier, cutFloor_);
   if (activeCursor_) {
     const auto active =
         std::ranges::find_if(mutationGroups_, [](const auto &entry) {
@@ -2287,6 +2290,11 @@ VortexVM *VortexVM::abortScopedChoices(const CellRef cursor) noexcept {
 
 std::size_t VortexVM::choiceDepth() const noexcept {
   return choiceStack_.size();
+}
+
+VortexVM *VortexVM::setCutFloor(const std::size_t floor) noexcept {
+  cutFloor_ = floor;
+  return this;
 }
 
 void VortexVM::clearChoicePoints() { cut(0); }
@@ -3298,6 +3306,16 @@ ExecutionResult VortexVM::runOpcodeBody(OpcodeKind kind, CellRef opcode,
         .errorMessage  = std::format("{}: its dimension operand is not a cell",
                                      opcodeInfo(kind).identifier)};
   };
+  // Neg, Not, Abs and Cut have no zero-input form. stepImpl's form check
+  // refuses one; a parameter pipeline or a condition reaches the body without
+  // it, so the body refuses an empty operand list too.
+  const auto noOperand = [opcode, kind] {
+    return ExecutionResult{.success       = false,
+                           .failingClause = opcode,
+                           .errorMessage =
+                               std::format("{} needs one input operand",
+                                           opcodeInfo(kind).identifier)};
+  };
   constexpr auto minInt = std::numeric_limits<std::int64_t>::min();
   // The stream family is the table's `stream` rows, so a new stream opcode is
   // dispatched here without a case being added.
@@ -3582,14 +3600,13 @@ ExecutionResult VortexVM::runOpcodeBody(OpcodeKind kind, CellRef opcode,
     break;
   }
   case OpcodeKind::Neg: {
-    if (!inputs.empty()) {
-      if (std::holds_alternative<double>(inputs[0])) {
-        outputs.emplace_back(-requireReal(inputs[0]));
-      } else {
-        const auto value = requireInteger(inputs[0]);
-        if (value == minInt) return overflowFailure();
-        outputs.emplace_back(-value);
-      }
+    if (inputs.empty()) return noOperand();
+    if (std::holds_alternative<double>(inputs[0])) {
+      outputs.emplace_back(-requireReal(inputs[0]));
+    } else {
+      const auto value = requireInteger(inputs[0]);
+      if (value == minInt) return overflowFailure();
+      outputs.emplace_back(-value);
     }
     break;
   }
@@ -3687,9 +3704,8 @@ ExecutionResult VortexVM::runOpcodeBody(OpcodeKind kind, CellRef opcode,
     break;
   }
   case OpcodeKind::Not: {
-    if (!inputs.empty()) {
-      outputs.emplace_back(!VortexCore::evaluateTruthiness(inputs[0]));
-    }
+    if (inputs.empty()) return noOperand();
+    outputs.emplace_back(!VortexCore::evaluateTruthiness(inputs[0]));
     break;
   }
   case OpcodeKind::Link: {
@@ -4392,14 +4408,13 @@ ExecutionResult VortexVM::runOpcodeBody(OpcodeKind kind, CellRef opcode,
     break;
   }
   case OpcodeKind::Abs: {
-    if (!inputs.empty()) {
-      if (std::holds_alternative<double>(inputs[0])) {
-        outputs.emplace_back(std::abs(std::get<double>(inputs[0])));
-      } else {
-        std::int64_t v = requireInteger(inputs[0]);
-        if (v == minInt) return overflowFailure();
-        outputs.emplace_back(v < 0 ? -v : v);
-      }
+    if (inputs.empty()) return noOperand();
+    if (std::holds_alternative<double>(inputs[0])) {
+      outputs.emplace_back(std::abs(std::get<double>(inputs[0])));
+    } else {
+      std::int64_t v = requireInteger(inputs[0]);
+      if (v == minInt) return overflowFailure();
+      outputs.emplace_back(v < 0 ? -v : v);
     }
     break;
   }
@@ -4634,16 +4649,11 @@ ExecutionResult VortexVM::runOpcodeBody(OpcodeKind kind, CellRef opcode,
     }
     break;
   }
-  case OpcodeKind::Cut: {
-    std::size_t barrier = 0;
-    if (!inputs.empty()) {
-      barrier = static_cast<std::size_t>(
-          std::max<std::int64_t>(0, requireInteger(inputs[0])));
-    }
-    cut(barrier);
-    outputs.emplace_back(true);
+  case OpcodeKind::Cut:
+    if (inputs.empty()) return noOperand();
+    cut(static_cast<std::size_t>(
+        std::max<std::int64_t>(0, requireInteger(inputs[0]))));
     break;
-  }
   case OpcodeKind::ChoiceDepth:
     outputs.emplace_back(static_cast<std::int64_t>(choiceDepth()));
     break;

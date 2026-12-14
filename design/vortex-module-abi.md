@@ -1685,25 +1685,32 @@ OAF-11's benchmark shows that too slow for per-call scopes, a `VortexVM::savepoi
 only touched tables is the alternative, as its own register entry (U-Q2).
 
 **Barrier-0 cuts do not cross a scope.** `Cut` with barrier 0 pops every choice point on the VM
-stack and discards each one's mark, whoever owns it (`V/vortex_vm.cpp:4637-4647`, `:2197-2240`). A
+stack and discards each one's mark, whoever owns it (`V/vortex_vm.cpp:4652-4656`, `:2197-2253`). A
 scope's choice point, a call's sentinel, and every outer stream's choice points are on that stack,
 so such a cut inside an ABI call would destroy them and leave the context's LIFO records naming
-depths and marks that no longer exist. Today Vicon's `until` emits exactly that cut, with no operand
-(`X/vicon/compiler.cpp:767`), which is harmless only because the Vicon driver runs at depth zero.
-Two rules close it:
+depths and marks that no longer exist. Before OAF-3, Vicon's `until` emitted exactly that cut, with
+no operand, and it was not harmless even at depth zero: it popped the choice point of an enclosing
+`every`, so `every x := 1 to 3 do { ...; until ... }` stopped after its first value. Two rules close
+it, and OAF-3 landed both:
 
 - **Cut floor (PR-3).** The VM gains a cut floor, one `std::size_t`, and `cut(barrier)` clamps to
-  `max(barrier, floor)`. The context sets the floor to the choice depth just above the innermost
-  entry's sentinel when it enters a call and at every `pull`, restores the outer floor on exit, and
-  lowers it around its own `cut(base)` and unwind loops. A cut inside a call cannot pop below the
-  call's base, and a cut at the base, as `goalBoundedFirst` does (`vm_.cut(base)`), is unchanged.
-  The fallback if the owner declines the floor is in PR-3's row. It accepts the two production
-  emitters that compute a barrier, VQL's `depthOffset` (`X/vql/compile_contract.cpp:477-485`) and
-  Prolog's `afterChoice` (`V/logic_compile_core.cpp:603-619`), and OAF-3 tests both.
+  `max(barrier, floor)` (`VortexVM::setCutFloor`, which chains, and `VortexVM::cutFloor`). The
+  context sets the floor to the choice depth just above the innermost entry's sentinel when it
+  enters a call and at every `pull`, restores the outer floor on exit, and lowers it around its own
+  `cut(base)` and unwind loops. A cut inside a call cannot pop below the call's base, and a cut at
+  the base, as `goalBoundedFirst` does (`vm_.cut(base)`), is unchanged. OAF-3 adds the field, the
+  clamp, and the accessors; OAF-11 sets the floor at call entry and `pull`. The verify rule of
+  PR-3's fallback is kept as well: `cutBarrierRefusal` (`V/program_export.hpp`) accepts a barrier
+  that every writer in the program writes as a `ChoiceDepth` output, or as an `Add` or `Sub` of one
+  with an integer constant, and refuses a literal or unwritten barrier by name. `exportProgram` runs
+  it on every exported program, and the emitted-shape conformance test runs it on every frontend's
+  Cuts, VQL's `depthOffset` (`X/vql/compile_contract.cpp:477-485`) and Prolog's `afterChoice`
+  (`V/logic_compile_core.cpp:603-619`) included. `std:logic/cut` is a routine whose barrier is its
+  caller's argument, so the floor, not verify, bounds it.
 - **Frontends capture the depth.** No frontend may emit a `Cut` whose barrier is a literal. Vicon
   `until` reads `ChoiceDepth` at loop entry and passes it, as VAgent's `cut(depth, ...)` already
-  does (`X/vagent/compiler.cpp:1225-1229`, used at `:1338,1398,1533,1809`). This lands with OAF-3's
-  strict one-input `Cut`.
+  does (`X/vagent/compiler.cpp:1225-1229`, used at `:1338,1398,1533,1809`). `Cut` takes exactly one
+  input and writes no output; the zero-input form and the ignored output are refused.
 
 ### 7.6 Calls and returns
 
@@ -2938,10 +2945,11 @@ origin, ordered axes, reversed flags, bounds, enclosure, and dependency referenc
 `initialBindings` are data bindings (`vpl.data-bindings`), not imports. `sys:array` is an ordinary
 dependency. A view's dependencies must be in the module closure, an explicit binding, or a portable
 reference; otherwise promotion refuses. VPL has no source closure or function export, so the ABI
-invents none. Empty-rank `Neg`, `Abs`, and `Not` lower to `ClearCellRefs`, and zero-input scalar
-forms are refused after OAF-3. Transposed, reversed, bounded, enclosed, and ragged views keep their
-axes and dependencies across module boundaries; an importing module never receives a flattened
-vector or a padded rectangle.
+invents none. `Neg`, `Abs`, and `Not` always carry their operand: a rank operand, an empty one
+included, takes the elementwise rank walk (`lowerMonadicArithmeticOnRank`), whose result is an empty
+rank, and the zero-input scalar forms are refused after OAF-3. Transposed, reversed, bounded,
+enclosed, and ragged views keep their axes and dependencies across module boundaries; an importing
+module never receives a flattened vector or a padded rectangle.
 
 ### 11.3 VAgent
 
