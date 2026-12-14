@@ -25,6 +25,7 @@
 #include "common/xanadu/vortex/or_parallel.hpp"
 #include "common/xanadu/vortex/vortex_core.hpp"
 #include "common/xanadu/vortex/vortex_vm.hpp"
+#include "common/xanadu/vql/contract_executor.hpp"
 #include "common/xanadu/zigzag/arena_manifold.hpp"
 #include "common/xanadu/zigzag/vlog.hpp"
 #include "identity_fixture.hpp"
@@ -511,9 +512,13 @@ TEST(TransportAndOrParallelTest,
   // Execute stolen Model 1 spark on an isolated worker
   auto acquired = coordinator.acquireNextSpark();
   ASSERT_TRUE(acquired.has_value());
-  auto workerRes = OrParallelCoordinator::executeSparkOnWorker(
+  // The VmSetup runs on the worker VM before its opcodes are bound.
+  std::size_t setups = 0;
+  auto workerRes     = OrParallelCoordinator::executeSparkOnWorker(
       acquired->first, nullptr,
       [&](VortexCore &wCore, VortexVM &wVm) {
+        EXPECT_EQ(setups, 1U);
+        EXPECT_TRUE(wVm.hasContractExecutor());
         std::ignore = buildBranchProgram(wCore, wVm);
       },
       [](VortexCore &wCore, VortexVM &wVm) -> std::optional<std::string> {
@@ -527,7 +532,11 @@ TEST(TransportAndOrParallelTest,
         if (!val) return std::nullopt;
         return wCore.arena().textOf(*val);
       },
-      coordinator, acquired->second);
+      coordinator, acquired->second, 100000,
+      [&](VortexVM &wVm) {
+        ++setups;
+        return xanadu::vql::installContractExecutor(wVm);
+      });
   ASSERT_TRUE(workerRes.success) << workerRes.errorMessage;
 
   const auto solutions = coordinator.orderedSolutions();

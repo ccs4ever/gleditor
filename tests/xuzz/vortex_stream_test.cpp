@@ -5,6 +5,7 @@
 #include <string_view>
 #include <vector>
 
+#include "../support/contract_executor.hpp"
 #include "common/xanadu/multi_store.hpp"
 #include "common/xanadu/vortex/vortex_vm.hpp"
 #include "contract_cells_test_support.hpp"
@@ -15,6 +16,8 @@ using namespace zigzag;
 using namespace zigzag::vortex;
 
 struct Harness {
+  Harness() { test_support::withContractExecutor(vm); }
+
   ArenaManifold arena;
   VortexCore core{arena};
   VortexVM vm{core};

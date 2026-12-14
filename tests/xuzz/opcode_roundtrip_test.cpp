@@ -37,6 +37,7 @@
 #include <system_error>
 #include <vector>
 
+#include "../support/contract_executor.hpp"
 #include "../support/scratch_dir.hpp"
 #include "common/xanadu/multi_store.hpp"
 #include "common/xanadu/store.hpp"
@@ -361,6 +362,7 @@ std::vector<std::string> live(const Recipe &recipe) {
   ArenaManifold arena;
   VortexCore core{arena};
   VortexVM vm{core};
+  test_support::withContractExecutor(vm);
   Asm program{Env{arena, core, vm}, {}, {}, {}};
   recipe.build(program);
   if (!program.entry) return {"no entry"};
@@ -375,6 +377,7 @@ std::vector<std::string> runReloaded(xanadu::Store &reloaded,
   ArenaManifold arena(&manifold, reloaded);
   VortexCore core(arena);
   VortexVM vm(core);
+  test_support::withContractExecutor(vm);
   const auto start =
       entry ? entry
             : arena.linked(core.home(), core.dims().spin, DimVector::POS);

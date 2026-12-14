@@ -3,6 +3,7 @@
 #include "common/xanadu/store.hpp"
 #include "common/xanadu/vagent/p16.hpp"
 #include "common/xanadu/vortex/mesh_actor.hpp"
+#include "common/xanadu/vql/contract_executor.hpp"
 
 #include <algorithm>
 #include <set>
@@ -88,6 +89,28 @@ TEST(MeshActorTest,
   EXPECT_EQ(runtime.spawn(identity, request, wall).error(),
             ActorError::NotAuthorized);
   EXPECT_EQ(runtime.actorCount(), 0);
+}
+
+TEST(MeshActorTest, TheVmSetupRunsOnASpawnedActorBeforeItsGenesis) {
+  std::size_t calls = 0;
+  ActorOptions options;
+  options.vmSetup = [&](VortexVM &vm) {
+    ++calls;
+    return xanadu::vql::installContractExecutor(vm);
+  };
+  MeshActorRuntime runtime("worker", 1, options);
+  Fingerprint identity;
+  authorize(runtime, identity);
+  std::optional<bool> installedAtGenesis;
+  runtime.setGenesisHook(
+      [&](const ActorGenesis &,
+          WorkerContext &context) -> std::expected<void, ActorError> {
+        installedAtGenesis = context.vm.hasContractExecutor();
+        return {};
+      });
+  ASSERT_TRUE(runtime.spawn(identity, spawnRequest(), wall));
+  EXPECT_EQ(calls, 1U);
+  EXPECT_EQ(installedAtGenesis, true);
 }
 
 TEST(MeshActorTest,

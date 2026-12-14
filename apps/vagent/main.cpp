@@ -20,6 +20,7 @@
 #include "common/xanadu/vagent/percept_codec.hpp"
 #include "common/xanadu/vagent/token.hpp"
 #include "common/xanadu/vortex/mesh_actor.hpp"
+#include "common/xanadu/vql/contract_executor.hpp"
 #include "common/xanadu/zigzag/cell_views.hpp"
 
 namespace {
@@ -156,7 +157,10 @@ bool runFile(std::string_view path, const std::vector<SendSpec> &sends) {
   // the runner signs (spawn, loopback deliveries) carries the same
   // fingerprint, which is what receive()'s owner check demands.
   const std::string node{"vagent-local"};
-  MeshActorRuntime runtime{node, 1};
+  // An actor may be handed any sealed program, VQL contracts included; the
+  // runtime itself names no frontend (module ABI §7.9).
+  MeshActorRuntime runtime{
+      node, 1, {.vmSetup = xanadu::vql::installContractExecutor}};
   VagentAdapter adapter;
   const Fingerprint identity{};
   const ActorPid client{node, "runner", 1, 1};

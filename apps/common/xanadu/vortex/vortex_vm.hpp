@@ -45,6 +45,9 @@ struct EdgeSelection;
 
 namespace zigzag::vortex {
 
+class ContractContext;
+class ContractExecutor;
+
 inline constexpr std::size_t closureStreamCapacity           = 64;
 inline constexpr std::size_t closureMetadataRelationCapacity = 64;
 
@@ -902,6 +905,13 @@ public:
   VortexVM *setContractCoordinator(xanadu::MultiStoreCoordinator &coordinator);
   VortexVM *setContractCoordinator(ContractCoordinator coordinator);
   [[nodiscard]] ContractCoordinator contractCoordinator() const noexcept;
+  /// The executor MatchContract and RequireContract run through
+  /// (contract_executor.hpp). It must outlive the VM; none installed makes
+  /// both opcodes refuse with MissingService.
+  VortexVM *setContractExecutor(const ContractExecutor &executor);
+  [[nodiscard]] bool hasContractExecutor() const noexcept {
+    return contractExecutor_ != nullptr;
+  }
   [[nodiscard]] bool hasResumeState(CellRef cursor) const noexcept;
   [[nodiscard]] bool hasResumeState() const noexcept;
 
@@ -1107,6 +1117,8 @@ private:
   ExecutionResult executeTypeContract(OpcodeKind kind, CellRef opcode,
                                       std::vector<CellValue> &outputs);
   xanadu::MultiStoreCoordinator *contractCoordinator_{nullptr};
+  const ContractExecutor *contractExecutor_{nullptr};
+  friend class ContractContext;
   struct ResumeValue {
     CellRef tokenCell{noCell};
     CellRef outputSlot{noCell};

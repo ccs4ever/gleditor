@@ -21,6 +21,7 @@
 
 #include "common/xanadu/vql/closure_lambda_syntax.hpp"
 #include "common/xanadu/vql/contract_cells.hpp"
+#include "common/xanadu/vql/contract_executor.hpp"
 #include "common/xanadu/vql/contracts.hpp"
 #include "common/xanadu/vql/frame_eligibility.hpp"
 #include "common/xanadu/vql/lexer.hpp"
@@ -155,12 +156,16 @@ void VQLCompiler::endMutationGroup(const CellRef token,
 
 VQLCompiler::VQLCompiler(zigzag::vortex::VortexCore &core,
                          zigzag::vortex::VortexVM &vm)
-    : core_(core), vm_(vm) {}
+    : core_(core), vm_(vm) {
+  // The program this compiles may hold contract opcodes; they run on vm.
+  installContractExecutor(vm_);
+}
 
 VQLCompiler::VQLCompiler(MultiStoreCoordinator &coordinator,
                          zigzag::vortex::VortexVM &vm)
     : core_(coordinator.core()), vm_(vm), coordinator_(coordinator) {
   vm_.setContractCoordinator(coordinator);
+  installContractExecutor(vm_);
 }
 
 void VQLCompiler::chargeContractEmission() {
