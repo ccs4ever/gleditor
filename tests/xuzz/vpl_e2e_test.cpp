@@ -8,6 +8,7 @@
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
+#include <memory>
 #include <string>
 
 #include "../support/scratch_dir.hpp"
@@ -71,7 +72,7 @@ TEST_F(VPLE2ETest, VplcHelpFlag) {
   EXPECT_NE(res.output.find("Usage: vplc"), std::string::npos);
   EXPECT_NE(res.output.find("--dump-ast"), std::string::npos);
   EXPECT_NE(res.output.find("--dump-asm"), std::string::npos);
-  EXPECT_NE(res.output.find("--library"), std::string::npos);
+  EXPECT_NE(res.output.find("--module"), std::string::npos);
 }
 
 TEST_F(VPLE2ETest, VplcDumpsAstAndCompilesIotaToAGraph) {
@@ -129,6 +130,21 @@ TEST_F(VPLE2ETest, VplcStoreExportAndReload) {
 
   auto permascroll = std::make_shared<xanadu::UserPermascroll>();
   xanadu::Store store(permascroll);
+  EXPECT_NO_THROW(store.load(outStore.string()));
+  EXPECT_TRUE(store.homeCell().has_value());
+}
+
+TEST_F(VPLE2ETest, VplcExportsAViewModuleToAStore) {
+  fs::path outStore = testDir / "vplc_module";
+  auto res = runCommand("./build/vplc --module vpl:e2e -e \"⌽ ⍳5\" -o \"" +
+                        outStore.string() + "\"");
+  ASSERT_EQ(res.exitCode, 0) << res.output;
+  EXPECT_TRUE(fs::exists(outStore / "ops.nodes"));
+  // A store holds decisions and no primedia, and the CLI's permascroll ends
+  // with its process, so this reader loads the decisions but cannot read the
+  // d.stdlib name; VQLCompilerTest.ExportToStorePersistence reads the module
+  // rank in-process.
+  xanadu::Store store(std::make_shared<xanadu::UserPermascroll>());
   EXPECT_NO_THROW(store.load(outStore.string()));
   EXPECT_TRUE(store.homeCell().has_value());
 }

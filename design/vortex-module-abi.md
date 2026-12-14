@@ -3001,11 +3001,15 @@ the def remains reachable only from the module that declares it, lowered at each
 A def that steps a dynamic view is refused too, until the slots of its view routines are locals
 (§6.4). An exported def is described by a closure descriptor over its frame, so its ambient context
 port, capture ports, and presence flags are hidden and its other ports are the formals (§9.1). A
-host calls it through `Context::invoke` with `Stream` actuals prepared as one-item streams (§7.6). A
-VQL module that calls an import is not funded (U-Q4, deferred as OAF-23), and the core tier has no
-reference from one module's code into another's (§6.4), so there is no `InvokeFrame` across modules.
-What else could happen to a def that is not eligible is out of scope and deferred for later
-consideration (U-Q7). OAF-15 adds one test per refusal reason.
+host calls it through `Context::invoke` with `Stream` actuals prepared as one-item streams (§7.6).
+Because every port is a `Stream`, the OAF-12 limit applies: a call one LIFO entry deeper (in a scope
+above an open stream or in a nested scope) fails as `Internal`, since the VM's one stream-owner
+cursor cannot start under a choice point (OAF-12 landed; pinned by
+`VQLModuleTest.AStreamPortCalleeOneEntryDeeperFailsAsInternal`). Lifting it is a VM change with its
+own register entry. A VQL module that calls an import is not funded (U-Q4, deferred as OAF-23), and
+the core tier has no reference from one module's code into another's (§6.4), so there is no
+`InvokeFrame` across modules. What else could happen to a def that is not eligible is out of scope
+and deferred for later consideration (U-Q7). OAF-15 adds one test per refusal reason.
 
 **Calls and captures.** A frame-eligible def uses `InvokeFrame` and `ReturnFrame` with its existing
 descriptor: hidden capture streams, presence bits, defaults, variadic groups, result ports. A
@@ -3026,11 +3030,15 @@ session only at export, as one module holding the current definition set, with *
 any earlier export**. Redefinition between exports changes the set; there is no collision, because
 no earlier generation is imported. The session keeps one definition per name, as today. The
 published session module has a fixed path and no dependents, so it publishes with
-`replaceExistingPath`. The session host holds one snapshot and passes it as `base`, which the call
-consumes (§6.7); with no other handle naming the old generation, an arena that exports and replaces
-1,000 times stays flat. An instance or callable still bound to the old generation makes the export
-the dependent case: the old body stays live, which is what a closure compiled before a redefinition
-does today, and memory grows by one generation per export until the host releases it (§7.14).
+`replaceExistingPath`. The session host holds one snapshot. A VQL module holds closure descriptors,
+runtime objects that a collection never moves (`V/reclaim_roots.hpp`), so an old generation is freed
+only while no newer cell sits above it: the export compiles in an arena of its own (a refusal
+changes nothing), retires the old generation and collects, and only then imports and publishes the
+new one (retire before publish, `X/vql/session_module.cpp`). With no other handle naming the old
+generation, an arena that exports and replaces 1,000 times stays flat. An instance or callable still
+bound to the old generation makes the export the dependent case: the old body stays live, which is
+what a closure compiled before a redefinition does today, and memory grows by one generation per
+export until the host releases it (§7.14).
 
 **Data bindings.** `mount`, query anchors, `local(...)`, named stores, and `contextCells` are data
 bindings, not code dependencies. They are a `vql.data-bindings` payload block (a cell graph) and are
@@ -3054,7 +3062,10 @@ opcode subset; a frame-using VQL module is never relabeled runnable.
 A VPL program exports its result as a `View` symbol (normally `main`), or as `Routine` symbols if a
 later VPL source adds parameterized definitions. `targetLibrary` is removed
 (`X/vpl/compiler.hpp:32`). `CompiledBinding` and `VplView` lower to a `vpl.view` payload block with
-origin, ordered axes, reversed flags, bounds, enclosure, and dependency reference cells.
+origin, ordered axes, reversed flags, bounds, enclosure, and dependency reference cells. The block
+is a record on VPL's own `d.vpl.view-*` dimensions (`X/vpl/compile_module.cpp`) and is the export's
+definition; it is `required`, so a context registers the schema (`registerPayloadSchemas`) before
+`finish` accepts the module. A dimension-valued result has no cells and is refused by name.
 `initialBindings` are data bindings (`vpl.data-bindings`), not imports. `sys:array` is an ordinary
 dependency. A view's dependencies must be in the module closure, an explicit binding, or a portable
 reference; otherwise promotion refuses. VPL has no source closure or function export, so the ABI
@@ -3324,12 +3335,13 @@ OAF-8 is sized XL for this reason.
 
 ### 13.2 VQL and VPL compiler options
 
-`CompilationOptions::targetLibrary` becomes `ModuleBuildOptions`: module path and version, selected
-exports, declared data bindings, and the resolved dependency table. `ModuleBuilder`
-(`module_builder.hpp`) owns the builder. `VQLCompiler` clears its definition table per compilation
-as before, and imports are filled from the manifest, not from session accident. `VPLCompiler` uses
-the same builder with a `View` export. Session definitions follow §11.1: interactive use keeps the
-overwrite map, and a module is built only at export.
+`CompilationOptions::targetLibrary` becomes `CompilationOptions::module` (`ModuleBuild`): module
+path and version and the selected exports; the data bindings are the compilation's own context cells
+and initial bindings, and the resolved dependency table waits for source imports (OAF-23).
+`ModuleBuilder` (`module_builder.hpp`) owns the builder. `VQLCompiler` clears its definition table
+per compilation as before, and imports are filled from the manifest, not from session accident.
+`VPLCompiler` uses the same builder with a `View` export. Session definitions follow §11.1:
+interactive use keeps the overwrite map, and a module is built only at export.
 
 ### 13.3 Frontend-specific extensions
 
@@ -3502,7 +3514,7 @@ names its register entries (§14.1) and needs owner approval.
 |    10 | OAF-8   | OAF-7, OAF-11                | XL   | Installer seam; the 120 stdlib `exportSymbol` sites and 5 host call sites move; UI, Xuzz, and bridge modules out of the core stdlib; idempotent bootstrap; lazy op enumeration; worker-start gate. Status: landed 4c911b6d.                                                                                                                                                                                                                                                                                                                                                | Stdlib transcript regenerated; ops format unchanged.                                                          |
 |    11 | OAF-14  | OAF-11, OAF-6, OAF-8         | XL   | Module packages as `.xuzzpkg` containers (§6.8, PR-23), the two exporters (`exportProgram`, `exportModuleToStore`) moved onto the OAF-11 promote with the id compare of §6.9 and genesis seeding, a last-written publication link, cross-store locators, origin, mesh admission by `programRef`. Status: landed d43bd52b.                                                                                                                                                                                                                                                  | Module manifest format 1; no ops bump; the container's format is unchanged (PR-23 adds one error enumerator). |
 |    12 | OAF-9   | OAF-5, OAF-8, OAF-14         | XL   | Remove frontend-only core dimensions; the `d.image-*` dimensions to VAgent. Status: landed 992912ee; no ops bump (see below).                                                                                                                                                                                                                                                                                                                                                                                                                                              | Ops 8 to 9 only if the core-genesis shape changes; fixtures if so.                                            |
-|    13 | OAF-15  | OAF-4, OAF-12, OAF-14        | L    | VQL and VPL per-def and view exports; session export; delete `targetLibrary`.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                              | None.                                                                                                         |
+|    13 | OAF-15  | OAF-4, OAF-12, OAF-14        | L    | VQL and VPL per-def and view exports; session export; delete `targetLibrary`. Status: landed 78c43c92.                                                                                                                                                                                                                                                                                                                                                                                                                                                                     | None.                                                                                                         |
 |    14 | OAF-16  | OAF-5, OAF-14                | L    | VAgent exports, imports, initializer; the runner registers the image's agent and files its records; the two lineage promotes convert; graft on the instance image; replay recipe.                                                                                                                                                                                                                                                                                                                                                                                          | No second lineage bump unless the shape changes.                                                              |
 |    15 | OAF-17  | OAF-14, OAF-15, OAF-16       | L    | Vprolog arity packages, Vicon exports, VLACE imports and prelude; **delete `findModule`, `getOrCreateModule`, the unconditional `exportSymbol`, first-match `resolve`, and the empty-vector `call`**.                                                                                                                                                                                                                                                                                                                                                                      | None.                                                                                                         |
 |    16 | OAF-12b | OAF-12, OAF-19, U-Q1         | L    | Conditional, not funded under the default; detail in the extraction document (§6.1): `std:vql/add`, four scalar rows, PR-16; needs the inline templates of OAF-19.                                                                                                                                                                                                                                                                                                                                                                                                         | Append-only opcode rows only if the gate passes; ops unchanged.                                               |
@@ -4198,6 +4210,60 @@ unconditional `exportSymbol` append, the first-match `VortexStdLib::resolve`, an
 and `append/3` coexist in source order, and a Vicon resume token and a live VLACE thunk cannot be
 exported. Tests: `vprolog_module_test.cpp`, `vicon_module_test.cpp`, `vlace_module_test.cpp`, and
 the existing Vlog, Vicon, and VLACE suites.
+
+### OAF-15 — VQL and VPL exports (landed)
+
+OAF-15 landed these:
+
+- **Options.** `CompilationOptions::targetLibrary`, `moduleName`, and `symbolName` are deleted in
+  both compilers, with `linkAsLibrary` and its `exportSymbol` call. `CompilationOptions::module`
+  (`ModuleBuild`: path, version, and for VQL the exported defs and whether the query is `main`, for
+  VPL the View's name) replaces them. A module compilation links nothing off home and spawns no
+  cursor; its terminal is the `Halt` an executable has, and `CompilationResult::module` carries the
+  unbuilt `ModuleBuilder`. `vqueryc --module PATH --export DEF --export-main` and
+  `vplc --module PATH --view NAME` replace `--library` and `--symbol`, and promote through
+  `exportModule`.
+- **VQL defs** (`X/vql/compile_module.cpp`). Each exported def is a `Generator` over a closure
+  descriptor with no captures over its frame; leading formals without a default are required, a
+  default is `Optional`, a final variadic is `Variadic`, and `NamedActuals` is `Refuse`. The query
+  is the `GraphEntry` `main` with `resultSlots` as outputs, and its context cells and initial
+  bindings are a `vql.data-bindings` record. A module with a contract opcode lists
+  `vql.contract-executor`, so a context that takes it installs the executor in its setup (typed
+  formals already emit one).
+- **Refusals.** By name: a def that is not frame-eligible, with the analysis's `refusalReasons` text
+  (one test per reason that source reaches: 19 rows in `VQLModuleRefusalTest`); a def that captures
+  call-site aliases, or whose defaults read them; a path-functor formal; a def whose frame, or a
+  frame it reaches, steps a dynamic view; an unknown name. Analysis reasons that only an internal
+  AST shape reaches (an empty variable or lambda parameter name, a noncanonical captured selector)
+  and those a front-end check refuses earlier have no source test.
+- **Session export** (`X/vql/session_module.hpp`). `SessionModuleExporter` compiles the current
+  definition map in a scratch arena, retires the previous generation and collects, then imports and
+  publishes the new one (§11.1). Equal definition sets hash to one `ModuleId` whatever the version
+  label. Tests: redefinition, a refused export that keeps the previous generation, 1,000 replacing
+  exports that stay flat with each old generation collected, and an instance that keeps an old
+  generation live.
+- **VPL view** (`X/vpl/compile_module.cpp`). The result is a `View` whose definition is its
+  `vpl.view` record (§11.2). A program that writes onto home's own rank (`5⍳d.1` anchors there) is
+  refused at promotion as `Unresolved`; `⍳5` uses a private anchor and exports.
+
+The code corrects this document in these places:
+
+- **In-place compilation does not stay flat.** Compiling a VQL module in the context's arena and
+  publishing with `replaceExistingPath` declines every collection as `Unmovable`: the new module's
+  closure descriptors sit above the old region and cannot move. Hence retire before publish.
+- **A module that names home promotes only from an arena over the store.** Every VQL `main` names
+  home (its default context), and promote maps a reference to the source's home onto the
+  destination's only when the arena has a store-backed home (`ArenaManifold::homeCell`). From a
+  base-less arena, `exportModule` refuses it as `Unresolved` (`UnvouchedReference`), so `vqueryc`
+  and `vplc` compile a module bound for a store over that store.
+- **The Stream-port limit stands.** OAF-15's exports work at the first call depth; the nested case
+  still fails as `Internal` (§11.1), and no VM change was made.
+- **Not done here.** Source-level imports (OAF-23) remain deferred, so "missing imports and
+  selectors fail at link time" has no VQL or VPL source form to test. `VQLEngine` has no export
+  command; a host passes `VQLEngine::userDefs()` to the exporter.
+
+Tests: `vql_module_test.cpp`, `vpl_module_test.cpp`, and the migrated compiler, emitted-shape,
+typed-variadic, and `vplc` CLI tests.
 
 ### OAF-19 to OAF-26 — separate and deferred cards
 

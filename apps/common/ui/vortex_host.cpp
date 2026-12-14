@@ -825,9 +825,8 @@ VortexHost::cloneSymbolToChain(std::string_view symbolPath,
 xanadu::vql::CompilationResult VortexHost::compileAndAttachVQL(
     std::string_view queryString, CellRef targetCell,
     std::string_view attachDimension, DimVector dir, bool spawnThread) {
-  xanadu::vql::CompilationOptions options;
-  options.targetLibrary = false;
-  auto result           = vqlCompiler_.compile(queryString, options);
+  const xanadu::vql::CompilationOptions options;
+  auto result = vqlCompiler_.compile(queryString, options);
   if (!result.success || !result.entryOpcode) {
     return result;
   }

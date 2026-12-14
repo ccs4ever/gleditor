@@ -996,13 +996,23 @@ CellRef VPLCompiler::linkAsExecutable(CellRef entryOp) {
   return vm_.spawnCursor(entryOp, "main");
 }
 
-void VPLCompiler::linkAsLibrary(CellRef entryOp, std::string_view moduleName,
-                                std::string_view symbolName) {
-  core_.exportSymbol(core_.getOrCreateModule(moduleName), symbolName, entryOp);
-}
-
 CompilationResult VPLCompiler::compile(const Program &program,
                                        const CompilationOptions &options) {
+  // The module and payload dimensions are minted before the compilation's
+  // mark, which a refusal releases and so would un-name them (§6.2).
+  std::optional<ViewPayloadDimensions> viewFields;
+  if (options.module) {
+    if (const auto dims = zigzag::vortex::abi::ensureModuleDimensions(core_);
+        !dims)
+      return CompilationResult{
+          .success          = false,
+          .entryOpcode      = std::nullopt,
+          .errorMessage     = "Compilation error: " + dims.error().message,
+          .generatedOpcodes = {},
+          .disassembly      = "",
+      };
+    viewFields = ensureViewPayloadDimensions(core_);
+  }
   zigzag::vortex::AssemblyTransaction transaction(vm_);
   entryOp_.reset();
   currentOp_.reset();
@@ -1106,22 +1116,18 @@ CompilationResult VPLCompiler::compile(const Program &program,
       recordResultFacts(*resultCell);
     }
 
-    std::optional<CellRef> terminal;
+    // Halt is a 0-in/0-out terminal. The program's results travel in
+    // resultSlots, not through an operand wing on the Halt.
+    const CellRef haltOp                  = emitOp(OpcodeKind::Halt, "#HALT");
+    const std::optional<CellRef> terminal = haltOp;
     std::optional<CellRef> cursor;
-    if (options.targetLibrary) {
-      CellRef retOp = emitOp(OpcodeKind::Return, "#RETURN");
-      for (CellRef r : lastResultCells_) {
-        emitInput(retOp, r);
-      }
-      terminal = retOp;
-      linkAsLibrary(entryOp_.value(), options.moduleName, options.symbolName);
-    } else {
-      // Halt is a 0-in/0-out terminal. The program's results travel in
-      // resultSlots, not through an operand wing on the Halt.
-      CellRef haltOp = emitOp(OpcodeKind::Halt, "#HALT");
-      terminal       = haltOp;
-      cursor         = linkAsExecutable(entryOp_.value());
-    }
+    // A module is read through the module ABI, so nothing links it off
+    // home: a link to home would put home in its closure (§6.4).
+    std::optional<zigzag::vortex::abi::ModuleBuilder> module;
+    if (options.module)
+      module = recordModule(*options.module, viewFields.value());
+    else
+      cursor = linkAsExecutable(entryOp_.value());
 
     std::string dis = disassemble(entryOp_);
     CompilationResult result{
@@ -1142,6 +1148,7 @@ CompilationResult VPLCompiler::compile(const Program &program,
         .resultEnclosed        = lastResultEnclosed_,
         .resultPrint           = printRequested_,
         .resultDimensionValues = lastResultDimensionValues_,
+        .module                = std::move(module),
     };
     transaction.commit();
     return result;

@@ -155,7 +155,7 @@ void expectTerminal(std::string_view frontEnd, zigzag::vortex::VortexCore &core,
   }
 }
 
-TEST(EmittedShapeConformanceTest, VqlExecutableAndLibrary) {
+TEST(EmittedShapeConformanceTest, VqlExecutableAndModule) {
   zigzag::ArenaManifold arena;
   zigzag::vortex::VortexCore core{arena};
   xanadu::MultiStoreCoordinator coordinator{core};
@@ -193,22 +193,23 @@ TEST(EmittedShapeConformanceTest, VqlExecutableAndLibrary) {
 
   xanadu::vql::VQLCompiler compiler(coordinator, vm);
   xanadu::vql::CompilationOptions options;
-  options.targetLibrary = true;
+  options.module = xanadu::vql::CompilationOptions::ModuleBuild{
+      .path = "lib:add", .version = "1", .definitions = {"add"}, .entry = true};
   const auto compiled =
       compiler.compile("def pure add($a: Int, $b: Int): Int := $a + $b; "
                        "add(1, 2)",
                        options);
   ASSERT_TRUE(compiled.success) << compiled.errorMessage;
   expectAcceptedShapes(
-      "VQL library",
+      "VQL module",
       shapesOf(core, compiled.generatedOpcodes,
                [&](CellRef op) { return vm.getOpcodeKind(op); }),
       false);
-  expectTerminal("VQL library", core, vm, compiled.terminalOpcode,
-                 OpcodeKind::Return);
+  expectTerminal("VQL module", core, vm, compiled.terminalOpcode,
+                 OpcodeKind::Halt);
 }
 
-TEST(EmittedShapeConformanceTest, VplExecutableAndLibrary) {
+TEST(EmittedShapeConformanceTest, VplExecutableAndModule) {
   zigzag::ArenaManifold arena;
   zigzag::vortex::VortexCore core{arena};
   zigzag::vortex::VortexVM vm{core};
@@ -219,9 +220,7 @@ TEST(EmittedShapeConformanceTest, VplExecutableAndLibrary) {
   for (const auto &source : sources) {
     SCOPED_TRACE(source);
     xanadu::vpl::VPLCompiler compiler(core, vm);
-    xanadu::vpl::CompilationOptions options;
-    options.targetLibrary = false;
-    const auto compiled   = compiler.compile(source, options);
+    const auto compiled = compiler.compile(source, {});
     ASSERT_TRUE(compiled.success) << compiled.errorMessage;
     expectAcceptedShapes(
         "VPL executable",
@@ -234,16 +233,17 @@ TEST(EmittedShapeConformanceTest, VplExecutableAndLibrary) {
 
   xanadu::vpl::VPLCompiler compiler(core, vm);
   xanadu::vpl::CompilationOptions options;
-  options.targetLibrary = true;
-  const auto compiled   = compiler.compile("3 + 4", options);
+  options.module = xanadu::vpl::CompilationOptions::ModuleBuild{
+      .path = "vpl:add", .version = "1", .view = "main"};
+  const auto compiled = compiler.compile("3 + 4", options);
   ASSERT_TRUE(compiled.success) << compiled.errorMessage;
   expectAcceptedShapes(
-      "VPL library",
+      "VPL module",
       shapesOf(core, compiled.generatedOpcodes,
                [&](CellRef op) { return vm.getOpcodeKind(op); }),
       false);
-  expectTerminal("VPL library", core, vm, compiled.terminalOpcode,
-                 OpcodeKind::Return);
+  expectTerminal("VPL module", core, vm, compiled.terminalOpcode,
+                 OpcodeKind::Halt);
 }
 
 TEST(EmittedShapeConformanceTest, VagentScalar) {

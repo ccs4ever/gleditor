@@ -11,6 +11,9 @@
 #include "../support/vortex_result_probe.hpp"
 #include "common/xanadu/store.hpp"
 #include "common/xanadu/user_permascroll.hpp"
+#include "common/xanadu/vortex/module_descriptor.hpp"
+#include "common/xanadu/vortex/module_loader.hpp"
+#include "common/xanadu/vortex/module_promotion.hpp"
 #include "common/xanadu/vortex/vortex_core.hpp"
 #include "common/xanadu/vortex/vortex_vm.hpp"
 #include "common/xanadu/vql/compiler.hpp"
@@ -42,7 +45,6 @@ TEST_F(VQLCompilerTest, CompileExecutableStore) {
   VQLCompiler compiler(*core, *vm);
 
   CompilationOptions opts;
-  opts.targetLibrary = false;
 
   auto result = compiler.compile("##/d.step%\"compiled\"", opts);
   ASSERT_TRUE(result.success) << result.errorMessage;
@@ -186,40 +188,36 @@ TEST_F(VQLCompilerTest, RefusesNamedStoreWithoutCoordinator) {
             std::string::npos);
 }
 
-TEST_F(VQLCompilerTest, CompileLibraryStore) {
+TEST_F(VQLCompilerTest, CompileModuleRecordsTheEntryWithoutLinkingHome) {
   VQLCompiler compiler(*core, *vm);
 
   CompilationOptions opts;
-  opts.targetLibrary = true;
-  opts.moduleName    = "std:geometry";
-  opts.symbolName    = "calculate_area";
+  opts.module = CompilationOptions::ModuleBuild{
+      .path = "std:geometry", .version = "1", .definitions = {}, .entry = true};
 
   auto result =
       compiler.compile("##/d.step%\"compiled\"/d.width%\"field\"", opts);
   ASSERT_TRUE(result.success) << result.errorMessage;
   ASSERT_TRUE(result.entryOpcode);
+  ASSERT_TRUE(result.module);
+  // A module is run through the ABI: no home link and no cursor.
+  EXPECT_FALSE(core->arena().linked(core->home(), core->dims().spin, false));
+  EXPECT_FALSE(result.cursor);
 
-  // Module should be linked along +d.stdlib off home
-  const auto modCell =
-      core->arena().linked(core->home(), core->dims().stdlib, false);
-  ASSERT_TRUE(modCell);
-  EXPECT_EQ(core->arena().textOf(*modCell), "std:geometry");
+  const auto built = result.module->build();
+  ASSERT_TRUE(built) << built.error().message;
+  EXPECT_EQ(core->arena().textOf(built->module), "std:geometry");
+  // Built, not published: the module is not on the d.stdlib rank.
+  EXPECT_FALSE(core->arena().linked(core->home(), core->dims().stdlib, false));
+  const auto dims = zigzag::vortex::abi::findModuleDimensions(*core);
+  ASSERT_TRUE(dims);
+  const auto symbol = zigzag::vortex::abi::resolveExport(
+      *core, *dims, built->module, zigzag::vortex::abi::ExportKey{"main"});
+  ASSERT_TRUE(symbol) << symbol.error().message;
+  EXPECT_EQ(zigzag::vortex::abi::exportEntry(*core, *symbol),
+            result.entryOpcode);
 
-  // Symbol should be linked along +d.symbols off module cell
-  const auto symCell =
-      core->arena().linked(*modCell, core->dims().symbols, false);
-  ASSERT_TRUE(symCell);
-  EXPECT_EQ(core->arena().textOf(*symCell), "calculate_area");
-  // The symbol is not also left on the variable rank.
-  EXPECT_FALSE(
-      core->arena().linked(*modCell, core->dims().vars, false).has_value());
-
-  // Symbol's +d.values should point to entryOpcode
-  const auto fnEntry =
-      core->arena().linked(*symCell, core->dims().values, false);
-  EXPECT_EQ(fnEntry, result.entryOpcode);
-
-  // Last instruction should be Return
+  // The entry ends in Halt, with its results in the result slots.
   CellRef lastOp = *result.entryOpcode;
   auto cur       = core->arena().linked(lastOp, core->dims().spin, false);
   while (cur) {
@@ -228,7 +226,7 @@ TEST_F(VQLCompilerTest, CompileLibraryStore) {
   }
   auto kind = vm->getOpcodeKind(lastOp);
   ASSERT_TRUE(kind.has_value());
-  EXPECT_EQ(*kind, OpcodeKind::Return);
+  EXPECT_EQ(*kind, OpcodeKind::Halt);
 }
 
 TEST_F(VQLCompilerTest, LiteralCreationSugar) {
@@ -328,22 +326,39 @@ TEST_F(VQLCompilerTest, DisassemblyFormatting) {
 }
 
 TEST_F(VQLCompilerTest, ExportToStorePersistence) {
-  VQLCompiler compiler(*core, *vm);
-
-  CompilationOptions opts;
-  opts.targetLibrary = true;
-  opts.moduleName    = "std:test_mod";
-  opts.symbolName    = "test_fn";
-
-  auto result = compiler.compile("##/d.step%\"persisted_cell\"", opts);
-  ASSERT_TRUE(result.success);
-
+  // The query names home, which promotion keeps only as the destination's
+  // own home, so the module compiles over the store it is exported to.
   auto permascroll = std::make_shared<UserPermascroll>();
   Store store(permascroll);
+  std::ignore         = store.sliceGenesis(MicroversionId{});
+  const auto manifold = store.rebuildManifold(store.primaryCurrentVersion());
+  zigzag::ArenaManifold overStore(&manifold, store);
+  VortexCore storeCore(overStore);
+  VortexVM storeVm(storeCore);
+  VQLCompiler compiler(storeCore, storeVm);
 
-  MicroversionId ver = compiler.exportToStore(store);
-  EXPECT_FALSE(ver.isZero());
+  CompilationOptions opts;
+  opts.module = CompilationOptions::ModuleBuild{
+      .path = "std:test_mod", .version = "1", .definitions = {}, .entry = true};
+
+  auto result = compiler.compile("##/d.step%\"persisted_cell\"", opts);
+  ASSERT_TRUE(result.success) << result.errorMessage;
+  ASSERT_TRUE(result.module);
+  const auto built = result.module->build();
+  ASSERT_TRUE(built) << built.error().message;
+
+  const auto exported =
+      zigzag::vortex::abi::exportModule(storeCore, built->module, store, {});
+  ASSERT_TRUE(exported) << exported.error().message;
+  EXPECT_FALSE(exported->version.isZero());
+  EXPECT_EQ(exported->id, built->id);
   EXPECT_TRUE(store.homeCell().has_value());
+  // The module is filed on the store's own d.stdlib rank.
+  const auto fold  = store.rebuildManifold(exported->version);
+  const auto filed = zigzag::vortex::abi::storeModuleRank(fold, store);
+  ASSERT_EQ(filed.size(), 1U);
+  EXPECT_EQ(fold.textOf(filed.front(), store), "std:test_mod");
+  EXPECT_EQ(store.primaryCurrentVersion(), exported->version);
 
   // Save to temporary directory and verify reloading
   std::string tempDir =
@@ -359,6 +374,12 @@ TEST_F(VQLCompilerTest, ExportToStorePersistence) {
   Store reloaded(permascroll);
   EXPECT_NO_THROW(reloaded.load(tempDir));
   EXPECT_EQ(reloaded.homeCell().value(), store.homeCell().value());
+  ASSERT_TRUE(reloaded.structureHead());
+  const auto again = reloaded.rebuildManifold(*reloaded.structureHead());
+  EXPECT_EQ(zigzag::vortex::abi::storeModuleRank(again, reloaded).size(), 1U);
+  const auto current =
+      reloaded.rebuildManifold(reloaded.primaryCurrentVersion());
+  EXPECT_EQ(zigzag::vortex::abi::storeModuleRank(current, reloaded).size(), 1U);
 
   std::filesystem::remove_all(tempDir);
 }
@@ -366,7 +387,6 @@ TEST_F(VQLCompilerTest, ExportToStorePersistence) {
 TEST_F(VQLCompilerTest, VortexVMExecutionEquivalence) {
   VQLCompiler compiler(*core, *vm);
   CompilationOptions opts;
-  opts.targetLibrary = false;
 
   auto result = compiler.compile("##/d.step%\"compiled\"", opts);
   ASSERT_TRUE(result.success);

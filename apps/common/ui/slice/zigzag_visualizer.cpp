@@ -3432,9 +3432,7 @@ ZigzagVisualizer::compileVQL(std::string_view vqlQuery) const {
         .disassembly      = {},
     };
   }
-  xanadu::vql::CompilationOptions options;
-  options.targetLibrary = false;
-  return vortex_host_->vqlCompiler().compile(vqlQuery, options);
+  return vortex_host_->vqlCompiler().compile(vqlQuery, {});
 }
 
 ZigzagVisualizer *ZigzagVisualizer::setPaletteFilter(std::string filter) {

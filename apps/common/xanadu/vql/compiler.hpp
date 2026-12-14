@@ -31,6 +31,7 @@
 #include <gleditor/cpp26.hpp>
 
 #include "common/xanadu/store.hpp"
+#include "common/xanadu/vortex/module_builder.hpp"
 #include "common/xanadu/vortex/path_cells.hpp"
 #include "common/xanadu/vortex/shape_cells.hpp"
 #include "common/xanadu/vortex/shape_limits.hpp"
@@ -153,10 +154,24 @@ struct CompilationOptions {
     std::vector<zigzag::CellRef> roots;
   };
 
-  bool targetLibrary{false};            ///< Emit library store instead of exec
-  std::string moduleName{"std:custom"}; ///< Module name for library store
-  std::string symbolName{"query"};      ///< Exported symbol name
-  bool optimize{false};                 ///< Enable optimizations
+  /// What the compilation exports as a module (vortex-module-abi.md §11.1,
+  /// §13.2). Without it the program is an executable linked off home with a
+  /// cursor; with it nothing is linked off home and the result carries an
+  /// unbuilt ModuleBuilder that the caller finishes in a context or builds
+  /// in place.
+  struct ModuleBuild {
+    std::string path;
+    std::string version{"1"};
+    /// The defs exported as Generator symbols, each under its own name. A
+    /// def must be frame-eligible and closed; any other is refused by name.
+    std::vector<std::string> definitions;
+    /// Also export the whole query as the GraphEntry `main`, whose outputs
+    /// are the result slots.
+    bool entry{false};
+  };
+
+  std::optional<ModuleBuild> module;
+  bool optimize{false}; ///< Enable optimizations
   std::vector<zigzag::CellRef> contextCells;
   std::unordered_map<std::string, std::vector<zigzag::CellRef>> initialBindings;
   std::unordered_map<std::string, std::vector<PathStep>> initialFunctors;
@@ -206,6 +221,9 @@ struct CompilationResult {
   CompiledHandleTable shapes;
   /// Set exactly when success is false.
   std::optional<QueryErrorCategory> category;
+  /// The module CompilationOptions::module asked for, recorded and not yet
+  /// built.
+  std::optional<zigzag::vortex::abi::ModuleBuilder> module;
 };
 
 /// Compares two microversions by causal ancestry: `<` is strict ancestor and
@@ -999,6 +1017,15 @@ private:
   std::unordered_map<std::string, DefDeclaration> definitions_;
   std::unordered_map<std::string, std::vector<std::string>>
       frameFreeCaptureNames_;
+  /// Why the eligibility analysis kept a def off a reusable frame, by name;
+  /// a module export refuses with this text.
+  std::unordered_map<std::string, std::string> frameRefusalReasons_;
+  /// The frames whose bodies step a dynamic view, and which frames each
+  /// frame body invokes: a module export refuses a def that reaches a view
+  /// step, because the view routines' slots are program cells (§6.4).
+  std::unordered_set<std::string> frameViewSteps_;
+  std::unordered_map<std::string, std::unordered_set<std::string>>
+      frameCallees_;
   /// A closure lambda's shape, path and lens variables, bound in its body as
   /// the handle cell itself (not captured as a stream), by frame name.
   std::unordered_map<std::string,
@@ -1144,8 +1171,16 @@ private:
 
   // Library / Executable structure emission
   zigzag::CellRef linkAsExecutable(zigzag::CellRef entryOp);
-  void linkAsLibrary(zigzag::CellRef entryOp, std::string_view moduleName,
-                     std::string_view symbolName);
+  /// The frames of the defs CompilationOptions::module exports, reserved
+  /// before the pending frames are compiled; refuses a def that is not
+  /// frame-eligible and closed, by name.
+  std::vector<zigzag::CellRef>
+  queueModuleExports(const CompilationOptions::ModuleBuild &build);
+  /// Records the module: one closure descriptor per exported def over its
+  /// frame, the entry when asked for, every op and the services they need.
+  zigzag::vortex::abi::ModuleBuilder
+  recordModule(const CompilationOptions &options,
+               const std::vector<zigzag::CellRef> &frames);
 
   zigzag::vortex::VortexCore &core_;
   zigzag::vortex::VortexVM &vm_;

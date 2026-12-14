@@ -1497,6 +1497,8 @@ std::vector<CellRef> VQLCompiler::compileReusableFrameCall(
   for (const auto &group : typedRestGroups)
     typedRestStreams.push_back(normalizeFrameStream(group));
 
+  if (compilingFrameDefinition_)
+    frameCallees_[compilingFrameDefinitionName_].insert(definition.name);
   const CellRef resultStream = emitStreamClear();
   const CellRef invoke =
       emitOp(OpcodeKind::InvokeFrame,
@@ -2329,6 +2331,9 @@ CellRef VQLCompiler::compileClosureLambda(const PathLambda &lambda) {
   if (!frameDefinitions_.emplace(key, std::move(frameState)).second)
     throw std::invalid_argument(
         "compiled VQL lambda frame is already reserved");
+  // A lambda's frame is reached from the frame that creates it.
+  if (compilingFrameDefinition_)
+    frameCallees_[compilingFrameDefinitionName_].insert(name);
   compileFrameDefinition(definition, key);
 
   std::vector<CellRef> captureSources;

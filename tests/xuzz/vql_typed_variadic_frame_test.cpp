@@ -28,6 +28,7 @@
 #include "common/xanadu/user_permascroll.hpp"
 #include "common/xanadu/vortex/mesh_evaluator.hpp"
 #include "common/xanadu/vortex/mesh_result.hpp"
+#include "common/xanadu/vortex/module_descriptor.hpp"
 #include "common/xanadu/vql/compiler.hpp"
 #include "common/xanadu/vql/execution.hpp"
 #include "common/xanadu/zigzag/arena_manifold.hpp"
@@ -667,10 +668,17 @@ TEST(VQLTypedVariadicFrameTest,
   const auto terminalRefused = terminalHarness.compile("7", terminalCap);
   EXPECT_FALSE(terminalRefused.success);
   EXPECT_EQ(terminalHarness.arena.cellCount(), terminalCellsBefore);
-  terminalCap.targetLibrary       = true;
-  const auto libraryReturnRefused = terminalHarness.compile("7", terminalCap);
-  EXPECT_FALSE(libraryReturnRefused.success);
-  EXPECT_EQ(terminalHarness.arena.cellCount(), terminalCellsBefore);
+  // A module build mints its dimensions before the compilation's mark, so
+  // they are named first; the refused build then leaves no cell either.
+  ASSERT_TRUE(
+      zigzag::vortex::abi::ensureModuleDimensions(terminalHarness.core));
+  const std::size_t moduleCellsBefore = terminalHarness.arena.cellCount();
+  terminalCap.module                  = CompilationOptions::ModuleBuild{
+                       .path = "lib:cap", .version = "1", .definitions = {}, .entry = true};
+  const auto moduleHaltRefused = terminalHarness.compile("7", terminalCap);
+  EXPECT_FALSE(moduleHaltRefused.success);
+  EXPECT_EQ(terminalHarness.arena.cellCount(), moduleCellsBefore);
+  terminalCap.module.reset();
   const auto terminalRetry = terminalHarness.compile("7");
   ASSERT_TRUE(terminalRetry.success) << terminalRetry.errorMessage;
 }

@@ -12,6 +12,7 @@
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
+#include <memory>
 #include <string>
 #include <vector>
 
@@ -28,8 +29,8 @@ struct ProcessResult {
   std::string output;
 };
 
-ProcessResult runVQuery(const std::string &args) {
-  std::string binary = "./build/vquery";
+ProcessResult runVQuery(const std::string &args,
+                        const std::string &binary = "./build/vquery") {
   if (!fs::exists(binary)) {
     return {-1, "vquery binary not found at " + binary};
   }
@@ -96,6 +97,37 @@ TEST_F(VQueryE2ETest, ReplKeepsCompiledClosureBindingsAcrossQueries) {
       << result.output;
   EXPECT_NE(result.output.find("9007199254740993"), std::string::npos)
       << result.output;
+}
+
+// vqueryc writes a module to a store: the selected def and the query as
+// main, compiled over the store so the query's home is the store's own.
+TEST_F(VQueryE2ETest, VquerycExportsAModuleToAStore) {
+  const auto out = testDir / "module_store";
+  const auto res = runVQuery(
+      "--module lib:e2e --export add --export-main -o \"" + out.string() +
+          "\" -e 'def pure add($a: Int, $b: Int): Int := $a + $b; "
+          "##/d.step%\"x\"'",
+      "./build/vqueryc");
+  ASSERT_EQ(res.exitCode, 0) << res.output;
+  EXPECT_TRUE(fs::exists(out / "ops.nodes"));
+  // A store holds decisions and no primedia, and the CLI's permascroll ends
+  // with its process, so this reader loads the decisions but cannot read the
+  // d.stdlib name; VQLCompilerTest.ExportToStorePersistence reads the module
+  // rank in-process.
+  xanadu::Store store(std::make_shared<xanadu::UserPermascroll>());
+  EXPECT_NO_THROW(store.load(out.string()));
+  EXPECT_TRUE(store.homeCell().has_value());
+}
+
+TEST_F(VQueryE2ETest, VquerycRefusesANonExportableDefByName) {
+  const auto res =
+      runVQuery("--module lib:e2e --export w -e 'def weave w($n) := $n; ##'",
+                "./build/vqueryc");
+  EXPECT_NE(res.exitCode, 0);
+  EXPECT_NE(res.output.find("def w is not exportable: weave definitions are "
+                            "not reusable frame candidates"),
+            std::string::npos)
+      << res.output;
 }
 
 TEST_F(VQueryE2ETest, DirectEvaluationBasic) {
