@@ -184,6 +184,22 @@ signatureDescriptor(const VortexCore &core, const ModuleDimensions &dims,
 [[nodiscard]] Result<RoutineDescriptor> deriveFrameRoutine(const VortexVM &vm,
                                                            CellRef descriptor);
 
+/// What a module says about the runtime it needs, read before anything else of
+/// its records is decoded (§17, OAF-34): an enumerator an extension appended is
+/// Malformed to readModuleInfo, so the extension that owns it has to be named
+/// first.
+struct ModuleGate {
+  AbiVersion abi;
+  std::vector<ExtensionRequirement> extensions;
+};
+
+/// The ABI range and extension records of @p module. Nothing else is read, so
+/// this succeeds on a module whose exports use an enumerator past the core's.
+/// Malformed{MalformedDescriptor} for a record whose shape is wrong.
+[[nodiscard]] Result<ModuleGate> readModuleGate(const VortexVM &vm,
+                                                const ModuleDimensions &dims,
+                                                CellRef module);
+
 /// The fragment head an export's entry names: the entry itself when it
 /// carries the `+d.values` descriptor RunCall reads (§9.1 form C).
 [[nodiscard]] Result<RoutineDescriptor> deriveFragment(const VortexCore &core,
