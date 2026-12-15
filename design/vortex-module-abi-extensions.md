@@ -11,9 +11,10 @@ design text was executed: the round had no build slot. A claim about the code wa
 it, with the file and line given; a claim about behavior that only a run can settle is marked
 "argued, not run" and has a test in the card that settles it. On 2026-12-14 the owner approved every
 register entry below (`PR-25` to `PR-30`, PR-30 being the optional wire change) and accepted E-Q1,
-the foundation card. **OAF-34 has landed** (§3.7), and §3 now describes the code and not the design;
-the other cards stay "designed" until each lands, in the order of §12.1, one opcode-row card at a
-time. Revision 2 (the consumer card OAF-40) adds `PR-31` and `PR-32`, which are pending the owner.
+the foundation card. **OAF-34 and OAF-35 have landed** (§3.7, §4.8), and §3 and §4 now describe the
+code and not the design; the other cards stay "designed" until each lands, in the order of §12.1,
+one opcode-row card at a time. Revision 2 (the consumer card OAF-40) adds `PR-31` and `PR-32`, which
+are pending the owner.
 
 A section number written `§n` names this document. A section of the core document is written
 `core §n`, and of the extraction document `extraction §n`. Register entries (`PR-n`), cards
@@ -342,69 +343,113 @@ First consumer: module-backed actor admission. The authorizer in `apps/vagent/ma
 grants every spawn the same numbers (a million instructions and cells, one hour, `immutable`); with
 the sandbox the host's callback picks a profile per `ModuleId`. The reference profile already
 exists: the sealed mesh artifact admits exactly the rows whose `meshRunnable` flag is set
-(`pureOpcode`, `V/mesh_evaluator.cpp:121`; the check, `:151-160`), 64 of the 111 rows. That gives a
-differential test against shipped code (§4.7).
+(`pureOpcode`, `V/mesh_evaluator.cpp:121`; the check, `:151-160`), 64 of the 111 rows. `Sealed`
+admits 62 of them, because the two contract rows now name a service (§4.3), and a test pins that
+relation (§4.7).
 
 ### 4.2 ABI surface
 
+As landed. The enumerators and structs are in `module_abi.hpp`. The profile predicate, the
+per-instance state, the checks, and the quota arithmetic are in the new `V/module_sandbox.{hpp,cpp}`
+(producer-internal, because it names `CellRef`).
+
 ```cpp
-// module_abi.hpp (new code). Append-only enumerators, as core §6.2.
+// module_abi.hpp. Append-only enumerators, as core §6.2.
 enum class OpcodeProfile : std::uint8_t { Sealed, Isolated, Full };
 
 struct SandboxProfile {
   OpcodeProfile opcodes{OpcodeProfile::Isolated};
   std::vector<std::string> services;  // a row that names requiresService runs only if listed
-  BudgetLimit lifetime;               // spent across every call of the instance; nullopt: unbounded
+  BudgetLimit lifetime;               // spent across every call of the instance; empty: unbounded
 };
 struct InstanceOptions { BudgetLimit budget; std::optional<SandboxProfile> sandbox; };  // appended
-// RefusalReason gains OpcodeForbidden and ServiceForbidden (module_abi.hpp:330-345); OAF-36
-// adds ScopeNotEnforced and NotAttenuated.
+// RefusalReason gains OpcodeForbidden and ServiceForbidden; OAF-36 adds ScopeNotEnforced and
+// NotAttenuated. vortex_core.hpp: ExecutionResult::unregisteredOpcode. vortex_vm.hpp:
+// VortexVM::setStrictOpcodes(bool) and strictOpcodes() (PR-26).
+
+// module_sandbox.hpp
+inline constexpr std::string_view kSandboxExtension = "ext.sandbox";
+IsolatedDecision isolatedDecision(OpcodeKind) noexcept;            // the golden file's rule
+std::optional<RowDenial> rowDenial(const OpcodeInfo &, OpcodeProfile,
+                                   std::span<const std::string> services,
+                                   const ExtensionRegistry &);     // the one opcode-set predicate
+Result<std::vector<std::string>>                                   // the services the rows reach
+checkOpcodeProfile(std::span<const OpRow>, const std::string &path, const SandboxProfile &,
+                   const ExtensionRegistry &, const RowLookup & = tableRow);
+struct SandboxState { SandboxProfile profile; std::vector<std::string> used; BudgetLimit remainder; };
+std::optional<Fault> checkServices(const SandboxState &);          // ServiceForbidden
+std::optional<Fault> spentQuota(const SandboxState &);             // Budget, "instance quota"
+// narrower, spendQuota, quotaBound, noteQuota: the arithmetic that arm and restore use.
 ```
 
 - `ext.sandbox` is a runtime feature. A module does not name it, because a module cannot enforce its
-  own confinement. A host that sets `InstanceOptions::sandbox` on a runtime that has not enabled
-  `ext.sandbox` gets `Unsupported` with `ExtensionDetail{"ext.sandbox"}` from `instantiate`, never
-  an unconfined instance.
-- **At `instantiate`** the context checks every op of every module of the dependency closure against
-  the profile before any image import or initializer runs, and returns the first violation as
-  `Refused{OpcodeForbidden}` or `Refused{ServiceForbidden}`. The message names the module, the op's
-  ordinal in its enumeration, and the opcode row. The check reads each module's op enumeration (core
-  §6.2). It records the services the rows use (`requiresService`) with the instance, and it
-  registers with the VM the op enumeration of any closure member the context has not imported
-  itself, because the next rule runs only registered ops.
-- **At every call** that passes through `arm` (§4.4) the context sets **strict opcode decoding** on
-  the VM, and `restore` puts it back. Under it a cell that is not a registered opcode is not decoded
-  from its Int64 value: the step fails, and the context reports it as a `Failed` outcome whose fault
-  is `Refused{OpcodeForbidden}`, with `blame` set. `arm` also refuses, before anything runs, an
-  instance whose recorded services are not all in the effective service list (§5.2). A stream's
-  `pull` re-arms, so strictness, the service check, and the quota apply to every pull.
-- **The quota** is a `BudgetLimit` held on the root `InstanceBody`. `arm` takes the smaller of the
-  request, the scope's remainder, the root allowance (core §7.8), and the instance's remainder;
-  `restore` subtracts the call's `Usage` from it. A call that finds a dimension at zero fails
-  `Failed{Budget}` with a `BudgetDetail` naming that dimension, and the message says "instance
-  quota". The cells dimension counts cells minted, not cells live, because a scope's cells are
-  truncated at its end; a live-cell and peak quota is `ext.budget-extra`, which stays reserved.
+  own confinement. A host enables it with `runtime.enableExtension("ext.sandbox")` and no
+  composition root in the tree does yet. A host that sets `InstanceOptions::sandbox` on a runtime
+  that has not enabled it gets `Unsupported` with `ExtensionDetail{"ext.sandbox"}` from
+  `instantiate`, checked before the module set is read, and never an unconfined instance.
+- **At `instantiate`** `Context::Impl::checkSandboxClosure` walks the dependency closure from the
+  root before any image import or initializer runs, so a refusal leaves nothing imported. For each
+  module it reads the gate and the module info, checks every op of the enumeration with
+  `checkOpcodeProfile`, and adds the services the rows reach (`requiresService`) to
+  `SandboxState::used`. The first violation is `Refused{OpcodeForbidden}` or
+  `Refused{ServiceForbidden}`, and its message names the module, the op's position in its
+  enumeration and cell, the row's identifier and ordinal, and the profile. A cell that holds no
+  ordinal of the table is `OpcodeForbidden`: a profile cannot admit what it cannot classify. Only
+  when every module passes does it register the enumerations with `registerProgramOps`, because
+  strict decoding runs only registered ops and a base-resident module's shared code was never
+  imported by this context. An installer module is skipped: its ops are the stdlib's, minted and
+  registered by trusted code.
+- **The state is shared.** One `SandboxState` is attached to every `InstanceBody` of the root's
+  closure, and each `CallableRecord` that `bind`, `run`, `query`, and `createCallable` make copies
+  the pointer, because the shared code of a frame or closure has no body to find it through.
+- **At every call** `sandboxRefusal` runs before `arm` (the service check, then the spent-quota
+  check), so a call that cannot start returns `Failed` with nothing run and the context untouched.
+  `arm` then takes the smaller of the request, the scope's remainder, the root allowance (core
+  §7.8), and the instance's remainder, and turns **strict opcode decoding** on; `restore` puts the
+  switch back to what `arm` found and subtracts the call's `Usage` from the remainder. Under strict
+  decoding a step whose cursor cell is not a registered opcode fails, `faultOfResult` reports it as
+  `Refused{OpcodeForbidden}`, and the call's blame is the callee's. The arming sites are `invoke`
+  (wing and host callees, and initializers), `runTrampoline` (frame, closure, fragment, `run`, and
+  `createCallable`), `pull` (so every pull re-arms), `query` (the lowering, which mints cells and
+  runs no VM code), and `readExport` (the cell copy). A call with no sandbox turns nothing on.
+  `instantiate`'s own image imports run before the state exists and are not charged.
+- **The quota** is a `BudgetLimit` of the minimum of each dimension. A call that finds a dimension
+  at zero is `Failed{Budget}` naming it, and a call stopped by one is attributed to the quota
+  (`noteQuota` prefixes "instance quota: ") when the fault names a dimension on which the quota was
+  no larger than the allowance the call would otherwise have had. A tie counts as the quota. A
+  Budget fault that names no dimension is not attributed. The cells dimension counts cells minted,
+  not live, because a scope's cells are truncated at its end. The activation depth in `lifetime` is
+  a cap on each call and is not spent. A live-cell and peak quota is `ext.budget-extra`, which stays
+  reserved.
 
 ### 4.3 The profiles
 
 | Profile    | A row is allowed when                                                                                         | Meant for                                                                                      |
 | ---------- | ------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------- |
-| `Sealed`   | `meshRunnable`, and `extension` and `requiresService` are empty                                               | Code that must be sealable. Equal to today's mesh allowlist, and a test pins the equality.     |
+| `Sealed`   | `meshRunnable`, and `extension` and `requiresService` are empty                                               | Code that must be sealable: the mesh allowlist less the two contract rows (62 of 64), pinned.  |
 | `Isolated` | Listed `allow` in the golden file `tests/samples/vortex/sandbox_isolated.txt`                                 | Code that may call, loop, backtrack, and build its own cells, and reads nothing from the host. |
 | `Full`     | Every row whose `requiresService` is empty or listed in `services`; a row with an `extension` only if enabled | A host that wants capability grants (§5) and the quota but no opcode restriction.              |
 
 The `Isolated` list is a file, not a rule, for two reasons found in the code. A rule over the flags
 misses `PinHistorical`, which reads a host-supplied space fold and sets only `stream`
 (`V/vortex_streams.cpp:679-707`; finding 7). And a rule would admit a newly appended row by default.
-The file has one line per row, `allow` or `deny` and a reason code, and a test fails if a row of the
-table is missing from it, so an appended row (every extension card appends some) is denied until
-someone classifies it. The draft the card starts from is: deny a row with `readsHostState` (15 rows
-today: ordinals 80, 86 to 88, 97 to 103, and 106 to 109), deny `JumpIndirect` (a control target read
-at run time, `V/opcode_table.hpp:1403`), deny `PinHistorical`, deny `RunCall` and `RunResume` (their
-head is an operand that may be chosen at run time, `OpcodeInfo::headOperand`), deny a row with a
-`requiresService` unless the profile lists it, and allow the rest. Two cross-checks in the test: no
-`allow` row has `readsHostState`, and no `allow` row has a control target `viaReference`. The owner
-reviews the admitted set before the profile is exposed (E-Q2).
+The file has one line per row, `<ordinal> <Identifier> allow|deny <reason>`, and the reasons are
+`host-state`, `control-target`, `host-space`, and `runtime-head` for a deny, and `core` or `service`
+for an allow. As landed it admits 92 rows and denies 19: the 15 rows with `readsHostState` (ordinals
+80, 86 to 88, 97 to 103, and 106 to 109), `JumpIndirect` (a control target read at run time),
+`PinHistorical`, and `RunCall` and `RunResume` (their head is an operand that may be chosen at run
+time, `OpcodeInfo::headOperand`). The two contract rows are `allow service`: admitted when the
+profile lists `vql.contract-executor`.
+
+**Two places hold the list.** Production code cannot read a file under `tests/`, so
+`isolatedDecision()` in `V/module_sandbox.cpp` is a constexpr table of the same 111 lines, and the
+file is the reviewed copy with no reader outside the test. `SandboxGoldenTest` compares the two line
+by line against the opcode table: a row of the table with no line, a line that names no row, a
+different decision or reason, an `allow` row with `readsHostState`, a `viaReference` control target,
+or a `headOperand`, and an `isolatedDecision` that answers `unclassified` for a real row each fail
+it. Whoever appends an opcode row therefore edits the file and the table in the same change, and
+until they do the row is denied. The file's header says so. The owner reviews the admitted set; the
+92 rows are in the file with their reasons.
 
 ### 4.4 Interaction with landed code
 
@@ -413,8 +458,14 @@ reviews the admitted set before the profile is exposed (E-Q2).
   range as an opcode when it is not in `opcodeMap_` (`getOpcodeKind`, `V/vortex_vm.cpp:491-500`). A
   program can write an Int64 into a cell it owns with `Value`, link that cell into its own `+d.spin`
   chain with `Link`, and jump to it. No `verify` sees that. This is the same shape as the write scan
-  of core §6.4: a static check is the diagnostic, the dynamic check is the guarantee. (Argued, not
-  run: the card's first test builds the forged-op program and shows it runs without PR-26, §4.7.)
+  of core §6.4: a static check is the diagnostic, the dynamic check is the guarantee. Run, not
+  argued: `StrictOpcodesTest` has a program that writes 27 (`Nop`) into a cell it owns with an
+  `Add`, and one that writes 80 (`CurrentTimestamp`) into a cell whose output wing was bound
+  beforehand. Both run with strict decoding off and stop with it on, and
+  `SandboxRuntimeTest.AForgedOpRunsWithoutASandbox...` does the same through a module's wing routine
+  and an instance. The forged cell is made by an `Add` output writeback, which the write funnel does
+  not refuse for an unregistered cell, and is linked into the chain at build time in the VM-level
+  tests (the `Link` write itself is not needed to show the decode).
 - **What strict decoding relies on.** Every op the trusted C++ makes goes through
   `VortexVM::mintOpcode` (`V/vortex_vm.cpp:459-466`), which registers it: the stdlib
   (`V/vortex_stdlib.cpp:58,282`), the logic lowering (`V/logic_compile_core.cpp:357`), and the call
@@ -428,15 +479,21 @@ reviews the admitted set before the profile is exposed (E-Q2).
   cover:** an op that trusted C++ mints at run time on a program's behalf, which VAgent's graft and
   learn do (core §11.3). Those ops are registered and are not in any enumeration, so the profile
   never sees them. A host that sandboxes a VAgent image must disable graft and learn or give
-  VAgent's validator the profile; `Isolated` already denies `RunCall`, which VAgent's fragments
-  need, so VAgent is expected to run under `Full` and not under `Isolated` (E-Q2).
-- **Where it is armed.** `arm` (`V/module_runtime.cpp:657-709`) is the one place a call's limits are
-  set; its callers are `invoke` (`:1234`), `runTrampoline` (`:1669`), `pull` (`:1893`),
-  `instantiate` (`:2248`), `readExport` (`:3262`), `query` (`:3419`), `finish` (`:3803`), and
-  `verifyAndLink` (`:3906`). `restore` (`:747`) is the one place they are put back. `arm` gains the
-  callee's `InstanceBody`, and a call with none (the context-level `makeScalar`, `finish`,
-  `verifyAndLink`) turns nothing on. The VM side is one flag, tested where `stepImpl` decodes the
-  cursor's opcode (`V/vortex_vm.cpp:4620`), after the `Halt` case.
+  VAgent's validator the profile. Measured (`SandboxVagentFitTest`): nine of the ten
+  `tests/samples/vagent/mini_*.vagent` programs fit `Isolated` and all ten fit `Full`; `mini_06` is
+  refused for a `RunResume`. The design expected `Isolated` to refuse VAgent because its fragments
+  use `RunCall`; the samples show that only a program that calls a logic fragment does. The owner
+  accepted on 2026-12-14 that VAgent may run under `Full` (E-Q2).
+- **Two edge cases of the decode, both pinned.** A forged `Halt` ends the run in `run()` before any
+  step decodes it, and the strict test sits after the `Halt` case in `stepImpl`, so it executes
+  nothing and can only stop the program that forged it
+  (`StrictOpcodesTest.AForgedHaltEndsTheRunAndExecutesNothing`). A clone of a registered op is
+  itself unregistered (`V/vortex_vm.cpp:265-270`), so a program that clones an op cell and runs the
+  clone stops under strict decoding.
+- **Where it is armed.** `arm` is the one place a call's limits are set and `restore` the one place
+  they are put back (§4.2 lists the call sites). The VM side is one flag, tested in `stepImpl` after
+  the `Halt` case and before the activation-frame check (`V/vortex_vm.cpp:4662`). The flag is a
+  `bool` member, `strictOpcodes_`, outside the cell-keyed tables a choice point copies.
 - **Dependencies run under the root's profile.** An instance owns its dependency images (core §6.7),
   so the profile of the root covers the whole closure, and a dependency's code has no authority the
   root lacks. A published dependency's shared code runs from published cells under the same strict
@@ -446,7 +503,10 @@ reviews the admitted set before the profile is exposed (E-Q2).
   at load (`:3739-3747`, `:3952-3959`, `:2889-2895`), but a module that omits the record still runs
   `MatchContract` when an executor is installed, because the VM does not read the records. OAF-35
   sets `requiresService = "vql.contract-executor"` on the two `Family::Contract` rows
-  (`V/opcode_table.hpp:875,885`), so the executor is reachable only if the profile lists it.
+  (`V/opcode_table.hpp:875,885`), so the executor is reachable only if the profile lists it. Under
+  OAF-34's `checkOpcodeRows` a module that holds either row must also list the service as required;
+  the VQL exporter already does (`X/vql/compile_module.cpp:259-263`), no other exporter emits the
+  rows, and the tree has no stored module fixture, so nothing that loaded stopped loading.
 
 ### 4.5 Threat model
 
@@ -463,22 +523,24 @@ the author of a module, or a peer who names one by `programRef`.
 | Spend without end across many calls                                           | Each call is bounded by `arm`; the sum is not                                                                                                                                                                                                                                                                                      | Bounded by the instance quota                                                                                                                         |
 | Ops that trusted C++ mints at run time for a program (VAgent graft and learn) | Run: they are registered by `mintOpcode` and are in no enumeration                                                                                                                                                                                                                                                                 | **Not checked.** The profile sees only enumerated ops; a sandboxed VAgent image needs graft and learn off, or the profile given to VAgent's validator |
 | Write published code                                                          | Caught by the write scan (core §6.4)                                                                                                                                                                                                                                                                                               | Unchanged                                                                                                                                             |
-| Read cells the module was not handed                                          | **Not stopped.** Argued, not run: from an exported symbol cell, `Link` along `d.symbols` reaches `M`; from `M`, `d.stdlib` reaches the rank and `home` (core §6.4). `Link` publishes a reference, not a number (`V/opcode_table.hpp`, ordinal 16: `OutputPublication::Reference`), so each step feeds the next with no `CellOfInt` | **Not stopped for shared-code exports, if the fixture of §4.7 confirms it.** See below.                                                               |
+| Read cells the module was not handed                                          | **Not stopped.** Argued, not run: from an exported symbol cell, `Link` along `d.symbols` reaches `M`; from `M`, `d.stdlib` reaches the rank and `home` (core §6.4). `Link` publishes a reference, not a number (`V/opcode_table.hpp`, ordinal 16: `OutputPublication::Reference`), so each step feeds the next with no `CellOfInt` | **Not stopped.** The walk ran at the VM level with strict decoding on (§4.7). See below.                                                              |
 
 The last row is the limit of the design, and it is stated because the S11 row of core §11.8 invites
-the opposite reading. The argument is from the topology and the opcode table, and no run has
-confirmed it; the first test of the card is the fixture that settles it (§4.7), and the paragraph
-changes if the fixture fails. Code that holds a `Link` opcode and a dimension constant can walk the
-cell graph from any cell it holds. A shared-code export (a frame, a closure, a predicate) runs from
-the published cells, which link back to the module cell and so to the `d.stdlib` rank and `home`.
-Image-class code runs in a private image with no edge to `home` unless the closure held a reference
-cell naming it (core §6.4), so with the number-naming rows denied it is confined to its image and
-its actuals. So the sandbox gives **no read confinement for shared code, and the boundary that does
-is the `ContextBase`**: untrusted code runs in a context whose base holds nothing the host would not
-show its author. A real link wall (refuse a `Link` whose target lies outside the instance's range)
-costs a range test on every link read, the hottest read in the VM; it is not proposed (E-Q2,
-rejected alternative 1 in §15). Side channels are out of scope: timing, and `Usage`, which reports
-spent cells and fuel to the caller.
+the opposite reading. It is confirmed in part.
+`StrictOpcodesTest.ALinkWalkNeedsNoOpcodeTheProfile Denies` follows two `Link` reads from a cell the
+program holds to a cell it was not handed, with strict decoding on and using only rows that
+`Isolated` admits, and reads the value there. The longer chain below (symbol, module cell,
+`d.stdlib`, `home`) is argued from the topology and was not run through a module. Code that holds a
+`Link` opcode and a dimension constant can walk the cell graph from any cell it holds. A shared-code
+export (a frame, a closure, a predicate) runs from the published cells, which link back to the
+module cell and so to the `d.stdlib` rank and `home`. Image-class code runs in a private image with
+no edge to `home` unless the closure held a reference cell naming it (core §6.4), so with the
+number-naming rows denied it is confined to its image and its actuals. So the sandbox gives **no
+read confinement for shared code, and the boundary that does is the `ContextBase`**: untrusted code
+runs in a context whose base holds nothing the host would not show its author. A real link wall
+(refuse a `Link` whose target lies outside the instance's range) costs a range test on every link
+read, the hottest read in the VM; it is not proposed (E-Q2, rejected alternative 1 in §15). Side
+channels are out of scope: timing, and `Usage`, which reports spent cells and fuel to the caller.
 
 ### 4.6 Format and version impact
 
@@ -488,31 +550,45 @@ field are in-memory and append-only. The golden file is new, with no reader outs
 
 ### 4.7 Tests
 
-| Area              | Required case                                                                                                                                                                                                                                                                                                                              |
-| ----------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| Reference profile | For every row of the table, `Sealed` admits it exactly when `pureOpcode` (`V/mesh_evaluator.cpp:121`) does, with `extension` and `requiresService` empty.                                                                                                                                                                                  |
-| Golden file       | Every row has a line; no `allow` row has `readsHostState` or a `viaReference` control target; `PinHistorical` and `JumpIndirect` are `deny`.                                                                                                                                                                                               |
-| Forged op         | A module whose frame forges an op (an in-range Int64 written into a cell it owns, linked into its own `+d.spin` chain, for `CurrentTimestamp` and for `Add`) and jumps to it: runs with no sandbox (the attack fixture, argued not run); under any profile the step fails `Refused{OpcodeForbidden}` and the context is usable afterwards. |
-| Number naming     | A module that reads a base cell through `CellOfInt` returns the value with no profile and is stopped under `Isolated`.                                                                                                                                                                                                                     |
-| Load-time         | `instantiate` under `Sealed` refuses a module holding `InvokeFrame`, naming the module, the op, and the row; nothing is imported.                                                                                                                                                                                                          |
-| Services          | The VQL contract fixtures (`tests/xuzz/vql_module_test.cpp:262`) run under `Full` with `vql.contract-executor` listed and fail with `ServiceForbidden` without it.                                                                                                                                                                         |
-| Quota             | Three calls of 40 percent of a fuel quota: the third fails `Budget` naming `Fuel` and "instance quota"; the owner's limits are restored (`ModuleFaultBudgetTest`'s restore checks).                                                                                                                                                        |
-| Re-arm            | A stream opened under a profile runs each `pull` under strict decoding and the quota: a pull that reaches a forbidden row fails, and `close` still succeeds.                                                                                                                                                                               |
-| No extension      | `instantiate` with a sandbox on a runtime that did not enable `ext.sandbox` is `Unsupported`, and nothing runs.                                                                                                                                                                                                                            |
-| Read walk         | A module whose frame walks `Link` from its own export symbol to `home` and reads a base cell, with no `CellOfInt`: runs under `Full`, and shows whether `Isolated` stops it. The result decides the last row of §4.5.                                                                                                                      |
-| VAgent fit        | `tests/samples/vagent/mini_01.vagent` under `Isolated` is expected not to fit, because VAgent's fragments use `RunCall`; under `Full` it runs. The card measures it, and the owner decides whether the profile or the agent changes (E-Q2).                                                                                                |
-| Cost              | The `module_call_benchmark_test.cpp` call benchmark with and without a sandbox: one boolean test per step; the owner sets the accepted regression (recommended default 2 percent).                                                                                                                                                         |
-| Registration      | A module whose shared code is in the base (never imported by this context), instantiated under a sandbox, runs: `instantiate` registered its op enumeration. Without that step the same call stops under strict decoding (pins the registration).                                                                                          |
-| Trusted code      | `invoke` of each convention, a `query` of a `PredicateSet`, and `createCallable` run under strict decoding, because their trampolines and lowered code are registered by `mintOpcode`.                                                                                                                                                     |
+As landed: `tests/xuzz/module_sandbox_test.cpp` (new, 39 cases in eleven suites) and one case added
+to `module_call_benchmark_test.cpp`. The suites run on `AbiFixture`, on a bare `Engine` for the
+VM-level cases, and on a context over a mounted store for the base-resident cases.
+
+| Area              | Case (suite `.` name), and where it differs from the first design                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     |
+| ----------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Reference profile | `SandboxProfileTest.SealedIsTheMeshAllowlistLess...`: `Sealed` admits exactly the rows that are `meshRunnable` with no extension and no service, 62 rows, and the two contract rows are the whole difference from the 64 of the mesh allowlist. The mesh evaluator's own agreement with `meshRunnable` is `OpcodeTablesAgreeTest.TheMeshRefusesExactlyWhatARowMarksNotRunnable`, so the pin is two steps and not a call of `pureOpcode`, which is file-local.                                                                                         |
+| Golden file       | `SandboxGoldenTest` (four cases): every row has one line and `isolatedDecision` agrees with it, no `allow` row has `readsHostState`, a `viaReference` control target, or a `headOperand`; 92 allowed and 19 denied are pinned; the named rows (`PinHistorical`, `JumpIndirect`, `RunCall`, `RunResume`, the clock and the number-naming rows) are denied; an appended row is denied as `unclassified` and a file that lost a line is reported.                                                                                                        |
+| Forged op         | `StrictOpcodesTest` (six cases, VM level) and `SandboxRuntimeTest.AForgedOpRunsWithoutASandboxAndIsRefusedUnderAnyProfile` (a wing routine in an instance). The program forges `Nop` (27, `Add 13 14`) and, at the VM level, the clock (80); with no sandbox it runs, under `Isolated` and under `Full` it fails `Refused{OpcodeForbidden}` with the export as blame, the switch is back off, and the context runs the unsandboxed call afterwards. The forged `CurrentTimestamp` is not run through a module; a forged `Halt` is pinned as harmless. |
+| Number naming     | `SandboxRuntimeTest.IsolatedStopsAModuleThatNamesACellByNumber`: with no profile the module reaches the cell by its number, and `Sealed` and `Isolated` refuse it at `instantiate` naming `CellOfInt`; `Full` admits it. The stop is at load, not at the step.                                                                                                                                                                                                                                                                                        |
+| Load-time         | `SandboxRuntimeTest.SealedRefusesAModuleHoldingAFrame...`: the frame module's `ReturnFrame` is refused under `Sealed` naming the module, the op position, the row and ordinal 63, and the cell count is unchanged. The test uses `ReturnFrame` and not `InvokeFrame`: the doubler frame the fixtures build holds no `InvokeFrame`.                                                                                                                                                                                                                    |
+| Services          | `SandboxServiceTest`: a VQL module with a typed formal (contract rows) is `ServiceForbidden` at `instantiate` under `Full` and `Isolated` without the service, `OpcodeForbidden` under `Sealed`, runs under both with `vql.contract-executor` listed, and instantiates with no profile. `SandboxStateTest` covers the `arm`-time service check, which no host path can reach until OAF-36 narrows the effective list. `SandboxCheckTest.TheModuleGateNowNeeds...` pins OAF-34's gate over the two rows.                                               |
+| Quota             | `SandboxQuotaTest`: three calls of a quota of two and a half calls' fuel: the third fails `Budget` naming `Fuel` and "instance quota", the fourth fails before anything runs, and the owner's limits are restored after each. The cells quota counts minted cells across scopes, and a tighter limit of the caller is not called the quota.                                                                                                                                                                                                           |
+| Re-arm            | `SandboxQuotaTest.EveryPullOfAStreamSpends...`: a query stream's pulls spend one cycles quota until a pull fails `Budget` naming `Cycles` and the quota, and `close` still succeeds. A pull that reaches a forbidden row is not built: a stream whose generator forges an op needs a wing generator with a yield point, and the pull re-arms through the same `arm` call as `invoke`.                                                                                                                                                                 |
+| No extension      | `SandboxRuntimeTest.ASandboxOnARuntimeWithoutTheExtensionIsUnsupported`: `Unsupported` with `ExtensionDetail{"ext.sandbox"}`, no cell minted, no profile still instantiates, and it succeeds once the extension is enabled.                                                                                                                                                                                                                                                                                                                           |
+| Read walk         | `StrictOpcodesTest.ALinkWalkNeedsNoOpcodeTheProfileDenies`, VM level: two `Link` reads from a held cell reach a cell that was not handed, under strict decoding, with rows `Isolated` admits. Confirms the limit of §4.5; the module-level chain is still argued.                                                                                                                                                                                                                                                                                     |
+| VAgent fit        | `SandboxVagentFitTest`: all ten `mini_*.vagent` samples fit `Full`; nine fit `Isolated`, and `mini_06` is refused for `RunResume`. Differs from the first design, which expected `mini_01` not to fit.                                                                                                                                                                                                                                                                                                                                                |
+| Cost              | `ModuleCallBenchmarkTest.PerCallCostWithAndWithoutASandbox` reports a call through an instance with a sandbox against one without (0.99x on the run recorded: no difference beyond noise). The cost of the switch with no sandbox was compared against a binary built before the card (`bare_vm_us` 1.56, 1.73, 1.54 against 1.57, 1.60, 1.58 over three alternating runs, one boolean test per step): not distinguishable from run noise. The owner sets the accepted regression (recommended 2 percent).                                            |
+| Registration      | `SandboxBaseTest.SharedCodeInTheBaseRunsBecauseInstantiateRegisteredItsOps`: a frame module that only a mounted store holds runs under `Isolated`, and its enumeration is checked at `instantiate` (`...IsCheckedAtInstantiate`). The negative of the first design (the same call stopping without the registration step) is not a test: the step is not switchable. `StrictOpcodesTest.ACellThatOnlyHolds...` shows what an unregistered cell does.                                                                                                  |
+| Trusted code      | `SandboxTrustedCodeTest` (five cases): a host routine, a frame with its trampoline, a `createCallable` closure, a fragment through `RunCall` and `RunResume`, and a query whose lowering uses `RelationNext`, each under `Isolated` and strict decoding. The runtime's trampolines and lowered code use rows `Isolated` denies and run, because trusted C++ registers them and no enumeration lists them.                                                                                                                                             |
 
 ### 4.8 Card
 
-**OAF-35 — `ext.sandbox` (M).** Depends on OAF-34. Files: new `V/module_sandbox.{hpp,cpp}` (the
-profiles, the service check, the quota), `V/module_abi.hpp`, `V/module_runtime.cpp` (`arm`,
-`restore`, `instantiate`), `V/opcode_table.hpp` (the two `requiresService` values), and the VM
-change of PR-26 (`V/vortex_vm.{hpp,cpp}`, `V/vortex_core.hpp`);
-`tests/samples/vortex/sandbox_isolated.txt`; `tests/xuzz/module_sandbox_test.cpp`. Edge behavior:
-with no sandbox set, nothing changes, and the strict decoding is off.
+**OAF-35 — `ext.sandbox` (M). Status: landed <SHA>.** Depends on OAF-34. Files: new
+`V/module_sandbox.{hpp,cpp}` (the profiles, the service check, the quota), `V/module_abi.hpp`,
+`V/module_runtime.cpp` (`arm`, `restore`, `instantiate`, `checkSandboxClosure`, and the callable
+records), `V/opcode_table.hpp` (the two `requiresService` values), and the VM change of PR-26
+(`V/vortex_vm.{hpp,cpp}`, `V/vortex_core.hpp`); `tests/samples/vortex/sandbox_isolated.txt`;
+`tests/xuzz/module_sandbox_test.cpp`; one case in `tests/xuzz/module_call_benchmark_test.cpp`. Edge
+behavior: with no sandbox set, nothing changes and the strict decoding is off. Nothing persisted
+changed: `kModuleManifestFormat` is 1, the ops format is 8, `kAbiVersion` is `{1, 0}`, no `ModuleId`
+or fixture moved, and no fixture was regenerated; `requiresService` on the two contract rows is read
+by the module gate, not stored.
+
+For the next card. OAF-37 names a profile and uses `rowDenial` and `checkOpcodeProfile`; it adds no
+second predicate. `checkOpcodeProfile` takes `OpRow`s (the same type `checkOpcodeRows` takes), so
+`finish` and `verifyAndLink` can run it over the builder's ops and the read enumeration without a
+new walk. The verifyAndLink check of export-level required payload blocks (§3.4) was not made here:
+the design assigns it to the card that changes what a package may carry (OAF-36).
 
 ## 5. `ext.capabilities` (OAF-36)
 
@@ -1365,8 +1441,14 @@ The write scan allows nothing new and refuses nothing new: the database is not a
 test in the OAF-40 card). The staging rows are service-gated, so a sandbox profile that does not
 list `logic.update` refuses them, and a capability grant of `ServiceScope{"logic.update"}` enables
 them (§5.2). OAF-35's golden file lists `StageClause` and `StageRetract` apart from `RelationNext`,
-which every logic query uses; this is the reason the rows exist. Nothing in PR-20's table list
-changes: the database holds no cell.
+which every logic query uses; this is the reason the rows exist. **Found by OAF-35, for OAF-39:**
+the profile checks the ops a module enumerates, and a logic query's lowered code is minted by
+trusted C++ and is in no enumeration, so a query runs under `Isolated` and the profile never sees
+`RelationNext` (`SandboxTrustedCodeTest.AQueryRunsUnderIsolated...`). It will not see a staging row
+the lowering emits either, and it cannot record `logic.update` as a service the instance reaches.
+The gate on the rows needs another seam, such as the lowering consulting the instance's sandbox, or
+the sink refusing; OAF-39 must settle it before it relies on the profile. Nothing in PR-20's table
+list changes: the database holds no cell.
 
 ### 10.5 Threat model
 
@@ -1528,10 +1610,12 @@ once, or in the wrong order, breaks one of them.
 1. **The sandbox golden file: OAF-35 against every card that appends a row.** The test denies an
    unclassified row, so a card that lands a row before OAF-35 has no file to put its line in, and
    one that lands after fails CI until it adds the line. The order in §12.1 avoids the first; the
-   second is the intended friction.
+   second is the intended friction. As landed the line goes in two places, the file and
+   `isolatedDecision()` in `V/module_sandbox.cpp`, and `SandboxGoldenTest` fails until both agree
+   for every row of the table (§4.3).
 1. **The opcode-set predicate: OAF-35 and OAF-37.** They define the same thing twice if built apart:
    which rows a profile admits. OAF-37 must name an OAF-35 profile and add none. Built in the given
-   order they do not conflict.
+   order they do not conflict: the one predicate is `rowDenial` in `V/module_sandbox.hpp` (§4.2).
 1. **The hook sites in `V/module_runtime.cpp`.** OAF-34, 35, 36, 37, 38, 23, 40, and 39 all add a
    few lines to `finish`, `verifyAndLink`, `instantiate`, `arm`, and `publish`. They are separate
    edits, and a parallel build of two cards will conflict textually in those functions. Each card
@@ -1564,16 +1648,16 @@ entry beyond `PR-31`: its edits are new files, the Vprolog compiler and its call
 the module layer ([`vprolog-dynamic-predicates.md`](vprolog-dynamic-predicates.md) §9.1). The
 heading keeps its anchor.
 
-| PR (status)                                          | Cards                                                   | Existing files touched                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           | Why it cannot live in the caller or compiler                                                                                                                                                                                                                                                                                                                                             | Price                                                                                                                                                                                                                                                                                                                                                                                | Fallback if declined                                                                                                                                                                                 |
-| ---------------------------------------------------- | ------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| PR-25 (approved 2026-12-14; landed with OAF-34)      | OAF-34 (and the rows of OAF-35, OAF-25, OAF-23, OAF-39) | `V/opcode_table.hpp`: `OpcodeInfo::extension` and `OpcodeInfo::requiresService`, both `std::string_view` and empty by default; one `static_assert` that a row with an `extension` has an ordinal at or past the count at landing                                                                                                                                                                                                                                                                                                 | The table is where opcode facts live (PR-2's argument: a fact kept beside its row cannot drift from it). The module layer can read the fields but cannot add them to a row                                                                                                                                                                                                               | Two `string_view` fields per row, 32 bytes on a 64-bit target, about 3.5 KB of constant data for 111 rows. No row sets either at landing. No VM change                                                                                                                                                                                                                               | A side table in new code, `module_extensions.hpp`, keyed by ordinal, with a test that every row past 110 has an entry. It can drift from the row it describes, and the test is the only guard        |
-| PR-26 (approved 2026-12-14)                          | OAF-35                                                  | `V/vortex_vm.hpp` (`setStrictOpcodes`), `V/vortex_vm.cpp` (one test in `stepImpl` where the cursor's opcode is decoded, `:4620`: under strict decoding only a registered op runs), `V/vortex_core.hpp` (`ExecutionResult::unregisteredOpcode`, beside PR-13's `stopped` and `steps`); `V/opcode_table.hpp` (`requiresService` on the two `Family::Contract` rows, `:875,885`, under PR-25's field)                                                                                                                               | The decode is private to the VM: `getOpcodeKind` falls back to reading any in-range Int64 as an opcode when the cell is not registered (`V/vortex_vm.cpp:491-500`), and only the VM can refuse that. A caller can wrap `run` but cannot see which opcode a step executes, and a program can make such a cell at run time                                                                 | One boolean test per step when strict decoding is off; when on, the map lookup the decode already makes, and nothing more. Not measured: the card measures it on the call benchmark and the owner sets the accepted regression (recommended 2 percent). `ExecutionResult` gains one optional member. A base-resident module's ops are registered at `instantiate`, once per instance | A load-time check only. It is a diagnostic and not a guarantee: a program that forges an op after load runs it. The sandbox then claims only what `verify` can prove, and says so                    |
-| PR-27 (approved 2026-12-14)                          | OAF-25                                                  | `V/opcode_kind.hpp` and `V/opcode_table.hpp` (two rows, `TailInvokeFrame` and `TailApplyClosure`), `V/vortex_frames.cpp` (a tail mode of `invokeFramePrepared`, the new case in `executeFrameOpcode`, one pop helper shared with `ReturnFrame`), `V/vortex_closures.cpp` (the tail path to `invokeFramePrepared`, `:1716`), `V/vortex_vm.{hpp,cpp}` (dispatch and declarations)                                                                                                                                                  | The activation stack and the typed-register tables are VM-private (`activationFrames_`, PR-20). Replacing the top frame needs the pop and the push to be one journalled step with `ReturnFrame`'s rollback; a compiler cannot reuse a frame, because the call opcode owns frame creation                                                                                                 | No cost to an existing opcode. Two rows. Depth is constant, cells are linear in iterations (§8.3), so it is not a space guarantee. Ordinals are assigned in landing order                                                                                                                                                                                                            | None needed by anything but VLACE. VLACE keeps its recursion strategy and its 512-frame limit (the U-Q11 default)                                                                                    |
-| PR-28 (approved 2026-12-14)                          | OAF-23                                                  | `V/opcode_kind.hpp` and `V/opcode_table.hpp` (one row, `LinkedCall`), `V/vortex_vm.{hpp,cpp}` (`setLinkResolver` and the dispatch), `V/vortex_frames.cpp` (the new case in `executeFrameOpcode`), `V/vortex_closures.cpp` (the closure-descriptor path), `X/system_docs.{hpp,cpp}` (three keys: `vortex.revocation.trusted_keys`, `vortex.revocation.store`, `vortex.revocation.poll_seconds`), `U/vortex_host.{hpp,cpp}` (the composition root creates the list and the feed; settings are read at `U/vortex_host.cpp:150-165`) | A call that names a dependency's frame is a VM operation on VM-private frames, and its resolution must come from the context that holds the rank, which the VM must reach through a seam as it reaches the contract executor. The settings table is the registry for tunables, and the host is the one composition root                                                                  | One row, one function-pointer member, one integer compare per linked call against the cached link epoch. A VM with no resolver refuses the row. Three documented settings. Modules without a linked call are unchanged in id and cost                                                                                                                                                | No linked calls: a cross-module call stays `resolve` and `invoke` (core §6.5), and a VQL or VPL import compiles by copying the dependency's code or is refused, as VLACE's importing module is today |
-| PR-29 (approved 2026-12-14; revised by PR-32)        | OAF-39                                                  | `V/opcode_kind.hpp` and `V/opcode_table.hpp` (two rows, `StageClause` and `StageRetract`), `V/vortex_vm.{hpp,cpp}` (`setUpdateSink` and the two executors)                                                                                                                                                                                                                                                                                                                                                                       | The rows need VM dispatch, and the update must reach a list outside the arena, because the arena undoes what a backtracking call wrote. A caller can neither add a row nor hold a list the VM writes to                                                                                                                                                                                  | Two rows and one function-pointer member; no cost to other opcodes. Runs after OAF-40, the consumer (E-Q7, ruled 2026-12-14)                                                                                                                                                                                                                                                         | OAF-40's interim write relations stay: correct, but not gateable apart from reads                                                                                                                    |
-| PR-30 (approved 2026-12-14; a wire change, optional) | OAF-23 (separate commit)                                | `X/identity/identity_layout.hpp` (one `MessageType` value), `X/identity/identity_network_controller.{hpp,cpp}` (the handler and the broadcast), `X/identity/identity_serialization.{hpp,cpp}` (the record codec)                                                                                                                                                                                                                                                                                                                 | A message type is a value in the wire enum, and a peer plugin receives it                                                                                                                                                                                                                                                                                                                | One new peer message, verified before it is added and re-sent only when new. Needs the approval U-Q3 withholds for wire changes (OAF-22)                                                                                                                                                                                                                                             | Poll only: the feed of §9.4, with its latency of one poll interval                                                                                                                                   |
-| PR-31 (pending owner approval)                       | OAF-40                                                  | `X/system_docs.{hpp,cpp}`: one settings key, `vortex.logic.dynamic_max_bytes`                                                                                                                                                                                                                                                                                                                                                                                                                                                    | The settings table is the registry for tunables, and a host reads it through `getSetting`. The dynamic clause database is memory outside the arena's limits and needs a cap, and a constant in the card would be a number the owner has not chosen                                                                                                                                       | One documented setting; no default is shipped until the owner chooses (recommended 64 MiB, argued, not measured). Not a hot path                                                                                                                                                                                                                                                     | `DynamicLimits` is built by each host from a constant of its own, and the key is absent                                                                                                              |
-| PR-32 (pending owner approval)                       | OAF-39                                                  | Those of PR-29 (`V/opcode_kind.hpp`, `V/opcode_table.hpp`, `V/vortex_vm.{hpp,cpp}`), and added by this entry `V/logic_compile_core.cpp`: four rows in the refused-goal table for OAF-40's `$` names, so a stale module is refused by name and not failed quietly                                                                                                                                                                                                                                                                 | Revises what PR-29 covers: `StageRetract` takes a clause identity and not a head pattern (a pattern match is a second unifier, against the owner's V1 ruling); the sink applies at once and not at the outermost commit; `Transactional` is dropped; the rows' extension id is `ext.logic-update.2`. The rows still need VM dispatch and a sink the VM calls, which a caller cannot hold | As PR-29: two rows and one function-pointer member. A smaller card than approved                                                                                                                                                                                                                                                                                                     | PR-29 stands as approved and OAF-39 builds a deferred commit and a head-pattern match, which cannot serve Prolog; OAF-40's interim relations then stay for good                                      |
+| PR (status)                                          | Cards                                                   | Existing files touched                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           | Why it cannot live in the caller or compiler                                                                                                                                                                                                                                                                                                                                             | Price                                                                                                                                                                                                                                                                                                                                                                                                        | Fallback if declined                                                                                                                                                                                 |
+| ---------------------------------------------------- | ------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| PR-25 (approved 2026-12-14; landed with OAF-34)      | OAF-34 (and the rows of OAF-35, OAF-25, OAF-23, OAF-39) | `V/opcode_table.hpp`: `OpcodeInfo::extension` and `OpcodeInfo::requiresService`, both `std::string_view` and empty by default; one `static_assert` that a row with an `extension` has an ordinal at or past the count at landing                                                                                                                                                                                                                                                                                                 | The table is where opcode facts live (PR-2's argument: a fact kept beside its row cannot drift from it). The module layer can read the fields but cannot add them to a row                                                                                                                                                                                                               | Two `string_view` fields per row, 32 bytes on a 64-bit target, about 3.5 KB of constant data for 111 rows. No row sets either at landing. No VM change                                                                                                                                                                                                                                                       | A side table in new code, `module_extensions.hpp`, keyed by ordinal, with a test that every row past 110 has an entry. It can drift from the row it describes, and the test is the only guard        |
+| PR-26 (approved 2026-12-14; landed with OAF-35)      | OAF-35                                                  | `V/vortex_vm.hpp` (`setStrictOpcodes`), `V/vortex_vm.cpp` (one test in `stepImpl` where the cursor's opcode is decoded, `:4620`: under strict decoding only a registered op runs), `V/vortex_core.hpp` (`ExecutionResult::unregisteredOpcode`, beside PR-13's `stopped` and `steps`); `V/opcode_table.hpp` (`requiresService` on the two `Family::Contract` rows, `:875,885`, under PR-25's field)                                                                                                                               | The decode is private to the VM: `getOpcodeKind` falls back to reading any in-range Int64 as an opcode when the cell is not registered (`V/vortex_vm.cpp:491-500`), and only the VM can refuse that. A caller can wrap `run` but cannot see which opcode a step executes, and a program can make such a cell at run time                                                                 | One boolean test per step when strict decoding is off; when on, the map lookup the decode already makes, and nothing more. Measured by OAF-35 on the call benchmark (§4.7): not distinguishable from run noise; the owner sets the accepted regression (recommended 2 percent). `ExecutionResult` gains one optional member. A base-resident module's ops are registered at `instantiate`, once per instance | A load-time check only. It is a diagnostic and not a guarantee: a program that forges an op after load runs it. The sandbox then claims only what `verify` can prove, and says so                    |
+| PR-27 (approved 2026-12-14)                          | OAF-25                                                  | `V/opcode_kind.hpp` and `V/opcode_table.hpp` (two rows, `TailInvokeFrame` and `TailApplyClosure`), `V/vortex_frames.cpp` (a tail mode of `invokeFramePrepared`, the new case in `executeFrameOpcode`, one pop helper shared with `ReturnFrame`), `V/vortex_closures.cpp` (the tail path to `invokeFramePrepared`, `:1716`), `V/vortex_vm.{hpp,cpp}` (dispatch and declarations)                                                                                                                                                  | The activation stack and the typed-register tables are VM-private (`activationFrames_`, PR-20). Replacing the top frame needs the pop and the push to be one journalled step with `ReturnFrame`'s rollback; a compiler cannot reuse a frame, because the call opcode owns frame creation                                                                                                 | No cost to an existing opcode. Two rows. Depth is constant, cells are linear in iterations (§8.3), so it is not a space guarantee. Ordinals are assigned in landing order                                                                                                                                                                                                                                    | None needed by anything but VLACE. VLACE keeps its recursion strategy and its 512-frame limit (the U-Q11 default)                                                                                    |
+| PR-28 (approved 2026-12-14)                          | OAF-23                                                  | `V/opcode_kind.hpp` and `V/opcode_table.hpp` (one row, `LinkedCall`), `V/vortex_vm.{hpp,cpp}` (`setLinkResolver` and the dispatch), `V/vortex_frames.cpp` (the new case in `executeFrameOpcode`), `V/vortex_closures.cpp` (the closure-descriptor path), `X/system_docs.{hpp,cpp}` (three keys: `vortex.revocation.trusted_keys`, `vortex.revocation.store`, `vortex.revocation.poll_seconds`), `U/vortex_host.{hpp,cpp}` (the composition root creates the list and the feed; settings are read at `U/vortex_host.cpp:150-165`) | A call that names a dependency's frame is a VM operation on VM-private frames, and its resolution must come from the context that holds the rank, which the VM must reach through a seam as it reaches the contract executor. The settings table is the registry for tunables, and the host is the one composition root                                                                  | One row, one function-pointer member, one integer compare per linked call against the cached link epoch. A VM with no resolver refuses the row. Three documented settings. Modules without a linked call are unchanged in id and cost                                                                                                                                                                        | No linked calls: a cross-module call stays `resolve` and `invoke` (core §6.5), and a VQL or VPL import compiles by copying the dependency's code or is refused, as VLACE's importing module is today |
+| PR-29 (approved 2026-12-14; revised by PR-32)        | OAF-39                                                  | `V/opcode_kind.hpp` and `V/opcode_table.hpp` (two rows, `StageClause` and `StageRetract`), `V/vortex_vm.{hpp,cpp}` (`setUpdateSink` and the two executors)                                                                                                                                                                                                                                                                                                                                                                       | The rows need VM dispatch, and the update must reach a list outside the arena, because the arena undoes what a backtracking call wrote. A caller can neither add a row nor hold a list the VM writes to                                                                                                                                                                                  | Two rows and one function-pointer member; no cost to other opcodes. Runs after OAF-40, the consumer (E-Q7, ruled 2026-12-14)                                                                                                                                                                                                                                                                                 | OAF-40's interim write relations stay: correct, but not gateable apart from reads                                                                                                                    |
+| PR-30 (approved 2026-12-14; a wire change, optional) | OAF-23 (separate commit)                                | `X/identity/identity_layout.hpp` (one `MessageType` value), `X/identity/identity_network_controller.{hpp,cpp}` (the handler and the broadcast), `X/identity/identity_serialization.{hpp,cpp}` (the record codec)                                                                                                                                                                                                                                                                                                                 | A message type is a value in the wire enum, and a peer plugin receives it                                                                                                                                                                                                                                                                                                                | One new peer message, verified before it is added and re-sent only when new. Needs the approval U-Q3 withholds for wire changes (OAF-22)                                                                                                                                                                                                                                                                     | Poll only: the feed of §9.4, with its latency of one poll interval                                                                                                                                   |
+| PR-31 (pending owner approval)                       | OAF-40                                                  | `X/system_docs.{hpp,cpp}`: one settings key, `vortex.logic.dynamic_max_bytes`                                                                                                                                                                                                                                                                                                                                                                                                                                                    | The settings table is the registry for tunables, and a host reads it through `getSetting`. The dynamic clause database is memory outside the arena's limits and needs a cap, and a constant in the card would be a number the owner has not chosen                                                                                                                                       | One documented setting; no default is shipped until the owner chooses (recommended 64 MiB, argued, not measured). Not a hot path                                                                                                                                                                                                                                                                             | `DynamicLimits` is built by each host from a constant of its own, and the key is absent                                                                                                              |
+| PR-32 (pending owner approval)                       | OAF-39                                                  | Those of PR-29 (`V/opcode_kind.hpp`, `V/opcode_table.hpp`, `V/vortex_vm.{hpp,cpp}`), and added by this entry `V/logic_compile_core.cpp`: four rows in the refused-goal table for OAF-40's `$` names, so a stale module is refused by name and not failed quietly                                                                                                                                                                                                                                                                 | Revises what PR-29 covers: `StageRetract` takes a clause identity and not a head pattern (a pattern match is a second unifier, against the owner's V1 ruling); the sink applies at once and not at the outermost commit; `Transactional` is dropped; the rows' extension id is `ext.logic-update.2`. The rows still need VM dispatch and a sink the VM calls, which a caller cannot hold | As PR-29: two rows and one function-pointer member. A smaller card than approved                                                                                                                                                                                                                                                                                                                             | PR-29 stands as approved and OAF-39 builds a deferred commit and a head-pattern match, which cannot serve Prolog; OAF-40's interim relations then stay for good                                      |
 
 Notes on the entries.
 
@@ -1598,7 +1682,7 @@ Each has a recommended default so work can proceed on it. IDs are this document'
 | ID    | Question                                                                                                                                                                                                                         | Recommended default                                                                                                                                                                                                                                                                                                                                       | Blocks                    |
 | ----- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------- |
 | E-Q1  | Is OAF-34, a foundation card that is not on the owner's list, accepted? It fixes two gate defects (§2 findings 1 and 2) and adds the registry and PR-25.                                                                         | Yes. Its size is S, and without it several cards edit the same two sites and a table. **Accepted 2026-12-14; landed.**                                                                                                                                                                                                                                    | All                       |
-| E-Q2  | Does the owner accept that the sandbox gives no read confinement for shared code, and that the base a context is made over is the boundary (§4.5)? And who reviews the `Isolated` list, and what if VAgent images do not fit it? | Accept. The owner reviews the admitted set before the profile is exposed. VAgent is expected not to fit `Isolated` because of `RunCall`; it runs under `Full`, and the list changes only by an explicit line, so the agent is not made to fit silently.                                                                                                   | OAF-35                    |
+| E-Q2  | Does the owner accept that the sandbox gives no read confinement for shared code, and that the base a context is made over is the boundary (§4.5)? And who reviews the `Isolated` list, and what if VAgent images do not fit it? | Accept. The owner reviews the admitted set before the profile is exposed. VAgent is expected not to fit `Isolated` because of `RunCall`; it runs under `Full`, and the list changes only by an explicit line, so the agent is not made to fit silently. **Accepted 2026-12-14; landed.** Measured: nine of ten mini samples fit `Isolated` (§4.4).        | OAF-35                    |
 | E-Q3  | Which keys may revoke a module id?                                                                                                                                                                                               | The host's trusted set (`vortex.revocation.trusted_keys`), empty by default, not tied to authorship. Publisher self-revocation by listing the publisher's key.                                                                                                                                                                                            | OAF-23                    |
 | E-Q4  | Is cross-peer delegation of capabilities wanted, and if so on what token (`DimCap`, a macaroon, or a signed record like §9.4's)?                                                                                                 | Not in OAF-36. Grants are context-local and host-mediated. Decide when a service needs it.                                                                                                                                                                                                                                                                | none                      |
 | E-Q5  | Is PR-30, the push message for revocations, approved as a wire change?                                                                                                                                                           | No. Poll only until OAF-22 decides wire changes together. The design works on the poll.                                                                                                                                                                                                                                                                   | PR-30 only                |
@@ -1760,3 +1844,15 @@ as a design that has had one reader, not as a reviewed one.
   open questions E-Q15 to E-Q21, E-Q7 resolved, and E-Q13 answered with a recommendation. The §12
   order and consumer paths and the §13 register are updated. This revision has had one reader, its
   author.
+- 2026-12-14 (OAF-35): `ext.sandbox` landed with PR-26. §4.2 to §4.4 and §4.7 now describe the code:
+  the profile predicate is `rowDenial` in the new `V/module_sandbox.{hpp,cpp}`, the `Isolated` list
+  is the golden file and a mirrored constexpr table that a test compares line by line, `instantiate`
+  checks the whole closure before any import and registers the enumerations, and the quota and the
+  strict switch are set by `arm` and put back by `restore`. Corrections to the first design:
+  `Sealed` is the mesh allowlist less the two contract rows (62 of 64), because those rows now name
+  a service; the forged-op, read-walk, and VAgent-fit cases were run (VAgent's samples mostly fit
+  `Isolated`: only `mini_06` is refused, for a `RunResume`); a forged `Halt` and a clone of a
+  registered op are the two edge cases of the decode; the load-time test uses `ReturnFrame`; and a
+  stream pull that reaches a forbidden row, and a forged `CurrentTimestamp` through a module, are
+  not tests. E-Q2 and PR-26 are marked accepted and landed. The export-level payload check of
+  `verifyAndLink` (§3.4) stays with OAF-36.

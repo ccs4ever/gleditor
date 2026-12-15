@@ -93,6 +93,60 @@ TEST(ModuleCallBenchmarkTest, PerCallCostAgainstTheStdlibAndTheBareVm) {
   EXPECT_GT(scoped, 0.0);
 }
 
+// ext.sandbox (PR-26): the same call through an instance with a sandbox, whose
+// arm() sets the strict-decoding switch and takes the quota into every
+// allowance, against the call through an instance with none. The switch is one
+// boolean test per step. Numbers only: the owner sets the accepted regression.
+TEST(ModuleCallBenchmarkTest, PerCallCostWithAndWithoutASandbox) {
+  constexpr int kBatches  = 21;
+  constexpr int kPerBatch = 200;
+  test_support::AbiFixture f;
+  f.runtime->enableExtension("ext.sandbox");
+  auto plain = f.callable("std:math", "add");
+  ASSERT_TRUE(plain) << plain.error().message;
+  const auto set = f.context->moduleSet();
+  ASSERT_TRUE(set);
+  const auto id = f.context->lookup(*set, "std:math");
+  ASSERT_TRUE(id);
+  const auto boxed = f.context->instantiate(
+      *set, *id,
+      {.budget  = {},
+       .sandbox = abi::SandboxProfile{.opcodes  = abi::OpcodeProfile::Full,
+                                      .services = {},
+                                      .lifetime = {}}});
+  ASSERT_TRUE(boxed) << boxed.error().message;
+  const auto symbol =
+      f.context->resolve(*set, "std:math", abi::ExportKey{"add"});
+  ASSERT_TRUE(symbol);
+  const auto sandboxed = f.context->bind(*symbol, *boxed);
+  ASSERT_TRUE(sandboxed) << sandboxed.error().message;
+
+  const std::vector<abi::Value> args{abi::Value{std::int64_t{2}},
+                                     abi::Value{std::int64_t{3}}};
+  const auto measure = [&](const abi::CallableHandle callee) {
+    const auto request = abi::CallRequest{.callee       = callee,
+                                          .positional   = args,
+                                          .named        = {},
+                                          .budget       = {},
+                                          .cancellation = {}};
+    auto scope         = f.context->beginScope({});
+    EXPECT_TRUE(scope);
+    const double us = perCall(kBatches, kPerBatch, [&] {
+      const auto done = f.context->invoke(*scope, request);
+      ASSERT_TRUE(std::holds_alternative<abi::Returned>(done.outcome));
+    });
+    EXPECT_TRUE(scope->end(abi::ScopeEnd::Rollback));
+    return us;
+  };
+  const double without = measure(*plain);
+  const double with    = measure(*sandboxed);
+  const double again   = measure(*plain);
+  std::printf("[per-call] no_sandbox_us=%.2f sandbox_us=%.2f "
+              "no_sandbox_again_us=%.2f sandbox/no_sandbox=%.3fx\n",
+              without, with, again, with / ((without + again) / 2));
+  EXPECT_GT(with, 0.0);
+}
+
 // A choice point copies the cell-keyed VM tables (PR-20), so the per-call
 // price grows with what the VM holds; the same call with many live memo
 // pins shows that growth.

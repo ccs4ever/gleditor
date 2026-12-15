@@ -290,6 +290,10 @@ struct ExecutionResult {
   /// VM steps run() charged before it returned, surcharges included. Zero for
   /// a result that did not come from run().
   std::uint64_t steps{0};
+  /// Set when strict opcode decoding (VortexVM::setStrictOpcodes) stopped the
+  /// step: the cursor's cell, which is not a registered opcode. The fault is
+  /// Refused; the module ABI reports it as OpcodeForbidden.
+  std::optional<CellRef> unregisteredOpcode;
 
   /// The kind of refusal, whether it was stored in @c fault or implied by a
   /// contract violation.

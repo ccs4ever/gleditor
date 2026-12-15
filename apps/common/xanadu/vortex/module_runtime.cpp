@@ -33,6 +33,7 @@
 #include "common/xanadu/vortex/module_identity.hpp"
 #include "common/xanadu/vortex/module_loader.hpp"
 #include "common/xanadu/vortex/module_package.hpp"
+#include "common/xanadu/vortex/module_sandbox.hpp"
 #include "common/xanadu/vortex/module_verify.hpp"
 #include "common/xanadu/vortex/opcode_table.hpp"
 #include "common/xanadu/vortex/reclaim_roots.hpp"
@@ -137,6 +138,10 @@ struct InstanceBody {
   /// The predicate cells of the PredicateSet exports of this module and its
   /// dependencies, collected once here: a query's custom predicates (§7.6).
   std::vector<CellRef> predicates;
+  /// ext.sandbox: shared by every body of the root's closure, so a call that
+  /// enters through any of them runs under the root's profile and spends the
+  /// root's quota (§4.4). Null for an instance with no sandbox.
+  std::shared_ptr<SandboxState> sandbox;
 };
 
 enum class InstanceState : std::uint8_t { Ready, Draining };
@@ -175,6 +180,9 @@ struct CallableRecord {
   ArenaManifold::ReleaseEpoch closureEpoch{};
   /// A fragment's entry dimension, the one RunCall follows from its head.
   std::optional<CellRef> entryDimension;
+  /// The instance's sandbox (ext.sandbox), which arm() reads for every call
+  /// through this callable, including a frame or closure that has no body.
+  std::shared_ptr<SandboxState> sandbox;
 };
 
 /// A ViewHandle: the copy of a View export's tree in a scope (§9.5).
@@ -312,6 +320,8 @@ template <class T>
     out.detail = BudgetDetail{result.budgetDimension()};
   else if (kind == FaultKind::Contract)
     out.detail = ContractDetail{.kind = result.contractViolation, .clause = {}};
+  else if (result.unregisteredOpcode)
+    out.detail = RefusalDetail{RefusalReason::OpcodeForbidden};
   return out;
 }
 
@@ -670,13 +680,34 @@ struct Context::Impl : std::enable_shared_from_this<Context::Impl> {
     std::uint64_t cycles{};
     std::size_t cellsAtEntry{};
     std::size_t scratchAtEntry{};
+    /// ext.sandbox: the state this call spends from, whether strict decoding
+    /// was already on, and which dimensions the instance quota bound.
+    SandboxState *sandbox{nullptr};
+    bool strictOpcodes{false};
+    QuotaBound quota;
   };
+
+  /// Why a call of a sandboxed instance cannot start: a service its code
+  /// reaches is no longer listed, or a dimension of its quota is spent. Checked
+  /// before arm() and before anything runs (§4.2).
+  [[nodiscard]] static std::optional<Fault>
+  sandboxRefusal(const SandboxState *sandbox, const SymbolRef &blame) {
+    if (sandbox == nullptr) return std::nullopt;
+    auto refusal = checkServices(*sandbox);
+    if (!refusal) refusal = spentQuota(*sandbox);
+    if (refusal) refusal->blame = blame;
+    return refusal;
+  }
 
   /// Arms one call's allowance. @p rootCycles replaces vortex.call.max_cycles
   /// as the root cycle allowance: a query pull's is the logic run's (§7.8).
+  /// @p sandbox, for a call of a sandboxed instance, adds the instance's
+  /// remaining quota to the allowances the call takes the smaller of, and
+  /// turns strict opcode decoding on until restore() (§4.2).
   [[nodiscard]] Armed
   arm(const BudgetLimit &request, const Entry *scope,
-      const std::optional<std::uint64_t> rootCycles = std::nullopt) {
+      const std::optional<std::uint64_t> rootCycles = std::nullopt,
+      SandboxState *sandbox                         = nullptr) {
     Armed armed{.ceiling        = arena().allocationLimit(),
                 .scratchLimit   = arena().scratchLimit(),
                 .fuel           = arena().workRemaining(),
@@ -686,27 +717,38 @@ struct Context::Impl : std::enable_shared_from_this<Context::Impl> {
                 .fuelArmed      = {},
                 .cycles         = {},
                 .cellsAtEntry   = arena().cellCount(),
-                .scratchAtEntry = arena().scratchBytes()};
+                .scratchAtEntry = arena().scratchBytes(),
+                .sandbox        = sandbox,
+                .strictOpcodes  = vm().strictOpcodes(),
+                .quota          = {}};
     const BudgetLimit inherited =
         scope != nullptr ? scope->remainder : BudgetLimit{};
+    const BudgetLimit quota =
+        sandbox != nullptr ? sandbox->remainder : BudgetLimit{};
+    // What the call would have without the instance quota, to tell afterwards
+    // whether a stop was the quota's.
+    BudgetLimit without;
     std::optional<std::uint64_t> fuel =
         smaller(smaller(request.fuel, inherited.fuel),
                 std::optional<std::uint64_t>{limits.callMaxFuel});
     if (armed.fuel) fuel = std::min<std::uint64_t>(*fuel, *armed.fuel);
+    without.fuel    = fuel;
+    fuel            = smaller(fuel, quota.fuel);
     armed.fuelArmed = static_cast<std::size_t>(*fuel);
     arena().restoreWorkRemaining(armed.fuelArmed);
 
-    const auto cells =
-        *smaller(smaller(request.cells, inherited.cells),
-                 std::optional<std::uint32_t>{limits.callMaxCells});
+    without.cells    = *smaller(smaller(request.cells, inherited.cells),
+                                std::optional<std::uint32_t>{limits.callMaxCells});
+    const auto cells = *smaller(without.cells, quota.cells);
     const std::uint64_t ceiling =
         std::min<std::uint64_t>(std::uint64_t{armed.ceiling},
                                 armed.cellsAtEntry + std::uint64_t{cells});
     arena().setCellCeiling(static_cast<std::uint32_t>(ceiling));
 
-    const auto scratch =
+    without.scratchBytes =
         *smaller(smaller(request.scratchBytes, inherited.scratchBytes),
                  std::optional<std::uint64_t>{limits.callMaxScratchBytes});
+    const auto scratch = *smaller(without.scratchBytes, quota.scratchBytes);
     std::size_t scratchCeiling =
         armed.scratchAtEntry + static_cast<std::size_t>(scratch);
     if (armed.scratchLimit)
@@ -714,9 +756,10 @@ struct Context::Impl : std::enable_shared_from_this<Context::Impl> {
     arena().setScratchLimit(scratchCeiling);
 
     FrameLimits frames = armed.frames;
-    frames.maxDepth =
+    without.activationDepth =
         *smaller(smaller(request.activationDepth, inherited.activationDepth),
                  std::optional<std::uint32_t>{limits.callMaxDepth});
+    frames.maxDepth = *smaller(without.activationDepth, quota.activationDepth);
     // A lifetime total the VM never decrements: the cell ceiling bounds the
     // backing cells, which are arena cells, so as a cap it would only make a
     // long-lived context fail for good (§7.8).
@@ -724,9 +767,14 @@ struct Context::Impl : std::enable_shared_from_this<Context::Impl> {
     vm().setFrameLimits(frames);
     vm().beginProgram();
 
-    armed.cycles = *smaller(smaller(request.cycles, inherited.cycles),
-                            std::optional<std::uint64_t>{
-                                rootCycles.value_or(limits.callMaxCycles)});
+    without.cycles = *smaller(smaller(request.cycles, inherited.cycles),
+                              std::optional<std::uint64_t>{
+                                  rootCycles.value_or(limits.callMaxCycles)});
+    armed.cycles   = *smaller(without.cycles, quota.cycles);
+    if (sandbox != nullptr) {
+      armed.quota = quotaBound(quota, without);
+      vm().setStrictOpcodes(true);
+    }
     return armed;
   }
 
@@ -777,6 +825,8 @@ struct Context::Impl : std::enable_shared_from_this<Context::Impl> {
     vm().setFrameLimits(armed.frames);
     vm().setClosureLimits(armed.closureLimits);
     vm().restoreClosureSpend(armed.spend);
+    vm().setStrictOpcodes(armed.strictOpcodes);
+    if (armed.sandbox != nullptr) spendQuota(armed.sandbox->remainder, usage);
     if (scope == nullptr) return;
     const auto spend = [](std::optional<std::uint64_t> &left,
                           const std::uint64_t used) {
@@ -1251,8 +1301,11 @@ struct Context::Impl : std::enable_shared_from_this<Context::Impl> {
   [[nodiscard]] Invocation invoke(Entry &scope, const CallableRecord &callee,
                                   const std::vector<CellValue> &args,
                                   const CallRequest &request) {
-    const CellRef cursor     = pool[stack.size()];
-    Armed armed              = arm(request.budget, &scope);
+    if (auto refusal = sandboxRefusal(callee.sandbox.get(), callee.blame))
+      return Invocation{.outcome = Failed{std::move(*refusal)}, .usage = {}};
+    const CellRef cursor = pool[stack.size()];
+    Armed armed =
+        arm(request.budget, &scope, std::nullopt, callee.sandbox.get());
     const ScanPosition from  = scanPosition();
     const std::size_t base   = vm().choiceDepth();
     const CellRef tail       = cursorTail();
@@ -1346,8 +1399,10 @@ struct Context::Impl : std::enable_shared_from_this<Context::Impl> {
       }
       if (kept) outcome = std::move(returned);
     }
-    if (auto *failed = std::get_if<Failed>(&outcome); failed != nullptr)
+    if (auto *failed = std::get_if<Failed>(&outcome); failed != nullptr) {
       if (!failed->fault.blame) failed->fault.blame = callee.blame;
+      noteQuota(failed->fault, armed.quota);
+    }
     try {
       vm().setCutFloor(0);
       if (entered) {
@@ -1686,8 +1741,10 @@ struct Context::Impl : std::enable_shared_from_this<Context::Impl> {
                 const std::vector<CellRef> &actuals,
                 const std::function<Trampoline()> &build, const Harvest harvest,
                 std::optional<CellRef> *closureOut = nullptr) {
-    const CellRef cursor    = pool[stack.size()];
-    Armed armed             = arm(budget, &scope);
+    if (auto refusal = sandboxRefusal(callee.sandbox.get(), callee.blame))
+      return Invocation{.outcome = Failed{std::move(*refusal)}, .usage = {}};
+    const CellRef cursor = pool[stack.size()];
+    Armed armed = arm(budget, &scope, std::nullopt, callee.sandbox.get());
     const ScanPosition from = scanPosition();
     const std::size_t base  = vm().choiceDepth();
     const CellRef tail      = cursorTail();
@@ -1760,8 +1817,10 @@ struct Context::Impl : std::enable_shared_from_this<Context::Impl> {
         }
       }
     }
-    if (auto *failed = std::get_if<Failed>(&outcome); failed != nullptr)
+    if (auto *failed = std::get_if<Failed>(&outcome); failed != nullptr) {
       if (!failed->fault.blame) failed->fault.blame = callee.blame;
+      noteQuota(failed->fault, armed.quota);
+    }
     try {
       vm().setCutFloor(0);
       if (entered && !stream) {
@@ -1906,6 +1965,9 @@ struct Context::Impl : std::enable_shared_from_this<Context::Impl> {
     // last until close (§7.3); a backtracking one's end at this pull.
     if (stream.kind == StreamKind::Materialized) return pullItem(stream, entry);
     dropItemHandles(stream);
+    if (auto refusal =
+            sandboxRefusal(stream.callee.sandbox.get(), stream.callee.blame))
+      return StreamPull{.outcome = Failed{std::move(*refusal)}, .usage = {}};
     const CellRef cursor  = entry.cursor;
     const auto outerFloor = vm().cutFloor();
     const bool query      = stream.kind == StreamKind::Query;
@@ -1913,7 +1975,8 @@ struct Context::Impl : std::enable_shared_from_this<Context::Impl> {
     Armed armed =
         arm(options.budget, &entry,
             query ? std::optional<std::uint64_t>{stdlib().logicCycleBudget()}
-                  : std::nullopt);
+                  : std::nullopt,
+            stream.callee.sandbox.get());
     std::uint64_t steps = 0;
     StreamOutcome outcome{End{}};
     bool finished = false;
@@ -1988,8 +2051,10 @@ struct Context::Impl : std::enable_shared_from_this<Context::Impl> {
       finished = true;
     }
     const Usage usage = sample(armed, steps);
-    if (auto *failed = std::get_if<Failed>(&outcome); failed != nullptr)
+    if (auto *failed = std::get_if<Failed>(&outcome); failed != nullptr) {
       if (!failed->fault.blame) failed->fault.blame = stream.callee.blame;
+      noteQuota(failed->fault, armed.quota);
+    }
     try {
       vm().setCutFloor(outerFloor);
       if (finished) {
@@ -2113,6 +2178,16 @@ struct Context::Impl : std::enable_shared_from_this<Context::Impl> {
       const SetRef &set, std::size_t index,
       std::unordered_map<ModuleId, std::shared_ptr<InstanceBody>> &made,
       std::vector<ModuleId> &visiting);
+
+  /// ext.sandbox (§4.2): checks every op of every module of the closure under
+  /// @p index against the profile in @p state, before any image import or
+  /// initializer; records the services their rows reach in @p state; and
+  /// registers each module's op enumeration with the VM, because strict
+  /// decoding runs only registered ops and a base-resident module's shared
+  /// code was never imported by this context.
+  [[nodiscard]] std::optional<Fault> checkSandboxClosure(const SetRef &set,
+                                                         std::size_t index,
+                                                         SandboxState &state);
 
   /// Runs every initializer of @p body's closure, dependencies first, each
   /// once, as a call of its own (§6.7).
@@ -2257,6 +2332,14 @@ Context::instantiate(const ModuleSetHandle set, const ModuleId &module,
       return std::unexpected(std::move(*refusal));
     if (auto refusal = impl.openScopeRefusal("instantiate"))
       return std::unexpected(std::move(*refusal));
+    // Never an unconfined instance: a runtime without the extension cannot
+    // enforce the profile, so it refuses to make one (§4.2).
+    if (options.sandbox && !impl.shared->extensions.has(kSandboxExtension))
+      return std::unexpected(
+          unsupportedExtension(std::string{kSandboxExtension},
+                               "a sandbox profile needs extension " +
+                                   std::string{kSandboxExtension} +
+                                   ", which this runtime has not enabled"));
     auto snapshot = impl.setOf(bitsOf(set));
     if (!snapshot) return std::unexpected(std::move(snapshot.error()));
     const auto found = (*snapshot)->byId.find(module);
@@ -2264,6 +2347,16 @@ Context::instantiate(const ModuleSetHandle set, const ModuleId &module,
       return std::unexpected(
           fault(FaultKind::MissingModule,
                 "no module " + module.hex() + " in the set"));
+    std::shared_ptr<SandboxState> sandbox;
+    if (options.sandbox) {
+      sandbox = std::make_shared<SandboxState>(
+          SandboxState{.profile   = *options.sandbox,
+                       .used      = {},
+                       .remainder = options.sandbox->lifetime});
+      if (auto refusal =
+              impl.checkSandboxClosure(*snapshot, found->second, *sandbox))
+        return std::unexpected(std::move(*refusal));
+    }
     // Every image import and initializer of the closure shares one call
     // allowance (§6.7, §7.8).
     auto armed     = impl.arm(options.budget, nullptr);
@@ -2275,6 +2368,7 @@ Context::instantiate(const ModuleSetHandle set, const ModuleId &module,
     const auto used = impl.sample(armed, 0);
     impl.restore(armed, used, nullptr);
     if (!body) return std::unexpected(std::move(body.error()));
+    for (const auto &member : (*body)->closure) member->sandbox = sandbox;
     if (auto failed = impl.runInitializers(*body, options.budget)) {
       // The images the import made are garbage now; nothing names them.
       (void)pin;
@@ -2447,6 +2541,7 @@ Result<CallableHandle> Context::bind(const SymbolHandle symbol,
         .blame      = SymbolRef{.module = symModule.id, .key = (*sym)->key},
         .yield      = {},
         .body       = {}};
+    callable.sandbox = (*inst)->body->sandbox;
     if (!symModule.installer) {
       // A published generation's image-class export runs in the instance's
       // image; the published cells are its template and never execute.
@@ -2871,6 +2966,45 @@ namespace {
 
 } // namespace
 
+std::optional<Fault> Context::Impl::checkSandboxClosure(const SetRef &set,
+                                                        const std::size_t index,
+                                                        SandboxState &state) {
+  std::vector<CellRef> enumerated;
+  std::unordered_set<ModuleId> seen;
+  std::vector<std::size_t> pending{index};
+  while (!pending.empty()) {
+    const SetEntry &entry = set->modules[pending.back()];
+    pending.pop_back();
+    // An installer module's ops are the stdlib's, minted and registered by
+    // trusted code, and it has no enumeration to read.
+    if (entry.installer || !seen.insert(entry.id).second) continue;
+    if (auto refusal = checkModuleGate(*this, entry.module, entry.path))
+      return refusal;
+    auto info = readModuleInfo(vm(), *dims, entry.module);
+    if (!info) return std::move(info.error());
+    const auto ops = opEnumeration(core(), *dims, entry.module);
+    std::vector<OpRow> rows;
+    rows.reserve(ops.size());
+    for (const CellRef op : ops)
+      rows.push_back({.op = op, .ordinal = arena().asInt64(op)});
+    auto reached =
+        checkOpcodeProfile(rows, entry.path, state.profile, shared->extensions);
+    if (!reached) return std::move(reached.error());
+    for (auto &service : *reached)
+      if (std::ranges::find(state.used, service) == state.used.end())
+        state.used.push_back(std::move(service));
+    enumerated.insert(enumerated.end(), ops.begin(), ops.end());
+    // A dependency the set lacks is instantiateBody's refusal to make.
+    for (const auto &dependency : info->dependencies)
+      if (const auto found = set->byId.find(dependency.id);
+          found != set->byId.end())
+        pending.push_back(found->second);
+  }
+  if (auto registered = vm().registerProgramOps(enumerated); !registered)
+    return malformed(RefusalReason::MalformedDescriptor, registered.error());
+  return std::nullopt;
+}
+
 Result<std::shared_ptr<InstanceBody>> Context::Impl::instantiateBody(
     const SetRef &set, const std::size_t index,
     std::unordered_map<ModuleId, std::shared_ptr<InstanceBody>> &made,
@@ -3078,7 +3212,8 @@ Context::Impl::runInitializers(const std::shared_ptr<InstanceBody> &root,
           .outputs    = core().outputsOf(exported.entry),
           .blame      = SymbolRef{.module = member->id, .key = std::string{}},
           .yield      = {},
-          .body       = member};
+          .body       = member,
+          .sandbox    = member->sandbox};
       const auto done =
           invoke(stack.back(), callee, {},
                  CallRequest{.callee     = Context::handleOf<CallableHandle>(0),
@@ -3297,7 +3432,8 @@ Result<OwnedValue> Context::readExport(CallScope &scope,
       if (!value) return impl.own(Absent{});
       return impl.fromCellValue(*value, scope.serial_);
     }
-    auto armed = impl.arm(BudgetLimit{}, &impl.stack.back());
+    auto armed = impl.arm(BudgetLimit{}, &impl.stack.back(), std::nullopt,
+                          (*inst)->body->sandbox.get());
     const Impl::Unwind unwind{impl, armed, &impl.stack.back()};
     auto imported = importCells(impl.core(), impl.arena(), nullptr,
                                 {.order           = *tree,
@@ -3388,7 +3524,8 @@ Invocation Context::run(CallScope &scope, const RunRequest &request) noexcept {
         .outputs    = {},
         .blame      = SymbolRef{.module = module.id, .key = (*sym)->key},
         .yield      = {},
-        .body       = body};
+        .body       = body,
+        .sandbox    = body->sandbox};
     const auto outputs = exported->second.outputs;
     const auto build   = [&]() {
       // The entry runs in place in the image; it has no trampoline, and it
@@ -3454,7 +3591,8 @@ Result<StreamHandle> Context::query(CallScope &scope,
     Entry &owner         = impl.stack.back();
     const CellRef cursor = impl.pool[impl.stack.size()];
     auto armed =
-        impl.arm(request.budget, &owner, impl.stdlib().logicCycleBudget());
+        impl.arm(request.budget, &owner, impl.stdlib().logicCycleBudget(),
+                 body->sandbox.get());
     const ScanPosition from = impl.scanPosition();
     const std::size_t base  = impl.vm().choiceDepth();
     const CellRef tail      = impl.cursorTail();
@@ -3516,6 +3654,7 @@ Result<StreamHandle> Context::query(CallScope &scope,
         .blame      = SymbolRef{.module = module.id, .key = (*sym)->key},
         .yield      = YieldCells{.halt = lowered.haltOp, .out = std::nullopt},
         .body       = {}};
+    callee.sandbox = body->sandbox;
     auto opened =
         impl.openStream(owner, StreamRecord{.kind       = StreamKind::Query,
                                             .callee     = std::move(callee),
@@ -3589,7 +3728,8 @@ Context::createCallable(CallScope &scope, const SymbolHandle closureTemplate,
         .blame      = SymbolRef{.module = module.id, .key = (*sym)->key},
         .yield      = {},
         .body       = {},
-        .routine    = shared->routine};
+        .routine    = shared->routine,
+        .sandbox    = (*inst)->body->sandbox};
     const auto build = [&]() {
       Context::Impl::Trampoline t;
       std::vector<CellRef> inputs{shared->entry};
