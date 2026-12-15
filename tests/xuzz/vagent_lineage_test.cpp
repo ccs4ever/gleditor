@@ -762,7 +762,7 @@ TEST(VagentLineageTest, AdoptResultSlotRestatesThroughRegenesis) {
       compileArtifacts("module demo\nevent Tick\nevent Go { x: Int, y: Int }\n"
                        "goal Work() perform\n"
                        "agent A {\n"
-                       "  var task: Opt<Intention> := none\n"
+                       "  var task: Intention := none\n"
                        "  on Tick { task := adopt Work() }\n"
                        "  plan p for Work { await Go as g within 99s }\n"
                        "}");

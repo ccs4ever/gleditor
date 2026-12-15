@@ -82,19 +82,16 @@ TEST(VAgentCompilerTest, FloatingPointAndStringResultsKeepTheirScalarTypes) {
   EXPECT_EQ(h.core.render(text->result), CellValue(std::string("7 bolts")));
 }
 
-TEST(VAgentCompilerTest, FalseAndUnitAreSuccessfulValuesRatherThanFailure) {
+TEST(VAgentCompilerTest, UnitIsASuccessfulValueRatherThanFailure) {
   ScalarHarness h;
-  for (const auto source : {"false", "false == false", "()", "() == ()"}) {
+  for (const auto source : {"()", "() == ()"}) {
     SCOPED_TRACE(source);
     auto statement = h.compile(source);
     ASSERT_TRUE(statement) << (statement ? ""
                                          : formatDiagnostic(statement.error()));
     h.run(*statement);
     EXPECT_TRUE(h.produced(*statement));
-    if (statement->resultType == Type{"Bool", {}})
-      EXPECT_EQ(h.core.render(statement->result), CellValue(false));
-    else
-      EXPECT_EQ(h.core.render(statement->result), CellValue(std::string{}));
+    EXPECT_EQ(h.core.render(statement->result), CellValue(std::string{}));
   }
 }
 
@@ -337,9 +334,8 @@ TEST(VAgentCompilerTest,
   ScalarHarness h;
   const auto value = h.arena.makeScalarCell(std::int64_t{5});
   CompilerBindings bindings{{"value", {value, Type{"Int", {}}}}};
-  for (const auto source :
-       {"1 + 2.0", "\"1\" + \"2\"", "true & 1", "not false",
-        "(value := 1) | ()", "value := \"bad\"", "true < false"}) {
+  for (const auto source : {"1 + 2.0", "\"1\" + \"2\"", "true",
+                            "(value := 1) | ()", "value := \"bad\""}) {
     SCOPED_TRACE(source);
     const auto before = h.arena.cellCount();
     EXPECT_FALSE(h.compile(source, bindings));
@@ -467,11 +463,10 @@ TEST(VAgentCompilerTest, BlockFailureAllowsSurroundingAlternative) {
   EXPECT_EQ(h.core.render(block->result), CellValue(std::int64_t{3}));
 }
 
-TEST(VAgentCompilerTest, IfTestsSuccessIncludingSuccessfulFalseComparison) {
+TEST(VAgentCompilerTest, IfTestsSuccessOfItsConditionNotAValue) {
   ScalarHarness h;
-  for (const auto source :
-       {"if 0 then 1 else 2", "if false == false then 1 else 2",
-        "if (1 | 2) == 2 then 1 else 2"}) {
+  for (const auto source : {"if 0 then 1 else 2", "if () == () then 1 else 2",
+                            "if (1 | 2) == 2 then 1 else 2"}) {
     SCOPED_TRACE(source);
     auto branch = h.compile(source);
     ASSERT_TRUE(branch);
@@ -527,8 +522,7 @@ TEST(VAgentCompilerTest, ScopeAndConditionErrorsMintNoGraph) {
   for (const auto source :
        {"{ let local := 1; { let hidden := 2 }; hidden }",
         "{ let local := 1; let local := 2 }", "{ let local: Str := 1; local }",
-        "{ let _: Int := 1 }", "if false then 1 else 2",
-        "if value <- 1 then () else ()",
+        "{ let _: Int := 1 }", "if value <- 1 then () else ()",
         "if { value := 1; () } then () else ()", "if 1 then 2",
         "if 1 then 2 else ()", "(if 1 then value := 1 else value := 2) | ()",
         "{ value := 1 } | ()"}) {
@@ -561,7 +555,8 @@ TEST(VAgentCompilerTest, BoundedAssignmentStillParticipatesInOuterRollback) {
 TEST(VAgentCompilerTest, DiscardedRootProducesUnitAcrossUnlikeConditionalArms) {
   ScalarHarness h;
   for (const auto source :
-       {"if 1 then 2 else ()", "if fail then 2 else false", "false", "3 + 4"}) {
+       {"if 1 then 2 else ()", "if fail then 2 else \"two\"", "\"text\"",
+        "3 + 4"}) {
     SCOPED_TRACE(source);
     auto statement = h.compile(source, {}, ResultUse::Discard);
     ASSERT_TRUE(statement);
@@ -610,8 +605,7 @@ TEST(VAgentCompilerTest, DiscardDoesNotPermitAmbiguousOrImpureConditions) {
   ScalarHarness h;
   const auto value = h.arena.makeScalarCell(std::int64_t{1});
   const CompilerBindings bindings{{"value", {value, Type{"Int", {}}}}};
-  for (const auto source : {"if false then 1 else ()",
-                            "if value <- 2 then 1 else ()", "if 1 then 2"}) {
+  for (const auto source : {"if value <- 2 then 1 else ()", "if 1 then 2"}) {
     SCOPED_TRACE(source);
     const auto before = h.arena.cellCount();
     EXPECT_FALSE(h.compile(source, bindings, ResultUse::Discard));
@@ -919,10 +913,6 @@ TEST(VAgentCompilerTest, StaticFoldsScalarValuesIntoTheEnclosingGraph) {
   ASSERT_TRUE(real);
   h.run(*real);
   EXPECT_EQ(h.core.render(real->result), CellValue(3.0));
-  auto truth = h.compile("static (true)");
-  ASSERT_TRUE(truth);
-  h.run(*truth);
-  EXPECT_EQ(h.core.render(truth->result), CellValue(true));
   auto nothing = h.compile("static ()");
   ASSERT_TRUE(nothing);
   h.run(*nothing);

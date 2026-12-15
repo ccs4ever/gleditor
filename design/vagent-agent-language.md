@@ -2,7 +2,7 @@
 
 | field         | value                                                                                                                                                                                                                                                                   |
 | ------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| version       | 4.0 (Harmonized & Metacircular; see [Appendix](#appendix-versioning-and-change-history))                                                                                                                                                                                |
+| version       | 4.1 (see [Appendix](#appendix-versioning-and-change-history))                                                                                                                                                                                |
 | status        | Implementation in progress: source frontend, P1/P12/P13, and metacircular compiler pipeline (Stages 0–7) with 11 sovereign stdlib modules in `.vagent` verified; Vortex lowering and actor execution integration in progress. See [progress](vagent-implementation.md). |
 | compiles to   | Vortex opcode streams over an `ArenaManifold`, run one turn at a time by a Spool-Mesh actor executor                                                                                                                                                                    |
 | rests on      | Vortex ([runtime](vortex-hyperstructural-runtime.md)), Vlog ([logic](vlog-logic-extension.md)), vicon ([goals](vicon-goal-directed-language.md)), the Spool-Mesh actor runtime (`apps/common/xanadu/vortex/mesh_actor.hpp`)                                             |
@@ -642,8 +642,9 @@ produces no evidence the runtime accepts ("missing evidence is never interpreted
 ### 5.5 Events and request ids
 
 An event cell's content is the event type's name. Its fields hang on `d.vars`/`d.values` (§5.9).
-Four implicit fields are always present and may not be declared: `source: Opt<Agent>` (the emitter's
-name, `none` for a host delivery), `space: Opt<Space>` (the space it arrived through, or `none`),
+Four implicit fields may not be declared: `source: Agent` (the emitter's name; empty for a host
+delivery, so reading it fails), `space: Space` (the space it arrived through; empty when there is
+none),
 `time: Time` (the turn time) and `ordinal: Int` (the emitter's emission counter).
 
 On the wire the event is the `value` of an `ActorSend`: a bencoded dictionary of kind, type name,
@@ -740,7 +741,7 @@ the position rules of §8.3 are what make `:=` stand.
 | tuple `(T1, T2, …)`        | a value cell with elements chained sequentially along `+d.step` (fixed-arity heterogeneous tuple, P35)                                                                                                                    | O(arity)                         |
 | list `[T]`                 | a value cell with its first element on `+d.grab` and the rest chained on `+d.step` (1-based index $[1, N]$, spread `...`, P31/P35)                                                                                        | index and size O(n); `++` copies |
 | `Map<K, V>`                | 2-degree BST over orthogonal dimensions `d.left` and `d.right` (P37), anchored by `mapRoot` container cell; key cells link `+d.values` to value cells; symmetric in-order traversal along `+d.step` is rotation-invariant | lookup $O(\log N)$, iter $O(N)$  |
-| `Opt<T>`                   | nominal type `Opt<T>` (P32): 1-ary functor `"Some"` with value cell along `+d.step`, or 0-ary unit term `none`; soft unwrap `opt?` (#Fail), hard unwrap `opt!` (`ContractViolation`), safe nav `?.`, null-coalesce `??`   | O(1) plus the value              |
+| place that may be empty | the place's own value cell, holding no value while empty |
 | `MicroVersion`             | one unforgeable hypertime cell encoding canonical OSMIC microversion identity (`@<id>`, `@0`, `@HEAD`, P38)                                                                                                               | O(1)                             |
 | `Cell`                     | a ref-box: a scalar cell whose `Int` content names a live arena cell                                                                                                                                                      | O(1)                             |
 | names and ids              | one scalar or text cell (V11)                                                                                                                                                                                             | O(1)                             |
@@ -1208,7 +1209,7 @@ ______________________________________________________________________
   reserved field names, which user code cannot declare or assign.
 
 - Literals: integers (`42`, `1_000`, `0x2A`), floats (`3.5`, `1e-3`), strings (`"..."` with `\n`,
-  `\t`, `\"`, `\\`, `\u{...}`), `true`, `false`, `()`, `none`, durations (`250ms`, `2s`, `5min`),
+  `\t`, `\"`, `\\`, `\u{...}`), `()`, `none`, durations (`250ms`, `2s`, `5min`),
   the `cells"..."` prefixed string of §8.7, and **`MicroVersion` literals** (P38). The prefix is
   part of one token: `cells "##"` is an identifier followed by a string, and any other prefix on a
   string literal is a syntax error.
@@ -1223,9 +1224,6 @@ ______________________________________________________________________
 
   - `?ident`: `TokenKind::LogicVariable` for logic/unification variables in belief patterns and
     pattern match bindings.
-  - `?.`: `TokenKind::QuestionDot` for safe navigation (`obj?.field`).
-  - `??`: `TokenKind::DoubleQuestion` for null coalescing (`a ?? b`).
-  - Postfix `?`: `TokenKind::Question` for goal-directed soft option unwrap (`opt?`).
   - Standalone infix `?`: `TokenKind::Scan` for inline string scanning (`subject ? scan_expr`).
   - `...`: `TokenKind::Ellipsis` for list spread patterns (`[?head, ...?tail]`) and range
     extensions.
@@ -1274,30 +1272,37 @@ procedural control flow, pure Boolean logic, goal-directed search, and relationa
 
 - `a < b` produces `b` or fails; `a == b` produces `b` or fails. Comparison does not chain: write
   `a < b & b < c`. `==` compares values of one static type; `1 == 1.0` is a type error.
-- `true` and `false` are values of type `Bool`. In pure Boolean conditions (Tier 2), `not`, `and`,
-  and `or` operate directly on `Bool` values without creating choice points. In Tier 3 goal-directed
-  expressions, an expression of type `Bool` whose outermost operator is not a comparison is rejected
-  with the message "compare with `== true`", because a `false` value is a success. `sealed == false`
-  is accepted: its outermost operator is a comparison, which fails when `sealed` is `true`.
-- `&` is goal conjunction: `e1 & e2` evaluates `e2` for each result of `e1` until `e2` succeeds. `|`
-  is alternation (`#Choice`).
-- Postfix `opt?` is **goal-directed soft unwrapping** (P32): if `Some(v)`, yields $v$; if `none`,
-  emits VM `#Fail`, backtracking to the nearest choice point (`#Choice` / `|`) or recovering via
-  `else`. It never faults the turn.
-- Postfix `opt!` / `opt.unwrap()` is **assertive hard unwrapping**: if `Some(v)`, yields $v$; if
-  `none`, raises fatal `ActorError::ContractViolation`, halting the turn.
-- Safe navigation `?.` propagates `none` on absent bases: `user?.address?.zip_code`.
-- Null coalescing `??` provides a fallback on `none`: `user?.nickname ?? "Anonymous"`.
-- A statement is bounded: its first result is taken and its choice points are cut (V13,
-  `#CutChoiceDepth`). A failing statement fails its block. A block's value is its last statement's
-  value, or `()`.
+- There is no `Bool` type and no `true` or `false`. A condition, a guard, and an operand of `&`, `|`
+  or `not` test whether an expression succeeds; the value it produces is never inspected. A
+  yes-or-no fact is a nullary predicate (`predicate sealed()`), held with `believe`, dropped with
+  `forget` and tested with `believes sealed()` (§8.6). A `def` used as a test succeeds or fails:
+  `def big(x: Int) { x > 5 }`.
+- `not e` succeeds with `()` if `e` fails and fails if `e` succeeds. It binds looser than
+  comparison.
+- `&` is conjunction: `e1 & e2` evaluates `e2` for each result of `e1` until `e2` succeeds. `|` is
+  alternation. There is no `&&` or `||`. A comparison whose right operand is an alternation of
+  literals (`x == 1 | 2`, which parses as `(x == 1) | 2` and always succeeds) draws a warning
+  suggesting `x == (1 | 2)`.
+- `!e` generates the elements of a list or the characters of a string. `*e` is the size of `e`.
+- A statement is bounded: its first result is taken and its choice points are cut (V13, `#CutChoiceDepth`). A failing statement fails its block. A block's value is its last statement's value, or `()`.
 - `if c then e` without `else` is total: when `c` fails, the `if` succeeds with `()`, and `e` must
   have type `()`. The failing form is `if c then e else fail`.
 - Conditions are pure. A guard, `where`, goal clause, contract, and the condition of an `if` or
   `while` may not contain an action of §8.6, an assignment or an effect call, and may call only
-  `def`s the checker has found pure.
-- `for x in e do body` evaluates `e` once, bounded, to a list, range or map, and runs `body` for
-  each element with no choice point between iterations.
+  `def`s the checker has found pure (no action, assignment or effect in them or anything they call).
+  So mistyping `believe` for `believes` in a condition is a compile-time error.
+- `a to b` includes `b`. `for x in e do body` evaluates `e` once, bounded, to a list, range or map, and
+  runs `body` for each element with no choice point between iterations. `body` is bounded each time.
+  The loop fails if `body` fails. There is no `break`; an early exit is a `while`.
+- A place that may be empty (§8.3) read in an expression succeeds with its value or fails when it
+  is empty. So `if timer then …` tests whether it holds a value and `not charging` succeeds when it
+  is empty. Assigning a `T` stores the value, and assigning `none` empties it. There is no optional
+  type: a value is never empty, only a place.
+- `fail` and `return` have no value; they may stand wherever any type is expected.
+- `x := e` and `x <- e` succeed with `()`, so chained assignment is a type error. `for` and `while`
+  succeed with `()`. The arms of `if c then a else b` have a common type, with `fail` and `return`
+  matching any; an `if` in statement position may have arms of any type, whose values are discarded.
+  So `if not charging then charging := adopt …` is well typed.
 
 ### 8.3 Universal 1-based indexing, positions and assignment
 
@@ -1319,7 +1324,7 @@ Reverse Index:    -N    -(N-1)  -(N-2)          -1
    backtracking or recovering via `else`:
 
    ```vagent
-   let first := arr[1] else return none
+   let first := arr[1] else fail
    ```
 
 1. **Symmetrical Negative Indexing**: Negative indexing addresses from the tail:
@@ -1347,10 +1352,17 @@ Reverse Index:    -N    -(N-1)  -(N-2)          -1
 
 #### Positions and Assignment
 
-`x := e` assigns irreversibly within a statement. `x <- e` assigns reversibly: if control backtracks
-past it within the statement, the old value returns. `let x := e` declares a local.
-`let Pattern := Expr else Block` destructures patterns (P30). `var x: T := e` declares a field and
-requires an initial value. Targets are places: a local, a field, or a field or index of one.
+`x := e` assigns irreversibly. `x <- e` assigns reversibly: if control backtracks past it within the
+statement, the old value returns. Here "irreversibly" is scoped to the bounded statement's search:
+its first result is retained and its alternatives are cut. It does not bypass an enclosing undo
+boundary. A failed enclosing statement, handler or turn still restores a `:=` write (§§4.2, 6.7);
+both assignment forms use the trailed field write of §5.8. `let x := e` declares a local.
+`let Pattern := Expr else Block` destructures patterns (P30).
+`var x: T := e` declares a field and requires an initial value, evaluated pure after the agent's
+parameters are set and before member forms run. A field initialised to `none`, as in
+`var courier: Agent := none`, is a place that may be empty, and so is a plan's `let` annotated with a
+type and initialised to `none`. No other place may be empty: record and event fields are always
+present, a `def` cannot produce `none`, and an unannotated `let x := none` is rejected. Targets are places: a local, a field, or a field or index of one.
 
 A position is **bounded** if it is a statement, or the `then`, `else` or `do` body of an `if`,
 `while` or `for`, or the recovery `else` of an `achieve`, `ask`, `await` or permitted effect
@@ -1442,6 +1454,13 @@ the fact's arguments; it takes no `as`. Name resolution for a bare call: the age
 own `def`s, then methods of used capacities (qualified as `Navigation.move(...)` when two define the
 name), then `std:agent` functions and capacities, which every agent uses without declaring them.
 
+A `def` in an agent or behavior may leave out `: Type`. Its result type is then the type of the
+value its block produces, its last expression, together with the value of every `return`; these must
+agree, and a block that ends in a statement such as an assignment gives `()`. A caller sees the
+inferred type exactly as if it were written. A recursive `def` must declare its result type, because
+the type it would infer depends on itself. A capacity signature, a skill's implementation of one, a
+native method and an `effect` method mean what they declare, `()` when `: Type` is omitted.
+
 Creation order: parameters from the capability, then `var` initialisers, then `believe`, `install`
 and `behavior` members in declaration order, then `on Initialize`. The same words used as actions
 run when reached.
@@ -1473,9 +1492,9 @@ staged to that name.
 
 ### 8.7 Types
 
-`Int`, `Float`, `Str`, `Bool`, `()`, `Duration`, `Time`, `Agent` (an agent name), `Space` (a host
+`Int`, `Float`, `Str`, `()`, `Duration`, `Time`, `Agent` (an agent name), `Space` (a host
 name and a space name), `Intention` and `Timer` (scalar ids), `Cell` (a cell reference, §5.9),
-`Event` (the supertype of all events), canonical `Opt<T>`, `[T]` (a dynamic list), `(T1, T2, …)`
+`Event` (the supertype of all events), `[T]` (a dynamic list), `(T1, T2, …)`
 (fixed-arity tuples), `Map<K, V>` (tree-backed BST map, §5.9, P37), `MicroVersion` (Nelsonian
 hypertime version literal, P38), and declared events and records. `record Name { fields }` declares
 a record with no wire kind; geometry such as a `Point` is a record the program declares.
@@ -1485,17 +1504,6 @@ value refers to an existing arena cell rather than naming a new one. `==` and `!
 operands by identity; ordered comparison is a type error. Types are checked statically, including
 belief terms against their predicates; locals are inferred.
 
-#### Nominal Generic Option (`Opt<T>`, P32)
-
-Absence is represented nominally by `Opt<T>` with constructors `Some(v)` and `none`. Zero sentinels
-(`""`, `-1`) are strictly banished from the standard library:
-
-- **Soft Unwrap (`opt?`)**: In goal-directed execution, yields $v$ if `Some(v)` or emits VM `#Fail`
-  if `none`, seamlessly participating in backtracking search or recovering via `else`.
-- **Hard Unwrap (`opt!` / `opt.unwrap()`)**: In contract assertions, yields $v$ if `Some(v)` or
-  raises `ActorError::ContractViolation`, immediately halting the turn.
-- **Safe Navigation (`?.`) & Null Coalescing (`??`)**: `user?.address?.zip_code ?? "Unknown"`.
-
 #### First-Class Tree-Backed `Map<K, V>` (P37)
 
 Maps are balanced binary search trees over orthogonal dimensions `d.left` and `d.right` anchored by
@@ -1503,8 +1511,7 @@ a persistent `mapRoot` container cell. Links `+d.values` connect key cells to va
 Traversing keys in in-order along `+d.step` is rotation-invariant ($O(N)$).
 
 - **Literals**: `Map { "k1": v1, "k2": v2 }` or empty `Map {}`.
-- **Lookups**: `map[key]?` (goal-directed unwrap / `#Fail`), `map[key]!` (assertive unwrap /
-  `ContractViolation`), `map.get(key)` (`Opt<V>`).
+- **Lookups**: `map[key]` yields the key's value, or fails when the map has no such key.
 - **Mutation**: `map[key] := value` ($O(\log N)$ descent, updates `+d.values`, splices `+d.step`).
 
 #### First-Class `MicroVersion` Literals (P38)
@@ -1551,7 +1558,7 @@ arena-owned and the result is rebuilt on re-execution.
 | Name         | Type           | Meaning                                                                      |
 | ------------ | -------------- | ---------------------------------------------------------------------------- |
 | `self`       | `Agent`        | this agent's name (`$name`)                                                  |
-| `parent`     | `Opt<Agent>`   | the name of the agent that spawned this one; `none` for a top-level agent    |
+| `parent`     | `Agent`        | the name of the agent that spawned this one; empty for a top-level agent     |
 | `inner`      | `Space`        | the space this agent hosts                                                   |
 | `outer`      | `Space`        | the space this agent was spawned into; for a top-level agent, the launcher's |
 | `occurrence` | the event type | in a handler, the event being handled                                        |
@@ -1757,9 +1764,9 @@ Notes the grammar cannot carry:
 - **`return`** is accepted in methods, answers and `def`s; a handler or plan ends at the end of its
   block or by `fail`.
 - **Static restrictions**: positions and pure conditions (§8.2, §8.3), suspension points (§6.6),
-  read-only answers (§7.1), the `Bool` rule (§8.2), places as assignment targets, reserved implicit
-  event fields (§5.5) and `$` names, plan parameters named as the goal's, terms typed by their
-  predicates, `ask` typed by its question, `within` on every effect method, case convention.
+  read-only answers (§7.1), places as assignment targets, reserved implicit event fields (§5.5) and
+  `$` names, plan parameters named as the goal's, terms typed by their predicates, `ask` typed by
+  its question, `within` on every effect method, case convention.
 
 ### 8.10 Differences from SARL
 
@@ -2282,6 +2289,7 @@ event Payload { data: Str }
 event SealedPayload { key_id: Str, data: Str }
 event SecurityAlert { level: Int }
 event OutgoingReport { recipient: Agent, content: Str }
+predicate sealed()
 
 capacity Transport {
   def send_payload(dest: Agent, data: Str)
@@ -2303,19 +2311,17 @@ behavior Reporter {
 agent Adaptive(alert_level: Int, key_id: Str) {
   install Loopback()
   behavior Reporter
-  var sealed: Bool := false
-
-  on SecurityAlert as a where a.level > alert_level & sealed == false {
+  on SecurityAlert as a where a.level > alert_level & not believes sealed() {
     install Sealed(key_id)
-    sealed := true
+    believe sealed()
   }
 }
 ```
 
 An `OutgoingReport` before the alert dispatches `send_payload` to `Loopback`. The alert's turn
 uninstalls `Loopback` and installs `Sealed`, whose instance carries the capacity name `Transport`.
-The next report reaches `Sealed`; `Reporter` is unchanged. `sealed == false` is accepted by the
-`Bool` rule because its outermost operator is a comparison. `send_payload` is not an `effect`:
+The next report reaches `Sealed`; `Reporter` is unchanged. `sealed()` is a nullary predicate the
+agent believes once sealed, so a second alert's guard fails. `send_payload` is not an `effect`:
 emitting is staged messaging, not a device action.
 
 ### 12.3 A rover with goals, plans, effects and a reversible choice
@@ -2397,8 +2403,8 @@ agent MarsSurveyor(hazard_limit: Int, reserve_floor: Float, leg_cost: Float, set
   install TerrainPlanner(leg_cost)
   var budget: Float := 0.0
   var samples: Int := 0
-  var charging: Opt<Intention> := none
-  var beat: Opt<Timer> := none
+  var charging: Intention := none
+  var beat: Timer := none
 
   on Initialize { beat := Schedules.periodic(heartbeat, Heartbeat{}) }
   on Heartbeat { emit Alive{samples: samples} }
@@ -2512,8 +2518,8 @@ agent Courier {
 }
 
 agent Dispatcher(units: Int, deadline: Duration) {
-  var warehouse: Opt<Agent> := none
-  var courier: Opt<Agent> := none
+  var warehouse: Agent := none
+  var courier: Agent := none
 
   on Initialize {
     warehouse := spawn Warehouse(units) in inner
@@ -2547,7 +2553,7 @@ the final `await` finds the fact already believed, or waits for it. The fact nam
 delivery for an earlier order cannot satisfy a later one. The courier's name is known as soon as the
 spawn is staged, so `courier` holds it from `Initialize` on; if the spawn is refused, `SpawnFailed`
 is raised and every delivery to that name fails, so the `achieve` fails with that cause. `warehouse`
-and `courier` are `Opt<Agent>` because a field needs an initial value and no name exists before
+and `courier` start as `none` because a field needs an initial value and no name exists before
 `Initialize` runs, which is always before the first `Order` is dispatched (§4.1).
 
 ### 12.5 Bounded Contract-Net library conversation (U-A13)
@@ -2664,28 +2670,27 @@ names this event; without it, the handler reads `occurrence.amount`. The paramet
 a field of the event, not an automatically imported local. `:=` is permitted here because each
 assignment is a bounded statement (§8.3). The local disappears after the turn; `total` survives it.
 
-#### A `Bool` value is not a condition: `==`, guards, total `if`
+#### A yes-or-no fact is a predicate: `believes`, guards, total `if`
 
 ```vagent
 event Enable
 event Work
+predicate enabled()
 
 agent Switch {
-  var enabled: Bool := false
   var count: Int := 0
-  on Enable { enabled := true }
+  on Enable { believe enabled() }
   on Work {
-    if enabled == true then count := count + 1
+    if believes enabled() then count := count + 1
   }
 }
 ```
 
 A `Work{}` before `Enable{}` leaves `count` at 0 and the handler succeeds. After enabling, it
 increments. `if` without `else` succeeds with `()` when its condition fails; it does not fail the
-handler. Writing `if enabled then ...` would be rejected: even the value `false` is a successful
-expression, so the checker requires the explicit comparison. To skip the whole handler instead, put
-`where enabled == true` after `on Work`. Conditions and guards are pure; assignments belong in the
-body (§8.2).
+handler. There is no `Bool` field to test: `believes enabled()` succeeds when the agent holds the
+fact and fails otherwise. To skip the whole handler instead, put `where believes enabled()`
+after `on Work`. Conditions and guards are pure; assignments belong in the body (§8.2).
 
 #### First result versus search: `|`, comparisons and parentheses
 
@@ -2694,19 +2699,20 @@ event Check
 
 agent Match(value: Int) {
   var first: Int := 0
-  var accepted: Bool := false
+  var matched: Int := 0
   on Check {
     let n := (1 | 2)
     first := n
-    if value == (1 | 2) then accepted := true
+    matched := value == (1 | 2)
   }
 }
 ```
 
-For `Match(2)`, `first` becomes 1 while `accepted` becomes true. A bounded `let` takes the first
-result and cuts its remaining alternatives. The comparison can instead search its right operand: 1
-does not match 2, so it tries 2. The parentheses matter: `value == 1 | 2` means `(value == 1) | 2`,
-whose right arm always succeeds. `|` is alternation, not boolean-or (§8.4).
+For `Match(2)`, `first` becomes 1 while `matched` becomes 2. A bounded `let` takes the first result
+and cuts its remaining alternatives. The comparison can instead search its right operand: 1 does not
+match 2, so it tries 2 and succeeds with it. For `Match(3)` the comparison fails, so the handler
+fails and its write to `first` is undone. The parentheses matter: `value == 1 | 2` means
+`(value == 1) | 2`, whose right arm always succeeds. `|` is alternation, not boolean-or (§8.4).
 
 #### Reversible choice inside one statement: `<-`, `&`, `|`
 
@@ -2760,10 +2766,7 @@ example. Suspending in a list/range loop is permitted only at §6.6's statement 
 event Set { value: Int }
 agent Limits {
   var stored: Int := 0
-  def capped(value: Int): Int {
-    if value > 5 then return 5
-    value
-  }
+  def capped(value: Int) { value > 5 | value }
   def store(value: Int) requires value >= 0 ensures stored >= 0 {
     stored := value
   }
@@ -2771,15 +2774,18 @@ agent Limits {
 }
 ```
 
-For `Set{value: 9}`, `capped` returns 5 early; otherwise its last expression supplies its return
-value. An ordinary call returns inside the same turn: it does not create an intention or suspend.
-The method's precondition checks the argument before its body; the postcondition checks the field
-when the method completes. Both are pure conditions. Here a nonnegative input satisfies both and
-leaves a nonnegative `stored`. For `Set{value: -2}`, the helper returns -2, `requires` fails, and
-the call fails with cause `contract`; the handler leaves its previous field value unchanged.
-`return` exits only its method and is accepted in a bounded position. It does not fail that method,
-finish an agent, or replace `yield`. The `store` method writes a field and therefore cannot be
-called from a guard, goal condition or read-only `answer`, even though `capped` is pure.
+For `Set{value: 9}`, `value > 5` succeeds with its right operand, 5, which is `capped`'s value;
+otherwise the comparison fails and `|` tries `value`. A method's last expression supplies its
+result, so the goal-directed form needs no `if` or early `return`, and that value also gives
+`capped` its result type, `Int` (§8.5). An ordinary call returns inside the same turn: it does not
+create an intention or suspend. The method's precondition checks the argument before its body; the
+postcondition checks the field when the method completes. Both are pure conditions. Here a
+nonnegative input satisfies both and leaves a nonnegative `stored`. For `Set{value: -2}`, the helper
+returns -2, `requires` fails, and the call fails with cause `contract`; the handler leaves its
+previous field value unchanged. `return` exits only its method and is accepted in a bounded
+position. It does not fail that method, finish an agent, or replace `yield`. The `store` method
+writes a field and therefore cannot be called from a guard, goal condition or read-only `answer`,
+even though `capped` is pure.
 
 #### String scanning versus query bindings: the two uses of `?`
 
@@ -2921,7 +2927,7 @@ an empty plan would not succeed while `ready()` is absent: that would be a faile
 reselection or goal failure. If the fact is already present when the intention is considered, the
 achievement goal can finish without executing a plan. `succeed when` is pure (§6.2).
 
-#### A maintained condition creates restorers: `maintain`, `holds`, `Opt`
+#### A maintained condition creates restorers: `maintain`, `holds`, an empty place
 
 ```vagent
 predicate level(value: Int)
@@ -2931,7 +2937,7 @@ goal Enough(minimum: Int) maintain {
 }
 
 agent Maintain {
-  var watch: Opt<Intention> := none
+  var watch: Intention := none
   on Level as l {
     revise level(l.value)
     if not watch then watch := adopt Enough(3)
@@ -2988,7 +2994,7 @@ agent Seller(units: Int) {
   answer stock(): Int { units }
 }
 agent Buyer {
-  var seller: Opt<Agent> := none
+  var seller: Agent := none
   var available: Int := -1
   on Initialize { seller := spawn Seller(7) in inner }
   on Inspect { adopt InspectStock() }
@@ -3015,7 +3021,7 @@ agent Child {
   on Ping { emit Pong{} in outer for parent }
 }
 agent Parent {
-  var child: Opt<Agent> := none
+  var child: Agent := none
   var replies: Int := 0
   on Initialize {
     child := spawn Child() in inner
@@ -3045,7 +3051,7 @@ agent Reporter {
   on Withdraw { untell parent available("bolt") }
 }
 agent Receiver {
-  var reporter: Opt<Agent> := none
+  var reporter: Agent := none
   on Initialize { reporter := spawn Reporter() in inner }
   on RemoveOwn { forget available("bolt") }
 }
@@ -3068,21 +3074,21 @@ capacity Lamp {
 }
 native skill HostLamp implements Lamp
 goal Light() perform
+predicate finished()
 
 agent Lighting {
   uses Lamp
   install HostLamp()
-  var finished: Bool := false
   on Start { adopt Light() }
   plan light for Light {
     set_level(3)
-    finished := true
+    believe finished()
   }
 }
 ```
 
 The harness must provide the `HostLamp` native binding. The effect call stages work and suspends
-`Light`; `finished` changes only after the host reports success. On failure or timeout that
+`Light`; `finished()` is believed only after the host reports success. On failure or timeout that
 statement fails and the following assignment is not reached; timeout stages best-effort cancel.
 `uses Lamp` makes its method available for resolution, while `install HostLamp()` supplies the
 implementation. The deadline belongs to the capacity method. A method declared without `effect` is
@@ -3171,7 +3177,7 @@ event Start
 event Cancel
 goal Count() perform
 agent Pauses {
-  var job: Opt<Intention> := none
+  var job: Intention := none
   var progress: Int := 0
   on Start { job := adopt Count() }
   on Cancel {
@@ -3192,10 +3198,11 @@ For a single Start, the first plan segment writes 1 and yields. `yield` makes th
 for another turn; it does not promise a particular external message will run first. If the harness
 delivers Cancel at that suspension before the intention resumes, `drop` ends it and progress stays
 at `1`. Without cancellation it eventually resumes and writes 2 under the required service contract.
-The `if job` tests presence: the optional read succeeds with an intention id, or fails when absent;
-it is not a bare Bool condition. Dropping an already-ended id is a no-op, but leaving an old id in a
-field does not make that intention live. Dropping a parent intention also drops its subgoals and
-stages cancellation of delegated/in-flight work (§6.4).
+The `if job` tests whether the place holds a value: the read succeeds with an intention id, or fails
+when it is empty.
+Dropping an already-ended id is a no-op, but leaving an old id in a field does not make that
+intention live. Dropping a parent intention also drops its subgoals and stages cancellation of
+delegated/in-flight work (§6.4).
 
 #### Stop a child versus terminate self: `stop`, `terminate`, `Destroy`
 
@@ -3207,7 +3214,7 @@ agent Child {
   on Destroy { Logging.info("child stopping") }
 }
 agent Parent {
-  var child: Opt<Agent> := none
+  var child: Agent := none
   on Initialize { child := spawn Child() in inner }
   on Shutdown { if child then stop child }
 }
@@ -3497,8 +3504,8 @@ ______________________________________________________________________
 ## 16. Reconciliation with the convergence
 
 - **R5 (`noCell == 0`).** The C++ adapter and compiler use `std::optional<CellRef>`, as
-  `ArenaManifold::link` returns. A vagent failure is the absence of a result, and `Opt<T>` is the
-  language's absence, not a reserved value.
+  `ArenaManifold::link` returns. A vagent failure is the absence of a result, and an empty place
+  is one with no value, not a reserved value.
 - **R6 (scalars).** Fields, event fields, priorities, ids, readiness stamps and deadlines are scalar
   cells.
 - **R7 (a `SetLink`'s subject is its chain).** vagent writes no Structure operations into a user's
@@ -3866,6 +3873,17 @@ others continue, and checkpoint/resume across cache eviction without changing pr
 ______________________________________________________________________
 
 ## Appendix: Versioning and Change History
+
+**4.1 — Conditions without Booleans; places that may be empty, not an optional type.** `Bool`,
+`true` and `false` are gone, and with them the syntactic `Bool` rule: a condition tests only
+whether an expression succeeds. A yes-or-no fact is a nullary predicate, and a `def` used as a
+test succeeds or fails. A `def` in an agent or behavior may leave out its result type and take it
+from its body (§8.5). `Opt<T>`, `Some(v)`, `opt?`, `opt!`, `?.` and `??` are gone too: a `var` or
+an annotated plan `let` initialised to `none` is a place that may be empty, and reading it fails
+while it is empty, so `|` supplies a fallback. Record and event fields are always present. The
+`std:meta` lookups fail when there is no answer, and the implicit `source`, `space` and `parent`
+are places that may be empty (§§5.5, 8.2, 8.3). See
+[the goal-directed truth plan](vagent-goal-directed-truth.md).
 
 **4.0 — Harmonized and metacircular.** Fully integrated approved proposals P26–P38. Harmonized
 1-based indexing across all collections, strings, and opcodes ($[1, N]$, $N + 1 + k$ negative

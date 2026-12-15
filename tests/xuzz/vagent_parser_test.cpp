@@ -44,8 +44,8 @@ TEST(VAgentParserTest, ParsesModuleImportsTypesAndKeywordFieldNames) {
     module demo:inventory
     import std:agent
     import demo:types as types (Item, Report)
-    event Notice extends Report { goal: Str, to: Opt<Agent> }
-    record State { values: Map<Str, [Opt<Int>]> }
+    event Notice extends Report { goal: Str, to: [Agent] }
+    record State { values: Map<Str, [Code<Int>]> }
     predicate reading(key sensor: Str, value: Float)
     question stock(item: Str): Int
   )")
@@ -63,9 +63,9 @@ TEST(VAgentParserTest, ParsesModuleImportsTypesAndKeywordFieldNames) {
   EXPECT_EQ(notice.names, (std::vector<std::string>{"Report"}));
   ASSERT_EQ(notice.parameters.size(), 2U);
   EXPECT_EQ(notice.parameters[0].name, "goal");
-  EXPECT_EQ(notice.parameters[1].type, (Type{"Opt", {Type{"Agent", {}}}}));
+  EXPECT_EQ(notice.parameters[1].type, (Type{"List", {Type{"Agent", {}}}}));
   EXPECT_EQ(typeName(parsed->declarations[1].parameters[0].type),
-            "Map<Str, [Opt<Int>]>");
+            "Map<Str, [Code<Int>]>");
   EXPECT_TRUE(parsed->declarations[2].parameters[0].key);
   EXPECT_EQ(parsed->declarations[3].result, (Type{"Int", {}}));
 }
@@ -679,12 +679,13 @@ TEST(VAgentParserTest, ParseCodeBodyParsesPlainLabelledAndParameterized) {
   ASSERT_TRUE(labelled->body);
   EXPECT_EQ(labelled->body->kind, ExprKind::Binary);
 
-  auto two = Parser::parseCodeBody("w: Int, b: Bool | if b then w + 1 else w");
+  auto two =
+      Parser::parseCodeBody("w: Int, b: Int | if b > 0 then w + 1 else w");
   ASSERT_TRUE(two) << formatDiagnostic(two.error());
   EXPECT_FALSE(two->label);
   ASSERT_EQ(two->parameters.size(), 2U);
   EXPECT_EQ(two->parameters[1].name, "b");
-  EXPECT_EQ(two->parameters[1].type.name, "Bool");
+  EXPECT_EQ(two->parameters[1].type.name, "Int");
   EXPECT_EQ(two->body->kind, ExprKind::If);
 }
 
@@ -887,7 +888,7 @@ TEST(VAgentAstCloneTest, CloneExprCopiesEveryFieldAndOwnsEveryNode) {
   original.scope                  = makeExpr(ExprKind::Identifier, "inner");
   original.recipients             = makeExpr(ExprKind::Identifier, "parent");
   original.deadline               = makeExpr(ExprKind::Duration, "1s");
-  original.guard                  = makeExpr(ExprKind::Boolean, "true");
+  original.guard                  = makeExpr(ExprKind::Unit);
   original.recovery               = makeExpr(ExprKind::Integer, "0");
 
   const auto copy = cloneExpr(original);
@@ -909,7 +910,7 @@ TEST(VAgentAstCloneTest, CloneDeclCopiesNestedMembersClausesAndFlags) {
                                      .type = Type{"Int", {}},
                                      .key  = true,
                                      .loc  = SourceLocation{9, 13, 111}}};
-  original.result       = Type{"Bool", {}};
+  original.result       = Type{"Int", {}};
   original.names        = {"Base", "Mixin"};
   original.target       = "parentGoal";
   original.goalKind     = GoalKind::Maintain;
@@ -917,7 +918,7 @@ TEST(VAgentAstCloneTest, CloneDeclCopiesNestedMembersClausesAndFlags) {
   Contract contract;
   contract.postcondition = true;
   contract.loc           = SourceLocation{10, 3, 120};
-  contract.condition     = makeExpr(ExprKind::Boolean, "true");
+  contract.condition     = makeExpr(ExprKind::Unit);
   original.contracts.push_back(std::move(contract));
   GoalClause clause;
   clause.kind      = GoalClause::Kind::Drop;
@@ -935,7 +936,7 @@ TEST(VAgentAstCloneTest, CloneDeclCopiesNestedMembersClausesAndFlags) {
   Decl member;
   member.kind        = DeclKind::Field;
   member.name        = "watch";
-  member.result      = Type{"Opt", {Type{"Int", {}}}};
+  member.result      = Type{"Int", {}};
   member.initializer = makeExpr(ExprKind::None);
   original.members.push_back(std::move(member));
   original.body     = makeExpr(ExprKind::Block);

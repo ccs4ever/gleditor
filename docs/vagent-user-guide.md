@@ -161,10 +161,10 @@ Predicates, questions, fields, locals and methods use `snake_case`. Names beginn
 to the runtime; source code cannot declare or assign them. `_` binds nothing as a wildcard pattern.
 
 Write `//` line comments or non-nesting `/* block comments */`. Strings use double quotes, including
-escapes such as `\n`, `\t`, `\"`, `\\` and `\u{...}`. Literals include numbers (`1_000`, `0x2A`,
-`3.5`, `1e-3`), booleans (`true`, `false`), unit `()`, options (`Some(v)`, `none`), durations
-(`250ms`, `2s`, `5min`), tree-backed map literals (`map { key => val }`), and first-class
-`MicroVersion` literals (`@0`, `@2a4`, `@17b1c3`).
+escapes such as `\n`, `\t`, `\"`, `\\` and `\u{...}`. Literals include `1_000`, `0x2A`, `3.5`,
+`1e-3`, `()`, `none`, `250ms`, `2s`, `5min`, tree-backed map literals (`map { key => val }`) and
+`MicroVersion` literals (`@0`, `@2a4`, `@17b1c3`). There are no `true` and `false`: a condition is
+whether an expression succeeds, not a value it produces.
 
 ### Delimiter orthogonality
 
@@ -206,25 +206,27 @@ The token `<-` is reversible assignment. `a<-1` does not mean “a is less than 
 The language is statically typed. Parameters, fields, event fields, records, predicates and
 questions declare types; locals can infer their type from an initializer.
 
-| Type                          | Use                                                                                                                                                                       |
-| ----------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `Int`, `Float`, `Str`, `Bool` | Numeric values, text and Boolean data. Comparisons require matching static types; `1 == 1.0` is rejected.                                                                 |
-| `()`                          | Unit: a successful action with no useful value. It is not failure.                                                                                                        |
-| `Duration`, `Time`            | A duration such as `2s`, and a turn time or absolute deadline.                                                                                                            |
-| `Agent`, `Space`              | Names of living agents or spaces, not pointers to their private state.                                                                                                    |
-| `Intention`, `Timer`          | Scalar ids used to refer to work within an agent.                                                                                                                         |
-| `Opt<T>`                      | A value that may be absent. Absence is `none`; presence is `Some(v)`. Soft unwrap `opt?`, hard unwrap `opt!`, safe nav `?.`, coalescing `??`. Sentinels are banished.     |
-| `[T]`                         | A homogeneous list. Values are copied when stored. 1-based indexing `[1..N]`.                                                                                             |
-| `Map<K, V>`                   | Tree-backed associative key/value map on orthogonal dimensions `d.left` and `d.right`. Literals `map { k => v }`, with $O(\log N)$ lookup, insertion and membership.      |
-| `MicroVersion`                | An exact OSMIC hypertime commit point (`@0`, `@2a4`, `@17b1c3`) sealed in a Merkle ops spool. Passed to `spawn image` and `std:hypertime` navigation.                     |
-| `Cell`                        | A reference to an existing arena cell — the one value not copied on store; `==`/`!=` compare identity. See [metaprogramming](#metaprogramming-and-self-modifying-agents). |
-| `Code<T>`                     | A `code"…"` fragment that produces a `T` when run; a bare `Code` accepts any `T`. See [metaprogramming](#metaprogramming-and-self-modifying-agents).                      |
-| Declared record/event         | Named fields with static types. An event also has message meaning.                                                                                                        |
+| Type                  | Use                                                                                                                                                                       |
+| --------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `Int`, `Float`, `Str` | Numeric values and text. Comparisons require matching static types; `1 == 1.0` is rejected.                                                                               |
+| `()`                  | Unit: a successful action with no useful value. It is not failure.                                                                                                        |
+| `Duration`, `Time`    | A duration such as `2s`, and a turn time or absolute deadline.                                                                                                            |
+| `Agent`, `Space`      | Names of living agents or spaces, not pointers to their private state.                                                                                                    |
+| `Intention`, `Timer`  | Scalar ids used to refer to work within an agent.                                                                                                                         |
+| `[T]`                 | A homogeneous list. Values are copied when stored. 1-based indexing `[1..N]`.                                                                                             |
+| `Map<K, V>`           | Tree-backed associative key/value map on orthogonal dimensions `d.left` and `d.right`. Literals `map { k => v }`, with $O(\log N)$ lookup, insertion and membership.      |
+| `MicroVersion`        | An exact OSMIC hypertime commit point (`@0`, `@2a4`, `@17b1c3`) sealed in a Merkle ops spool. Passed to `spawn image` and `std:hypertime` navigation.                     |
+| `Cell`                | A reference to an existing arena cell — the one value not copied on store; `==`/`!=` compare identity. See [metaprogramming](#metaprogramming-and-self-modifying-agents). |
+| `Code<T>`             | A `code"…"` fragment that produces a `T` when run; a bare `Code` accepts any `T`. See [metaprogramming](#metaprogramming-and-self-modifying-agents).                      |
+| Declared record/event | Named fields with static types. An event also has message meaning.                                                                                                        |
 
 Use `var name: Type := value` for a field and `let name := value` for a local. Fields require an
-initial value. A field that cannot yet have a value usually starts as an optional initialized to
-`none`. A plan's locals are saved when that plan suspends; a handler's locals last only for its
-activation in the turn.
+initial value. A field that cannot yet have a value starts as `none`: `var courier: Agent := none`
+declares a place that may be empty. Reading an empty place fails, so `if courier then …` tests
+whether it holds a value, and assigning `none` empties it again. Only a `var` or a plan's annotated
+`let` may be empty; record and event fields are always present, and there is no optional type. A
+plan's locals are saved when that plan suspends; a handler's locals last only for its activation in
+the turn.
 
 Stored lists, maps, records and events copy their values. Assigning the same list to two fields does
 not create a shared mutable list. Agent names and intention ids still name the same entity when
@@ -443,12 +445,12 @@ handlers for the subtype and its supertypes can match it.
 
 Every delivered event also exposes these implicit fields, which a declaration cannot redefine:
 
-| Field                | Meaning                                            |
-| -------------------- | -------------------------------------------------- |
-| `source: Opt<Agent>` | Emitter's stable name; absent for a host delivery. |
-| `space: Opt<Space>`  | Space through which it arrived, or absence.        |
-| `time: Time`         | The turn's time.                                   |
-| `ordinal: Int`       | Emitter's emission counter.                        |
+| Field           | Meaning                                                      |
+| --------------- | ------------------------------------------------------------ |
+| `source: Agent` | Emitter's stable name; reading it fails for a host delivery. |
+| `space: Space`  | Space it arrived through; reading it fails if there is none. |
+| `time: Time`    | The turn's time.                                             |
+| `ordinal: Int`  | Emitter's emission counter.                                  |
 
 A handler's bracketed guard is a test before the body. It must be **pure**: it cannot change state
 or stage actions, including through helpers it calls. Numeric comparisons such as `a.severity > 5`
@@ -483,28 +485,29 @@ ranks through behaviors; there is still one event dispatcher and one sequential 
 
 An expression produces a value or fails. Some expressions can produce alternatives. A comparison
 succeeds with its right operand when it matches and fails otherwise. A condition asks whether an
-expression succeeds; it does not convert the expression's value to a Boolean.
+expression succeeds; it never inspects the value the expression produces.
 
-That matters for `Bool`: both `true` and `false` are values that successfully evaluate. Write
-`enabled == true`, not `if enabled`. The checker rejects a bare Bool-valued condition to catch this
-mistake.
+vagent has no Boolean type, so a yes-or-no fact is not stored in a field. Declare it as a nullary
+predicate, `predicate enabled()`, and let the agent believe it or not. `believes enabled()` succeeds
+when the fact is held and fails otherwise, and other parts of the agent can react to `+enabled()` or
+wait for it.
 
-**Try.** Suppose an `enabled: Bool` field currently holds `false`. Before looking at the table,
-write down which expressions produce a value and which fail. In particular, distinguish the
-comparison's result from the result of the surrounding `if`.
+**Try.** Suppose the agent does not believe `enabled()`. Before looking at the table, write down
+which expressions produce a value and which fail. In particular, distinguish the query's result from
+the result of the surrounding `if`.
 
 ______________________________________________________________________
 
 **Check your reasoning.** These are expression traces, not complete source units or CLI output:
 
-| Expression while enabled is false      | Predicted result                                                                         |
-| -------------------------------------- | ---------------------------------------------------------------------------------------- |
-| `enabled`                              | Succeeds with the value `false`; using this bare Bool as a condition is a checker error. |
-| `enabled == true`                      | Fails: it produces no value.                                                             |
-| `if enabled == true then ()`           | Skips the body and succeeds with `()`.                                                   |
-| `if enabled == true then () else fail` | Runs the failing else arm, so the whole expression fails.                                |
+| Expression while enabled() is not believed | Predicted result                                          |
+| ------------------------------------------ | --------------------------------------------------------- |
+| `believes enabled()`                       | Fails: the agent holds no such fact.                      |
+| `not believes enabled()`                   | Succeeds with `()`.                                       |
+| `if believes enabled() then ()`            | Skips the body and succeeds with `()`.                    |
+| `if believes enabled() then () else fail`  | Runs the failing else arm, so the whole expression fails. |
 
-When enabled is true, the comparison succeeds with `true`, and either `if` form runs its body and
+Once the agent believes `enabled()`, the query succeeds, and either `if` form runs its body and
 succeeds with `()`. The following complete unit uses that distinction:
 
 **Checkable source; runtime predicted.** Save as `switch.vagent`.
@@ -512,13 +515,13 @@ succeeds with `()`. The following complete unit uses that distinction:
 ```vagent
 event Enable
 event Work
+predicate enabled()
 
 agent Switch {
-  var enabled: Bool := false
   var count: Int := 0
-  on Enable { enabled := true }
+  on Enable { believe enabled() }
   on Work {
-    if enabled == true then count := count + 1
+    if believes enabled() then count := count + 1
   }
 }
 ```
@@ -534,16 +537,16 @@ explicit `else fail`.
 predicted field after Add amounts 3 and -2 starting from 0. Explain whether the second handler
 fails.
 
-In a copy of Switch, deliberately replace `enabled == true` with `enabled`. Record whether checking
-accepts the edit and what its diagnostic means. Restore the comparison and check again. Make your
-predictions before reading the feedback below.
+In a copy of Switch, deliberately replace `believes enabled()` with `enabled()`. Record whether
+checking accepts the edit and what its diagnostic means. Restore the query and check again. Make
+your predictions before reading the feedback below.
 
 ______________________________________________________________________
 
 **Check your reasoning.** The Counter edit checks successfully. Its predicted count is 3 after both
 inputs: the negative input skips the update, and that handler still succeeds. The Switch edit is
-rejected with a diagnostic containing
-`TypeMismatch: a Bool condition must compare with '== true' or '== false'`; restoring the comparison
+rejected with a diagnostic containing `UnknownName: unknown method/function 'enabled'`: a predicate
+is a fact the agent holds, queried with `believes`, not a function to call. Restoring the query
 makes the source check successfully again.
 
 Those acceptance/rejection results are observable today. The counter values remain predictions until
@@ -640,29 +643,31 @@ alternate spellings of `&&` and `||`.
 event Check
 agent Choices(value: Int) {
   var first: Int := 0
-  var accepted: Bool := false
+  var matched: Int := 0
   on Check {
     let n := (1 | 2)
     first := n
-    if value == (1 | 2) then accepted := true
+    matched := value == (1 | 2)
   }
 }
 ```
 
 For `Choices(2)`, `first` becomes 1 because the local binding is bounded. The comparison searches
-its right operand, so `accepted` becomes true after trying the second alternative. Parentheses are
-necessary: `value == 1 | 2` means `(value == 1) | 2`, whose second arm always succeeds.
+its right operand and succeeds with the alternative that matched, so `matched` becomes 2. For
+`Choices(3)` the comparison fails, so the handler fails and its write to `first` is undone.
+Parentheses are necessary: `value == 1 | 2` means `(value == 1) | 2`, whose second arm always
+succeeds.
 
-`not expression` succeeds with unit if the expression fails and fails if it succeeds. It does not
-negate a returned Bool value. `!list` generates list elements, `!string` generates characters,
-`*value` obtains a size, and `++` concatenates lists or strings.
+`not expression` succeeds with unit if the expression fails and fails if it succeeds. `!list`
+generates list elements, `!string` generates characters, `*value` obtains a size, and `++`
+concatenates lists or strings.
 
 ### The four-tier evaluation hierarchy
 
 VAgent partitions computation into four distinct, non-interfering evaluation tiers:
 
 | Tier       | Category                      | Operators          | Semantics & VM Lowering                                                                                                                                                                                                                                                                                                                                |
-| :--------- | :---------------------------- | :----------------- | :----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| ---------- | ----------------------------- | ------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
 | **Tier 1** | **Procedural Sequencing**     | `\n`, `;`          | Sequential execution along `+d.spin`. Semicolon is strictly a statement separator/terminator, NEVER disjunction. Enforces Griswold's Principle of Bounded Expressions: choice points created within a statement are automatically cut at statement boundaries (`#CutChoiceDepth`), ensuring procedural side effects never backtrack across statements. |
 | **Tier 2** | **Pure Boolean Logic**        | `not`, `and`, `or` | Deterministic evaluation over `Bool` values with short-circuiting. Emits zero choice points onto the VM choice stack.                                                                                                                                                                                                                                  |
 | **Tier 3** | **Goal-Directed Execution**   | `&`, `\|`, `!`     | `&` chains successes; `\|` introduces backtracking choice points (`#Choice`); `!` cuts choice points (`#Cut`).                                                                                                                                                                                                                                         |
@@ -689,7 +694,7 @@ harmonized hierarchy, infix string scanning `?` sits below goal conjunction `&`,
 extra parentheses. Comparisons do not chain; use `a < b and b < c` or `a < b & b < c`.
 
 | Level        | Category              | Operators                                                          |
-| :----------- | :-------------------- | :----------------------------------------------------------------- |
+| ------------ | --------------------- | ------------------------------------------------------------------ |
 | 13 (Highest) | Primary               | Member access `.`, Safe navigation `?.`, Subscript `[]`, Call `()` |
 | 12           | Unary                 | Unary `-`, pure `not`, soft unwrap `?`, hard unwrap `!`, size `*`  |
 | 11           | Multiplicative        | `*`, `/`, `%`                                                      |
@@ -821,10 +826,7 @@ explicit bounded `return` can exit early. Preconditions and postconditions are p
 event Set { value: Int }
 agent Limits {
   var stored: Int := 0
-  def capped(value: Int): Int {
-    if value > 5 then return 5
-    value
-  }
+  def capped(value: Int) { value > 5 | value }
   def store(value: Int) requires value >= 0 ensures stored >= 0 {
     stored := value
   }
@@ -832,6 +834,9 @@ agent Limits {
 }
 ```
 
+`capped` needs no `if` or `return`: `value > 5` succeeds with its right operand, 5, and when the
+comparison fails, `|` tries `value` instead. It needs no `: Int` either: a `def` without a result
+type takes the type of the value its body produces. A `def` that calls itself must still declare it.
 Set with value 9 stores 5. Set with value -2 fails the precondition and leaves the previous field
 unchanged. A contract violation is ordinary call/statement failure with cause `contract`, not a
 language exception that stops the actor. Since `store` writes a field, it is not callable from a
@@ -1067,17 +1072,17 @@ otherwise retry forever. Use the application state, a timer, and an explicit ret
 
 ### Saving an intention id
 
-This unit demonstrates optional presence without a magic “no intention” number:
+This unit keeps an intention id in a place that may be empty, without a magic “no intention” number:
 
-**Checkable source; runtime predicted.** Save as `optionalwork.vagent`.
+**Checkable source; runtime predicted.** Save as `savedwork.vagent`.
 
 ```vagent
 event Start
 event Cancel
 goal Work() perform
 
-agent OptionalWork {
-  var task: Opt<Intention> := none
+agent SavedWork {
+  var task: Intention := none
   on Start { task := adopt Work() }
   on Cancel {
     if task then {
@@ -1089,9 +1094,9 @@ agent OptionalWork {
 }
 ```
 
-`if task` tests whether the optional read succeeds with an intention id. `not task` would test
-absence. This is not a bare `Bool` condition. A saved id can outlive the intention it once named;
-`drop` on an ended id is a successful no-op, and storing an id does not keep an intention alive.
+`if task` tests whether reading the place succeeds with an intention id. `not task` would test that
+it is empty. A saved id can outlive the intention it once named; `drop` on an ended id is a
+successful no-op, and storing an id does not keep an intention alive.
 
 ### Achievement and maintenance conditions
 
@@ -1132,7 +1137,7 @@ goal Enough(minimum: Int) maintain {
 }
 
 agent Watcher {
-  var watch: Opt<Intention> := none
+  var watch: Intention := none
   on Level as l {
     revise level(l.value)
     if not watch then watch := adopt Enough(3)
@@ -1260,13 +1265,13 @@ Start with one intention and no belief queries:
 ```vagent
 event Start
 event Done
+predicate complete()
 goal WaitOnce() perform
 agent OneWait {
-  var complete: Bool := false
   on Start { adopt WaitOnce() }
   plan wait_once for WaitOnce {
     await Done as done within 2s
-    complete := true
+    believe complete()
   }
 }
 ```
@@ -1274,18 +1279,18 @@ agent OneWait {
 Use a fresh OneWait for each scenario. This timeline selects turns explicitly; the language does not
 promise the displayed wall-clock schedule under load.
 
-| Selected input/work and time   | Predicted state afterward                                      |
-| ------------------------------ | -------------------------------------------------------------- |
-| Deliver Start at time 0        | A WaitOnce intention is ready; complete is false.              |
-| Select its plan at time 0      | Await suspends with a deadline at 2s; complete is still false. |
-| Deliver Done at 1s             | The wait captures the event and becomes ready to resume.       |
-| Select that continuation at 1s | complete becomes true and the perform goal ends successfully.  |
+| Selected input/work and time   | Predicted state afterward                                                 |
+| ------------------------------ | ------------------------------------------------------------------------- |
+| Deliver Start at time 0        | A WaitOnce intention is ready; `complete()` is not believed.              |
+| Select its plan at time 0      | Await suspends with a deadline at 2s; `complete()` is still not believed. |
+| Deliver Done at 1s             | The wait captures the event and becomes ready to resume.                  |
+| Select that continuation at 1s | The agent believes `complete()` and the perform goal ends successfully.   |
 
 Alternative: if Done never arrives, select the deadline wake at 2s. The waiting statement and plan
-fail, WaitOnce ends failed, and complete stays false. A Done delivered before the await suspends is
-not saved for this event wait. You can check the source now; selecting these turns requires the
-future harness. Try changing the deadline to `3s`, then predict which rows change before checking
-that edit.
+fail, WaitOnce ends failed, and `complete()` is never believed. A Done delivered before the await
+suspends is not saved for this event wait. You can check the source now; selecting these turns
+requires the future harness. Try changing the deadline to `3s`, then predict which rows change
+before checking that edit.
 
 ### Await a fact or a future event
 
@@ -1386,7 +1391,7 @@ agent Child {
   on Ping { emit Pong{} in outer for parent }
 }
 agent Parent {
-  var child: Opt<Agent> := none
+  var child: Agent := none
   var replies: Int := 0
   on Initialize {
     child := spawn Child() in inner
@@ -1438,23 +1443,24 @@ goal Deliver() perform
 agent Courier {
   plan deliver for Deliver { () }
 }
+predicate finished()
 agent Dispatch {
-  var courier: Opt<Agent> := none
-  var finished: Bool := false
+  var courier: Agent := none
   on Initialize { courier := spawn Courier() in inner }
   on Start { adopt Send() }
   goal Send() perform
   plan send for Send {
     achieve Deliver() by courier within 2s
-    finished := true
+    believe finished()
   }
 }
 ```
 
 Predicted sequence: initialize the child, deliver Start, select Send, let the child accept and
-finish Deliver, then resume Send on the successful outcome. `finished` becomes true only after that
-outcome. This unit sends no `delivered` fact and does not ask a stock question. A failed/refused
-outcome fails the wait and leaves finished false; a timeout also stages cancellation.
+finish Deliver, then resume Send on the successful outcome. The agent believes `finished()` only
+after that outcome. This unit sends no `delivered` fact and does not ask a stock question. A
+failed/refused outcome fails the wait, so `finished()` is never believed; a timeout also stages
+cancellation.
 
 The workshop adds a separate fact message to this same outcome conversation. They are distinct
 messages, so the fact can arrive before or after the outcome. Use a belief await when an already
@@ -1505,15 +1511,15 @@ capacity Lamp {
 }
 native skill HostLamp implements Lamp
 goal Light() perform
+predicate finished()
 
 agent Lighting {
   uses Lamp
   install HostLamp()
-  var finished: Bool := false
   on Start { adopt Light() }
   plan light for Light {
     set_level(3)
-    finished := true
+    believe finished()
   }
 }
 ```
@@ -1612,7 +1618,7 @@ each expression.
 event Tick
 event StopTicks
 agent Heartbeat(period: Duration) {
-  var timer: Opt<Timer> := none
+  var timer: Timer := none
   var count: Int := 0
   on Initialize { timer := Schedules.periodic(period, Tick{}) }
   on Tick { count := count + 1 }
@@ -1687,8 +1693,8 @@ agent Courier {
 }
 
 agent Dispatcher(units: Int, deadline: Duration) {
-  var warehouse: Opt<Agent> := none
-  var courier: Opt<Agent> := none
+  var warehouse: Agent := none
+  var courier: Agent := none
   var completed: Int := 0
 
   on Initialize {
@@ -1699,7 +1705,7 @@ agent Dispatcher(units: Int, deadline: Duration) {
 
   plan handle for Handle {
     let available := ask warehouse.stock(item) within deadline else 0
-    if available < count then fail
+    available >= count
     achieve Fetch(order_id, item, count) by courier within deadline
     await delivered(order_id) within deadline
     completed := completed + 1
@@ -1739,14 +1745,14 @@ top level, add this event declaration:
 event Shortage { order_id: Str }
 ```
 
-Replace the original `if available < count then fail` statement with two separate statements:
+Replace the original `available >= count` statement with two separate statements:
 
 ```text
 if available < count then emit Shortage{order_id: order_id}
-if available < count then fail
+available >= count
 ```
 
-The first if succeeds and retains its staged Shortage. The second if fails only its own statement;
+The if succeeds and retains its staged Shortage. The comparison then fails only its own statement;
 earlier staged output remains, so no Fetch follows and completed stays 0. PlanFailed records that
 attempt. At the next selection wake, no untried plan remains, so Handle ends with GoalFailed.
 Putting both actions in `if available < count then { emit Shortage{order_id: order_id}; fail }`
@@ -1765,8 +1771,8 @@ then delivers one `Order{order_id: "o-1", item: "bolt", count: 3}`:
 1. Initialize stages the warehouse and courier spawns. Their names are available to later turns.
 1. The Order handler adopts Handle and returns; it does not query or deliver synchronously.
 1. Handle asks stock and suspends. Warehouse answers 40 in its own turn; Handle resumes.
-1. `available < count` does not match (40 is not less than 3), so the `if` skips its body. Handle
-   delegates Fetch and waits.
+1. The statement `available >= count` succeeds (40 is at least 3), so Handle delegates Fetch and
+   waits.
 1. Courier accepts its parent's delegation, tells its parent `delivered("o-1")`, and ends Fetch.
 1. The outcome and tell can arrive in either order. After the outcome, the belief await either finds
    the fact already present or waits for it.
@@ -1780,7 +1786,7 @@ outcome. A delayed delivered fact from another order cannot satisfy this order's
 predicate includes the order id.
 
 For an insufficient-stock case, use a fresh Dispatcher with units 2 and the same order count 3. Now
-`available < count` succeeds, its `fail` body fails the current plan, and no Fetch is delegated.
+the statement `available >= count` fails, which fails the current plan, and no Fetch is delegated.
 With its only plan tried, Handle ends failed at the next plan-selection wake. The same branch is
 chosen if the question times out and its fallback supplies 0. There is no application Shortage event
 in this unit: failure is reported through the goal lifecycle.
@@ -1881,7 +1887,7 @@ VAgent exposes full hypertime branch awareness and ancestry analysis through the
 module, operating directly over first-class `MicroVersion` literals:
 
 | Function Signature                                           | Underlying Substrate Method            | Complexity             | Description                                                            |
-| :----------------------------------------------------------- | :------------------------------------- | :--------------------- | :--------------------------------------------------------------------- |
+| ------------------------------------------------------------ | -------------------------------------- | ---------------------- | ---------------------------------------------------------------------- |
 | `lca(a: MicroVersion, b: MicroVersion) -> MicroVersion`      | `Chronofilade::lowestCommonAncestor()` | $O(\log N)$            | Lowest Common Ancestor state using binary lifting table (`up_`).       |
 | `is_ancestor_of(a: MicroVersion, d: MicroVersion) -> Bool`   | `MicroversionId::isAncestorOf()`       | $O(\text{segments})$   | True if state `a` lies along the replay path of state `d`.             |
 | `depth(v: MicroVersion) -> Int`                              | `Chronofilade::depth()`                | $O(1)$                 | Ancestral distance from genesis `@0`.                                  |
@@ -2090,8 +2096,8 @@ resolved is refused at expand time rather than left to fail at run time.
 `static e` evaluates `e` in the compile arena and substitutes the literal result — a compile-time
 constant the language computes rather than you hand-writing it. The operand must be pure, *closed*
 (every name bound to a literal or another `static` value — a `var` or a handler local is not) and of
-a literal-expressible type: `Int`, `Float`, `Str`, `Bool` or `()`. It may not call methods, host
-functions, `run`, or read cells.
+a literal-expressible type: `Int`, `Float`, `Str` or `()`. It may not call methods, host functions,
+`run`, or read cells.
 
 **Checkable source; runtime predicted.** Save as `static_fold.vagent`.
 
@@ -2122,28 +2128,28 @@ The mutations and the read surface live behind `import std:meta`; until then `ru
 verbs are unknown names, so a unit that only uses `code"…"`/`splice`/`static` needs no import. Once
 imported, the following are available — the reads are `pure`, the rest impure:
 
-| Form                                  | Result            | Meaning                                                            |
-| ------------------------------------- | ----------------- | ------------------------------------------------------------------ |
-| `program()`                           | `Cell`            | this agent's program-image root                                    |
-| `agent_cell()`                        | `Cell`            | this agent's own cell                                              |
-| `module_named(name)`                  | `Opt<Cell>`       | a module cell by name                                              |
-| `symbol_named(owner, name)`           | `Opt<Cell>`       | a goal/event/symbol cell on the named module                       |
-| `clauses_of(cell)`                    | `[Cell]`          | the `d.clause` rank — plans of a goal, handlers of an event type   |
-| `plan_named(qualified)`               | `Opt<Cell>`       | a clause cell by its qualified `module:Agent.plan` name            |
-| `code_named(label)`                   | `Opt<Code<Cell>>` | a fragment head by its `#label`                                    |
-| `test_of(clause)` / `body_of(clause)` | `Opt<Code<Cell>>` | the clause's `where` test / `spin` body wrapped as a `Code` handle |
-| `label_of(cell)`                      | `Opt<Str>`        | a head's `#label` or a learned clause's minted `patch:<n>`         |
-| `validate(cell)`                      | `Bool`            | well-formedness walk over a fragment head's graph                  |
-| `weight_of(cell)`                     | `Opt<Float>`      | the `d.weight`/`d.vars` scalar of a junction or named clause       |
-| `value_of(cell)`                      | `any`             | a `Cell`'s bits — the companion to `run` on a `Code<Cell>`         |
-| `next_rand(seed)`                     | `Int`             | deterministic pseudo-random mix from a state cell's seed           |
-| `run(c)` / `run(c, [args])`           | `T`               | run a fragment in its own frame; `args` a list literal             |
-| `reify(c)`                            | `Code<T>`         | mint a fresh closed copy of a fragment                             |
+| Form                                  | Result       | Meaning                                                               |
+| ------------------------------------- | ------------ | --------------------------------------------------------------------- |
+| `program()`                           | `Cell`       | this agent's program-image root                                       |
+| `agent_cell()`                        | `Cell`       | this agent's own cell                                                 |
+| `module_named(name)`                  | `Cell`       | a module cell by name                                                 |
+| `symbol_named(owner, name)`           | `Cell`       | a goal/event/symbol cell on the named module                          |
+| `clauses_of(cell)`                    | `[Cell]`     | the `d.clause` rank — plans of a goal, handlers of an event type      |
+| `plan_named(qualified)`               | `Cell`       | a clause cell by its qualified `module:Agent.plan` name               |
+| `code_named(label)`                   | `Code<Cell>` | a fragment head by its `#label`                                       |
+| `test_of(clause)` / `body_of(clause)` | `Code<Cell>` | the clause's `where` test / `spin` body wrapped as a `Code` handle    |
+| `label_of(cell)`                      | `Str`        | a head's `#label` or a learned clause's minted `patch:<n>`            |
+| `validate(cell)`                      | `()`         | succeeds when a fragment head's graph is well formed, fails otherwise |
+| `weight_of(cell)`                     | `Float`      | the `d.weight`/`d.vars` scalar of a junction or named clause          |
+| `value_of(cell)`                      | `any`        | a `Cell`'s bits — the companion to `run` on a `Code<Cell>`            |
+| `next_rand(seed)`                     | `Int`        | deterministic pseudo-random mix from a state cell's seed              |
+| `run(c)` / `run(c, [args])`           | `T`          | run a fragment in its own frame; `args` a list literal                |
+| `reify(c)`                            | `Code<T>`    | mint a fresh closed copy of a fragment                                |
 
-Two honest types recur here. `Opt<…>` is a *presence guard*, not an auto-unwrapping argument —
+A lookup with no answer fails rather than returning an empty value:
 `module_named`/`symbol_named`/`plan_named`/`code_named`/`weight_of`/`test_of`/`body_of`/`label_of`
-all return one, so read them with `if [x] then … else …`, which tests presence and binds the
-unwrapped value for the `then` body. And `Code<Cell>` is the type the reflect-wrapped graphs carry
+each produce their result or fail, so a fallback is an alternative, as in
+`weight_of(c) + 0.1 | 0.1`. And `Code<Cell>` is the type the reflect-wrapped graphs carry
 (`test_of`, `body_of`, `code_named`): their produced value's type is not statically known, so `run`
 on one yields a `Cell` whose bits `value_of` reads — not a statically-typed `Int`.
 
@@ -2186,8 +2192,7 @@ agent Copier {
   }
 
   def lookup(): Cell {
-    let named := code_named("inc")
-    if [named] then run(named, [1]) else cells"##"[0]
+    run(code_named("inc"), [1]) | cells"##"[0]
   }
 }
 ```
@@ -2244,8 +2249,7 @@ agent Guard {
   }
 
   on Attack as a {
-    let c := plan_named("demo:Guard.cautious")
-    if [c] then learn_where(c, code"believes threat(?t) & t > 0.9")
+    learn_where(plan_named("demo:Guard.cautious"), code"believes threat(?t) & t > 0.9")
   }
 }
 ```
@@ -2298,12 +2302,8 @@ agent Forager {
   }
 
   on Meal as m {   // it worked — strengthen the whole rank
-    let feed := symbol_named("demo", "Feed")
-    if [feed] then
-      for c in clauses_of(feed) do {
-        let w := weight_of(c)
-        if [w] then set_weight(c, w + 0.1) else set_weight(c, 0.1)
-      }
+    for c in clauses_of(symbol_named("demo", "Feed")) do
+      set_weight(c, weight_of(c) + 0.1 | 0.1)
   }
 }
 ```
@@ -2407,7 +2407,6 @@ trace does not claim to reconstruct whole-node timing or crash-safe exactly-once
 
 | Symptom                                          | Check first                                                                                                  |
 | ------------------------------------------------ | ------------------------------------------------------------------------------------------------------------ |
-| A condition containing a Bool is rejected        | Compare it explicitly with true/false; a Bool value is not a success test.                                   |
 | A fallback always succeeds                       | Parenthesize alternation on the right of comparisons.                                                        |
 | A state write vanished                           | Identify whether a branch, statement, handler or whole turn failed. `:=` does not bypass outer rollback.     |
 | The goal fails without trying to wait            | No applicable untried plan remained. Put an await inside a plan or design a bounded re-adoption policy.      |
@@ -2444,9 +2443,9 @@ rules in §8.1 of the design when choosing identifiers.
 | `install`, `uninstall`                               | Add/remove a skill; replacing a conflict removes its whole implementation.                                |
 | `def`, `return`, `requires`, `ensures`               | Ordinary methods and pure call contracts; return exits a method, not an intention.                        |
 | `effect`, `preempts`, `within`                       | Asynchronous native work, explicit preemption contract and deadlines.                                     |
-| `var`, `let`, `none`, `Some`                         | Persistent field, local declaration, canonical option constructors.                                       |
-| `if`, `then`, `else`, `not`, `and`, `or`             | Pure control flow, deterministic boolean logic; else associates with nearest eligible construct.          |
-| `match`, `with`, `case`, `default`                   | Algebraic pattern matching and multi-arm plan discriminators/fallbacks.                                   |
+| `var`, `let`, `none`                                 | Persistent field, local declaration, empty place.                                                         |
+| `if`, `then`, `else`, `not`                          | Success/failure control flow and local recovery; else associates with the nearest eligible construct.     |
+| `match`, `with`, `case`, `default`                   | Pattern matching and multi-arm plan discriminators/fallbacks.                                             |
 | `for`, `in`, `while`, `do`, `to`, `by`               | Deterministic traversal/loops and inclusive ranges; in/by also occur in message/delegation forms.         |
 | `scan`                                               | Structured string scanning block (`scan subject with { ... }`) with `subject()` and `pos()`.              |
 | `map`                                                | Tree-backed binary search tree associative container literal (`map { key => val }`).                      |

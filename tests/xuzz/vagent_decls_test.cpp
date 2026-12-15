@@ -343,13 +343,13 @@ TEST(VagentDeclsTest, GapStubsFileUnderStubbedButDesignedOnesDoNot) {
     goal Work() perform
     agent A {
       plan p for Work { emit Done{} }
-      def f(): Opt<Int> { none }
-      def g(): Opt<Int> { none }
+      def f(): Duration { 1s }
+      def g(): Duration { 1s }
     }
   )");
   ASSERT_TRUE(image.has_value());
   if (!image) return;
-  // `none` type-checks for Opt<Int> but has no scalar lowering — the
+  // A Duration literal type-checks but has no scalar lowering — the
   // stub is a gap, so both f and g join the audit. The plan body's
   // emit is a host verb: its head stubs by design (+d.step carries
   // the verbs), and the designed shadow stays out of the audit.

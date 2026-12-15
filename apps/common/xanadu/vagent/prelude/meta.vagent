@@ -44,20 +44,22 @@ capacity Meta {
   // `symbol_named`/`plan_named` split the first `:` only when the
   // qualifier resolves as a module; `code_named` treats its label as
   // opaque (`demo:Forager.f` never becomes `code_named("f")` on `demo`).
-  def module_named(path: Str): Opt<Cell>
-  def symbol_named(owner: Str, name: Str): Opt<Cell>
+  // A lookup with no answer fails rather than returning an empty value.
+  def module_named(path: Str): Cell
+  def symbol_named(owner: Str, name: Str): Cell
   def clauses_of(cell: Cell): List<Cell>
-  def test_of(clause: Cell): Opt<Code<Cell>>
-  def body_of(clause: Cell): Opt<Code<Cell>>
-  def plan_named(qualified: Str): Opt<Cell>
-  def code_named(label: Str): Opt<Code<Cell>>
-  def label_of(cell: Cell): Opt<Str>
+  def test_of(clause: Cell): Code<Cell>
+  def body_of(clause: Cell): Code<Cell>
+  def plan_named(qualified: Str): Cell
+  def code_named(label: Str): Code<Cell>
+  def label_of(cell: Cell): Str
 
   // The reads. `validate` walks the op graph under the bound constants
   // (Linked ceiling, per-op arity table, impure-kind set) that arrive
-  // as data cells in the bind set — never as prelude literals.
-  def validate(cell: Cell): Bool
-  def weight_of(cell: Cell): Opt<Float>
+  // as data cells in the bind set — never as prelude literals. It
+  // succeeds with () on a well-formed graph and fails otherwise.
+  def validate(cell: Cell)
+  def weight_of(cell: Cell): Float // fails when the cell has no weight
   def next_rand(seed: Cell): Int
 
   // The mutation half — every member impure (each writes arena edges).

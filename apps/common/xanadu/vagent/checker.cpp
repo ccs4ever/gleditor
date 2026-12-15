@@ -23,10 +23,6 @@ namespace {
 
 Type named(std::string name) { return {std::move(name), {}}; }
 Type list(Type element) { return {"List", {std::move(element)}}; }
-Type optional(Type element) { return {"Opt", {std::move(element)}}; }
-inline bool isOptType(std::string_view name) noexcept {
-  return name == "Opt" || name == "Option";
-}
 inline bool isLiteralZero(const Expr &expr) noexcept {
   if (expr.kind != ExprKind::Integer) return false;
   auto text = expr.text;
@@ -74,7 +70,7 @@ const Type unit    = named("()");
 const Type bottom  = named("<bottom>");
 const Type unknown = named("<unknown>");
 const Type any     = named("<any>");
-const Type absent  = named("<none>");
+const Type absent  = named("none");
 
 bool snake(std::string_view name) {
   return !name.empty() &&
@@ -98,7 +94,7 @@ bool numeric(const Type &type) {
 // sealed artifact as artifact data.
 bool literalExpressible(const Type &type) {
   return type.name == "Int" || type.name == "Float" || type.name == "Str" ||
-         type.name == "Bool" || type.name == "()";
+         type.name == "()";
 }
 bool sameDeadline(const Expr *left, const Expr *right) {
   if (!left || !right) return left == right;
@@ -156,9 +152,10 @@ bool directWaitPosition(const Expr &expression) {
          expression.kind == ExprKind::AwaitEvent;
 }
 
+// Reading an emptiable place yields its value's type; an empty place
+// fails the read.
 Type read(Type type) {
-  if (isOptType(type.name) && type.arguments.size() == 1)
-    return type.arguments.front();
+  if (isEmptiable(type)) return type.arguments.front();
   return type;
 }
 
@@ -205,6 +202,9 @@ struct Context {
   bool beliefLoop{false};
   bool discard{false};
   std::optional<Type> result;
+  // While a `def` with no declared result is checked, each `return`
+  // records its value type here so the body's result can be inferred.
+  std::vector<Type> *returns{};
   std::size_t depth{};
 };
 struct Function {
@@ -369,6 +369,22 @@ private:
   std::vector<Diagnostic> diagnostics_;
   std::map<const Decl *, bool> pure_;
   std::map<const Decl *, const Decl *> methodOwners_;
+  // A `def` with no `: T` takes its result type from its body. Callers
+  // may reach a method before the declaration walk does, so the method is
+  // checked on demand; `inferring_` names the ones mid-check, which a
+  // recursive call cannot see through.
+  std::map<const Decl *, Type> inferred_;
+  std::set<const Decl *> inferring_;
+  std::set<const Decl *> checkedMethods_;
+  bool infersResult(const Decl &method) const;
+  Type methodResult(const Decl &method, SourceLocation use);
+
+public:
+  const std::map<const Decl *, Type> &inferredResults() const {
+    return inferred_;
+  }
+
+private:
   std::set<std::pair<const Decl *, const Decl *>> checkedGoals_;
   std::set<const Decl *> checkedGoalDeclarations_;
   std::map<const Decl *, std::map<std::string, const Decl *>> capacityCache_;
@@ -722,11 +738,11 @@ bool Checker::compatible(const Type &actual, const Type &expected) const {
   if (actual == bottom || actual == unknown || expected == unknown ||
       actual == any || expected == any)
     return true;
-  if (isOptType(expected.name) && expected.arguments.size() == 1) {
+  // An emptiable place accepts `none` and its value type; a value is
+  // never emptiable, so only a place-to-place copy sees one on the left.
+  if (isEmptiable(expected)) {
     if (actual == absent) return true;
-    if (isOptType(actual.name) && actual.arguments.size() == 1)
-      return compatible(actual.arguments.front(), expected.arguments.front());
-    return compatible(actual, expected.arguments.front());
+    return compatible(read(actual), expected.arguments.front());
   }
   if (isOptType(actual.name) && actual.arguments.size() == 1 &&
       isOptType(expected.name) && expected.arguments.size() == 1) {
@@ -754,15 +770,12 @@ void Checker::expectType(const Type &actual, const Type &expected,
 }
 void Checker::validateType(const Type &type, SourceLocation loc) {
   static const std::set<std::string_view> scalars{
-      "Int",      "Float", "Str",   "Bool",  "()",
-      "Duration", "Time",  "Agent", "Space", "Intention",
-      "Timer",    "Event", "Cell",  "Code",  "MicroVersion"};
+      "Int",   "Float",     "Str",   "()",    "Duration", "Time", "Agent",
+      "Space", "Intention", "Timer", "Event", "Cell",     "Code", "MicroVersion"};
   const auto *decl = global(type.name);
   const bool user =
       decl && (decl->kind == DeclKind::Record || decl->kind == DeclKind::Event);
-  std::size_t arity = type.name == "List" || isOptType(type.name) ? 1U
-                      : type.name == "Map"                        ? 2U
-                                                                  : 0U;
+  std::size_t arity = type.name == "List" ? 1U : type.name == "Map" ? 2U : 0U;
   // §5.2's arity chain: Code maps to 0-or-1 — Code<T> the typed fragment,
   // bare Code the §6.1 wildcard.
   const bool codeArity = type.name == "Code" && type.arguments.size() <= 1;
@@ -784,7 +797,7 @@ Environment Checker::environment(const Decl *owner) const {
   auto cached = ownerEnvironments_.find(owner);
   if (cached == ownerEnvironments_.end()) {
     Environment env{{"self", {named("Agent"), false, 0}},
-                    {"parent", {optional(named("Agent")), false, 0}},
+                    {"parent", {emptiable(named("Agent")), false, 0}},
                     {"inner", {named("Space"), false, 0}},
                     {"outer", {named("Space"), false, 0}}};
     if (owner) {
@@ -795,7 +808,7 @@ Environment Checker::environment(const Decl *owner) const {
       for (const auto &item : owner->members) {
         resolutionWork(item.loc);
         if (item.kind == DeclKind::Field && item.result)
-          env[item.name] = {*item.result, true, 0};
+          env[item.name] = {*placeType(item), true, 0};
       }
     }
     cached = ownerEnvironments_.emplace(owner, std::move(env)).first;
@@ -853,8 +866,8 @@ void Checker::capacityMethods(const Decl &capacity,
 std::optional<Type> Checker::fieldType(const Type &type,
                                        std::string_view name) const {
   if (event(type.name)) {
-    if (name == "source") return optional(named("Agent"));
-    if (name == "space") return optional(named("Space"));
+    if (name == "source") return emptiable(named("Agent"));
+    if (name == "space") return emptiable(named("Space"));
     if (name == "time") return named("Time");
     if (name == "ordinal") return named("Int");
     if (type.name == "GoalAchieved" || type.name == "GoalFailed" ||
@@ -920,7 +933,7 @@ std::optional<Function> Checker::function(const Expr &callee, const Decl *owner,
       resolutionWork(parameter.loc);
       result.parameters.push_back(parameter.type);
     }
-    result.result      = method.result.value_or(unit);
+    result.result      = methodResult(method, callee.loc);
     result.effect      = method.effect;
     result.declaration = &method;
     return result;
@@ -1105,23 +1118,19 @@ std::optional<Function> Checker::function(const Expr &callee, const Decl *owner,
     const auto bodyCode = code(unit);
     if (name == "program" || name == "agent_cell")
       return builtin({}, named("Cell"));
-    if (name == "module_named")
-      return builtin({named("Str")}, optional(named("Cell")));
+    if (name == "module_named") return builtin({named("Str")}, named("Cell"));
     if (name == "symbol_named")
-      return builtin({named("Str"), named("Str")}, optional(named("Cell")));
+      return builtin({named("Str"), named("Str")}, named("Cell"));
     if (name == "clauses_of")
       return builtin({named("Cell")}, list(named("Cell")));
     if (name == "test_of" || name == "body_of")
-      return builtin({named("Cell")}, optional(code(named("Cell"))));
-    if (name == "plan_named")
-      return builtin({named("Str")}, optional(named("Cell")));
+      return builtin({named("Cell")}, code(named("Cell")));
+    if (name == "plan_named") return builtin({named("Str")}, named("Cell"));
     if (name == "code_named")
-      return builtin({named("Str")}, optional(code(named("Cell"))));
-    if (name == "label_of")
-      return builtin({named("Cell")}, optional(named("Str")));
-    if (name == "validate") return builtin({named("Cell")}, named("Bool"));
-    if (name == "weight_of")
-      return builtin({named("Cell")}, optional(named("Float")));
+      return builtin({named("Str")}, code(named("Cell")));
+    if (name == "label_of") return builtin({named("Cell")}, named("Str"));
+    if (name == "validate") return builtin({named("Cell")}, unit);
+    if (name == "weight_of") return builtin({named("Cell")}, named("Float"));
     if (name == "value_of") return builtin({named("Cell")}, any);
     if (name == "next_rand") return builtin({named("Cell")}, named("Int"));
     if (name == "register")
@@ -1681,13 +1690,7 @@ Type Checker::condition(const Expr &expression, Environment &env,
   context.pure        = true;
   context.stageEffect = false;
   context.suspend     = false;
-  auto value          = infer(expression, env, context);
-  if (value.name == "Bool" &&
-      !(expression.kind == ExprKind::Binary && comparison(expression.text)))
-    report(DiagnosticCode::TypeMismatch,
-           "a Bool condition must compare with '== true' or '== false'",
-           expression.loc);
-  return value;
+  return infer(expression, env, context);
 }
 
 void Checker::deadline(const Expr *expression, Environment &env,
@@ -1785,7 +1788,6 @@ bool Checker::staticClosed(const Expr &expression, Environment &env,
   case ExprKind::Float:
   case ExprKind::String:
   case ExprKind::Duration:
-  case ExprKind::Boolean:
   case ExprKind::None:
   case ExprKind::Unit:
     return closed;
@@ -2128,8 +2130,6 @@ Type Checker::infer(const Expr &expression, Environment &env, Context context) {
     return named("Str");
   case ExprKind::Duration:
     return named("Duration");
-  case ExprKind::Boolean:
-    return named("Bool");
   case ExprKind::None:
     return absent;
   case ExprKind::Unit:
@@ -2161,16 +2161,8 @@ Type Checker::infer(const Expr &expression, Environment &env, Context context) {
     }
     if (expression.text == "not") {
       auto local = copyEnvironment(env, expression.loc);
-      auto value =
-          expression.children.empty()
-              ? unknown
-              : infer(*expression.children.front(), local, operand(context));
-      if (value.name == "Bool" &&
-          !(expression.children[0]->kind == ExprKind::Binary &&
-            comparison(expression.children[0]->text)))
-        report(DiagnosticCode::TypeMismatch,
-               "a Bool operand of 'not' must be compared explicitly",
-               expression.loc);
+      if (!expression.children.empty())
+        infer(*expression.children.front(), local, operand(context));
       return unit;
     }
     auto value = child(0, operand(context));
@@ -2255,30 +2247,11 @@ Type Checker::infer(const Expr &expression, Environment &env, Context context) {
           env[name] = binding;
       }
       expectType(right, left, rightExpr.loc);
-      for (const auto *part : {&leftExpr, &rightExpr}) {
-        const auto &value = part == &leftExpr ? left : right;
-        if (value.name == "Bool" &&
-            !(part->kind == ExprKind::Binary && comparison(part->text)))
-          report(DiagnosticCode::TypeMismatch,
-                 "Bool alternatives must compare explicitly", part->loc);
-      }
       return left;
     }
     auto left  = infer(leftExpr, env, operand(context));
     auto right = infer(rightExpr, env, operand(context));
-    if (expression.text == "&") {
-      if (left.name == "Bool" &&
-          !(leftExpr.kind == ExprKind::Binary && comparison(leftExpr.text)))
-        report(DiagnosticCode::TypeMismatch,
-               "Bool conjunction operands must compare explicitly",
-               leftExpr.loc);
-      if (right.name == "Bool" &&
-          !(rightExpr.kind == ExprKind::Binary && comparison(rightExpr.text)))
-        report(DiagnosticCode::TypeMismatch,
-               "Bool conjunction operands must compare explicitly",
-               rightExpr.loc);
-      return right;
-    }
+    if (expression.text == "&") return right;
     if (comparison(expression.text)) {
       if (left.name == "MicroVersion" || right.name == "MicroVersion") {
         expectType(right, left, rightExpr.loc);
@@ -2446,8 +2419,13 @@ Type Checker::infer(const Expr &expression, Environment &env, Context context) {
     auto value  = child(0, rhs);
     if (expression.annotation) {
       validateType(*expression.annotation, expression.loc);
-      expectType(value, *expression.annotation, expression.loc);
-      value = *expression.annotation;
+      if (value == absent) {
+        // `let x: T := none` declares an emptiable local.
+        value = emptiable(*expression.annotation);
+      } else {
+        expectType(value, *expression.annotation, expression.loc);
+        value = *expression.annotation;
+      }
     } else if (value == absent || (value.name == "List" &&
                                    value.arguments == std::vector<Type>{any})) {
       report(DiagnosticCode::TypeMismatch,
@@ -2473,7 +2451,6 @@ Type Checker::infer(const Expr &expression, Environment &env, Context context) {
       case ExprKind::Integer:
       case ExprKind::Float:
       case ExprKind::String:
-      case ExprKind::Boolean:
       case ExprKind::Unit:
         return true;
       case ExprKind::Identifier: {
@@ -2943,7 +2920,10 @@ Type Checker::infer(const Expr &expression, Environment &env, Context context) {
             DiagnosticCode::InvalidPosition,
             "return belongs to a bounded method/answer position",
             expression.loc);
-    if (context.result)
+    if (context.returns)
+      context.returns->push_back(
+          expression.children.empty() ? unit : child(0, operand(context)));
+    else if (context.result)
       expectType(expression.children.empty() ? unit
                                              : child(0, operand(context)),
                  *context.result, expression.loc);
@@ -3052,6 +3032,7 @@ Type Checker::infer(const Expr &expression, Environment &env, Context context) {
     bodyContext.suspend     = false;
     bodyContext.stageEffect = false;
     bodyContext.result      = std::nullopt;
+    bodyContext.returns     = nullptr;
     bodyContext.discard     = false;
     auto result             = infer(*parsed.body, local, bodyContext);
     // A body that can never produce (always fails) types as Code<()>.
@@ -3092,7 +3073,7 @@ Type Checker::infer(const Expr &expression, Environment &env, Context context) {
     require(value == unknown || literalExpressible(value),
             DiagnosticCode::TypeMismatch,
             "'static' result must be a literal-expressible scalar (Int, "
-            "Float, Str, Bool or ()), not " +
+            "Float, Str or ()), not " +
                 typeName(value),
             expression.loc);
     return value;
@@ -3183,7 +3164,39 @@ void Checker::skill(const Decl &decl) {
   }
 }
 
+bool Checker::infersResult(const Decl &method) const {
+  // A capacity signature, a skill's implementation of one, a native or
+  // effect method and a bodiless declaration keep their declared result
+  // (unit when omitted): only an ordinary agent or behavior `def` with a
+  // body takes its result from that body.
+  if (method.result || !method.body || method.native || method.effect)
+    return false;
+  const auto owner = methodOwners_.find(&method);
+  if (owner == methodOwners_.end()) return false;
+  return owner->second->kind == DeclKind::Agent ||
+         owner->second->kind == DeclKind::Behavior;
+}
+
+Type Checker::methodResult(const Decl &method, SourceLocation use) {
+  if (!infersResult(method)) return method.result.value_or(unit);
+  if (const auto found = inferred_.find(&method); found != inferred_.end())
+    return found->second;
+  if (inferring_.contains(&method)) {
+    report(DiagnosticCode::TypeMismatch,
+           "def '" + method.name +
+               "' calls itself; declare its result type with ': T'",
+           use);
+    return unknown;
+  }
+  declaration(method, methodOwners_.at(&method));
+  const auto found = inferred_.find(&method);
+  return found == inferred_.end() ? unknown : found->second;
+}
+
 void Checker::declaration(const Decl &decl, const Decl *owner) {
+  // methodResult() may have checked this method already, for a caller.
+  if (decl.kind == DeclKind::Method && !checkedMethods_.insert(&decl).second)
+    return;
   const bool typeNameDeclaration =
       decl.kind == DeclKind::Event || decl.kind == DeclKind::Record ||
       decl.kind == DeclKind::Capacity || decl.kind == DeclKind::Skill ||
@@ -3273,7 +3286,7 @@ void Checker::declaration(const Decl &decl, const Decl *owner) {
     context.pure = true;
     if (decl.initializer)
       expectType(infer(*decl.initializer, env, context),
-                 decl.result.value_or(unknown), decl.loc);
+                 placeType(decl).value_or(unknown), decl.loc);
     break;
   case DeclKind::Uses:
     for (const auto &name : decl.names) {
@@ -3416,7 +3429,14 @@ void Checker::declaration(const Decl &decl, const Decl *owner) {
     if (decl.body) infer(*decl.body, env, context);
     break;
   case DeclKind::Method:
-  case DeclKind::Answer:
+  case DeclKind::Answer: {
+    std::vector<Type> returns;
+    const bool inferResult =
+        decl.kind == DeclKind::Method && infersResult(decl);
+    if (inferResult) {
+      inferring_.insert(&decl);
+      context.returns = &returns;
+    }
     context.body = decl.kind == DeclKind::Answer ? Body::Answer : Body::Method;
     context.readonly = decl.kind == DeclKind::Answer;
     context.result   = decl.result.value_or(unit);
@@ -3456,9 +3476,34 @@ void Checker::declaration(const Decl &decl, const Decl *owner) {
       if (contract.condition)
         condition(*contract.condition, local, operand(context));
     }
-    if (decl.body)
+    if (inferResult) {
+      // The body's own value and every `return` must agree; a body that
+      // never produces (it only fails or returns) contributes nothing.
+      auto value = infer(*decl.body, env, context);
+      if (value != bottom) returns.push_back(value);
+      std::optional<Type> joined;
+      for (const auto &type : returns) {
+        if (type == bottom) continue;
+        if (!joined || *joined == unknown) {
+          joined = type;
+          continue;
+        }
+        if (compatible(type, *joined)) continue;
+        if (compatible(*joined, type)) {
+          joined = type;
+          continue;
+        }
+        report(DiagnosticCode::TypeMismatch,
+               "def '" + decl.name + "' produces both " + typeName(*joined) +
+                   " and " + typeName(type) + "; declare its result type",
+               decl.loc);
+      }
+      inferring_.erase(&decl);
+      inferred_[&decl] = joined.value_or(unit);
+    } else if (decl.body)
       expectType(infer(*decl.body, env, context), *context.result, decl.loc);
     break;
+  }
   case DeclKind::Lifecycle:
     context.body    = Body::Lifecycle;
     context.discard = true;
@@ -3501,9 +3546,8 @@ std::expected<void, std::vector<Diagnostic>> Checker::run() try {
                                      : program_.imports.front().loc);
   }
   static const std::set<std::string_view> builtinTypes{
-      "Int",   "Float", "Str",   "Bool",      "Duration",
-      "Time",  "Agent", "Space", "Intention", "Timer",
-      "Event", "List",  "Map",   "Opt",       "Code"};
+      "Int",       "Float", "Str",   "Duration", "Time", "Agent", "Space",
+      "Intention", "Timer", "Event", "List",     "Map",  "Code"};
   for (const auto &decl : program_.declarations) {
     require(!builtinTypes.contains(decl.name), DiagnosticCode::DuplicateName,
             "declaration shadows built-in type '" + decl.name + "'", decl.loc);
@@ -3545,15 +3589,24 @@ std::expected<void, std::vector<Diagnostic>> Checker::run() try {
 } // namespace
 
 std::expected<void, std::vector<Diagnostic>>
-check(const Program &program, const FragmentTable &fragments,
-      CheckLimits limits, FragmentInfoMap *infoOut) {
+check(Program &program, const FragmentTable &fragments, CheckLimits limits,
+      FragmentInfoMap *infoOut) {
   Checker checker(program, limits, fragments);
   auto result = checker.run();
   if (result && infoOut) *infoOut = checker.fragmentInfo();
+  // Lowering reads each method's result off the tree, so an inferred
+  // result is written back as if it had been declared.
+  if (result) {
+    const auto &inferred = checker.inferredResults();
+    for (auto &decl : program.declarations)
+      for (auto &member : decl.members)
+        if (const auto found = inferred.find(&member); found != inferred.end())
+          member.result = found->second;
+  }
   return result;
 }
 
-std::expected<void, std::vector<Diagnostic>> check(const Program &program,
+std::expected<void, std::vector<Diagnostic>> check(Program &program,
                                                    CheckLimits limits) {
   // The env-walk fallback: callers that never ran resolve/expand check
   // against an empty table; stamps are not yet consumed either way, and a

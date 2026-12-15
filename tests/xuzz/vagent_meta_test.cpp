@@ -164,7 +164,7 @@ agent MetaUser {
     let p := plan_named("demo:Forager.f")
     let c := code_named("demo:Forager.f")
     let l := label_of(root)
-    let ok := validate(root)
+    validate(root)
     let w := weight_of(root)
     let v := value_of(root)
     let r := next_rand(root)

@@ -54,12 +54,12 @@ TEST(VagentCheckerTest, AllTwentyThreeDesignExamplesCheck) {
   }
 }
 
-TEST(VagentCheckerTest, AllowsOptionalAssignmentsAndReads) {
+TEST(VagentCheckerTest, AllowsEmptiableFieldAssignmentsAndReads) {
   const auto errors = diagnostics(R"(
     event Tick
     goal Work() perform
     agent Worker {
-      var task: Opt<Intention> := none
+      var task: Intention := none
       on Tick {
         task := adopt Work()
         if task then drop task
@@ -112,14 +112,25 @@ TEST(VagentCheckerTest, AwaitBindingsAreAvailableAfterResumption) {
   EXPECT_TRUE(errors.empty()) << describe(errors);
 }
 
-TEST(VagentCheckerTest, RejectsBareBoolConditionsAndBooleanSearchOperands) {
-  rejects(
-      R"(event Tick agent A { var enabled: Bool := true on Tick [enabled] {} })",
-      DiagnosticCode::TypeMismatch);
+TEST(VagentCheckerTest, HasNoBooleanTypeOrLiterals) {
+  // Success and failure are the only truth: a yes-or-no fact is a
+  // nullary predicate, and `true`/`false` are ordinary unknown names.
+  rejects(R"(event Tick agent A { var enabled: Bool := 0 })",
+          DiagnosticCode::UnknownName);
   rejects(R"(event Tick agent A { on Tick { true & () } })",
-          DiagnosticCode::TypeMismatch);
+          DiagnosticCode::UnknownName);
   rejects(R"(event Tick agent A { on Tick { not false } })",
-          DiagnosticCode::TypeMismatch);
+          DiagnosticCode::UnknownName);
+  const auto flag = diagnostics(R"(
+    event Enable
+    event Tick
+    predicate enabled()
+    agent A {
+      on Enable { believe enabled() }
+      on Tick [believes enabled()] {}
+    }
+  )");
+  EXPECT_TRUE(flag.empty()) << describe(flag);
 }
 
 TEST(VagentCheckerTest, RejectsTransitiveImpureConditions) {
@@ -260,6 +271,65 @@ TEST(VagentCheckerTest, ReturnTypesAndPositionsAreChecked) {
           DiagnosticCode::InvalidPosition);
 }
 
+TEST(VagentCheckerTest, DefWithoutResultTypeTakesItFromItsBody) {
+  // The goal-directed `capped`: no `: Int`, no `if`, no `return`.
+  const auto capped = diagnostics(R"(
+    event Set { value: Int }
+    agent Limits {
+      var stored: Int := 0
+      on Set { stored := capped(occurrence.value) }
+      def capped(value: Int) { value > 5 | value }
+    }
+  )");
+  EXPECT_TRUE(capped.empty()) << describe(capped);
+  // Every `return` joins the body's own value.
+  const auto returns = diagnostics(R"(
+    event Set { value: Int }
+    agent Limits {
+      var stored: Int := 0
+      def pick(n: Int) {
+        if n > 3 then return 3
+        n
+      }
+      def note(n: Int) { stored := n }
+      on Set { stored := pick(occurrence.value); note(1) }
+    }
+  )");
+  EXPECT_TRUE(returns.empty()) << describe(returns);
+  // The inferred type is the one a caller sees.
+  rejects(
+      R"(event Set { value: Int } agent A { var s: Str := "" def capped(value: Int) { value > 5 | value } on Set { s := capped(occurrence.value) } })",
+      DiagnosticCode::TypeMismatch);
+  rejects(R"(agent A { def label(n: Int) {
+             if n > 3 then return "big"
+             n
+           } })",
+          DiagnosticCode::TypeMismatch);
+  // A recursive def must say what it produces.
+  rejects(R"(agent A { def count(n: Int) { n > 0 & count(n - 1) | 0 } })",
+          DiagnosticCode::TypeMismatch);
+  const auto declared = diagnostics(
+      R"(agent A { def count(n: Int): Int { n > 0 & count(n - 1) | 0 } })");
+  EXPECT_TRUE(declared.empty()) << describe(declared);
+  // A capacity signature still means what it declares.
+  rejects(
+      R"(capacity Scale { def adjust(n: Int) } skill Broken implements Scale { def adjust(n: Int): Int { n } })",
+      DiagnosticCode::TypeMismatch);
+}
+
+TEST(VagentCheckerTest, InferredResultTypesAreWrittenBackForLowering) {
+  auto program = Parser(R"(
+    agent Limits { def capped(value: Int) { value > 5 | value } }
+  )")
+                     .parseProgram();
+  ASSERT_TRUE(program.has_value());
+  const auto checked = check(*program);
+  ASSERT_TRUE(checked.has_value()) << describe(checked.error());
+  const auto &method = program->declarations.front().members.front();
+  ASSERT_TRUE(method.result.has_value());
+  EXPECT_EQ(method.result->name, "Int");
+}
+
 TEST(VagentCheckerTest,
      CallsCheckArityArgumentTypesAndCapacityImplementations) {
   rejects(
@@ -282,8 +352,44 @@ TEST(VagentCheckerTest, TypeNamesAndNameConventionsAreChecked) {
           DiagnosticCode::InvalidIdentifier);
   rejects(R"(agent A { var value: Missing := 0 })",
           DiagnosticCode::UnknownName);
-  rejects(R"(agent A { var value: Opt<Int, Str> := none })",
+  rejects(R"(agent A { var value: Map<Int> := none })",
           DiagnosticCode::TypeMismatch);
+}
+
+TEST(VagentCheckerTest, HasNoOptTypeOnlyEmptiablePlaces) {
+  // Emptiness belongs to a place declared `:= none`, never to a type or a
+  // value: `Opt` is an ordinary unknown name, a place that starts full
+  // can't be emptied, and results, fields and arguments are always
+  // present.
+  rejects(R"(agent A { var value: Opt<Int> := none })",
+          DiagnosticCode::UnknownName);
+  rejects(R"(event Tick agent A { var count: Int := 0
+                                  on Tick { count := none } })",
+          DiagnosticCode::TypeMismatch);
+  rejects(R"(agent A { def f(): Int { none } })", DiagnosticCode::TypeMismatch);
+  rejects(R"(event Note { text: Str } event Tick
+             agent A { on Tick { emit Note{text: none} } })",
+          DiagnosticCode::TypeMismatch);
+  rejects(R"(event Tick agent A { on Tick { let x := none } })",
+          DiagnosticCode::TypeMismatch);
+  // An emptiable place reads as its value type, and a plan local may be
+  // declared emptiable too.
+  const auto errors = diagnostics(R"(
+    event Tick
+    event Seen { who: Agent }
+    goal Work() perform
+    agent A {
+      var last: Agent := none
+      on Tick { emit Seen{who: last} }
+      on Seen as s { last := s.who }
+      plan work for Work {
+        let next: Int := none
+        next := 2
+        next > 1
+      }
+    }
+  )");
+  EXPECT_TRUE(errors.empty()) << describe(errors);
 }
 
 TEST(VagentCheckerTest, RejectsDuplicateNamesAndNonLeadingPredicateKeys) {
@@ -364,12 +470,10 @@ TEST(VagentCheckerTest, GoalKindsRequireTheirDeclaredConditions) {
           DiagnosticCode::InvalidDeclaration);
 }
 
-TEST(VagentCheckerTest, NominalRecordsAndBooleansHaveNoInventedOrdering) {
+TEST(VagentCheckerTest, NominalRecordsHaveNoInventedOrdering) {
   rejects(R"(record Point { x: Int } event Tick agent A {
     on Tick { if Point{x: 1} < Point{x: 2} then () }
   })",
-          DiagnosticCode::TypeMismatch);
-  rejects(R"(event Tick agent A { on Tick { if true < false then () } })",
           DiagnosticCode::TypeMismatch);
   const auto errors = diagnostics(R"(event Tick agent A {
     on Tick { if "a" < "b" then () }
@@ -380,7 +484,7 @@ TEST(VagentCheckerTest, NominalRecordsAndBooleansHaveNoInventedOrdering) {
 TEST(VagentCheckerTest, BuiltinTypeNamesCannotBeShadowed) {
   rejects(R"(record Int { value: Str })", DiagnosticCode::DuplicateName);
   rejects(R"(agent Agent {})", DiagnosticCode::DuplicateName);
-  rejects(R"(record Opt { value: Int })", DiagnosticCode::DuplicateName);
+  rejects(R"(record Map { value: Int })", DiagnosticCode::DuplicateName);
 }
 
 TEST(VagentCheckerTest, InheritedCapacitySignaturesMustAgree) {
@@ -785,7 +889,7 @@ TEST(VagentCheckerTest, PublicAstDeclarationAndTypeNestingHaveLimits) {
   ASSERT_TRUE(typed.has_value());
   Type *type = &*typed->declarations.front().members.front().result;
   for (int i = 0; i < 300; ++i) {
-    type->name = "Opt";
+    type->name = "List";
     type->arguments.emplace_back();
     type = &type->arguments.back();
   }
@@ -872,7 +976,7 @@ TEST(VagentCheckerTest, RepeatedInheritedSignatureComparisonsDebitTypeWeight) {
   std::string parameters;
   for (int i = 0; i < 80; ++i) {
     if (i != 0) parameters += ", ";
-    parameters += "p" + std::to_string(i) + ": Opt<[Int]>";
+    parameters += "p" + std::to_string(i) + ": [[Int]]";
   }
   std::string source = "capacity C0 { def value(" + parameters +
                        "): Int } capacity Other { def value(" + parameters +
@@ -972,7 +1076,7 @@ TEST(VagentCheckerTest, CellsPathsReportEmbeddedSyntaxAndUnsupportedForms) {
 
 // ---- §5.5 'static' staged evaluation ------------------------------------
 
-std::vector<Diagnostic> diagnostics(const Program &program,
+std::vector<Diagnostic> diagnostics(Program &program,
                                     const FragmentTable &fragments) {
   auto result = check(program, fragments);
   return result ? std::vector<Diagnostic>{} : std::move(result.error());

@@ -1411,8 +1411,6 @@ ExprPtr Parser::primary() {
     result->children.push_back(std::move(body));
     return finish(std::move(result));
   }
-  if (acceptWord("true") || acceptWord("false"))
-    return make(ExprKind::Boolean, token.loc, token.text);
   if (acceptWord("none")) return make(ExprKind::None, token.loc);
   if (acceptWord("if")) {
     auto result = make(ExprKind::If, token.loc);

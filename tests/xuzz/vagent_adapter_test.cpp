@@ -97,7 +97,7 @@ struct AdapterHarness {
 TEST(VagentAdapterTest, NotedPidResolvesBackToItsMember) {
   AdapterHarness h;
   const auto image = h.lower("module demo\nevent Boot\nagent A {\n"
-                             "  var child: Opt<Agent> := none\n"
+                             "  var child: Agent := none\n"
                              "  on Boot { child := spawn A() }\n"
                              "}");
   ASSERT_TRUE(image);
@@ -132,7 +132,7 @@ TEST(VagentAdapterTest, ActorDownBecomesChildDownAndFailsTheWait) {
               "question stock(item: Str): Str\n"
               "goal Work() perform\n"
               "agent A {\n"
-              "  var child: Opt<Agent> := none\n"
+              "  var child: Agent := none\n"
               "  on Boot { child := spawn A(); adopt Work() }\n"
               "  on ChildDown { emit Down{} }\n"
               "  plan w for Work { let r := ask child.stock(\"oil\") within "
@@ -199,7 +199,7 @@ TEST(VagentAdapterTest, CommittedTurnDrainsTheOutbox) {
 TEST(VagentAdapterTest, UnroutableTargetFaultsTheSender) {
   AdapterHarness h;
   const auto image = h.lower("module demo\nevent Ping\nagent A {\n"
-                             "  var target: Opt<Agent> := none\n"
+                             "  var target: Agent := none\n"
                              "  on Initialize { emit Ping{} for target }\n"
                              "}");
   ASSERT_TRUE(image);
@@ -271,7 +271,7 @@ TEST(VagentAdapterTest, SpawnRefusedFailsTheMemberAndItsDeliveries) {
   const auto image =
       h.lower("module demo\nevent Boot\nevent Wave\n"
               "agent A {\n"
-              "  var child: Opt<Agent> := none\n"
+              "  var child: Agent := none\n"
               "  on Boot { child := spawn A() in inner; emit Wave{} in "
               "inner for child }\n"
               "}");
@@ -292,7 +292,7 @@ TEST(VagentAdapterTest, MemberReboundUpdatesStaleReferences) {
   AdapterHarness h;
   const auto image = h.lower("module demo\nevent Boot\n"
                              "agent A {\n"
-                             "  var child: Opt<Agent> := none\n"
+                             "  var child: Agent := none\n"
                              "  on Boot { child := spawn A() }\n"
                              "}");
   ASSERT_TRUE(image);
@@ -303,8 +303,8 @@ TEST(VagentAdapterTest, MemberReboundUpdatesStaleReferences) {
   ASSERT_TRUE(member);
   // The adapter's replacement reference for the migrated member —
   // same +d.name, fresh cell — rebinds the var still holding the
-  // stale one, then Moved dispatches. (Opt vars that merely copied
-  // the binding keep their opt node; only direct member refs rebind.)
+  // stale one, then Moved dispatches. (Vars that merely copied
+  // the binding keep their own node; only direct member refs rebind.)
   const auto replacement = arena.makeCell();
   zigzag::expectWritten(arena.link(replacement, core.dims().name,
                                    DimVector::POS, arena.makeCell("A")));
@@ -516,8 +516,8 @@ TEST(VagentAdapterTest, SpawnOutcomeNotesGrantAndFailsRefusal) {
   const auto image =
       h.lower("module demo\nevent Boot\n"
               "agent A {\n"
-              "  var child: Opt<Agent> := none\n"
-              "  var spare: Opt<Agent> := none\n"
+              "  var child: Agent := none\n"
+              "  var spare: Agent := none\n"
               "  on Boot { child := spawn A(); spare := spawn A() }\n"
               "}");
   ASSERT_TRUE(image);
@@ -561,7 +561,7 @@ TEST(VagentAdapterTest, SpawnStagesTheWireRequestThroughTheSender) {
   AdapterHarness h;
   const auto image = h.lower("module demo\nevent Boot\n"
                              "agent A {\n"
-                             "  var child: Opt<Agent> := none\n"
+                             "  var child: Agent := none\n"
                              "  on Boot { child := spawn A() }\n"
                              "}");
   ASSERT_TRUE(image);
@@ -612,7 +612,7 @@ TEST(VagentAdapterTest, RemoteSpawnGrantsThroughTheMeshRuntime) {
   AdapterHarness h;
   const auto image = h.lower("module demo\nevent Boot\n"
                              "agent A {\n"
-                             "  var child: Opt<Agent> := none\n"
+                             "  var child: Agent := none\n"
                              "  on Boot { child := spawn A() }\n"
                              "}");
   ASSERT_TRUE(image);
@@ -702,7 +702,7 @@ TEST(VagentAdapterTest, RemoteSpawnRefusedFailsTheMember) {
   AdapterHarness h;
   const auto image = h.lower("module demo\nevent Boot\n"
                              "agent A {\n"
-                             "  var child: Opt<Agent> := none\n"
+                             "  var child: Agent := none\n"
                              "  on Boot { child := spawn A() }\n"
                              "}");
   ASSERT_TRUE(image);
@@ -763,7 +763,7 @@ TEST(VagentAdapterTest, MemberStoppingRaisesOnceAndDestroysTheMember) {
   AdapterHarness h;
   const auto image = h.lower("module demo\nevent Boot\n"
                              "agent A {\n"
-                             "  var child: Opt<Agent> := none\n"
+                             "  var child: Agent := none\n"
                              "  on Boot { child := spawn A() }\n"
                              "}");
   ASSERT_TRUE(image);
@@ -800,7 +800,7 @@ TEST(VagentAdapterTest, NextDeadlineIsTheEarliestParkedAwait) {
               "question stock(item: Str): Str\n"
               "goal Work() perform\n"
               "agent A {\n"
-              "  var child: Opt<Agent> := none\n"
+              "  var child: Agent := none\n"
               "  on Boot { child := spawn A(); adopt Work() }\n"
               "  plan w for Work { let r := ask child.stock(\"oil\") within "
               "9s else cause; emit Lost{} }\n"
@@ -840,7 +840,7 @@ TEST(VagentAdapterTest, SpawnSendFailureFailsTheMember) {
   AdapterHarness h;
   const auto image = h.lower("module demo\nevent Boot\n"
                              "agent A {\n"
-                             "  var child: Opt<Agent> := none\n"
+                             "  var child: Agent := none\n"
                              "  on Boot { child := spawn A() }\n"
                              "}");
   ASSERT_TRUE(image);
@@ -1041,7 +1041,7 @@ TEST(VagentAdapterTest, RemoteMemberSendRidesTheWireOnce) {
       h.lower("module demo\nevent Boot\nevent Tick\n"
               "event Ping { x: Int, note: Str }\n"
               "agent A {\n"
-              "  var peer: Opt<Agent> := none\n"
+              "  var peer: Agent := none\n"
               "  on Boot { peer := spawn A() }\n"
               "  on Tick { emit Ping{x: 1, note: \"hi\"} for peer }\n"
               "}");
@@ -1094,7 +1094,7 @@ TEST(VagentAdapterTest, MissingTransportFaultsTheRemoteSender) {
   AdapterHarness h;
   const auto image = h.lower("module demo\nevent Boot\nevent Tick\nevent Ping\n"
                              "agent A {\n"
-                             "  var peer: Opt<Agent> := none\n"
+                             "  var peer: Agent := none\n"
                              "  on Boot { peer := spawn A() }\n"
                              "  on Tick { emit Ping{} for peer }\n"
                              "}");
@@ -1120,7 +1120,7 @@ TEST(VagentAdapterTest, VerbStopOnARemoteChildSendsThePerformative) {
   AdapterHarness h;
   const auto image = h.lower("module demo\nevent Boot\nevent Tick\n"
                              "agent A {\n"
-                             "  var child: Opt<Agent> := none\n"
+                             "  var child: Agent := none\n"
                              "  on Boot { child := spawn A() }\n"
                              "  on Tick { stop child }\n"
                              "}");
@@ -1239,7 +1239,7 @@ TEST(VagentAdapterTest, WireChildStoppingCollapsesTheTrailingDown) {
   AdapterHarness h;
   const auto image = h.lower("module demo\nevent Boot\n"
                              "agent A {\n"
-                             "  var child: Opt<Agent> := none\n"
+                             "  var child: Agent := none\n"
                              "  on Boot { child := spawn A() }\n"
                              "}");
   ASSERT_TRUE(image);
@@ -1284,7 +1284,7 @@ TEST(VagentAdapterTest, ActorDownUnreachableIsLossNotStopping) {
   AdapterHarness h;
   const auto image = h.lower("module demo\nevent Boot\n"
                              "agent A {\n"
-                             "  var child: Opt<Agent> := none\n"
+                             "  var child: Agent := none\n"
                              "  on Boot { child := spawn A() }\n"
                              "}");
   ASSERT_TRUE(image);
@@ -1318,7 +1318,7 @@ TEST(VagentAdapterTest, OrderlyActorDownReasonsTakeTheStoppingArm) {
   AdapterHarness h;
   const auto image = h.lower("module demo\nevent Boot\n"
                              "agent A {\n"
-                             "  var child: Opt<Agent> := none\n"
+                             "  var child: Agent := none\n"
                              "  on Boot { child := spawn A() }\n"
                              "}");
   ASSERT_TRUE(image);
@@ -1363,7 +1363,7 @@ TEST(VagentAdapterTest, MigrationGenesisWiresMovedToParentAndChild) {
   AdapterHarness h;
   const auto image = h.lower("module demo\nevent Boot\n"
                              "agent A {\n"
-                             "  var child: Opt<Agent> := none\n"
+                             "  var child: Agent := none\n"
                              "  on Boot { child := spawn A() }\n"
                              "}");
   ASSERT_TRUE(image);
@@ -1604,7 +1604,7 @@ TEST(VagentAdapterTest, WireOutcomeReadiesTheParkedAchieve) {
                              "goal Outer() perform\n"
                              "goal Deliver() perform\n"
                              "agent A {\n"
-                             "  var peer: Opt<Agent> := none\n"
+                             "  var peer: Agent := none\n"
                              "  on Tick { adopt Outer() }\n"
                              "  plan o for Outer { achieve Deliver() by peer "
                              "within 9s; emit Done{} }\n"
@@ -1665,7 +1665,7 @@ TEST(VagentAdapterTest, WireOutcomeFailureFaultsTheParkedAchieve) {
                              "goal Outer() perform\n"
                              "goal Deliver() perform\n"
                              "agent A {\n"
-                             "  var peer: Opt<Agent> := none\n"
+                             "  var peer: Agent := none\n"
                              "  on Tick { adopt Outer() }\n"
                              "  plan o for Outer { achieve Deliver() by peer "
                              "within 9s;\n"
@@ -1871,7 +1871,7 @@ TEST(VagentAdapterTest, TwoRuntimesDelegateAcrossTheWire) {
                    "goal Outer() perform\n"
                    "goal Deliver() perform\n"
                    "agent A {\n"
-                   "  var peer: Opt<Agent> := none\n"
+                   "  var peer: Agent := none\n"
                    "  on Tick { adopt Outer() }\n"
                    "  plan o for Outer { achieve Deliver() by peer "
                    "within 9s; emit Done{} }\n"
@@ -2145,7 +2145,7 @@ TEST(VagentAdapterTest, DelegatedDeadlineStagesTheCancelWire) {
                              "goal Outer() perform\n"
                              "goal Deliver() perform\n"
                              "agent A {\n"
-                             "  var peer: Opt<Agent> := none\n"
+                             "  var peer: Agent := none\n"
                              "  on Tick { adopt Outer() }\n"
                              "  plan o for Outer { achieve Deliver() by peer "
                              "within 2s }\n"

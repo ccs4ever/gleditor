@@ -18,15 +18,16 @@ std::vector<TokenKind> kinds(const std::vector<Token> &tokens) {
 }
 
 TEST(VagentLexerTest, ReservedAndContextualWordsStayDistinct) {
-  auto result = Lexer("agent emit by within true false none as holds module "
+  // `true` and `false` are ordinary names: vagent has no Boolean literals.
+  auto result = Lexer("agent emit by within none true false as holds module "
                       "parent outer occurrence preempts requires priority")
                     .tokenize();
   ASSERT_TRUE(result) << result.error().detail;
   ASSERT_EQ(result->size(), 17U);
-  for (std::size_t i = 0; i < 7; ++i) {
+  for (std::size_t i = 0; i < 5; ++i) {
     EXPECT_EQ((*result)[i].kind, TokenKind::Keyword) << (*result)[i].text;
   }
-  for (std::size_t i = 7; i + 1 < result->size(); ++i) {
+  for (std::size_t i = 5; i + 1 < result->size(); ++i) {
     EXPECT_EQ((*result)[i].kind, TokenKind::Identifier) << (*result)[i].text;
   }
   EXPECT_EQ(result->back().kind, TokenKind::EndOfFile);

@@ -261,7 +261,7 @@ TEST(VagentSelectTest, WhereGuardsSkipFailingClauses) {
   SelectorFixture f;
   f.setup("module demo\ngoal Work() perform\n"
           "agent A {\n"
-          "  plan slow for Work where true == false { }\n"
+          "  plan slow for Work where fail { }\n"
           "  plan fast for Work { }\n"
           "}");
   ASSERT_TRUE(f.meta);
@@ -421,7 +421,7 @@ TEST(VagentExecutorTest, OnHandlerGuardEvaluatesBeforeTheBody) {
   VagentExecutor exec;
   // The [guard] is a real filter now — before this, dispatch ran every
   // clause's body unconditionally. `emit` makes the selection visible:
-  // const-false's handler stages nothing, const-true's does.
+  // the failing guard's handler stages nothing, the succeeding one's does.
   const auto image =
       h.lower("module demo\nevent Tick\nevent Fired\nevent Nope\n"
               "agent A {\n"
@@ -443,7 +443,7 @@ TEST(VagentExecutorTest, OnHandlerGuardArityBindsFromTheDeliveredPayload) {
   ExecutorHarness h;
   VagentExecutor exec;
   // A param'd event's clause declares the event's fields as its guard
-  // head's params — `where true` on Ping is arity 1, not arity 0. A
+  // head's params — `where ()` on Ping is arity 1, not arity 0. A
   // name-only percept can't satisfy the contract, so dispatch reads
   // the arity refusal as a falsy guard and skips the clause; the
   // delivered record supplies `n` by name and the handler fires.
@@ -838,7 +838,7 @@ TEST(VagentExecutorTest, FaultBackoffRetriesThenDropWhenCancels) {
     return std::nullopt;
   }};
   const auto image = h.lower("module demo\nevent Tick\n"
-                             "goal Work() perform { drop when true == true }\n"
+                             "goal Work() perform { drop when () }\n"
                              "goal Missing() perform\n"
                              "agent A {\n"
                              "  on Tick { adopt Work() }\n"
@@ -869,7 +869,7 @@ TEST(VagentExecutorTest, FaultBackoffRetriesThenDropWhenCancels) {
   ASSERT_TRUE(exec(h.execution(), h.ctx));
   EXPECT_EQ(field("faults"), 2);
 
-  // Turn 3 — at the cap the goal's `drop when true` is the
+  // Turn 3 — at the cap the goal's `drop when ()` is the
   // reconsideration boundary: the intention drops off the rank.
   ASSERT_TRUE(exec(h.execution(), h.ctx));
   EXPECT_TRUE(zigzag::rankAfter(arena, image->agentCell, iDim).empty());
@@ -1036,7 +1036,7 @@ TEST(VagentExecutorTest, BoundAdoptAndDropTaskRoundTripTheHandle) {
               "event Grant\n"
               "goal Work() perform\n"
               "agent A {\n"
-              "  var task: Opt<Intention> := none\n"
+              "  var task: Intention := none\n"
               "  on Start { task := adopt Work() }\n"
               "  on Cancel { drop task; emit Done{} }\n"
               "  plan w for Work { await Grant as g within 9s }\n"
@@ -1076,7 +1076,7 @@ TEST(VagentExecutorTest, SpawnMintsTheChildAndRouteResolvesIt) {
   VagentExecutor exec;
   const auto image = h.lower("module demo\nevent Boot\nevent Ping\nevent Pong\n"
                              "agent A {\n"
-                             "  var child: Opt<Agent> := none\n"
+                             "  var child: Agent := none\n"
                              "  on Boot { child := spawn A() in inner;\n"
                              "            emit Ping{} for child;\n"
                              "            emit Pong{} in inner }\n"
@@ -1155,7 +1155,7 @@ TEST(VagentExecutorTest, SpawnedMemberRunsItsOwnTurnOnItsSequence) {
   VagentExecutor exec;
   const auto image = h.lower("module demo\nevent Boot\nevent Ping\nevent Done\n"
                              "agent A {\n"
-                             "  var child: Opt<Agent> := none\n"
+                             "  var child: Agent := none\n"
                              "  on Boot { child := spawn A() in inner;\n"
                              "            emit Ping{} for child }\n"
                              "  on Ping { emit Done{} }\n"
@@ -1667,7 +1667,7 @@ TEST(VagentExecutorTest, GoalDroppedRaiseDispatchesTheHandlerNextTurn) {
               "event Grant\nevent Down\n"
               "goal Work() perform\n"
               "agent A {\n"
-              "  var task: Opt<Intention> := none\n"
+              "  var task: Intention := none\n"
               "  on Start { task := adopt Work() }\n"
               "  on Cancel { drop task; emit Done{} }\n"
               "  on GoalDropped [occurrence.goal == \"Work\"] { emit "
@@ -2043,16 +2043,16 @@ TEST(VagentExecutorTest, AdoptArgsBindPositionallyIntoTheWhereGuard) {
   EXPECT_EQ(arena.outstandingMarks(), 0u);
 }
 
-TEST(VagentExecutorTest, UnlowerableBooleanConditionsRefuseNotStub) {
+TEST(VagentExecutorTest, UnlowerableConditionsRefuseNotStub) {
   ExecutorHarness h;
   // `u` is bound by nothing — the scalar remainder has no meaning
-  // for it and must refuse rather than stub `true`.
+  // for it and must refuse rather than stub a vacuous success.
   EXPECT_FALSE(
       h.lower("module demo\npredicate level(value: Int)\n"
               "goal Enough() maintain { holds believes level(?v) from self & "
               "u >= 1 }\n"
               "agent A { plan fix for Enough { believe level(9) } }"));
-  // A `where` guard is the same Boolean test position — a belief
+  // A `where` guard is the same test position — a belief
   // query there refuses instead of silently passing selection.
   EXPECT_FALSE(h.lower("module demo\nevent Tick\npredicate p(value: Int)\n"
                        "goal Work() achieve { succeed when 1 == 1 }\n"
@@ -2219,7 +2219,7 @@ TEST(VagentExecutorTest, SpawnSeedsParentLineageAndKinAcceptDelegation) {
               "goal Deliver() perform\n"
               "goal Outer() perform\n"
               "agent A {\n"
-              "  var child: Opt<Agent> := none\n"
+              "  var child: Agent := none\n"
               "  on Boot { child := spawn A(); adopt Outer() }\n"
               "  plan d for Deliver { emit ChildDone{} }\n"
               "  plan o for Outer { achieve Deliver() by child within 9s;\n"
@@ -2295,7 +2295,7 @@ TEST(VagentExecutorTest, DelegatedAchieveRefusedByNonKinRunsTheElse) {
                              "goal Work() perform\n"
                              "goal Outer() perform\n"
                              "agent A {\n"
-                             "  var stranger: Opt<Agent> := none\n"
+                             "  var stranger: Agent := none\n"
                              "  on Tick { adopt Outer() }\n"
                              "  plan w for Work { }\n"
                              "  plan o for Outer { achieve Work() by stranger "
@@ -2383,8 +2383,8 @@ TEST(VagentExecutorTest, StopTargetsOnlySelfOrSpawnedChildren) {
   const auto image =
       h.lower("module demo\nevent Boot\nevent Tock\nevent Done\n"
               "agent A {\n"
-              "  var child: Opt<Agent> := none\n"
-              "  var stranger: Opt<Agent> := none\n"
+              "  var child: Agent := none\n"
+              "  var stranger: Agent := none\n"
               "  on Boot { child := spawn A(); stop child; emit Done{} }\n"
               "  on Tock { stop stranger }\n"
               "}");
@@ -3515,7 +3515,7 @@ TEST(VagentExecutorTest, StopChildAnnouncesChildStoppingToTheParent) {
   const auto image =
       h.lower("module demo\nevent Boot\nevent Down\n"
               "agent A {\n"
-              "  var child: Opt<Agent> := none\n"
+              "  var child: Agent := none\n"
               "  on Boot { child := spawn A(); stop child }\n"
               "  on ChildStopping [occurrence.cause == \"stop\"] { emit "
               "Down{} }\n"
@@ -3542,7 +3542,7 @@ TEST(VagentExecutorTest, UnroutableTargetRaisesDeliveryFailedOnTheSender) {
   const auto image =
       h.lower("module demo\nevent Boot\nevent Note\nevent Down\n"
               "agent A {\n"
-              "  var target: Opt<Agent> := none\n"
+              "  var target: Agent := none\n"
               "  on Boot { emit Note{} for target }\n"
               "  on DeliveryFailed [occurrence.kind == \"emit\"] { emit "
               "Down{} }\n"
@@ -3583,7 +3583,7 @@ TEST(VagentExecutorTest, DownOnChildRaisesChildDownAndFailsItsWaits) {
               "question stock(item: Str): Str\n"
               "goal Work() perform\n"
               "agent A {\n"
-              "  var child: Opt<Agent> := none\n"
+              "  var child: Agent := none\n"
               "  on Boot { child := spawn A(); adopt Work() }\n"
               "  on ChildDown { emit Down{} }\n"
               "  plan w for Work { let r := ask child.stock(\"oil\") within "
@@ -3649,7 +3649,7 @@ TEST(VagentExecutorTest, OrderlyStopSuppressesTheTrailingActorDown) {
   const auto image =
       h.lower("module demo\nevent Boot\nevent Note\nevent Note2\n"
               "agent A {\n"
-              "  var child: Opt<Agent> := none\n"
+              "  var child: Agent := none\n"
               "  on Boot { child := spawn A(); stop child }\n"
               "  on ChildStopping { emit Note{} }\n"
               "  on ChildDown { emit Note2{} }\n"
@@ -3688,7 +3688,7 @@ TEST(VagentExecutorTest, OrderlyStopFailsWaitsParkedOnTheChild) {
               "question stock(item: Str): Str\n"
               "goal Work() perform\n"
               "agent A {\n"
-              "  var child: Opt<Agent> := none\n"
+              "  var child: Agent := none\n"
               "  on Boot { child := spawn A(); adopt Work() }\n"
               "  on Go { stop child }\n"
               "  on ChildStopping { emit Note{} }\n"
@@ -3748,7 +3748,7 @@ TEST(VagentExecutorTest, AdapterSideStopCauseRaisesChildStoppingAndFailsWaits) {
               "question stock(item: Str): Str\n"
               "goal Work() perform\n"
               "agent A {\n"
-              "  var child: Opt<Agent> := none\n"
+              "  var child: Agent := none\n"
               "  on Boot { child := spawn A(); adopt Work() }\n"
               "  on ChildStopping [occurrence.cause == \"lease\"] { emit "
               "Note{} }\n"
@@ -3806,7 +3806,7 @@ TEST(VagentExecutorTest,
       h.lower("module demo\nevent Boot\nevent Note\nevent "
               "Refused\nevent Lost\n"
               "agent A {\n"
-              "  var child: Opt<Agent> := none\n"
+              "  var child: Agent := none\n"
               "  on Boot { child := spawn A(); emit Note{} for child }\n"
               "  on SpawnFailed { emit Refused{} }\n"
               "  on DeliveryFailed [occurrence.cause == "
@@ -3850,7 +3850,7 @@ TEST(VagentExecutorTest, MovedRebindsStalePeerRefsAndRaisesMoved) {
   VagentExecutor exec;
   const auto image = h.lower("module demo\nevent Boot\nevent Note\n"
                              "agent A {\n"
-                             "  var child: Opt<Agent> := none\n"
+                             "  var child: Agent := none\n"
                              "  on Boot { child := spawn A() }\n"
                              "  on Moved { emit Note{} }\n"
                              "}");
