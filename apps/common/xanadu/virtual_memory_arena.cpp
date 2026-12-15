@@ -5,7 +5,9 @@
 #include <utility>
 
 #ifdef _WIN32
+#ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
+#endif
 #include <windows.h>
 #else
 #include <sys/mman.h>
@@ -97,6 +99,8 @@ bool VirtualMemoryArena::mapFileFixed(void *const targetAddr, const int fd,
   // Windows MapViewOfFileEx requires matching allocation granularity.
   // When MAP_FIXED isn't supported, caller falls back to commitAnonymous +
   // read.
+  static_cast<void>(fileOffset);
+  static_cast<void>(writable);
   return false;
 #else
   const int prot     = writable ? (PROT_READ | PROT_WRITE) : PROT_READ;

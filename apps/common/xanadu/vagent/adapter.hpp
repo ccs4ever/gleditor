@@ -238,7 +238,15 @@ public:
 
 private:
   VagentExecutor executor_;
-  std::map<std::string, NativeBody> natives_;
+  // The function behind a struct rather than as the map's value type
+  // itself: libc++ otherwise brings std::expected's comparison operators
+  // into every comparison of the map's iterators, through argument-dependent
+  // lookup on the function's result type, and then rejects the comparison
+  // as depending on itself.
+  struct BoundNative {
+    NativeBody body;
+  };
+  std::map<std::string, BoundNative> natives_;
   SpawnSender spawnSender_;
   SendSender sendSender_;
 };

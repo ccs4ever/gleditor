@@ -3,6 +3,7 @@
  * @brief Implementation of Vortex Standard Library in Vortex.
  */
 #include "common/xanadu/vortex/vortex_stdlib.hpp"
+#include "gleditor/stdlib_compat.hpp"
 
 #include <algorithm>
 #include <bit>
@@ -31,7 +32,7 @@ namespace {
 std::optional<CellRef> chainCells(ArenaManifold &arena,
                                   const std::vector<CellRef> &cells,
                                   const DimRef dim) {
-  for (const auto [from, to] : cells | std::views::adjacent<2>) {
+  for (const auto [from, to] : cells | gleditor::compat::views::pairwise) {
     zigzag::expectWritten(arena.link(from, dim, DimVector::POS, to));
   }
   return cells.empty() ? std::nullopt : std::optional<CellRef>{cells.front()};
@@ -1241,8 +1242,8 @@ std::optional<CellValue> VortexStdLib::popBack(CellRef head,
   const DimRef linkDim = listDim(dim);
   // The last pair of the list is (the new tail, the cell popped). A list of
   // one has no pair, and popping it leaves the head where it is.
-  const auto lastPair =
-      lastOf(rank(core_.arena(), head, linkDim) | std::views::adjacent<2>);
+  const auto lastPair = lastOf(rank(core_.arena(), head, linkDim) |
+                               gleditor::compat::views::pairwise);
   if (!lastPair) {
     return core_.render(head).value();
   }

@@ -9,12 +9,64 @@
 #include <utility>
 
 #ifdef _WIN32
-#include <io.h> // _commit
+#include <io.h> // _commit, _get_osfhandle
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
 #endif
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#endif
+
+#include <cstddef>
+#include <cstdint>
+#include <limits>
 
 namespace xanadu {
 
 namespace {
+
+// pread and pwrite: reads and writes at a stated offset, which leave the
+// descriptor's own offset alone for anybody else using it. MinGW has
+// neither; ReadFile and WriteFile given the offset in an OVERLAPPED do the
+// same thing on Windows.
+std::ptrdiff_t readAt(int fd, void *buffer, std::size_t size,
+                      std::uint64_t offset) {
+#ifdef _WIN32
+  OVERLAPPED at{};
+  at.Offset     = static_cast<DWORD>(offset);
+  at.OffsetHigh = static_cast<DWORD>(offset >> 32);
+  DWORD done{};
+  const auto chunk = static_cast<DWORD>(
+      std::min<std::size_t>(size, std::numeric_limits<DWORD>::max()));
+  if (!::ReadFile(reinterpret_cast<HANDLE>(::_get_osfhandle(fd)), buffer, chunk,
+                  &done, &at))
+    return ::GetLastError() == ERROR_HANDLE_EOF ? 0 : -1;
+  return static_cast<std::ptrdiff_t>(done);
+#else
+  return ::pread(fd, buffer, size, static_cast<off_t>(offset));
+#endif
+}
+
+std::ptrdiff_t writeAt(int fd, const void *buffer, std::size_t size,
+                       std::uint64_t offset) {
+#ifdef _WIN32
+  OVERLAPPED at{};
+  at.Offset     = static_cast<DWORD>(offset);
+  at.OffsetHigh = static_cast<DWORD>(offset >> 32);
+  DWORD done{};
+  const auto chunk = static_cast<DWORD>(
+      std::min<std::size_t>(size, std::numeric_limits<DWORD>::max()));
+  if (!::WriteFile(reinterpret_cast<HANDLE>(::_get_osfhandle(fd)), buffer,
+                   chunk, &done, &at))
+    return -1;
+  return static_cast<std::ptrdiff_t>(done);
+#else
+  return ::pwrite(fd, buffer, size, static_cast<off_t>(offset));
+#endif
+}
+
 constexpr std::size_t defaultPrimediaReservation =
     512UZ * 1024 * 1024; // 512 MB
 
@@ -262,8 +314,8 @@ bool SegmentedPrimediaSpool::openActiveSegment(
     }
     std::size_t got = 0;
     while (got < have) {
-      const auto n = ::pread(*activeFd, arena.base() + activeStart + got,
-                             have - got, static_cast<off_t>(got));
+      const auto n =
+          readAt(*activeFd, arena.base() + activeStart + got, have - got, got);
       if (n <= 0) {
         ::close(*activeFd);
         activeFd.reset();
@@ -299,8 +351,8 @@ bool SegmentedPrimediaSpool::refreshActiveSegment() {
   std::size_t got = 0;
   while (got < newBytes) {
     const auto n =
-        ::pread(*activeFd, arena.base() + activeStart + currentLoaded + got,
-                newBytes - got, static_cast<off_t>(currentLoaded + got));
+        readAt(*activeFd, arena.base() + activeStart + currentLoaded + got,
+               newBytes - got, currentLoaded + got);
     if (n <= 0) {
       break;
     }
@@ -354,8 +406,8 @@ bool SegmentedPrimediaSpool::flush() {
   }
   while (flushedBytes < published) {
     const auto pending = static_cast<std::size_t>(published - flushedBytes);
-    const auto n = ::pwrite(*activeFd, arena.base() + flushedBytes, pending,
-                            static_cast<off_t>(flushedBytes - activeStart));
+    const auto n = writeAt(*activeFd, arena.base() + flushedBytes, pending,
+                           flushedBytes - activeStart);
     if (n <= 0) {
       return false;
     }
