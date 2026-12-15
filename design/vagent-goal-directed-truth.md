@@ -188,8 +188,11 @@ Step 4 is still open.
    `Opt`. Two things stand in the way. An empty holder renders as `""`, so a `Str` place holding
    `""` and an empty one look the same; telling them apart needs a VM-level marker or opcode. And
    most places that may be empty hold `Agent`, `Intention` or `Timer`, which the scalar kernel does
-   not lower yet, so their bodies are stubbed whether or not the place is empty. This step waits on
-   that choice.
+   not lower yet, so their bodies are stubbed whether or not the place is empty. The marker already
+   exists on `feature/vql-completion`: absence is a `CellValue` (`Absent`), persisted as a valueless
+   cell with a `d.absent` self-link, and `IsAbsent` tells absence from `false` (cards G7 to G9).
+   This step builds on that once it reaches main, together with lowering `Agent`, `Intention` and
+   `Timer`.
 1. Docs: §8.3, the guide's values table and `std:meta` table, the keyword table, §16 R5.
 
 ## 7. Migration of existing code and tests
