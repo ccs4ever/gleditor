@@ -6,6 +6,7 @@
 #include <functional>
 #include <limits>
 
+#include "common/xanadu/zigzag/arena_savepoint.hpp"
 #include "common/xanadu/zigzag/dim_vector.hpp"
 
 namespace xanadu::vagent {
@@ -172,10 +173,8 @@ StageInvoke StagedDriver::invokeScoped(std::string_view module,
   // A host loop drives thousands of pure scalar defs and keeps only the
   // rendered result; rolling the arena back per call returns the args,
   // frame and temporaries instead of growing toward the cell limit.
-  const auto scope = ctx_->arena.mark();
-  auto result      = invoke(module, def, std::move(args), maxCycles);
-  ctx_->arena.release(scope);
-  return result;
+  const zigzag::ArenaSavepoint scope{ctx_->arena};
+  return invoke(module, def, std::move(args), maxCycles);
 }
 
 namespace {
@@ -711,19 +710,7 @@ StagedDriver::runExprParseStage(std::string_view def,
   // Run exprparse inside an arena mark, snapshot the compact R1 tree out,
   // release the mark to reclaim the parser's thousands of string/frame
   // temporaries, and re-materialize just the live R1 cells.
-  struct ArenaScopeGuard {
-    zigzag::ArenaManifold &arena;
-    decltype(arena.mark()) mark;
-    bool active{true};
-    void release() {
-      if (active) {
-        active = false;
-        arena.release(mark);
-      }
-    }
-    ~ArenaScopeGuard() { release(); }
-  };
-  ArenaScopeGuard scopeGuard{arena, arena.mark()};
+  zigzag::ArenaSavepoint scope{arena};
 
   const auto run =
       invoke("std:compiler:exprparse", def, {CellValue{stream}}, maxCycles);
@@ -784,7 +771,7 @@ StagedDriver::runExprParseStage(std::string_view def,
 
   const auto consumed = *pos;
   auto snapshot       = snapshotR1(arena, ctx_->core, rootCell);
-  scopeGuard.release();
+  scope.rollback();
   const CellRef liveRoot = materializeR1(arena, ctx_->core, snapshot);
   return std::pair<std::int64_t, CellRef>{consumed, liveRoot};
 }
