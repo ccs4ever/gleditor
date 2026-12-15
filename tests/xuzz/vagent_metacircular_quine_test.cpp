@@ -1572,7 +1572,7 @@ TEST(VAgentMetacircularQuineTest, FullStage7ToStage5MetacircularQuineFixpoint) {
       EXPECT_TRUE(emitRes.ok) << emitRes.error;
       EXPECT_TRUE(emitRes.head.has_value());
       if (!emitRes.ok || !emitRes.head) {
-        arena.discard(turnMark);
+        zigzag::expectMarkOrder(arena.discard(turnMark));
         return gen;
       }
       EXPECT_EQ(meta.registration(*emitRes.head), "pending");
@@ -1583,7 +1583,7 @@ TEST(VAgentMetacircularQuineTest, FullStage7ToStage5MetacircularQuineFixpoint) {
     // idempotent over the already-"pending" heads queued by seal_frag() under
     // turnMark before drainPendingRegisters() commits the whole batch
     // atomically.
-    arena.discard(turnMark);
+    zigzag::expectMarkOrder(arena.discard(turnMark));
     const auto regAll = meta.registerAll(gen.heads);
     EXPECT_TRUE(regAll.has_value()) << (regAll ? "" : regAll.error());
     const std::size_t drained = meta.drainPendingRegisters();
@@ -2521,14 +2521,14 @@ TEST(VAgentMetacircularQuineTest, FullModuleSelfHostingQuineViaProgramCells) {
       EXPECT_TRUE(emitRes.ok) << p.label << ": " << emitRes.error;
       EXPECT_TRUE(emitRes.head.has_value()) << p.label;
       if (!emitRes.ok || !emitRes.head) {
-        arena.discard(turnMark);
+        zigzag::expectMarkOrder(arena.discard(turnMark));
         return gen;
       }
       EXPECT_EQ(meta.registration(*emitRes.head), "pending") << p.label;
       gen.heads.push_back(*emitRes.head);
     }
 
-    arena.discard(turnMark);
+    zigzag::expectMarkOrder(arena.discard(turnMark));
     const auto regAll = meta.registerAll(gen.heads);
     EXPECT_TRUE(regAll.has_value()) << (regAll ? "" : regAll.error());
     const std::size_t drained = meta.drainPendingRegisters();
