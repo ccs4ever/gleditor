@@ -573,7 +573,7 @@ VM-level cases, and on a context over a mounted store for the base-resident case
 
 ### 4.8 Card
 
-**OAF-35 — `ext.sandbox` (M). Status: landed <SHA>.** Depends on OAF-34. Files: new
+**OAF-35 — `ext.sandbox` (M). Status: landed 459f2d19.** Depends on OAF-34. Files: new
 `V/module_sandbox.{hpp,cpp}` (the profiles, the service check, the quota), `V/module_abi.hpp`,
 `V/module_runtime.cpp` (`arm`, `restore`, `instantiate`, `checkSandboxClosure`, and the callable
 records), `V/opcode_table.hpp` (the two `requiresService` values), and the VM change of PR-26
