@@ -202,6 +202,24 @@ Store::manifoldAt(const MicroversionId &version) const noexcept {
   return std::nullopt;
 }
 
+bool Store::contextOnPath(const std::uint32_t contextIdx,
+                          const std::uint32_t parentIdx) const {
+  if (chronofilade_) {
+    if (const auto known =
+            chronofilade_->isAncestorOrSelf(contextIdx, parentIdx))
+      return *known;
+  }
+  // No recorded depth (a store mid-load, or one built without the index):
+  // follow the parent links, which gives the same answer more slowly.
+  for (auto curr = parentIdx; curr != 0 && curr >= contextIdx;) {
+    if (curr == contextIdx) return true;
+    const auto *const pNode = opsSpool.get(curr);
+    if (nullptr == pNode) break;
+    curr = pNode->parentIndex;
+  }
+  return false;
+}
+
 void Store::putOp(const MicroversionId &produces, const Op &op) {
   if (produces.isZero()) {
     throw std::invalid_argument(
@@ -244,19 +262,7 @@ void Store::putOp(const MicroversionId &produces, const Op &op) {
           "context operation " + std::to_string(contextIdx) +
           " is in the future relative to parent " + std::to_string(parentIdx));
     }
-    bool reachable = false;
-    for (auto curr = parentIdx; curr != 0 && curr >= contextIdx;) {
-      if (curr == contextIdx) {
-        reachable = true;
-        break;
-      }
-      const auto *const pNode = opsSpool.get(curr);
-      if (nullptr == pNode) {
-        break;
-      }
-      curr = pNode->parentIndex;
-    }
-    if (!reachable) {
+    if (!contextOnPath(contextIdx, parentIdx)) {
       throw std::invalid_argument(
           "context operation " + std::to_string(contextIdx) +
           " is not on active ancestral path of parent " +
@@ -282,6 +288,7 @@ void Store::putOp(const MicroversionId &produces, const Op &op) {
   if (index >= editedBirths_.size()) {
     editedBirths_.resize(index + 1, std::nullopt);
     containerBirths_.resize(index + 1, std::nullopt);
+    activeXanadocBirths_.resize(index + 1, std::nullopt);
   }
   if (OpKind::Structure == op.kind &&
       StructureVerb::Make == structureVerbOf(op.flags)) {
@@ -316,6 +323,8 @@ void Store::putOp(const MicroversionId &produces, const Op &op) {
                                   : std::nullopt;
   }
 
+  activeXanadocBirths_[index] = activeXanadocAt(index, parentIdx);
+
   if (chronofilade_ && index > 0) {
     chronofilade_->recordOp(index, node, produces, *this);
   }
@@ -327,6 +336,7 @@ void Store::indexGenesisCells() {
   sliceBirth_.reset();
   editedBirths_.assign(opsSpool.size() + 1, std::nullopt);
   containerBirths_.assign(opsSpool.size() + 1, std::nullopt);
+  activeXanadocBirths_.assign(opsSpool.size() + 1, std::nullopt);
 
   for (std::uint32_t idx = 1; idx <= opsSpool.size(); idx++) {
     const auto *const node = opsSpool.get(idx);
@@ -364,6 +374,7 @@ void Store::indexGenesisCells() {
               ? containerBirths_[*editedBirths_[idx]]
               : std::nullopt;
     }
+    activeXanadocBirths_[idx] = activeXanadocAt(idx, node->parentIndex);
   }
 }
 
@@ -607,23 +618,25 @@ Store::lastOpOnStructure(const MicroversionId &parent,
 }
 
 std::optional<std::uint32_t>
-Store::activeXanadocOnBranch(const MicroversionId &parent) const {
-  auto current = opsSpool.indexOf(parent);
-  while (current && *current != 0) {
-    const auto index = *current;
-    if (index < editedBirths_.size() && editedBirths_[index].has_value()) {
-      const auto birth       = editedBirths_[index];
-      const auto *const node = opsSpool.get(*birth);
-      if (node && node->kind == OpKind::Structure &&
-          structureVerbOf(node->flags) == StructureVerb::Make &&
-          structureKindOf(node->flags) == StructureKind::Xanadoc)
-        return birth;
-    }
-    const auto *const node = opsSpool.get(index);
-    if (!node || node->parentIndex >= index) break;
-    current = node->parentIndex;
+Store::activeXanadocAt(const std::uint32_t index,
+                       const std::uint32_t parentIdx) const {
+  if (const auto birth = editedBirths_[index]; birth.has_value()) {
+    const auto *const node = opsSpool.get(*birth);
+    if (node && node->kind == OpKind::Structure &&
+        structureVerbOf(node->flags) == StructureVerb::Make &&
+        structureKindOf(node->flags) == StructureKind::Xanadoc)
+      return birth;
   }
-  return std::nullopt;
+  if (parentIdx == 0 || parentIdx >= index) return std::nullopt;
+  return activeXanadocBirths_[parentIdx];
+}
+
+std::optional<std::uint32_t>
+Store::activeXanadocOnBranch(const MicroversionId &parent) const {
+  const auto index = opsSpool.indexOf(parent);
+  if (!index || *index == 0 || *index >= activeXanadocBirths_.size())
+    return std::nullopt;
+  return activeXanadocBirths_[*index];
 }
 
 std::optional<std::uint32_t>
@@ -658,19 +671,7 @@ Store::resolveTextContext(const MicroversionId &parent,
                                   " is in the future relative to parent " +
                                   std::to_string(parentIdx));
     }
-    bool reachable = cIdx == 0;
-    for (auto curr = parentIdx; !reachable && curr != 0 && curr >= cIdx;) {
-      if (curr == cIdx) {
-        reachable = true;
-        break;
-      }
-      const auto *const pNode = opsSpool.get(curr);
-      if (!pNode) {
-        break;
-      }
-      curr = pNode->parentIndex;
-    }
-    if (!reachable) {
+    if (cIdx != 0 && !contextOnPath(cIdx, parentIdx)) {
       throw std::invalid_argument(
           "context operation " + std::to_string(cIdx) +
           " is not on active ancestral path of parent " +
