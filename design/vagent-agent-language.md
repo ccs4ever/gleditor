@@ -1208,6 +1208,13 @@ Name resolution for a bare call: the agent's or behavior's own `def`s, then meth
 capacities (qualified as `Navigation.move(...)` when two define the name), then `std:agent`
 functions and capacities, which every agent uses without declaring them.
 
+A `def` in an agent or behavior may leave out `: Type`. Its result type is then the type of the
+value its block produces, its last expression, together with the value of every `return`; these must
+agree, and a block that ends in a statement such as an assignment gives `()`. A caller sees the
+inferred type exactly as if it were written. A recursive `def` must declare its result type, because
+the type it would infer depends on itself. A capacity signature, a skill's implementation of one, a
+native method and an `effect` method mean what they declare, `()` when `: Type` is omitted.
+
 Creation order: parameters from the capability, then `var` initialisers, then `believe`, `install`
 and `behavior` members in declaration order, then `on Initialize`. The same words used as actions
 run when reached.
@@ -2250,7 +2257,7 @@ example. Suspending in a list/range loop is permitted only at §6.6's statement 
 event Set { value: Int }
 agent Limits {
   var stored: Int := 0
-  def capped(value: Int): Int { value > 5 | value }
+  def capped(value: Int) { value > 5 | value }
   def store(value: Int) requires value >= 0 ensures stored >= 0 {
     stored := value
   }
@@ -2260,15 +2267,16 @@ agent Limits {
 
 For `Set{value: 9}`, `value > 5` succeeds with its right operand, 5, which is `capped`'s value;
 otherwise the comparison fails and `|` tries `value`. A method's last expression supplies its
-result, so the goal-directed form needs no `if` or early `return`. An ordinary call returns inside
-the same turn: it does not create an intention or suspend. The method's precondition checks the
-argument before its body; the postcondition checks the field when the method completes. Both are
-pure conditions. Here a nonnegative input satisfies both and leaves a nonnegative `stored`. For
-`Set{value: -2}`, the helper returns -2, `requires` fails, and the call fails with cause `contract`;
-the handler leaves its previous field value unchanged. `return` exits only its method and is
-accepted in a bounded position. It does not fail that method, finish an agent, or replace `yield`.
-The `store` method writes a field and therefore cannot be called from a guard, goal condition or
-read-only `answer`, even though `capped` is pure.
+result, so the goal-directed form needs no `if` or early `return`, and that value also gives
+`capped` its result type, `Int` (§8.5). An ordinary call returns inside the same turn: it does not
+create an intention or suspend. The method's precondition checks the argument before its body; the
+postcondition checks the field when the method completes. Both are pure conditions. Here a
+nonnegative input satisfies both and leaves a nonnegative `stored`. For `Set{value: -2}`, the helper
+returns -2, `requires` fails, and the call fails with cause `contract`; the handler leaves its
+previous field value unchanged. `return` exits only its method and is accepted in a bounded
+position. It does not fail that method, finish an agent, or replace `yield`. The `store` method
+writes a field and therefore cannot be called from a guard, goal condition or read-only `answer`,
+even though `capped` is pure.
 
 #### String scanning versus query bindings: the two uses of `?`
 

@@ -260,6 +260,65 @@ TEST(VagentCheckerTest, ReturnTypesAndPositionsAreChecked) {
           DiagnosticCode::InvalidPosition);
 }
 
+TEST(VagentCheckerTest, DefWithoutResultTypeTakesItFromItsBody) {
+  // The goal-directed `capped`: no `: Int`, no `if`, no `return`.
+  const auto capped = diagnostics(R"(
+    event Set { value: Int }
+    agent Limits {
+      var stored: Int := 0
+      on Set { stored := capped(occurrence.value) }
+      def capped(value: Int) { value > 5 | value }
+    }
+  )");
+  EXPECT_TRUE(capped.empty()) << describe(capped);
+  // Every `return` joins the body's own value.
+  const auto returns = diagnostics(R"(
+    event Set { value: Int }
+    agent Limits {
+      var stored: Int := 0
+      def pick(n: Int) {
+        if n > 3 then return 3
+        n
+      }
+      def note(n: Int) { stored := n }
+      on Set { stored := pick(occurrence.value); note(1) }
+    }
+  )");
+  EXPECT_TRUE(returns.empty()) << describe(returns);
+  // The inferred type is the one a caller sees.
+  rejects(
+      R"(event Set { value: Int } agent A { var s: Str := "" def capped(value: Int) { value > 5 | value } on Set { s := capped(occurrence.value) } })",
+      DiagnosticCode::TypeMismatch);
+  rejects(R"(agent A { def label(n: Int) {
+             if n > 3 then return "big"
+             n
+           } })",
+          DiagnosticCode::TypeMismatch);
+  // A recursive def must say what it produces.
+  rejects(R"(agent A { def count(n: Int) { n > 0 & count(n - 1) | 0 } })",
+          DiagnosticCode::TypeMismatch);
+  const auto declared = diagnostics(
+      R"(agent A { def count(n: Int): Int { n > 0 & count(n - 1) | 0 } })");
+  EXPECT_TRUE(declared.empty()) << describe(declared);
+  // A capacity signature still means what it declares.
+  rejects(
+      R"(capacity Scale { def adjust(n: Int) } skill Broken implements Scale { def adjust(n: Int): Int { n } })",
+      DiagnosticCode::TypeMismatch);
+}
+
+TEST(VagentCheckerTest, InferredResultTypesAreWrittenBackForLowering) {
+  auto program = Parser(R"(
+    agent Limits { def capped(value: Int) { value > 5 | value } }
+  )")
+                     .parseProgram();
+  ASSERT_TRUE(program.has_value());
+  const auto checked = check(*program);
+  ASSERT_TRUE(checked.has_value()) << describe(checked.error());
+  const auto &method = program->declarations.front().members.front();
+  ASSERT_TRUE(method.result.has_value());
+  EXPECT_EQ(method.result->name, "Int");
+}
+
 TEST(VagentCheckerTest,
      CallsCheckArityArgumentTypesAndCapacityImplementations) {
   rejects(
@@ -972,7 +1031,7 @@ TEST(VagentCheckerTest, CellsPathsReportEmbeddedSyntaxAndUnsupportedForms) {
 
 // ---- §5.5 'static' staged evaluation ------------------------------------
 
-std::vector<Diagnostic> diagnostics(const Program &program,
+std::vector<Diagnostic> diagnostics(Program &program,
                                     const FragmentTable &fragments) {
   auto result = check(program, fragments);
   return result ? std::vector<Diagnostic>{} : std::move(result.error());

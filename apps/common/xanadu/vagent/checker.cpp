@@ -144,6 +144,9 @@ struct Context {
   bool beliefLoop{false};
   bool discard{false};
   std::optional<Type> result;
+  // While a `def` with no declared result is checked, each `return`
+  // records its value type here so the body's result can be inferred.
+  std::vector<Type> *returns{};
   std::size_t depth{};
 };
 struct Function {
@@ -304,6 +307,22 @@ private:
   std::vector<Diagnostic> diagnostics_;
   std::map<const Decl *, bool> pure_;
   std::map<const Decl *, const Decl *> methodOwners_;
+  // A `def` with no `: T` takes its result type from its body. Callers
+  // may reach a method before the declaration walk does, so the method is
+  // checked on demand; `inferring_` names the ones mid-check, which a
+  // recursive call cannot see through.
+  std::map<const Decl *, Type> inferred_;
+  std::set<const Decl *> inferring_;
+  std::set<const Decl *> checkedMethods_;
+  bool infersResult(const Decl &method) const;
+  Type methodResult(const Decl &method, SourceLocation use);
+
+public:
+  const std::map<const Decl *, Type> &inferredResults() const {
+    return inferred_;
+  }
+
+private:
   std::set<std::pair<const Decl *, const Decl *>> checkedGoals_;
   std::set<const Decl *> checkedGoalDeclarations_;
   std::map<const Decl *, std::map<std::string, const Decl *>> capacityCache_;
@@ -844,7 +863,7 @@ std::optional<Function> Checker::function(const Expr &callee, const Decl *owner,
       resolutionWork(parameter.loc);
       result.parameters.push_back(parameter.type);
     }
-    result.result      = method.result.value_or(unit);
+    result.result      = methodResult(method, callee.loc);
     result.effect      = method.effect;
     result.declaration = &method;
     return result;
@@ -2296,7 +2315,10 @@ Type Checker::infer(const Expr &expression, Environment &env, Context context) {
             DiagnosticCode::InvalidPosition,
             "return belongs to a bounded method/answer position",
             expression.loc);
-    if (context.result)
+    if (context.returns)
+      context.returns->push_back(
+          expression.children.empty() ? unit : child(0, operand(context)));
+    else if (context.result)
       expectType(expression.children.empty() ? unit
                                              : child(0, operand(context)),
                  *context.result, expression.loc);
@@ -2399,6 +2421,7 @@ Type Checker::infer(const Expr &expression, Environment &env, Context context) {
     bodyContext.suspend     = false;
     bodyContext.stageEffect = false;
     bodyContext.result      = std::nullopt;
+    bodyContext.returns     = nullptr;
     bodyContext.discard     = false;
     auto result             = infer(*parsed.body, local, bodyContext);
     // A body that can never produce (always fails) types as Code<()>.
@@ -2526,7 +2549,39 @@ void Checker::skill(const Decl &decl) {
   }
 }
 
+bool Checker::infersResult(const Decl &method) const {
+  // A capacity signature, a skill's implementation of one, a native or
+  // effect method and a bodiless declaration keep their declared result
+  // (unit when omitted): only an ordinary agent or behavior `def` with a
+  // body takes its result from that body.
+  if (method.result || !method.body || method.native || method.effect)
+    return false;
+  const auto owner = methodOwners_.find(&method);
+  if (owner == methodOwners_.end()) return false;
+  return owner->second->kind == DeclKind::Agent ||
+         owner->second->kind == DeclKind::Behavior;
+}
+
+Type Checker::methodResult(const Decl &method, SourceLocation use) {
+  if (!infersResult(method)) return method.result.value_or(unit);
+  if (const auto found = inferred_.find(&method); found != inferred_.end())
+    return found->second;
+  if (inferring_.contains(&method)) {
+    report(DiagnosticCode::TypeMismatch,
+           "def '" + method.name +
+               "' calls itself; declare its result type with ': T'",
+           use);
+    return unknown;
+  }
+  declaration(method, methodOwners_.at(&method));
+  const auto found = inferred_.find(&method);
+  return found == inferred_.end() ? unknown : found->second;
+}
+
 void Checker::declaration(const Decl &decl, const Decl *owner) {
+  // methodResult() may have checked this method already, for a caller.
+  if (decl.kind == DeclKind::Method && !checkedMethods_.insert(&decl).second)
+    return;
   const bool typeNameDeclaration =
       decl.kind == DeclKind::Event || decl.kind == DeclKind::Record ||
       decl.kind == DeclKind::Capacity || decl.kind == DeclKind::Skill ||
@@ -2733,7 +2788,14 @@ void Checker::declaration(const Decl &decl, const Decl *owner) {
     if (decl.body) infer(*decl.body, env, context);
     break;
   case DeclKind::Method:
-  case DeclKind::Answer:
+  case DeclKind::Answer: {
+    std::vector<Type> returns;
+    const bool inferResult =
+        decl.kind == DeclKind::Method && infersResult(decl);
+    if (inferResult) {
+      inferring_.insert(&decl);
+      context.returns = &returns;
+    }
     context.body = decl.kind == DeclKind::Answer ? Body::Answer : Body::Method;
     context.readonly = decl.kind == DeclKind::Answer;
     context.result   = decl.result.value_or(unit);
@@ -2773,9 +2835,34 @@ void Checker::declaration(const Decl &decl, const Decl *owner) {
       if (contract.condition)
         condition(*contract.condition, local, operand(context));
     }
-    if (decl.body)
+    if (inferResult) {
+      // The body's own value and every `return` must agree; a body that
+      // never produces (it only fails or returns) contributes nothing.
+      auto value = infer(*decl.body, env, context);
+      if (value != bottom) returns.push_back(value);
+      std::optional<Type> joined;
+      for (const auto &type : returns) {
+        if (type == bottom) continue;
+        if (!joined || *joined == unknown) {
+          joined = type;
+          continue;
+        }
+        if (compatible(type, *joined)) continue;
+        if (compatible(*joined, type)) {
+          joined = type;
+          continue;
+        }
+        report(DiagnosticCode::TypeMismatch,
+               "def '" + decl.name + "' produces both " + typeName(*joined) +
+                   " and " + typeName(type) + "; declare its result type",
+               decl.loc);
+      }
+      inferring_.erase(&decl);
+      inferred_[&decl] = joined.value_or(unit);
+    } else if (decl.body)
       expectType(infer(*decl.body, env, context), *context.result, decl.loc);
     break;
+  }
   case DeclKind::Lifecycle:
     context.body    = Body::Lifecycle;
     context.discard = true;
@@ -2862,15 +2949,24 @@ std::expected<void, std::vector<Diagnostic>> Checker::run() try {
 } // namespace
 
 std::expected<void, std::vector<Diagnostic>>
-check(const Program &program, const FragmentTable &fragments,
-      CheckLimits limits, FragmentInfoMap *infoOut) {
+check(Program &program, const FragmentTable &fragments, CheckLimits limits,
+      FragmentInfoMap *infoOut) {
   Checker checker(program, limits, fragments);
   auto result = checker.run();
   if (result && infoOut) *infoOut = checker.fragmentInfo();
+  // Lowering reads each method's result off the tree, so an inferred
+  // result is written back as if it had been declared.
+  if (result) {
+    const auto &inferred = checker.inferredResults();
+    for (auto &decl : program.declarations)
+      for (auto &member : decl.members)
+        if (const auto found = inferred.find(&member); found != inferred.end())
+          member.result = found->second;
+  }
   return result;
 }
 
-std::expected<void, std::vector<Diagnostic>> check(const Program &program,
+std::expected<void, std::vector<Diagnostic>> check(Program &program,
                                                    CheckLimits limits) {
   // The env-walk fallback: callers that never ran resolve/expand check
   // against an empty table; stamps are not yet consumed either way, and a

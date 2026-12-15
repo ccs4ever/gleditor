@@ -1,7 +1,7 @@
 event Set { value: Int }
 agent Limits {
   var stored: Int := 0
-  def capped(value: Int): Int { value > 5 | value }
+  def capped(value: Int) { value > 5 | value }
   def store(value: Int) requires value >= 0 ensures stored >= 0 {
     stored := value
   }

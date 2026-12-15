@@ -4,8 +4,10 @@ Status: proposal and work plan for the long-running branch `vagent/goal-directed
 2026-12-15 from main `d34301d`. The C++ compiler and checker come first; the self-hosted vagent
 compiler on `metacircular_compiler_implementation_plan` follows once the C++ side settles.
 
-The open questions in §5 are decisions for the language owner. Nothing in this document changes the
-language until those are answered; §6 marks which steps are safe before then.
+The language owner answered §5's questions on 2026-12-15: take every recommendation, and remove
+`Bool`, `true`, `false` and `Opt` outright. Nothing has reached production, so there is no
+compatibility window, no reserved words kept for old spellings and no migration diagnostics. The one
+sub-question still open is noted in Q3.
 
 ## Contents
 
@@ -13,7 +15,7 @@ language until those are answered; §6 marks which steps are safe before then.
 - [2. What already works without Bool](#2-what-already-works-without-bool)
 - [3. Where Bool and Opt live today](#3-where-bool-and-opt-live-today)
 - [4. The goal-directed replacements](#4-the-goal-directed-replacements)
-- [5. Open questions](#5-open-questions)
+- [5. Decisions](#5-decisions)
 - [6. Phases for the C++ compiler](#6-phases-for-the-c-compiler)
 - [7. Migration of existing code and tests](#7-migration-of-existing-code-and-tests)
 - [8. Testing](#8-testing)
@@ -38,7 +40,7 @@ example `def is_literal(kind: Str): Bool { if kind == "lit.int" then true else i
 The idiomatic form is shorter and is what the evaluator already does underneath. From the guide:
 
 ```text
-def capped(value: Int): Int {            def capped(value: Int): Int { value > 5 | value }
+def capped(value: Int): Int {            def capped(value: Int) { value > 5 | value }
   if value > 5 then return 5
   value
 }
@@ -89,53 +91,51 @@ field; `available >= count` as a plan statement in place of `if available < coun
 | `var enabled: Bool`, `if enabled == true then …`      | `predicate enabled()`, `believe`/`forget enabled()`, `if believes enabled() then …`   | checks                          |
 | `if value == (1 \| 2) then accepted := true`          | `matched := value == (1 \| 2)`: keep the value that matched                           | checks with `matched: Opt<Int>` |
 | `finished := true` as a plan's last statement         | nothing: the plan's success is the goal's outcome (`GoalAchieved`)                    | checks                          |
-| `def big(x: Int): Bool { if x > 5 then true else … }` | `def big(x: Int) { x > 5 }`, called as a condition                                    | needs Q4                        |
-| `if validate(c) == true then …`                       | `if validate(c) then …`, with `validate` succeeding with `()` or failing              | needs Q1                        |
-| `var task: Opt<Intention> := none`                    | a field that may be empty without an `Opt` type (Q3); reading it still tests presence | needs Q3                        |
-| `module_named(name)` returning `Opt<Cell>`            | `module_named(name)` returning `Cell` or failing                                      | needs Q3                        |
+| `def big(x: Int): Bool { if x > 5 then true else … }` | `def big(x: Int) { x > 5 }`, called as a condition                                    | checks (phase 2)                |
+| `if validate(c) == true then …`                       | `if validate(c) then …`, with `validate` succeeding with `()` or failing              | phase 3                         |
+| `var task: Opt<Intention> := none`                    | a field that may be empty without an `Opt` type (Q3); reading it still tests presence | phase 4                         |
+| `module_named(name)` returning `Opt<Cell>`            | `module_named(name)` returning `Cell` or failing                                      | phase 4                         |
 
-## 5. Open questions
+## 5. Decisions
 
-Each question has a recommendation. Q4 is needed for the guide's `capped` example to read as in §1
-without the `: Int` annotation.
+Each question below had a recommendation, and each recommendation was accepted. The text keeps the
+alternatives that were weighed.
 
-**Q1. Remove Bool, or keep it as a data-only type?** Recommendation: remove `Bool`, `true` and
-`false` from source. Keep the two words reserved for one release cycle so the checker can say "use a
-success test or a predicate" instead of "unknown name". Host payloads that carry booleans (native
-skills, event fields) marshal as presence (a field that is present or empty) or as two event types.
-The alternative keeps `Bool` for event and record fields only and bans it in fields, locals,
-conditions and results; it is less work but leaves the habit available.
+**Q1. Remove Bool, or keep it as a data-only type?** Decided: remove `Bool`, `true` and `false` from
+source, with no words kept reserved; `true` is then an ordinary unknown name. Host payloads that
+carry booleans (native skills, event fields) marshal as presence (a field that is present or empty)
+or as two event types. The alternative keeps `Bool` for event and record fields only and bans it in
+fields, locals, conditions and results; it is less work but leaves the habit available.
 
-**Q2. What replaces a stored flag?** Recommendation: a nullary predicate when other parts of the
-agent react to the fact (it raises `+enabled`/`-enabled` events and works with `await`), and a field
-that may be empty (Q3) for private bookkeeping. Counters stay `Int`.
+**Q2. What replaces a stored flag?** Decided: a nullary predicate when other parts of the agent
+react to the fact (it raises `+enabled`/`-enabled` events and works with `await`), and a field that
+may be empty (Q3) for private bookkeeping. Counters stay `Int`.
 
-**Q3. Remove the Opt type, or narrow it?** Recommendation: remove `Opt<T>` as a value type and make
-"may be empty" a property of a place. A field or plan local declared `var task: Intention := none`
-may be empty; reading it when empty fails; `task := none` empties it. Values never carry emptiness:
+**Q3. Remove the Opt type, or narrow it?** Decided: remove `Opt<T>` as a value type and make "may be
+empty" a property of a place. A field or plan local declared `var task: Intention := none` may be
+empty; reading it when empty fails; `task := none` empties it. Values never carry emptiness:
 parameters, results, list elements, map values, record and event fields are always present, and a
 function that has no answer fails (`module_named` fails instead of returning `none`). The implicit
 event fields `source` and `space`, and `parent`, become may-be-empty places whose reads fail when
-absent. Sub-question: should a record or event field be declarable as may-be-empty
+absent. Still open: should a record or event field be declarable as may-be-empty
 (`note: Str := none`), or must the sender use a different event type? The narrower alternative keeps
 `Opt<T>` but only for field and plan-local types.
 
-**Q4. A `def` with no result type.** Today it means a `()` result, so
-`def capped(value: Int) { value > 5 | value }` is rejected ("expected (), got Int"). Recommendation:
-infer the result type from the body when `: T` is left off; recursive defs, capacity signatures,
-answers and native methods still declare it. The alternative treats a no-result `def` as a test
-whose value is discarded, which covers `def big(x: Int) { x > 5 }` but not `capped`.
+**Q4. A `def` with no result type.** It used to mean a `()` result, so
+`def capped(value: Int) { value > 5 | value }` was rejected ("expected (), got Int"). Decided: infer
+the result type from the body when `: T` is left off; recursive defs, capacity signatures, answers
+and native methods still declare it. The alternative treats a no-result `def` as a test whose value
+is discarded, which covers `def big(x: Int) { x > 5 }` but not `capped`.
 
-**Q5. Questions that answered a Bool.** Recommendation: an answer that fails reaches the asker as a
-failed `ask` with cause `failed`, distinct from `unanswered` and the deadline, and `ask … else`
-recovers from all three as it does today.
+**Q5. Questions that answered a Bool.** Decided: an answer that fails reaches the asker as a failed
+`ask` with cause `failed`, distinct from `unanswered` and the deadline, and `ask … else` recovers
+from all three as it does today.
 
 ## 6. Phases for the C++ compiler
 
-**Phase 0, done on the branch.** This document, and the `capped` and workshop examples in the
-goal-directed form (`capped` keeps `: Int` until Q4).
+**Phase 0, done.** This document, and the `capped` and workshop examples in the goal-directed form.
 
-**Phase 1, no language change.** Safe before the questions are answered.
+**Phase 1, no language change.**
 
 1. Lower a clause with no `where` as `where ()` and type guard, holds, drop and succeed heads `()`
    instead of `Bool` (`decls.cpp`); the stub body for a refused head becomes `()`.
@@ -145,14 +145,15 @@ goal-directed form (`capped` keeps `: Int` until Q4).
    examples (`complete`, `finished`, `accepted`, `enabled`) wait for Q2, because their rewrite picks
    the flag idiom.
 
-**Phase 2, after Q4.** Result-type inference for `def` in the checker (a pass over a module's
-methods before bodies are checked, refusing inference through recursion), then the scalar compiler's
-method heads take the inferred type.
+**Phase 2, done.** The checker infers a `def`'s result type when `: T` is left off. A method is
+checked on demand when a caller reaches it first, a recursive call is refused with a request to
+declare the type, and `check()` writes each inferred type back onto its declaration, so lowering
+sees it exactly as if it had been written. `capped` in the guide, design §12.6 and `mini_06` lost
+its `: Int`.
 
 **Phase 3, after Q1 and Q2: remove Bool.**
 
-1. Lexer and parser: `true`/`false` stop producing `ExprKind::Boolean`; the checker names the
-   replacement in its diagnostic. Delete `ExprKind::Boolean`.
+1. Lexer and parser: `true`/`false` stop producing `ExprKind::Boolean`. Delete `ExprKind::Boolean`.
 1. Checker: drop `Bool` from the scalar set and `literalExpressible`; delete the five "compare
    explicitly" rules, which no longer have anything to guard.
 1. Scalar compiler: delete `Scalar::Bool`, `conditionValue` and the Boolean `static` result path.
@@ -164,8 +165,7 @@ method heads take the inferred type.
 
 **Phase 4, after Q3: Opt becomes place emptiness.**
 
-1. Parser: `var x: T := none` and plan `let x: T := none`; `Opt<…>` in a type is refused with a
-   pointer to the new form.
+1. Parser: `var x: T := none` and plan `let x: T := none`; `Opt` is no longer a type name.
 1. Checker: a place records "may be empty" instead of an `Opt` type; `read()` and the `Opt` rules in
    `compatible()` go; assigning `none` is allowed only to a may-be-empty place.
 1. Built-ins: the `std:meta` reflect functions fail instead of returning `none`; implicit `source`,
@@ -186,8 +186,8 @@ commit series rather than accepting both spellings:
 - Every complete example in `docs/vagent-user-guide.md`, which `vagent_guide_test` checks, and the
   examples in `design/vagent-agent-language.md`.
 
-Most rewrites are mechanical (the table in §4). Tests that assert a `Bool` diagnostic become tests
-that assert the new "use a success test" diagnostic.
+Most rewrites are mechanical (the table in §4). Tests that assert a `Bool` diagnostic are deleted
+along with the rule they test.
 
 ## 8. Testing
 

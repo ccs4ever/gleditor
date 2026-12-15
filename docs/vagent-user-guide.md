@@ -514,7 +514,7 @@ explicit bounded `return` can exit early. Preconditions and postconditions are p
 event Set { value: Int }
 agent Limits {
   var stored: Int := 0
-  def capped(value: Int): Int { value > 5 | value }
+  def capped(value: Int) { value > 5 | value }
   def store(value: Int) requires value >= 0 ensures stored >= 0 {
     stored := value
   }
@@ -523,11 +523,12 @@ agent Limits {
 ```
 
 `capped` needs no `if` or `return`: `value > 5` succeeds with its right operand, 5, and when the
-comparison fails, `|` tries `value` instead. Set with value 9 stores 5. Set with value -2 fails the
-precondition and leaves the previous field unchanged. A contract violation is ordinary
-call/statement failure with cause `contract`, not a language exception that stops the actor. Since
-`store` writes a field, it is not callable from a pure condition or an answer. The purity
-restriction follows calls transitively.
+comparison fails, `|` tries `value` instead. It needs no `: Int` either: a `def` without a result
+type takes the type of the value its body produces. A `def` that calls itself must still declare it.
+Set with value 9 stores 5. Set with value -2 fails the precondition and leaves the previous field
+unchanged. A contract violation is ordinary call/statement failure with cause `contract`, not a
+language exception that stops the actor. Since `store` writes a field, it is not callable from a
+pure condition or an answer. The purity restriction follows calls transitively.
 
 ### String scanning
 
