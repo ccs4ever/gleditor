@@ -12,8 +12,9 @@ it, with the file and line given; a claim about behavior that only a run can set
 "argued, not run" and has a test in the card that settles it. On 2026-12-14 the owner approved every
 register entry below (`PR-25` to `PR-30`, PR-30 being the optional wire change) and accepted E-Q1,
 the foundation card. **OAF-34 has landed** (§3.7), and §3 now describes the code and not the design;
-the other cards stay "designed" until each lands, in the order of §12.1, one opcode-row card at a
-time. Revision 2 (the consumer card OAF-40) adds `PR-31` and `PR-32`, which are pending the owner.
+so has **OAF-19** (§11), whose §11 does the same; the other cards stay "designed" until each lands,
+in the order of §12.1, one opcode-row card at a time. Revision 2 (the consumer card OAF-40) adds
+`PR-31` and `PR-32`, which are pending the owner.
 
 A section number written `§n` names this document. A section of the core document is written
 `core §n`, and of the extraction document `extraction §n`. Register entries (`PR-n`), cards
@@ -1429,17 +1430,25 @@ is also pinned the way §4.3 pins the sandbox: a golden file
 legal in a template unclassified. The corrections to extraction §3 are listed in finding 5; they are
 made in that document by this change.
 
-**ABI surface.** As the extraction document: `CallConvention::InlineTemplate` at ordinal 4
-(`kCallConventionCount` 4 to 5, `V/module_abi.hpp:183-189`), `ParamClass::Slot` at ordinal 3
-(`kParamClassCount` 3 to 4, `:192`), `expandTemplate` and its two structs in `module_builder.hpp`,
-and the extension id. A module requires the extension to hold either enumerator, and OAF-34 makes
-that refusal come before the decode (finding 2), which matters here because ordinal 4 is exactly
-what today's decoder refuses as `Malformed`.
+**ABI surface, as landed.** As the extraction document: `CallConvention::InlineTemplate` at ordinal
+4 (`kCallConventionCount` 4 to 5, `V/module_abi.hpp`), `ParamClass::Slot` at ordinal 3
+(`kParamClassCount` 3 to 4), `expandTemplate` and its two structs declared in `module_builder.hpp`
+and defined in the new `V/module_template.cpp`, and the extension id (`kInlineTemplatesExtension`,
+`V/module_template.hpp`). A module requires the extension to hold either enumerator: on a runtime
+that has not enabled it, OAF-34's gate refuses the module by name before the decode (finding 2),
+which matters here because ordinal 4 was exactly what the old decoder refused as `Malformed`; on a
+runtime that has, `verify` refuses a module that names an enumerator without listing the id as
+required (`Malformed{MalformedDescriptor}`). `Runtime::enableExtension` is called by whoever
+composes a runtime; nothing in the tree does, because nothing uses a template. Where code and design
+differed: `expandTemplate` takes `const Context &`, a template's slots are carried by a `Nop` head
+(extraction §3, "How the graph is stored"), and the predicate is
+`templateRefusal(const OpcodeInfo &)`, which names the first conjunct a row fails.
 
 **First consumer.** None. OAF-12b is conditional and its template fails its gate (extraction §5.6),
 so no frontend uses the machinery. The verification path is a hand-built template module: a
 two-instruction add template and a caller graph, expanded by `expandTemplate` into a compiler core
-and run, and compared with the same graph written out by hand.
+and run, and compared with the same graph written out by hand. It is
+`ModuleTemplateExpansionTest.AnExpandedAddRunsAsTheSameGraphWrittenByHand`.
 
 **Threat model.** None added: expansion runs no code and instantiates no module (extraction §4).
 
@@ -1449,16 +1458,31 @@ register entry for the predicate's one edit to `V/opcode_table.hpp`, was approve
 together with PR-1 to PR-23; the two added conjuncts read PR-25's fields and so ride on PR-25's
 approval.
 
-**Tests.** Extraction §8's three rows (sealed artifacts apply only if OAF-12b lands), plus: the
-predicate over every row against the golden file; a template that uses each excluded opcode is
-refused by `verify`; `bind` of an `InlineTemplate` symbol is `Unsupported`; a module that requires
-the extension on a runtime without it is refused by name; two expansions of one template get
-disjoint private slots; and a control target outside the template is refused.
+**Tests.** `tests/xuzz/module_template_test.cpp`, 32 cases in five suites. Extraction §8's legality
+and descriptor rows (sealed artifacts apply only if OAF-12b lands), plus: the predicate over every
+row against the golden file, and over a synthetic row for each conjunct (so the two that read
+PR-25's fields are exercised though no row sets them); a template that uses each excluded opcode,
+and the first row of each other refusal, is refused by `verify` naming the mnemonic and the reason;
+the graph rules of extraction §3, each refused by name; the descriptor round trip through the cells,
+a package, `inspect` and `describe`, and the builder's and verify's refusals of a descriptor that
+breaks the shape; `bind` of an `InlineTemplate` symbol is `Unsupported`; a module that requires the
+extension on a runtime without it is refused by name, at `finish` and at `verifyAndLink`, and one
+that names an enumerator without requiring it is `Malformed`; two expansions of one template get
+disjoint private slots and constants; a control target outside the template, or before its jump, is
+refused; and expansion refuses arity, an actual outside the compiler's core, a released handle, and
+an export that is not a template, writing nothing.
 
-**Card: OAF-19 — `ext.inline-templates` (M).** Depends on OAF-12 (landed) and OAF-34. Files:
-`V/opcode_table.hpp` (the predicate, PR-16), `V/module_abi.hpp`, `V/module_descriptor.cpp`,
-`V/module_builder.{hpp,cpp}` (`expandTemplate`), `V/module_verify.cpp`;
-`tests/samples/vortex/template_legal.txt`; `tests/xuzz/module_template_test.cpp`.
+**Card: OAF-19 — `ext.inline-templates` (M). Status: landed 430920bb.** Depends on OAF-12 (landed)
+and OAF-34. Files, as landed: `V/opcode_table.hpp` (the predicate, PR-16), `V/module_abi.hpp`,
+`V/module_descriptor.cpp` (one call and the Routine convention), `V/module_builder.hpp`
+(`expandTemplate` and its structs), `V/module_template.{hpp,cpp}` (new: the reader, verify's checks,
+the descriptor rules, and `expandTemplate`), `V/module_runtime.{hpp,cpp}` (the `symbolSource`
+accessor, one call in `verifyCode`, and the `bind` message); not `V/module_verify.cpp`, whose checks
+are about frames and yield points. `tests/samples/vortex/template_legal.txt`;
+`tests/xuzz/module_template_test.cpp`. Edge behavior: nothing persisted changed:
+`kModuleManifestFormat` is 1, the ops format is 8, `kAbiVersion` is `{1, 0}`, no `ModuleId` or
+fixture moved, and no fixture was regenerated. No opcode row was appended, so the card adds nothing
+to the sandbox's golden file.
 
 ## 12. Order, consumers, and conflicts
 
