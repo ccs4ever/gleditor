@@ -952,6 +952,46 @@ std::vector<Recipe> recipes() {
   add({OpcodeKind::InvokeFrame, frame, std::nullopt, Norm::Opaque});
   add({OpcodeKind::ReturnFrame, frame, std::nullopt, Norm::Opaque});
 
+  // ext.tail-call: the same adder, reached from a frame whose only op is a
+  // tail call of it. The sum lands in the original caller's slot.
+  add({OpcodeKind::TailInvokeFrame,
+       [](Asm &a) {
+         const auto x     = a.blank();
+         const auto y     = a.blank();
+         const auto sum   = a.blank();
+         const auto adder = a.op(OpcodeKind::Add);
+         const auto ret   = a.op(OpcodeKind::ReturnFrame);
+         a.in(adder, x);
+         a.in(adder, y);
+         a.out(adder, sum);
+         a.link(adder, ret);
+         const auto addFrame = a.env.vm.makeFrameDescriptor(
+             FrameDescriptorSpec{.entry         = adder,
+                                 .locals        = {x, y, sum},
+                                 .argumentPorts = {x, y},
+                                 .resultPorts   = {sum}});
+         a.in(ret, addFrame.value());
+         const auto first  = a.blank();
+         const auto result = a.blank();
+         const auto tail   = a.op(OpcodeKind::TailInvokeFrame);
+         a.in(tail, addFrame.value());
+         a.in(tail, first);
+         a.in(tail, a.num(22));
+         const auto outer = a.env.vm.makeFrameDescriptor(
+             FrameDescriptorSpec{.entry         = tail,
+                                 .locals        = {first, result},
+                                 .argumentPorts = {first},
+                                 .resultPorts   = {result}});
+         const auto invoke = a.op(OpcodeKind::InvokeFrame);
+         const auto answer = a.blank();
+         a.in(invoke, outer.value());
+         a.in(invoke, a.num(20));
+         a.out(invoke, answer);
+         a.place(invoke);
+         a.halt({answer});
+       },
+       std::nullopt, Norm::Opaque});
+
   // Guards: a validator frame that copies its argument, pushed, checked and
   // popped.
   const auto guarded = [](Asm &a, const bool scoped) {
@@ -1024,7 +1064,7 @@ std::vector<Recipe> recipes() {
   // Closures: a one-formal closure over a captured stream, created, checked
   // and applied. The frame body is a bare return, so the application hands
   // back what it was given.
-  const auto closed = [](Asm &a) {
+  const auto closed = [](Asm &a, const bool tail) {
     const auto captured = a.blank();
     const auto applied  = a.blank();
     const auto ret      = a.op(OpcodeKind::ReturnFrame);
@@ -1076,7 +1116,42 @@ std::vector<Recipe> recipes() {
     a.place(check);
     const auto outCapture = a.blank();
     const auto outApplied = a.blank();
-    const auto apply      = a.op(OpcodeKind::ApplyClosure);
+    if (tail) {
+      // ext.tail-call: the application is the whole body of a frame, in tail
+      // position, so the closure's results reach that frame's caller.
+      const auto handleSlot  = a.blank();
+      const auto argumentIn  = a.blank();
+      const auto contextSlot = a.blank();
+      const auto firstOut    = a.blank();
+      const auto secondOut   = a.blank();
+      const auto fresh       = a.op(OpcodeKind::StreamClear);
+      a.out(fresh, contextSlot);
+      const auto tailApply = a.op(OpcodeKind::TailApplyClosure);
+      a.in(tailApply, handleSlot);
+      a.in(tailApply, mode);
+      a.in(tailApply, contextSlot);
+      a.in(tailApply, a.num(1));
+      a.in(tailApply, a.text(""));
+      a.in(tailApply, argumentIn);
+      a.link(fresh, tailApply);
+      const auto wrapper = a.env.vm.makeFrameDescriptor(FrameDescriptorSpec{
+          .entry  = fresh,
+          .locals = {handleSlot, argumentIn, contextSlot, firstOut, secondOut},
+          .argumentPorts = {{handleSlot, FramePortKind::Cell},
+                            {argumentIn, FramePortKind::Stream}},
+          .resultPorts   = {{firstOut, FramePortKind::Stream},
+                            {secondOut, FramePortKind::Stream}}});
+      const auto invoke  = a.op(OpcodeKind::InvokeFrame);
+      a.in(invoke, wrapper.value());
+      a.in(invoke, checked);
+      a.in(invoke, appliedStream);
+      a.out(invoke, outCapture);
+      a.out(invoke, outApplied);
+      a.place(invoke);
+      a.halt({outCapture, outApplied});
+      return;
+    }
+    const auto apply = a.op(OpcodeKind::ApplyClosure);
     a.in(apply, checked);
     a.in(apply, mode);
     a.in(apply, contextStream);
@@ -1088,9 +1163,12 @@ std::vector<Recipe> recipes() {
     a.place(apply);
     a.halt({outCapture, outApplied});
   };
-  add({OpcodeKind::CreateClosure, closed, std::nullopt, Norm::Opaque});
-  add({OpcodeKind::ApplyClosure, closed, std::nullopt, Norm::Opaque});
-  add({OpcodeKind::CheckClosureCall, closed, std::nullopt, Norm::Opaque});
+  const auto closedPlain = [=](Asm &a) { closed(a, false); };
+  add({OpcodeKind::CreateClosure, closedPlain, std::nullopt, Norm::Opaque});
+  add({OpcodeKind::ApplyClosure, closedPlain, std::nullopt, Norm::Opaque});
+  add({OpcodeKind::CheckClosureCall, closedPlain, std::nullopt, Norm::Opaque});
+  add({OpcodeKind::TailApplyClosure, [=](Asm &a) { closed(a, true); },
+       std::nullopt, Norm::Opaque});
   add({OpcodeKind::RestoreBindings, [](Asm &a) {
          const auto slot   = a.text("bound slot");
          const auto target = a.text("literal target");

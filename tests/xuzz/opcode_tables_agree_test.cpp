@@ -206,6 +206,7 @@ constexpr bool expectedFrameCondition(const OpcodeKind kind) {
   switch (kind) {
   case OpcodeKind::InvokeFrame:
   case OpcodeKind::ReturnFrame:
+  case OpcodeKind::TailInvokeFrame:
   case OpcodeKind::GroupBegin:
   case OpcodeKind::GroupNext:
     return true;
@@ -272,7 +273,7 @@ TEST(OpcodeTablesAgreeTest, PublicationAndPolicyAreExplicitForEveryRow) {
             3U);
   EXPECT_EQ(typedCarriers, 4U);
   EXPECT_EQ(rawSnapshots, 10U);
-  EXPECT_EQ(frameRows, 4U);
+  EXPECT_EQ(frameRows, 5U);
   EXPECT_EQ(probeRows, 2U);
 }
 
@@ -320,7 +321,8 @@ void expectConditionPolicyRefusal(const OpcodeKind kind, const bool post,
 
 TEST(OpcodeTablesAgreeTest, FrameGroupAndGuardConditionsUseDescriptorPolicies) {
   for (const auto kind : {OpcodeKind::InvokeFrame, OpcodeKind::ReturnFrame,
-                          OpcodeKind::GroupBegin, OpcodeKind::GroupNext}) {
+                          OpcodeKind::TailInvokeFrame, OpcodeKind::GroupBegin,
+                          OpcodeKind::GroupNext}) {
     for (const bool post : {false, true})
       expectConditionPolicyRefusal(kind, post, "activation-frame opcodes");
   }
@@ -334,9 +336,10 @@ TEST(OpcodeTablesAgreeTest, FrameGroupAndGuardConditionsUseDescriptorPolicies) {
 }
 
 TEST(OpcodeTablesAgreeTest, ClosureConditionsIncludeApplyLens) {
-  for (const auto kind : {OpcodeKind::CreateClosure, OpcodeKind::ApplyClosure,
-                          OpcodeKind::CheckClosureCall,
-                          OpcodeKind::RestoreBindings, OpcodeKind::ApplyLens}) {
+  for (const auto kind :
+       {OpcodeKind::CreateClosure, OpcodeKind::ApplyClosure,
+        OpcodeKind::TailApplyClosure, OpcodeKind::CheckClosureCall,
+        OpcodeKind::RestoreBindings, OpcodeKind::ApplyLens}) {
     for (const bool post : {false, true})
       expectConditionPolicyRefusal(kind, post, "closure opcodes");
   }

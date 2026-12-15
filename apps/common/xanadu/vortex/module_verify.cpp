@@ -41,7 +41,8 @@ controlTarget(const VortexVM &vm, const OpcodeKind kind, const CellRef op) {
 /// An op that enters a callee checked as its own definition (§6.4).
 [[nodiscard]] bool entersCallee(const OpcodeKind kind) {
   return kind == OpcodeKind::InvokeFrame || kind == OpcodeKind::ApplyClosure ||
-         kind == OpcodeKind::RunCall || kind == OpcodeKind::RunResume;
+         isTailCall(kind) || kind == OpcodeKind::RunCall ||
+         kind == OpcodeKind::RunResume;
 }
 
 [[nodiscard]] std::optional<std::string>
@@ -81,9 +82,14 @@ writeOutsideLocals(const VortexVM &vm, const OpcodeKind kind, const CellRef op,
 
 } // namespace
 
-std::optional<Fault> verifyFrameWrites(const VortexVM &vm,
-                                       const std::span<const CellRef> cells,
-                                       const FrameVerifyNames &names) {
+namespace {
+
+/// Calls @p visit(descriptorCell, frame) for each frame descriptor among
+/// @p cells that is finished, until one answers a Fault.
+template <class Visit>
+[[nodiscard]] std::optional<Fault>
+forEachFrame(const VortexVM &vm, const std::span<const CellRef> cells,
+             Visit &&visit) {
   const auto &core   = vm.core();
   const auto &arena  = core.arena();
   const auto markDim = core.findDimension("d.vortex.frame");
@@ -94,47 +100,131 @@ std::optional<Fault> verifyFrameWrites(const VortexVM &vm,
       continue;
     const auto frame = vm.frameDescriptor(cell);
     if (!frame || !frame->entry) continue; // reserved, or not a frame
-    const std::unordered_set<CellRef> locals(frame->locals.begin(),
-                                             frame->locals.end());
-    std::vector<CellRef> work{*frame->entry};
-    std::unordered_set<CellRef> seen;
-    while (!work.empty()) {
-      const CellRef op = work.back();
-      work.pop_back();
-      if (!seen.insert(op).second) continue;
-      const auto kind = vm.getOpcodeKind(op);
-      if (!kind) continue;
-      if (const auto why = writeOutsideLocals(vm, *kind, op, locals)) {
-        const auto ordinal = names.ordinalOf ? names.ordinalOf(op)
-                                             : std::optional<std::uint32_t>{};
-        const std::string exported =
-            names.exportOf ? names.exportOf(cell) : std::string{};
-        return malformed(
-            RefusalReason::WritesPublishedCode,
-            "frame " + std::to_string(cell) +
-                (exported.empty() ? std::string{} : " of export " + exported) +
-                " writes outside its locals: op " +
-                (ordinal ? "#" + std::to_string(*ordinal) + " "
-                         : std::string{}) +
-                std::string{opcodeInfo(*kind).name} + ": " + *why);
-      }
-      for (const CellRef condition : core.preconditionsOf(op))
-        work.push_back(condition);
-      for (const CellRef condition : core.postconditionsOf(op))
-        work.push_back(condition);
-      if (const auto next = arena.linked(op, core.dims().spin, DimVector::POS))
-        work.push_back(*next);
-      if (entersCallee(*kind)) {
-        // RunCall's fail target is the caller's, so it is followed; the
-        // callee is not.
-        if (const auto target = controlTarget(vm, *kind, op))
-          work.push_back(*target);
-        continue;
-      }
+    if (auto fault = visit(cell, *frame)) return fault;
+  }
+  return std::nullopt;
+}
+
+/// Calls @p visit(op, kind) for each op of one frame's body, until one answers
+/// a Fault. The body is what is reached from @p entry by spin and
+/// control-target edges (Call and Choice targets included) with the pre- and
+/// postconditions; InvokeFrame, ApplyClosure, the tail rows, RunCall and
+/// RunResume are not followed into, their callees being checked as their own
+/// descriptors.
+template <class Visit>
+[[nodiscard]] std::optional<Fault>
+forEachBodyOp(const VortexVM &vm, const CellRef entry, Visit &&visit) {
+  const auto &core  = vm.core();
+  const auto &arena = core.arena();
+  std::vector<CellRef> work{entry};
+  std::unordered_set<CellRef> seen;
+  while (!work.empty()) {
+    const CellRef op = work.back();
+    work.pop_back();
+    if (!seen.insert(op).second) continue;
+    const auto kind = vm.getOpcodeKind(op);
+    if (!kind) continue;
+    if (auto fault = visit(op, *kind)) return fault;
+    for (const CellRef condition : core.preconditionsOf(op))
+      work.push_back(condition);
+    for (const CellRef condition : core.postconditionsOf(op))
+      work.push_back(condition);
+    if (const auto next = arena.linked(op, core.dims().spin, DimVector::POS))
+      work.push_back(*next);
+    if (entersCallee(*kind)) {
+      // RunCall's fail target is the caller's, so it is followed; the
+      // callee is not.
       if (const auto target = controlTarget(vm, *kind, op))
         work.push_back(*target);
+      continue;
     }
+    if (const auto target = controlTarget(vm, *kind, op))
+      work.push_back(*target);
   }
+  return std::nullopt;
+}
+
+} // namespace
+
+std::optional<Fault> verifyFrameWrites(const VortexVM &vm,
+                                       const std::span<const CellRef> cells,
+                                       const FrameVerifyNames &names) {
+  return forEachFrame(
+      vm, cells,
+      [&](const CellRef cell,
+          const FrameDescriptor &frame) -> std::optional<Fault> {
+        const std::unordered_set<CellRef> locals(frame.locals.begin(),
+                                                 frame.locals.end());
+        return forEachBodyOp(
+            vm, *frame.entry,
+            [&](const CellRef op,
+                const OpcodeKind kind) -> std::optional<Fault> {
+              const auto why = writeOutsideLocals(vm, kind, op, locals);
+              if (!why) return std::nullopt;
+              const auto ordinal = names.ordinalOf
+                                       ? names.ordinalOf(op)
+                                       : std::optional<std::uint32_t>{};
+              const std::string exported =
+                  names.exportOf ? names.exportOf(cell) : std::string{};
+              return malformed(
+                  RefusalReason::WritesPublishedCode,
+                  "frame " + std::to_string(cell) +
+                      (exported.empty() ? std::string{}
+                                        : " of export " + exported) +
+                      " writes outside its locals: op " +
+                      (ordinal ? "#" + std::to_string(*ordinal) + " "
+                               : std::string{}) +
+                      std::string{opcodeInfo(kind).name} + ": " + *why);
+            });
+      });
+}
+
+std::optional<Fault> verifyTailCalls(const VortexVM &vm,
+                                     const std::span<const CellRef> ops,
+                                     const std::span<const CellRef> cells,
+                                     const FrameVerifyNames &names) {
+  // Only the module's enumerated ops are asked: a data cell that holds 111 or
+  // 112 decodes as a tail row, and an enumeration is what says a cell is code.
+  std::vector<std::pair<CellRef, OpcodeKind>> tails;
+  for (const CellRef op : ops)
+    if (const auto kind = vm.getOpcodeKind(op); kind && isTailCall(*kind))
+      tails.emplace_back(op, *kind);
+  if (tails.empty()) return std::nullopt;
+
+  const auto &core = vm.core();
+  const auto name  = [&](const CellRef op, const OpcodeKind kind) {
+    const auto ordinal =
+        names.ordinalOf ? names.ordinalOf(op) : std::optional<std::uint32_t>{};
+    return std::string{"op "} +
+           (ordinal ? "#" + std::to_string(*ordinal) + " " : std::string{}) +
+           std::string{opcodeInfo(kind).name};
+  };
+  for (const auto &[op, kind] : tails)
+    if (core.arena().linked(op, core.dims().spin, DimVector::POS))
+      return malformed(RefusalReason::MalformedDescriptor,
+                       name(op, kind) +
+                           " has a +d.spin successor: a tail call ends its "
+                           "frame, as ReturnFrame does");
+
+  std::unordered_set<CellRef> inBody;
+  if (auto fault = forEachFrame(
+          vm, cells,
+          [&](const CellRef,
+              const FrameDescriptor &frame) -> std::optional<Fault> {
+            return forEachBodyOp(vm, *frame.entry,
+                                 [&](const CellRef op, const OpcodeKind kind)
+                                     -> std::optional<Fault> {
+                                   if (isTailCall(kind)) inBody.insert(op);
+                                   return std::nullopt;
+                                 });
+          }))
+    return fault;
+  for (const auto &[op, kind] : tails)
+    if (!inBody.contains(op))
+      return malformed(RefusalReason::MalformedDescriptor,
+                       name(op, kind) +
+                           " is outside every frame body: a tail call "
+                           "replaces the active frame, so it needs one");
   return std::nullopt;
 }
 

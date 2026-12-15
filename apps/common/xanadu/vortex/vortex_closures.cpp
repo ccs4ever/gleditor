@@ -1413,32 +1413,47 @@ ExecutionResult VortexVM::executeClosureOpcodeBody(const OpcodeKind kind,
     }
   }
 
+  const bool tail = kind == OpcodeKind::TailApplyClosure;
+  const std::string who{opcodeInfo(kind).identifier};
+  // A tail application replaces the active frame, so its results are the
+  // replaced frame's: it has no outputs and no successor of its own.
+  if (tail) {
+    if (continuation)
+      return fail(who + " cannot have a successor: it ends its frame");
+    if (!outputs.empty())
+      return fail(who +
+                  " has no outputs: the callee fills the replaced frame's "
+                  "result slots");
+    const auto target = tailTarget(cursor, who);
+    if (!target) return fail(target.error());
+    outputs = (*target)->parentResultSlots;
+  }
   if (inputs.size() < 4)
-    return fail("ApplyClosure requires handle, mode, hidden context and count");
+    return fail(who + " requires handle, mode, hidden context and count");
   const CellRef modeSlot = inputs[1];
   if (streamSlots_.contains(modeSlot) || iteratorSlots_.contains(modeSlot) ||
       isGroupsPort(modeSlot))
-    return fail("ApplyClosure mode must be an Int64 cell");
+    return fail(who + " mode must be an Int64 cell");
   const auto rawMode = arena.asInt64(modeSlot);
   if (!rawMode ||
       (*rawMode != static_cast<std::int64_t>(ClosureCallMode::Explicit) &&
        *rawMode != static_cast<std::int64_t>(ClosureCallMode::Contextual)))
-    return fail("ApplyClosure has an invalid call mode");
+    return fail(who + " has an invalid call mode");
   const auto mode = static_cast<ClosureCallMode>(*rawMode);
   if (streamSlots_.contains(inputs[3]) || iteratorSlots_.contains(inputs[3]) ||
       isGroupsPort(inputs[3]))
-    return fail("ApplyClosure count must be an Int64 cell");
+    return fail(who + " count must be an Int64 cell");
   const auto rawCount = arena.asInt64(inputs[3]);
   if (!rawCount || *rawCount < 0 ||
       static_cast<std::uint64_t>(*rawCount) >
           closureLimits_.maxAppliedStreams ||
       static_cast<std::uint64_t>(*rawCount) > (SIZE_MAX - 4) / 2)
-    return fail("ApplyClosure has an invalid explicit argument count");
+    return fail(who + " has an invalid explicit argument count");
   const std::size_t rawArgumentCount = static_cast<std::size_t>(*rawCount);
   if (inputs.size() != 4 + 2 * rawArgumentCount)
-    return fail("ApplyClosure operand count does not match its actual count");
+    return fail(who + " operand count does not match its actual count");
   if (mode == ClosureCallMode::Contextual && rawArgumentCount != 0)
-    return fail("Contextual ApplyClosure cannot have explicit arguments");
+    return fail("Contextual " + who + " cannot have explicit arguments");
 
   std::optional<CellRef> handle;
   std::size_t handleCount = 0;
@@ -1447,11 +1462,10 @@ ExecutionResult VortexVM::executeClosureOpcodeBody(const OpcodeKind kind,
       arena.consumeWork();
       if (handleCount != 0)
         throw std::length_error(
-            "ApplyClosure requires exactly one closure handle; input has "
-            "multiple values");
+            who + " requires exactly one closure handle; input has "
+                  "multiple values");
       if (!arena.contains(cell))
-        throw std::invalid_argument(
-            "ApplyClosure handle does not resolve to a cell");
+        throw std::invalid_argument(who + " handle does not resolve to a cell");
       handle = cell;
       ++handleCount;
     });
@@ -1459,10 +1473,9 @@ ExecutionResult VortexVM::executeClosureOpcodeBody(const OpcodeKind kind,
     return fail(error.what()).causedBy(error);
   }
   if (!handle)
-    return fail("ApplyClosure requires exactly one closure handle; input is "
-                "empty");
+    return fail(who + " requires exactly one closure handle; input is empty");
   if (const auto stale = heldClosureStaleReason(core_, *handle))
-    return fail("ApplyClosure: " + *stale);
+    return fail(who + ": " + *stale);
   std::vector<CellRef> nameSlots;
   std::vector<CellRef> applicationArguments;
   nameSlots.reserve(rawArgumentCount);
@@ -1471,12 +1484,13 @@ ExecutionResult VortexVM::executeClosureOpcodeBody(const OpcodeKind kind,
     nameSlots.push_back(inputs[4 + index * 2]);
     applicationArguments.push_back(inputs[5 + index * 2]);
   }
-  return applyClosureValue({.who       = "ApplyClosure",
+  return applyClosureValue({.who       = who,
                             .handle    = *handle,
                             .mode      = mode,
                             .context   = inputs[2],
                             .arguments = applicationArguments,
-                            .nameSlots = &nameSlots},
+                            .nameSlots = &nameSlots,
+                            .tail      = tail},
                            outputs, opcode, cursor, continuation);
 }
 
@@ -1713,7 +1727,11 @@ VortexVM::applyClosureValue(const ClosureApplication &application,
     }
     arguments.push_back(std::move(argument));
   }
-  return invokeFramePrepared(*descriptor->frameDescriptor,
+  if (application.tail)
+    return tailInvokeFramePrepared(
+        *descriptor->frameDescriptor, *frame,
+        std::span<const PreparedFrameArgument>{arguments}, cursor, opcode, who);
+  return invokeFramePrepared(*descriptor->frameDescriptor, *frame,
                              std::span<const PreparedFrameArgument>{arguments},
                              outputs, cursor, continuation, opcode);
 }

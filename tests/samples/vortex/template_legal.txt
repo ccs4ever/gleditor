@@ -109,3 +109,5 @@
 108 FreshnessOfCell not-mesh-runnable
 109 IsAbsent not-mesh-runnable
 110 IsNumber legal
+111 TailInvokeFrame not-mesh-runnable
+112 TailApplyClosure not-mesh-runnable

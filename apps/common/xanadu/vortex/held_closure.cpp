@@ -529,6 +529,7 @@ private:
       return Role::Op;
     }
     if ((kind == OpcodeKind::InvokeFrame || kind == OpcodeKind::ReturnFrame ||
+         kind == OpcodeKind::TailInvokeFrame ||
          kind == OpcodeKind::PushGuard) &&
         at == 0)
       return Role::Frame;

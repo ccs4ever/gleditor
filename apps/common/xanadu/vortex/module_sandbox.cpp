@@ -132,6 +132,8 @@ constexpr auto kIsolated = std::to_array<IsolatedRow>({
     {OpcodeKind::FreshnessOfCell, false, "host-state"},
     {OpcodeKind::IsAbsent, false, "host-state"},
     {OpcodeKind::IsNumber, true, "core"},
+    {OpcodeKind::TailInvokeFrame, true, "core"},
+    {OpcodeKind::TailApplyClosure, true, "core"},
 });
 
 constexpr const IsolatedRow *isolatedRow(const OpcodeKind kind) noexcept {
