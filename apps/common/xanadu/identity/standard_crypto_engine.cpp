@@ -596,35 +596,30 @@ StandardCryptoEngine::generateCsr(
     return std::unexpected(ValidationError::SerializationError);
   }
 
-  // OpenSSL 4 returns a const subject name, so the entries are collected on
-  // a fresh name and installed with X509_REQ_set_subject_name.
-  X509_NAME *name = X509_NAME_new();
+  // OpenSSL 4 returns the request's subject as const, so build the name and
+  // install a copy.
+  X509NamePtr name(X509_NAME_new(), &X509_NAME_free);
   if (!name) {
     return std::unexpected(ValidationError::SerializationError);
   }
   const std::string cn = !deviceName.empty() ? deviceName : deviceId;
   if (!cn.empty()) {
     if (X509_NAME_add_entry_by_txt(
-            name, "CN", MBSTRING_UTF8,
+            name.get(), "CN", MBSTRING_UTF8,
             reinterpret_cast<const unsigned char *>(cn.c_str()), -1, -1,
             0) <= 0) {
-      X509_NAME_free(name);
       return std::unexpected(ValidationError::SerializationError);
     }
   }
   if (!deviceId.empty()) {
     if (X509_NAME_add_entry_by_txt(
-            name, "OU", MBSTRING_UTF8,
+            name.get(), "OU", MBSTRING_UTF8,
             reinterpret_cast<const unsigned char *>(deviceId.c_str()), -1, -1,
             0) <= 0) {
-      X509_NAME_free(name);
       return std::unexpected(ValidationError::SerializationError);
     }
   }
-  const bool subjectInstalled =
-      X509_REQ_set_subject_name(req.get(), name) == 1;
-  X509_NAME_free(name);
-  if (!subjectInstalled) {
+  if (X509_REQ_set_subject_name(req.get(), name.get()) <= 0) {
     return std::unexpected(ValidationError::SerializationError);
   }
 
@@ -707,9 +702,9 @@ StandardCryptoEngine::createDelegationCertificate(
     return std::unexpected(ValidationError::SerializationError);
   }
 
-  // OpenSSL 4 returns a const subject name, so the entries are collected on
-  // a fresh name and installed with X509_set_subject_name.
-  X509_NAME *certSubj = X509_NAME_new();
+  // OpenSSL 4 returns the certificate's names as const, so build them and
+  // install copies.
+  X509NamePtr certSubj(X509_NAME_new(), &X509_NAME_free);
   if (!certSubj) {
     return std::unexpected(ValidationError::SerializationError);
   }
@@ -718,42 +713,39 @@ StandardCryptoEngine::createDelegationCertificate(
                              : constraints.deviceId;
   if (!cn.empty()) {
     X509_NAME_add_entry_by_txt(
-        certSubj, "CN", MBSTRING_UTF8,
+        certSubj.get(), "CN", MBSTRING_UTF8,
         reinterpret_cast<const unsigned char *>(cn.c_str()), -1, -1, 0);
   }
   if (!constraints.deviceId.empty()) {
     X509_NAME_add_entry_by_txt(
-        certSubj, "OU", MBSTRING_UTF8,
+        certSubj.get(), "OU", MBSTRING_UTF8,
         reinterpret_cast<const unsigned char *>(constraints.deviceId.c_str()),
         -1, -1, 0);
   }
-  const bool subjectInstalled =
-      X509_set_subject_name(cert.get(), certSubj) == 1;
-  X509_NAME_free(certSubj);
-  if (!subjectInstalled) {
+  if (X509_set_subject_name(cert.get(), certSubj.get()) <= 0) {
     return std::unexpected(ValidationError::SerializationError);
   }
 
-  X509_NAME *issuerName = X509_NAME_new();
+  X509NamePtr issuerName(X509_NAME_new(), &X509_NAME_free);
   if (!issuerName) {
     return std::unexpected(ValidationError::SerializationError);
   }
   const std::string authorCn = !constraints.authorName.empty()
                                    ? constraints.authorName
                                    : "Xanadu Master Authority";
-  const int issuerCnAdded = X509_NAME_add_entry_by_txt(
-      issuerName, "CN", MBSTRING_UTF8,
-      reinterpret_cast<const unsigned char *>(authorCn.c_str()), -1, -1, 0);
+  if (X509_NAME_add_entry_by_txt(
+          issuerName.get(), "CN", MBSTRING_UTF8,
+          reinterpret_cast<const unsigned char *>(authorCn.c_str()), -1, -1,
+          0) <= 0) {
+    return std::unexpected(ValidationError::SerializationError);
+  }
   if (!constraints.authorEmail.empty()) {
-    X509_NAME_add_entry_by_txt(issuerName, "emailAddress", MBSTRING_UTF8,
+    X509_NAME_add_entry_by_txt(issuerName.get(), "emailAddress", MBSTRING_UTF8,
                                reinterpret_cast<const unsigned char *>(
                                    constraints.authorEmail.c_str()),
                                -1, -1, 0);
   }
-  const bool issuerInstalled =
-      issuerCnAdded > 0 && X509_set_issuer_name(cert.get(), issuerName) == 1;
-  X509_NAME_free(issuerName);
-  if (!issuerInstalled) {
+  if (X509_set_issuer_name(cert.get(), issuerName.get()) <= 0) {
     return std::unexpected(ValidationError::SerializationError);
   }
 
@@ -870,8 +862,8 @@ StandardCryptoEngine::authorizeCsr(
   const X509_ALGOR *csrAlg      = nullptr;
   X509_REQ_get0_signature(req.get(), &csrSig, &csrAlg);
   if (csrSig && ASN1_STRING_length(csrSig) == 64) {
-    const auto *sigData = ASN1_STRING_get0_data(csrSig);
-    std::span<const std::uint8_t, 32> sBytes(sigData + 32, 32);
+    std::span<const std::uint8_t, 32> sBytes(ASN1_STRING_get0_data(csrSig) + 32,
+                                             32);
     if (!isCanonicalEd25519Scalar(sBytes)) {
       return std::unexpected(ValidationError::CsrSignatureInvalid);
     }
@@ -886,7 +878,7 @@ StandardCryptoEngine::authorizeCsr(
   }
 
   CertificateConstraints effective = constraints;
-  const X509_NAME *reqSubj             = X509_REQ_get_subject_name(req.get());
+  const X509_NAME *reqSubj         = X509_REQ_get_subject_name(req.get());
   if (reqSubj && effective.deviceName.empty()) {
     char cnBuf[256] = {};
     if (X509_NAME_get_text_by_NID(reqSubj, NID_commonName, cnBuf,
@@ -1038,8 +1030,8 @@ std::expected<void, ValidationError> StandardCryptoEngine::verifyDelegation(
   const X509_ALGOR *alg      = nullptr;
   X509_get0_signature(&sig, &alg, x509Cert.get());
   if (sig && ASN1_STRING_length(sig) == 64) {
-    const auto *sigData = ASN1_STRING_get0_data(sig);
-    std::span<const std::uint8_t, 32> sBytes(sigData + 32, 32);
+    std::span<const std::uint8_t, 32> sBytes(ASN1_STRING_get0_data(sig) + 32,
+                                             32);
     if (!isCanonicalEd25519Scalar(sBytes)) {
       return std::unexpected(ValidationError::DelegationSignatureInvalid);
     }

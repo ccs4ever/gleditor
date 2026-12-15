@@ -95,13 +95,29 @@ VortexHostConfig VortexHostConfig::fromStore(const xanadu::Store &store) {
     cfg.orParallelSearch = std::get<bool>(orParVals[0]);
   }
 
+  const auto logicVals =
+      xanadu::getSetting(store, xanadu::settings::kVortexLogicMaxCycles);
+  if (!logicVals.empty() &&
+      std::holds_alternative<std::int64_t>(logicVals[0]) &&
+      std::get<std::int64_t>(logicVals[0]) > 0) {
+    cfg.logicMaxCycles =
+        static_cast<std::size_t>(std::get<std::int64_t>(logicVals[0]));
+  }
+
   return cfg;
 }
 
+static_assert(kDefaultLogicCycleBudget ==
+                  static_cast<std::size_t>(
+                      xanadu::settings::kVortexLogicMaxCyclesDefault),
+              "the seeded setting and the engine fallback must agree");
+
 VortexHost::VortexHost(const Manifold *baseManifold)
     : baseManifold_(baseManifold), primary_(baseManifold),
-      vqlEngine_(primary_.core), vqlCompiler_(primary_.core, primary_.vm),
-      vplEngine_(primary_.core) {
+      vqlEngine_(primary_.core),
+      vqlCompiler_(vqlEngine_.coordinator(), primary_.vm),
+      vplExecutor_(
+          std::make_unique<xanadu::vpl::Executor>(primary_.core, primary_.vm)) {
   initHostServices();
 }
 
@@ -152,6 +168,8 @@ void VortexHost::bindManifold(const Manifold *baseManifold) {
   // references into primary_.arena, and move-assigning the arena replaces its
   // contents while keeping those references valid. Record the base so any
   // worker contexts made afterwards overlay the same one (Stage 1 §3.3).
+  vqlEngine_.clearVariables();
+  vplExecutor_->clearVariables();
   baseManifold_  = baseManifold;
   primary_.arena = ArenaManifold(baseManifold);
   extraContexts_.clear();
@@ -161,7 +179,6 @@ void VortexHost::bindManifold(const Manifold *baseManifold) {
 void VortexHost::bindStore(xanadu::Store *store) {
   boundStore_ = store;
   primary_.stdlib.setBoundStore(store);
-  vplEngine_.setStore(store);
   if (boundStore_) {
     loadConfigFromStore(*boundStore_);
   }
@@ -658,21 +675,26 @@ std::optional<zigzag::Promoted> VortexHost::promoteAndAttachToStore(
   return promoted;
 }
 
+VortexHost *
+VortexHost::setVQLExecutionOptions(xanadu::vql::QueryExecutionOptions options) {
+  vqlOptions_ = options;
+  return this;
+}
+
+std::expected<std::vector<CellRef>, xanadu::vql::QueryExecutionError>
+VortexHost::executeVQLChecked(std::string_view query,
+                              const std::vector<CellRef> &contextCells) {
+  xanadu::vql::QueryExecutor executor(vqlEngine_, primary_.vm, vqlOptions_);
+  return executor.execute(query, contextCells);
+}
+
 std::vector<CellRef>
 VortexHost::executeVQL(std::string_view queryOrWeave,
                        const std::vector<CellRef> &contextCells) {
-  try {
-    xanadu::vql::Parser parser(queryOrWeave);
-    auto expr = parser.parseQuery();
-    if (std::holds_alternative<xanadu::vql::PathExpression>(expr.expr)) {
-      return vqlEngine_.evaluatePath(
-          std::get<xanadu::vql::PathExpression>(expr.expr), contextCells);
-    }
-    return vqlEngine_.execute(expr);
-  } catch (const std::exception &err) {
-    std::cerr << "VortexHost::executeVQL error: " << err.what() << "\n";
-    return {};
-  }
+  auto result = executeVQLChecked(queryOrWeave, contextCells);
+  if (result) return std::move(*result);
+  GLEDITOR_LOG_WARN("vql.execute", "{}", result.error().message);
+  return {};
 }
 
 std::vector<std::vector<std::string>> VortexHost::executeVQLBatchParallel(
@@ -699,19 +721,9 @@ std::vector<std::vector<std::string>> VortexHost::executeVQLBatchParallel(
     WorkerContext &ctx = *contexts[i];
     prepare(ctx, i);
     xanadu::vql::VQLEngine engine(ctx.core);
-    std::vector<CellRef> cells;
-    try {
-      xanadu::vql::Parser parser(queries[i]);
-      auto expr = parser.parseQuery();
-      if (std::holds_alternative<xanadu::vql::PathExpression>(expr.expr)) {
-        cells = engine.evaluatePath(
-            std::get<xanadu::vql::PathExpression>(expr.expr), {});
-      } else {
-        cells = engine.execute(expr);
-      }
-    } catch (const std::exception &) {
-      cells.clear();
-    }
+    xanadu::vql::QueryExecutor executor(engine, ctx.vm, vqlOptions_);
+    const auto execution = executor.execute(queries[i]);
+    const auto cells     = execution ? *execution : std::vector<CellRef>{};
     std::vector<std::string> rendered;
     rendered.reserve(cells.size());
     for (const CellRef c : cells) {
@@ -763,19 +775,14 @@ VortexHost::navigatePath(std::string_view pathExpr,
       return std::nullopt;
     }
 
-    xanadu::vql::Parser parser(query);
-    auto expr = parser.parseQuery();
-    std::vector<CellRef> results;
-    if (std::holds_alternative<xanadu::vql::PathExpression>(expr.expr)) {
-      std::vector<CellRef> ctx;
-      if (currentFocus) {
-        ctx.push_back(*currentFocus);
-      }
-      results = vqlEngine_.evaluatePath(
-          std::get<xanadu::vql::PathExpression>(expr.expr), ctx);
-    } else {
-      results = vqlEngine_.execute(expr);
+    std::vector<CellRef> ctx;
+    if (currentFocus) ctx.push_back(*currentFocus);
+    const auto execution = executeVQLChecked(query, ctx);
+    if (!execution) {
+      GLEDITOR_LOG_WARN("vql.execute", "{}", execution.error().message);
+      return std::nullopt;
     }
+    const auto &results = *execution;
     if (!results.empty() && results.front() != noCell) {
       return results.front();
     }
@@ -846,22 +853,14 @@ VortexHost::executeScript(std::string_view script,
       return res;
     }
 
-    if (contextCell) {
-      vqlEngine_.setVariable(".", *contextCell);
+    std::vector<CellRef> ctx;
+    if (contextCell) ctx.push_back(*contextCell);
+    const auto execution = executeVQLChecked(trimmed, ctx);
+    if (!execution) {
+      res.message = execution.error().message;
+      return res;
     }
-    xanadu::vql::Parser parser(trimmed);
-    auto expr = parser.parseQuery();
-    std::vector<CellRef> cells;
-    if (std::holds_alternative<xanadu::vql::PathExpression>(expr.expr)) {
-      std::vector<CellRef> ctx;
-      if (contextCell) {
-        ctx.push_back(*contextCell);
-      }
-      cells = vqlEngine_.evaluatePath(
-          std::get<xanadu::vql::PathExpression>(expr.expr), ctx);
-    } else {
-      cells = vqlEngine_.execute(expr);
-    }
+    const auto &cells = *execution;
 
     res.affectedCells = cells;
     res.success       = true;
@@ -915,7 +914,12 @@ VortexHost::ScriptResult VortexHost::executeVPL(std::string_view expr) {
       return res;
     }
 
-    auto view         = vplEngine_.evaluate(trimmed);
+    auto execution = vplExecutor_->execute(trimmed);
+    if (!execution) {
+      res.message = "VPL Error: " + execution.error().message;
+      return res;
+    }
+    auto view         = std::move(execution->view);
     res.affectedCells = view.collectCells(primary_.arena);
     res.success       = true;
     if (view.isScalar()) {
@@ -954,6 +958,7 @@ std::vector<LogicSolution> VortexHost::solveLogic(std::string_view goalQuery,
     if (query.goals.empty()) {
       return {};
     }
+    primary_.stdlib.setLogicCycleBudget(config_.logicMaxCycles);
     return primary_.stdlib.solveQuery(query.goals, compiler.customPredicates(),
                                       maxSolutions);
   } catch (const std::exception &err) {
@@ -972,32 +977,16 @@ VortexHost::solveLogicBatchParallel(const std::vector<std::string> &goalQueries,
 
   // Render one solution's variable bindings to a stable, context-independent
   // string so solutions compare across worker arenas: "name=value" pairs
-  // sorted by variable name, joined. The cell values are rendered through the
-  // owning context's core (a pure const read).
-  const auto renderSolution = [](WorkerContext &ctx,
+  // sorted by variable name, joined. The strings come from
+  // LogicSolution::formatted, which the solver renders while the bindings are
+  // live: solve() releases its arena mark before returning, so the binding
+  // cells themselves no longer exist by the time this runs.
+  const auto renderSolution = [](WorkerContext &,
                                  const LogicSolution &sol) -> std::string {
     std::vector<std::string> parts;
-    parts.reserve(sol.bindings.size());
-    for (const auto &[nameCell, valueCell] : sol.bindings) {
-      const auto render = [&ctx](CellRef c) -> std::string {
-        if (c == noCell || !ctx.arena.contains(c)) {
-          return "_";
-        }
-        return std::visit(
-            [](const auto &held) -> std::string {
-              using T = std::remove_cvref_t<decltype(held)>;
-              if constexpr (std::is_same_v<T, std::string>) {
-                return held;
-              } else if constexpr (std::is_same_v<T, bool>) {
-                return held ? "true" : "false";
-              } else {
-                return std::to_string(held);
-              }
-            },
-            ctx.core.render(c).value());
-      };
-      parts.push_back(render(nameCell) + "=" + render(valueCell));
-    }
+    parts.reserve(sol.formatted.size());
+    for (const auto &[name, value] : sol.formatted)
+      parts.push_back(name + "=" + value);
     std::ranges::sort(parts);
     std::string joined;
     for (std::size_t i = 0; i < parts.size(); ++i) {
@@ -1021,6 +1010,7 @@ VortexHost::solveLogicBatchParallel(const std::vector<std::string> &goalQueries,
         results[i] = {};
         return;
       }
+      ctx.stdlib.setLogicCycleBudget(config_.logicMaxCycles);
       auto sols = ctx.stdlib.solveQuery(
           query.goals, compiler.customPredicates(), maxSolutions);
       rendered.reserve(sols.size());

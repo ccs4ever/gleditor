@@ -258,8 +258,8 @@ bool runFile(std::string_view path, const std::vector<SendSpec> &sends,
   spawnRequest.programRef    = "vagent:" + std::string{path};
   spawnRequest.hashcashStamp = "local";
   spawnRequest.capability    = "local";
-  auto pid = runtime.spawn(identity, spawnRequest, wallNow,
-                           ActorLineage{fold.get(), &lineage});
+  auto pid                   = runtime.spawn(identity, spawnRequest, wallNow,
+                                             ActorLineage{fold.get(), &lineage});
   if (!pid) {
     std::cerr << path << ": spawn failed\n";
     return false;
@@ -290,8 +290,8 @@ bool runFile(std::string_view path, const std::vector<SendSpec> &sends,
         request.programRef    = spawnRequest.programRef;
         request.hashcashStamp = "local";
         request.capability    = "local";
-        auto result = runtime.spawn(identity, request, wallNow,
-                                    ActorLineage{fold.get(), &lineage});
+        auto result           = runtime.spawn(identity, request, wallNow,
+                                              ActorLineage{fold.get(), &lineage});
         if (!result) return std::unexpected(result.error());
         adapter.spawnOutcome(ctx, request, result);
         return {};

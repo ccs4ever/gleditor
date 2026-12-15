@@ -337,7 +337,7 @@ TEST(VagentMetaTest, BindMintRefusesUnderLiveMarks) {
   const auto mark    = h.arena.mark();
   const auto refused = mintMetaBindSet(h.arena, h.core, h.programRoot, extra);
   EXPECT_FALSE(refused.has_value());
-  h.arena.release(mark);
+  EXPECT_TRUE(h.arena.release(mark));
 }
 
 TEST(VagentMetaTest, ModuleSymbolAndPlanNamed) {
@@ -847,7 +847,7 @@ TEST(VagentMetaTest, ReifyRefusesDimensionMintUnderMarks) {
   const auto copy = h.rt().reify(head);
   EXPECT_FALSE(copy.has_value());
   if (!copy) EXPECT_NE(copy.error().find("live marks"), std::string::npos);
-  h.arena.release(mark);
+  EXPECT_TRUE(h.arena.release(mark));
 
   // Outside marks the same dim mints and the replay proceeds.
   const auto after = h.rt().reify(head);

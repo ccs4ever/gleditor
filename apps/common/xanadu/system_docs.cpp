@@ -839,6 +839,13 @@ std::vector<SettingSpec> defaultSettingSpecs(const SystemDocKind kind) {
                   "do not re-source the library",
          .schemas = {{.expectedTypes = {"string"},
                       .defaultValues = {std::string{"imagethencpp"}}}}},
+        {.name  = std::string(settings::kVortexLogicMaxCycles),
+         .notes = "VM cycles one vprolog or Vlog solve may spend before it "
+                  "stops with a budget error rather than returning a partial "
+                  "answer set",
+         .schemas =
+             {{.expectedTypes = {"integer"},
+               .defaultValues = {settings::kVortexLogicMaxCyclesDefault}}}},
         {.name  = std::string(settings::kVagentReadyPerMessage),
          .notes = "Consecutive mailbox services before one local wake is "
                   "forced; bounds P4 wake starvation (actor-executor §4.1)",

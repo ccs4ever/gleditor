@@ -178,22 +178,18 @@ struct TestCertificate {
         X509_gmtime_adj(X509_get_notAfter(certificate), 60) == nullptr ||
         X509_set_pubkey(certificate, key) != 1)
       throw std::runtime_error("test TLS certificate creation failed");
-    // OpenSSL 4 returns a const subject name; the fixture needs the same
-    // name as subject and issuer, so build one explicitly.
-    X509_NAME *name = X509_NAME_new();
+    std::unique_ptr<X509_NAME, decltype(&X509_NAME_free)> name(X509_NAME_new(),
+                                                               &X509_NAME_free);
     const std::string commonNameText(commonName);
     if (!name ||
         X509_NAME_add_entry_by_txt(
-            name, "CN", MBSTRING_ASC,
-            reinterpret_cast<const unsigned char *>(commonNameText.c_str()),
-            -1, -1, 0) != 1 ||
-        X509_set_subject_name(certificate, name) != 1 ||
-        X509_set_issuer_name(certificate, name) != 1 ||
-        X509_sign(certificate, key, EVP_sha256()) <= 0) {
-      X509_NAME_free(name);
+            name.get(), "CN", MBSTRING_ASC,
+            reinterpret_cast<const unsigned char *>(commonNameText.c_str()), -1,
+            -1, 0) != 1 ||
+        X509_set_subject_name(certificate, name.get()) != 1 ||
+        X509_set_issuer_name(certificate, name.get()) != 1 ||
+        X509_sign(certificate, key, EVP_sha256()) <= 0)
       throw std::runtime_error("test TLS certificate signing failed");
-    }
-    X509_NAME_free(name);
     X509V3_CTX extensionContext{};
     X509V3_set_ctx(&extensionContext, certificate, certificate, nullptr,
                    nullptr, 0);
@@ -698,10 +694,11 @@ TEST(EvidenceIrcTransportTest,
                 std::make_shared<std::atomic_bool>()),
       cancel);
   EXPECT_EQ(receipt.state, IrcSendState::WrittenUnknown);
-  const auto later = session.readLive(1, cancel);
-  ASSERT_EQ(later.observation.messages.size(), 1U);
-  EXPECT_EQ(later.observation.messages.front().text, "hello");
-  EXPECT_EQ(later.observation.messages.front().messageId, "late");
+  const auto later = session.readLive(2, cancel);
+  ASSERT_EQ(later.observation.messages.size(), 2U);
+  EXPECT_EQ(later.observation.messages[0].text, "different payload");
+  EXPECT_EQ(later.observation.messages[1].text, "hello");
+  EXPECT_EQ(later.observation.messages[1].messageId, "late");
 }
 
 TEST(EvidenceIrcTransportTest, CancelledReadAndOversizedLineRemainBounded) {

@@ -17,12 +17,15 @@
 #ifndef ZIGZAG_MANIFOLD_HPP
 #define ZIGZAG_MANIFOLD_HPP
 
+#include <cstddef>
 #include <cstdint>
 #include <expected>
 #include <limits>
 #include <map>
+#include <memory_resource>
 #include <optional>
 #include <span>
+#include <stdexcept>
 #include <string>
 #include <string_view>
 #include <type_traits>
@@ -38,6 +41,8 @@
 #include "common/xanadu/ops.hpp"
 #include "common/xanadu/spool.hpp"
 #include "common/xanadu/zigzag/dim_vector.hpp"
+#include "common/xanadu/zigzag/manifold_lookup.hpp"
+#include "common/xanadu/zigzag/prepared_u32_unordered_map.hpp"
 
 namespace xanadu {
 class Store;
@@ -45,6 +50,50 @@ struct VersionAnnotation;
 } // namespace xanadu
 
 namespace zigzag {
+
+enum class DimensionLookupRefusal : std::uint8_t {
+  InvalidRequest,
+  DirectoryLimitExceeded,
+  ContentSpanLimitExceeded,
+  ByteLimitExceeded,
+  WorkLimitExceeded,
+  FuelLimitExceeded,
+};
+
+/// Keep collision diagnostics finite for authored manifolds with large or
+/// malformed dimension directories. Work also charges copied bytes, so it can
+/// stop a lookup before the independent directory/span/byte ceilings; callers
+/// may raise these limits on an arena for a known larger source.
+struct DimensionLookupLimits {
+  std::size_t directoryCells{4096};
+  std::size_t contentSpans{4096};
+  std::size_t bytes{1'048'576};
+  std::size_t work{16'384};
+};
+
+struct DimensionLookupBudget {
+  explicit DimensionLookupBudget(DimensionLookupLimits configured = {})
+      : limits(configured), directoryCellsRemaining(configured.directoryCells),
+        contentSpansRemaining(configured.contentSpans),
+        bytesRemaining(configured.bytes), workRemaining(configured.work) {}
+
+  DimensionLookupLimits limits;
+  std::size_t directoryCellsRemaining;
+  std::size_t contentSpansRemaining;
+  std::size_t bytesRemaining;
+  std::size_t workRemaining;
+};
+
+/// Preflight aggregate declared spans and bytes before invoking @p readSpan.
+/// The callback is borrowed for this call and is never retained. A reader may
+/// still allocate internally while producing one span's returned string.
+[[nodiscard]] std::expected<std::string, DimensionLookupRefusal>
+readDimensionTextBounded(
+    std::span<const xanadu::PrimediaSpan> spans, DimensionLookupBudget &budget,
+    gleditor::cpp26::function_ref<std::string(const xanadu::PrimediaSpan &)>
+        readSpan,
+    std::optional<gleditor::cpp26::function_ref<bool(std::size_t)>> charge =
+        std::nullopt);
 
 class UnrootedRegistryDependency : public std::runtime_error {
 public:
@@ -186,6 +235,9 @@ enum class FoldRefusal : std::uint8_t {
                     ///< Slice/Xanadoc Make
   WrongContextKind, ///< Operation applied to an incompatible context kind (e.g.
                     ///< PageBreak on Cell)
+  ContentRunTooLong,         ///< A cell's content count does not fit CellSlot
+  LookupCapacityUnavailable, ///< Lookup storage could not be prepared
+  InvalidOperationIndex,     ///< Operation zero cannot name a fold step
 };
 
 [[nodiscard]] constexpr std::string_view
@@ -209,6 +261,12 @@ toString(const FoldRefusal refusal) noexcept {
     return "invalid make kind";
   case FoldRefusal::WrongContextKind:
     return "wrong context kind";
+  case FoldRefusal::ContentRunTooLong:
+    return "content run too long";
+  case FoldRefusal::LookupCapacityUnavailable:
+    return "lookup capacity unavailable";
+  case FoldRefusal::InvalidOperationIndex:
+    return "invalid operation index";
   }
   return "unknown refusal";
 }
@@ -228,6 +286,19 @@ struct AdvanceError {
 };
 
 /// The outcome of folding or stepping: nothing on success, the reason if not.
+class ManifoldCapacityUnavailable final : public std::exception {
+public:
+  explicit ManifoldCapacityUnavailable(std::uint32_t opIndex = 0) noexcept
+      : opIndex_(opIndex) {}
+  [[nodiscard]] std::uint32_t opIndex() const noexcept { return opIndex_; }
+  [[nodiscard]] const char *what() const noexcept override {
+    return "manifold lookup capacity unavailable";
+  }
+
+private:
+  std::uint32_t opIndex_;
+};
+
 using FoldResult    = std::expected<void, FoldRefusal>;
 using AdvanceResult = std::expected<void, AdvanceError>;
 
@@ -308,6 +379,14 @@ struct CellSlot {
 // being impossible.
 static_assert(sizeof(CellSlot) == 32);
 
+/// Physical CellSlot layout bound; a run cannot contain more entries than its
+/// spanCount field can name.
+inline constexpr std::size_t maxCellContentSpanCount =
+    std::numeric_limits<decltype(CellSlot::spanCount)>::max();
+/// A cell's dimension run cannot exceed its 16-bit linkCount field.
+inline constexpr std::size_t maxCellLinkRunCount =
+    std::numeric_limits<decltype(CellSlot::linkCount)>::max();
+
 /// A borrowed cell slot, or nothing: what slot() answers. A reference into the
 /// manifold's slot array, so valid until the next fold or write grows it.
 using SlotRef = gleditor::cpp26::optional<const CellSlot &>;
@@ -329,6 +408,7 @@ using SlotRef = gleditor::cpp26::optional<const CellSlot &>;
 class Manifold {
 public:
   Manifold();
+  explicit Manifold(std::pmr::memory_resource *lookupResource);
   ~Manifold();
   Manifold(const Manifold &other);
   Manifold &operator=(const Manifold &other);
@@ -415,6 +495,18 @@ public:
   [[nodiscard]] std::span<const xanadu::PrimediaSpan>
   contentOf(CellRef ref) const noexcept;
 
+  /**
+   * @brief Splice @p inserted into an existing span run using fold semantics.
+   *
+   * This is the canonical piece-table transform shared with Store-side
+   * capacity checks. It preserves the existing split, insertion placement,
+   * empty-piece removal, and contiguous-address coalescing rules.
+   */
+  [[nodiscard]] static std::vector<xanadu::PrimediaSpan>
+  splicedContent(std::span<const xanadu::PrimediaSpan> existing,
+                 std::uint64_t at, std::uint64_t removing,
+                 const xanadu::PrimediaSpan &inserted);
+
   /// The content of @p ref, read through @p reader.
   ///
   /// Answers std::string rather than the string_view the design sketched:
@@ -476,6 +568,21 @@ public:
   /// worth indexing.
   [[nodiscard]] std::optional<DimRef>
   dimensionNamed(std::string_view name, const xanadu::SpanReader &reader) const;
+
+  /// Bounded shared name matcher. Does not populate the lazy directory cache
+  /// or register a dimension name. The optional callback charges caller fuel.
+  [[nodiscard]] std::expected<std::optional<DimRef>, DimensionLookupRefusal>
+  dimensionNamedBounded(
+      std::string_view name, const xanadu::SpanReader &reader,
+      const DimensionLookupLimits &limits,
+      std::optional<gleditor::cpp26::function_ref<bool(std::size_t)>> charge =
+          std::nullopt) const;
+  [[nodiscard]] std::expected<std::optional<DimRef>, DimensionLookupRefusal>
+  dimensionNamedBounded(
+      std::string_view name, const xanadu::SpanReader &reader,
+      DimensionLookupBudget &budget,
+      std::optional<gleditor::cpp26::function_ref<bool(std::size_t)>> charge =
+          std::nullopt) const;
 
   /// Find a dimension by name using the associated Store as the reader;
   /// nullopt too when no Store is attached.
@@ -700,7 +807,9 @@ public:
    * cannot make sense of: a SetLink or SetValue whose subject chain does not
    * reach a cell this manifold holds, a second MakeCell at one index, or --
    * R8's boundary as a bit rather than a convention -- a link whose target or
-   * dimension isEphemeral(). Each refusal bumps refusedOps().
+   * dimension isEphemeral(). Authored semantic refusals bump refusedOps(); a
+   * lookup-capacity refusal leaves the logical fold position and counters
+   * unchanged so the caller can retry or abort.
    *
    * Anything that is not OpKind::Structure is ignored -- and answers success,
    * since there was nothing to refuse -- so a caller may hand over every node
@@ -760,6 +869,19 @@ public:
   [[nodiscard]] bool equivalentTo(const Manifold &other) const;
 
 private:
+  [[nodiscard]] std::expected<std::optional<DimRef>, DimensionLookupRefusal>
+  dimensionNamedImpl(
+      std::string_view name, const xanadu::SpanReader &reader,
+      DimensionLookupBudget &budget,
+      std::optional<gleditor::cpp26::function_ref<bool(std::size_t)>> charge,
+      bool legacyMode) const;
+
+  friend struct ManifoldTestAccess;
+  friend class xanadu::Store;
+  Manifold *setOpCountHint(std::size_t hint) noexcept {
+    byRef.setOpCountHint(hint);
+    return this;
+  }
   /// Count @p why and hand it back as the fold's answer.
   FoldResult refuse(const FoldRefusal why) noexcept {
     refusedOps_++;
@@ -782,14 +904,17 @@ private:
 
   /// Replace @p dense's content run with @p spans, growing or relocating the
   /// arena as needed.
-  void setContent(std::uint32_t dense,
-                  std::span<const xanadu::PrimediaSpan> spans);
+  FoldResult setContent(std::uint32_t dense,
+                        std::span<const xanadu::PrimediaSpan> spans);
 
   /// Replace [@p at, @p at + @p removing) of @p dense's content with
   /// @p inserted, keeping the addresses of everything either side.
-  void spliceContent(std::uint32_t dense, std::uint64_t at,
-                     std::uint64_t removing,
-                     const xanadu::PrimediaSpan &inserted);
+  FoldResult spliceContent(std::uint32_t dense, std::uint64_t at,
+                           std::uint64_t removing,
+                           const xanadu::PrimediaSpan &inserted);
+  FoldResult
+  applyStructureImpl(std::uint32_t opIndex, const xanadu::CompactOpNode &node,
+                     std::optional<std::uint32_t> resolvedCellDense) noexcept;
 
   std::vector<CellSlot> slots;
   /// The CSR arena. A cell's run is grown in place when it is the arena's
@@ -808,7 +933,7 @@ private:
   std::size_t liveContent{0};
   /// Operation index -> dense id, for every operation in a cell's chain and
   /// not only for its birth op -- see slot().
-  std::unordered_map<CellRef, std::uint32_t> byRef;
+  detail::ManifoldOpIndexMap byRef;
   /// Live entries in @ref links. The difference against links.size() is the
   /// dead runs compact() would reclaim.
   std::size_t liveLinks{0};
@@ -819,7 +944,7 @@ private:
   std::uint32_t refusedOps_{0};
   std::vector<CellRef> externalCells_;
   std::uint32_t unresolvedExternals_{0};
-  std::unordered_map<std::uint32_t, StructureBirthInfo> structureBirths_;
+  detail::PreparedU32UnorderedMap<StructureBirthInfo> structureBirths_;
 
   /// dimensions() is a rank walk, and a span has to point at something.
   mutable std::vector<DimRef> dimsCache;

@@ -21,9 +21,10 @@
 #include "common/xanadu/vlace/compiler.hpp"
 #include "common/xanadu/vlace/parser.hpp"
 #include "common/xanadu/vlace/types.hpp"
-#include "common/xanadu/vpl/vpl_engine.hpp"
+#include "common/xanadu/vpl/execution.hpp"
 #include "common/xanadu/vprolog/compiler.hpp"
 #include "common/xanadu/vprolog/parser.hpp"
+#include "common/xanadu/vql/execution.hpp"
 #include "common/xanadu/vql/vql_engine.hpp"
 
 namespace zigzag::vortex::mesh {
@@ -197,6 +198,11 @@ bool pureOpcode(OpcodeKind opcode) {
   case OpcodeKind::Lte:
   case OpcodeKind::Gt:
   case OpcodeKind::Gte:
+  case OpcodeKind::VqlCompare:
+  case OpcodeKind::VqlString:
+  case OpcodeKind::VqlAdd:
+  case OpcodeKind::VqlBoxScalar:
+  case OpcodeKind::ProbeLink:
   case OpcodeKind::And:
   case OpcodeKind::Or:
   case OpcodeKind::Not:
@@ -235,6 +241,11 @@ bool pureOpcode(OpcodeKind opcode) {
   case OpcodeKind::Choice:
   case OpcodeKind::Fail:
   case OpcodeKind::Cut:
+  case OpcodeKind::MatchContract:
+  case OpcodeKind::RequireContract:
+  case OpcodeKind::CopyCellRefs:
+  case OpcodeKind::ClearCellRefs:
+  case OpcodeKind::BranchFalseCell:
   case OpcodeKind::Linked:
   case OpcodeKind::Find:
   case OpcodeKind::FieldSet:
@@ -251,8 +262,47 @@ bool pureOpcode(OpcodeKind opcode) {
   case OpcodeKind::ScanFind:
   case OpcodeKind::ScanPos:
   case OpcodeKind::ScanSubject:
+  // Pow is a function of its operands alone.
+  case OpcodeKind::Pow:
+  // SameCell reads the VM's cell references but writes only its output.
+  case OpcodeKind::SameCell:
     return true;
+  case OpcodeKind::StreamClear:
+  case OpcodeKind::StreamAppend:
+  case OpcodeKind::StreamBegin:
+  case OpcodeKind::StreamReverseBegin:
+  case OpcodeKind::RankBegin:
+  case OpcodeKind::IteratorNext:
+  case OpcodeKind::PinHistorical:
+    return false;
+  case OpcodeKind::ResumeInit:
+  case OpcodeKind::ResumeSet:
+    return false;
+  case OpcodeKind::VqlFieldProbe:
+  case OpcodeKind::VqlMaskLinks:
+  case OpcodeKind::ScopedChoice:
   case OpcodeKind::ChoiceDepth:
+  case OpcodeKind::InvokeFrame:
+  case OpcodeKind::ReturnFrame:
+  case OpcodeKind::PushGuard:
+  case OpcodeKind::PopGuard:
+  case OpcodeKind::CheckGuards:
+  case OpcodeKind::OpenGuardScope:
+  case OpcodeKind::CloseGuardScope:
+  case OpcodeKind::BeginMutationGroup:
+  case OpcodeKind::EndMutationGroup:
+  case OpcodeKind::CreateClosure:
+  case OpcodeKind::ApplyClosure:
+  case OpcodeKind::CheckClosureCall:
+  case OpcodeKind::RestoreBindings:
+  case OpcodeKind::CurrentTimestamp:
+  // RelationNext asks a host-registered provider that a shipped artifact
+  // does not carry; Hypertime reads the evaluating arena's position;
+  // DimByName reads the arena's dimension table and, when its mint flag is
+  // set (a run-time value, so never provably clear), writes to it.
+  case OpcodeKind::RelationNext:
+  case OpcodeKind::DimByName:
+  case OpcodeKind::Hypertime:
     return false;
   }
   return false;
@@ -288,6 +338,27 @@ void validateProgram(const VortexProgram &program, SyntaxLimits limits) {
             program.cells[instruction.cell].value))
       throw std::runtime_error(
           "Vortex instruction cell cannot alias a reference/dimension");
+    if (instruction.opcode == OpcodeKind::PushGuard ||
+        instruction.opcode == OpcodeKind::PopGuard ||
+        instruction.opcode == OpcodeKind::CheckGuards ||
+        instruction.opcode == OpcodeKind::OpenGuardScope ||
+        instruction.opcode == OpcodeKind::CloseGuardScope ||
+        instruction.opcode == OpcodeKind::BeginMutationGroup ||
+        instruction.opcode == OpcodeKind::EndMutationGroup)
+      throw std::runtime_error(
+          "Vortex mesh does not support runtime contract guards/groups");
+    if (instruction.opcode == OpcodeKind::InvokeFrame ||
+        instruction.opcode == OpcodeKind::ReturnFrame)
+      throw std::runtime_error(
+          "Vortex mesh does not support activation-frame descriptors");
+    if (instruction.opcode == OpcodeKind::CreateClosure ||
+        instruction.opcode == OpcodeKind::ApplyClosure ||
+        instruction.opcode == OpcodeKind::CheckClosureCall ||
+        instruction.opcode == OpcodeKind::RestoreBindings)
+      throw std::runtime_error("Vortex mesh does not support runtime closures");
+    if (instruction.opcode == OpcodeKind::VqlMaskLinks)
+      throw std::runtime_error(
+          "Vortex mesh does not support shape projection mutations");
     if (!pureOpcode(instruction.opcode) ||
         !instructions.insert(instruction.cell).second)
       throw std::runtime_error(
@@ -491,7 +562,8 @@ VortexProgram decodeProgram(std::string_view bytes, SyntaxLimits limits) {
   for (const auto &item : instructions) {
     dictionary(item, 5);
     const auto opcode = required(item, "opcode").asInteger();
-    if (opcode < 0 || opcode > static_cast<std::int64_t>(OpcodeKind::Cut))
+    if (opcode < 0 ||
+        opcode > static_cast<std::int64_t>(OpcodeKind::CheckClosureCall))
       throw std::runtime_error("Unknown Vortex artifact opcode");
     const auto &next = required(item, "next").asList();
     if (next.size() > 1)
@@ -770,31 +842,43 @@ std::optional<CellRef> vplCell(ResultBuilder &builder, const vpl::VplView &view,
     if (value) builder.link(nested, builder.value, *value);
     return box;
   }
-  if (!view.axes().empty()) {
+  // The wire carries an origin, directions and extents and no reversed flag,
+  // so a reversed view is exported as the unreversed walk that reads the same
+  // cells in the same order (origin at the far end, axis flipped). A ragged
+  // array may have none; that is refused by name rather than exported wrong.
+  std::optional<vpl::VplView> walked;
+  if (!view.reversed().empty()) {
+    walked = view.walkable(arena);
+    if (!walked)
+      throw std::runtime_error(
+          "VPL mesh export of a reversed ragged array is unsupported");
+  }
+  const vpl::VplView &shown = walked ? *walked : view;
+  if (!shown.axes().empty()) {
     auto axes        = arena.makeCell("d.mesh.axes");
     auto dimension   = arena.makeCell("d.mesh.axis");
     auto extent      = arena.makeCell("d.mesh.extent");
     auto direction   = arena.makeCell("d.mesh.direction");
     CellRef axisTail = metadata;
-    for (std::size_t i = 0; i < view.axes().size(); ++i) {
+    for (std::size_t i = 0; i < shown.axes().size(); ++i) {
       auto axis = arena.makeCell();
       builder.link(axisTail, axes, axis);
-      builder.link(axis, dimension, view.axes()[i].dim);
+      builder.link(axis, dimension, shown.axes()[i].dim);
       builder.link(axis, direction,
-                   arena.makeScalarCell(view.axes()[i].dir == DimVector::POS));
-      if (i < view.extents().size())
-        builder.link(
-            axis, extent,
-            arena.makeScalarCell(static_cast<std::int64_t>(view.extents()[i])));
+                   arena.makeScalarCell(shown.axes()[i].dir == DimVector::POS));
+      if (i < shown.extents().size())
+        builder.link(axis, extent,
+                     arena.makeScalarCell(
+                         static_cast<std::int64_t>(shown.extents()[i])));
       axisTail = axis;
     }
   }
-  if (view.isScalar()) {
-    if (view.isString()) return arena.makeCell(view.scalarString());
-    if (view.isFloat()) return arena.makeScalarCell(view.scalarFloat());
-    return arena.makeScalarCell(view.scalarInt());
+  if (shown.isScalar()) {
+    if (shown.isString()) return arena.makeCell(shown.scalarString());
+    if (shown.isFloat()) return arena.makeScalarCell(shown.scalarFloat());
+    return arena.makeScalarCell(shown.scalarInt());
   }
-  return view.origin();
+  return shown.origin();
 }
 
 // Resolution rolls the arena back after each solution, so retaining a CellRef
@@ -942,16 +1026,21 @@ evaluate(Frontend frontend, std::string_view source, EvaluationBudget budget,
     CellRef tail = root;
     switch (frontend) {
     case Frontend::Vpl: {
-      vpl::VPLEngine engine(context->core);
-      engine.withConsoleEffects(false);
-      auto result = engine.evaluate(source);
-      if (auto value = vplCell(builder, result, root))
+      vpl::Executor executor(context->core, context->vm);
+      auto execution = executor.execute(source, budget.maxCycles);
+      if (!execution) throw std::runtime_error(execution.error().message);
+      if (auto value = vplCell(builder, execution->view, root))
         builder.append(tail, *value);
       break;
     }
     case Frontend::Vquery: {
       vql::VQLEngine engine(context->core);
-      for (auto value : engine.execute(source)) builder.append(tail, value);
+      vql::QueryExecutor executor(engine, context->vm,
+                                  {.mode      = vql::QueryExecutionMode::Vortex,
+                                   .maxCycles = budget.maxCycles});
+      const auto execution = executor.execute(source);
+      if (!execution) throw std::runtime_error(execution.error().message);
+      for (auto value : *execution) builder.append(tail, value);
       break;
     }
     case Frontend::Vprolog: {
@@ -970,6 +1059,7 @@ evaluate(Frontend frontend, std::string_view source, EvaluationBudget budget,
         if (!clause.isQuery) continue;
         queried    = true;
         auto query = compiler.compileQuery(clause);
+        compiler.stdlib().setLogicCycleBudget(budget.maxCycles);
         compiler.stdlib().solve(
             query.goals,
             [&](const LogicSolution &solution) {

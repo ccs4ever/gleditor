@@ -33,6 +33,7 @@
 #include <functional>
 #include <iosfwd>
 #include <map>
+#include <memory_resource>
 #include <optional>
 #include <ranges>
 #include <string>
@@ -632,6 +633,8 @@ public:
    *
    * An empty @p text with a nonzero @p removing is a delete; a zero
    * @p removing with text is an insert; both together is a replacement.
+   * @throws std::length_error if the operation fields or resulting content
+   *         run exceed their encoded widths.
    */
   MicroversionId
   spliceCell(const MicroversionId &parent, zigzag::CellRef cell,
@@ -640,7 +643,8 @@ public:
 
   /// Splice an existing address into @p cell rather than newly typed text --
   /// a transclusion into a cell, which shares the quoted bytes rather than
-  /// copying them.
+  /// copying them. Throws std::length_error if the operation fields or
+  /// resulting content run exceed their encoded widths.
   MicroversionId
   spliceCellSpan(const MicroversionId &parent, zigzag::CellRef cell,
                  std::uint64_t at, std::uint64_t removing,
@@ -1374,6 +1378,7 @@ public:
   void adoptOpRecords(const std::vector<OpRecord> &records);
 
 private:
+  friend struct StoreTestAccess;
   friend class enfilade::Chronofilade;
   friend class OsmicWalker;
   /// Apply one recorded op to @p onto. The single replay path: everything that
@@ -1407,6 +1412,14 @@ private:
   applyScalar(const MicroversionId &parent, std::optional<zigzag::CellRef> cell,
               const ScalarValue &value,
               std::optional<MicroversionId> context = std::nullopt);
+
+  MicroversionId spliceCellSpanPrepared(const MicroversionId &parent,
+                                        zigzag::CellRef cell, std::uint64_t at,
+                                        std::uint64_t removing,
+                                        const PrimediaSpan &quoted,
+                                        std::optional<MicroversionId> context,
+                                        const zigzag::Manifold &current,
+                                        std::uint32_t previousOp);
 
   /// @throws std::invalid_argument if @p ref does not name a Structure
   ///         operation, which is what a CellRef is. @p what names the parameter
@@ -1459,6 +1472,7 @@ private:
   /// this -- a parallel std::map<MicroversionId, Op> used to answer most of
   /// them, holding the same operations a second time at about twice the size
   /// and three heap allocations apiece.
+  std::pmr::memory_resource *lookupResource_{std::pmr::get_default_resource()};
   SegmentedOpsSpool opsSpool;
   std::map<zigzag::CellRef, Link> linkTable;
   /// The first two cells minted, which is what genesis mints. Derived from the

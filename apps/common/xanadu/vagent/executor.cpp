@@ -323,7 +323,7 @@ VagentExecutor::operator()(const ActorExecution &exec, WorkerContext &ctx) {
     // Failure: per-statement CPs drop above the base barrier, release(m0)
     // rolls the turn back, backtrack lands on the base CP's fail op.
     vm.cut(1);
-    arena.release(m0);
+    zigzag::expectMarkOrder(arena.release(m0));
     vm.backtrack(exec.cursor);
     return std::unexpected(ActorError::ExecutionFailed);
   };
@@ -3673,14 +3673,14 @@ VagentExecutor::operator()(const ActorExecution &exec, WorkerContext &ctx) {
         auto outcome = meta.runFragment(head, args, armCursor, maxCycles);
         vm.cut(cp_arm);
         if (outcome.refusal == MetaRunOutcome::Refusal::None)
-          arena.discard(m_arm);
+          zigzag::expectMarkOrder(arena.discard(m_arm));
         else
-          arena.release(m_arm);
+          zigzag::expectMarkOrder(arena.release(m_arm));
         vm.disposeCursor(armCursor);
         return outcome;
       } catch (...) {
         vm.cut(cp_arm);
-        arena.release(m_arm);
+        zigzag::expectMarkOrder(arena.release(m_arm));
         vm.disposeCursor(armCursor);
         throw;
       }
@@ -3845,9 +3845,11 @@ VagentExecutor::operator()(const ActorExecution &exec, WorkerContext &ctx) {
     }
   }
 
-  // Success: cut(0) drops the base CP too, discard(m0) keeps the turn.
+  // Success: discard(m0) keeps the turn, then cut(0) drops the base CP too.
+  // m0 was taken after the base CP's mark, so it is the innermost one and
+  // must be settled first; marks are a stack.
+  zigzag::expectMarkOrder(arena.discard(m0));
   vm.cut(0);
-  arena.discard(m0);
   // The §3.2 residual assertion — marks and choice points must both be
   // empty before the post-commit section can run consumeWork-free.
   if (arena.outstandingMarks() != 0)

@@ -170,9 +170,9 @@ mintMetaBindSet(zigzag::ArenaManifold &arena, VortexCore &core,
       {static_cast<std::int64_t>(OpcodeKind::Nop), 2, 1},
       {static_cast<std::int64_t>(OpcodeKind::Nop), 3, 1},
       {static_cast<std::int64_t>(OpcodeKind::Nop), 4, 1},
-      // Appended traversal/run kinds — kept off the head of the table
-      // so persisted records written before their introduction stay
-      // readable; the ceiling scalar above is the enum's last ordinal.
+      // The ceiling scalar above is kLastOpcodeKind, the enum's last ordinal.
+      // Host-state operations and closure operations remain absent from this
+      // table; a kind absent here makes validation refuse it by name.
       {static_cast<std::int64_t>(OpcodeKind::Find), 2, 1},
       {static_cast<std::int64_t>(OpcodeKind::FieldSet), 3, 1},
       // P39: #SET gained an optional marks operand — the 4-input shape

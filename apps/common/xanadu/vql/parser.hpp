@@ -49,6 +49,9 @@ public:
   /// Parses a mount declaration.
   MountDeclaration parseMountDeclaration();
 
+  /// Parses an unmount declaration.
+  UnmountDeclaration parseUnmountDeclaration();
+
   /// Parses a weave statement.
   WeaveStatement parseWeaveStatement();
 
@@ -87,8 +90,11 @@ private:
   PredicateTest parsePredicateTest();
 
   ValueExpr parseValueExpr();
+  ValueExpr parseValueAtom();
   ValueExpr parseValueOrComparisonExpr();
   FunctionInvocation parseFunctionInvocation();
+  std::shared_ptr<RuntimeClosureInvocation> parseRuntimeClosureInvocation();
+  ValueExpr parseRuntimeClosureValue();
 
   DefDeclaration parseDefDeclaration();
   ShapeLiteral parseShapeLiteral();

@@ -3793,10 +3793,10 @@ std::expected<void, std::vector<Diagnostic>> Checker::run() try {
   // Every builtin type name except `Result`, which a user `record Result`
   // may deliberately shadow (validateType's builtinResult carve-out).
   static const std::set<std::string_view> builtinTypes{
-      "Int",       "Float",        "Str",       "Bool",        "Duration",
-      "Time",      "Agent",        "Space",     "Intention",   "Timer",
-      "Event",     "List",         "Map",       "Opt",         "Code",
-      "Cell",      "MicroVersion", "CellValue", "ZigzagError", "Tuple"};
+      "Int",   "Float",        "Str",       "Bool",        "Duration",
+      "Time",  "Agent",        "Space",     "Intention",   "Timer",
+      "Event", "List",         "Map",       "Opt",         "Code",
+      "Cell",  "MicroVersion", "CellValue", "ZigzagError", "Tuple"};
   for (const auto &decl : program_.declarations) {
     require(!builtinTypes.contains(decl.name), DiagnosticCode::DuplicateName,
             "declaration shadows built-in type '" + decl.name + "'", decl.loc);
@@ -3805,9 +3805,10 @@ std::expected<void, std::vector<Diagnostic>> Checker::run() try {
             "duplicate declaration '" + decl.name + "'", decl.loc);
     if (decl.kind == DeclKind::Event)
       require(decl.name != "Event" && decl.name != "Initialize" &&
-                  decl.name != "EffectDone" && decl.name != "Destroy" && decl.name != "GoalAchieved" &&
-                  decl.name != "GoalFailed" && decl.name != "GoalDropped" &&
-                  decl.name != "PlanFailed" && decl.name != "EffectFailed" &&
+                  decl.name != "EffectDone" && decl.name != "Destroy" &&
+                  decl.name != "GoalAchieved" && decl.name != "GoalFailed" &&
+                  decl.name != "GoalDropped" && decl.name != "PlanFailed" &&
+                  decl.name != "EffectFailed" &&
                   decl.name != "ConditionFault" && decl.name != "ChildDown" &&
                   decl.name != "ChildStopping" && decl.name != "SpawnFailed" &&
                   decl.name != "DeliveryFailed" && decl.name != "Moved",

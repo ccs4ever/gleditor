@@ -3587,12 +3587,12 @@ private:
           };
           if (isMv(*guard.children[0]) || isMv(*guard.children[1])) {
             const auto sign = temporary();
-            entry = emit(*guard.children[0], left,
-                         emit(*guard.children[1], right,
-                              hostCall("#HYPER_CMP", {left, right}, sign,
-                                       arithmetic(operation(guard.text), sign,
-                                                  cells_->zero, holds,
-                                                  gate(holds, entry, next)))));
+            entry           = emit(*guard.children[0], left,
+                                   emit(*guard.children[1], right,
+                                        hostCall("#HYPER_CMP", {left, right}, sign,
+                                                 arithmetic(operation(guard.text), sign,
+                                                            cells_->zero, holds,
+                                                            gate(holds, entry, next)))));
           } else {
             entry = emit(*guard.children[0], left,
                          emit(*guard.children[1], right,
