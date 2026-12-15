@@ -108,10 +108,18 @@ public:
   [[nodiscard]] std::optional<std::uint32_t>
   lowestCommonAncestor(std::uint32_t a, std::uint32_t b) const;
 
-  /// Jump up @p steps ancestral hops from a recorded operation in O(log steps).
-  /// State 0 is a valid result; an unrecorded starting index is absent.
+  /// Jump up @p steps ancestral hops from a recorded operation in
+  /// O(log steps + steps / 2^(MaxLiftingPower-1)). Correct for any @p steps:
+  /// a jump past the root answers State 0. State 0 is a valid result; an
+  /// unrecorded starting index is absent.
   [[nodiscard]] std::optional<std::uint32_t>
   jumpAncestor(std::uint32_t idx, std::uint32_t steps) const;
+
+  /// Whether @p ancestor is @p descendant or one of its ancestors, in
+  /// O(log depth). Absent when either index has no recorded depth, so the
+  /// caller can tell "no" from "cannot say".
+  [[nodiscard]] std::optional<bool>
+  isAncestorOrSelf(std::uint32_t ancestor, std::uint32_t descendant) const;
 
   /// Get the ancestral depth of a recorded operation (0 for State 0).
   /// Unrecorded and reserved capacity indices are absent.

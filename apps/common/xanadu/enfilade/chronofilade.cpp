@@ -5,6 +5,7 @@
 #include "common/xanadu/enfilade/chronofilade.hpp"
 
 #include <algorithm>
+#include <bit>
 #include <cstdint>
 #include <limits>
 #include <stdexcept>
@@ -55,14 +56,32 @@ Chronofilade::depth(const std::uint32_t opIndex) const {
 }
 
 std::optional<std::uint32_t>
-Chronofilade::jumpAncestor(std::uint32_t idx, const std::uint32_t steps) const {
+Chronofilade::jumpAncestor(std::uint32_t idx, std::uint32_t steps) const {
   if (idx >= depth_.size() || !depth_[idx]) return std::nullopt;
-  for (std::size_t k = 0; k < MaxLiftingPower; ++k) {
-    if ((steps >> k) & 1U) {
-      idx = up_[idx][k];
-    }
+  // The table holds jumps up to 2^(MaxLiftingPower-1). A longer jump takes
+  // that hop repeatedly; masking the high bits off instead answered a wrong
+  // operation for 2^MaxLiftingPower or more steps, which a module of about
+  // 200,000 cells (400,000 operations deep) reaches.
+  constexpr std::size_t topPower = MaxLiftingPower - 1;
+  while (steps != 0 && idx != 0) {
+    const auto power = std::min<std::size_t>(
+        static_cast<std::size_t>(std::bit_width(steps)) - 1, topPower);
+    idx = up_[idx][power];
+    steps -= std::uint32_t{1} << power;
   }
   return idx;
+}
+
+std::optional<bool>
+Chronofilade::isAncestorOrSelf(const std::uint32_t ancestor,
+                               const std::uint32_t descendant) const {
+  if (ancestor >= depth_.size() || descendant >= depth_.size() ||
+      !depth_[ancestor] || !depth_[descendant]) {
+    return std::nullopt;
+  }
+  if (*depth_[ancestor] > *depth_[descendant]) return false;
+  return jumpAncestor(descendant, *depth_[descendant] - *depth_[ancestor]) ==
+         ancestor;
 }
 
 std::optional<std::uint32_t>
@@ -81,22 +100,23 @@ Chronofilade::lowestCommonAncestor(std::uint32_t a, std::uint32_t b) const {
     std::swap(a, b);
   }
 
-  const auto diff = *depth_[a] - *depth_[b];
-  for (std::size_t k = 0; k < MaxLiftingPower; ++k) {
-    if ((diff >> k) & 1U) {
-      a = up_[a][k];
-    }
-  }
+  a = *jumpAncestor(a, *depth_[a] - *depth_[b]);
 
   if (a == b) {
     return a;
   }
 
-  for (int k = static_cast<int>(MaxLiftingPower) - 1; k >= 0; --k) {
-    if (up_[a][static_cast<std::size_t>(k)] !=
-        up_[b][static_cast<std::size_t>(k)]) {
-      a = up_[a][static_cast<std::size_t>(k)];
-      b = up_[b][static_cast<std::size_t>(k)];
+  // Take the longest hop while the two still differ, so a common ancestor
+  // 2^MaxLiftingPower or more hops up is reached, then descend by powers.
+  constexpr std::size_t topPower = MaxLiftingPower - 1;
+  while (up_[a][topPower] != up_[b][topPower]) {
+    a = up_[a][topPower];
+    b = up_[b][topPower];
+  }
+  for (std::size_t k = topPower; k-- > 0;) {
+    if (up_[a][k] != up_[b][k]) {
+      a = up_[a][k];
+      b = up_[b][k];
     }
   }
 

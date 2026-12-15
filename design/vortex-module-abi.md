@@ -14,10 +14,10 @@ templates, `VqlAdd`, `VqlCompare`) moved to
 keeps its decision record and the hooks it reserves (§12, §17).
 
 Status: implemented, apart from the conditional and deferred cards. OAF-1 to OAF-12 and OAF-14 to
-OAF-17 landed, and OAF-10 closed the workstream with the conformance matrix of §16.4. OAF-29 landed
-after it (PR-24). OAF-12b and OAF-18 are conditional and not funded (U-Q1); OAF-13, OAF-20 to
-OAF-22, OAF-24, OAF-26 to OAF-28, and OAF-30 to OAF-33 are deferred cards, each scheduled on its own
-(§15). OAF-19, OAF-23, OAF-25, and the new OAF-34 to OAF-39 are the extension cards: designed on
+OAF-17 landed, and OAF-10 closed the workstream with the conformance matrix of §16.4. OAF-29 (PR-24)
+and OAF-30 landed after it. OAF-12b and OAF-18 are conditional and not funded (U-Q1); OAF-13, OAF-20
+to OAF-22, OAF-24, OAF-26 to OAF-28, and OAF-31 to OAF-33 are deferred cards, each scheduled on its
+own (§15). OAF-19, OAF-23, OAF-25, and the new OAF-34 to OAF-39 are the extension cards: designed on
 2026-12-14 and pending owner approval of PR-25 to PR-30 (§14, §17). The text below is the design as
 approved, corrected where the code differs; each card's "landed" subsection records the corrections.
 Every change to an existing file is listed in the [Proposal Register](#14-proposal-register) and
@@ -2489,15 +2489,30 @@ link per depth, 128 of each at the default) once per context.
 
   | Module        | Image      | `S_img` | Minted  | Walk | `B`   | First `instantiate` | `instantiate` | Ranges | (2) ratio | (4) ratio |
   | ------------- | ---------- | ------- | ------- | ---- | ----- | ------------------- | ------------- | ------ | --------- | --------- |
-  | 10,000 cells  | one export | 12      | 13      | 34   | 0.100 | 31                  | 0.123         | 31     | 0.61      | 0.61      |
-  | 10,000 cells  | whole      | 10,011  | 10,012  | 29   | 5.5   | 39                  | 9.4           | 30     | 0.85      | 0.69      |
-  | 199,900 cells | one export | 12      | 13      | 591  | 0.103 | 667                 | 0.126         | 667    | 0.61      | 0.75      |
-  | 199,900 cells | whole      | 199,911 | 199,912 | 572  | 117   | 843                 | 196           | 647    | 0.84      | 0.75      |
+  | 10,000 cells  | one export | 12      | 13      | 36   | 0.086 | 37                  | 0.123         | 37     | 0.71      | 0.68      |
+  | 10,000 cells  | whole      | 10,011  | 10,012  | 34   | 5.5   | 44                  | 9.9           | 34     | 0.91      | 0.66      |
+  | 199,900 cells | one export | 12      | 13      | 638  | 0.088 | 639                 | 0.126         | 639    | 0.72      | 0.67      |
+  | 199,900 cells | whole      | 199,911 | 199,912 | 605  | 118   | 810                 | 206           | 604    | 0.87      | 0.67      |
 
   Ranges are the first `instantiate` less a later one. Checks (1), (2), and (4) pass in all four.
-  The two large cases are `DISABLED_` and run on request: promoting 199,900 cells into the base
-  takes about six minutes, against 0.33 seconds for 10,000, so `promote`'s cost grows faster than
-  its closure (reported; not changed by this card). The collection trigger's cost
+  The table is the OAF-30 re-run (one run; the OAF-14 run measured the same shape, with walks of 591
+  and 572 ms at 199,900 cells). Promoting 199,900 cells into the base took about six minutes until
+  OAF-30 (it was quadratic: every write walked the operation chain, see below); it takes 0.41 s now,
+  so the two large cases run in the default gate, 7.3 s and 8.0 s. `promote` of a plain chain of
+  cells, thread CPU time (`PromoteScaling`, `promote-spike.md`):
+
+  | Cells   | Before OAF-30 | After OAF-30 |
+  | ------- | ------------- | ------------ |
+  | 10,000  | 393 ms        | 21 ms        |
+  | 50,000  | 8,857 ms      | 109 ms       |
+  | 199,900 | 358,359 ms    | 411 ms       |
+
+  `exportModule` of the module of `PromoteScaling.DISABLED_ModuleExport` takes 48, 250 and 1,147 ms
+  at 10,000, 50,000 and 199,900 cells (417 ms at 10,000 and 5,761 ms at 40,000 before; 50,000 and
+  199,900 were not measured before). Four times the cells now cost 3.8 to 4.6 times the time, and
+  `PromoteScaling.PlainChainIsLinear` gates that at under 8. The cause and the fix are in
+  [promote-spike.md](projects/promote-spike.md): `Store::putOp` and `activeXanadocOnBranch` each
+  walked the chain to its root. The collection trigger's cost
   (`CollectionTriggerCostWithLargeImagesLive`): `publish` collects first, and with one to four whole
   10,000-cell images live (each kept, so the trigger rises by it) a publication with its collection
   takes 0.23, 0.43, 0.55, and 0.69 milliseconds, with no decline.
@@ -3657,7 +3672,7 @@ that is not yet sized. Every card that touches existing core files names its reg
 |     - | OAF-27  | OAF-16                       | -    | Deferred (proposed by OAF-16): the VAgent checker's three-path gate (`X/vagent/checker.cpp:2790-2794`) gives way to general resolution once `std:agent` and `std:meta` are modules; until then they are the checker's catalogs and the executor's verbs.                                                                                                                                                                                                                                                                                                                   | Decided when scheduled.                                                                                       |
 |     - | OAF-28  | OAF-17                       | -    | Deferred (proposed by OAF-17): calling a VLACE function through `Context::invoke` (its thunk-passing call on the frame and closure ABI) and a `vlace.types` payload the type checker reads; VLACE exports stay `Data` until then.                                                                                                                                                                                                                                                                                                                                          | Decided when scheduled.                                                                                       |
 |     - | OAF-29  | OAF-12, OAF-15               | -    | A callee that uses `Stream` ports one LIFO entry deeper (a call in a scope above an open stream, in a nested scope, or under a choice point) failed as `Internal`, because one cursor owned the VM's stream tables (`requireStreamCursor`). PR-24 (owner-approved 2026-12-14) lets the owner follow the entry stack (§7.5 rule 8). Status: landed 2fc454bc.                                                                                                                                                                                                                | Decided when scheduled.                                                                                       |
-|     - | OAF-30  | OAF-14                       | -    | Spike done; fix card pending ([report](projects/promote-spike.md)). The cause is not `promote`: two `Store` walks from each new operation to the root, `putOp`'s context-reachability check and `activeXanadocOnBranch`, cost `O(chain depth)` per write. With both off, 199,900 cells promote in 0.6 s and the two large cases run in about 8 s. They stay `DISABLED_` until the fix.                                                                                                                                                                                     | Decided when scheduled.                                                                                       |
+|     - | OAF-30  | OAF-14                       | -    | Status: landed ed2fb508. The cause was not `promote`: two `Store` walks from each new operation to the root, `putOp`'s context-reachability check and `activeXanadocOnBranch`, cost `O(chain depth)` per write ([report](projects/promote-spike.md)). The check is now `O(log depth)` through `Chronofilade::isAncestorOrSelf` (and `jumpAncestor` is right past 2^18 hops), and each operation records its active Xanadoc birth. `promote` of 199,900 cells takes 0.41 s (358 s before) and the two large base-resident cases run in the default gate (§7.10).            | Decided when scheduled.                                                                                       |
 |     - | OAF-31  | OAF-17                       | -    | Deferred (finding of OAF-17): the logic solver's time grows with the square of a list recursion's depth, so `deep/1` over a 10,000-deep list returns through `Context::query` in about 183 s (`vprolog` before OAF-17: 1,000 deep 1.1 s, 2,000 deep 4.1 s, 4,000 deep 18.7 s). The §16.1 case runs 2,000 deep until this is fixed.                                                                                                                                                                                                                                         | Decided when scheduled.                                                                                       |
 |     - | OAF-32  | OAF-17                       | -    | Deferred (finding of OAF-17): a query's candidates are `std:logic`'s predicates and the module's, matched by name, so a user `append/3` answers once from each (14 answers for `append(X, Y, [1, 2])`). Candidates should come from the module's own exports and its declared dependencies. The tests spell the predicate `join`.                                                                                                                                                                                                                                          | Decided when scheduled.                                                                                       |
 |     - | OAF-33  | OAF-10                       | -    | Deferred (OAF-10): the conformance cases of §16.4 that no landed code can yet produce or that need a shape no front end emits, listed there by row, and the VM's `Deref` answering a cell number as an Int64 (§16.4 open findings).                                                                                                                                                                                                                                                                                                                                        | Decided when scheduled.                                                                                       |
@@ -4316,8 +4331,7 @@ corrects this document in these places:
 
 **Deferred.** VAgent's two lineage promotes and the runner's `programRef` are OAF-16's (§11.3), and
 landed there. A module-closure mesh artifact is OAF-22 (U-Q3). `promote`'s cost growth on large
-closures needs its own card if the owner wants the large base-resident cases in the default gate;
-that card is OAF-30.
+closures was OAF-30, which landed and put the large base-resident cases in the default gate (§7.10).
 
 ### OAF-15 to OAF-17 — Frontend cards
 
@@ -4897,13 +4911,13 @@ and 13 wait for a card (OAF-31 one, OAF-33 twelve).
 
 - Nested `Stream`-port callees one LIFO entry deeper failed as `Internal`; OAF-29 landed the fix
   (PR-24), so this finding is closed.
-- `promote` is slow on very large closures (OAF-30). Measured on the OAF-10 tree: the whole
-  `BaseResidentTenThousandCellsOneExportImage` case takes 2.2 s, and the whole
-  `DISABLED_BaseResidentTwoHundredThousandCellsOneExport` case 397 s, nearly all of it the one
-  promote of 199,900 cells (OAF-14 measured 0.33 s for the 10,000-cell promote alone). Twenty times
-  the cells costs over a thousand times the time. Both large cases stay `DISABLED_`; their
-  image-gate checks pass (walk 688 ms, `instantiate` 0.113 ms, ranges 696 ms, check 2 ratio 0.65,
-  check 4 ratio 0.67).
+- `promote` was slow on very large closures (OAF-30; landed, so this finding is closed). Measured on
+  the OAF-10 tree: the `BaseResidentTenThousandCellsOneExportImage` case took 2.2 s and the
+  `BaseResidentTwoHundredThousandCellsOneExport` case 397 s, nearly all of it the one promote of
+  199,900 cells; twenty times the cells cost over a thousand times the time. The cause was two
+  per-write chain walks in `Store`. After the fix the promote takes 0.41 s, the two large cases take
+  7.3 s and 8.0 s and are enabled in the default gate, and their image-gate checks pass (walk 638
+  ms, `instantiate` 0.126 ms, ranges 639 ms, check 2 ratio 0.72, check 4 ratio 0.67).
 - A 10,000-deep list recursion through `Context::query` takes about 183 s, quadratic in depth
   (OAF-31).
 - A user `append/3` answers twice, because `std:logic`'s predicates share its name (OAF-32).
