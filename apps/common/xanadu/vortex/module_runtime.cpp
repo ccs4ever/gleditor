@@ -33,6 +33,7 @@
 #include "common/xanadu/vortex/module_identity.hpp"
 #include "common/xanadu/vortex/module_loader.hpp"
 #include "common/xanadu/vortex/module_package.hpp"
+#include "common/xanadu/vortex/module_template.hpp"
 #include "common/xanadu/vortex/module_verify.hpp"
 #include "common/xanadu/vortex/opcode_table.hpp"
 #include "common/xanadu/vortex/reclaim_roots.hpp"
@@ -1390,6 +1391,13 @@ struct Context::Impl : std::enable_shared_from_this<Context::Impl> {
     if (exported == info->exports.end())
       return std::unexpected(fault(FaultKind::MissingSymbol,
                                    owner.path + " exports no " + keyName(key)));
+    if (exported->routine &&
+        exported->routine->convention == CallConvention::InlineTemplate)
+      return std::unexpected(
+          fault(FaultKind::Unsupported,
+                "export " + keyName(key) + " of " + owner.path +
+                    " is an InlineTemplate: it has no runtime entry, and a "
+                    "compiler expands it with expandTemplate"));
     if (!exported->routine ||
         exported->routine->convention != CallConvention::FrameRoutine)
       return std::unexpected(
@@ -3715,6 +3723,8 @@ namespace {
         return refusal;
     }
   }
+  if (auto refusal = verifyInlineTemplates(impl.vm(), module, *info))
+    return refusal;
   const auto dimensions = dimensionRank(core);
   const ClosureWalkRequest request{.module     = module,
                                    .home       = core.home(),
@@ -4251,6 +4261,19 @@ Result<CellRef> symbolEntry(const Context &context,
         ContextAccess::bits(symbol), HandleKind::Symbol);
     if (!record) return std::unexpected(std::move(record.error()));
     return (*record)->entry;
+  });
+}
+
+Result<SymbolSource> symbolSource(const Context &context,
+                                  const SymbolHandle symbol) noexcept {
+  return guarded([&]() -> Result<SymbolSource> {
+    auto record = ContextAccess::impl(context).record<SymbolRecord>(
+        ContextAccess::bits(symbol), HandleKind::Symbol);
+    if (!record) return std::unexpected(std::move(record.error()));
+    return SymbolSource{.module =
+                            (*record)->set->modules[(*record)->module].module,
+                        .key   = (*record)->key,
+                        .entry = (*record)->entry};
   });
 }
 
