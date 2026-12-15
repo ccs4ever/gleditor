@@ -38,13 +38,23 @@ struct FrameVerifyNames {
 /// and a Link's other end), that is not a local; any Linked; or a parameter
 /// pipeline on an operand. A frame's ops are those reached from its entry by
 /// spin and control-target edges (Call and Choice targets included) with
-/// their pre- and postconditions; InvokeFrame, ApplyClosure, RunCall and
-/// RunResume are not followed into, their callees being checked as their own
-/// descriptors. The test reads OpcodeInfo, so no emitter list can fall out
-/// of step with it.
+/// their pre- and postconditions; InvokeFrame, ApplyClosure, the tail rows,
+/// RunCall and RunResume are not followed into, their callees being checked as
+/// their own descriptors. The test reads OpcodeInfo, so no emitter list can
+/// fall out of step with it.
 [[nodiscard]] std::optional<Fault>
 verifyFrameWrites(const VortexVM &vm, std::span<const CellRef> cells,
                   const FrameVerifyNames &names);
+
+/// ext.tail-call: Malformed{MalformedDescriptor} for a tail row
+/// (TailInvokeFrame or TailApplyClosure) among the module's enumerated @p ops
+/// that has a +d.spin successor, or that no frame body among @p cells reaches.
+/// A tail call ends the frame it replaces, as ReturnFrame does, and has no
+/// frame to replace outside a body. Whether the callee's result ports match the
+/// replaced frame's is known only when the call runs, and is refused there.
+[[nodiscard]] std::optional<Fault>
+verifyTailCalls(const VortexVM &vm, std::span<const CellRef> ops,
+                std::span<const CellRef> cells, const FrameVerifyNames &names);
 
 /// Malformed{MalformedDescriptor} unless a walk from @p entry along spin and
 /// control-target edges, following a Call to its continuation and not into

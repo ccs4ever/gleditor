@@ -3894,6 +3894,12 @@ namespace {
     refusal->blame.reset();
     return refusal;
   }
+  if (auto refusal =
+          verifyTailCalls(impl.vm(), opEnumeration(core, *impl.dims, module),
+                          closure.digestSet, names)) {
+    refusal->blame.reset();
+    return refusal;
+  }
   return std::nullopt;
 }
 

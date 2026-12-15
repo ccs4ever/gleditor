@@ -121,7 +121,7 @@ TEST(SandboxGoldenTest,
     EXPECT_FALSE(row.headOperand.has_value()) << row.identifier;
   }
   // Pinned so a changed decision shows up in review, with the file.
-  EXPECT_EQ(allowed, 92U);
+  EXPECT_EQ(allowed, 94U);
   EXPECT_EQ(denied, 19U);
 }
 
@@ -195,7 +195,7 @@ TEST(SandboxProfileTest,
   ExtensionRegistry registry;
   for (const auto &row : opcodeTable)
     EXPECT_EQ(rowDenial(row, OpcodeProfile::Full, {}, registry).has_value(),
-              !row.requiresService.empty())
+              !row.requiresService.empty() || !row.extension.empty())
         << row.identifier;
 
   const auto &match = opcodeInfo(OpcodeKind::MatchContract);
@@ -229,11 +229,13 @@ TEST(SandboxProfileTest, IsolatedIsTheGoldenFileAndStillGatesServices) {
   const std::vector<std::string> listed{std::string{kContract}};
   for (const auto &row : opcodeTable) {
     const bool golden = isolatedDecision(row.kind).allow;
+    // A row of an extension the runtime has not enabled is denied whatever the
+    // golden file says: the file classifies the row, the registry admits it.
     EXPECT_EQ(rowDenial(row, OpcodeProfile::Isolated, {}, none).has_value(),
-              !golden || !row.requiresService.empty())
+              !golden || !row.requiresService.empty() || !row.extension.empty())
         << row.identifier;
     EXPECT_EQ(rowDenial(row, OpcodeProfile::Isolated, listed, none).has_value(),
-              !golden)
+              !golden || !row.extension.empty())
         << row.identifier;
   }
 }

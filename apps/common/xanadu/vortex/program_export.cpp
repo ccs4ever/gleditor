@@ -357,6 +357,7 @@ ProgramRelocations collectProgramRelocations(const VortexCore &core,
         throw std::runtime_error("cyclic opcode parameter wing");
     }
     if (*kind == OpcodeKind::InvokeFrame || *kind == OpcodeKind::ReturnFrame ||
+        *kind == OpcodeKind::TailInvokeFrame ||
         *kind == OpcodeKind::PushGuard) {
       const auto inputs = core.inputsOf(opcode);
       if (inputs.empty())

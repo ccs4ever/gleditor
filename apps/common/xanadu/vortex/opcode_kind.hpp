@@ -394,6 +394,19 @@ enum class OpcodeKind : std::uint8_t {
   // faulting. A Bool is not a number here, as in Prolog. Appended to preserve
   // persisted opcode-kind integers.
   IsNumber,
+
+  // ext.tail-call (OAF-25): InvokeFrame that replaces the active frame. In:
+  // the callee's frame descriptor, then the actuals. Out: none, because the
+  // callee's results go to the slots the replaced frame was to fill. The
+  // callee's result ports must match the active frame's in count and kind.
+  // It has no +d.spin successor: it ends its frame as ReturnFrame does. A
+  // module holding it requires ext.tail-call. Appended to preserve persisted
+  // opcode-kind integers.
+  TailInvokeFrame,
+
+  // ext.tail-call (OAF-25): ApplyClosure that replaces the active frame.
+  // Operands as ApplyClosure's, no outputs, no successor; see TailInvokeFrame.
+  TailApplyClosure,
 };
 
 } // namespace zigzag::vortex

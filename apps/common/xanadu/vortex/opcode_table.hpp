@@ -352,6 +352,10 @@ struct OpcodeInfo {
   }
 };
 
+/// The extension a module holding TailInvokeFrame or TailApplyClosure must
+/// require (PR-25, PR-27). A host enables it with Runtime::enableExtension.
+inline constexpr std::string_view kTailCallExtension = "ext.tail-call";
+
 namespace opcode_table_detail {
 
 // Refusal texts live here, once, because several rows share one reason.
@@ -1479,6 +1483,27 @@ describe(const OpcodeKind kind) noexcept {
                       .acceptedForms = {form(atLeast(0), exactly(1))},
                       .meshRunnable  = true,
                       .memoizable    = true};
+  case OpcodeKind::TailInvokeFrame: // 111
+    // No outputs and no successor: the callee fills the replaced frame's
+    // result slots and returns to its continuation.
+    return OpcodeInfo{.kind           = OpcodeKind::TailInvokeFrame,
+                      .identifier     = "TailInvokeFrame",
+                      .name           = "TAIL_INVOKE_FRAME",
+                      .in             = atLeast(1),
+                      .out            = exactly(0),
+                      .family         = Family::Frame,
+                      .frameCondition = true,
+                      .meshRefusal    = kMeshFrames,
+                      .extension      = kTailCallExtension};
+  case OpcodeKind::TailApplyClosure: // 112
+    return OpcodeInfo{.kind        = OpcodeKind::TailApplyClosure,
+                      .identifier  = "TailApplyClosure",
+                      .name        = "TAIL_APPLY_CLOSURE",
+                      .in          = atLeast(0),
+                      .out         = exactly(0),
+                      .family      = Family::Closure,
+                      .meshRefusal = kMeshClosures,
+                      .extension   = kTailCallExtension};
   }
   return std::nullopt;
 }
@@ -1739,6 +1764,13 @@ transferTargetOperand(const OpcodeKind kind) {
 [[nodiscard]] constexpr bool isFrameOrClosure(const OpcodeKind kind) {
   const auto family = opcodeInfo(kind).family;
   return family == Family::Frame || family == Family::Closure;
+}
+
+/// The two ext.tail-call rows: each replaces the active frame and so has no
+/// successor, as ReturnFrame has none.
+[[nodiscard]] constexpr bool isTailCall(const OpcodeKind kind) {
+  return kind == OpcodeKind::TailInvokeFrame ||
+         kind == OpcodeKind::TailApplyClosure;
 }
 
 /// Contract opcodes, which evaluate a condition to false rather than running

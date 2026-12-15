@@ -4669,7 +4669,7 @@ ExecutionResult VortexVM::stepImpl(CellRef cursor) {
             .unregisteredOpcode = *op};
 
   if (activationDepth(cursor) != 0 && kind != OpcodeKind::ReturnFrame &&
-      !transferTargetOperand(kind) &&
+      !isTailCall(kind) && !transferTargetOperand(kind) &&
       !core_.arena().linked(*op, core_.dims().spin, DimVector::POS)) {
     return {.success      = false,
             .errorMessage = "activation-frame body ended without ReturnFrame"};

@@ -948,6 +948,41 @@ private:
       CellRef descriptorCell, std::span<const std::vector<CellRef>> arguments,
       std::span<const CellRef> resultSlots, CellRef cursor,
       std::optional<CellRef> continuation, std::optional<CellRef> failureOp);
+  /// InvokeFrame once the descriptor at @p descriptorCell is parsed, so a
+  /// caller that has already read it (every call reads it to check its
+  /// actuals) does not read it again.
+  ExecutionResult
+  invokeFramePrepared(CellRef descriptorCell, const FrameDescriptor &descriptor,
+                      std::span<const PreparedFrameArgument> arguments,
+                      std::span<const CellRef> resultSlots, CellRef cursor,
+                      std::optional<CellRef> continuation,
+                      std::optional<CellRef> failureOp);
+  /// The actuals of a call by cell lists, as typed frame arguments, or why
+  /// they do not fit @p descriptor. @p who names the opcode in a refusal.
+  [[nodiscard]] static std::expected<std::vector<PreparedFrameArgument>,
+                                     std::string>
+  prepareFrameArguments(const FrameDescriptor &descriptor,
+                        std::span<const std::vector<CellRef>> arguments,
+                        std::string_view who);
+  /// The journalled pop of a cursor's top activation frame: the one routine
+  /// ReturnFrame and the tail calls share, defined in
+  /// vortex_frame_journal.hpp.
+  struct FrameJournal;
+  /// ext.tail-call (OAF-25): replaces @p cursor's active frame with a call of
+  /// @p descriptorCell, handing it the replaced frame's result slots and
+  /// continuation. The callee's result ports must match the replaced frame's
+  /// in count and kind. A refusal or a failure leaves the VM as it was; the
+  /// definition is vortex_tail_call.cpp. @p who names the opcode in a refusal.
+  ExecutionResult
+  tailInvokeFramePrepared(CellRef descriptorCell, const FrameDescriptor &callee,
+                          std::span<const PreparedFrameArgument> arguments,
+                          CellRef cursor, std::optional<CellRef> failureOp,
+                          std::string_view who);
+  /// The active frame a tail call would replace, or why it may not: a tail
+  /// call never skips a frame's postconditions (design §8.2).
+  [[nodiscard]] std::expected<std::shared_ptr<const ActivationFrame>,
+                              std::string>
+  tailTarget(CellRef cursor, std::string_view who) const;
   ExecutionResult executeGuardOpcode(OpcodeKind kind, CellRef opcode,
                                      CellRef cursor);
   ExecutionResult executeMutationScopeOpcode(OpcodeKind kind, CellRef opcode,
@@ -1112,6 +1147,9 @@ private:
     /// One slot per argument holding its label; null when every argument is
     /// positional.
     const std::vector<CellRef> *nameSlots{nullptr};
+    /// TailApplyClosure: the closure's frame replaces the active frame, and
+    /// the outputs passed are that frame's result slots.
+    bool tail{false};
   };
   ExecutionResult applyClosureValue(const ClosureApplication &application,
                                     const std::vector<CellRef> &outputs,

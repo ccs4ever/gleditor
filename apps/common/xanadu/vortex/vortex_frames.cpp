@@ -3,6 +3,7 @@
  * @brief Versioned frame descriptors and cursor-owned activation storage.
  */
 #include "common/xanadu/vortex/table_undo.hpp"
+#include "common/xanadu/vortex/vortex_frame_journal.hpp"
 #include "common/xanadu/vortex/vortex_vm.hpp"
 
 #include <algorithm>
@@ -459,16 +460,28 @@ ExecutionResult VortexVM::invokeFramePrepared(
     const std::span<const CellRef> resultSlots, const CellRef cursor,
     const std::optional<CellRef> continuation,
     const std::optional<CellRef> failureOp) {
+  const auto parsed = frameDescriptor(descriptorCell);
+  if (!parsed)
+    return ExecutionResult{.success       = false,
+                           .failingClause = failureOp,
+                           .errorMessage  = parsed.error().message};
+  return invokeFramePrepared(descriptorCell, *parsed, arguments, resultSlots,
+                             cursor, continuation, failureOp);
+}
+
+ExecutionResult VortexVM::invokeFramePrepared(
+    const CellRef descriptorCell, const FrameDescriptor &descriptor,
+    const std::span<const PreparedFrameArgument> arguments,
+    const std::span<const CellRef> resultSlots, const CellRef cursor,
+    const std::optional<CellRef> continuation,
+    const std::optional<CellRef> failureOp) {
   const auto fail = [failureOp](std::string message) {
     return ExecutionResult{.success       = false,
                            .failingClause = failureOp,
                            .errorMessage  = std::move(message)};
   };
-  auto &arena       = core_.arena();
-  const auto parsed = frameDescriptor(descriptorCell);
-  if (!parsed) return fail(parsed.error().message);
-  const auto &descriptor = *parsed;
-  const auto framesIt    = activationFrames_.find(cursor);
+  auto &arena         = core_.arena();
+  const auto framesIt = activationFrames_.find(cursor);
   const std::size_t depth =
       framesIt == activationFrames_.end() ? 0 : framesIt->second.size();
   if (depth >= frameLimits_.maxDepth)
@@ -685,32 +698,45 @@ ExecutionResult VortexVM::invokeFramePrepared(
   }
 }
 
+std::expected<std::vector<PreparedFrameArgument>, std::string>
+VortexVM::prepareFrameArguments(
+    const FrameDescriptor &descriptor,
+    const std::span<const std::vector<CellRef>> arguments,
+    const std::string_view who) {
+  if (std::ranges::any_of(descriptor.argumentPorts, [](const FramePort &port) {
+        return port.kind == FramePortKind::Groups;
+      }))
+    return std::unexpected("Groups ports require typed ApplyClosure entry");
+  if (arguments.size() != descriptor.argumentPorts.size())
+    return std::unexpected(std::string{who} +
+                           " port arity does not match its descriptor");
+  std::vector<PreparedFrameArgument> prepared;
+  prepared.reserve(arguments.size());
+  for (std::size_t index = 0; index < arguments.size(); ++index)
+    prepared.push_back({.kind  = descriptor.argumentPorts[index].kind,
+                        .cells = arguments[index]});
+  return prepared;
+}
+
 ExecutionResult VortexVM::invokeFramePrepared(
     const CellRef descriptorCell,
     const std::span<const std::vector<CellRef>> arguments,
     const std::span<const CellRef> resultSlots, const CellRef cursor,
     const std::optional<CellRef> continuation,
     const std::optional<CellRef> failureOp) {
-  const auto fail = [failureOp](std::string message) {
+  const auto descriptor = frameDescriptor(descriptorCell);
+  if (!descriptor)
     return ExecutionResult{.success       = false,
                            .failingClause = failureOp,
-                           .errorMessage  = std::move(message)};
-  };
-  const auto descriptor = frameDescriptor(descriptorCell);
-  if (!descriptor) return fail(descriptor.error().message);
-  if (std::ranges::any_of(descriptor->argumentPorts, [](const FramePort &port) {
-        return port.kind == FramePortKind::Groups;
-      }))
-    return fail("Groups ports require typed ApplyClosure entry");
-  if (arguments.size() != descriptor->argumentPorts.size())
-    return fail("InvokeFrame port arity does not match its descriptor");
-  std::vector<PreparedFrameArgument> prepared;
-  prepared.reserve(arguments.size());
-  for (std::size_t index = 0; index < arguments.size(); ++index)
-    prepared.push_back({.kind  = descriptor->argumentPorts[index].kind,
-                        .cells = arguments[index]});
-  return invokeFramePrepared(descriptorCell, prepared, resultSlots, cursor,
-                             continuation, failureOp);
+                           .errorMessage  = descriptor.error().message};
+  const auto prepared =
+      prepareFrameArguments(*descriptor, arguments, "InvokeFrame");
+  if (!prepared)
+    return ExecutionResult{.success       = false,
+                           .failingClause = failureOp,
+                           .errorMessage  = prepared.error()};
+  return invokeFramePrepared(descriptorCell, *descriptor, *prepared,
+                             resultSlots, cursor, continuation, failureOp);
 }
 
 ExecutionResult VortexVM::executeFrameOpcode(const OpcodeKind kind,
@@ -736,24 +762,47 @@ ExecutionResult VortexVM::executeFrameOpcode(const OpcodeKind kind,
   };
   if (const auto error = rejectEffects()) return fail(*error);
   auto &arena = core_.arena();
-  if (kind == OpcodeKind::InvokeFrame) {
+  if (kind == OpcodeKind::InvokeFrame || kind == OpcodeKind::TailInvokeFrame) {
+    // A tail call (ext.tail-call) reads its actuals as a call does and then
+    // replaces the active frame instead of stacking on it.
+    const bool tail            = kind == OpcodeKind::TailInvokeFrame;
+    const std::string_view who = opcodeInfo(kind).identifier;
+    if (tail) {
+      if (arena.linked(opcode, core_.dims().spin, DimVector::POS))
+        return fail(std::string{who} +
+                    " cannot have a successor: it ends its frame");
+      if (!core_.outputsOf(opcode).empty())
+        return fail(std::string{who} +
+                    " has no outputs: the callee fills the replaced frame's "
+                    "result slots");
+    }
     auto graphInputs        = core_.inputsOf(opcode);
     const auto graphOutputs = outputsOf(opcode);
     for (std::size_t index = 1; index < graphInputs.size(); ++index)
       graphInputs[index] = runtimeSlot(graphInputs[index]);
-    if (graphInputs.empty()) return fail("InvokeFrame requires a descriptor");
-    if (!graphInputs.empty() && cellReferences_.contains(graphInputs.front()))
-      return fail("InvokeFrame descriptor must be a direct graph reference");
+    if (graphInputs.empty())
+      return fail(std::string{who} + " requires a descriptor");
+    if (cellReferences_.contains(graphInputs.front()))
+      return fail(std::string{who} +
+                  " descriptor must be a direct graph reference");
     std::vector<std::vector<CellRef>> arguments;
     arguments.reserve(graphInputs.size() - 1);
     for (std::size_t index = 1; index < graphInputs.size(); ++index) {
       if (iteratorSlots_.contains(graphInputs[index]))
-        return fail("InvokeFrame iterator arguments are unsupported");
+        return fail(std::string{who} + " iterator arguments are unsupported");
       auto &values = arguments.emplace_back();
       forEachResultCell(graphInputs[index], [&](const CellRef cell) {
         arena.consumeWork();
         values.push_back(cell);
       });
+    }
+    if (tail) {
+      const auto callee = frameDescriptor(graphInputs.front());
+      if (!callee) return fail(callee.error().message);
+      const auto prepared = prepareFrameArguments(*callee, arguments, who);
+      if (!prepared) return fail(prepared.error());
+      return tailInvokeFramePrepared(graphInputs.front(), *callee, *prepared,
+                                     cursor, opcode, who);
     }
     return invokeFramePrepared(
         graphInputs.front(), arguments, graphOutputs, cursor,
@@ -839,45 +888,20 @@ ExecutionResult VortexVM::executeFrameOpcode(const OpcodeKind kind,
   // Rollback design (card VM-FRAME): see InvokeFrame. A return changes the
   // destination slots in the caller's registers, the frame's own backing cells
   // (erased), the cursor's frame stack, program counter and guard state; each
-  // change is journalled on its key and replayed backwards on failure.
-  MapUndo<GuardScopeMap> guardScopes(guardScopes_, frameProbe_);
-  MapUndo<GuardStackMap> guardStacks(guardStacks_, frameProbe_);
-  MapUndo<CellReferenceMap> references(cellReferences_, frameProbe_);
-  MapUndo<StreamMap> streams(streams_, frameProbe_);
-  MapUndo<IteratorMap> iterators(iterators_, frameProbe_);
-  MapUndo<GroupIteratorMap> groupIterators(groupIterators_, frameProbe_);
-  MapUndo<GroupOwnerMap> groupOwners(groupOwners_, frameProbe_);
-  SetUndo streamSlots(streamSlots_, frameProbe_);
-  SetUndo iteratorSlots(iteratorSlots_, frameProbe_);
-  SetUndo groupIteratorSlots(groupIteratorSlots_, frameProbe_);
-  MapUndo<std::unordered_map<CellRef, std::optional<CellRef>>> programCounters(
-      cursorPC_, frameProbe_);
-  const auto previousStreamCursor = streamCursor_;
-  bool poppedFrame                = false;
-  const auto rollBack             = [&] {
-    guardScopes.rollback();
-    guardStacks.rollback();
-    references.rollback();
-    streams.rollback();
-    iterators.rollback();
-    groupIterators.rollback();
-    groupOwners.rollback();
-    streamSlots.rollback();
-    iteratorSlots.rollback();
-    groupIteratorSlots.rollback();
-    programCounters.rollback();
-    if (poppedFrame) activationFrames_[cursor].push_back(frameOwner);
-    streamCursor_ = previousStreamCursor;
-  };
-  // clearTypedRegister, journalled.
-  const auto clearTyped = [&](const CellRef slot) {
-    streamSlots.erase(slot);
-    iteratorSlots.erase(slot);
-    groupIteratorSlots.erase(slot);
-    streams.erase(slot);
-    iterators.erase(slot);
-    groupIterators.erase(slot);
-  };
+  // change is journalled on its key and replayed backwards on failure. The pop
+  // itself is the journal's, which a tail call (ext.tail-call) shares.
+  FrameJournal journal(*this, cursor, frameOwner);
+  auto &guardScopes        = journal.guardScopes;
+  auto &guardStacks        = journal.guardStacks;
+  auto &references         = journal.references;
+  auto &streams            = journal.streams;
+  auto &iteratorSlots      = journal.iteratorSlots;
+  auto &groupIterators     = journal.groupIterators;
+  auto &iterators          = journal.iterators;
+  auto &streamSlots        = journal.streamSlots;
+  auto &groupIteratorSlots = journal.groupIteratorSlots;
+  auto &programCounters    = journal.programCounters;
+  const auto clearTyped = [&](const CellRef slot) { journal.clearTyped(slot); };
   zigzag::Mark mark;
   try {
     mark = arena.mark();
@@ -916,26 +940,8 @@ ExecutionResult VortexVM::executeFrameOpcode(const OpcodeKind kind,
         guardStacks_[cursor] = *retainedGuards;
       frameProbe_.hit();
     }
-    auto &frames            = activationFrames_.at(cursor);
     const auto returnOpcode = frame.returnOpcode;
-    frames.pop_back();
-    // Nothing that can throw may sit between the pop_back above and this
-    // flag, or rollBack() would not know to push the frame back.
-    poppedFrame = true;
-    frameProbe_.hit();
-    for (const auto &[logical, backing] : frame.localBacking) {
-      (void)logical;
-      references.erase(backing);
-      streams.erase(backing);
-      iterators.erase(backing);
-      groupIterators.erase(backing);
-      groupOwners.erase(backing);
-      streamSlots.erase(backing);
-      iteratorSlots.erase(backing);
-      groupIteratorSlots.erase(backing);
-    }
-    if (frames.empty()) activationFrames_.erase(cursor);
-    frameProbe_.hit();
+    journal.pop();
     programCounters.touch(cursor);
     cursorPC_[cursor] = returnOpcode;
     frameProbe_.hit();
@@ -944,7 +950,7 @@ ExecutionResult VortexVM::executeFrameOpcode(const OpcodeKind kind,
     zigzag::expectMarkOrder(arena.discard(mark));
   } catch (const std::exception &error) {
     zigzag::expectMarkOrder(arena.release(mark));
-    rollBack();
+    journal.rollBack();
     return fail(error.what()).causedBy(error);
   }
   return {};
