@@ -18,6 +18,7 @@
 #include "common/xanadu/vortex/module_builder.hpp"
 #include "common/xanadu/vortex/module_identity.hpp"
 #include "common/xanadu/vortex/module_loader.hpp"
+#include "common/xanadu/vortex/module_target.hpp"
 #include "common/xanadu/vortex/module_template.hpp"
 #include "common/xanadu/vortex/opcode_table.hpp"
 #include "common/xanadu/vortex/vortex_stdlib.hpp"
@@ -346,6 +347,9 @@ public:
     auto payloads   = readPayloads(module, "module " + info.path);
     if (!payloads) return std::unexpected(payloads.error());
     info.payloads = std::move(*payloads);
+    auto targets  = readTargets(module, info.path);
+    if (!targets) return std::unexpected(targets.error());
+    info.targets = std::move(*targets);
     for (const CellRef symbol :
          zigzag::rankAfter(arena_, module, core_.dims().symbols)) {
       auto exported = readExport(symbol);
@@ -390,6 +394,30 @@ private:
       out.push_back({.id = arena_.textOf(record), .required = *required});
     }
     return out;
+  }
+
+  /// The module's `ext.targets` declaration, empty when it has none. A block
+  /// of a version this runtime does not read is left to the required-schema
+  /// check, which refuses it by name; reading it here would make it Malformed.
+  Result<std::vector<std::string>> readTargets(const CellRef module,
+                                               const std::string &path) {
+    for (const CellRef block : chain(module, ModuleDim::Payload)) {
+      if (arena_.textOf(block) != kTargetsExtension) continue;
+      auto version  = intField(block, ModuleDim::PayloadVersion);
+      auto required = boolField(block, ModuleDim::Required);
+      if (!version) return std::unexpected(version.error());
+      if (!required) return std::unexpected(required.error());
+      if (*version > kTargetsPayloadVersion) return std::vector<std::string>{};
+      const auto root = field(block, ModuleDim::PayloadRoot);
+      const auto head = root ? arena_.handleTarget(*root) : std::nullopt;
+      if (!head)
+        return std::unexpected(descriptorFault("the target declaration of " +
+                                               path + " has no root"));
+      return readTargetIds(arena_, core_.dims().step, *head,
+                           static_cast<std::uint32_t>(*version), *required,
+                           path);
+    }
+    return std::vector<std::string>{};
   }
 
   /// The payload blocks chained on @p owner (a module or an export symbol);
