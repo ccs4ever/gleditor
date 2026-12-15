@@ -9,6 +9,7 @@
 #include <cmath>
 #include <filesystem>
 #include <functional>
+#include <limits>
 #include <sstream>
 #include <stdexcept>
 #include <string>
@@ -49,7 +50,7 @@ std::string defaultSystemDocSchema(const SystemDocKind kind) {
     return "Schema and Purpose\n\n"
            "Purpose:\n"
            "The sovereign Keymap system xanadoc manages interactive keyboard "
-           "shortcuts and hotkey bindings across Xudu sessions. Each entry "
+           "shortcuts and hotkey bindings across Xuzz sessions. Each entry "
            "maps an application action identifier to a key combination "
            "string.\n\n"
            "Schema:\n"
@@ -72,7 +73,8 @@ std::string defaultSystemDocSchema(const SystemDocKind kind) {
            "Selected-link navigation, all on Alt+Shift: link next and "
            "previous N and P; member next and previous J and K; place next "
            "and previous L and H; cross X; enter Return; return to origin O; "
-           "dismiss D; activity back B, which steps back through visits "
+           "docked controls/read I; dismiss D; activity back B, which steps "
+           "back through visits "
            "rather than document versions. overview-toggle: show or hide the "
            "overview of every open page, Alt+Shift+V.\n";
   case SystemDocKind::Settings:
@@ -286,9 +288,9 @@ std::string defaultSystemDocSchema(const SystemDocKind kind) {
            "linkPanel.mutedColour, linkPanel.buttonColour: Panel colours as "
            "RGBA integers, the muted one for unset choices, members not in "
            "view and buttons that would be refused.\n"
-           "linkPanel.chosenHighlightColour, linkPanel.memberHighlightColour: "
-           "Highlights behind the chosen occurrence and behind the chosen "
-           "member's other occurrences in the text, as RGBA integers.\n";
+           "linkPanel.chosenEdgeWidthPx, linkPanel.memberEdgeWidthPx: "
+           "Same-hue edge widths for the active chosen occurrence and "
+           "secondary occurrences, in device pixels. Defaults are 2.5 and 1.\n";
   case SystemDocKind::Pouches:
     return "Schema and Purpose\n\n"
            "Purpose:\n"
@@ -359,14 +361,11 @@ std::filesystem::path systemDocDirectory(const SystemDocKind kind) {
 
 namespace {
 
-// A zero parent means "start from whatever the store already points at, or
-// genesis if it has no current version yet" -- the shared fallback every
-// ensure*() entry point needs before it can decide whether genesis has to
-// run first.
-MicroversionId resolveStartingVersion(const Store &store,
-                                      const MicroversionId &parent) {
-  if (!parent.isZero()) {
-    return parent;
+MicroversionId
+resolveStartingVersion(const Store &store,
+                       const std::optional<MicroversionId> &parent) {
+  if (parent) {
+    return *parent;
   }
   if (store.currentVersions().empty()) {
     return MicroversionId{};
@@ -440,7 +439,7 @@ MicroversionId makeValueCell(Store &store, MicroversionId cur,
   } else {
     cur = store.makeCell(cur, std::get<std::string>(val));
   }
-  outRef = store.cellRefOf(cur);
+  outRef = store.cellRefOf(cur).value();
   return cur;
 }
 
@@ -605,6 +604,25 @@ std::vector<SettingSpec> defaultSettingSpecs(const SystemDocKind kind) {
         {.name    = std::string(settings::kPhysicsTimeStep),
          .notes   = "Physics simulation time delta in seconds",
          .schemas = {{.expectedTypes = {"float"}, .defaultValues = {0.016}}}},
+        {.name    = "beams.connectorWidthOfLine",
+         .notes   = "Authored connector thickness relative to text line height",
+         .schemas = {{.expectedTypes = {"float"}, .defaultValues = {0.40}}}},
+        {.name  = "beams.gutterMinimumWidthOfLine",
+         .notes = "Minimum connector stroke allowed when fitting gutter lanes",
+         .schemas = {{.expectedTypes = {"float"}, .defaultValues = {0.30}}}},
+        {.name  = "beams.anchorReachSeconds",
+         .notes = "Selected occurrence terminal extension/retraction seconds; "
+                  "zero cuts",
+         .schemas = {{.expectedTypes = {"float"}, .defaultValues = {0.25}}}},
+        {.name    = "beams.anchorReducedMotion",
+         .notes   = "Cut selected anchor terminals directly to their target",
+         .schemas = {{.expectedTypes = {"bool"}, .defaultValues = {false}}}},
+        {.name    = "beams.bracketInkShare",
+         .notes   = "Authored bracket ink intensity on paper",
+         .schemas = {{.expectedTypes = {"float"}, .defaultValues = {0.60}}}},
+        {.name    = "beams.bracketWidthOfLine",
+         .notes   = "Exact margin bracket stroke relative to text line height",
+         .schemas = {{.expectedTypes = {"float"}, .defaultValues = {0.10}}}},
         {.name    = std::string(settings::kBeamsBandStrandLimit),
          .notes   = "Max strands in a ribbon band",
          .schemas = {{.expectedTypes = {"integer"},
@@ -637,7 +655,7 @@ std::vector<SettingSpec> defaultSettingSpecs(const SystemDocKind kind) {
         {.name  = "beams.inactiveLinkAlpha",
          .notes = "Other link opacity while one link is selected; bounded 0.15 "
                   "to 0.8",
-         .schemas = {{.expectedTypes = {"float"}, .defaultValues = {0.35}}}},
+         .schemas = {{.expectedTypes = {"float"}, .defaultValues = {0.70}}}},
         {.name    = "beams.curveWeight",
          .notes   = "Positive rational weight of the inner NURBS controls; "
                     "bounded 0.25 to 4",
@@ -781,6 +799,14 @@ std::vector<SettingSpec> defaultSettingSpecs(const SystemDocKind kind) {
          .notes   = "Active UI theme name",
          .schemas = {{.expectedTypes = {"string"},
                       .defaultValues = {std::string{"system"}}}}},
+        {.name    = std::string(settings::kPagePaperColour),
+         .notes   = "Document paper colour, packed RGBA8 (red in high byte)",
+         .schemas = {{.expectedTypes = {"integer"},
+                      .defaultValues = {std::int64_t{0xFFFFFFFFU}}}}},
+        {.name    = std::string(settings::kPageInkColour),
+         .notes   = "Document ink colour, packed RGBA8 (red in high byte)",
+         .schemas = {{.expectedTypes = {"integer"},
+                      .defaultValues = {std::int64_t{0x000000FFU}}}}},
         {.name  = std::string(settings::kThemeBackground),
          .notes = "Theme background color (RGB as 3 floats 0..1 or 3 integers "
                   "0..255)",
@@ -789,6 +815,79 @@ std::vector<SettingSpec> defaultSettingSpecs(const SystemDocKind kind) {
                      {.expectedTypes = {"integer", "integer", "integer"},
                       .defaultValues = {std::int64_t{26}, std::int64_t{26},
                                         std::int64_t{26}}}}},
+        {.name    = std::string(settings::kVortexWorkerThreads),
+         .notes   = "Vortex worker thread count for data-parallel execution; 0 "
+                    "probes hardware_concurrency, 1 is caller-only",
+         .schemas = {{.expectedTypes = {"integer"},
+                      .defaultValues = {std::int64_t{0}}}}},
+        {.name    = std::string(settings::kVortexParallelThreshold),
+         .notes   = "Minimum element count before Vortex data-parallel "
+                    "map/filter/fold fans across workers; smaller arrays run "
+                    "serially",
+         .schemas = {{.expectedTypes = {"integer"},
+                      .defaultValues = {std::int64_t{1024}}}}},
+        {.name  = std::string(settings::kVortexOrParallelSearch),
+         .notes = "Opt-in: run vprolog OR-parallel logic search across worker "
+                  "contexts (independent goals on private arenas, merged by "
+                  "submission index). Default off; serial search is unchanged",
+         .schemas = {{.expectedTypes = {"boolean"}, .defaultValues = {false}}}},
+        {.name  = std::string(settings::kVortexLogicMaxCycles),
+         .notes = "VM cycles one vprolog or Vlog solve may spend before it "
+                  "stops with a budget error rather than returning a partial "
+                  "answer set",
+         .schemas =
+             {{.expectedTypes = {"integer"},
+               .defaultValues = {settings::kVortexLogicMaxCyclesDefault}}}},
+        {.name    = std::string(settings::kVagentReadyPerMessage),
+         .notes   = "Consecutive mailbox services before one local wake is "
+                    "forced; bounds P4 wake starvation (actor-executor §4.1)",
+         .schemas = {{.expectedTypes = {"integer"},
+                      .defaultValues = {std::int64_t{4}}}}},
+        {.name    = std::string(settings::kVagentJournalSize),
+         .notes   = "Bound on the d.seen percept-journal ringrank",
+         .schemas = {{.expectedTypes = {"integer"},
+                      .defaultValues = {std::int64_t{64}}}}},
+        {.name    = std::string(settings::kVagentConditionTurnFuel),
+         .notes   = "Aggregate condition fuel budget per executor turn",
+         .schemas = {{.expectedTypes = {"integer"},
+                      .defaultValues = {std::int64_t{256}}}}},
+        {.name    = std::string(settings::kVagentMaxIntentions),
+         .notes   = "Suspended-intention record bound per agent",
+         .schemas = {{.expectedTypes = {"integer"},
+                      .defaultValues = {std::int64_t{32}}}}},
+        {.name    = std::string(settings::kVagentMaxTimers),
+         .notes   = "Outstanding wait/await timer bound per agent",
+         .schemas = {{.expectedTypes = {"integer"},
+                      .defaultValues = {std::int64_t{16}}}}},
+        {.name    = std::string(settings::kVagentMaxPending),
+         .notes   = "Pending internal-event bound per agent",
+         .schemas = {{.expectedTypes = {"integer"},
+                      .defaultValues = {std::int64_t{64}}}}},
+        {.name    = std::string(settings::kVagentMaxHostDeliveries),
+         .notes   = "Queued host-step deliveries bound per agent",
+         .schemas = {{.expectedTypes = {"integer"},
+                      .defaultValues = {std::int64_t{64}}}}},
+        {.name    = std::string(settings::kVagentMaxClausesPerPredicate),
+         .notes   = "Clause-bank bound per event/predicate symbol",
+         .schemas = {{.expectedTypes = {"integer"},
+                      .defaultValues = {std::int64_t{64}}}}},
+        {.name    = std::string(settings::kVagentMaxClausesPerGoal),
+         .notes   = "Clause-bank bound per goal symbol",
+         .schemas = {{.expectedTypes = {"integer"},
+                      .defaultValues = {std::int64_t{64}}}}},
+        {.name    = std::string(settings::kVagentReclaimDeadline),
+         .notes   = "Pump ticks before a stopped actor's grant is reclaimed",
+         .schemas = {{.expectedTypes = {"integer"},
+                      .defaultValues = {std::int64_t{64}}}}},
+        {.name    = std::string(settings::kVagentMaxLiveCells),
+         .notes   = "Default grant live-cell ceiling when the spawn request "
+                    "carries none; 0 leaves the grant unbounded",
+         .schemas = {{.expectedTypes = {"integer"},
+                      .defaultValues = {std::int64_t{0}}}}},
+        {.name    = std::string(settings::kVagentCompactEvery),
+         .notes   = "Turns between post-commit arena compactions; 0 off",
+         .schemas = {{.expectedTypes = {"integer"},
+                      .defaultValues = {std::int64_t{0}}}}},
     };
     break;
 
@@ -928,6 +1027,19 @@ std::vector<SettingSpec> defaultSettingSpecs(const SystemDocKind kind) {
             settings::kQuotationModalMaxHeightShare,
             "Quotation modal maximum share of safe height, range 0.1 to 1",
             modals.quotationModal.maxHeightShare),
+        lengthSpec(settings::kEvidenceModalWidthPx,
+                   "Evidence modal preferred width in logical pixels",
+                   modals.evidenceModal.widthPx),
+        lengthSpec(settings::kEvidenceModalHeightPx,
+                   "Evidence modal preferred height in logical pixels",
+                   modals.evidenceModal.heightPx),
+        lengthSpec(settings::kEvidenceModalMaxWidthShare,
+                   "Evidence modal maximum share of safe width, range 0.1 to 1",
+                   modals.evidenceModal.maxWidthShare),
+        lengthSpec(
+            settings::kEvidenceModalMaxHeightShare,
+            "Evidence modal maximum share of safe height, range 0.1 to 1",
+            modals.evidenceModal.maxHeightShare),
         lengthSpec(settings::kTelescopeModalWidthPx,
                    "Telescope modal preferred width in logical pixels",
                    modals.telescopeModal.widthPx),
@@ -1025,9 +1137,9 @@ std::vector<SettingSpec> defaultSettingSpecs(const SystemDocKind kind) {
         {.name    = std::string(settings::kRadialMenuInnerRadius),
          .notes   = "Inner deadzone radius of radial menu in pixels",
          .schemas = {{.expectedTypes = {"float"}, .defaultValues = {42.0}}}},
-        {.name  = std::string(settings::kLinkPanelFont),
-         .notes = "Typography role name (caption, label, body, title, mono); "
-                  "empty follows label; legacy font descriptions are accepted",
+        {.name    = std::string(settings::kLinkPanelFont),
+         .notes   = "Typography role name (caption, label, body, title, mono); "
+                    "empty follows label; legacy font descriptions are accepted",
          .schemas = {{.expectedTypes = {"string"},
                       .defaultValues = {panel.font}}}},
         {.name    = std::string(settings::kLinkPanelMaxLines),
@@ -1046,6 +1158,10 @@ std::vector<SettingSpec> defaultSettingSpecs(const SystemDocKind kind) {
          .notes   = "Gap between the link panel and the window edge in pixels",
          .schemas = {{.expectedTypes = {"float"},
                       .defaultValues = {double{panel.marginPx}}}}},
+        {.name = "linkPanel.dockMaxHeightShare",
+         .notes =
+             "Maximum share of reading space used by the link inspector dock",
+         .schemas = {{.expectedTypes = {"float"}, .defaultValues = {0.65}}}},
         {.name    = std::string(settings::kLinkPanelTopPx),
          .notes   = "Gap between the link panel and the window top in pixels",
          .schemas = {{.expectedTypes = {"float"},
@@ -1075,16 +1191,14 @@ std::vector<SettingSpec> defaultSettingSpecs(const SystemDocKind kind) {
          .notes   = "Link panel button RGBA hexadecimal colour",
          .schemas = {{.expectedTypes = {"integer"},
                       .defaultValues = {std::int64_t{panel.buttonColour}}}}},
-        {.name    = std::string(settings::kLinkPanelChosenHighlightColour),
-         .notes   = "Highlight behind the chosen occurrence in the text",
-         .schemas = {{.expectedTypes = {"integer"},
-                      .defaultValues = {std::int64_t{
-                          panel.chosenHighlightColour}}}}},
-        {.name    = std::string(settings::kLinkPanelMemberHighlightColour),
-         .notes   = "Highlight behind the chosen member's other occurrences",
-         .schemas = {{.expectedTypes = {"integer"},
-                      .defaultValues = {std::int64_t{
-                          panel.memberHighlightColour}}}}},
+        {.name    = std::string(settings::kLinkPanelChosenEdgeWidthPx),
+         .notes   = "Same-hue edge width of the active occurrence in pixels",
+         .schemas = {{.expectedTypes = {"float"},
+                      .defaultValues = {double{panel.chosenEdgeWidthPx}}}}},
+        {.name    = std::string(settings::kLinkPanelMemberEdgeWidthPx),
+         .notes   = "Same-hue edge width of secondary occurrences in pixels",
+         .schemas = {{.expectedTypes = {"float"},
+                      .defaultValues = {double{panel.memberEdgeWidthPx}}}}},
     };
     for (std::size_t i = 0; i < gleditor::ui::kFontRoleCount; ++i) {
       const auto role  = static_cast<gleditor::ui::FontRole>(i);
@@ -1107,8 +1221,8 @@ std::vector<SettingSpec> defaultSettingSpecs(const SystemDocKind kind) {
              "Space-separated global commands allowed by modal scopes. "
              "An empty string disables global commands while a modal is open.",
          .schemas = {{.expectedTypes = {"string"},
-                      .defaultValues = {std::string{"std:xudu/quit"}}}}},
-        // Xudu Core Actions
+                      .defaultValues = {std::string{"std:xuzz/quit"}}}}},
+        // Xuzz Core Actions
         {.name    = std::string(settings::kKeymapQuit),
          .notes   = "Shortcut to save and close the application",
          .schemas = {{.expectedTypes = {"string"},
@@ -1201,6 +1315,10 @@ std::vector<SettingSpec> defaultSettingSpecs(const SystemDocKind kind) {
          .notes   = "Function key to toggle swarm telescope overlay",
          .schemas = {{.expectedTypes = {"string"},
                       .defaultValues = {std::string{"F3"}}}}},
+        {.name    = std::string(settings::kKeymapEvidenceCase),
+         .notes   = "Shortcut to open the private evidence case panel",
+         .schemas = {{.expectedTypes = {"string"},
+                      .defaultValues = {std::string{"Ctrl+Alt+Shift+E"}}}}},
         {.name    = std::string(settings::kKeymapPublicationDiscovery),
          .notes   = "Browse signed publications by author key or topic",
          .schemas = {{.expectedTypes = {"string"},
@@ -1274,6 +1392,10 @@ std::vector<SettingSpec> defaultSettingSpecs(const SystemDocKind kind) {
          .notes   = "Make the other side of the selected link active",
          .schemas = {{.expectedTypes = {"string"},
                       .defaultValues = {std::string{"Alt+Shift+X"}}}}},
+        {.name    = "std:xuzz/link_cancel_entry",
+         .notes   = "Cancel pending endpoint entry without dismissing the link",
+         .schemas = {{.expectedTypes = {"string"},
+                      .defaultValues = {std::string{"Alt+Shift+Escape"}}}}},
         {.name    = std::string(settings::kKeymapLinkEnter),
          .notes   = "Go to the chosen place of the selected link",
          .schemas = {{.expectedTypes = {"string"},
@@ -1282,6 +1404,19 @@ std::vector<SettingSpec> defaultSettingSpecs(const SystemDocKind kind) {
          .notes   = "Return to where the selected link was selected",
          .schemas = {{.expectedTypes = {"string"},
                       .defaultValues = {std::string{"Alt+Shift+O"}}}}},
+        {.name    = "std:xuzz/link_controls_previous",
+         .notes   = "Previous controls page without changing the link endpoint",
+         .schemas = {{.expectedTypes = {"string"},
+                      .defaultValues = {std::string{"Alt+Shift+PageUp"}}}}},
+        {.name    = "std:xuzz/link_controls_next",
+         .notes   = "Next controls page without changing the link endpoint",
+         .schemas = {{.expectedTypes = {"string"},
+                      .defaultValues = {std::string{"Alt+Shift+PageDown"}}}}},
+        {.name    = "std:xuzz/link_controls",
+         .notes   = "Toggle between reading and docked link controls without "
+                    "changing the link",
+         .schemas = {{.expectedTypes = {"string"},
+                      .defaultValues = {std::string{"Alt+Shift+I"}}}}},
         {.name    = std::string(settings::kKeymapLinkDismiss),
          .notes   = "Put the selected link away",
          .schemas = {{.expectedTypes = {"string"},
@@ -1294,6 +1429,11 @@ std::vector<SettingSpec> defaultSettingSpecs(const SystemDocKind kind) {
          .notes   = "Choose a saved forward visit",
          .schemas = {{.expectedTypes = {"string"},
                       .defaultValues = {std::string{"Alt+Shift+Y"}}}}},
+        {.name = std::string(settings::kKeymapWalks),
+         .notes =
+             "Preview, restore, reference and annotate saved activity walks",
+         .schemas = {{.expectedTypes = {"string"},
+                      .defaultValues = {std::string{"Ctrl+Alt+W"}}}}},
         {.name    = std::string(settings::kKeymapLinkAddCell),
          .notes   = "Add the focused cell content to the pending xanalink",
          .schemas = {{.expectedTypes = {"string"},
@@ -1525,6 +1665,24 @@ std::vector<SettingSpec> defaultSettingSpecs(const SystemDocKind kind) {
          .schemas = {{.expectedTypes = {"string"},
                       .defaultValues = {std::string{"F9"}}}}},
 
+        // Branch Convergence Assistant Actions
+        {.name    = std::string(settings::kKeymapConvergenceToggle),
+         .notes   = "Shortcut to toggle branch convergence assistant banner",
+         .schemas = {{.expectedTypes = {"string"},
+                      .defaultValues = {std::string{"Shift+F6"}}}}},
+        {.name    = std::string(settings::kKeymapConvergenceAdoptSpan),
+         .notes   = "Shortcut to adopt selected span in branch convergence",
+         .schemas = {{.expectedTypes = {"string"},
+                      .defaultValues = {std::string{"Ctrl+Shift+A"}}}}},
+        {.name    = std::string(settings::kKeymapConvergenceRetainEditions),
+         .notes   = "Shortcut to retain both branches as named editions",
+         .schemas = {{.expectedTypes = {"string"},
+                      .defaultValues = {std::string{"Ctrl+Shift+E"}}}}},
+        {.name  = std::string(settings::kKeymapConvergenceSynthesizeEdition),
+         .notes = "Shortcut to synthesize new edition from convergent branches",
+         .schemas = {{.expectedTypes = {"string"},
+                      .defaultValues = {std::string{"Ctrl+Alt+Y"}}}}},
+
         // Zigzag Visualizer & Pure Vortex Actions
         {.name    = std::string(settings::kKeymapViewModeContent1),
          .notes   = "Shortcut to switch to Cell Content View",
@@ -1545,23 +1703,23 @@ std::vector<SettingSpec> defaultSettingSpecs(const SystemDocKind kind) {
         {.name    = std::string(settings::kKeymapBundleExecution),
          .notes   = "Shortcut to switch to Execution dimension bundle",
          .schemas = {{.expectedTypes = {"string"},
-                      .defaultValues = {std::string{"Ctrl+1"}}}}},
+                      .defaultValues = {std::string{"Ctrl+Shift+1"}}}}},
         {.name    = std::string(settings::kKeymapBundleScope),
          .notes   = "Shortcut to switch to Scope dimension bundle",
          .schemas = {{.expectedTypes = {"string"},
-                      .defaultValues = {std::string{"Ctrl+2"}}}}},
+                      .defaultValues = {std::string{"Ctrl+Shift+2"}}}}},
         {.name    = std::string(settings::kKeymapBundleContract),
          .notes   = "Shortcut to switch to Contract dimension bundle",
          .schemas = {{.expectedTypes = {"string"},
-                      .defaultValues = {std::string{"Ctrl+3"}}}}},
+                      .defaultValues = {std::string{"Ctrl+Shift+3"}}}}},
         {.name    = std::string(settings::kKeymapBundleLogic),
          .notes   = "Shortcut to switch to Logic dimension bundle",
          .schemas = {{.expectedTypes = {"string"},
-                      .defaultValues = {std::string{"Ctrl+4"}}}}},
+                      .defaultValues = {std::string{"Ctrl+Shift+4"}}}}},
         {.name    = std::string(settings::kKeymapBundleStdlib),
          .notes   = "Shortcut to switch to Stdlib dimension bundle",
          .schemas = {{.expectedTypes = {"string"},
-                      .defaultValues = {std::string{"Ctrl+5"}}}}},
+                      .defaultValues = {std::string{"Ctrl+Shift+5"}}}}},
         {.name    = std::string(settings::kKeymapBundleCycle),
          .notes   = "Shortcut to cycle active dimension bundle forward",
          .schemas = {{.expectedTypes = {"string"},
@@ -1653,7 +1811,7 @@ std::vector<SettingSpec> defaultSettingSpecs(const SystemDocKind kind) {
          .schemas = {{.expectedTypes = {"string"},
                       .defaultValues = {std::string{"R"}}}}},
         {.name    = std::string(settings::kKeymapExportLinkPackage),
-         .notes   = "Shortcut to export current slice as Xudu LinkPackage",
+         .notes   = "Shortcut to export current slice as Xanadu LinkPackage",
          .schemas = {{.expectedTypes = {"string"},
                       .defaultValues = {std::string{"Ctrl+E"}}}}},
         {.name = std::string(settings::kKeymapInsertCellXPos),
@@ -1696,6 +1854,30 @@ std::vector<SettingSpec> defaultSettingSpecs(const SystemDocKind kind) {
          .notes   = "Shortcut to save current slice to sovereign store",
          .schemas = {{.expectedTypes = {"string"},
                       .defaultValues = {std::string{"Ctrl+Shift+S"}}}}},
+        {.name    = std::string(settings::kKeymapLensOpen),
+         .notes   = "Mount the focused file cell's delegate lens",
+         .schemas = {{.expectedTypes = {"string"},
+                      .defaultValues = {std::string{"O"}}}}},
+        {.name    = std::string(settings::kKeymapLensBack),
+         .notes   = "Unmount the delegate lens at or above the focus",
+         .schemas = {{.expectedTypes = {"string"},
+                      .defaultValues = {std::string{"B"}}}}},
+        {.name    = std::string(settings::kKeymapLensNextPage),
+         .notes   = "Materialize the lens's next deferred page",
+         .schemas = {{.expectedTypes = {"string"},
+                      .defaultValues = {std::string{"P"}}}}},
+        {.name    = std::string(settings::kKeymapLensCommit),
+         .notes   = "Commit the lens's dirty edits to its source",
+         .schemas = {{.expectedTypes = {"string"},
+                      .defaultValues = {std::string{"Ctrl+S"}}}}},
+        {.name    = std::string(settings::kKeymapLensPromote),
+         .notes   = "Promote the focused row or page to the annotation store",
+         .schemas = {{.expectedTypes = {"string"},
+                      .defaultValues = {std::string{"Shift+P"}}}}},
+        {.name    = std::string(settings::kKeymapLensOpenSource),
+         .notes   = "Pick a file or directory to open as a lens",
+         .schemas = {{.expectedTypes = {"string"},
+                      .defaultValues = {std::string{"Shift+O"}}}}},
 
         // Xuzz Zigzag Presentation Actions
         {.name    = std::string(settings::kKeymapZigzagTogglePalette),
@@ -1846,14 +2028,21 @@ std::vector<SettingSpec> defaultSettingSpecs(const SystemDocKind kind) {
   return specs;
 }
 
-MicroversionId initializeSystemStoreGenesis(Store &store,
-                                            const SystemDocKind kind,
-                                            const MicroversionId &parent) {
-  auto cur = resolveStartingVersion(store, parent);
-  if (store.homeCell() == zigzag::noCell) {
-    cur = store.sliceGenesis(cur);
-  }
+MicroversionId
+initializeSystemStoreGenesis(Store &store, const SystemDocKind kind,
+                             const std::optional<MicroversionId> parent) {
+  auto cur      = resolveStartingVersion(store, parent);
   auto manifold = store.rebuildManifold(cur);
+  if (!manifold.home()) {
+    if (store.homeCell()) {
+      throw std::invalid_argument(
+          "system store parent predates genesis; a second home cell cannot "
+          "be created on this branch");
+    }
+    cur      = store.sliceGenesis(cur);
+    manifold = store.rebuildManifold(cur);
+  }
+  const auto home = manifold.home().value();
 
   // Mint all 9 dimensions (d.dims was minted by sliceGenesis)
   getOrMakeDim(store, cur, manifold, kDimVars);
@@ -1885,46 +2074,45 @@ MicroversionId initializeSystemStoreGenesis(Store &store,
       "- d.alternates: alternative schema shape choices (posward between blank "
       "cells)\n"
       "- d.default: default value cell (posward from each schema type clone)";
-  cur      = store.setCellText(cur, store.homeCell(), kHomeDesc);
+  cur      = store.setCellText(cur, home, kHomeDesc);
   manifold = store.rebuildManifold(cur);
 
   // Mint store-level notes cell off home along +d.notes
   const auto storeNoteCell =
-      manifold.linked(store.homeCell(), notesDim, zigzag::DimVector::POS);
-  if (storeNoteCell == zigzag::noCell) {
+      manifold.linked(home, notesDim, zigzag::DimVector::POS);
+  if (!storeNoteCell) {
     const std::string storeNoteText = "Sovereign system store managing " +
                                       std::string(systemDocName(kind)) +
                                       " configuration.";
-    cur                             = store.makeCell(cur, storeNoteText);
-    const auto noteRef              = store.cellRefOf(cur);
-    manifold                        = store.rebuildManifold(cur);
-    cur = store.setLink(cur, store.homeCell(), notesDim, zigzag::DimVector::POS,
-                        noteRef);
+    cur                = store.makeCell(cur, storeNoteText);
+    const auto noteRef = store.cellRefOf(cur).value();
+    manifold           = store.rebuildManifold(cur);
+    cur = store.setLink(cur, home, notesDim, zigzag::DimVector::POS, noteRef);
     manifold = store.rebuildManifold(cur);
   }
 
   // Mint empty group (blank cell) off home along +d.groups if not present
   const auto firstGroupCell =
-      manifold.linked(store.homeCell(), groupsDim, zigzag::DimVector::POS);
-  if (firstGroupCell == zigzag::noCell) {
+      manifold.linked(home, groupsDim, zigzag::DimVector::POS);
+  if (!firstGroupCell) {
     cur                      = store.makeCell(cur, "");
-    const auto emptyGroupRef = store.cellRefOf(cur);
+    const auto emptyGroupRef = store.cellRefOf(cur).value();
     manifold                 = store.rebuildManifold(cur);
-    cur      = store.setLink(cur, store.homeCell(), groupsDim,
-                             zigzag::DimVector::POS, emptyGroupRef);
+    cur      = store.setLink(cur, home, groupsDim, zigzag::DimVector::POS,
+                             emptyGroupRef);
     manifold = store.rebuildManifold(cur);
   }
 
   // Mint prototype type cells along d.schemas off d.schemas dimension cell
   const auto protoHead =
       manifold.linked(schemasDim, schemasDim, zigzag::DimVector::POS);
-  if (protoHead == zigzag::noCell) {
+  if (!protoHead) {
     const std::string_view protoTypes[] = {"float", "integer", "bool",
                                            "string"};
     auto prev                           = schemasDim;
     for (const auto &typeStr : protoTypes) {
       cur             = store.makeCell(cur, typeStr);
-      const auto cell = store.cellRefOf(cur);
+      const auto cell = store.cellRefOf(cur).value();
       manifold        = store.rebuildManifold(cur);
       cur = store.setLink(cur, prev, schemasDim, zigzag::DimVector::POS, cell);
       manifold = store.rebuildManifold(cur);
@@ -1936,17 +2124,24 @@ MicroversionId initializeSystemStoreGenesis(Store &store,
   return cur;
 }
 
-MicroversionId ensureSetting(Store &store, const MicroversionId &parent,
+MicroversionId ensureSetting(Store &store,
+                             const std::optional<MicroversionId> parent,
                              const SettingSpec &spec) {
   auto cur = resolveStartingVersion(store, parent);
-  if (store.homeCell() == zigzag::noCell) {
-    cur = initializeSystemStoreGenesis(store, SystemDocKind::Layout, cur);
-  }
 
   std::optional<zigzag::Manifold> folded;
   if (const auto act = store.manifoldAt(cur)) {
     folded = **act;
   } else {
+    folded = store.rebuildManifold(cur);
+  }
+  if (!folded->home()) {
+    if (store.homeCell()) {
+      throw std::invalid_argument(
+          "system settings parent predates store genesis; a second home cell "
+          "cannot be created on this branch");
+    }
+    cur    = initializeSystemStoreGenesis(store, SystemDocKind::Layout, cur);
     folded = store.rebuildManifold(cur);
   }
   zigzag::Manifold localM   = folded.value();
@@ -1962,30 +2157,37 @@ MicroversionId ensureSetting(Store &store, const MicroversionId &parent,
   folded                    = localM;
   const zigzag::Manifold *m = &folded.value();
   const auto &reader        = static_cast<const SpanReader &>(store);
+  const auto home           = m->home();
+  if (!home) {
+    throw std::logic_error("system settings version has no home cell");
+  }
 
   // A master setting cell already on d.vars means there is nothing to mint.
-  if (cellNamed(zigzag::rankAfter(*m, store.homeCell(), varsDim), *m, spec.name,
-                reader)) {
+  if (cellNamed(zigzag::rankAfter(*m, *home, varsDim), *m, spec.name, reader)) {
     return cur;
   }
-  const auto lastMasterVar = zigzag::rankTail(*m, store.homeCell(), varsDim);
+  const auto lastMasterVar = zigzag::rankTail(*m, *home, varsDim);
 
   // Parse group hierarchy tokens
   const auto tokens = splitTokens(spec.name, '.');
   const auto emptyGroupCell =
-      m->linked(store.homeCell(), groupsDim, zigzag::DimVector::POS);
+      m->linked(*home, groupsDim, zigzag::DimVector::POS);
 
-  zigzag::CellRef targetGroupCell = emptyGroupCell;
+  if (!emptyGroupCell) {
+    throw std::runtime_error("system settings group rank is missing its head");
+  }
+  zigzag::CellRef targetGroupCell = *emptyGroupCell;
   if (tokens.size() > 1) {
     // Navigate or mint top group
     const auto &topGroupName = tokens[0];
-    auto topGroup = cellNamed(zigzag::rankAfter(*m, emptyGroupCell, groupsDim),
+    auto topGroup = cellNamed(zigzag::rankAfter(*m, *emptyGroupCell, groupsDim),
                               *m, topGroupName, reader);
 
     if (!topGroup) {
-      const auto lastTopGroup = zigzag::rankTail(*m, emptyGroupCell, groupsDim);
+      const auto lastTopGroup =
+          zigzag::rankTail(*m, *emptyGroupCell, groupsDim);
       cur                     = store.makeCell(cur, topGroupName);
-      const auto topGroupCell = store.cellRefOf(cur);
+      const auto topGroupCell = store.cellRefOf(cur).value();
       topGroup                = topGroupCell;
       folded                  = store.rebuildManifold(cur);
       m                       = &folded.value();
@@ -2001,17 +2203,21 @@ MicroversionId ensureSetting(Store &store, const MicroversionId &parent,
       const auto &subName = tokens[k];
       const auto firstChild =
           m->linked(currentGroup, subgroupsDim, zigzag::DimVector::POS);
-
-      if (const auto matched = cellNamed(
-              zigzag::rank(*m, firstChild, groupsDim), *m, subName, reader)) {
+      const auto matched =
+          firstChild ? cellNamed(zigzag::rank(*m, *firstChild, groupsDim), *m,
+                                 subName, reader)
+                     : std::optional<zigzag::CellRef>{};
+      if (matched) {
         currentGroup = *matched;
       } else {
-        const auto lastSub    = zigzag::rankTail(*m, firstChild, groupsDim);
+        const auto lastSub    = firstChild
+                                    ? zigzag::rankTail(*m, *firstChild, groupsDim)
+                                    : currentGroup;
         cur                   = store.makeCell(cur, subName);
-        const auto matchedSub = store.cellRefOf(cur);
+        const auto matchedSub = store.cellRefOf(cur).value();
         folded                = store.rebuildManifold(cur);
         m                     = &folded.value();
-        if (firstChild == zigzag::noCell) {
+        if (!firstChild) {
           cur = store.setLink(cur, currentGroup, subgroupsDim,
                               zigzag::DimVector::POS, matchedSub);
         } else {
@@ -2028,7 +2234,7 @@ MicroversionId ensureSetting(Store &store, const MicroversionId &parent,
 
   // Mint master setting cell on d.vars from home
   cur                   = store.makeCell(cur, spec.name);
-  const auto masterCell = store.cellRefOf(cur);
+  const auto masterCell = store.cellRefOf(cur).value();
   folded                = store.rebuildManifold(cur);
   m                     = &folded.value();
   cur    = store.setLink(cur, lastMasterVar, varsDim, zigzag::DimVector::POS,
@@ -2041,7 +2247,7 @@ MicroversionId ensureSetting(Store &store, const MicroversionId &parent,
 
   const auto &leafName = tokens.back();
   cur                  = store.makeCell(cur, leafName);
-  const auto cloneRef  = store.cellRefOf(cur);
+  const auto cloneRef  = store.cellRefOf(cur).value();
   folded               = store.rebuildManifold(cur);
   m                    = &folded.value();
   cur    = store.setLink(cur, lastGroupVar, varsDim, zigzag::DimVector::POS,
@@ -2056,7 +2262,7 @@ MicroversionId ensureSetting(Store &store, const MicroversionId &parent,
   // Notes
   if (!spec.notes.empty()) {
     cur                = store.makeCell(cur, spec.notes);
-    const auto noteRef = store.cellRefOf(cur);
+    const auto noteRef = store.cellRefOf(cur).value();
     folded             = store.rebuildManifold(cur);
     m                  = &folded.value();
     cur    = store.setLink(cur, masterCell, notesDim, zigzag::DimVector::POS,
@@ -2073,19 +2279,19 @@ MicroversionId ensureSetting(Store &store, const MicroversionId &parent,
     shape.defaultValues.emplace_back(std::string{});
   }
 
-  zigzag::CellRef prevBlank = zigzag::noCell;
+  std::optional<zigzag::CellRef> prevBlank;
   for (std::size_t s = 0; s < schemasToBuild.size(); ++s) {
     const auto &shape   = schemasToBuild[s];
     cur                 = store.makeCell(cur, "");
-    const auto blankRef = store.cellRefOf(cur);
+    const auto blankRef = store.cellRefOf(cur).value();
     folded              = store.rebuildManifold(cur);
     m                   = &folded.value();
 
-    if (s == 0) {
+    if (!prevBlank) {
       cur = store.setLink(cur, masterCell, schemasDim, zigzag::DimVector::POS,
                           blankRef);
     } else {
-      cur = store.setLink(cur, prevBlank, altsDim, zigzag::DimVector::POS,
+      cur = store.setLink(cur, *prevBlank, altsDim, zigzag::DimVector::POS,
                           blankRef);
     }
     folded    = store.rebuildManifold(cur);
@@ -2096,7 +2302,7 @@ MicroversionId ensureSetting(Store &store, const MicroversionId &parent,
     for (std::size_t i = 0; i < shape.expectedTypes.size(); ++i) {
       const auto &typeName = shape.expectedTypes[i];
       cur                  = store.makeCell(cur, typeName);
-      const auto typeRef   = store.cellRefOf(cur);
+      const auto typeRef   = store.cellRefOf(cur).value();
       folded               = store.rebuildManifold(cur);
       m                    = &folded.value();
 
@@ -2147,10 +2353,11 @@ MicroversionId ensureSetting(Store &store, const MicroversionId &parent,
   return cur;
 }
 
-MicroversionId ensureAllSettings(Store &store, const MicroversionId &parent,
+MicroversionId ensureAllSettings(Store &store,
+                                 const std::optional<MicroversionId> parent,
                                  const SystemDocKind kind) {
   auto cur = resolveStartingVersion(store, parent);
-  if (store.homeCell() == zigzag::noCell) {
+  if (!store.rebuildManifold(cur).home()) {
     cur = initializeSystemStoreGenesis(store, kind, cur);
   }
   for (const auto &spec : defaultSettingSpecs(kind)) {
@@ -2161,7 +2368,7 @@ MicroversionId ensureAllSettings(Store &store, const MicroversionId &parent,
 }
 
 MicroversionId ensureAllSettings(Store &store, const SystemDocKind kind) {
-  return ensureAllSettings(store, {}, kind);
+  return ensureAllSettings(store, std::nullopt, kind);
 }
 
 void initializeSystemStore(Store &store, const SystemDocKind kind) {
@@ -2255,18 +2462,19 @@ void initializeSystemStore(Store &store, const SystemDocKind kind) {
 // SystemStoreModel Implementation
 // -----------------------------------------------------------------------------
 
-SystemStoreModel SystemStoreModel::fromStore(const Store &store,
-                                             const MicroversionId &version) {
-  if (store.opCount() == 0 || store.homeCell() == zigzag::noCell) {
+SystemStoreModel
+SystemStoreModel::fromStore(const Store &store,
+                            const std::optional<MicroversionId> version) {
+  if (store.opCount() == 0) {
     SystemStoreModel model;
     model.isValid_ = false;
     model.error_   = "Store has no operations or home cell";
     return model;
   }
-  const auto ver = version.isZero() ? store.primaryCurrentVersion() : version;
+  const auto ver      = version.value_or(store.primaryCurrentVersion());
   const auto manifold = store.rebuildManifold(ver);
   const auto &reader  = static_cast<const SpanReader &>(store);
-  return fromManifold(manifold, store.homeCell(), &reader);
+  return fromManifold(manifold, std::nullopt, &reader);
 }
 
 namespace {
@@ -2292,9 +2500,10 @@ struct NullSpanReader final : public SpanReader {
 } // namespace
 
 template <typename ManifoldT>
-SystemStoreModel SystemStoreModel::fromManifold(const ManifoldT &manifold,
-                                                zigzag::CellRef homeCell,
-                                                const SpanReader *reader) {
+SystemStoreModel
+SystemStoreModel::fromManifold(const ManifoldT &manifold,
+                               std::optional<zigzag::CellRef> homeCell,
+                               const SpanReader *reader) {
   SystemStoreModel model;
   if (reader == nullptr && manifold.store() != nullptr) {
     reader = manifold.store();
@@ -2304,28 +2513,15 @@ SystemStoreModel SystemStoreModel::fromManifold(const ManifoldT &manifold,
     reader = &kNullReader;
   }
 
-  if (homeCell == zigzag::noCell) {
-    homeCell = manifold.home();
-    if (homeCell == zigzag::noCell) {
-      if (manifold.contains(1)) {
-        homeCell = 1;
-      } else {
-        model.isValid_ = false;
-        model.error_   = "Manifold has no cells";
-        return model;
-      }
-    }
-  } else if (!manifold.contains(homeCell)) {
+  if (!homeCell) homeCell = manifold.home();
+  if (!homeCell || !manifold.contains(*homeCell)) {
     model.isValid_ = false;
-    model.error_   = "Manifold does not contain specified home cell";
+    model.error_   = "Manifold does not contain a home cell";
     return model;
   }
 
-  // An absent dimension reads as noCell, which every rank and step below
-  // treats as empty: a store without d.notes simply has no notes, rather than
-  // needing a guard at each place a note could be.
   const auto dim = [&](const std::string_view name) {
-    return manifold.dimensionNamed(name, *reader).value_or(zigzag::noCell);
+    return manifold.dimensionNamed(name, *reader);
   };
   const auto varsDim      = dim(kDimVars);
   const auto valuesDim    = dim(kDimValues);
@@ -2350,22 +2546,24 @@ SystemStoreModel SystemStoreModel::fromManifold(const ManifoldT &manifold,
   // pointed into it.
   homeCell = zigzag::rankTail(manifold, homeCell, varsDim, zigzag::Negward);
 
-  model.storeDesc_ = noteOf(homeCell).value_or(text(homeCell));
+  model.storeDesc_ = noteOf(*homeCell).value_or(text(*homeCell));
 
   // Read group hierarchy recursively
   std::function<SettingGroup(zigzag::CellRef)> readGroupNode =
       [&](const zigzag::CellRef gCell) -> SettingGroup {
+    std::vector<SettingGroup> childSubgroups;
+    if (const auto head = zigzag::step(manifold, gCell, subgroupsDim)) {
+      childSubgroups = zigzag::rank(manifold, *head, groupsDim) |
+                       std::views::transform(readGroupNode) |
+                       std::ranges::to<std::vector>();
+    }
     return SettingGroup{
         .name               = text(gCell),
         .groupCell          = gCell,
         .memberSettingNames = zigzag::rankAfter(manifold, gCell, varsDim) |
                               std::views::transform(text) |
                               std::ranges::to<std::vector>(),
-        .childSubgroups =
-            zigzag::rank(manifold, manifold.linked(gCell, subgroupsDim),
-                         groupsDim) |
-            std::views::transform(readGroupNode) |
-            std::ranges::to<std::vector>(),
+        .childSubgroups = std::move(childSubgroups),
     };
   };
 
@@ -2400,13 +2598,13 @@ SystemStoreModel SystemStoreModel::fromManifold(const ManifoldT &manifold,
 
     // The alternatives hang off the first blank on d.schemas, chained along
     // d.alternates. A store without d.alternates still has its first one.
-    const auto firstBlank = manifold.linked(setCell, schemasDim);
-    if (zigzag::noCell == altsDim) {
-      if (const auto only = zigzag::present(firstBlank)) {
-        entry.schema.alternatives.push_back(shapeOf(*only));
+    const auto firstBlank = zigzag::step(manifold, setCell, schemasDim);
+    if (!altsDim) {
+      if (firstBlank) {
+        entry.schema.alternatives.push_back(shapeOf(*firstBlank));
       }
-    } else {
-      entry.schema.alternatives = zigzag::rank(manifold, firstBlank, altsDim) |
+    } else if (firstBlank) {
+      entry.schema.alternatives = zigzag::rank(manifold, *firstBlank, altsDim) |
                                   std::views::transform(shapeOf) |
                                   std::ranges::to<std::vector>();
     }
@@ -2414,9 +2612,9 @@ SystemStoreModel SystemStoreModel::fromManifold(const ManifoldT &manifold,
     // Active values along d.values
     entry.value.valueCells = zigzag::rankAfter(manifold, setCell, valuesDim) |
                              std::ranges::to<std::vector>();
-    entry.value.elements   = entry.value.valueCells |
-                             std::views::transform(valueOf) |
-                             std::ranges::to<std::vector>();
+    entry.value.elements = entry.value.valueCells |
+                           std::views::transform(valueOf) |
+                           std::ranges::to<std::vector>();
 
     // Validate
     std::string err;
@@ -2435,10 +2633,13 @@ SystemStoreModel SystemStoreModel::fromManifold(const ManifoldT &manifold,
   return model;
 }
 
-template SystemStoreModel SystemStoreModel::fromManifold<zigzag::Manifold>(
-    const zigzag::Manifold &, zigzag::CellRef, const SpanReader *);
+template SystemStoreModel
+SystemStoreModel::fromManifold<zigzag::Manifold>(const zigzag::Manifold &,
+                                                 std::optional<zigzag::CellRef>,
+                                                 const SpanReader *);
 template SystemStoreModel SystemStoreModel::fromManifold<zigzag::ArenaManifold>(
-    const zigzag::ArenaManifold &, zigzag::CellRef, const SpanReader *);
+    const zigzag::ArenaManifold &, std::optional<zigzag::CellRef>,
+    const SpanReader *);
 
 gleditor::cpp26::optional<const SettingEntry &>
 SystemStoreModel::find(const std::string_view name) const noexcept {
@@ -2652,11 +2853,10 @@ bool SystemStoreModel::validate(const SettingSchema &schema,
   return validate(schema, std::span<const CellValue>{val.elements}, errOut);
 }
 
-MicroversionId
-SystemStoreModel::updateSetting(Store &store, const MicroversionId &parent,
-                                const std::string_view name,
-                                const std::span<const CellValue> values) {
-  const auto curVer = parent.isZero() ? store.primaryCurrentVersion() : parent;
+MicroversionId SystemStoreModel::updateSetting(
+    Store &store, const std::optional<MicroversionId> parent,
+    const std::string_view name, const std::span<const CellValue> values) {
+  const auto curVer = parent.value_or(store.primaryCurrentVersion());
   const auto model  = fromStore(store, curVer);
   const auto entry  = model.find(name);
   if (!entry) {
@@ -2720,10 +2920,11 @@ SystemStoreModel::updateSetting(Store &store, const MicroversionId &parent,
   return cur;
 }
 
-MicroversionId SystemStoreModel::resetToDefault(Store &store,
-                                                const MicroversionId &parent,
-                                                const std::string_view name) {
-  auto curVer      = parent.isZero() ? store.primaryCurrentVersion() : parent;
+MicroversionId
+SystemStoreModel::resetToDefault(Store &store,
+                                 const std::optional<MicroversionId> parent,
+                                 const std::string_view name) {
+  auto curVer      = parent.value_or(store.primaryCurrentVersion());
   const auto model = fromStore(store, curVer);
   const auto entry = model.find(name);
   if (!entry) {
@@ -2744,13 +2945,15 @@ std::vector<CellValue> getSetting(const Store &store,
   return model.getValues(name);
 }
 
-MicroversionId setSetting(Store &store, const MicroversionId &parent,
+MicroversionId setSetting(Store &store,
+                          const std::optional<MicroversionId> parent,
                           const std::string_view name,
                           const std::span<const CellValue> values) {
   return SystemStoreModel::updateSetting(store, parent, name, values);
 }
 
-MicroversionId resetSettingToDefault(Store &store, const MicroversionId &parent,
+MicroversionId resetSettingToDefault(Store &store,
+                                     const std::optional<MicroversionId> parent,
                                      const std::string_view name) {
   return SystemStoreModel::resetToDefault(store, parent, name);
 }
@@ -2766,80 +2969,89 @@ struct ActionAlias {
 };
 
 constexpr ActionAlias kActionAliases[] = {
-    // Xudu Core Actions
-    {.legacy = "quit", .canonical = "std:xudu/quit"},
-    {.legacy = "save", .canonical = "std:xudu/save"},
-    {.legacy = "close", .canonical = "std:xudu/close"},
-    {.legacy = "next-doc", .canonical = "std:xudu/next_doc"},
-    {.legacy = "prev-doc", .canonical = "std:xudu/prev_doc"},
-    {.legacy = "doc-1", .canonical = "std:xudu/doc_1"},
-    {.legacy = "doc-2", .canonical = "std:xudu/doc_2"},
-    {.legacy = "doc-3", .canonical = "std:xudu/doc_3"},
-    {.legacy = "doc-4", .canonical = "std:xudu/doc_4"},
-    {.legacy = "doc-5", .canonical = "std:xudu/doc_5"},
-    {.legacy = "doc-6", .canonical = "std:xudu/doc_6"},
-    {.legacy = "doc-7", .canonical = "std:xudu/doc_7"},
-    {.legacy = "doc-8", .canonical = "std:xudu/doc_8"},
-    {.legacy = "doc-9", .canonical = "std:xudu/doc_9"},
-    {.legacy = "back", .canonical = "std:xudu/back"},
-    {.legacy = "new-doc", .canonical = "std:xudu/new_doc"},
-    {.legacy = "forward", .canonical = "std:xudu/forward"},
-    {.legacy = "open-doc", .canonical = "std:xudu/open_doc"},
-    {.legacy = "close-doc", .canonical = "std:xudu/close"},
-    {.legacy = "onion-skin", .canonical = "std:xudu/onion_skin"},
-    {.legacy = "pouch-toggle", .canonical = "std:xudu/pouch_toggle"},
-    {.legacy = "pouch-toggle-f2", .canonical = "std:xudu/pouch_toggle_f2"},
-    {.legacy = "telescope-toggle", .canonical = "std:xudu/telescope_toggle"},
+    // Xuzz Core Actions
+    {.legacy = "quit", .canonical = "std:xuzz/quit"},
+    {.legacy = "save", .canonical = "std:xuzz/save"},
+    {.legacy = "close", .canonical = "std:xuzz/close"},
+    {.legacy = "next-doc", .canonical = "std:xuzz/next_doc"},
+    {.legacy = "prev-doc", .canonical = "std:xuzz/prev_doc"},
+    {.legacy = "doc-1", .canonical = "std:xuzz/doc_1"},
+    {.legacy = "doc-2", .canonical = "std:xuzz/doc_2"},
+    {.legacy = "doc-3", .canonical = "std:xuzz/doc_3"},
+    {.legacy = "doc-4", .canonical = "std:xuzz/doc_4"},
+    {.legacy = "doc-5", .canonical = "std:xuzz/doc_5"},
+    {.legacy = "doc-6", .canonical = "std:xuzz/doc_6"},
+    {.legacy = "doc-7", .canonical = "std:xuzz/doc_7"},
+    {.legacy = "doc-8", .canonical = "std:xuzz/doc_8"},
+    {.legacy = "doc-9", .canonical = "std:xuzz/doc_9"},
+    {.legacy = "back", .canonical = "std:xuzz/back"},
+    {.legacy = "new-doc", .canonical = "std:xuzz/new_doc"},
+    {.legacy = "std:xudu/new_doc", .canonical = "std:xuzz/new_doc"},
+    {.legacy = "forward", .canonical = "std:xuzz/forward"},
+    {.legacy = "open-doc", .canonical = "std:xuzz/open_doc"},
+    {.legacy = "close-doc", .canonical = "std:xuzz/close"},
+    {.legacy = "onion-skin", .canonical = "std:xuzz/onion_skin"},
+    {.legacy = "pouch-toggle", .canonical = "std:xuzz/pouch_toggle"},
+    {.legacy = "pouch-toggle-f2", .canonical = "std:xuzz/pouch_toggle_f2"},
+    {.legacy = "telescope-toggle", .canonical = "std:xuzz/telescope_toggle"},
     {.legacy    = "telescope-toggle-f3",
-     .canonical = "std:xudu/telescope_toggle_f3"},
+     .canonical = "std:xuzz/telescope_toggle_f3"},
+    {.legacy    = "evidence-case-toggle",
+     .canonical = "std:xuzz/evidence_case_toggle"},
     {.legacy    = "tension-physics-toggle",
-     .canonical = "std:xudu/tension_physics_toggle"},
+     .canonical = "std:xuzz/tension_physics_toggle"},
     {.legacy    = "unlock-transcopyright",
-     .canonical = "std:xudu/unlock_transcopyright_ctrl_u"},
+     .canonical = "std:xuzz/unlock_transcopyright_ctrl_u"},
     {.legacy    = "unlock-transcopyright-f5",
-     .canonical = "std:xudu/unlock_transcopyright_f5"},
+     .canonical = "std:xuzz/unlock_transcopyright_f5"},
     {.legacy    = "unlock-transcopyright-ctrl-u",
-     .canonical = "std:xudu/unlock_transcopyright_ctrl_u"},
-    {.legacy = "scrub-forward", .canonical = "std:xudu/scrub_forward"},
-    {.legacy = "scrub-backward", .canonical = "std:xudu/scrub_backward"},
-    {.legacy = "transclude", .canonical = "std:xudu/transclude"},
-    {.legacy = "xanalink", .canonical = "std:xudu/xanalink"},
-    {.legacy = "cancel-link", .canonical = "std:xudu/cancel_link"},
-    {.legacy = "beams", .canonical = "std:xudu/beams"},
-    {.legacy = "sworph", .canonical = "std:xudu/sworph"},
-    {.legacy = "publish", .canonical = "std:xudu/publish"},
-    {.legacy = "history", .canonical = "std:xudu/history"},
-    {.legacy = "delete", .canonical = "std:xudu/delete"},
-    {.legacy = "page-break", .canonical = "std:xudu/page_break"},
-    {.legacy = "hypertime-map", .canonical = "std:xudu/hypertime_map"},
-    {.legacy = "map", .canonical = "std:xudu/hypertime_map"},
-    {.legacy = "scrub-back", .canonical = "std:xudu/scrub_backward"},
-    {.legacy = "radial-menu", .canonical = "std:xudu/radial_menu"},
-    {.legacy = "pouch-drop", .canonical = "std:xudu/pouch_drop"},
+     .canonical = "std:xuzz/unlock_transcopyright_ctrl_u"},
+    {.legacy = "scrub-forward", .canonical = "std:xuzz/scrub_forward"},
+    {.legacy = "scrub-backward", .canonical = "std:xuzz/scrub_backward"},
+    {.legacy = "transclude", .canonical = "std:xuzz/transclude"},
+    {.legacy = "xanalink", .canonical = "std:xuzz/xanalink"},
+    {.legacy = "cancel-link", .canonical = "std:xuzz/cancel_link"},
+    {.legacy = "beams", .canonical = "std:xuzz/beams"},
+    {.legacy = "sworph", .canonical = "std:xuzz/sworph"},
+    {.legacy = "publish", .canonical = "std:xuzz/publish"},
+    {.legacy = "history", .canonical = "std:xuzz/history"},
+    {.legacy = "delete", .canonical = "std:xuzz/delete"},
+    {.legacy = "page-break", .canonical = "std:xuzz/page_break"},
+    {.legacy = "hypertime-map", .canonical = "std:xuzz/hypertime_map"},
+    {.legacy = "map", .canonical = "std:xuzz/hypertime_map"},
+    {.legacy = "scrub-back", .canonical = "std:xuzz/scrub_backward"},
+    {.legacy = "radial-menu", .canonical = "std:xuzz/radial_menu"},
+    {.legacy = "pouch-drop", .canonical = "std:xuzz/pouch_drop"},
     {.legacy    = "pouch-drop-to-link-left",
-     .canonical = "std:xudu/pouch_drop_to_link_left"},
+     .canonical = "std:xuzz/pouch_drop_to_link_left"},
     {.legacy    = "pouch-drop-to-link-right",
-     .canonical = "std:xudu/pouch_drop_to_link_right"},
-    {.legacy = "pouch-drop-notes", .canonical = "std:xudu/pouch_drop_notes"},
+     .canonical = "std:xuzz/pouch_drop_to_link_right"},
+    {.legacy = "pouch-drop-notes", .canonical = "std:xuzz/pouch_drop_notes"},
     {.legacy    = "pouch-drop-scratch",
-     .canonical = "std:xudu/pouch_drop_scratch"},
-    {.legacy = "pouch-drop-left", .canonical = "std:xudu/pouch_drop_left"},
-    {.legacy = "pouch-drop-right", .canonical = "std:xudu/pouch_drop_right"},
-    {.legacy = "forge-clasp", .canonical = "std:xudu/forge_clasp"},
-    {.legacy = "format-bold", .canonical = "std:xudu/format_bold"},
-    {.legacy = "format-italic", .canonical = "std:xudu/format_italic"},
-    {.legacy = "format-underline", .canonical = "std:xudu/format_underline"},
+     .canonical = "std:xuzz/pouch_drop_scratch"},
+    {.legacy = "pouch-drop-left", .canonical = "std:xuzz/pouch_drop_left"},
+    {.legacy = "pouch-drop-right", .canonical = "std:xuzz/pouch_drop_right"},
+    {.legacy = "forge-clasp", .canonical = "std:xuzz/forge_clasp"},
+    {.legacy = "format-bold", .canonical = "std:xuzz/format_bold"},
+    {.legacy = "format-italic", .canonical = "std:xuzz/format_italic"},
+    {.legacy = "format-underline", .canonical = "std:xuzz/format_underline"},
     {.legacy    = "format-strikethrough",
-     .canonical = "std:xudu/format_strikethrough"},
+     .canonical = "std:xuzz/format_strikethrough"},
     {.legacy    = "format-superscript",
-     .canonical = "std:xudu/format_superscript"},
-    {.legacy = "format-subscript", .canonical = "std:xudu/format_subscript"},
-    {.legacy = "save-document", .canonical = "std:xudu/save"},
-    {.legacy = "std:xudu/save_document", .canonical = "std:xudu/save"},
-    {.legacy = "export-osmic", .canonical = "std:xudu/export_osmic"},
-    {.legacy = "insert-break", .canonical = "std:xudu/page_break"},
-    {.legacy = "std:xudu/insert_break", .canonical = "std:xudu/page_break"},
-    {.legacy = "clear-bench", .canonical = "std:xudu/clear_bench"},
+     .canonical = "std:xuzz/format_superscript"},
+    {.legacy = "format-subscript", .canonical = "std:xuzz/format_subscript"},
+    {.legacy = "save-document", .canonical = "std:xuzz/save"},
+    {.legacy = "std:xudu/save_document", .canonical = "std:xuzz/save"},
+    {.legacy = "std:xuzz/save_document", .canonical = "std:xuzz/save"},
+    {.legacy = "export-osmic", .canonical = "std:xuzz/export_osmic"},
+    {.legacy = "insert-break", .canonical = "std:xuzz/page_break"},
+    {.legacy = "std:xudu/insert_break", .canonical = "std:xuzz/page_break"},
+    {.legacy = "std:xudu/page_break", .canonical = "std:xuzz/page_break"},
+    {.legacy = "std:xuzz/insert_break", .canonical = "std:xuzz/page_break"},
+    {.legacy = "clear-bench", .canonical = "std:xuzz/clear_bench"},
+    {.legacy = "std:xudu/quit", .canonical = "std:xuzz/quit"},
+    {.legacy = "std:xudu/save", .canonical = "std:xuzz/save"},
+    {.legacy = "std:xudu/close", .canonical = "std:xuzz/close"},
 
     // Zigzag Visualizer & Pure Vortex Actions
     {.legacy    = "view-mode-content-1",
@@ -2996,7 +3208,7 @@ KeymapConfig::bindingFor(const std::string_view action) const {
 
 KeymapConfig KeymapConfig::fromStore(const Store &store) {
   KeymapConfig cfg;
-  if (store.opCount() == 0 || store.homeCell() == zigzag::noCell) {
+  if (store.opCount() == 0 || !store.homeCell()) {
     return cfg;
   }
   const auto model = SystemStoreModel::fromStore(store);
@@ -3016,7 +3228,7 @@ KeymapConfig KeymapConfig::fromStore(const Store &store) {
 
 SettingsConfig SettingsConfig::fromStore(const Store &store) {
   SettingsConfig cfg;
-  if (store.opCount() == 0 || store.homeCell() == zigzag::noCell) {
+  if (store.opCount() == 0 || !store.homeCell()) {
     return cfg;
   }
   const auto model = SystemStoreModel::fromStore(store);
@@ -3028,8 +3240,17 @@ SettingsConfig SettingsConfig::fromStore(const Store &store) {
   cfg.autoSaveSeconds = static_cast<std::uint32_t>(
       model.getInt64(settings::kAutoSaveSeconds,
                      static_cast<std::int64_t>(cfg.autoSaveSeconds)));
-  cfg.theme        = model.getString(settings::kTheme, cfg.theme);
-  const auto bgRgb = model.getDoubleList(settings::kThemeBackground);
+  const auto colour = [&model](const std::string_view name,
+                               const std::uint32_t fallback) {
+    const auto value = model.getInt64(name, fallback);
+    return value >= 0 && value <= std::numeric_limits<std::uint32_t>::max()
+               ? static_cast<std::uint32_t>(value)
+               : fallback;
+  };
+  cfg.pagePaperColour = colour(settings::kPagePaperColour, cfg.pagePaperColour);
+  cfg.pageInkColour   = colour(settings::kPageInkColour, cfg.pageInkColour);
+  cfg.theme           = model.getString(settings::kTheme, cfg.theme);
+  const auto bgRgb    = model.getDoubleList(settings::kThemeBackground);
   if (bgRgb.size() == 3) {
     cfg.themeBackgroundRgb = bgRgb;
   }
@@ -3038,7 +3259,7 @@ SettingsConfig SettingsConfig::fromStore(const Store &store) {
 
 LayoutConfig LayoutConfig::fromStore(const Store &store) {
   LayoutConfig cfg;
-  if (store.opCount() == 0 || store.homeCell() == zigzag::noCell) {
+  if (store.opCount() == 0 || !store.homeCell()) {
     return cfg;
   }
   const auto model = SystemStoreModel::fromStore(store);
@@ -3084,7 +3305,7 @@ LayoutConfig LayoutConfig::fromStore(const Store &store) {
       settings::kPhysicsMaxForce, static_cast<double>(cfg.physics.maxForce)));
   cfg.physics.maxVelocity             = static_cast<float>(
       model.getDouble(settings::kPhysicsMaxVelocity,
-                      static_cast<double>(cfg.physics.maxVelocity)));
+                                  static_cast<double>(cfg.physics.maxVelocity)));
   cfg.physics.timeStep = static_cast<float>(model.getDouble(
       settings::kPhysicsTimeStep, static_cast<double>(cfg.physics.timeStep)));
 
@@ -3095,6 +3316,19 @@ LayoutConfig LayoutConfig::fromStore(const Store &store) {
                                       value, double(low), double(high)))
                                 : fallback;
   };
+  cfg.beams.connectorWidthOfLine = curveNumber(
+      "beams.connectorWidthOfLine", cfg.beams.connectorWidthOfLine, .04F, .5F);
+  cfg.beams.gutterMinimumWidthOfLine = curveNumber(
+      "beams.gutterMinimumWidthOfLine", cfg.beams.gutterMinimumWidthOfLine,
+      .04F, cfg.beams.connectorWidthOfLine);
+  cfg.beams.bracketWidthOfLine = curveNumber(
+      "beams.bracketWidthOfLine", cfg.beams.bracketWidthOfLine, .04F, .3F);
+  cfg.beams.anchorReachSeconds = curveNumber(
+      "beams.anchorReachSeconds", cfg.beams.anchorReachSeconds, 0.F, 2.F);
+  cfg.beams.anchorReducedMotion =
+      model.getBool("beams.anchorReducedMotion", false);
+  cfg.beams.bracketInkShare =
+      curveNumber("beams.bracketInkShare", cfg.beams.bracketInkShare, .2F, 1.F);
   cfg.beams.inactiveLinkAlpha = curveNumber(
       "beams.inactiveLinkAlpha", cfg.beams.inactiveLinkAlpha, .15F, .8F);
   cfg.beams.curveHandleShare = curveNumber(
@@ -3211,13 +3445,18 @@ gleditor::RadialConfig createDefaultRadialConfig() {
   // Entries naming a keymap action run it, so a menu and a key reach the
   // same command and neither can drift from the other.
   auto fileAction = makeAction("group:file", "File", "+", "subwheel:file");
-  fileAction.desc = "New and Open";
+  fileAction.desc = "Documents and session";
   fileAction.subActions = {
-      makeAction("run:std:xudu/new_doc", "New xanadoc", "+",
-                 "run:std:xudu/new_doc"),
+      makeAction("run:std:xuzz/new_doc", "New xanadoc", "+",
+                 "run:std:xuzz/new_doc"),
       makeAction("run:std:xuzz/new_slice", "New slice", "#",
                  "run:std:xuzz/new_slice"),
-      makeAction("run:std:xudu/open_doc", "Open", "O", "run:std:xudu/open_doc"),
+      makeAction("run:std:xuzz/walks", "Walks", "W", "run:std:xuzz/walks"),
+      makeAction("run:std:xuzz/open_doc", "Open", "O", "run:std:xuzz/open_doc"),
+      makeAction("run:std:xuzz/close", "Close document", "×",
+                 "run:std:xuzz/close"),
+      makeAction("run:std:xuzz/quit", "Save and quit", "Q",
+                 "run:std:xuzz/quit"),
   };
 
   cfg.actions = {
@@ -3241,7 +3480,7 @@ UIConfig::UIConfig() : radialMenu(createDefaultRadialConfig()) {}
 
 UIConfig UIConfig::fromStore(const Store &store) {
   UIConfig cfg;
-  if (store.opCount() == 0 || store.homeCell() == zigzag::noCell) {
+  if (store.opCount() == 0 || !store.homeCell()) {
     return cfg;
   }
   const auto model    = SystemStoreModel::fromStore(store);
@@ -3379,6 +3618,14 @@ UIConfig UIConfig::fromStore(const Store &store) {
   cfg.quotationModal.maxHeightShare =
       panelShare(settings::kQuotationModalMaxHeightShare,
                  cfg.quotationModal.maxHeightShare);
+  cfg.evidenceModal.widthPx =
+      panelLength(settings::kEvidenceModalWidthPx, cfg.evidenceModal.widthPx);
+  cfg.evidenceModal.heightPx =
+      panelLength(settings::kEvidenceModalHeightPx, cfg.evidenceModal.heightPx);
+  cfg.evidenceModal.maxWidthShare = panelShare(
+      settings::kEvidenceModalMaxWidthShare, cfg.evidenceModal.maxWidthShare);
+  cfg.evidenceModal.maxHeightShare = panelShare(
+      settings::kEvidenceModalMaxHeightShare, cfg.evidenceModal.maxHeightShare);
   cfg.telescopeModal.widthPx =
       panelLength(settings::kTelescopeModalWidthPx, cfg.telescopeModal.widthPx);
   cfg.telescopeModal.heightPx = panelLength(settings::kTelescopeModalHeightPx,
@@ -3445,16 +3692,27 @@ UIConfig UIConfig::fromStore(const Store &store) {
   colour(settings::kLinkPanelTextColour, panel.textColour);
   colour(settings::kLinkPanelMutedColour, panel.mutedColour);
   colour(settings::kLinkPanelButtonColour, panel.buttonColour);
-  colour(settings::kLinkPanelChosenHighlightColour,
-         panel.chosenHighlightColour);
-  colour(settings::kLinkPanelMemberHighlightColour,
-         panel.memberHighlightColour);
+  length("linkPanel.dockMaxHeightShare", panel.dockMaxHeightShare);
+  panel.dockMaxHeightShare =
+      std::isfinite(panel.dockMaxHeightShare)
+          ? std::clamp(panel.dockMaxHeightShare, .2F, .8F)
+          : defaults.dockMaxHeightShare;
+  length(settings::kLinkPanelChosenEdgeWidthPx, panel.chosenEdgeWidthPx);
+  length(settings::kLinkPanelMemberEdgeWidthPx, panel.memberEdgeWidthPx);
+  panel.chosenEdgeWidthPx =
+      std::isfinite(panel.chosenEdgeWidthPx)
+          ? std::clamp(panel.chosenEdgeWidthPx, 0.5F, 8.0F)
+          : defaults.chosenEdgeWidthPx;
+  panel.memberEdgeWidthPx =
+      std::isfinite(panel.memberEdgeWidthPx)
+          ? std::clamp(panel.memberEdgeWidthPx, 0.5F, 8.0F)
+          : defaults.memberEdgeWidthPx;
   return cfg;
 }
 
 PouchConfig PouchConfig::fromStore(const Store &store) {
   PouchConfig cfg;
-  if (store.opCount() == 0 || store.homeCell() == zigzag::noCell) {
+  if (store.opCount() == 0 || !store.homeCell()) {
     return cfg;
   }
   const auto model = SystemStoreModel::fromStore(store);
@@ -3475,23 +3733,19 @@ PouchConfig PouchConfig::fromStore(const Store &store) {
   }
   if (cfg.zones.empty()) {
     cfg.zones = {
-        DropZoneSpec{.cell         = zigzag::noCell,
-                     .id           = "to_link_left",
+        DropZoneSpec{.id           = "to_link_left",
                      .label        = "To Link (Left)",
                      .auraColor    = 0x06B6D4FFU,
                      .heightWeight = 1.0F},
-        DropZoneSpec{.cell         = zigzag::noCell,
-                     .id           = "to_link_right",
+        DropZoneSpec{.id           = "to_link_right",
                      .label        = "To Link (Right)",
                      .auraColor    = 0xEC4899FFU,
                      .heightWeight = 1.0F},
-        DropZoneSpec{.cell         = zigzag::noCell,
-                     .id           = "notes",
+        DropZoneSpec{.id           = "notes",
                      .label        = "Notes",
                      .auraColor    = 0xEAB308FFU,
                      .heightWeight = 1.0F},
-        DropZoneSpec{.cell         = zigzag::noCell,
-                     .id           = "scratch",
+        DropZoneSpec{.id           = "scratch",
                      .label        = "Scratch",
                      .auraColor    = 0x10B981FFU,
                      .heightWeight = 1.0F},
@@ -3500,13 +3754,11 @@ PouchConfig PouchConfig::fromStore(const Store &store) {
   return cfg;
 }
 
-MicroversionId addPouchZone(Store &store, const MicroversionId &parent,
+MicroversionId addPouchZone(Store &store,
+                            const std::optional<MicroversionId> parent,
                             const DropZoneSpec &spec,
-                            zigzag::CellRef *const cellOut) {
-  auto cur = parent.isZero() ? store.primaryCurrentVersion() : parent;
-  if (store.homeCell() == zigzag::noCell) {
-    cur = store.sliceGenesis(cur);
-  }
+                            std::optional<zigzag::CellRef> *const cellOut) {
+  auto cur = parent.value_or(store.primaryCurrentVersion());
   SettingSpec sspec{
       .name    = "zone." + spec.id,
       .notes   = spec.label + " drop zone",
@@ -3522,7 +3774,7 @@ MicroversionId addPouchZone(Store &store, const MicroversionId &parent,
     const auto varsDim = m.dimensionNamed(kDimVars, reader);
     if (varsDim) {
       if (const auto c =
-              cellNamed(zigzag::rankAfter(m, store.homeCell(), *varsDim), m,
+              cellNamed(zigzag::rankAfter(m, m.home().value(), *varsDim), m,
                         sspec.name, reader)) {
         *cellOut = *c;
       }

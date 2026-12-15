@@ -4,6 +4,24 @@
 #include <memory>
 #include <mutex>
 
+// Before any spdlog header: see fmt_compat.hpp for why.
+#include <gleditor/fmt_compat.hpp>
+
+// spdlog's stdout sinks include windows.h on Windows. Ask it to leave out the
+// same macros gl_api.hpp keeps out (DeviceCapabilities, min, max), for the
+// same reason: they rename or break this project's own C++.
+#ifdef _WIN32
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#ifndef NOGDI
+#define NOGDI
+#endif
+#endif
+
 #include <spdlog/cfg/env.h>
 #include <spdlog/sinks/stdout_sinks.h>
 #include <spdlog/spdlog.h>
@@ -43,10 +61,13 @@ inline std::shared_ptr<spdlog::logger> category(const char *name) {
 template <typename... Args>
 void constexpr log_at(const char *category_name, auto level_enum,
                       spdlog::format_string_t<Args...> fmt, Args &&...args) {
-  static const auto gleditorCategoryLogger =
-      gleditor::logging::category(category_name);
-  if (gleditorCategoryLogger->should_log(level_enum)) {
-    gleditorCategoryLogger->log(level_enum, fmt, std::forward<Args>(args)...);
+  // No static: a function-local static binds once per template
+  // instantiation, so every call sharing a signature would log under
+  // whichever category ran first. The registry get() is the cheap
+  // lookup the level guard is meant to precede.
+  const auto logger = gleditor::logging::category(category_name);
+  if (logger->should_log(level_enum)) {
+    logger->log(level_enum, fmt, std::forward<Args>(args)...);
   }
 }
 

@@ -10,7 +10,7 @@ RUN apt-get update \
       libunibreak-dev libfontconfig-dev libpoppler-cpp-dev libpoppler-private-dev \
       libmagic-dev libvlc-dev libsdl3-dev libsdl3-image-dev \
       libgl-dev libegl1 libgl1-mesa-dri fonts-dejavu-core \
-      libtorrent-rasterbar-dev libssl-dev liblmdb-dev librnp-dev libsqlite3-dev \
+      libtorrent-rasterbar-dev libcurl4-openssl-dev libssl-dev liblmdb-dev librnp-dev libsqlite3-dev libgmime-3.0-dev libetpan-dev \
       libspdlog-dev gnupg iproute2 util-linux python3 xvfb xauth \
     && rm -rf /var/lib/apt/lists/*
 
@@ -34,10 +34,10 @@ ENV SDL_VIDEODRIVER=offscreen \
 # probe; no compiler or language standard is forced by this recipe.
 RUN make -j$(nproc) GLEDITOR_VERSION="${GLEDITOR_VERSION}" \
       CXXFLAGS="-isystem /usr/include/poppler -isystem /usr/include/poppler/cpp" \
-      xuzz xudu-dump xudu-swarm-peer xudu_test xuzz_test zigzag_test \
-    && ./build/xudu_test \
+      xuzz xudu-dump xudu-swarm-peer xuzz_test zigzag_test \
+    && ./build/xuzz_test \
       --gtest_filter='PublicationTest.*:PublicationInventoryTest.*:StoreTablesTest.*:PublicationOutboxTest.*:PublicationInboxTest.*:PublicationSubscriptionsTest.*:AuthorCatalogTest.*:PublicationDiscoveryTest.*:BinaryOpsTest.*:MutableLinkTest.*:LinkPackageExchangeTest.*:ReaderLinkPackagesTest.*:LinkPackageTest.*:LinkPackageInteractionTest.*:SpanfiladeBenchmarkTest.ScaledOccurrencesOfSpeedup:HolefiladeBenchmarkTest.ScaledSpanDecompositionSpeedup'
 
 # The network suites need peers supplied by the runner; the default command
 # exercises the publication primitives without pretending those peers exist.
-CMD ["./build/xudu_test", "--gtest_filter=PublicationTest.*:PublicationInventoryTest.*:StoreTablesTest.*:PublicationOutboxTest.*:PublicationInboxTest.*:PublicationSubscriptionsTest.*:AuthorCatalogTest.*:PublicationDiscoveryTest.*:BinaryOpsTest.*:MutableLinkTest.*:LinkPackageExchangeTest.*:ReaderLinkPackagesTest.*:LinkPackageTest.*:LinkPackageInteractionTest.*:SpanfiladeBenchmarkTest.ScaledOccurrencesOfSpeedup:HolefiladeBenchmarkTest.ScaledSpanDecompositionSpeedup"]
+CMD ["./build/xuzz_test", "--gtest_filter=PublicationTest.*:PublicationInventoryTest.*:StoreTablesTest.*:PublicationOutboxTest.*:PublicationInboxTest.*:PublicationSubscriptionsTest.*:AuthorCatalogTest.*:PublicationDiscoveryTest.*:BinaryOpsTest.*:MutableLinkTest.*:LinkPackageExchangeTest.*:ReaderLinkPackagesTest.*:LinkPackageTest.*:LinkPackageInteractionTest.*:SpanfiladeBenchmarkTest.ScaledOccurrencesOfSpeedup:HolefiladeBenchmarkTest.ScaledSpanDecompositionSpeedup"]

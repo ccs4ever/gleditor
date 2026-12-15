@@ -1,0 +1,1087 @@
+#include <bit>
+#include <cmath>
+#include <cstdint>
+#include <limits>
+#include <optional>
+#include <string>
+#include <string_view>
+
+#include <gtest/gtest.h>
+
+#include "common/xanadu/vagent/compiler.hpp"
+#include "common/xanadu/vagent/parser.hpp"
+
+namespace {
+
+using namespace xanadu::vagent;
+using zigzag::CellRef;
+using zigzag::vortex::CellValue;
+using zigzag::vortex::ContractViolationKind;
+using zigzag::vortex::OpcodeKind;
+
+struct ScalarHarness {
+  zigzag::ArenaManifold arena;
+  zigzag::vortex::VortexCore core{arena};
+  zigzag::vortex::VortexVM vm{core};
+  Compiler compiler{core, vm};
+
+  std::expected<CompiledStatement, Diagnostic>
+  compile(std::string_view source, const CompilerBindings &bindings = {},
+          ResultUse use = ResultUse::Value) {
+    auto expression = Parser(source).parseExpression();
+    if (!expression) return std::unexpected(expression.error());
+    return compiler.compileStatement(**expression, bindings, use);
+  }
+
+  CellRef run(const CompiledStatement &statement,
+              std::optional<CellRef> existing = std::nullopt) {
+    const auto cursor = existing ? *existing : vm.spawnCursor(statement.entry);
+    vm.setCursorOpcode(cursor, statement.entry);
+    const auto result = vm.run(cursor);
+    EXPECT_TRUE(result.success) << result.errorMessage;
+    const auto pc = vm.getCursorOpcode(cursor);
+    EXPECT_TRUE(pc);
+    if (pc) EXPECT_EQ(vm.getOpcodeKind(*pc), OpcodeKind::Halt);
+    return cursor;
+  }
+
+  bool produced(const CompiledStatement &statement) {
+    const auto value = arena.asBool(statement.produced);
+    EXPECT_TRUE(value.has_value());
+    return value.value_or(false);
+  }
+};
+
+TEST(VAgentCompilerTest, ArithmeticExecutesOnTheActualVortexVM) {
+  ScalarHarness h;
+  auto statement = h.compile("1 + 2 * 3 - 4 / 2");
+  ASSERT_TRUE(statement) << (statement ? ""
+                                       : formatDiagnostic(statement.error()));
+  EXPECT_EQ(statement->resultType, (Type{"Int", {}}));
+  EXPECT_EQ(h.vm.getOpcodeKind(statement->entry), OpcodeKind::Value);
+  h.run(*statement);
+  EXPECT_TRUE(h.produced(*statement));
+  EXPECT_EQ(h.core.render(statement->result), CellValue(std::int64_t{5}));
+  EXPECT_EQ(h.arena.valueKindOf(statement->result), xanadu::ValueKind::Int64);
+  EXPECT_EQ(h.vm.choiceDepth(), 0U);
+  EXPECT_EQ(h.arena.outstandingMarks(), 0U);
+}
+
+TEST(VAgentCompilerTest, FloatingPointAndStringResultsKeepTheirScalarTypes) {
+  ScalarHarness h;
+  auto real = h.compile("1.5 * 2.0 + 0.5");
+  ASSERT_TRUE(real);
+  h.run(*real);
+  EXPECT_TRUE(h.produced(*real));
+  EXPECT_EQ(h.core.render(real->result), CellValue(3.5));
+  EXPECT_EQ(h.arena.valueKindOf(real->result), xanadu::ValueKind::Double);
+  auto text = h.compile("\"7\" ++ \" bolts\"");
+  ASSERT_TRUE(text);
+  h.run(*text);
+  EXPECT_EQ(text->resultType, (Type{"Str", {}}));
+  EXPECT_EQ(h.core.render(text->result), CellValue(std::string("7 bolts")));
+}
+
+TEST(VAgentCompilerTest, FalseAndUnitAreSuccessfulValuesRatherThanFailure) {
+  ScalarHarness h;
+  for (const auto source : {"false", "false == false", "()", "() == ()"}) {
+    SCOPED_TRACE(source);
+    auto statement = h.compile(source);
+    ASSERT_TRUE(statement) << (statement ? ""
+                                         : formatDiagnostic(statement.error()));
+    h.run(*statement);
+    EXPECT_TRUE(h.produced(*statement));
+    if (statement->resultType == Type{"Bool", {}})
+      EXPECT_EQ(h.core.render(statement->result), CellValue(false));
+    else
+      EXPECT_EQ(h.core.render(statement->result), CellValue(std::string{}));
+  }
+}
+
+TEST(VAgentCompilerTest, ComparisonsProduceTheirRightOperandOrFail) {
+  ScalarHarness h;
+  auto successful = h.compile("2 < 9");
+  ASSERT_TRUE(successful);
+  h.run(*successful);
+  EXPECT_TRUE(h.produced(*successful));
+  EXPECT_EQ(h.core.render(successful->result), CellValue(std::int64_t{9}));
+  auto failed = h.compile("9 < 2");
+  ASSERT_TRUE(failed);
+  h.run(*failed);
+  EXPECT_FALSE(h.produced(*failed));
+  EXPECT_EQ(h.vm.choiceDepth(), 0U);
+}
+
+TEST(VAgentCompilerTest, OrderedIntComparisonsRetainPrecisionBeyondDouble) {
+  ScalarHarness h;
+  auto statement = h.compile("9007199254740992 < 9007199254740993");
+  ASSERT_TRUE(statement);
+  h.run(*statement);
+  EXPECT_TRUE(h.produced(*statement));
+  EXPECT_EQ(h.core.render(statement->result),
+            CellValue(std::int64_t{9007199254740993}));
+}
+
+TEST(VAgentCompilerTest, AStatementKeepsOnlyItsFirstSuccessfulAlternative) {
+  ScalarHarness h;
+  auto statement = h.compile("1 | 2 | 3");
+  ASSERT_TRUE(statement);
+  h.run(*statement);
+  EXPECT_TRUE(h.produced(*statement));
+  EXPECT_EQ(h.core.render(statement->result), CellValue(std::int64_t{1}));
+  EXPECT_EQ(h.vm.choiceDepth(), 0U);
+}
+
+TEST(VAgentCompilerTest, AFailingRightOperandRetriesEarlierAlternatives) {
+  ScalarHarness h;
+  for (const auto source :
+       {"(1 | 2) == 2", "2 == (1 | 2)", "((1 | 2) == 2) & 7"}) {
+    SCOPED_TRACE(source);
+    auto statement = h.compile(source);
+    ASSERT_TRUE(statement) << (statement ? ""
+                                         : formatDiagnostic(statement.error()));
+    h.run(*statement);
+    EXPECT_TRUE(h.produced(*statement));
+    EXPECT_EQ(h.core.render(statement->result),
+              CellValue(std::int64_t{
+                  source == std::string_view("((1 | 2) == 2) & 7") ? 7 : 2}));
+    EXPECT_EQ(h.vm.choiceDepth(), 0U);
+  }
+}
+
+TEST(VAgentCompilerTest, ReversibleAssignmentRollsBackTheRejectedArm) {
+  ScalarHarness h;
+  const auto budget = h.arena.makeScalarCell(std::int64_t{5});
+  CompilerBindings bindings{{"budget", {budget, Type{"Int", {}}}}};
+  auto statement = h.compile("(budget <- 1 & budget > 2 & \"first\") | "
+                             "(budget <- 3 & \"second\")",
+                             bindings);
+  ASSERT_TRUE(statement) << (statement ? ""
+                                       : formatDiagnostic(statement.error()));
+  EXPECT_EQ(h.core.render(budget), CellValue(std::int64_t{5}));
+  h.run(*statement);
+  EXPECT_TRUE(h.produced(*statement));
+  EXPECT_EQ(h.core.render(statement->result), CellValue(std::string("second")));
+  EXPECT_EQ(h.core.render(budget), CellValue(std::int64_t{3}));
+  EXPECT_EQ(h.vm.choiceDepth(), 0U);
+}
+
+TEST(VAgentCompilerTest, FailedStatementsUndoWritesAndReturnNoValue) {
+  ScalarHarness h;
+  const auto value = h.arena.makeScalarCell(std::int64_t{5});
+  auto statement =
+      h.compile("value <- 1 & fail", {{"value", {value, Type{"Int", {}}}}});
+  ASSERT_TRUE(statement);
+  EXPECT_FALSE(statement->resultType.has_value());
+  h.run(*statement);
+  EXPECT_FALSE(h.produced(*statement));
+  EXPECT_EQ(h.core.render(value), CellValue(std::int64_t{5}));
+  EXPECT_EQ(h.vm.choiceDepth(), 0U);
+}
+
+TEST(VAgentCompilerTest, RootAssignmentProducesUnitAndKeepsItsFirstRhsResult) {
+  ScalarHarness h;
+  const auto value = h.arena.makeScalarCell(std::int64_t{0});
+  auto statement =
+      h.compile("value := (2 | 3)", {{"value", {value, Type{"Int", {}}}}});
+  ASSERT_TRUE(statement);
+  h.run(*statement);
+  EXPECT_TRUE(h.produced(*statement));
+  EXPECT_EQ(statement->resultType, (Type{"()", {}}));
+  EXPECT_EQ(h.core.render(value), CellValue(std::int64_t{2}));
+  EXPECT_EQ(h.core.render(statement->result), CellValue(std::string{}));
+}
+
+TEST(VAgentCompilerTest,
+     NegationUsesSuccessAndFailureRatherThanValueTruthiness) {
+  ScalarHarness h;
+  for (const auto source : {"not fail", "not (1 > 2)"}) {
+    auto statement = h.compile(source);
+    ASSERT_TRUE(statement);
+    h.run(*statement);
+    EXPECT_TRUE(h.produced(*statement));
+    EXPECT_EQ(statement->resultType, (Type{"()", {}}));
+  }
+  for (const auto source : {"not ()", "not 0", "not (1 < 2)"}) {
+    auto statement = h.compile(source);
+    ASSERT_TRUE(statement);
+    h.run(*statement);
+    EXPECT_FALSE(h.produced(*statement));
+  }
+}
+
+TEST(VAgentCompilerTest, NegationRollsBackSpeculativeWritesOnEitherPath) {
+  ScalarHarness h;
+  const auto value = h.arena.makeScalarCell(std::int64_t{5});
+  CompilerBindings bindings{{"value", {value, Type{"Int", {}}}}};
+  for (const auto source : {"not (value <- 1 & fail)", "not (value <- 1)"}) {
+    auto statement = h.compile(source, bindings);
+    ASSERT_TRUE(statement);
+    h.run(*statement);
+    EXPECT_EQ(h.core.render(value), CellValue(std::int64_t{5}));
+    EXPECT_EQ(h.vm.choiceDepth(), 0U);
+  }
+}
+
+TEST(VAgentCompilerTest, SuccessAndFailurePreserveTheCallersChoiceBarrier) {
+  for (const auto source : {"value <- 3", "value <- 3 & fail"}) {
+    ScalarHarness h;
+    const auto value = h.arena.makeScalarCell(std::int64_t{5});
+    auto statement   = h.compile(source, {{"value", {value, Type{"Int", {}}}}});
+    ASSERT_TRUE(statement);
+    const auto outerAlternative = h.vm.mintOpcode(OpcodeKind::Halt);
+    const auto cursor           = h.vm.spawnCursor(statement->entry);
+    h.vm.pushChoicePoint(cursor, outerAlternative);
+    h.run(*statement, cursor);
+    EXPECT_EQ(h.vm.choiceDepth(), 1U);
+    EXPECT_EQ(h.arena.outstandingMarks(), 1U);
+    EXPECT_TRUE(h.vm.backtrack(cursor));
+    EXPECT_EQ(h.vm.getCursorOpcode(cursor), outerAlternative);
+    EXPECT_EQ(h.core.render(value), CellValue(std::int64_t{5}));
+    EXPECT_EQ(h.vm.choiceDepth(), 0U);
+  }
+}
+
+TEST(VAgentCompilerTest, ExistingGraphsReadFreshBindingValuesOnEachRun) {
+  ScalarHarness h;
+  const auto value = h.arena.makeScalarCell(std::int64_t{1});
+  auto statement =
+      h.compile("value + 1", {{"value", {value, Type{"Int", {}}}}});
+  ASSERT_TRUE(statement);
+  const auto cursor = h.run(*statement);
+  EXPECT_EQ(h.core.render(statement->result), CellValue(std::int64_t{2}));
+  ASSERT_TRUE(
+      h.core.writeValue(value, 0, std::nullopt, CellValue(std::int64_t{9})));
+  h.run(*statement, cursor);
+  EXPECT_EQ(h.core.render(statement->result), CellValue(std::int64_t{10}));
+}
+
+TEST(VAgentCompilerTest, RepeatedFailureDoesNotLeaveAStaleProducedFlag) {
+  ScalarHarness h;
+  const auto value = h.arena.makeScalarCell(std::int64_t{1});
+  auto statement =
+      h.compile("value > 0", {{"value", {value, Type{"Int", {}}}}});
+  ASSERT_TRUE(statement);
+  const auto cursor = h.run(*statement);
+  EXPECT_TRUE(h.produced(*statement));
+  ASSERT_TRUE(
+      h.core.writeValue(value, 0, std::nullopt, CellValue(std::int64_t{-1})));
+  h.run(*statement, cursor);
+  EXPECT_FALSE(h.produced(*statement));
+}
+
+TEST(VAgentCompilerTest, CanonicalLiteralsIncludeSignedMinimumAndNegativeZero) {
+  ScalarHarness h;
+  auto minimum = h.compile("-0x08000000000000000");
+  ASSERT_TRUE(minimum);
+  h.run(*minimum);
+  EXPECT_EQ(h.core.render(minimum->result),
+            CellValue(std::numeric_limits<std::int64_t>::min()));
+  auto zero = h.compile("-0.0");
+  ASSERT_TRUE(zero);
+  h.run(*zero);
+  ASSERT_TRUE(h.arena.asDouble(zero->result));
+  EXPECT_FALSE(std::signbit(*h.arena.asDouble(zero->result)));
+}
+
+TEST(VAgentCompilerTest, DivisionDomainGuardsBecomeOrdinaryFailure) {
+  ScalarHarness h;
+  for (const auto source :
+       {"1 / 0", "1 % 0", "1.0 / 0.0", "-9223372036854775808 / -1",
+        "-9223372036854775808 % -1"}) {
+    SCOPED_TRACE(source);
+    auto statement = h.compile(source);
+    ASSERT_TRUE(statement) << (statement ? ""
+                                         : formatDiagnostic(statement.error()));
+    h.run(*statement);
+    EXPECT_FALSE(h.produced(*statement));
+    EXPECT_EQ(h.vm.choiceDepth(), 0U);
+  }
+}
+
+TEST(VAgentCompilerTest,
+     NumericContractFaultsFollowTheAdapterBacktrackContract) {
+  ScalarHarness h;
+  const auto value = h.arena.makeScalarCell(std::int64_t{5});
+  auto statement   = h.compile("value <- 2 & (9223372036854775807 + 1)",
+                               {{"value", {value, Type{"Int", {}}}}});
+  ASSERT_TRUE(statement);
+  const auto cursor = h.vm.spawnCursor(statement->entry);
+  const auto result = h.vm.run(cursor);
+  EXPECT_FALSE(result.success);
+  EXPECT_EQ(result.contractViolation, ContractViolationKind::Precondition);
+  EXPECT_EQ(h.vm.choiceDepth(), 1U);
+  ASSERT_TRUE(h.vm.backtrack(cursor));
+  const auto recovered = h.vm.run(cursor);
+  EXPECT_TRUE(recovered.success) << recovered.errorMessage;
+  EXPECT_FALSE(h.produced(*statement));
+  EXPECT_EQ(h.core.render(value), CellValue(std::int64_t{5}));
+}
+
+TEST(VAgentCompilerTest, UnsupportedSyntaxAndNamesRefuseBeforeMinting) {
+  ScalarHarness h;
+  for (const auto source :
+       {"unknown", "method()", "[1, 2]", "1 to 3", "while 1 < 2 do ()",
+        "for x in [1] do ()", "none", "1s"}) {
+    SCOPED_TRACE(source);
+    const auto before = h.arena.cellCount();
+    auto statement    = h.compile(source);
+    ASSERT_FALSE(statement);
+    EXPECT_EQ(h.arena.cellCount(), before);
+    EXPECT_EQ(h.vm.choiceDepth(), 0U);
+  }
+}
+
+TEST(VAgentCompilerTest,
+     PreflightRejectsTypeCoercionsAndSpeculativeIrreversibility) {
+  ScalarHarness h;
+  const auto value = h.arena.makeScalarCell(std::int64_t{5});
+  CompilerBindings bindings{{"value", {value, Type{"Int", {}}}}};
+  for (const auto source :
+       {"1 + 2.0", "\"1\" + \"2\"", "true & 1", "not false",
+        "(value := 1) | ()", "value := \"bad\"", "true < false"}) {
+    SCOPED_TRACE(source);
+    const auto before = h.arena.cellCount();
+    EXPECT_FALSE(h.compile(source, bindings));
+    EXPECT_EQ(h.arena.cellCount(), before);
+  }
+}
+
+TEST(VAgentCompilerTest, BindingDeclarationsAndActualCellKindsMustAgree) {
+  ScalarHarness h;
+  const auto text   = h.arena.makeCell("42");
+  const auto before = h.arena.cellCount();
+  EXPECT_FALSE(h.compile("value", {{"value", {text, Type{"Int", {}}}}}));
+  EXPECT_FALSE(h.compile("value", {{"value", {text, Type{"Record", {}}}}}));
+  EXPECT_FALSE(h.compile(
+      "value",
+      {{"value", {zigzag::ArenaManifold::refOf(100000), Type{"Int", {}}}}}));
+  EXPECT_EQ(h.arena.cellCount(), before);
+}
+
+TEST(VAgentCompilerTest,
+     CompilationRefusesLiveMarksAndForeignVMsWithoutMinting) {
+  ScalarHarness h;
+  auto expression = Parser("1").parseExpression();
+  ASSERT_TRUE(expression);
+  const auto before = h.arena.cellCount();
+  const auto mark   = h.arena.mark();
+  EXPECT_FALSE(h.compiler.compileStatement(**expression));
+  EXPECT_EQ(h.arena.cellCount(), before);
+  EXPECT_TRUE(h.arena.release(mark));
+  zigzag::ArenaManifold otherArena;
+  zigzag::vortex::VortexCore otherCore(otherArena);
+  zigzag::vortex::VortexVM otherVM(otherCore);
+  EXPECT_FALSE(Compiler(h.core, otherVM).compileStatement(**expression));
+  EXPECT_EQ(h.arena.cellCount(), before);
+}
+
+TEST(VAgentCompilerTest, MalformedAstAndCompilerBudgetsRefuseBeforeMinting) {
+  ScalarHarness h;
+  Expr invalid;
+  invalid.kind = ExprKind::Unary;
+  invalid.text = "-";
+  invalid.children.push_back(nullptr);
+  const auto before = h.arena.cellCount();
+  EXPECT_FALSE(h.compiler.compileStatement(invalid));
+  auto expression = Parser("1 + 2").parseExpression();
+  ASSERT_TRUE(expression);
+  EXPECT_FALSE(Compiler(h.core, h.vm, ScalarCompilerLimits{2, 256})
+                   .compileStatement(**expression));
+  EXPECT_FALSE(Compiler(h.core, h.vm, ScalarCompilerLimits{100, 1})
+                   .compileStatement(**expression));
+  EXPECT_EQ(h.arena.cellCount(), before);
+}
+
+TEST(VAgentCompilerTest, BlocksTakeEachStatementsFirstResult) {
+  ScalarHarness h;
+  auto block = h.compile("{ 1 | 2; 3 | 4 }");
+  ASSERT_TRUE(block);
+  h.run(*block);
+  EXPECT_TRUE(h.produced(*block));
+  EXPECT_EQ(h.core.render(block->result), CellValue(std::int64_t{3}));
+  EXPECT_EQ(h.vm.choiceDepth(), 0U);
+  auto noRetry = h.compile("{ 1 | 2 } == 2");
+  ASSERT_TRUE(noRetry);
+  h.run(*noRetry);
+  EXPECT_FALSE(h.produced(*noRetry));
+  auto empty = h.compile("{}");
+  ASSERT_TRUE(empty);
+  h.run(*empty);
+  EXPECT_TRUE(h.produced(*empty));
+  EXPECT_EQ(empty->resultType, (Type{"()", {}}));
+}
+
+TEST(VAgentCompilerTest, LexicalShadowInitializerReadsOuterBinding) {
+  ScalarHarness h;
+  const auto outer = h.arena.makeScalarCell(std::int64_t{10});
+  const CompilerBindings bindings{{"value", {outer, Type{"Int", {}}}}};
+  auto block =
+      h.compile("{ let value := value + 1; "
+                "{ let value: Int := value + 2; value := value + 3 }; value }",
+                bindings);
+  ASSERT_TRUE(block) << (block ? "" : formatDiagnostic(block.error()));
+  h.run(*block);
+  EXPECT_TRUE(h.produced(*block));
+  EXPECT_EQ(h.core.render(block->result), CellValue(std::int64_t{11}));
+  EXPECT_EQ(h.core.render(outer), CellValue(std::int64_t{10}));
+}
+
+TEST(VAgentCompilerTest, LocalInitializersAreBoundedAndReinitializedOnRerun) {
+  ScalarHarness h;
+  const auto outer = h.arena.makeScalarCell(std::int64_t{1});
+  const CompilerBindings bindings{{"value", {outer, Type{"Int", {}}}}};
+  auto block = h.compile("{ let local := value | 20; local + 1 }", bindings);
+  ASSERT_TRUE(block);
+  const auto cursor = h.run(*block);
+  EXPECT_EQ(h.core.render(block->result), CellValue(std::int64_t{2}));
+  ASSERT_TRUE(
+      h.core.writeValue(outer, 0, std::nullopt, CellValue(std::int64_t{8})));
+  h.run(*block, cursor);
+  EXPECT_TRUE(h.produced(*block));
+  EXPECT_EQ(h.core.render(block->result), CellValue(std::int64_t{9}));
+}
+
+TEST(VAgentCompilerTest, FailedNestedBlockRollsBackItsWholeEnclosingStatement) {
+  ScalarHarness h;
+  const auto value = h.arena.makeScalarCell(std::int64_t{9});
+  const CompilerBindings bindings{{"value", {value, Type{"Int", {}}}}};
+  auto block = h.compile("{ value := 1; { value := 2; fail } }", bindings);
+  ASSERT_TRUE(block);
+  h.run(*block);
+  EXPECT_FALSE(h.produced(*block));
+  EXPECT_EQ(h.core.render(value), CellValue(std::int64_t{9}));
+  EXPECT_EQ(h.vm.choiceDepth(), 0U);
+  EXPECT_EQ(h.arena.outstandingMarks(), 0U);
+}
+
+TEST(VAgentCompilerTest, BlockFailureAllowsSurroundingAlternative) {
+  ScalarHarness h;
+  const auto value = h.arena.makeScalarCell(std::int64_t{9});
+  const CompilerBindings bindings{{"value", {value, Type{"Int", {}}}}};
+  auto block = h.compile("{ value <- 1; fail } | { value <- 2; 3 }", bindings);
+  ASSERT_TRUE(block);
+  h.run(*block);
+  EXPECT_TRUE(h.produced(*block));
+  EXPECT_EQ(h.core.render(value), CellValue(std::int64_t{2}));
+  EXPECT_EQ(h.core.render(block->result), CellValue(std::int64_t{3}));
+}
+
+TEST(VAgentCompilerTest, IfTestsSuccessIncludingSuccessfulFalseComparison) {
+  ScalarHarness h;
+  for (const auto source :
+       {"if 0 then 1 else 2", "if false == false then 1 else 2",
+        "if (1 | 2) == 2 then 1 else 2"}) {
+    SCOPED_TRACE(source);
+    auto branch = h.compile(source);
+    ASSERT_TRUE(branch);
+    h.run(*branch);
+    EXPECT_TRUE(h.produced(*branch));
+    EXPECT_EQ(h.core.render(branch->result), CellValue(std::int64_t{1}));
+  }
+  auto failed = h.compile("if fail then 1 else 2");
+  ASSERT_TRUE(failed);
+  h.run(*failed);
+  EXPECT_EQ(h.core.render(failed->result), CellValue(std::int64_t{2}));
+}
+
+TEST(VAgentCompilerTest, SelectedThenFailureNeverRunsElse) {
+  ScalarHarness h;
+  const auto value = h.arena.makeScalarCell(std::int64_t{9});
+  const CompilerBindings bindings{{"value", {value, Type{"Int", {}}}}};
+  auto branch =
+      h.compile("if 1 then { value := 1; fail } else value := 2", bindings);
+  ASSERT_TRUE(branch);
+  h.run(*branch);
+  EXPECT_FALSE(h.produced(*branch));
+  EXPECT_EQ(h.core.render(value), CellValue(std::int64_t{9}));
+}
+
+TEST(VAgentCompilerTest, ConditionalCutsConditionAlternativesBeforeItsArm) {
+  ScalarHarness h;
+  auto branch = h.compile("if 1 | 2 then (3 | 4) else 5");
+  ASSERT_TRUE(branch);
+  h.run(*branch);
+  EXPECT_TRUE(h.produced(*branch));
+  EXPECT_EQ(h.core.render(branch->result), CellValue(std::int64_t{3}));
+  auto retryArm = h.compile("(if 1 then (3 | 4) else 5) == 4");
+  ASSERT_TRUE(retryArm);
+  h.run(*retryArm);
+  EXPECT_TRUE(h.produced(*retryArm));
+  EXPECT_EQ(h.core.render(retryArm->result), CellValue(std::int64_t{4}));
+}
+
+TEST(VAgentCompilerTest, ConditionalWithoutElseIsTotalAndUnitTyped) {
+  ScalarHarness h;
+  auto branch = h.compile("if fail then ()");
+  ASSERT_TRUE(branch);
+  h.run(*branch);
+  EXPECT_TRUE(h.produced(*branch));
+  EXPECT_EQ(branch->resultType, (Type{"()", {}}));
+}
+
+TEST(VAgentCompilerTest, ScopeAndConditionErrorsMintNoGraph) {
+  ScalarHarness h;
+  const auto value = h.arena.makeScalarCell(std::int64_t{9});
+  const CompilerBindings bindings{{"value", {value, Type{"Int", {}}}}};
+  for (const auto source :
+       {"{ let local := 1; { let hidden := 2 }; hidden }",
+        "{ let local := 1; let local := 2 }", "{ let local: Str := 1; local }",
+        "{ let _: Int := 1 }", "if false then 1 else 2",
+        "if value <- 1 then () else ()",
+        "if { value := 1; () } then () else ()", "if 1 then 2",
+        "if 1 then 2 else ()", "(if 1 then value := 1 else value := 2) | ()",
+        "{ value := 1 } | ()"}) {
+    SCOPED_TRACE(source);
+    const auto before = h.arena.cellCount();
+    EXPECT_FALSE(h.compile(source, bindings));
+    EXPECT_EQ(h.arena.cellCount(), before);
+    EXPECT_EQ(h.core.render(value), CellValue(std::int64_t{9}));
+  }
+}
+
+TEST(VAgentCompilerTest, BoundedAssignmentStillParticipatesInOuterRollback) {
+  ScalarHarness h;
+  const auto value = h.arena.makeScalarCell(std::int64_t{9});
+  const CompilerBindings bindings{{"value", {value, Type{"Int", {}}}}};
+  auto statement = h.compile("{ value := 1 | 2; value }", bindings);
+  ASSERT_TRUE(statement);
+  const auto outerHalt = h.vm.mintOpcode(OpcodeKind::Halt);
+  const auto cursor    = h.vm.spawnCursor(statement->entry);
+  h.vm.pushChoicePoint(cursor, outerHalt);
+  h.run(*statement, cursor);
+  EXPECT_TRUE(h.produced(*statement));
+  EXPECT_EQ(h.core.render(value), CellValue(std::int64_t{1}));
+  EXPECT_EQ(h.vm.choiceDepth(), 1U);
+  ASSERT_TRUE(h.vm.backtrack(cursor));
+  EXPECT_EQ(h.core.render(value), CellValue(std::int64_t{9}));
+  EXPECT_EQ(h.vm.choiceDepth(), 0U);
+}
+
+TEST(VAgentCompilerTest, DiscardedRootProducesUnitAcrossUnlikeConditionalArms) {
+  ScalarHarness h;
+  for (const auto source :
+       {"if 1 then 2 else ()", "if fail then 2 else false", "false", "3 + 4"}) {
+    SCOPED_TRACE(source);
+    auto statement = h.compile(source, {}, ResultUse::Discard);
+    ASSERT_TRUE(statement);
+    h.run(*statement);
+    EXPECT_TRUE(h.produced(*statement));
+    EXPECT_EQ(statement->resultType, (Type{"()", {}}));
+    EXPECT_EQ(h.core.render(statement->result), CellValue(std::string{}));
+  }
+}
+
+TEST(VAgentCompilerTest,
+     NonfinalBlockStatementsDiscardButFinalValuesRemainTyped) {
+  ScalarHarness h;
+  auto block = h.compile("{ if 1 then 2 else (); 9 }");
+  ASSERT_TRUE(block);
+  h.run(*block);
+  EXPECT_TRUE(h.produced(*block));
+  EXPECT_EQ(block->resultType, (Type{"Int", {}}));
+  EXPECT_EQ(h.core.render(block->result), CellValue(std::int64_t{9}));
+  const auto before = h.arena.cellCount();
+  EXPECT_FALSE(h.compile("{ 9; if 1 then 2 else () }"));
+  EXPECT_EQ(h.arena.cellCount(), before);
+  auto discarded =
+      h.compile("{ 9; if 1 then 2 else () }", {}, ResultUse::Discard);
+  ASSERT_TRUE(discarded);
+  h.run(*discarded);
+  EXPECT_TRUE(h.produced(*discarded));
+  EXPECT_EQ(discarded->resultType, (Type{"()", {}}));
+  EXPECT_EQ(h.core.render(discarded->result), CellValue(std::string{}));
+}
+
+TEST(VAgentCompilerTest, DiscardDoesNotChangeFailureOrSelectedArmBehavior) {
+  ScalarHarness h;
+  for (const auto source :
+       {"fail", "if 1 then fail else 2", "{ if 1 then fail else (); 9 }"}) {
+    SCOPED_TRACE(source);
+    auto statement = h.compile(source, {}, ResultUse::Discard);
+    ASSERT_TRUE(statement);
+    h.run(*statement);
+    EXPECT_FALSE(h.produced(*statement));
+    if (source == std::string_view("fail")) EXPECT_FALSE(statement->resultType);
+  }
+}
+
+TEST(VAgentCompilerTest, DiscardDoesNotPermitAmbiguousOrImpureConditions) {
+  ScalarHarness h;
+  const auto value = h.arena.makeScalarCell(std::int64_t{1});
+  const CompilerBindings bindings{{"value", {value, Type{"Int", {}}}}};
+  for (const auto source : {"if false then 1 else ()",
+                            "if value <- 2 then 1 else ()", "if 1 then 2"}) {
+    SCOPED_TRACE(source);
+    const auto before = h.arena.cellCount();
+    EXPECT_FALSE(h.compile(source, bindings, ResultUse::Discard));
+    EXPECT_EQ(h.arena.cellCount(), before);
+  }
+}
+
+TEST(VAgentCompilerTest,
+     DiscardingAnOuterBlockDoesNotDiscardItsLocalInitializer) {
+  ScalarHarness h;
+  const auto value = h.arena.makeScalarCell(std::int64_t{1});
+  const CompilerBindings bindings{{"value", {value, Type{"Int", {}}}}};
+  auto block = h.compile("{ let local := 8; value := local }", bindings,
+                         ResultUse::Discard);
+  ASSERT_TRUE(block);
+  h.run(*block);
+  EXPECT_TRUE(h.produced(*block));
+  EXPECT_EQ(h.core.render(value), CellValue(std::int64_t{8}));
+}
+
+struct CellsHarness : ScalarHarness {
+  // A [Cell] result is a head cell whose +d.grab/+d.step rank holds
+  // ref-boxes: scalar cells whose int content names each member.
+  std::vector<CellRef> members(CellRef head) {
+    std::vector<CellRef> result;
+    for (auto box = arena.linked(head, core.dims().grab, false); box;
+         box      = arena.linked(*box, core.dims().step, false)) {
+      const auto value = core.render(*box).value();
+      EXPECT_TRUE(std::holds_alternative<std::int64_t>(value));
+      result.push_back(static_cast<CellRef>(std::get<std::int64_t>(value)));
+    }
+    return result;
+  }
+};
+
+TEST(VAgentCompilerTest, CellsHomeAnchorYieldsTheHomeCell) {
+  CellsHarness h;
+  auto statement = h.compile(R"(cells"##")");
+  ASSERT_TRUE(statement) << (statement ? ""
+                                       : formatDiagnostic(statement.error()));
+  EXPECT_EQ(statement->resultType, (Type{"List", {Type{"Cell", {}}}}));
+  h.run(*statement);
+  EXPECT_TRUE(h.produced(*statement));
+  EXPECT_EQ(h.members(statement->result), std::vector<CellRef>{h.core.home()});
+}
+
+TEST(VAgentCompilerTest, CellsLiteralAnchorResolvesAPlainCellId) {
+  CellsHarness h;
+  const auto target = h.arena.makeCell("anchor");
+  const auto source = "cells\"" + std::to_string(target) + "\"";
+  auto statement    = h.compile(source);
+  ASSERT_TRUE(statement);
+  h.run(*statement);
+  EXPECT_TRUE(h.produced(*statement));
+  EXPECT_EQ(h.members(statement->result), std::vector<CellRef>{target});
+}
+
+TEST(VAgentCompilerTest, CellsVariableAnchorReadsThroughTheBindingBox) {
+  CellsHarness h;
+  const auto member = h.arena.makeCell("payload");
+  const auto box    = h.arena.makeScalarCell(static_cast<std::int64_t>(member));
+  const CompilerBindings bindings{{"target", {box, Type{"Cell", {}}}}};
+  auto statement = h.compile(R"(cells"$target")", bindings);
+  ASSERT_TRUE(statement);
+  h.run(*statement);
+  EXPECT_TRUE(h.produced(*statement));
+  EXPECT_EQ(h.members(statement->result), std::vector<CellRef>{member});
+}
+
+TEST(VAgentCompilerTest, CellsCreationAppendsContentAndReportsMembers) {
+  CellsHarness h;
+  auto statement = h.compile(R"(cells"##/+d.items%\"first\"%\"second\"")");
+  ASSERT_TRUE(statement);
+  h.run(*statement);
+  EXPECT_TRUE(h.produced(*statement));
+  const auto members = h.members(statement->result);
+  ASSERT_EQ(members.size(), 2U);
+  EXPECT_EQ(h.core.render(members[0]), CellValue(std::string("first")));
+  EXPECT_EQ(h.core.render(members[1]), CellValue(std::string("second")));
+  const auto items = h.core.findOrMintDimension("d.items");
+  EXPECT_EQ(h.arena.linked(h.core.home(), items, false),
+            std::optional<CellRef>(members[0]));
+  EXPECT_EQ(h.arena.linked(members[0], items, false),
+            std::optional<CellRef>(members[1]));
+}
+
+TEST(VAgentCompilerTest, CellsTraversalMaterializesTheRankInOrder) {
+  CellsHarness h;
+  auto plant = h.compile(R"(cells"##/+d.items%\"a\"%\"b\"")");
+  ASSERT_TRUE(plant);
+  h.run(*plant);
+  const auto planted = h.members(plant->result);
+  ASSERT_EQ(planted.size(), 2U);
+
+  auto walk = h.compile(R"(cells"##/d.items")");
+  ASSERT_TRUE(walk);
+  h.run(*walk);
+  EXPECT_TRUE(h.produced(*walk));
+  EXPECT_EQ(h.members(walk->result), planted);
+
+  // Ranks are not circular: home's negward side is empty, while walking
+  // negward from the tail yields the whole prefix including the head.
+  auto empty = h.compile(R"(cells"##/-d.items")");
+  ASSERT_TRUE(empty);
+  h.run(*empty);
+  EXPECT_TRUE(h.members(empty->result).empty());
+
+  const auto source = "cells\"" + std::to_string(planted[1]) + "/-d.items\"";
+  auto back         = h.compile(source);
+  ASSERT_TRUE(back);
+  h.run(*back);
+  EXPECT_EQ(h.members(back->result),
+            (std::vector<CellRef>{planted[0], h.core.home()}));
+}
+
+TEST(VAgentCompilerTest, CellsTraversalAfterCreateStepsUsesTheCreatedCell) {
+  CellsHarness h;
+  // %b hangs off %a's d.next; the traversal that follows starts at %a.
+  auto statement = h.compile(R"(cells"##/+d.items%\"a\"/+d.next%\"b\"")");
+  ASSERT_TRUE(statement);
+  h.run(*statement);
+  EXPECT_TRUE(h.produced(*statement));
+  const auto members = h.members(statement->result);
+  ASSERT_EQ(members.size(), 1U);
+  EXPECT_EQ(h.core.render(members[0]), CellValue(std::string("b")));
+
+  const auto items = h.core.findOrMintDimension("d.items");
+  const auto a     = h.arena.linked(h.core.home(), items, false);
+  ASSERT_TRUE(a.has_value());
+  const auto source = "cells\"" + std::to_string(*a) + "/d.next\"";
+  auto walk         = h.compile(source);
+  ASSERT_TRUE(walk);
+  h.run(*walk);
+  EXPECT_EQ(h.members(walk->result), members);
+}
+
+TEST(VAgentCompilerTest, CellsAStepAfterMultiCreationIsRefused) {
+  CellsHarness h;
+  const auto before = h.arena.cellCount();
+  EXPECT_FALSE(h.compile(R"(cells"##/+d.items%\"a\"%\"b\"/d.next")"));
+  EXPECT_EQ(h.arena.cellCount(), before);
+}
+
+TEST(VAgentCompilerTest, CellsFilterKeepsOnlyMembersLinkedOnTheFilterDim) {
+  CellsHarness h;
+  const auto items = h.core.findOrMintDimension("d.items");
+  const auto flag  = h.core.findOrMintDimension("d.flag");
+  const auto a     = h.arena.makeCell("a");
+  const auto b     = h.arena.makeCell("b");
+  ASSERT_TRUE(h.arena.link(h.core.home(), items, zigzag::DimVector::POS, a));
+  ASSERT_TRUE(h.arena.link(a, items, zigzag::DimVector::POS, b));
+  ASSERT_TRUE(h.arena.link(b, flag, zigzag::DimVector::POS,
+                           h.arena.makeCell("flagged")));
+
+  auto statement = h.compile(R"(cells"##/d.items[{+d.flag}]")");
+  ASSERT_TRUE(statement) << (statement ? ""
+                                       : formatDiagnostic(statement.error()));
+  h.run(*statement);
+  EXPECT_TRUE(h.produced(*statement));
+  EXPECT_EQ(h.members(statement->result), std::vector<CellRef>{b});
+}
+
+TEST(VAgentCompilerTest, CellsTraversalOfAnEmptyRankProducesAnEmptyList) {
+  CellsHarness h;
+  auto statement = h.compile(R"(cells"##/d.missing")");
+  ASSERT_TRUE(statement);
+  h.run(*statement);
+  EXPECT_TRUE(h.produced(*statement));
+  EXPECT_TRUE(h.members(statement->result).empty());
+}
+
+TEST(VAgentCompilerTest, CellsTraversalRebuildsAStaleMaterialization) {
+  CellsHarness h;
+  const auto items = h.core.findOrMintDimension("d.items");
+  const auto a     = h.arena.makeCell("a");
+  ASSERT_TRUE(h.arena.link(h.core.home(), items, zigzag::DimVector::POS, a));
+  auto statement = h.compile(R"(cells"##/d.items")");
+  ASSERT_TRUE(statement);
+  const auto cursor = h.run(*statement);
+  EXPECT_EQ(h.members(statement->result), std::vector<CellRef>{a});
+  const auto stale = h.arena.linked(statement->result, h.core.dims().grab,
+                                    zigzag::DimVector::POS);
+  ASSERT_TRUE(stale.has_value());
+
+  const auto b = h.arena.makeCell("b");
+  ASSERT_TRUE(h.arena.link(a, items, zigzag::DimVector::POS, b));
+  h.run(*statement, cursor);
+  EXPECT_EQ(h.members(statement->result), (std::vector<CellRef>{a, b}));
+  EXPECT_NE(h.arena.linked(statement->result, h.core.dims().grab,
+                           zigzag::DimVector::POS),
+            stale);
+}
+
+TEST(VAgentCompilerTest, CellsBindingsCompareByCellIdentity) {
+  CellsHarness h;
+  const auto member = h.arena.makeCell("same");
+  const auto other  = h.arena.makeCell("different");
+  const CompilerBindings bindings{
+      {"a",
+       {h.arena.makeScalarCell(static_cast<std::int64_t>(member)),
+        Type{"Cell", {}}}},
+      {"b",
+       {h.arena.makeScalarCell(static_cast<std::int64_t>(member)),
+        Type{"Cell", {}}}},
+      {"c",
+       {h.arena.makeScalarCell(static_cast<std::int64_t>(other)),
+        Type{"Cell", {}}}}};
+  auto same = h.compile("a == b", bindings);
+  ASSERT_TRUE(same);
+  h.run(*same);
+  EXPECT_TRUE(h.produced(*same));
+  auto different = h.compile("a != c", bindings);
+  ASSERT_TRUE(different);
+  h.run(*different);
+  EXPECT_TRUE(h.produced(*different));
+}
+
+TEST(VAgentCompilerTest, CellsPathsRefuseUnsupportedOrUnboundSources) {
+  CellsHarness h;
+  const auto before = h.arena.cellCount();
+  for (const auto source :
+       {R"(cells"##/d.x/d.y")",           // a second traversal step
+        R"(cells"##[+d.x]")",             // anchor predicates
+        R"(cells"##/d.x{+d.f}")",         // shape projections
+        R"(cells"%%")",                   // creation anchors
+        R"(cells"$ghost")",               // unbound variable anchor
+        R"(cells"18446744073709551615")", // absent literal cell
+        R"(cells"$")",                    // malformed embedded source
+        R"(cells"#9")",                   // '#' alone is not a literal anchor
+        R"(cells")",                      // empty embedded source
+        R"x(cells"##")x"
+        " == 1"}) {
+    SCOPED_TRACE(source);
+    EXPECT_FALSE(h.compile(source));
+  }
+  EXPECT_EQ(h.arena.cellCount(), before);
+}
+
+TEST(VAgentCompilerTest, CellsCreationIsImpureInsideConditions) {
+  CellsHarness h;
+  const auto before = h.arena.cellCount();
+  EXPECT_FALSE(h.compile(R"(if cells"##/+d.x%\"y\" then 1 else 2)"));
+  EXPECT_FALSE(
+      h.compile(R"({ let x := 1; if cells"##/+d.x%\"y\" then x else x })"));
+  EXPECT_EQ(h.arena.cellCount(), before);
+}
+
+TEST(VAgentCompilerTest, CellsVariableAnchorsCannotCreate) {
+  CellsHarness h;
+  const auto member = h.arena.makeCell("payload");
+  const auto box    = h.arena.makeScalarCell(static_cast<std::int64_t>(member));
+  const CompilerBindings bindings{{"target", {box, Type{"Cell", {}}}}};
+  const auto before = h.arena.cellCount();
+  EXPECT_FALSE(h.compile(R"(cells"$target/+d.x%\"y\"")", bindings));
+  EXPECT_EQ(h.arena.cellCount(), before);
+}
+
+TEST(VAgentCompilerTest, CellsAssignmentMaterializesUnderTheBindingHead) {
+  CellsHarness h;
+  const auto items = h.core.findOrMintDimension("d.items");
+  const auto a     = h.arena.makeCell("a");
+  ASSERT_TRUE(h.arena.link(h.core.home(), items, zigzag::DimVector::POS, a));
+  // A [Cell] binding is a head cell; the path writes the rank under it.
+  const auto head = h.arena.makeCell();
+  const CompilerBindings bindings{
+      {"found", {head, Type{"List", {Type{"Cell", {}}}}}}};
+  auto statement = h.compile(R"({ found <- cells"##/d.items" })", bindings);
+  ASSERT_TRUE(statement) << (statement ? ""
+                                       : formatDiagnostic(statement.error()));
+  h.run(*statement);
+  EXPECT_TRUE(h.produced(*statement));
+  EXPECT_EQ(h.members(head), std::vector<CellRef>{a});
+}
+
+TEST(VAgentCompilerTest, CellsVariableAnchorTraversesTheReferredCell) {
+  CellsHarness h;
+  const auto items  = h.core.findOrMintDimension("d.items");
+  const auto member = h.arena.makeCell("payload");
+  const auto child  = h.arena.makeCell("child");
+  ASSERT_TRUE(h.arena.link(member, items, zigzag::DimVector::POS, child));
+  const auto box = h.arena.makeScalarCell(static_cast<std::int64_t>(member));
+  const CompilerBindings bindings{{"target", {box, Type{"Cell", {}}}}};
+  auto statement = h.compile(R"(cells"$target/d.items")", bindings);
+  ASSERT_TRUE(statement);
+  h.run(*statement);
+  EXPECT_TRUE(h.produced(*statement));
+  EXPECT_EQ(h.members(statement->result), std::vector<CellRef>{child});
+}
+
+// ---- §5.5 'static' staged evaluation -------------------------------------
+
+TEST(VAgentCompilerTest, StaticFoldsScalarValuesIntoTheEnclosingGraph) {
+  ScalarHarness h;
+  auto folded = h.compile("static (2 * 3) + 1");
+  ASSERT_TRUE(folded) << (folded ? "" : formatDiagnostic(folded.error()));
+  EXPECT_EQ(folded->resultType, (Type{"Int", {}}));
+  h.run(*folded);
+  EXPECT_TRUE(h.produced(*folded));
+  EXPECT_EQ(h.core.render(folded->result), CellValue(std::int64_t{7}));
+  auto text = h.compile(R"(static ("pre" ++ "fix"))");
+  ASSERT_TRUE(text);
+  h.run(*text);
+  EXPECT_EQ(h.core.render(text->result), CellValue(std::string("prefix")));
+  auto real = h.compile("static (1.5 * 2.0)");
+  ASSERT_TRUE(real);
+  h.run(*real);
+  EXPECT_EQ(h.core.render(real->result), CellValue(3.0));
+  auto truth = h.compile("static (true)");
+  ASSERT_TRUE(truth);
+  h.run(*truth);
+  EXPECT_EQ(h.core.render(truth->result), CellValue(true));
+  auto nothing = h.compile("static ()");
+  ASSERT_TRUE(nothing);
+  h.run(*nothing);
+  EXPECT_TRUE(h.produced(*nothing));
+  EXPECT_EQ(h.core.render(nothing->result), CellValue(std::string{}));
+}
+
+TEST(VAgentCompilerTest, NestedStaticEvaluatesTheInnerStageFirst) {
+  ScalarHarness h;
+  // static (static (3) + 1): the inner fold lands a literal the outer
+  // operand's graph reads — staging composes at check time.
+  auto statement = h.compile("static (static (3) + 1)");
+  ASSERT_TRUE(statement);
+  h.run(*statement);
+  EXPECT_TRUE(h.produced(*statement));
+  EXPECT_EQ(h.core.render(statement->result), CellValue(std::int64_t{4}));
+}
+
+TEST(VAgentCompilerTest, StaticOperandBlocksBindTheirOwnLocals) {
+  ScalarHarness h;
+  // A block operand's let-bound locals live in the eval graph's own
+  // local cells — the fold still reads only the produced result.
+  auto statement = h.compile("static { let a := 2; a * 3 }");
+  ASSERT_TRUE(statement) << (statement ? ""
+                                       : formatDiagnostic(statement.error()));
+  h.run(*statement);
+  EXPECT_TRUE(h.produced(*statement));
+  EXPECT_EQ(h.core.render(statement->result), CellValue(std::int64_t{6}));
+}
+
+TEST(VAgentCompilerTest, StaticEvaluationKeepsItsResidueOutOfTheRunState) {
+  ScalarHarness h;
+  EXPECT_TRUE(h.vm.activeCursors().empty());
+  auto statement = h.compile("static (2 * 3) + static (4)");
+  ASSERT_TRUE(statement);
+  // The staged eval's cursor was unlinked from home's +d.cursors rank —
+  // only dead residue stays in the compile arena.
+  EXPECT_TRUE(h.vm.activeCursors().empty());
+  EXPECT_EQ(h.vm.choiceDepth(), 0U);
+  EXPECT_EQ(h.arena.outstandingMarks(), 0U);
+  h.run(*statement);
+  EXPECT_TRUE(h.produced(*statement));
+  EXPECT_EQ(h.core.render(statement->result), CellValue(std::int64_t{10}));
+  EXPECT_EQ(h.vm.choiceDepth(), 0U);
+  EXPECT_EQ(h.arena.outstandingMarks(), 0U);
+}
+
+TEST(VAgentCompilerTest, AStaticOperandThatProducesNoValueIsRefused) {
+  ScalarHarness h;
+  // 1 / 0 lowers fine but fails at eval: no value to fold in.
+  auto refused = h.compile("static (1 / 0)");
+  ASSERT_FALSE(refused);
+  EXPECT_EQ(refused.error().code, DiagnosticCode::InvalidDeclaration);
+  EXPECT_EQ(h.vm.choiceDepth(), 0U);
+  EXPECT_EQ(h.arena.outstandingMarks(), 0U);
+}
+
+TEST(VAgentCompilerTest, StaticEvaluationHonoursTheFuelBound) {
+  ScalarHarness h;
+  Compiler starved{h.core, h.vm, ScalarCompilerLimits{.staticFuel = 0}};
+  auto operand = Parser("static (1 + 1)").parseExpression();
+  ASSERT_TRUE(operand);
+  auto refused = starved.compileStatement(**operand);
+  ASSERT_FALSE(refused);
+  EXPECT_EQ(refused.error().code, DiagnosticCode::InvalidDeclaration);
+  // The same operand folds under the default budget.
+  auto folded = h.compile("static (1 + 1)");
+  ASSERT_TRUE(folded);
+  h.run(*folded);
+  EXPECT_EQ(h.core.render(folded->result), CellValue(std::int64_t{2}));
+}
+
+TEST(VAgentCompilerTest, ResidualCodeAndSpliceAreNamedCompileRefusals) {
+  ScalarHarness h;
+  auto code = h.compile(R"(code"1 + 2")");
+  ASSERT_FALSE(code);
+  EXPECT_EQ(code.error().code, DiagnosticCode::InvalidDeclaration);
+  auto splice = h.compile("splice x");
+  ASSERT_FALSE(splice);
+  EXPECT_EQ(splice.error().code, DiagnosticCode::InvalidDeclaration);
+}
+
+// ---- §5.3 cap$N capture bindings -----------------------------------------
+
+// A cap$N name never lexes — '$' is reserved — so expand-minted alias
+// expressions are hand-built, the same shape the binding table receives.
+std::unique_ptr<Expr> makeExpr(ExprKind kind, std::string text = {}) {
+  auto expr  = std::make_unique<Expr>();
+  expr->kind = kind;
+  expr->text = std::move(text);
+  return expr;
+}
+
+std::unique_ptr<Expr> capIdentifier(std::string alias) {
+  return makeExpr(ExprKind::Identifier, std::move(alias));
+}
+
+TEST(VAgentCompilerTest, CapAliasesBypassRenderValidationAndKeepIdentity) {
+  ScalarHarness h;
+  // A capture is unvalued at emit time — the cell fills per activation —
+  // so the alias skips the unvalued render check but keeps cell identity:
+  // what runs is a read of the capture cell, not a snapshot.
+  const auto capture = h.arena.makeCell();
+  CompilerBindings bindings{{"cap$0", {capture, Type{"Int", {}}}}};
+  auto sum = makeExpr(ExprKind::Binary, "+");
+  sum->children.push_back(capIdentifier("cap$0"));
+  sum->children.push_back(makeExpr(ExprKind::Integer, "1"));
+  auto statement = h.compiler.compileStatement(*sum, bindings);
+  ASSERT_TRUE(statement) << (statement ? ""
+                                       : formatDiagnostic(statement.error()));
+  ASSERT_TRUE(
+      h.core.writeValue(capture, 0, std::nullopt, CellValue(std::int64_t{41})));
+  h.run(*statement);
+  EXPECT_TRUE(h.produced(*statement));
+  EXPECT_EQ(h.core.render(statement->result), CellValue(std::int64_t{42}));
+}
+
+TEST(VAgentCompilerTest, CapAliasesResolveThroughCellIdentityNotSnapshots) {
+  ScalarHarness h;
+  const auto capture = h.arena.makeScalarCell(std::int64_t{1});
+  CompilerBindings bindings{{"cap$7", {capture, Type{"Int", {}}}}};
+  auto product = makeExpr(ExprKind::Binary, "*");
+  product->children.push_back(capIdentifier("cap$7"));
+  product->children.push_back(makeExpr(ExprKind::Integer, "3"));
+  auto statement = h.compiler.compileStatement(*product, bindings);
+  ASSERT_TRUE(statement);
+  const auto cursor = h.run(*statement);
+  EXPECT_EQ(h.core.render(statement->result), CellValue(std::int64_t{3}));
+  // Same statement, new capture value — the graph reads the cell again.
+  ASSERT_TRUE(
+      h.core.writeValue(capture, 0, std::nullopt, CellValue(std::int64_t{9})));
+  h.run(*statement, cursor);
+  EXPECT_EQ(h.core.render(statement->result), CellValue(std::int64_t{27}));
+}
+
+TEST(VAgentCompilerTest, CapAnchorsResolveOnlyOnStateSideCaptures) {
+  CellsHarness h;
+  const auto items  = h.core.findOrMintDimension("d.items");
+  const auto member = h.arena.makeCell("payload");
+  const auto child  = h.arena.makeCell("child");
+  ASSERT_TRUE(h.arena.link(member, items, zigzag::DimVector::POS, child));
+  const auto box = h.arena.makeScalarCell(static_cast<std::int64_t>(member));
+  // A frame-bound capture has no emission-time cell to name — the
+  // state-side bit is what an anchor requires. `$cap_0` is the anchor
+  // spelling of the `cap$0` env alias (vql's $var charset is [alnum_]).
+  CompilerBindings frame{{"cap_0", {box, Type{"Cell", {}}}}};
+  auto refused = h.compiler.compileStatement(
+      *makeExpr(ExprKind::Cells, "$cap_0/d.items"), frame);
+  ASSERT_FALSE(refused);
+  EXPECT_EQ(refused.error().code, DiagnosticCode::InvalidDeclaration);
+  // The same cell marked state-side anchors the traversal.
+  CompilerBindings stable{{"cap_0", {box, Type{"Cell", {}}, true}}};
+  auto statement = h.compiler.compileStatement(
+      *makeExpr(ExprKind::Cells, "$cap_0/d.items"), stable);
+  ASSERT_TRUE(statement) << (statement ? ""
+                                       : formatDiagnostic(statement.error()));
+  h.run(*statement);
+  EXPECT_TRUE(h.produced(*statement));
+  EXPECT_EQ(h.members(statement->result), std::vector<CellRef>{child});
+}
+
+} // namespace

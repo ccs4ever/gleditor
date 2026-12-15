@@ -11,6 +11,7 @@
 #include <ranges>
 
 #include "common/xanadu/zigzag/cell_views.hpp"
+#include <gleditor/stdlib_compat.hpp>
 
 namespace xanadu::enfilade {
 
@@ -44,6 +45,7 @@ ArrayCellEntry::fromCell(const zigzag::CellRef ref,
     break;
   case xanadu::ValueKind::OpHandle:
   case xanadu::ValueKind::ExternRef:
+  case xanadu::ValueKind::ForeignOpHandle:
   case xanadu::ValueKind::None:
     entry.numericValue = 0.0;
     break;
@@ -121,7 +123,8 @@ std::vector<ArrayCellEntry> rankEntries(const M &m, const zigzag::CellRef head,
                                         const zigzag::DimRef dim,
                                         const TextOf &textOf) {
   return zigzag::rank(m, head, dim) | std::views::take_while(holdsSlot(m)) |
-         std::views::enumerate | std::views::transform([&](const auto indexed) {
+         gleditor::compat::views::enumerate |
+         std::views::transform([&](const auto indexed) {
            const auto [index, cell] = indexed;
            return entryOf(m, cell, Coords{static_cast<std::int64_t>(index)},
                           textOf);
@@ -165,7 +168,7 @@ Arrayfilade Arrayfilade::fromMatrix(const zigzag::Manifold &m,
   const auto row = [&](const auto indexedRow) {
     const auto [r, rowHead] = indexedRow;
     return zigzag::rank(m, rowHead, colDim) | std::views::filter(holdsSlot(m)) |
-           std::views::enumerate |
+           gleditor::compat::views::enumerate |
            std::views::transform([&m, &textOf, r](const auto indexedCol) {
              const auto [c, cell] = indexedCol;
              return entryOf(m, cell,
@@ -174,7 +177,8 @@ Arrayfilade Arrayfilade::fromMatrix(const zigzag::Manifold &m,
                             textOf);
            });
   };
-  return fromEntries(zigzag::rank(m, origin, rowDim) | std::views::enumerate |
+  return fromEntries(zigzag::rank(m, origin, rowDim) |
+                         gleditor::compat::views::enumerate |
                          std::views::transform(row) | std::views::join |
                          std::ranges::to<std::vector>(),
                      2);

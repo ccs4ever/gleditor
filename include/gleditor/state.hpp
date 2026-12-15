@@ -16,8 +16,10 @@
 #include <vector>
 
 #include <gleditor/a11y/publisher.hpp>
+#include <gleditor/draw_budget.hpp>
 #include <gleditor/glyphcache/types.hpp>
 #include <gleditor/render/diagnostics.hpp>
+#include <gleditor/stdlib_compat.hpp>
 #include <gleditor/ui/focus_manager.hpp>
 #include <gleditor/ui/metrics.hpp>
 
@@ -30,8 +32,9 @@ struct AppState {
   std::string defaultFontName;
   // Theme snapshots can be replaced by live app configuration without
   // copying font descriptions on every frame.
-  std::atomic<std::shared_ptr<const gleditor::ui::Theme>> uiTheme{
+  gleditor::compat::atomic_shared_ptr<const gleditor::ui::Theme> uiTheme{
       std::make_shared<const gleditor::ui::Theme>()};
+  gleditor::compat::atomic_shared_ptr<const DocumentPalette> documentPalette{};
   std::atomic<float> contentScale{1.0F};
   std::atomic<float> uiScale{1.0F};
   std::atomic<float> fontScale{1.0F};
@@ -80,12 +83,14 @@ struct AppState {
   struct SyntheticInput {
     enum class Kind : std::uint8_t {
       KeyDown,
+      Modifiers,
       Motion,
       ButtonDown,
       ButtonUp,
       Wheel,
       Text,
-      FocusLost
+      FocusLost,
+      Resize
     };
     Kind kind{};
     int x{}; ///< Pointer events: window pixels, top-down.
@@ -102,14 +107,17 @@ struct AppState {
 
   struct AutomationStep {
     enum class Kind : std::uint8_t {
-      Pick,       ///< Report what is at a pixel.
-      Click,      ///< Place the caret at a pixel.
-      ClickLabel, ///< Click the unique actionable accessibility label.
+      Pick,               ///< Report what is at a pixel.
+      Click,              ///< Place the caret at a pixel.
+      ClickLabel,         ///< Click the unique actionable accessibility label.
+      AwaitAccessibility, ///< Await a unique accessible label and optional
+                          ///< value.
       Type,    ///< Insert text at the caret, or into whatever has the keyboard.
       Select,  ///< Select a byte range of the document the caret is in.
       Command, ///< Run a bound command by name.
       Press,   ///< A key a modal takes: tab, enter, escape and friends.
       Capture, ///< Write the frame drawn for this point in the script.
+      CaptureLive, ///< Timed diagnostic capture without waiting for motion.
       DumpAccessibility, ///< Print the accessibility tree at this point.
       Input,             ///< Make one input event; see SyntheticInput.
       Wait,              ///< Let asynchronous work progress without input.
@@ -121,6 +129,8 @@ struct AppState {
     std::uint32_t to{};
     /// Type: UTF-8 to insert. Command: name. Capture: PPM path.
     std::string text;
+    std::optional<std::string>
+        expectedValue;        ///< AwaitAccessibility: exact value.
     gleditor::Key key{};      ///< Press: which key.
     gleditor::KeyMods mods{}; ///< Press: held with it.
     /// Type: decorations named by a "[comma,separated,names]" prefix on
@@ -203,21 +213,33 @@ struct AppState {
   std::atomic<std::chrono::duration<float>> frameTimeDelta;
   std::atomic_int mouseX;
   std::atomic_int mouseY;
-  /// Most recent press anchor for application commands; not a pending pick.
-  std::atomic_int clickX{-1}, clickY{-1};
+  /// A coordinate pair copied under pointerPickMutex, when a press has
+  /// occurred.
+  struct PointerPosition {
+    int x{}, y{};
+    bool operator==(const PointerPosition &) const = default;
+  };
   struct PendingPointerPick {
     int x{}, y{};
     std::uint8_t button{1};
     gleditor::ui::PointerPickTarget origin;
   };
   // A position and its originating opening must be transferred together.
-  std::mutex pointerPickMutex;
+  mutable std::mutex pointerPickMutex;
+  std::optional<PointerPosition> lastClickPosition_;
   std::optional<PendingPointerPick> pendingClick, pendingDrag;
+  void recordClickPosition(const int x, const int y) {
+    const std::scoped_lock lock(pointerPickMutex);
+    lastClickPosition_ = PointerPosition{x, y};
+  }
+  [[nodiscard]] std::optional<PointerPosition> lastClickPosition() const {
+    const std::scoped_lock lock(pointerPickMutex);
+    return lastClickPosition_;
+  }
   void queuePointerPick(PendingPointerPick pick, bool drag = false) {
     const std::scoped_lock lock(pointerPickMutex);
     if (!drag) {
-      clickX = pick.x;
-      clickY = pick.y;
+      lastClickPosition_ = PointerPosition{pick.x, pick.y};
     }
     (drag ? pendingDrag : pendingClick) = std::move(pick);
   }

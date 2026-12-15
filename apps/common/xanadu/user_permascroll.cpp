@@ -28,7 +28,6 @@ inline constexpr std::string_view kMasterFingerprint = "master_fingerprint";
 inline constexpr std::string_view kDevicePublicKey   = "device_public_key";
 inline constexpr std::string_view kDeviceName        = "device_name";
 inline constexpr std::string_view kIssuedTimestamp   = "issued_timestamp";
-inline constexpr std::string_view kGpgSignature      = "gpg_signature";
 inline constexpr std::string_view kCertificateB64    = "certificate_b64";
 
 std::filesystem::path resolveDefaultStorageDir(std::string_view subDir) {
@@ -109,7 +108,7 @@ std::optional<Scroll> permascrollState(UserPermascroll::Config &config,
         throw PermascrollStateUnreadable(
             "permascroll state format 1: invalid key pair");
       const std::string storedDev = device->asString();
-      const bool devMatch = (storedDev == config.deviceId) ||
+      const bool devMatch         = (storedDev == config.deviceId) ||
                             (config.deviceId.empty() && storedDev == "main");
       if (master->asString() != config.masterIdentity.toString() || !devMatch ||
           (!config.deviceKeys.publicKey.isZero() &&
@@ -122,8 +121,8 @@ std::optional<Scroll> permascrollState(UserPermascroll::Config &config,
                              ? "permascroll"
                              : "permascroll/" + config.deviceId;
       if (!state || state->opsAlreadySealed != 0 ||
-          !state->opsSegments.empty() ||
-          state->scroll.publisher != keys.publicKey ||
+          !state->opsSegments.empty() || !state->scroll.publisher ||
+          *state->scroll.publisher != keys.publicKey ||
           state->scroll.salt != salt)
         throw PermascrollStateUnreadable(
             "permascroll state format 1: invalid scroll");
@@ -250,20 +249,6 @@ bool DeviceDelegation::verify(const identity::PubKey32 &masterPubKey,
   return res.has_value();
 }
 
-bool DeviceDelegation::verify(
-    const std::string_view masterPublicKeyArmored) const {
-  if (!masterFingerprint.isValid() || devicePublicKey.isZero() ||
-      certificate.empty()) {
-    return false;
-  }
-  auto pkOpt = identity::StandardCryptoEngine::publicKeyFromAnyFormat(
-      masterPublicKeyArmored);
-  if (pkOpt) {
-    return verify(*pkOpt, issuedTimestamp);
-  }
-  return false;
-}
-
 std::string DeviceDelegation::toTsv() const {
   std::string out;
   common::tsv::write(out, kMasterFingerprint, masterFingerprint.toString());
@@ -274,9 +259,6 @@ std::string DeviceDelegation::toTsv() const {
     common::tsv::write(
         out, kCertificateB64,
         identity::StandardCryptoEngine::certificateToBase64Der(certificate));
-  }
-  if (!gpgSignatureArmored.empty()) {
-    common::tsv::write(out, kGpgSignature, gpgSignatureArmored);
   }
   return out;
 }
@@ -319,8 +301,6 @@ DeviceDelegation::fromTsv(const std::string_view tsv) {
         return std::nullopt;
       }
       cert.certificate = std::move(*certRes);
-    } else if (entry.key == kGpgSignature) {
-      cert.gpgSignatureArmored = entry.value;
     }
   }
 
@@ -428,6 +408,16 @@ PrimediaSpan UserPermascroll::append(const std::string_view text) {
   return spool_.append(text);
 }
 
+PrimediaSpan UserPermascroll::appendChecked(
+    const std::string_view text,
+    const gleditor::cpp26::function_ref<void(PrimediaSpan)> preflight) {
+  std::scoped_lock lock(appendMutex_);
+  const PrimediaSpan candidate{
+      .scroll = localScroll, .start = spool_.size(), .length = text.size()};
+  preflight(candidate);
+  return spool_.append(text);
+}
+
 // -- the lock-free read path --------------------------------------------------
 //
 // These four take no lock, which is what they always claimed to do and for two
@@ -486,15 +476,25 @@ Scroll UserPermascroll::currentScroll() const {
 
 std::string UserPermascroll::globalScrollKey() const {
   std::scoped_lock lock(appendMutex_);
-  return scrollKey(currentScroll_);
+  const auto key = scrollKey(currentScroll_);
+  if (!key) {
+    throw std::logic_error(
+        "active user permascroll must have a publisher identity");
+  }
+  return *key;
 }
 
 std::optional<ScrollSegment> UserPermascroll::sealIncremental(
     const std::filesystem::path &outputDir, const SignedProvenance &provenance,
-    const std::vector<PublishedHoleRecord> &holes) {
+    const std::vector<PublishedHoleRecord> &holes,
+    const std::optional<std::uint64_t> expectedEnd) {
   std::scoped_lock lock(appendMutex_);
 
   const auto allBytes = spool_.bytes();
+  if (expectedEnd && allBytes.size() != *expectedEnd) {
+    throw std::runtime_error(
+        "permascroll changed while its seal was being signed");
+  }
   if (allBytes.size() <= sealedBytes_) {
     return std::nullopt; // Nothing new to seal
   }
@@ -586,7 +586,11 @@ UserPermascroll::registerSubscroll(std::string_view deviceId,
     const auto targetPath = deviceActivePrimediaPath(deviceId);
     std::error_code ec;
     std::filesystem::create_directories(targetPath.parent_path(), ec);
-    if (!std::filesystem::equivalent(primediaPath, targetPath, ec)) {
+    std::filesystem::create_directories(targetPath.parent_path() / "segments",
+                                        ec);
+    if (!std::filesystem::exists(targetPath, ec) ||
+        !std::filesystem::equivalent(primediaPath, targetPath, ec)) {
+      ec.clear();
       std::filesystem::copy_file(
           primediaPath, targetPath,
           std::filesystem::copy_options::overwrite_existing, ec);
@@ -613,10 +617,13 @@ Scroll UserPermascroll::ingestSubscroll(std::string_view deviceId,
     const auto targetPath = deviceActivePrimediaPath(deviceId);
     std::error_code ec;
     std::filesystem::create_directories(targetPath.parent_path(), ec);
+    std::filesystem::create_directories(targetPath.parent_path() / "segments",
+                                        ec);
     std::ofstream out(targetPath, std::ios::binary | std::ios::trunc);
     if (out && !data.empty()) {
       out.write(reinterpret_cast<const char *>(data.data()),
                 static_cast<std::streamsize>(data.size()));
+      out.flush();
     }
   }
 

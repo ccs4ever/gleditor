@@ -3,8 +3,7 @@
  * @brief VQL Query Runner and Interactive REPL (vquery).
  *
  * Executes VQL queries against single or multiple xanadoc / slice stores.
- * Supports on-the-fly execution via direct fast-path evaluator (VQLEngine) or
- * by compiling to Vortex bytecode (VQLCompiler) and executing in VortexVM.
+ * Compiles queries to Vortex bytecode and executes them in VortexVM.
  * Features in-place store modification, designated output store
  * creation/update, and ASCII art visualization for terminal debugging.
  */
@@ -13,6 +12,7 @@
 #include <fstream>
 #include <iostream>
 #include <memory>
+#include <optional>
 #include <ranges>
 #include <sstream>
 #include <string>
@@ -21,18 +21,23 @@
 #include <utility>
 #include <vector>
 
+#include "common/xanadu/evidence/evidence_controller.hpp"
 #include "common/xanadu/multi_store.hpp"
 #include "common/xanadu/result_slice.hpp"
 #include "common/xanadu/scalar.hpp"
 #include "common/xanadu/store.hpp"
 #include "common/xanadu/store_stream.hpp"
 #include "common/xanadu/user_permascroll.hpp"
+#include "common/xanadu/vortex/mesh_cli.hpp"
 #include "common/xanadu/vortex/vortex_core.hpp"
 #include "common/xanadu/vortex/vortex_vm.hpp"
 #include "common/xanadu/vql/ascii_visualizer.hpp"
 #include "common/xanadu/vql/compiler.hpp"
+#include "common/xanadu/vql/execution.hpp"
 #include "common/xanadu/vql/parser.hpp"
 #include "common/xanadu/vql/vql_engine.hpp"
+#include "common/xanadu/zigzag/lens_repl.hpp"
+#include "protected_credential_prompt.hpp"
 
 namespace {
 
@@ -53,18 +58,20 @@ resultRows(const xanadu::MultiStoreCoordinator &coordinator,
   rows.reserve(results.size());
   for (const auto cell : results) {
     const auto value = coordinator.core().render(cell);
+    if (!value) continue;
     std::string rendered;
-    if (const auto *number = std::get_if<double>(&value)) {
+    if (const auto *number = std::get_if<double>(&*value)) {
       rendered = xanadu::scalarValue(*number).text;
-    } else if (const auto *integer = std::get_if<std::int64_t>(&value)) {
+    } else if (const auto *integer = std::get_if<std::int64_t>(&*value)) {
       rendered = xanadu::scalarValue(*integer).text;
-    } else if (const auto *truth = std::get_if<bool>(&value)) {
+    } else if (const auto *truth = std::get_if<bool>(&*value)) {
       rendered = xanadu::scalarValue(*truth).text;
     } else {
-      rendered = std::get<std::string>(value);
+      rendered = std::get<std::string>(*value);
     }
     std::string source;
-    if (const auto foreign = coordinator.arena().resolveForeign(cell)) {
+    if (const auto foreign = coordinator.arena().resolveSourceCell(
+            coordinator.derefCloneMaster(cell).value_or(cell))) {
       for (const auto &info : coordinator.stores()) {
         if (info.store.get() == foreign->first) {
           const auto identity = info.path == transientPath
@@ -80,9 +87,8 @@ resultRows(const xanadu::MultiStoreCoordinator &coordinator,
       // says where it came from along d.source.
       if (const auto sourceDim = coordinator.core().findDimension("d.source")) {
         const auto &arena = coordinator.arena();
-        if (const auto origin = arena.linked(cell, *sourceDim);
-            zigzag::noCell != origin) {
-          source = arena.textOf(origin);
+        if (const auto origin = arena.linked(cell, *sourceDim)) {
+          source = arena.textOf(*origin);
         }
       }
     }
@@ -111,13 +117,20 @@ void printHelpREPL() {
       << "  :dims [dims]          Inspect or set active viewing "
          "dimensions (e.g. d.1,d.2,d.3)\n"
       << "  :ascii                Toggle ASCII art output mode\n"
-      << "  :engine <dir|vortex>  Switch execution engine (direct or "
-         "vortex)\n"
+      << "  :engine vortex        Select the Vortex VM execution engine\n"
       << "  :store <label> <path> Load additional xanadoc/slice store\n"
       << "  :stores               List currently loaded stores\n"
       << "  :save <path>          Save the last query rows as a result slice\n"
+      << zigzag::LensRepl::helpText
       << "  :ast <query>          Print AST dump for query\n"
       << "  :asm <query>          Print compiled bytecode for query\n"
+      << "  :evidence [command]   Private evidence case (use :evidence help)\n"
+      << "  :evidence mail-credential \"NAME\" LIFETIME_MS  Bind IMAP "
+         "credentials privately\n"
+      << "  :evidence mail-submit-credential \"INTENT_ID\" LIFETIME_MS  Bind "
+         "SMTP credentials privately\n"
+      << "  :evidence irc-credential \"NAME\" LIFETIME_MS  Bind IRC SASL "
+         "credentials privately\n"
       << "  :help                 Show this help message\n"
       << "  :quit / :exit         Exit REPL\n";
 }
@@ -213,6 +226,9 @@ std::vector<std::string> reorderArgs(int argc, char *argv[]) {
 // rather than be swallowed into a generic error message.
 // NOLINTNEXTLINE(bugprone-exception-escape)
 int main(int argc, char *argv[]) {
+  if (const auto mesh = zigzag::vortex::mesh::runMeshCommand(
+          zigzag::vortex::mesh::Frontend::Vquery, argc, argv))
+    return *mesh;
   argparse::ArgumentParser program("vquery", "1.0.0");
 
   program.add_argument("-e", "--eval")
@@ -228,16 +244,18 @@ int main(int argc, char *argv[]) {
           "Path to result store (created if non-existent, updated if existing)")
       .default_value(std::string(""));
 
+  program.add_argument("--lens")
+      .help("Open a lens URI (path, dir:, git:, sql:, cfg:, log:, journal:, "
+            "union:, meta:<label>) and print its projected tree")
+      .default_value(std::string{});
   program.add_argument("--in-place")
       .help("Modify the primary input store in-place")
       .default_value(false)
       .implicit_value(true);
 
   program.add_argument("--engine")
-      .help(
-          "Execution engine: 'direct' (fast-path C++) or 'vortex' (compile to "
-          "bytecode and run in VM)")
-      .default_value(std::string("direct"));
+      .help("Execution engine: 'vortex' (compile to bytecode and run in VM)")
+      .default_value(std::string("vortex"));
 
   program.add_argument("--format")
       .help("Output format: 'text', 'ascii', 'view'/'grid', 'cells', 'table'")
@@ -323,8 +341,13 @@ int main(int argc, char *argv[]) {
   std::vector<std::string> viewDimNames = parseDimensionNames(dimsOpt);
 
   auto engineMode = program.get<std::string>("--engine");
-  bool dumpAst    = program.get<bool>("--dump-ast");
-  bool dumpAsm    = program.get<bool>("--dump-asm");
+  if (engineMode != "vortex") {
+    std::cerr << "Unsupported execution engine '" << engineMode
+              << "'; VQL runs through the Vortex VM\n";
+    return 2;
+  }
+  bool dumpAst = program.get<bool>("--dump-ast");
+  bool dumpAsm = program.get<bool>("--dump-asm");
 
   std::vector<std::string> storePaths;
   if (program.present<std::vector<std::string>>("stores")) {
@@ -353,23 +376,15 @@ int main(int argc, char *argv[]) {
       return 1;
     }
     permaConfig.storageDir = permaDir;
-  } else if (!storePaths.empty()) {
-    std::filesystem::path p(storePaths[0]);
-    if (std::filesystem::exists(p / "permascroll")) {
-      permaConfig.storageDir = p / "permascroll";
-    } else if (p.has_parent_path() &&
-               std::filesystem::exists(p.parent_path() / "permascroll")) {
-      permaConfig.storageDir = p.parent_path() / "permascroll";
-    } else if (p.has_parent_path() && p.parent_path().has_parent_path() &&
-               std::filesystem::exists(p.parent_path().parent_path() /
-                                       "permascroll")) {
-      permaConfig.storageDir = p.parent_path().parent_path() / "permascroll";
-    }
   }
 
   const auto permaSource = permaConfig.storageDir;
+  // Native stores address the registered author scroll; nearby directories
+  // can be registry containers or belong to another author.
   auto permascroll =
-      std::make_shared<xanadu::UserPermascroll>(std::move(permaConfig));
+      permaConfig.storageDir.empty()
+          ? xanadu::PermascrollRegistry::instance().defaultUser()
+          : std::make_shared<xanadu::UserPermascroll>(std::move(permaConfig));
   // A store holds no text of its own; read against a permascroll that is
   // not the one it was written against, every answer comes back blank. Say
   // so rather than print nothing.
@@ -400,6 +415,40 @@ int main(int argc, char *argv[]) {
     }
   }
 
+  // meta:<label> binds the coordinator's matching store -- or its
+  // primary when the label is empty -- as a frozen fold for MetaLens.
+  const zigzag::LensRepl::MetaSource lensMeta =
+      [&coordinator](std::string_view label)
+      -> std::expected<std::pair<zigzag::Manifold, const xanadu::SpanReader *>,
+                       std::string> {
+    const auto info = label.empty() ? coordinator.primaryStore()
+                                    : coordinator.findStore(label);
+    if (!info || info->store == nullptr) {
+      return std::unexpected("no store named '" + std::string{label} + "'");
+    }
+    const auto &store = info->store;
+    return std::pair{store->rebuildManifold(store->primaryCurrentVersion()),
+                     store.get()};
+  };
+  // The coordinator's core, not an internal fold: lens cells land in the
+  // same arena VQL queries, so ':lens' projects directly into the query
+  // space.
+  zigzag::LensRepl lensRepl(coordinator.core());
+
+  // --lens is the programmatic surface: print the projection and exit.
+  {
+    const auto lensUri = program.get<std::string>("--lens");
+    if (!lensUri.empty()) {
+      if (lensUri.starts_with("meta:")) {
+        std::ostringstream buf;
+        lensRepl.run(":lens " + lensUri, buf, lensMeta);
+        std::cout << buf.str();
+        return buf.str().contains(" cells,") ? 0 : 1;
+      }
+      return zigzag::runLensRaster(lensUri, std::cout);
+    }
+  }
+
   // Obtain query text
   auto queryText = program.get<std::string>("--eval");
   auto queryFile = program.get<std::string>("--file");
@@ -416,6 +465,7 @@ int main(int argc, char *argv[]) {
 
   // What the last query found: what -o and :save write.
   std::vector<zigzag::CellRef> lastResults;
+  xanadu::vql::VQLEngine engine(coordinator);
   // Query Execution Helper
   bool hasResults = false;
   auto runQuery   = [&](std::string_view qStr) -> bool {
@@ -433,63 +483,20 @@ int main(int argc, char *argv[]) {
       std::cout << xanadu::vql::AsciiVisualizer::renderAST(ast) << "\n";
     }
 
-    std::vector<zigzag::CellRef> results;
-
-    if (engineMode == "vortex") {
-      // Compile on-the-fly and execute in VortexVM
-      zigzag::vortex::VortexVM vm(coordinator.core());
-      xanadu::vql::VQLCompiler compiler(coordinator.core(), vm);
-
-      xanadu::vql::CompilationOptions opts;
-      opts.targetLibrary = false;
-      auto compRes       = compiler.compile(ast, opts);
-
-      if (!compRes.success) {
-        std::cerr << "Compilation failed: " << compRes.errorMessage << "\n";
-        return false;
-      }
-
-      if (dumpAsm) {
-        std::cout << compRes.disassembly << "\n";
-      }
-
-      // Execute in VM
-      auto cursors = vm.activeCursors();
-      if (!cursors.empty()) {
-        auto execRes = vm.run(cursors.front(), 100000);
-        if (!execRes.success && execRes.errorMessage != "Halted" &&
-            execRes.errorMessage != "Finished") {
-          std::cerr << "VortexVM execution failed: " << execRes.errorMessage
-                    << "\n";
-          return false;
-        }
-      }
-
-      // Collect outputs along cursor or results
-      zigzag::CellRef haltOp = zigzag::noCell;
-      for (unsigned int &generatedOpcode :
-           std::views::reverse(compRes.generatedOpcodes)) {
-        auto k = vm.getOpcodeKind(generatedOpcode);
-        if (k && *k == zigzag::vortex::OpcodeKind::Halt) {
-          haltOp = generatedOpcode;
-          break;
-        }
-      }
-      if (haltOp != zigzag::noCell) {
-        results = coordinator.core().inputsOf(haltOp);
-      } else if (!compRes.generatedOpcodes.empty()) {
-        results.push_back(compRes.generatedOpcodes.front());
-      }
-    } else {
-      // Direct fast-path execution
-      xanadu::vql::VQLEngine engine(coordinator);
-      try {
-        results = engine.execute(ast);
-      } catch (const std::runtime_error &err) {
-        std::cerr << "Error: " << err.what() << "\n";
-        return false;
-      }
+    if (const auto root = lensRepl.root()) engine.setVariable("lens", *root);
+    zigzag::vortex::VortexVM vm(coordinator.core());
+    xanadu::vql::QueryExecutionOptions executionOptions;
+    executionOptions.mode = xanadu::vql::QueryExecutionMode::Vortex;
+    xanadu::vql::QueryExecutor executor(engine, vm, executionOptions);
+    const auto execution = executor.execute(ast);
+    if (dumpAsm &&
+        executionOptions.mode == xanadu::vql::QueryExecutionMode::Vortex)
+      std::cout << executor.disassembly() << "\n";
+    if (!execution) {
+      std::cerr << "Query failed: " << execution.error().message << "\n";
+      return false;
     }
+    const auto &results = *execution;
 
     lastResults = results;
     hasResults  = true;
@@ -519,15 +526,16 @@ int main(int argc, char *argv[]) {
     } else {
       // Text output
       for (zigzag::CellRef c : results) {
-        auto val = coordinator.core().render(c);
-        if (std::holds_alternative<std::string>(val)) {
-          std::cout << std::get<std::string>(val) << "\n";
-        } else if (std::holds_alternative<double>(val)) {
-          std::cout << std::get<double>(val) << "\n";
-        } else if (std::holds_alternative<std::int64_t>(val)) {
-          std::cout << std::get<std::int64_t>(val) << "\n";
-        } else if (std::holds_alternative<bool>(val)) {
-          std::cout << (std::get<bool>(val) ? "true" : "false") << "\n";
+        const auto val = coordinator.core().render(c);
+        if (!val) continue;
+        if (std::holds_alternative<std::string>(*val)) {
+          std::cout << std::get<std::string>(*val) << "\n";
+        } else if (std::holds_alternative<double>(*val)) {
+          std::cout << std::get<double>(*val) << "\n";
+        } else if (std::holds_alternative<std::int64_t>(*val)) {
+          std::cout << std::get<std::int64_t>(*val) << "\n";
+        } else if (std::holds_alternative<bool>(*val)) {
+          std::cout << (std::get<bool>(*val) ? "true" : "false") << "\n";
         }
       }
     }
@@ -606,6 +614,7 @@ int main(int argc, char *argv[]) {
   }
 
   // Interactive REPL Mode
+  xanadu::evidence::EvidenceController evidence(permascroll);
   std::cout << "VQL Interactive REPL (vquery v1.0.0)\n"
             << "Type queries or :help for commands. Press Ctrl+D to exit.\n";
 
@@ -624,6 +633,13 @@ int main(int argc, char *argv[]) {
     }
     if (line == ":help") {
       printHelpREPL();
+    } else if (vquery::isMailCredentialCommand(line)) {
+      vquery::handleMailCredentialCommand(evidence, line, std::cout, std::cerr);
+    } else if (line == ":evidence" || line.starts_with(":evidence ")) {
+      const bool success = evidence.execute(line);
+      const auto state   = evidence.snapshot();
+      std::cout << (success ? "" : "Evidence error: ") << state.status << "\n";
+      for (const auto &detail : state.details) std::cout << detail << "\n";
     } else if (line == ":ascii") {
       format = (format == "ascii") ? "text" : "ascii";
       std::cout << "Output mode set to: " << format << "\n";
@@ -665,12 +681,17 @@ int main(int argc, char *argv[]) {
       std::istringstream iss(line);
       std::string cmd, eng;
       iss >> cmd >> eng;
-      if (eng == "direct" || eng == "vortex") {
+      if (eng == "vortex") {
         engineMode = eng;
         std::cout << "Engine set to: " << engineMode << "\n";
+      } else if (eng == "direct") {
+        std::cout << "Unsupported execution engine 'direct'; VQL runs through "
+                     "the Vortex VM\n";
       } else {
-        std::cout << "Unknown engine. Use :engine direct or :engine vortex\n";
+        std::cout << "Unknown engine. Use :engine vortex\n";
       }
+    } else if (zigzag::LensRepl::handles(line)) {
+      lensRepl.run(line, std::cout, lensMeta);
     } else if (line == ":stores") {
       std::cout << "Registered stores on ##/d.stores rank:\n";
       for (const auto &s : coordinator.stores()) {

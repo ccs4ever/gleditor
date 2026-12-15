@@ -123,7 +123,25 @@ inline constexpr std::string_view kDimSchemas        = "d.schemas";
 inline constexpr std::string_view kDimAlternates     = "d.alternates";
 inline constexpr std::string_view kDimDefault        = "d.default";
 
+namespace palette {
+// WCAG AAA OkLCH Palette constants
+inline constexpr std::uint32_t kIdentityGold   = 0xE5C07BFFU;
+inline constexpr std::uint32_t kCelestialCyan  = 0x38BDF8FFU;
+inline constexpr std::uint32_t kAmethystPurple = 0xC084FCFFU;
+inline constexpr std::uint32_t kEmeraldMint    = 0x34D399FFU;
+inline constexpr std::uint32_t kCoralCrimson   = 0xFB7185FFU;
+} // namespace palette
+
 namespace settings {
+// WCAG AAA OkLCH Palette Tokens
+inline constexpr std::string_view kPaletteIdentityGold = "palette.identityGold";
+inline constexpr std::string_view kPaletteCelestialCyan =
+    "palette.celestialCyan";
+inline constexpr std::string_view kPaletteAmethystPurple =
+    "palette.amethystPurple";
+inline constexpr std::string_view kPaletteEmeraldMint  = "palette.emeraldMint";
+inline constexpr std::string_view kPaletteCoralCrimson = "palette.coralCrimson";
+
 inline constexpr std::string_view kUiScale           = "ui.scale";
 inline constexpr std::string_view kUiFontScale       = "ui.fontScale";
 inline constexpr std::string_view kUiSafeMarginShare = "ui.safeMarginShare";
@@ -238,6 +256,38 @@ inline constexpr std::string_view kAutoSaveSeconds = "autoSaveSeconds";
 inline constexpr std::string_view kPublicationPollSeconds =
     "publicationPollSeconds";
 inline constexpr std::string_view kThemeBackground = "theme.background";
+inline constexpr std::string_view kPagePaperColour = "page.paperColour";
+inline constexpr std::string_view kPageInkColour   = "page.inkColour";
+inline constexpr std::string_view kVortexWorkerThreads =
+    "vortex.worker_threads";
+inline constexpr std::string_view kVortexParallelThreshold =
+    "vortex.parallel_threshold";
+inline constexpr std::string_view kVortexOrParallelSearch =
+    "vortex.or_parallel_search";
+inline constexpr std::string_view kVortexLogicMaxCycles =
+    "vortex.logic_max_cycles";
+inline constexpr std::int64_t kVortexLogicMaxCyclesDefault = 10'000'000;
+
+// Vagent actor-executor policy (design/vagent-actor-executor.md §4.1/§4.2)
+inline constexpr std::string_view kVagentReadyPerMessage =
+    "vagent.ready_per_message";
+inline constexpr std::string_view kVagentJournalSize = "vagent.journal_size";
+inline constexpr std::string_view kVagentConditionTurnFuel =
+    "vagent.condition_turn_fuel";
+inline constexpr std::string_view kVagentMaxIntentions =
+    "vagent.max_intentions";
+inline constexpr std::string_view kVagentMaxTimers  = "vagent.max_timers";
+inline constexpr std::string_view kVagentMaxPending = "vagent.max_pending";
+inline constexpr std::string_view kVagentMaxHostDeliveries =
+    "vagent.max_host_deliveries";
+inline constexpr std::string_view kVagentMaxClausesPerPredicate =
+    "vagent.max_clauses_per_predicate";
+inline constexpr std::string_view kVagentMaxClausesPerGoal =
+    "vagent.max_clauses_per_goal";
+inline constexpr std::string_view kVagentReclaimDeadline =
+    "vagent.reclaim_deadline";
+inline constexpr std::string_view kVagentMaxLiveCells = "vagent.max_live_cells";
+inline constexpr std::string_view kVagentCompactEvery = "vagent.compact_every";
 
 // UI
 inline constexpr std::string_view kTabBarVisible       = "tabBarVisible";
@@ -307,6 +357,14 @@ inline constexpr std::string_view kQuotationModalMaxWidthShare =
     "quotationModal.maxWidthShare";
 inline constexpr std::string_view kQuotationModalMaxHeightShare =
     "quotationModal.maxHeightShare";
+inline constexpr std::string_view kEvidenceModalWidthPx =
+    "evidenceModal.widthPx";
+inline constexpr std::string_view kEvidenceModalHeightPx =
+    "evidenceModal.heightPx";
+inline constexpr std::string_view kEvidenceModalMaxWidthShare =
+    "evidenceModal.maxWidthShare";
+inline constexpr std::string_view kEvidenceModalMaxHeightShare =
+    "evidenceModal.maxHeightShare";
 inline constexpr std::string_view kTelescopeModalWidthPx =
     "telescopeModal.widthPx";
 inline constexpr std::string_view kTelescopeModalHeightPx =
@@ -351,92 +409,104 @@ inline constexpr std::string_view kLinkPanelMutedColour =
     "linkPanel.mutedColour";
 inline constexpr std::string_view kLinkPanelButtonColour =
     "linkPanel.buttonColour";
-inline constexpr std::string_view kLinkPanelChosenHighlightColour =
-    "linkPanel.chosenHighlightColour";
-inline constexpr std::string_view kLinkPanelMemberHighlightColour =
-    "linkPanel.memberHighlightColour";
+inline constexpr std::string_view kLinkPanelChosenEdgeWidthPx =
+    "linkPanel.chosenEdgeWidthPx";
+inline constexpr std::string_view kLinkPanelMemberEdgeWidthPx =
+    "linkPanel.memberEdgeWidthPx";
 
-// Keymap - Xudu Core Actions (Sovereign Vortex Function Calls)
-inline constexpr std::string_view kKeymapQuit        = "std:xudu/quit";
-inline constexpr std::string_view kKeymapSave        = "std:xudu/save";
-inline constexpr std::string_view kKeymapClose       = "std:xudu/close";
-inline constexpr std::string_view kKeymapNextDoc     = "std:xudu/next_doc";
-inline constexpr std::string_view kKeymapPrevDoc     = "std:xudu/prev_doc";
-inline constexpr std::string_view kKeymapDoc1        = "std:xudu/doc_1";
-inline constexpr std::string_view kKeymapDoc2        = "std:xudu/doc_2";
-inline constexpr std::string_view kKeymapDoc3        = "std:xudu/doc_3";
-inline constexpr std::string_view kKeymapDoc4        = "std:xudu/doc_4";
-inline constexpr std::string_view kKeymapDoc5        = "std:xudu/doc_5";
-inline constexpr std::string_view kKeymapDoc6        = "std:xudu/doc_6";
-inline constexpr std::string_view kKeymapDoc7        = "std:xudu/doc_7";
-inline constexpr std::string_view kKeymapDoc8        = "std:xudu/doc_8";
-inline constexpr std::string_view kKeymapDoc9        = "std:xudu/doc_9";
-inline constexpr std::string_view kKeymapBack        = "std:xudu/back";
-inline constexpr std::string_view kKeymapNewDoc      = "std:xudu/new_doc";
-inline constexpr std::string_view kKeymapForward     = "std:xudu/forward";
-inline constexpr std::string_view kKeymapOpenDoc     = "std:xudu/open_doc";
-inline constexpr std::string_view kKeymapOnionSkin   = "std:xudu/onion_skin";
-inline constexpr std::string_view kKeymapPouchToggle = "std:xudu/pouch_toggle";
+// Keymap - Xuzz Core Actions (Sovereign Vortex Function Calls)
+inline constexpr std::string_view kKeymapQuit        = "std:xuzz/quit";
+inline constexpr std::string_view kKeymapSave        = "std:xuzz/save";
+inline constexpr std::string_view kKeymapClose       = "std:xuzz/close";
+inline constexpr std::string_view kKeymapNextDoc     = "std:xuzz/next_doc";
+inline constexpr std::string_view kKeymapPrevDoc     = "std:xuzz/prev_doc";
+inline constexpr std::string_view kKeymapDoc1        = "std:xuzz/doc_1";
+inline constexpr std::string_view kKeymapDoc2        = "std:xuzz/doc_2";
+inline constexpr std::string_view kKeymapDoc3        = "std:xuzz/doc_3";
+inline constexpr std::string_view kKeymapDoc4        = "std:xuzz/doc_4";
+inline constexpr std::string_view kKeymapDoc5        = "std:xuzz/doc_5";
+inline constexpr std::string_view kKeymapDoc6        = "std:xuzz/doc_6";
+inline constexpr std::string_view kKeymapDoc7        = "std:xuzz/doc_7";
+inline constexpr std::string_view kKeymapDoc8        = "std:xuzz/doc_8";
+inline constexpr std::string_view kKeymapDoc9        = "std:xuzz/doc_9";
+inline constexpr std::string_view kKeymapBack        = "std:xuzz/back";
+inline constexpr std::string_view kKeymapNewDoc      = "std:xuzz/new_doc";
+inline constexpr std::string_view kKeymapForward     = "std:xuzz/forward";
+inline constexpr std::string_view kKeymapOpenDoc     = "std:xuzz/open_doc";
+inline constexpr std::string_view kKeymapOnionSkin   = "std:xuzz/onion_skin";
+inline constexpr std::string_view kKeymapPouchToggle = "std:xuzz/pouch_toggle";
 inline constexpr std::string_view kKeymapPouchToggleF2 =
-    "std:xudu/pouch_toggle_f2";
+    "std:xuzz/pouch_toggle_f2";
 inline constexpr std::string_view kKeymapTelescopeToggle =
-    "std:xudu/telescope_toggle";
+    "std:xuzz/telescope_toggle";
 inline constexpr std::string_view kKeymapTelescopeToggleF3 =
-    "std:xudu/telescope_toggle_f3";
+    "std:xuzz/telescope_toggle_f3";
+inline constexpr std::string_view kKeymapEvidenceCase =
+    "std:xuzz/evidence_case_toggle";
 inline constexpr std::string_view kKeymapTensionPhysicsToggle =
-    "std:xudu/tension_physics_toggle";
+    "std:xuzz/tension_physics_toggle";
 inline constexpr std::string_view kKeymapUnlockTranscopyrightF5 =
-    "std:xudu/unlock_transcopyright_f5";
+    "std:xuzz/unlock_transcopyright_f5";
 inline constexpr std::string_view kKeymapUnlockTranscopyrightCtrlU =
-    "std:xudu/unlock_transcopyright_ctrl_u";
+    "std:xuzz/unlock_transcopyright_ctrl_u";
 inline constexpr std::string_view kKeymapScrubForward =
-    "std:xudu/scrub_forward";
+    "std:xuzz/scrub_forward";
 inline constexpr std::string_view kKeymapScrubBackward =
-    "std:xudu/scrub_backward";
-inline constexpr std::string_view kKeymapTransclude = "std:xudu/transclude";
-inline constexpr std::string_view kKeymapXanalink   = "std:xudu/xanalink";
+    "std:xuzz/scrub_backward";
+inline constexpr std::string_view kKeymapTransclude = "std:xuzz/transclude";
+inline constexpr std::string_view kKeymapXanalink   = "std:xuzz/xanalink";
 inline constexpr std::string_view kKeymapCancelQuotation =
     "std:edit/cancel_quotation";
-inline constexpr std::string_view kKeymapCancelLink = "std:xudu/cancel_link";
-inline constexpr std::string_view kKeymapBeams      = "std:xudu/beams";
-inline constexpr std::string_view kKeymapSworph     = "std:xudu/sworph";
-inline constexpr std::string_view kKeymapPublish    = "std:xudu/publish";
+inline constexpr std::string_view kKeymapCancelLink = "std:xuzz/cancel_link";
+inline constexpr std::string_view kKeymapBeams      = "std:xuzz/beams";
+inline constexpr std::string_view kKeymapSworph     = "std:xuzz/sworph";
+inline constexpr std::string_view kKeymapPublish    = "std:xuzz/publish";
 inline constexpr std::string_view kKeymapPublicationStatus =
-    "std:xudu/publication_status";
+    "std:xuzz/publication_status";
 inline constexpr std::string_view kKeymapPublicationDiscovery =
-    "std:xudu/publication_discovery";
+    "std:xuzz/publication_discovery";
 inline constexpr std::string_view kKeymapLinkPackagePublish =
-    "std:xudu/link_package_publish";
+    "std:xuzz/link_package_publish";
 inline constexpr std::string_view kKeymapLinksResponses =
-    "std:xudu/links_responses";
+    "std:xuzz/links_responses";
 inline constexpr std::string_view kKeymapPublicationUpdates =
-    "std:xudu/publication_updates";
-inline constexpr std::string_view kKeymapHistory   = "std:xudu/history";
-inline constexpr std::string_view kKeymapDelete    = "std:xudu/delete";
-inline constexpr std::string_view kKeymapPageBreak = "std:xudu/page_break";
+    "std:xuzz/publication_updates";
+inline constexpr std::string_view kKeymapHistory   = "std:xuzz/history";
+inline constexpr std::string_view kKeymapDelete    = "std:xuzz/delete";
+inline constexpr std::string_view kKeymapPageBreak = "std:xuzz/page_break";
 inline constexpr std::string_view kKeymapHypertimeMap =
-    "std:xudu/hypertime_map";
-inline constexpr std::string_view kKeymapRadialMenu = "std:xudu/radial_menu";
-inline constexpr std::string_view kKeymapFormatBold = "std:xudu/format_bold";
+    "std:xuzz/hypertime_map";
+inline constexpr std::string_view kKeymapRadialMenu = "std:xuzz/radial_menu";
+inline constexpr std::string_view kKeymapFormatBold = "std:xuzz/format_bold";
 inline constexpr std::string_view kKeymapFormatItalic =
-    "std:xudu/format_italic";
+    "std:xuzz/format_italic";
 inline constexpr std::string_view kKeymapFormatUnderline =
-    "std:xudu/format_underline";
+    "std:xuzz/format_underline";
 inline constexpr std::string_view kKeymapFormatStrikethrough =
-    "std:xudu/format_strikethrough";
+    "std:xuzz/format_strikethrough";
 inline constexpr std::string_view kKeymapFormatSuperscript =
-    "std:xudu/format_superscript";
+    "std:xuzz/format_superscript";
 inline constexpr std::string_view kKeymapFormatSubscript =
-    "std:xudu/format_subscript";
+    "std:xuzz/format_subscript";
 inline constexpr std::string_view kKeymapSaveDocument =
-    "std:xudu/save_document";
-inline constexpr std::string_view kKeymapExportOsmic = "std:xudu/export_osmic";
-inline constexpr std::string_view kKeymapInsertBreak = "std:xudu/insert_break";
-inline constexpr std::string_view kKeymapClearBench  = "std:xudu/clear_bench";
+    "std:xuzz/save_document";
+inline constexpr std::string_view kKeymapExportOsmic = "std:xuzz/export_osmic";
+inline constexpr std::string_view kKeymapInsertBreak = "std:xuzz/insert_break";
+inline constexpr std::string_view kKeymapClearBench  = "std:xuzz/clear_bench";
 inline constexpr std::string_view kKeymapQuotationToggle =
-    "std:xudu/quotation_toggle";
+    "std:xuzz/quotation_toggle";
 inline constexpr std::string_view kKeymapQuotationToggleF9 =
-    "std:xudu/quotation_toggle_f9";
+    "std:xuzz/quotation_toggle_f9";
+
+// Keymap - Branch Convergence Assistant Actions
+inline constexpr std::string_view kKeymapConvergenceToggle =
+    "std:xuzz/convergence_toggle";
+inline constexpr std::string_view kKeymapConvergenceAdoptSpan =
+    "std:xuzz/convergence_adopt_span";
+inline constexpr std::string_view kKeymapConvergenceRetainEditions =
+    "std:xuzz/convergence_retain_editions";
+inline constexpr std::string_view kKeymapConvergenceSynthesizeEdition =
+    "std:xuzz/convergence_synthesize_edition";
 
 // Keymap - Zigzag Visualizer & Pure Vortex Actions
 inline constexpr std::string_view kKeymapViewModeContent1 =
@@ -504,6 +574,19 @@ inline constexpr std::string_view kKeymapDeleteFocusCell =
 inline constexpr std::string_view kKeymapDeleteFocusCellBksp =
     "std:zigzag/delete_focus_cell_bksp";
 inline constexpr std::string_view kKeymapSaveStore = "std:zigzag/save_store";
+// The projection-lens surface's verbs (design/sql-to-zigzag.md rev 7):
+// mount/unmount a delegate under the focused filesystem cell, page the
+// windowed horizon, dirty-write the source, promote to annotation, and
+// pick a new source. Zigzag scope -- the same view they act on.
+inline constexpr std::string_view kKeymapLensOpen = "std:zigzag/lens_open";
+inline constexpr std::string_view kKeymapLensBack = "std:zigzag/lens_back";
+inline constexpr std::string_view kKeymapLensNextPage =
+    "std:zigzag/lens_next_page";
+inline constexpr std::string_view kKeymapLensCommit = "std:zigzag/lens_commit";
+inline constexpr std::string_view kKeymapLensPromote =
+    "std:zigzag/lens_promote";
+inline constexpr std::string_view kKeymapLensOpenSource =
+    "std:zigzag/lens_open_source";
 
 // Keymap - Xuzz Zigzag Presentation Actions
 inline constexpr std::string_view kKeymapZigzagTogglePalette =
@@ -573,16 +656,21 @@ inline constexpr std::string_view kKeymapLinkOccurrenceNext =
     "std:xuzz/link_occurrence_next";
 inline constexpr std::string_view kKeymapLinkOccurrencePrevious =
     "std:xuzz/link_occurrence_previous";
-inline constexpr std::string_view kKeymapLinkCross   = "std:xuzz/link_cross";
-inline constexpr std::string_view kKeymapLinkEnter   = "std:xuzz/link_enter";
+inline constexpr std::string_view kKeymapLinkCross  = "std:xuzz/link_cross";
+inline constexpr std::string_view kKeymapLinkEnter  = "std:xuzz/link_enter";
+inline constexpr std::string_view kKeymapLinkFollow = "std:nav/link_follow";
+inline constexpr std::string_view kKeymapLeaderMode = "std:nav/leader_mode";
+inline constexpr std::string_view kKeymapRestoreDismissed =
+    "std:nav/restore_dismissed";
 inline constexpr std::string_view kKeymapLinkOrigin  = "std:xuzz/link_origin";
 inline constexpr std::string_view kKeymapLinkDismiss = "std:xuzz/link_dismiss";
 inline constexpr std::string_view kKeymapOverviewToggle =
-    "std:xudu/overview_toggle";
+    "std:xuzz/overview_toggle";
 inline constexpr std::string_view kKeymapActivityBack =
     "std:xuzz/activity_back";
 inline constexpr std::string_view kKeymapActivityForward =
     "std:xuzz/activity_forward";
+inline constexpr std::string_view kKeymapWalks       = "std:xuzz/walks";
 inline constexpr std::string_view kKeymapLinkAddCell = "std:xuzz/link_add_cell";
 inline constexpr std::string_view kKeymapLinkFinish  = "std:xuzz/link_finish";
 inline constexpr std::string_view kKeymapTranscludeCellToDoc =
@@ -630,20 +718,20 @@ inline constexpr std::string_view kKeymapDeleteForward =
 inline constexpr std::string_view kKeymapNewSlice = "std:xuzz/new_slice";
 inline constexpr std::string_view kKeymapNewSliceInStore =
     "std:xuzz/new_slice_in_store";
-inline constexpr std::string_view kKeymapPouchDrop = "std:xudu/pouch_drop";
+inline constexpr std::string_view kKeymapPouchDrop = "std:xuzz/pouch_drop";
 inline constexpr std::string_view kKeymapPouchDropToLinkLeft =
-    "std:xudu/pouch_drop_to_link_left";
+    "std:xuzz/pouch_drop_to_link_left";
 inline constexpr std::string_view kKeymapPouchDropToLinkRight =
-    "std:xudu/pouch_drop_to_link_right";
+    "std:xuzz/pouch_drop_to_link_right";
 inline constexpr std::string_view kKeymapPouchDropNotes =
-    "std:xudu/pouch_drop_notes";
+    "std:xuzz/pouch_drop_notes";
 inline constexpr std::string_view kKeymapPouchDropScratch =
-    "std:xudu/pouch_drop_scratch";
+    "std:xuzz/pouch_drop_scratch";
 inline constexpr std::string_view kKeymapPouchDropLeft =
-    "std:xudu/pouch_drop_left";
+    "std:xuzz/pouch_drop_left";
 inline constexpr std::string_view kKeymapPouchDropRight =
-    "std:xudu/pouch_drop_right";
-inline constexpr std::string_view kKeymapForgeClasp = "std:xudu/forge_clasp";
+    "std:xuzz/pouch_drop_right";
+inline constexpr std::string_view kKeymapForgeClasp = "std:xuzz/forge_clasp";
 inline constexpr std::string_view kKeymapEditCell   = "std:zigzag/edit_cell";
 inline constexpr std::string_view kKeymapMarkCell   = "std:zigzag/mark_cell";
 inline constexpr std::string_view kKeymapLinkMarkedXPos =
@@ -811,13 +899,14 @@ struct SettingSpec {
 class SystemStoreModel {
 public:
   [[nodiscard]] static SystemStoreModel
-  fromStore(const Store &store, const MicroversionId &version = {});
+  fromStore(const Store &store,
+            std::optional<MicroversionId> version = std::nullopt);
 
   template <typename ManifoldT>
   [[nodiscard]] static SystemStoreModel
   fromManifold(const ManifoldT &manifold,
-               zigzag::CellRef homeCell = zigzag::noCell,
-               const SpanReader *reader = nullptr);
+               std::optional<zigzag::CellRef> homeCell = std::nullopt,
+               const SpanReader *reader                = nullptr);
 
   [[nodiscard]] bool isValid() const noexcept { return isValid_; }
   [[nodiscard]] const std::string &validationError() const noexcept {
@@ -861,12 +950,12 @@ public:
 
   // Updates & Reset
   static MicroversionId updateSetting(Store &store,
-                                      const MicroversionId &parent,
+                                      std::optional<MicroversionId> parent,
                                       std::string_view name,
                                       std::span<const CellValue> values);
 
   static MicroversionId resetToDefault(Store &store,
-                                       const MicroversionId &parent,
+                                       std::optional<MicroversionId> parent,
                                        std::string_view name);
 
 private:
@@ -880,12 +969,12 @@ private:
 [[nodiscard]] std::vector<CellValue> getSetting(const Store &store,
                                                 std::string_view name);
 
-MicroversionId setSetting(Store &store, const MicroversionId &parent,
+MicroversionId setSetting(Store &store, std::optional<MicroversionId> parent,
                           std::string_view name,
                           std::span<const CellValue> values);
 
 template <typename... Args>
-MicroversionId setSetting(Store &store, const MicroversionId &parent,
+MicroversionId setSetting(Store &store, std::optional<MicroversionId> parent,
                           std::string_view name, Args &&...args) {
   std::vector<CellValue> vals;
   vals.reserve(sizeof...(args));
@@ -893,16 +982,19 @@ MicroversionId setSetting(Store &store, const MicroversionId &parent,
   return setSetting(store, parent, name, std::span<const CellValue>{vals});
 }
 
-MicroversionId resetSettingToDefault(Store &store, const MicroversionId &parent,
+MicroversionId resetSettingToDefault(Store &store,
+                                     std::optional<MicroversionId> parent,
                                      std::string_view name);
 
-MicroversionId initializeSystemStoreGenesis(Store &store, SystemDocKind kind,
-                                            const MicroversionId &parent = {});
+MicroversionId initializeSystemStoreGenesis(
+    Store &store, SystemDocKind kind,
+    std::optional<MicroversionId> parent = std::nullopt);
 
-MicroversionId ensureSetting(Store &store, const MicroversionId &parent,
+MicroversionId ensureSetting(Store &store, std::optional<MicroversionId> parent,
                              const SettingSpec &spec);
 
-MicroversionId ensureAllSettings(Store &store, const MicroversionId &parent,
+MicroversionId ensureAllSettings(Store &store,
+                                 std::optional<MicroversionId> parent,
                                  SystemDocKind kind);
 MicroversionId ensureAllSettings(Store &store, SystemDocKind kind);
 
@@ -935,7 +1027,7 @@ inline constexpr std::string_view kModalGlobalCommands =
 }
 
 struct KeymapConfig {
-  std::vector<std::string> modalGlobalCommands{"std:xudu/quit"};
+  std::vector<std::string> modalGlobalCommands{"std:xuzz/quit"};
   std::vector<std::pair<std::string, std::string>> bindings;
   [[nodiscard]] std::optional<std::string>
   bindingFor(std::string_view action) const;
@@ -950,6 +1042,8 @@ struct SettingsConfig {
   std::string theme{"system"};
   std::uint32_t autoSaveSeconds{5};
   std::vector<double> themeBackgroundRgb{0.1, 0.1, 0.1};
+  std::uint32_t pagePaperColour{0xFFFFFFFFU};
+  std::uint32_t pageInkColour{0x000000FFU};
 
   [[nodiscard]] static SettingsConfig fromStore(const Store &store);
 };
@@ -1012,8 +1106,14 @@ struct PhysicsConfig {
 };
 
 struct BeamConfig {
+  float connectorWidthOfLine{0.40F};
+  float gutterMinimumWidthOfLine{0.30F};
+  float bracketWidthOfLine{0.10F};
+  float bracketInkShare{0.60F};
+  float anchorReachSeconds{0.25F};
+  bool anchorReducedMotion{false};
   float curveHandleShare{0.3F}, curveWeight{1.F}, gatheringShare{0.32F};
-  float inactiveLinkAlpha{0.35F};
+  float inactiveLinkAlpha{0.70F};
   std::size_t curveSegments{32};
   std::size_t bandStrandLimit{7};
   float bandStrandPitch{2.2F};
@@ -1130,6 +1230,7 @@ struct LinkPanelConfig {
   std::uint16_t maxLines{3};
   float maxWidthShare{0.9F};
   float maxHeightShare{1.0F};
+  float dockMaxHeightShare{0.65F};
   /// Gap between the panel and the window's right edge.
   float marginPx{16.0F};
   /// Gap between the panel and the window's top edge: clear of the document
@@ -1143,10 +1244,10 @@ struct LinkPanelConfig {
   std::uint32_t mutedColour{0x94A3B8FFU};
   /// Behind the panel's buttons.
   std::uint32_t buttonColour{0x334155FFU};
-  /// Behind the chosen occurrence in the document text.
-  std::uint32_t chosenHighlightColour{0xFACC1570U};
-  /// Behind the chosen member's other occurrences.
-  std::uint32_t memberHighlightColour{0xFACC1530U};
+  /// Same-hue edge width for the active chosen occurrence, in pixels.
+  float chosenEdgeWidthPx{2.5F};
+  /// Same-hue edge width for secondary occurrences, in pixels.
+  float memberEdgeWidthPx{1.0F};
 
   bool operator==(const LinkPanelConfig &) const = default;
 };
@@ -1215,6 +1316,7 @@ struct UIConfig {
   QuotationTetherConfig tether;
   WorldCardConfig hullCard{260.0F, 46.0F};
   ModalPresentationConfig quotationModal;
+  ModalPresentationConfig evidenceModal{840.0F, 720.0F, 0.95F, 0.9F};
   ModalPresentationConfig telescopeModal{860.0F, 560.0F};
   ModalPresentationConfig hypertimeModal{640.0F, 460.0F};
 
@@ -1223,7 +1325,7 @@ struct UIConfig {
 };
 
 struct DropZoneSpec {
-  zigzag::CellRef cell{zigzag::noCell};
+  std::optional<zigzag::CellRef> cell;
   std::string id;
   std::string label{"Notes"};
   std::uint32_t auraColor{0x06B6D4FFU};
@@ -1239,9 +1341,9 @@ struct PouchConfig {
 /**
  * @brief Add or ensure a drop zone setting on d.vars in a system store (§5.8).
  */
-MicroversionId addPouchZone(Store &store, const MicroversionId &parent,
+MicroversionId addPouchZone(Store &store, std::optional<MicroversionId> parent,
                             const DropZoneSpec &spec,
-                            zigzag::CellRef *cellOut = nullptr);
+                            std::optional<zigzag::CellRef> *cellOut = nullptr);
 
 } // namespace xanadu
 

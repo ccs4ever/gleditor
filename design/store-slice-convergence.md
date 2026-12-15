@@ -213,7 +213,7 @@ packages and in `Manifold::externalCells`.
 
 Op index 0 is state zero, the null document, and is definitionally not a cell — so `0 == absent` is
 correct in op-index space. It is also already hardcoded at roughly fifteen sites across
-`unified_transclusion_engine.cpp`, `zzcore.cpp` and `zz_xudu_projector.cpp` (and, until R13 deletes
+`unified_transclusion_engine.cpp`, `zzcore.cpp` and `xanadu_projector.cpp` (and, until R13 deletes
 it, `Preflet::target_cell_id`). Adopting Vortex's `kNoLink = -1` would require making `CellID`
 signed plus a dozen call-site changes for no benefit.
 
@@ -1463,7 +1463,7 @@ came back byte-identical across every regenerated fixture.
    R12), with `verifyAgainstFullRebuild()` and its test. CSR link runs, `d.dims` and the two genesis
    cells, `ephemeralBit` and the `applyStructure` rejection of ephemeral link targets.~~ **Done.**
    `apps/common/xanadu/zigzag/manifold.{hpp,cpp}`, `Store::rebuildManifold()` beside `rebuild()`,
-   and twenty-two tests in `tests/xudu/manifold_test.cpp`. Nothing consumes it yet, as planned: no
+   and twenty-two tests in `tests/xuzz/manifold_test.cpp`. Nothing consumes it yet, as planned: no
    app, overlay or engine changed in this step.
 
    **The subject of a `SetLink` is not in a field, and that was the design working rather than a gap
@@ -1554,7 +1554,7 @@ came back byte-identical across every regenerated fixture.
    double.~~ **Done.** `apps/common/xanadu/scalar.{hpp,cpp}` holds the canonicalisation and the
    rendering; `Store::makeScalarCell()`/`setScalar()` mint and restate; `Manifold::asDouble()`,
    `asBool()`, `asInt64()` and `valueKindOf()` read the bits. Ten tests in
-   `tests/xudu/scalar_test.cpp`, over a list of doubles chosen one failure mode at a time rather
+   `tests/xuzz/scalar_test.cpp`, over a list of doubles chosen one failure mode at a time rather
    than sampled.
 
    **The verbs are `makeScalarCell`/`setScalar`, not overloads of `makeCell`/`setValue`.** Two
@@ -1592,7 +1592,7 @@ came back byte-identical across every regenerated fixture.
    budget: `readSegment` verifies whole 64 KiB pieces and the resolved-text cache was removed and
    never replaced, so `stageVisibleCells` re-verifies per visible cell per frame.~~ **Done.**
    `VerifiedPieceCache` in `resolver.hpp`, consulted and filled by `readSegment()`, with eight tests
-   in `tests/xudu/resolver.cpp`.
+   in `tests/xuzz/resolver.cpp`.
 
    **Measured: 4–5x on the shape of a frame.** Sixty short reads scattered over a 1 MiB torrent at
    this tree's 64 KiB piece size — the radius-3 BFS `stageVisibleCells` performs — land in eight
@@ -1652,7 +1652,7 @@ came back byte-identical across every regenerated fixture.
    standalone TSan build of `segmented_primedia_spool.cpp` plus `virtual_memory_arena.cpp`; the
    in-tree test (`readingWhileAnotherThreadAppendsNeverSeesAHalfSpan`) exercises the same path but
    the ordinary build cannot see an ordering bug, only a wrong answer. Wiring a TSan run for
-   `xudu_test` into CI is worth doing and is not this step.
+   `xuzz_test` into CI is worth doing and is not this step.
 
    **What the lock still covers, stated because it is now a narrower promise.** `clear()`,
    `adopt()`, `openActiveSegment()` and `sealActive()` re-address the arena rather than extending
@@ -1780,12 +1780,12 @@ came back byte-identical across every regenerated fixture.
    caller — its render path reads `role`/`mime_type`/`media_path` at about ten sites, and those live
    on the `d.role`/`d.mime`/`d.media` ranks now.
 
-1. **`sliceToStore()` / `storeToSlice()` against `Manifold`**, replacing `projectXuduToZigzag`'s
+1. **`sliceToStore()` / `storeToSlice()` against `Manifold`**, replacing `projectXanaduToZigzag`'s
    paragraph-splitting heuristic (it pairs paragraph $k$ with `pieces()[k]`, and piece index and
    paragraph index have no relationship) and `zzStructureToLinkPackage`'s synthetic scroll.
    `ZzStructureDocument` and `zigzag::Cell` survive, demoted in their doc comments to the YAML DTO.
 
-   **The two conversions have landed**, in `zz_xudu_projector.{hpp,cpp}` with five tests in
+   **The two conversions have landed**, in `xanadu_projector.{hpp,cpp}` with five tests in
    `tests/zigzag/test_xudu_convergence.cpp`. The heuristic and the synthetic scroll are still there;
    this is the half that unblocks everything else.
 
@@ -1825,7 +1825,7 @@ came back byte-identical across every regenerated fixture.
    is not identity — the same reason R6 refuses to give two cells holding `3.14` one address.
 
    **The paragraph heuristic is gone**, and it was worse than this step described. By the time it
-   was removed, `projectXuduToZigzag()` already resolved a paragraph's address properly — finding
+   was removed, `projectXanaduToZigzag()` already resolved a paragraph's address properly — finding
    which piece the paragraph's first byte falls in — and the `pieces()[k]` pairing survived only as
    a *fallback* for paragraphs no piece covered. That fallback was not merely imprecise: the span it
    invented is what **clone detection compares**, so two paragraphs handed the same borrowed address
@@ -1849,16 +1849,16 @@ came back byte-identical across every regenerated fixture.
    [VPL](vpl-array-language.md), and [Vlog](vlog-logic-extension.md) §5.2 — and a class three
    documents are written against is better built and measured than deferred until one of their
    interpreters exists. The tests were the driver that was missing;
-   `tests/xudu/arena_manifold_test.cpp` is it.
+   `tests/xuzz/arena_manifold_test.cpp` is it.
 
    Its shape, as those three settled it and the implementation corrected it:
 
    - **Dense vectors and no ops.** `slots`/`links`/`content` as in `Manifold`, keeping CSR per V3,
      with compaction folded into the reachability sweep rather than triggered at a load an arena
      never has.
-   - **`mark()` / `release(Mark)`** (Vlog §5.2). A choice point is the four arena lengths; undo is
-     `resize()`. Cheap enough to take a million times in a query, which is the property no
-     microversion can have.
+   - **`mark()` / `release(Mark)`** (Vlog §5.2). A choice point records arena and journal high-water
+     counts. Undo replays saved headers and truncates vectors and journals; it never appends a
+     persistent operation. Nesting can grow the floor stack.
    - **A conditional trail** (Vlog §5.3), written only when the overwritten cell is older than the
      innermost mark, because a younger cell is undone by the truncation that removes it. The WAM's
      conditional-trailing rule, arrived at as a consequence of the arena's structure.
@@ -1876,15 +1876,21 @@ came back byte-identical across every regenerated fixture.
 
    Three things the paper had wrong, found by writing it, and corrected in Vlog §5.2–§5.3:
 
-   - **A `Mark` is seven lengths, not four.** `liveLinks`/`liveContent` are derived counters, and
-     recomputing them on release would make it $O(cells)$ — defeating the only reason an arena
-     choice point beats a microversion.
+   - **A `Mark` records live counters and side-table journals.** `liveLinks`/`liveContent` avoid an
+     $O(cells)$ recomputation on release. The current mark has thirteen counts, including overlay,
+     federation, quotation and dimension-cache boundaries. Taking a mark may grow its floor stack;
+     release replays only the retained undo records and journal tails.
    - **A trail entry is a saved `CellSlot` (40 bytes), not a link's previous value (16).** A run
      *relocation* changes the slot header and no `DimLink` at all, so replaying link values would
      restore an offset pointing above the mark.
    - **Trailing a cell copies its runs above the mark.** A `DimLink` lives in a shared arena, so
      overwriting one in place below the mark survives truncation. Copy-on-write per cell per choice
      point, bounded by the same conditional-trailing rule.
+
+   Dimension names created under a mark are journaled and erased on release, so retry cannot find a
+   cache entry naming a truncated cell. Empty-run scalar headers are also trailed; offsets equal to
+   the floor alone cannot establish that a previous copy exists. Branch-prefix payloads now use
+   `APF2` for this mark shape and refuse `APFX`; no persistent operation layout changes.
 
    And one constraint that was not in the paper at all: **compaction is forbidden while a mark is
    outstanding**, because compaction moves every run a `Mark`'s offsets name. It costs nothing —
@@ -1911,9 +1917,11 @@ came back byte-identical across every regenerated fixture.
      unmodified base cells and treats dimension refs as edge names unless they are also reached by
      an ordinary link; otherwise one answer can pull in the Vortex library behind `d.clone`.
 
-   Not covered: promoting a shadow's *content* change back (its links are written, a restatement of
-   its text is not), and an arena whose base is mutated underneath it — a shadow copies a cell, not
-   a promise about one.
+   Not covered: promoting a shadow's *content* change back (its links are written — adds and
+   repoints always, and dropped edges as durable `setLink(…, std::nullopt)` clears for the shadowed
+   cells an explicit `commitShadowed` policy admits, per
+   `design/arena-promotion-delta-completeness.md` — but a restatement of its text is not), and an
+   arena whose base is mutated underneath it — a shadow copies a cell, not a promise about one.
 
 ______________________________________________________________________
 

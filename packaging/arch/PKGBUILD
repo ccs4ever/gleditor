@@ -11,8 +11,9 @@ pkgdesc="GPU-rendered document library, a text editor and a xanadoc editor, with
 arch=('x86_64' 'aarch64')
 url="https://github.com/ccs4ever/gleditor"
 license=('GPL-3.0-or-later')
-depends=('freetype2' 'harfbuzz' 'fribidi' 'libunibreak' 'fontconfig' 'poppler' 'file' 'sdl3' 'sdl3_image' 'libglvnd'
-  'openssl' 'lmdb' 'libtorrent-rasterbar' 'rnp' 'spdlog' 'hicolor-icon-theme')
+depends=('freetype2' 'harfbuzz' 'fribidi' 'libunibreak' 'fontconfig' 'poppler' 'file' 'libvlc' 'sdl3' 'sdl3_image' 'libglvnd'
+  'openssl' 'curl' 'sqlite' 'gmime3' 'libetpan' 'lmdb' 'libtorrent-rasterbar' 'spdlog' 'zstd' 'libblake3'
+  'zeromq' 'libngtcp2' 'hicolor-icon-theme')
 # The Vulkan backend loads a loader at run time; the other two backends work
 # without one, so this is optional rather than a hard dependency.
 optdepends=('vulkan-icd-loader: Vulkan backend'
@@ -21,7 +22,11 @@ optdepends=('vulkan-icd-loader: Vulkan backend'
 # boost/predef at compile time, and on Arch the headers live in the full
 # 'boost' package -- 'boost-libs', which libtorrent-rasterbar depends on,
 # ships only the shared objects.
-makedepends=('gcc' 'make' 'pkgconf' 'glm' 'glslang' 'vulkan-headers' 'boost')
+# gtest only for its headers: the Makefile writes a .dep file for every source
+# it knows, tests included, before building any target.
+# vulkan-icd-loader too, though only optional at run time: vulkan.pc, which the
+# Makefile asks pkg-config for, belongs to it rather than to vulkan-headers.
+makedepends=('gcc' 'make' 'pkgconf' 'glm' 'glslang' 'vulkan-headers' 'vulkan-icd-loader' 'boost' 'gtest')
 source=("$pkgname-$pkgver.tar.gz")
 sha256sums=('SKIP')
 
@@ -34,7 +39,7 @@ build() {
     GLEDITOR_SDL=3 \
     GLEDITOR_ENABLE_VULKAN=1 \
     GLEDITOR_VERSION="$pkgver" \
-    lib gleditor xudu shaders
+    lib gleditor xuzz shaders
 }
 
 package() {

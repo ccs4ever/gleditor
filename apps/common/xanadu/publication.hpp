@@ -278,9 +278,9 @@ publicationPrimedia(std::string_view bytes, std::uint64_t at,
  * scroll.hpp for why the carrier and the address have to be separable.
  *
  * The torrent carries three files: the content, the authorship record, and the
- * OpenPGP signature over that record. The record is signed before any of this
- * happens and is sealed in unchanged, so the info hash covers the content and
- * the claim about who wrote it together -- neither can be substituted for
+ * cryptographic signature over that record. The record is signed before any of
+ * this happens and is sealed in unchanged, so the info hash covers the content
+ * and the claim about who wrote it together -- neither can be substituted for
  * another afterwards without the address changing. The content is file zero
  * and begins at offset zero of the stream, which is what keeps every address
  * already handed out pointing where it always did.
@@ -441,24 +441,24 @@ publishDocument(Store &store, const MicroversionId &version,
  * dropped it would be published at a different pagination than it was written
  * at. So it is carried as a zero-length piece under a reserved name instead.
  *
- * Cannot collide with a real key: scrollKey() only ever produces "btpk:" for a
- * named scroll and "file:" for a torrent-backed one.
+ * Cannot collide with a real key: scrollKey() only produces "btpk:" for a
+ * named scroll and "file:" for a fixed torrent file.
  */
 inline constexpr std::string_view breakMarkerKey = "break:";
 
 /**
  * @brief The global name of the scroll @p span points into.
  *
- * Empty when it has none, which is the case for content typed here and not yet
- * sealed: it exists at an offset in this machine's spool and nowhere else.
+ * Absent when it has none, which is the case for content typed here and not
+ * yet sealed: it exists at an offset in this machine's spool and nowhere else.
  *
  * @param localSealedAs What the local spool has been sealed as, if it has. Its
  *        offsets are the same bytes, so a local span's address is unchanged --
  *        only the name it is said under is new.
  */
-[[nodiscard]] std::string globalKeyOf(const Store &store,
-                                      const PrimediaSpan &span,
-                                      const Scroll *localSealedAs = nullptr);
+[[nodiscard]] std::optional<std::string>
+globalKeyOf(const Store &store, const PrimediaSpan &span,
+            const Scroll *localSealedAs = nullptr);
 
 /// @p span written so another machine can read it, or nothing when its scroll
 /// has no global name.
@@ -518,11 +518,11 @@ carrySpans(const Store &from, Store &into, std::span<const PrimediaSpan> spans);
  * operations are published under, which the store cannot know for itself --
  * the same reason globalKeyOf() is told rather than asked.
  *
- * @return An empty ref when no operation sits at @p opIndex, including index
+ * @return No value when no operation sits at @p opIndex, including index
  *         zero, which is state zero and is definitionally not an operation.
  */
-[[nodiscard]] GlobalOpRef opRefOf(const Store &store, std::uint32_t opIndex,
-                                  const Scroll &sealedAs);
+[[nodiscard]] std::optional<GlobalOpRef>
+opRefOf(const Store &store, std::uint32_t opIndex, const Scroll &sealedAs);
 
 /**
  * @brief @p ref in @p store's own coordinates.
@@ -596,20 +596,27 @@ localiseOpRef(const Store &store, const GlobalOpRef &ref,
  * one: their history is theirs. What links it to this machine's own documents
  * is the content, which both point at by the same global addresses.
  *
- * @param segments the bytes of each seal's operations file, oldest first.
- * @param from     the scroll those operations were sealed beside, which is
- *                 what their ScrollId zero means.
+ * @param segments   the bytes of each seal's operations file, oldest first.
+ * @param from       the scroll those operations were sealed beside, which is
+ *                   what their ScrollId zero means.
+ * @param documentId the artifact's persisted identity — adopted when
+ *                   supplied (phase-6 (v): the same document re-seeded on
+ *                   resume keeps one DocumentId across lineage cycles);
+ *                   when null the store mints a fresh one, the historical
+ *                   behaviour.
  * @throws std::runtime_error if any segment's bytes are not a sealed
  *         operations file, or name a scroll the seal does not carry.
  */
 [[nodiscard]] std::unique_ptr<Store>
 historyFromSeal(std::span<const std::string_view> segments, const Scroll &from,
-                const std::map<std::string, Scroll> &scrolls);
+                const std::map<std::string, Scroll> &scrolls,
+                const DocumentId *documentId = nullptr);
 
 /// Convenience for the single-seal case: everything was sealed at once.
 [[nodiscard]] std::unique_ptr<Store>
 historyFromSeal(std::string_view sealed, const Scroll &from,
-                const std::map<std::string, Scroll> &scrolls);
+                const std::map<std::string, Scroll> &scrolls,
+                const DocumentId *documentId = nullptr);
 
 /// What taking a publication in produced.
 struct Adopted {

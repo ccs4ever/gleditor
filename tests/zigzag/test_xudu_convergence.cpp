@@ -16,7 +16,7 @@
 #include "common/xanadu/store.hpp"
 #include "common/xanadu/swarm.hpp"
 #include "common/xanadu/zigzag/manifold.hpp"
-#include "common/xanadu/zigzag/zz_xudu_projector.hpp"
+#include "common/xanadu/zigzag/xanadu_projector.hpp"
 #include "common/xanadu/zigzag/zzcore.hpp"
 #include "common/xanadu/zigzag/zzstructure.hpp"
 
@@ -28,15 +28,15 @@ TEST(ZzXuduConvergenceTest, ProjectXuduDocsToZigzag) {
   const xanadu::PrimediaSpan spanB{1, 10, 30}; // Overlaps spanA
   const xanadu::PrimediaSpan spanC{2, 0, 15};
 
-  std::vector<XuduDocInput> docs;
-  docs.push_back(XuduDocInput{
+  std::vector<XanaduDocInput> docs;
+  docs.push_back(XanaduDocInput{
       .name    = "doc_a",
       .text    = "Introduction paragraph\n\nSecond paragraph of doc A",
       .version = xanadu::MicroversionId::parse("1"),
       .spans   = {spanA, spanC},
   });
 
-  docs.push_back(XuduDocInput{
+  docs.push_back(XanaduDocInput{
       .name    = "doc_b",
       .text    = "Transcluded intro\n\nIndependent conclusion",
       .version = xanadu::MicroversionId::parse("1"),
@@ -49,7 +49,7 @@ TEST(ZzXuduConvergenceTest, ProjectXuduDocsToZigzag) {
   xLink.left  = {spanA};
   xLink.right = {spanC};
 
-  auto zzDoc = projectXuduToZigzag(docs, {xLink});
+  auto zzDoc = projectXanaduToZigzag(docs, {xLink});
 
   // Verify cells were created
   EXPECT_FALSE(zzDoc.cells.empty());
@@ -146,7 +146,7 @@ TEST(ZzXuduConvergenceTest, ManifoldValidation) {
 
   Cell c2{.id = 2, .data = "Cell 2", .role = "cell"};
   // Missing backlink from 2 to 1 (asymmetric)
-  c2.dimensions["d.1"].neg = 0;
+  c2.dimensions["d.1"].neg = std::nullopt;
 
   doc.cells[1] = c1;
   doc.cells[2] = c2;
@@ -160,6 +160,22 @@ TEST(ZzXuduConvergenceTest, ManifoldValidation) {
   EXPECT_TRUE(validate2RankManifold(doc, &error));
 }
 
+TEST(ZzXuduConvergenceTest, CellZeroIsAValidLinkEndpoint) {
+  ZzStructureDocument doc;
+  Cell zero{.id = 0, .data = "zero"};
+  zero.dimensions["d.1"].pos = 1;
+  Cell one{.id = 1, .data = "one"};
+  one.dimensions["d.1"].neg = 0;
+  doc.cells.emplace(0, std::move(zero));
+  doc.cells.emplace(1, std::move(one));
+
+  std::string error;
+  ASSERT_TRUE(validate2RankManifold(doc, &error)) << error;
+  const auto raster = rasterizeZzStructure(doc, "d.1", "d.2", CellID{0});
+  EXPECT_EQ(raster.cell_sequence, (std::vector<CellID>{0, 1}));
+  EXPECT_EQ(raster.text, "zero one");
+}
+
 TEST(ZzXuduConvergenceTest, XuduHypertimeUnchangedSpansBecomeCloneCells) {
   // Create a Xudu store with two microversions:
   // Version 1: Paragraph 1 (spool 1, offset 0, len 20), Paragraph 2 (spool 1,
@@ -169,22 +185,22 @@ TEST(ZzXuduConvergenceTest, XuduHypertimeUnchangedSpansBecomeCloneCells) {
   const xanadu::PrimediaSpan span2{1, 20, 20};
   const xanadu::PrimediaSpan span3{2, 0, 25};
 
-  std::vector<XuduDocInput> docs;
-  docs.push_back(XuduDocInput{
+  std::vector<XanaduDocInput> docs;
+  docs.push_back(XanaduDocInput{
       .name    = "v1",
       .text    = "First unchanged text\n\nOriginal second text",
       .version = xanadu::MicroversionId::parse("1"),
       .spans   = {span1, span2},
   });
 
-  docs.push_back(XuduDocInput{
+  docs.push_back(XanaduDocInput{
       .name    = "v2",
       .text    = "First unchanged text\n\nEdited second text here",
       .version = xanadu::MicroversionId::parse("2"),
       .spans   = {span1, span3},
   });
 
-  auto zzDoc = projectXuduToZigzag(docs, {});
+  auto zzDoc = projectXanaduToZigzag(docs, {});
 
   std::string error;
   EXPECT_TRUE(validate2RankManifold(zzDoc, &error)) << error;
@@ -355,7 +371,7 @@ ZzStructureDocument sampleSlice() {
   first.data       = std::string{"first cell"};
   first.role       = "chapter";
   first.mime_type  = "text/plain";
-  first.dimensions = {{"d.1", {2, 0}}, {"d.2", {4, 0}}};
+  first.dimensions = {{"d.1", {2, std::nullopt}}, {"d.2", {4, std::nullopt}}};
   doc.cells[1]     = first;
 
   Cell second;
@@ -369,13 +385,13 @@ ZzStructureDocument sampleSlice() {
   Cell third;
   third.id         = 3;
   third.data       = 42.5;
-  third.dimensions = {{"d.1", {0, 2}}};
+  third.dimensions = {{"d.1", {std::nullopt, 2}}};
   doc.cells[3]     = third;
 
   Cell fourth;
   fourth.id         = 4;
   fourth.data       = true;
-  fourth.dimensions = {{"d.2", {0, 1}}};
+  fourth.dimensions = {{"d.2", {std::nullopt, 1}}};
   doc.cells[4]      = fourth;
 
   return doc;
@@ -392,7 +408,7 @@ TEST(SliceToStoreTest, aSliceBecomesOperationsAndFoldsBackToItself) {
   // holds strictly more cells than the document had -- the metadata became
   // cells, which is the point.
   EXPECT_EQ(minted.cells.size(), doc.cells.size());
-  EXPECT_NE(minted.focus, zigzag::noCell);
+  ASSERT_TRUE(minted.focus);
   EXPECT_EQ(minted.focus, minted.cells.at(1));
 
   const auto manifold = store.rebuildManifold(minted.version);
@@ -516,7 +532,7 @@ TEST(SliceToStoreTest, aSecondSliceReusesTheDimensionsAlreadyMinted) {
             manifold.textOf(two.cells.at(1), store));
 }
 
-// The heuristic step 20 set out to remove. projectXuduToZigzag() resolves a
+// The heuristic step 20 set out to remove. projectXanaduToZigzag() resolves a
 // paragraph's address by finding which piece its first byte falls in; when no
 // piece covered it, it used to fall back to `doc.spans[paragraphIndex]`. A
 // paragraph index and a piece index have no relationship -- a piece is a run of
@@ -529,7 +545,7 @@ TEST(SliceToStoreTest, aSecondSliceReusesTheDimensionsAlreadyMinted) {
 // paragraph it has nothing to do with. A wrong address is a claim, and this is
 // the claim being made.
 TEST(XuduProjectionTest, AParagraphNeverBorrowsAnotherParagraphsAddress) {
-  XuduDocInput doc;
+  XanaduDocInput doc;
   doc.name = "uncovered";
   doc.text = "First paragraph.\n\nSecond paragraph.\n\nThird paragraph.";
   // Pieces covering only the first six bytes, so the second and third
@@ -540,7 +556,7 @@ TEST(XuduProjectionTest, AParagraphNeverBorrowsAnotherParagraphsAddress) {
   doc.spans.push_back(xanadu::PrimediaSpan{1, 500, 2});
   doc.spans.push_back(xanadu::PrimediaSpan{1, 500, 2});
 
-  const auto projected = projectXuduToZigzag({doc}, {});
+  const auto projected = projectXanaduToZigzag({doc}, {});
 
   int clones = 0;
   std::vector<std::string> texts;

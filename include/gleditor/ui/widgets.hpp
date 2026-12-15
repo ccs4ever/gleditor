@@ -9,6 +9,7 @@
 #include <memory>
 #include <string>
 #include <variant>
+#include <vector>
 
 namespace gleditor::ui {
 using WidgetId = std::uint32_t;
@@ -23,6 +24,8 @@ enum class Tone : unsigned char { Normal, Muted, Accent };
 struct Label {
   std::string text;
   TextPurpose purpose{TextPurpose::Label};
+  /// A compact drawn caption can retain its complete semantic description.
+  std::string accessibleLabel;
 };
 struct Button {
   std::string text, action;
@@ -70,6 +73,12 @@ struct TextField {
   std::string value, placeholder, action;
   std::size_t caret{};
   float scrollPx{};
+  bool sensitive{};
+  bool multiline{};
+  bool followCaret{true};
+  float verticalScrollPx{};
+  std::optional<std::size_t> preferredColumn{};
+  std::vector<std::size_t> visualLineStarts, visualLineEnds;
   void insert(std::string_view);
   bool key(Key, KeyMods = KeyMods::None);
 };
@@ -87,6 +96,7 @@ struct Tooltip {
 /// Bounds and children correspond by index; off-panel children are culled.
 struct PositionedPanel {
   std::vector<Rect> childBounds;
+  bool background{false};
 };
 struct Panel {
   std::string title;
@@ -113,6 +123,8 @@ struct Widget {
   Tone tone{Tone::Normal};
   std::uint16_t maxLines{3};
   bool defaultAction{};
+  /// Root policy: let detail lists shrink before controls lose readable text.
+  bool preserveReadableControls{};
 };
 struct WidgetVisual {
   WidgetId id{}, ownerId{};
@@ -130,13 +142,19 @@ struct WidgetVisual {
   double fraction{};
   bool scrubber{};
   std::optional<float> caretOffsetPx;
+  std::optional<float> caretOffsetYPx;
+  float caretHeightPx{};
+  float verticalTextOffsetPx{};
+  bool multilineTextInput{};
 };
 struct WidgetScene {
   LayoutResult layout;
   std::vector<WidgetVisual> visuals;
   std::shared_ptr<const std::vector<WidgetId>> pickingTargets;
+  float virtualHitTargetMinPx{ButtonMetrics{}.virtualHitTargetMinPx};
   [[nodiscard]] const WidgetVisual *find(WidgetId) const;
   [[nodiscard]] std::optional<WidgetId> resolvePickingId(std::uint32_t) const;
+  [[nodiscard]] const LayoutBox *hitTest(float x, float y) const;
 };
 /// The same pixel boxes are used by drawing, hit testing, and accessibility.
 /// IDs must be nonzero and unique, including tabs and list rows.
@@ -149,6 +167,9 @@ struct WidgetAction {
   std::size_t itemIndex{};
   /// Text field byte position after the shared editor processes the event.
   std::optional<std::size_t> caret;
+  std::optional<float> horizontalScrollPx, verticalScrollPx;
+  std::optional<std::size_t> preferredColumn;
+  std::optional<bool> followCaret;
 };
 } // namespace gleditor::ui
 #endif

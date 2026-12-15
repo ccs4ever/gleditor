@@ -48,7 +48,7 @@ public:
    * either.
    */
   [[nodiscard]] DeviceCapabilities capabilities() const override {
-    return DeviceCapabilities{};
+    return DeviceCapabilities{.regions = true};
   }
 
   void initialize(AutoSDLWindow &window) override;
@@ -98,6 +98,7 @@ public:
 
   bool beginFrame() override;
   void endFrame() override;
+  RenderDevice *setRegion(std::optional<RegionId> region) override;
   void bindPipeline(PipelineHandle pipeline) override;
   void bindAtlasTexture(TextureHandle texture) override;
   void setHighlights(std::span<const HighlightRange> ranges) override;
@@ -119,6 +120,8 @@ public:
   void setPresentEnabled(const bool enabled) override { present = enabled; }
 
 private:
+  [[nodiscard]] std::uint32_t allocateHandleId();
+
   /// Whether endFrame() swaps the window. See RenderDevice::setPresentEnabled.
   bool present{true};
 
@@ -166,8 +169,12 @@ private:
     GLint mvpLoc{-1};
     GLint opacityLoc{-1};
     GLint identityLoc{-1};
+    GLint paperColourLoc{-1};
+    GLint inkColourLoc{-1};
+    GLint paletteEnabledLoc{-1};
     GLint atlasLoc{-1};
     bool depthTest{true};
+    bool writesPicking{true};
   };
 
   /// Compile one stage, throwing with the driver's log on failure.
@@ -205,7 +212,7 @@ private:
   std::unordered_map<std::uint32_t, BufferRecord> buffers;
   std::unordered_map<std::uint32_t, TextureRecord> textures;
   std::unordered_map<std::uint32_t, PipelineRecord> pipelines;
-  std::uint32_t nextHandleId{1};
+  std::optional<std::uint32_t> nextHandleId{1};
 
   PipelineHandle boundPipeline{};
 

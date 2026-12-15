@@ -39,7 +39,9 @@
 #include <spawn.h>
 #include <sys/wait.h>
 #include <unistd.h>
-
+#ifdef __APPLE__
+#include <crt_externs.h> // _NSGetEnviron
+#endif
 #endif
 
 #include <openssl/sha.h>
@@ -47,6 +49,18 @@
 namespace xanadu {
 
 namespace {
+
+#ifndef _WIN32
+/// The process environment, to hand a spawned program. macOS declares no
+/// environ in any header and asks code to reach it through _NSGetEnviron.
+char **processEnvironment() {
+#ifdef __APPLE__
+  return *_NSGetEnviron();
+#else
+  return environ;
+#endif
+}
+#endif
 
 /// What running a program produced.
 struct Ran {
@@ -187,8 +201,8 @@ Ran run(const std::vector<std::string> &argv,
   // cannot block: it is far below what a pipe holds without a reader.
   if (!feed.empty()) {
     DWORD written = 0;
-    std::ignore = WriteFile(inPipe.writeEnd, feed.data(),
-                            static_cast<DWORD>(feed.size()), &written, nullptr);
+    std::ignore   = WriteFile(inPipe.writeEnd, feed.data(),
+                              static_cast<DWORD>(feed.size()), &written, nullptr);
   }
   // Closed either way, so a program waiting on end of input is not left
   // waiting for a passphrase that is not coming.
@@ -261,9 +275,9 @@ Ran run(const std::vector<std::string> &argv,
   }
   raw.push_back(nullptr);
 
-  pid_t child = 0;
-  const auto spawned =
-      posix_spawnp(&child, raw[0], &actions, nullptr, raw.data(), environ);
+  pid_t child        = 0;
+  const auto spawned = posix_spawnp(&child, raw[0], &actions, nullptr,
+                                    raw.data(), processEnvironment());
   posix_spawn_file_actions_destroy(&actions);
   close(outPipe[1]);
   close(errPipe[1]);
@@ -371,7 +385,10 @@ std::string Provenance::toTsv() const {
   };
   put("author", author.name);
   put("email", author.email);
-  put("gpg_key", author.gpgKey);
+  if (!author.signingKey.empty()) {
+    put("signing_key", author.signingKey);
+    put("gpg_key", author.signingKey);
+  }
   put("title", title);
   put("salt", salt);
   put("publisher", publisher);
@@ -566,9 +583,9 @@ SignedProvenance signProvenance(const Provenance &record,
     argv.insert(argv.end(),
                 {"--pinentry-mode", "loopback", "--passphrase-fd", "0"});
   }
-  if (!record.author.gpgKey.empty()) {
+  if (!record.author.signingKey.empty()) {
     argv.emplace_back("--local-user");
-    argv.push_back(record.author.gpgKey);
+    argv.push_back(record.author.signingKey);
   }
   argv.emplace_back("--output");
   argv.push_back(signature.name());
@@ -579,8 +596,8 @@ SignedProvenance signProvenance(const Provenance &record,
   if (!ran.ok()) {
     throw std::runtime_error(std::format(
         "gpg would not sign the authorship record{}: {}",
-        record.author.gpgKey.empty() ? std::string{}
-                                     : " as " + record.author.gpgKey,
+        record.author.signingKey.empty() ? std::string{}
+                                         : " as " + record.author.signingKey,
         ran.complaint()));
   }
   out.signature = signature.read();
@@ -718,8 +735,8 @@ std::optional<Provenance> parseProvenance(const std::string_view text) {
       sawAuthor       = true;
     } else if ("email" == key) {
       out.author.email = *value;
-    } else if ("gpg_key" == key) {
-      out.author.gpgKey = *value;
+    } else if ("signing_key" == key || "gpg_key" == key) {
+      out.author.signingKey = *value;
     } else if ("title" == key) {
       out.title = *value;
     } else if ("salt" == key) {
@@ -775,7 +792,7 @@ void AuthorCatalog::recordWork(std::string infoHash,
   work.publisherKey   = prov->publisher;
   work.authorName     = prov->author.name;
   work.authorEmail    = prov->author.email;
-  work.gpgFingerprint = prov->author.gpgKey;
+  work.gpgFingerprint = prov->author.signingKey;
   work.contentLength  = prov->contentLength;
   work.contentSha256  = prov->contentDigest;
   work.published      = prov->published;

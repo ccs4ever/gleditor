@@ -1,6 +1,6 @@
 /**
  * @file parser.hpp
- * @brief Recursive-descent parser for VQL v13.0 adhering strictly to formal
+ * @brief Recursive-descent parser for VQL v16.0 adhering strictly to formal
  * EBNF.
  */
 #ifndef COMMON_XANADU_VQL_PARSER_HPP
@@ -34,6 +34,30 @@ public:
   /// Parses a complete VQL query expression.
   QueryExpression parseQuery();
 
+  /// Parses a script body (sequence of statements).
+  ScriptBody parseScriptBody();
+
+  /// Parses a single statement.
+  Statement parseStatement();
+
+  /// Parses a watch statement.
+  WatchStatement parseWatchStatement();
+
+  /// Parses a perspective block.
+  PerspectiveBlock parsePerspectiveBlock();
+
+  /// Parses a mount declaration.
+  MountDeclaration parseMountDeclaration();
+
+  /// Parses an unmount declaration.
+  UnmountDeclaration parseUnmountDeclaration();
+
+  /// Parses a weave statement.
+  WeaveStatement parseWeaveStatement();
+
+  /// Parses a store anchor.
+  StoreAnchor parseStoreAnchor();
+
   /// Parses a single path expression.
   PathExpression parsePathExpression(bool allowCloneTail = true);
 
@@ -66,7 +90,25 @@ private:
   PredicateTest parsePredicateTest();
 
   ValueExpr parseValueExpr();
+  ValueExpr parseValueAtom();
+  ValueExpr parseValueOrComparisonExpr();
   FunctionInvocation parseFunctionInvocation();
+  std::shared_ptr<RuntimeClosureInvocation> parseRuntimeClosureInvocation();
+  ValueExpr parseRuntimeClosureValue();
+
+  DefDeclaration parseDefDeclaration();
+  ShapeLiteral parseShapeLiteral();
+  ShapeRule parseShapeRule();
+  VersionPin parseVersionPin();
+  VersionExpr parseVersionExpr();
+  DestructurePattern parseDestructurePattern();
+  DestructureField parseDestructureField();
+  TypeExpr parseTypeExpr();
+  PrimaryType parsePrimaryType();
+  LambdaParam parseLambdaParam();
+  std::vector<LambdaParam> parseLambdaParams();
+  PathLambda parsePathLambda();
+  bool isBlockBody();
 
   // Token stream navigation
   Token currentToken();

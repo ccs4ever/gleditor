@@ -31,11 +31,11 @@ LIBGL_ALWAYS_SOFTWARE ?= 1
 export SDL_VIDEODRIVER SDL_AUDIODRIVER LIBGL_ALWAYS_SOFTWARE
 
 # And under the build tree, not the developer's home. A store holds no primedia
-# of its own: what was typed lives in the author's permascroll, which xudu
-# resolves to $XDG_DATA_HOME/xudu/permascroll by default. Without this, running
+# of its own: what was typed lives in the author's permascroll, which xuzz
+# resolves to $XDG_DATA_HOME/xuzz/permascroll by default. Without this, running
 # the suite writes every byte the tests type into the real permascroll of
 # whoever ran it, and it stays there. $XDG_CONFIG_HOME is the same argument for
-# the system xanadocs -- keymap, settings, layout, ui -- which xudu writes for
+# the system xanadocs -- keymap, settings, layout, ui -- which xuzz writes for
 # itself on first run and which a test run would otherwise overwrite with
 # whatever that test was demonstrating. $XDG_CACHE_HOME keeps the LMDB content
 # cache under the build tree as well; without it, Resolver falls back to the
@@ -119,8 +119,11 @@ else
 $(error GLEDITOR_SDL must be 2 or 3, got "$(GLEDITOR_SDL)")
 endif
 # These goals need no native development packages on the host. Formatting and
-# linting compile nothing; swarm-image compiles inside its container.
-NO_SDL_GOALS := format format-check lint swarm-image
+# linting compile nothing; documentation parses source without a native build;
+# swarm-image compiles inside its container. dist only runs git archive and
+# tar, and the distribution package jobs run it before their own dependency
+# step has installed anything.
+NO_SDL_GOALS := format format-check lint swarm-image doc doc-check dist
 ifneq (,$(filter-out $(NO_SDL_GOALS),$(or $(MAKECMDGOALS),all)))
 ifneq ($(shell pkg-config --exists $(SDL_PKG) && echo 1),1)
 $(error $(SDL_PKG) not found by pkg-config; install it or set GLEDITOR_SDL to the other major version)
@@ -273,16 +276,8 @@ TEST_PKGS := gmock_main
 # whose documents cannot leave the machine that wrote them, which is the one
 # thing this program is for. Better to fail at configure time than to ship a
 # xanadoc editor that quietly cannot publish.
-#
-# librnp is required for the same kind of reason. It is what checks that an
-# armored key really is the key its fingerprint claims to name, and what
-# verifies the OpenPGP signature delegating authority to a device key -- so it
-# is the root of every trust decision the identity ledger makes. Made optional,
-# the absent-RNP build would have to decide what an unverifiable identity
-# means, and the only safe answer refuses every peer, which is not a build
-# worth having. RNP rather than GnuPG's gpgme because it is a library first
-# and links the same way on every platform this ships to.
-XUDU_PKGS := libtorrent-rasterbar openssl lmdb libmagic sqlite3 spdlog libzstd
+# OpenSSL is required for in-process Ed25519 signing and X.509 v3 device delegation.
+XUDU_PKGS := libtorrent-rasterbar openssl lmdb libmagic sqlite3 libcurl spdlog libzstd libblake3 libzmq libngtcp2 libngtcp2_crypto_ossl
 ifneq (,$(filter-out $(NO_SDL_GOALS),$(or $(MAKECMDGOALS),all)))
 ifneq ($(shell pkg-config --exists libtorrent-rasterbar && echo 1),1)
 $(error libtorrent-rasterbar was not found by pkg-config. It is required: \
@@ -291,11 +286,65 @@ install libtorrent-rasterbar-dev (Debian, Ubuntu), libtorrent-rasterbar-devel \
 endif
 endif
 
+# Mail evidence needs gmime-3.0 (MIME parse + draft serialization) and
+# libetpan (the IMAP session); smtp_transport is curl-only and needs
+# neither, so the send path survives an etpan-less build. GLEDITOR_MAIL=0
+# disables both probes, =1 requires both libraries, unset probes each on
+# its own -- the gated TUs compile refusing stubs (the pg_backend shape),
+# so the ops exist and fail with an actionable answer.
+ifneq ($(GLEDITOR_MAIL),0)
+ifeq ($(shell pkg-config --exists gmime-3.0 && echo 1),1)
+GLEDITOR_HAVE_GMIME := 1
+endif
+ifeq ($(shell pkg-config --exists libetpan && echo 1),1)
+GLEDITOR_HAVE_ETPAN := 1
+endif
+ifeq ($(GLEDITOR_MAIL),1)
+ifndef GLEDITOR_HAVE_GMIME
+$(error GLEDITOR_MAIL=1 was asked for but GMime 3 was not found by \
+pkg-config. Install libgmime-3.0-dev (Debian, Ubuntu), gmime30-devel \
+(Fedora), gmime3 (Arch), gmime (Homebrew), or build GLEDITOR_MAIL=0.)
+endif
+ifndef GLEDITOR_HAVE_ETPAN
+$(error GLEDITOR_MAIL=1 was asked for but libetpan was not found by \
+pkg-config. Install libetpan-dev (Debian, Ubuntu), libetpan-devel (Fedora), \
+or libetpan (Arch, Homebrew), or build GLEDITOR_MAIL=0.)
+endif
+endif
+endif
+ifdef GLEDITOR_HAVE_GMIME
+override CXXFLAGS += -DGLEDITOR_HAVE_GMIME=1
+MAIL_PKGS += gmime-3.0
+endif
+ifdef GLEDITOR_HAVE_ETPAN
+override CXXFLAGS += -DGLEDITOR_HAVE_ETPAN=1
+MAIL_PKGS += libetpan
+endif
+# The IMAP session needs both halves -- etpan for the connection, gmime to
+# parse what it fetches -- so only the conjunction lights readImapMailbox's
+# real body; everything else gates on its own library's flag.
+ifneq ($(and $(GLEDITOR_HAVE_GMIME),$(GLEDITOR_HAVE_ETPAN)),)
+override CXXFLAGS += -DGLEDITOR_HAVE_MAIL=1
+endif
+MAIL_LIBS := $(if $(MAIL_PKGS),$(shell pkg-config $(STATIC) --libs $(MAIL_PKGS)))
+
 # Which platform this is. Up here because the accessibility block below needs
 # it, and it is wanted again further down for what a shared library is called.
 UNAME_S := $(shell uname -s 2>/dev/null || echo unknown)
 ifneq (,$(filter MINGW% MSYS% CYGWIN%,$(UNAME_S)))
 WINDOWS := 1
+# MinGW's time.h declares the POSIX gmtime_r and localtime_r only when asked
+# for the thread-safe functions; the code uses them as it would on Linux.
+override CXXFLAGS += -D_POSIX_THREAD_SAFE_FUNCTIONS=200112L
+endif
+
+# timegm, which the X.509 validity check turns broken-down UTC times into
+# seconds with. MinGW's C library has none; the code then falls back to the
+# same arithmetic done with <chrono>'s calendar.
+HAVE_TIMEGM := $(shell printf '\043include <ctime>\nauto f = timegm;\n' | \
+    $(REAL_CXX) $(CXXFLAGS) -fsyntax-only -x c++ - >/dev/null 2>&1 && echo 1)
+ifeq ($(HAVE_TIMEGM),1)
+override CXXFLAGS += -DGLEDITOR_HAVE_TIMEGM=1
 endif
 
 # -- accessibility -------------------------------------------------------------
@@ -374,9 +423,12 @@ endif
 # distribution packages accesskit-c at all, so whoever has it has whichever
 # release they happened to unpack. The header itself carries no version, and a
 # renamed function cannot be detected from the preprocessor, so the name is
-# looked for in the header the compiler is about to read.
+# looked for in the header the compiler is about to read. The path is quoted
+# and the test is for a positive answer: on Windows ACCESSKIT_DIR holds
+# backslashes the shell would eat, grep then finds no file and prints nothing,
+# and "nothing" is not "0", which once switched the newer name on for 0.22.
 ifneq ($(A11Y_HEADER),)
-ifneq ($(shell grep -c accesskit_tree_info_new $(A11Y_HEADER) 2>/dev/null),0)
+ifeq ($(shell grep -qs accesskit_tree_info_new '$(A11Y_HEADER)' && echo 1),1)
 A11Y_CFLAGS += -DGLEDITOR_ACCESSKIT_TREE_INFO=1
 endif
 endif
@@ -432,12 +484,16 @@ datarootdir ?= $(prefix)/share
 datadir ?= $(datarootdir)
 mandir ?= $(datarootdir)/man
 appdir := $(datadir)/gleditor
-ifdef DEBUG
+# Sanitizer flag sets are defined unconditionally so both the stock
+# sanitize/* targets and the Stage 0 engine-and-test sanitizer targets
+# (vortex-multithreading-study.md §3.6) can reference them. They are inert
+# unless a sanitize target adds them to CXXFLAGS/LDFLAGS.
 SANITIZE_ADDR_OPTS := -fsanitize=address,undefined,integer -fno-omit-frame-pointer -fsanitize-address-use-after-return=runtime \
 	         -fsanitize-address-use-after-scope
 SANITIZE_THR_OPTS := -fsanitize=thread,undefined,integer -fno-omit-frame-pointer
 SANITIZE_MEM_OPTS := -fsanitize=memory,undefined,integer -fPIE -pie -fno-omit-frame-pointer \
 		     -fsanitize-memory-track-origins
+ifdef DEBUG
 DEBUG_OPTS := -g -gembed-source -fdebug-macro -O0
 PROFILE_OPTS := -fprofile-instr-generate -fcoverage-mapping -fcoverage-mcdc
 else
@@ -527,11 +583,53 @@ LIBS += -lgif
 endif
 endif
 GLEDITOR_LIBS :=
-XUDU_LIBS := $(shell pkg-config $(STATIC) --libs $(XUDU_PKGS))
+
+# The sql lens' PostgreSQL backend (design/sql-to-zigzag.md section 7.3):
+# GLEDITOR_SQL_PG=1 requires libpq, =0 disables, unset probes pkg-config.
+# The compile flag picks the real half of pg_backend.cpp; without it the
+# same file compiles a refusing stub so sql:pg: URIs always parse.
+ifneq ($(GLEDITOR_SQL_PG),0)
+ifeq ($(shell pkg-config --exists libpq && echo 1),1)
+GLEDITOR_HAVE_PG := 1
+PG_CFLAGS := $(shell pkg-config --cflags libpq)
+PG_LIBS   := $(shell pkg-config --libs libpq)
+else ifeq ($(GLEDITOR_SQL_PG),1)
+$(error GLEDITOR_SQL_PG=1 was asked for but libpq was not found. \
+Install it (libpq-dev / postgresql-libs) or build GLEDITOR_SQL_PG=0.)
+endif
+endif
+ifdef GLEDITOR_HAVE_PG
+override CXXFLAGS += -DGLEDITOR_HAVE_PG=1 $(PG_CFLAGS)
+endif
+
+# The journal lens' libsystemd backend (design/lens-candidates.md section
+# 3.4): GLEDITOR_JOURNAL_SD=1 requires libsystemd, =0 disables, unset probes
+# pkg-config -- the same probe shape as GLEDITOR_SQL_PG. The flag picks the
+# real half of journal_lens.cpp; without it a refusing stub compiles so
+# journal: URIs still parse.
+ifneq ($(GLEDITOR_JOURNAL_SD),0)
+ifeq ($(shell pkg-config --exists libsystemd && echo 1),1)
+GLEDITOR_HAVE_SYSTEMD := 1
+SYSTEMD_CFLAGS := $(shell pkg-config --cflags libsystemd)
+SYSTEMD_LIBS   := $(shell pkg-config --libs libsystemd)
+else ifeq ($(GLEDITOR_JOURNAL_SD),1)
+$(error GLEDITOR_JOURNAL_SD=1 was asked for but libsystemd was not found. \
+Install it (libsystemd-dev / systemd-devel) or build GLEDITOR_JOURNAL_SD=0.)
+endif
+endif
+ifdef GLEDITOR_HAVE_SYSTEMD
+override CXXFLAGS += -DGLEDITOR_HAVE_SYSTEMD=1 $(SYSTEMD_CFLAGS)
+endif
+
+XUDU_LIBS := $(shell pkg-config $(STATIC) --libs $(XUDU_PKGS)) $(PG_LIBS) $(SYSTEMD_LIBS) $(MAIL_LIBS)
+ifdef WINDOWS
+# Winsock, for WSAPoll and shutdown in apps/common/xanadu/socket_compat.hpp.
+XUDU_LIBS += -lws2_32
+endif
 # Matches XUDU_PKGS because ZIGZAG_SHARED_CORE_OBJS is XUDU_CORE_OBJS: zigzag
 # links the whole xanalogical engine, so it needs whatever that engine needs.
-ZIGZAG_PKGS := libtorrent-rasterbar openssl lmdb libmagic sqlite3 spdlog libzstd
-ZIGZAG_LIBS := $(shell pkg-config $(STATIC) --libs $(ZIGZAG_PKGS))
+ZIGZAG_PKGS := $(XUDU_PKGS)
+ZIGZAG_LIBS := $(shell pkg-config $(STATIC) --libs $(ZIGZAG_PKGS)) $(PG_LIBS) $(SYSTEMD_LIBS) $(MAIL_LIBS)
 
 # glslangValidator is the traditional name and glslang the current one; which
 # of the two a distribution installs varies, so both are tried.
@@ -551,7 +649,7 @@ GLSLANG := $(shell command -v glslangValidator 2>/dev/null || command -v glslang
 # one program be built on it.
 #
 # The programs live under apps/. `gleditor` is the plain editor -- a command
-# line, a key map and an event loop over the library. `xudu` is a second one
+# line, a key map and an event loop over the library. `xuzz` is a second one
 # that keeps a versioned hypertext and renders it with the same library. The
 # library must not need either of them in order to build, and neither program
 # may need the other; that is the whole of what the boundary is for.
@@ -600,9 +698,21 @@ COMMON_UI_SRCS     := $(shell find apps/common/ui -name '*.cpp' 2>/dev/null)
 XUDU_CORE_SRCS := $(COMMON_XANADU_SRCS)
 XUZZ_SRCS      := $(shell find apps/xuzz -name '*.cpp' 2>/dev/null)
 LIB_TEST_SRCS  := $(shell find tests/lib -name '*.cpp' 2>/dev/null)
-XUDU_TEST_SRCS := $(shell find tests/xudu -name '*.cpp' 2>/dev/null)
 ZIGZAG_TEST_SRCS := $(shell find tests/zigzag -name '*.cpp' 2>/dev/null)
 XUZZ_TEST_SRCS := $(shell find tests/xuzz -name '*.cpp' 2>/dev/null)
+# Mail tests exercise the real libraries; under the refusing-stub builds the
+# behaviors they pin (draft bytes, parsed messages, live session failures)
+# are exactly the ones that are off, so they drop with their libraries.
+ifndef GLEDITOR_HAVE_GMIME
+XUZZ_TEST_SRCS := $(filter-out tests/xuzz/evidence_mime_test.cpp \
+                  tests/xuzz/evidence_mail_draft_test.cpp \
+                  tests/xuzz/evidence_smtp_transport_test.cpp \
+                  tests/xuzz/effect_communications_test.cpp,$(XUZZ_TEST_SRCS))
+endif
+ifndef GLEDITOR_HAVE_MAIL
+XUZZ_TEST_SRCS := $(filter-out tests/xuzz/evidence_imap_transport_test.cpp \
+                  tests/xuzz/evidence_mail_controller_test.cpp,$(XUZZ_TEST_SRCS))
+endif
 
 OBJDIR := build/
 obj = $(addprefix $(OBJDIR)/,$(patsubst %.cpp,%.o,$(1)))
@@ -615,21 +725,46 @@ COMMON_UI_OBJS     := $(call obj,$(COMMON_UI_SRCS))
 XUDU_CORE_OBJS  := $(COMMON_XANADU_OBJS)
 XUZZ_OBJS       := $(call obj,$(XUZZ_SRCS))
 LIB_TEST_OBJS   := $(call obj,$(LIB_TEST_SRCS))
-XUDU_TEST_OBJS  := $(call obj,$(XUDU_TEST_SRCS))
 ZIGZAG_TEST_OBJS := $(call obj,$(ZIGZAG_TEST_SRCS))
 XUZZ_TEST_OBJS  := $(call obj,$(XUZZ_TEST_SRCS))
+XUDU_TEST_OBJS  := $(XUZZ_TEST_OBJS)
 SWARM_PEER_OBJS := $(call obj,tools/xudu-swarm-peer.cpp)
 UI_TEXT_BASELINE_OBJS := $(call obj,tools/ui-text-baseline.cpp)
+VQL_RANK_BENCH_OBJS := $(call obj,tools/vql-rank-benchmark.cpp)
+LINK_STRESS_OBJS := $(call obj,tools/render-link-stress.cpp)
 VQUERYC_SRCS    := $(shell find apps/vqueryc -name '*.cpp' 2>/dev/null)
 VQUERYC_OBJS    := $(call obj,$(VQUERYC_SRCS))
 VQUERY_SRCS     := $(shell find apps/vquery -name '*.cpp' 2>/dev/null)
 VQUERY_OBJS     := $(call obj,$(VQUERY_SRCS))
 VPROLOG_SRCS    := $(shell find apps/vprolog -name '*.cpp' 2>/dev/null)
 VPROLOG_OBJS    := $(call obj,$(VPROLOG_SRCS))
+VLACE_SRCS      := $(shell find apps/vlace -name '*.cpp' 2>/dev/null)
+VLACE_OBJS      := $(call obj,$(VLACE_SRCS))
+VLACEC_SRCS     := $(shell find apps/vlacec -name '*.cpp' 2>/dev/null)
+VLACEC_OBJS     := $(call obj,$(VLACEC_SRCS))
 VPLC_SRCS       := $(shell find apps/vplc -name '*.cpp' 2>/dev/null)
 VPLC_OBJS       := $(call obj,$(VPLC_SRCS))
 VPL_SRCS        := $(shell find apps/vpl -name '*.cpp' 2>/dev/null)
 VPL_OBJS        := $(call obj,$(VPL_SRCS))
+VICON_SRCS      := $(shell find apps/vicon -name '*.cpp' 2>/dev/null)
+VICON_OBJS      := $(call obj,$(VICON_SRCS))
+VICONC_SRCS     := $(shell find apps/viconc -name '*.cpp' 2>/dev/null)
+VICONC_OBJS     := $(call obj,$(VICONC_SRCS))
+VAGENT_SRCS     := $(shell find apps/vagent -name '*.cpp' 2>/dev/null)
+VAGENT_OBJS     := $(call obj,$(VAGENT_SRCS))
+VAGENT_FRONTEND_SRCS := $(addprefix apps/common/xanadu/vagent/,token.cpp lexer.cpp parser.cpp checker.cpp cell_path.cpp code_path.cpp resolve.cpp frontend.cpp ast_clone.cpp expand.cpp) \
+    $(addprefix apps/common/xanadu/vql/,lexer.cpp parser.cpp) \
+    apps/common/xanadu/scanner_base.cpp
+VAGENT_FRONTEND_OBJS := $(call obj,$(VAGENT_FRONTEND_SRCS))
+VAGENT_FRONTEND_TEST_SRCS := $(addprefix tests/xuzz/,vagent_lexer_test.cpp vagent_parser_test.cpp vagent_checker_test.cpp vagent_guide_test.cpp vagent_code_path_test.cpp vagent_expand_test.cpp)
+VAGENT_FRONTEND_TEST_OBJS := $(call obj,$(VAGENT_FRONTEND_TEST_SRCS))
+VAGENT_SYNTAX_TEST_OBJS := $(call obj,tests/xuzz/vagent_lexer_test.cpp tests/xuzz/vagent_parser_test.cpp)
+VAGENT_SYNTAX_OBJS := $(call obj,apps/common/xanadu/vagent/token.cpp apps/common/xanadu/vagent/lexer.cpp apps/common/xanadu/vagent/parser.cpp apps/common/xanadu/vagent/ast_clone.cpp)
+VAGENT_RUNTIME_TEST_OBJS := $(call obj,tests/xuzz/vortex_logic_test.cpp tests/xuzz/vortex_core_test.cpp tests/xuzz/arena_manifold_test.cpp tests/xuzz/transport_and_or_parallel_test.cpp tests/xuzz/mesh_vortex_artifact_test.cpp)
+# This suite isolates shared VM prerequisites while frontend/lowering evolves.
+VAGENT_RUNTIME_CORE_OBJS := $(filter-out $(call obj,$(shell find apps/common/xanadu/vagent -name '*.cpp' 2>/dev/null)),$(XUDU_CORE_OBJS))
+SPIKE_SRCS      := $(shell find tools/spikes -name '*.cpp' 2>/dev/null)
+SPIKE_OBJS      := $(call obj,$(SPIKE_SRCS))
 
 # What a shared library is called, and how a program finds it, differ enough
 # between the two targets that both are spelled out rather than guessed at.
@@ -693,8 +828,8 @@ endif
 ALL_OBJS := $(sort $(LIB_OBJS) $(GLEDITOR_OBJS) $(XUDU_CORE_OBJS) $(XUZZ_OBJS) \
 	$(ZIGZAG_CORE_OBJS) $(ZIGZAG_TEST_OBJS) $(COMMON_UI_OBJS) \
 	$(LIB_TEST_OBJS) $(XUDU_TEST_OBJS) $(XUZZ_TEST_OBJS) $(SWARM_PEER_OBJS) \
-	$(GENERATE_SAMPLE_XANADOCS_OBJS) $(VQUERYC_OBJS) $(VQUERY_OBJS) $(VPROLOG_OBJS) $(VPLC_OBJS) $(VPL_OBJS) \
-	$(UI_TEXT_BASELINE_OBJS))
+	$(GENERATE_SAMPLE_XANADOCS_OBJS) $(VQUERYC_OBJS) $(VQUERY_OBJS) $(VPROLOG_OBJS) $(VPLC_OBJS) $(VPL_OBJS) $(VLACE_OBJS) $(VLACEC_OBJS) $(VICON_OBJS) $(VICONC_OBJS) $(VAGENT_OBJS) \
+	$(UI_TEXT_BASELINE_OBJS) $(VQL_RANK_BENCH_OBJS) $(LINK_STRESS_OBJS) $(SPIKE_OBJS))
 ALL_OBJ_DIRS := $(sort $(OBJDIR)/ $(OBJDIR)/tmp/ $(dir $(ALL_OBJS)))
 DEPS := $(sort $(patsubst %.o,%.dep,$(ALL_OBJS)))
 JFILES := $(sort $(patsubst %.o,%.j,$(ALL_OBJS)))
@@ -728,9 +863,22 @@ endif
 GLSL_SOURCES := $(wildcard assets/shaders/*.glsl)
 SPIRV := $(patsubst assets/shaders/%.glsl,assets/shaders/vulkan/%.spv,$(GLSL_SOURCES))
 
-all: lib gleditor xudu xuzz zigzag store-dump xudu-dump vqueryc vquery vprolog vplc vpl gleditor_test xudu_test xuzz_test zigzag_test $(OBJDIR)/compile_commands.json
+all: lib gleditor xudu xuzz zigzag store-dump xudu-dump vqueryc vquery vprolog vplc vpl vlace vlacec vicon viconc vagent gleditor_test xuzz_test xudu_test zigzag_test $(OBJDIR)/compile_commands.json
 ifdef GLEDITOR_ENABLE_VULKAN
 all: shaders
+endif
+
+# Native source adapters share curl's bounded connection and TLS support.
+EVIDENCE_CURL_ADAPTERS := capture fediverse_transport irc_transport mail_transport smtp_transport
+$(foreach adapter,$(EVIDENCE_CURL_ADAPTERS),$(addprefix $(OBJDIR)/apps/common/xanadu/evidence/$(adapter),.o .j .dep)): private CXXFLAGS += $(shell pkg-config --cflags libcurl)
+$(foreach test,evidence_imap_transport_test evidence_smtp_transport_test,$(addprefix $(OBJDIR)/tests/xuzz/$(test),.o .j .dep)): private CXXFLAGS += $(shell pkg-config --cflags libcurl)
+ifdef GLEDITOR_HAVE_ETPAN
+$(addprefix $(OBJDIR)/apps/common/xanadu/evidence/mail_transport,.o .j .dep): private CXXFLAGS += $(shell pkg-config --cflags libetpan)
+endif
+EVIDENCE_GMIME_ADAPTERS := mime mail_draft
+ifdef GLEDITOR_HAVE_GMIME
+$(addprefix $(OBJDIR)/tests/xuzz/evidence_mail_draft_test,.o .j .dep): private CXXFLAGS += $(shell pkg-config --cflags gmime-3.0)
+$(foreach adapter,$(EVIDENCE_GMIME_ADAPTERS),$(addprefix $(OBJDIR)/apps/common/xanadu/evidence/$(adapter),.o .j .dep)): private CXXFLAGS += $(shell pkg-config --cflags gmime-3.0)
 endif
 
 # cannot unveil a nonexistant directory, have to remove the sandbox for
@@ -865,8 +1013,39 @@ sanitize/memory: gleditor
 sanitize/memory/run: sanitize/memory
 	MSAN_OPTIONS=check_initialization_order=1:detect_leaks=1:strict_string_checks=1 $(OBJDIR)/gleditor
 
+# -- Stage 0 engine-and-test sanitizer targets --------------------------------
+# vortex-multithreading-study.md §3.6: the stock sanitize/address and
+# sanitize/thread targets build only `gleditor`, which by AGENTS.md design
+# links no Xanadu or Vortex code, so they instrument zero lines of the engine.
+# These targets apply the same SANITIZE_*_OPTS flag macros to the engine
+# objects and the xudu_test / zigzag_test binaries, which do exercise
+# vortex_vm, arena_manifold, vlog and the frontends. Use /run to build and
+# execute the engine suites under the sanitizer single-threaded.
+.PHONY: sanitize/engine-address sanitize/engine-address/run \
+        sanitize/engine-thread sanitize/engine-thread/run
 
-.PHONY: gleditor_test xudu_test xuzz_test zigzag_test
+sanitize/engine-address: CXXFLAGS += $(SANITIZE_ADDR_OPTS)
+sanitize/engine-address: LDFLAGS += $(SANITIZE_ADDR_OPTS)
+sanitize/engine-address: xuzz_test zigzag_test
+
+sanitize/engine-address/run: sanitize/engine-address
+	ASAN_OPTIONS=check_initialization_order=1:detect_leaks=1:strict_string_checks=1 \
+	  $(OBJDIR)/xuzz_test $(if $(TEST_FILTER),--gtest_filter='$(TEST_FILTER)')
+	ASAN_OPTIONS=check_initialization_order=1:detect_leaks=1:strict_string_checks=1 \
+	  $(OBJDIR)/zigzag_test $(if $(TEST_FILTER),--gtest_filter='$(TEST_FILTER)')
+
+sanitize/engine-thread: CXXFLAGS += $(SANITIZE_THR_OPTS)
+sanitize/engine-thread: LDFLAGS += $(SANITIZE_THR_OPTS)
+sanitize/engine-thread: xuzz_test zigzag_test
+
+sanitize/engine-thread/run: sanitize/engine-thread
+	TSAN_OPTIONS=second_deadlock_stack=1 \
+	  $(OBJDIR)/xuzz_test $(if $(TEST_FILTER),--gtest_filter='$(TEST_FILTER)')
+	TSAN_OPTIONS=second_deadlock_stack=1 \
+	  $(OBJDIR)/zigzag_test $(if $(TEST_FILTER),--gtest_filter='$(TEST_FILTER)')
+
+
+.PHONY: gleditor_test xanadu_test xudu_test xuzz_test zigzag_test
 TEST_LIBS = $(shell pkg-config $(STATIC) --libs $(TEST_PKGS))
 
 # The library's own tests, linked against the library the programs link
@@ -881,13 +1060,20 @@ $(OBJDIR)/gleditor_test: $(LIB_TEST_OBJS) $(OBJDIR)/apps/gleditor/editor_config.
 # merely asserted: if a rule about versions, links or content addresses ever
 # needed a renderer, this would stop linking. Focus arbitration is also
 # device-independent and is shared with the modal adapter contract tests.
-xudu_test: $(OBJDIR)/xudu_test
-$(OBJDIR)/xudu_test: $(XUDU_TEST_OBJS) $(XUDU_CORE_OBJS) $(OBJDIR)/src/mimetype.o $(OBJDIR)/src/source_grounder.o $(OBJDIR)/src/ui/focus_manager.o
-	$(CXX) $(LDFLAGS) -o $@ $^ $(XUDU_LIBS) $(TEST_LIBS)
+xanadu_test: $(OBJDIR)/xanadu_test
+$(OBJDIR)/xanadu_test: $(OBJDIR)/xuzz_test
+	ln -sf xuzz_test $@
 
 xuzz_test: $(OBJDIR)/xuzz_test
-$(OBJDIR)/xuzz_test: $(XUZZ_TEST_OBJS) $(XUDU_CORE_OBJS) $(OBJDIR)/src/mimetype.o $(OBJDIR)/src/source_grounder.o $(OBJDIR)/src/ui/focus_manager.o
+# lens_file_picker.o sits with the UI sources (it is a FocusScope), but it is
+# deliberately engine-only at link time -- no renderer, no Canvas -- so the
+# headless xuzz_test can drive it.
+$(OBJDIR)/xuzz_test: $(XUZZ_TEST_OBJS) $(XUDU_CORE_OBJS) $(OBJDIR)/src/mimetype.o $(OBJDIR)/src/source_grounder.o $(OBJDIR)/src/ui/focus_manager.o $(OBJDIR)/src/enfilade/layoutfilade.o $(OBJDIR)/apps/common/ui/lens_file_picker.o
 	$(CXX) $(LDFLAGS) -o $@ $^ $(XUDU_LIBS) $(TEST_LIBS)
+
+xudu_test: $(OBJDIR)/xudu_test
+$(OBJDIR)/xudu_test: $(OBJDIR)/xuzz_test
+	ln -sf xuzz_test $@
 
 zigzag_test: $(OBJDIR)/zigzag_test
 $(OBJDIR)/zigzag_test: $(ZIGZAG_TEST_OBJS) $(ZIGZAG_SHARED_CORE_OBJS) $(COMMON_UI_OBJS) $(LIBLINK)
@@ -904,9 +1090,16 @@ $(OBJDIR)/zigzag_test: $(ZIGZAG_TEST_OBJS) $(ZIGZAG_SHARED_CORE_OBJS) $(COMMON_U
 FUZZ_OBJDIR   := $(OBJDIR)/fuzz
 FUZZ_FLAGS    := -fsanitize=fuzzer-no-link,address,undefined
 FUZZ_CORE_OBJS := $(patsubst %.cpp,$(FUZZ_OBJDIR)/%.o,$(XUDU_CORE_SRCS))
+$(foreach adapter,$(EVIDENCE_CURL_ADAPTERS),$(FUZZ_OBJDIR)/apps/common/xanadu/evidence/$(adapter).o): private CXXFLAGS += $(shell pkg-config --cflags libcurl)
+ifdef GLEDITOR_HAVE_ETPAN
+$(FUZZ_OBJDIR)/apps/common/xanadu/evidence/mail_transport.o: private CXXFLAGS += $(shell pkg-config --cflags libetpan)
+endif
+ifdef GLEDITOR_HAVE_GMIME
+$(foreach adapter,$(EVIDENCE_GMIME_ADAPTERS),$(FUZZ_OBJDIR)/apps/common/xanadu/evidence/$(adapter).o): private CXXFLAGS += $(shell pkg-config --cflags gmime-3.0)
+endif
 # scroll.cpp and publication.cpp (both under XUDU_CORE_SRCS above) now call
 # into MimeType and SourceGrounder, which live under src/ rather than
-# apps/xudu/core/ and so are not swept up by XUDU_CORE_SRCS. Needed here for
+# apps/common/xanadu/ and so are not swept up by XUDU_CORE_SRCS. Needed here for
 # the same reason xudu-swarm-peer needs them below: anything linking the
 # engine now needs these two as well.
 FUZZ_CORE_OBJS += $(FUZZ_OBJDIR)/src/mimetype.o $(FUZZ_OBJDIR)/src/source_grounder.o
@@ -930,9 +1123,17 @@ $(eval $(call fuzz-target,link_package))
 # The BEP 10 identity decoders parse bytes from a peer that has not yet
 # authenticated, which makes them the outermost attack surface here.
 $(eval $(call fuzz-target,identity_wire))
+$(eval $(call fuzz-target,session_package))
+$(eval $(call fuzz-target,x509_delegation))
+
+VAGENT_FRONTEND_FUZZ_OBJS := $(patsubst %.cpp,$(FUZZ_OBJDIR)/%.o,$(VAGENT_FRONTEND_SRCS))
+.PHONY: fuzz_vagent_frontend
+fuzz_vagent_frontend: $(OBJDIR)/fuzz_vagent_frontend
+$(OBJDIR)/fuzz_vagent_frontend: tests/fuzz/fuzz_vagent_frontend.cpp $(VAGENT_FRONTEND_FUZZ_OBJS)
+	$(CXX) -fsanitize=fuzzer,address,undefined $(CXXFLAGS) $^ -o $@
 
 .PHONY: fuzz
-fuzz: fuzz_binary_ops fuzz_link_package fuzz_identity_wire
+fuzz: fuzz_binary_ops fuzz_link_package fuzz_identity_wire fuzz_session_package fuzz_x509_delegation fuzz_vagent_frontend
 
 # The other end of the swarm tests: a peer that offers a torrent's content and
 # waits to be asked. A separate program because the two peers are meant to be
@@ -940,7 +1141,12 @@ fuzz: fuzz_binary_ops fuzz_link_package fuzz_identity_wire
 # namespace of its own.
 .PHONY: xudu-swarm-peer
 xudu-swarm-peer: $(OBJDIR)/xudu-swarm-peer
-$(OBJDIR)/xudu-swarm-peer: $(OBJDIR)/tools/xudu-swarm-peer.o $(XUDU_CORE_OBJS) $(OBJDIR)/src/mimetype.o $(OBJDIR)/src/source_grounder.o $(OBJDIR)/src/ui/focus_manager.o
+$(OBJDIR)/xudu-swarm-peer: $(OBJDIR)/tools/xudu-swarm-peer.o $(XUDU_CORE_OBJS) $(OBJDIR)/src/mimetype.o $(OBJDIR)/src/source_grounder.o $(OBJDIR)/src/ui/focus_manager.o $(OBJDIR)/src/enfilade/layoutfilade.o
+	$(CXX) $(LDFLAGS) -o $@ $^ $(XUDU_LIBS)
+
+.PHONY: generate-seed-corpora
+generate-seed-corpora: $(OBJDIR)/generate-seed-corpora
+$(OBJDIR)/generate-seed-corpora: $(OBJDIR)/tools/generate_seed_corpora.o $(XUDU_CORE_OBJS) $(OBJDIR)/src/mimetype.o $(OBJDIR)/src/source_grounder.o $(OBJDIR)/src/ui/focus_manager.o $(OBJDIR)/src/enfilade/layoutfilade.o
 	$(CXX) $(LDFLAGS) -o $@ $^ $(XUDU_LIBS)
 
 # All compilation happens inside the image, so the host needs only git and
@@ -955,30 +1161,147 @@ swarm-image:
 	  --build-arg SWARM_IMAGE_BASE="$(SWARM_IMAGE_BASE)" \
 	  --build-arg GLEDITOR_VERSION="$(VERS)" --tag "$(SWARM_IMAGE)" .
 
+.PHONY: vql-rank-benchmark
+vql-rank-benchmark: $(OBJDIR)/vql-rank-benchmark
+$(OBJDIR)/vql-rank-benchmark: $(VQL_RANK_BENCH_OBJS) $(XUDU_CORE_OBJS) $(OBJDIR)/src/mimetype.o $(OBJDIR)/src/source_grounder.o $(OBJDIR)/src/ui/focus_manager.o $(OBJDIR)/src/enfilade/layoutfilade.o
+	$(CXX) $(LDFLAGS) -o $@ $^ $(XUDU_LIBS)
+
+# Scoped VQL experiment; inherits the compiler/standard probes and headless env.
+.PHONY: vql-spike vql-spike-abi
+vql-spike: $(OBJDIR)/vql-spike
+vql-spike-abi: $(OBJDIR)/vql-spike-abi.s
+$(OBJDIR)/vql-spike-abi.s: tools/spikes/vql_abi_probe.cpp $(FLAGSTAMP) | $(OBJDIR)/
+	$(CXX) $(CPPFLAGS) $(CXXFLAGS) -S -o $@ $<
+$(OBJDIR)/vql-spike: $(call obj,tools/spikes/spike_vql_semantics.cpp) $(XUDU_CORE_OBJS) $(OBJDIR)/src/mimetype.o $(OBJDIR)/src/source_grounder.o $(OBJDIR)/src/ui/focus_manager.o $(OBJDIR)/src/enfilade/layoutfilade.o
+	$(CXX) $(LDFLAGS) -o $@ $^ $(XUDU_LIBS)
+
 .PHONY: vqueryc
 vqueryc: $(OBJDIR)/vqueryc
-$(OBJDIR)/vqueryc: $(VQUERYC_OBJS) $(XUDU_CORE_OBJS) $(OBJDIR)/src/mimetype.o $(OBJDIR)/src/source_grounder.o $(OBJDIR)/src/ui/focus_manager.o
+$(OBJDIR)/vqueryc: $(VQUERYC_OBJS) $(XUDU_CORE_OBJS) $(OBJDIR)/src/mimetype.o $(OBJDIR)/src/source_grounder.o $(OBJDIR)/src/ui/focus_manager.o $(OBJDIR)/src/enfilade/layoutfilade.o
 	$(CXX) $(LDFLAGS) -o $@ $^ $(XUDU_LIBS)
 
 .PHONY: vquery
 vquery: $(OBJDIR)/vquery
-$(OBJDIR)/vquery: $(VQUERY_OBJS) $(XUDU_CORE_OBJS) $(OBJDIR)/src/mimetype.o $(OBJDIR)/src/source_grounder.o $(OBJDIR)/src/ui/focus_manager.o
+$(OBJDIR)/vquery: $(VQUERY_OBJS) $(XUDU_CORE_OBJS) $(OBJDIR)/src/mimetype.o $(OBJDIR)/src/source_grounder.o $(OBJDIR)/src/ui/focus_manager.o $(OBJDIR)/src/enfilade/layoutfilade.o
 	$(CXX) $(LDFLAGS) -o $@ $^ $(XUDU_LIBS)
 
 .PHONY: vprolog
 vprolog: $(OBJDIR)/vprolog
-$(OBJDIR)/vprolog: $(VPROLOG_OBJS) $(XUDU_CORE_OBJS) $(OBJDIR)/src/mimetype.o $(OBJDIR)/src/source_grounder.o $(OBJDIR)/src/ui/focus_manager.o
+$(OBJDIR)/vprolog: $(VPROLOG_OBJS) $(XUDU_CORE_OBJS) $(OBJDIR)/src/mimetype.o $(OBJDIR)/src/source_grounder.o $(OBJDIR)/src/ui/focus_manager.o $(OBJDIR)/src/enfilade/layoutfilade.o
 	$(CXX) $(LDFLAGS) -o $@ $^ $(XUDU_LIBS)
 
 .PHONY: vplc
 vplc: $(OBJDIR)/vplc
-$(OBJDIR)/vplc: $(VPLC_OBJS) $(XUDU_CORE_OBJS) $(OBJDIR)/src/mimetype.o $(OBJDIR)/src/source_grounder.o $(OBJDIR)/src/ui/focus_manager.o
+$(OBJDIR)/vplc: $(VPLC_OBJS) $(XUDU_CORE_OBJS) $(OBJDIR)/src/mimetype.o $(OBJDIR)/src/source_grounder.o $(OBJDIR)/src/ui/focus_manager.o $(OBJDIR)/src/enfilade/layoutfilade.o
 	$(CXX) $(LDFLAGS) -o $@ $^ $(XUDU_LIBS)
 
 .PHONY: vpl
 vpl: $(OBJDIR)/vpl
-$(OBJDIR)/vpl: $(VPL_OBJS) $(XUDU_CORE_OBJS) $(OBJDIR)/src/mimetype.o $(OBJDIR)/src/source_grounder.o $(OBJDIR)/src/ui/focus_manager.o
+$(OBJDIR)/vpl: $(VPL_OBJS) $(XUDU_CORE_OBJS) $(OBJDIR)/src/mimetype.o $(OBJDIR)/src/source_grounder.o $(OBJDIR)/src/ui/focus_manager.o $(OBJDIR)/src/enfilade/layoutfilade.o
 	$(CXX) $(LDFLAGS) -o $@ $^ $(XUDU_LIBS)
+
+.PHONY: vlace
+vlace: $(OBJDIR)/vlace
+$(OBJDIR)/vlace: $(VLACE_OBJS) $(XUDU_CORE_OBJS) $(OBJDIR)/src/mimetype.o $(OBJDIR)/src/source_grounder.o $(OBJDIR)/src/ui/focus_manager.o $(OBJDIR)/src/enfilade/layoutfilade.o
+	$(CXX) $(LDFLAGS) -o $@ $^ $(XUDU_LIBS)
+
+.PHONY: vlacec
+vlacec: $(OBJDIR)/vlacec
+$(OBJDIR)/vlacec: $(VLACEC_OBJS) $(XUDU_CORE_OBJS) $(OBJDIR)/src/mimetype.o $(OBJDIR)/src/source_grounder.o $(OBJDIR)/src/ui/focus_manager.o $(OBJDIR)/src/enfilade/layoutfilade.o
+	$(CXX) $(LDFLAGS) -o $@ $^ $(XUDU_LIBS)
+
+.PHONY: vicon
+vicon: $(OBJDIR)/vicon
+$(OBJDIR)/vicon: $(VICON_OBJS) $(XUDU_CORE_OBJS) $(OBJDIR)/src/mimetype.o $(OBJDIR)/src/source_grounder.o $(OBJDIR)/src/ui/focus_manager.o $(OBJDIR)/src/enfilade/layoutfilade.o
+	$(CXX) $(LDFLAGS) -o $@ $^ $(XUDU_LIBS)
+
+.PHONY: viconc
+viconc: $(OBJDIR)/viconc
+$(OBJDIR)/viconc: $(VICONC_OBJS) $(XUDU_CORE_OBJS) $(OBJDIR)/src/mimetype.o $(OBJDIR)/src/source_grounder.o $(OBJDIR)/src/ui/focus_manager.o $(OBJDIR)/src/enfilade/layoutfilade.o
+	$(CXX) $(LDFLAGS) -o $@ $^ $(XUDU_LIBS)
+
+.PHONY: vagent vagent_frontend_test vagent_syntax_test vagent_runtime_test test/vagent-frontend test/vagent-syntax test/vagent-runtime
+vagent: $(OBJDIR)/vagent
+# `run` lowers into the engine and drives MeshActorRuntime + VagentAdapter,
+# so the binary carries the whole xanalogical core like the runner tests do.
+$(OBJDIR)/vagent: $(VAGENT_OBJS) $(VAGENT_FRONTEND_OBJS) $(XUDU_CORE_OBJS) $(OBJDIR)/src/mimetype.o $(OBJDIR)/src/source_grounder.o $(OBJDIR)/src/ui/focus_manager.o $(OBJDIR)/src/enfilade/layoutfilade.o
+	$(CXX) $(LDFLAGS) -o $@ $^ $(XUDU_LIBS)
+
+vagent_frontend_test: $(OBJDIR)/vagent_frontend_test
+$(OBJDIR)/vagent_frontend_test: $(VAGENT_FRONTEND_TEST_OBJS) $(VAGENT_FRONTEND_OBJS)
+	$(CXX) $(LDFLAGS) -o $@ $^ $(TEST_LIBS)
+
+vagent_syntax_test: $(OBJDIR)/vagent_syntax_test
+$(OBJDIR)/vagent_syntax_test: $(VAGENT_SYNTAX_TEST_OBJS) $(VAGENT_SYNTAX_OBJS)
+	$(CXX) $(LDFLAGS) -o $@ $^ $(TEST_LIBS)
+
+test/vagent-syntax: vagent_syntax_test
+	$(OBJDIR)/vagent_syntax_test
+
+vagent_runtime_test: $(OBJDIR)/vagent_runtime_test
+$(OBJDIR)/vagent_runtime_test: $(VAGENT_RUNTIME_TEST_OBJS) $(VAGENT_RUNTIME_CORE_OBJS) $(OBJDIR)/src/mimetype.o $(OBJDIR)/src/source_grounder.o $(OBJDIR)/src/ui/focus_manager.o $(OBJDIR)/src/enfilade/layoutfilade.o
+	$(CXX) $(LDFLAGS) -o $@ $^ $(XUDU_LIBS) $(TEST_LIBS)
+
+test/vagent-runtime: vagent_runtime_test
+	$(OBJDIR)/vagent_runtime_test $(if $(TEST_FILTER),--gtest_filter='$(TEST_FILTER)')
+
+.PHONY: vagent_compiler_test test/vagent-compiler
+vagent_compiler_test: $(OBJDIR)/vagent_compiler_test
+$(OBJDIR)/vagent_compiler_test: $(call obj,tests/xuzz/vagent_compiler_test.cpp) $(XUDU_CORE_OBJS) $(OBJDIR)/src/mimetype.o $(OBJDIR)/src/source_grounder.o $(OBJDIR)/src/ui/focus_manager.o $(OBJDIR)/src/enfilade/layoutfilade.o
+	$(CXX) $(LDFLAGS) -o $@ $^ $(XUDU_LIBS) $(TEST_LIBS)
+
+test/vagent-compiler: vagent_compiler_test
+	$(OBJDIR)/vagent_compiler_test $(if $(TEST_FILTER),--gtest_filter='$(TEST_FILTER)')
+
+# Phase-3 fragment emission + the sibling's std:meta surface share one
+# dedicated binary: both suites exercise the emitted head/descriptor/
+# +d.refs/+d.recipe schema and the `run` convention engine-side.
+.PHONY: vagent_fragment_test test/vagent-fragment
+vagent_fragment_test: $(OBJDIR)/vagent_fragment_test
+$(OBJDIR)/vagent_fragment_test: $(call obj,tests/xuzz/vagent_fragment_test.cpp tests/xuzz/vagent_meta_test.cpp) $(XUDU_CORE_OBJS) $(OBJDIR)/src/mimetype.o $(OBJDIR)/src/source_grounder.o $(OBJDIR)/src/ui/focus_manager.o $(OBJDIR)/src/enfilade/layoutfilade.o
+	$(CXX) $(LDFLAGS) -o $@ $^ $(XUDU_LIBS) $(TEST_LIBS)
+
+test/vagent-fragment: vagent_fragment_test
+	$(OBJDIR)/vagent_fragment_test $(if $(TEST_FILTER),--gtest_filter='$(TEST_FILTER)')
+
+# Phase-4 runtime mutation + P15's kind-immutability funnel share one
+# dedicated kernel-linked binary (the vagent_fragment_test shape):
+# mutation covers the graft/prune/learn_* verbs; P15 covers the
+# write-funnel's typed refusals and the program-image registration
+# pass — both suites exercise vagent/ objects vagent_runtime_test
+# filters out.
+.PHONY: vagent_mutation_test test/vagent-mutation
+vagent_mutation_test: $(OBJDIR)/vagent_mutation_test
+$(OBJDIR)/vagent_mutation_test: $(call obj,tests/xuzz/vagent_p15_test.cpp tests/xuzz/vagent_mutation_test.cpp) $(XUDU_CORE_OBJS) $(OBJDIR)/src/mimetype.o $(OBJDIR)/src/source_grounder.o $(OBJDIR)/src/ui/focus_manager.o $(OBJDIR)/src/enfilade/layoutfilade.o
+	$(CXX) $(LDFLAGS) -o $@ $^ $(XUDU_LIBS) $(TEST_LIBS)
+
+test/vagent-mutation: vagent_mutation_test
+	$(OBJDIR)/vagent_mutation_test $(if $(TEST_FILTER),--gtest_filter='$(TEST_FILTER)')
+
+# Phase-5 lineage plumbing + genesis (a)-(e) ceremony: two dedicated
+# kernel-linked binaries in the vagent_fragment_test shape — the pair
+# splits along the seam in vagent/lineage.hpp, so each half links and
+# runs without the other half's test file having landed yet. Both
+# suites exercise vagent/ objects vagent_runtime_test filters out
+# (lineage.cpp is glob-picked into XUDU_CORE_OBJS like fragment.cpp).
+.PHONY: vagent_lineage_test test/vagent-lineage
+vagent_lineage_test: $(OBJDIR)/vagent_lineage_test
+$(OBJDIR)/vagent_lineage_test: $(call obj,tests/xuzz/vagent_lineage_test.cpp) $(XUDU_CORE_OBJS) $(OBJDIR)/src/mimetype.o $(OBJDIR)/src/source_grounder.o $(OBJDIR)/src/ui/focus_manager.o $(OBJDIR)/src/enfilade/layoutfilade.o
+	$(CXX) $(LDFLAGS) -o $@ $^ $(XUDU_LIBS) $(TEST_LIBS)
+
+test/vagent-lineage: vagent_lineage_test
+	$(OBJDIR)/vagent_lineage_test $(if $(TEST_FILTER),--gtest_filter='$(TEST_FILTER)')
+
+.PHONY: vagent_genesis_test test/vagent-genesis
+vagent_genesis_test: $(OBJDIR)/vagent_genesis_test
+$(OBJDIR)/vagent_genesis_test: $(call obj,tests/xuzz/vagent_genesis_test.cpp) $(XUDU_CORE_OBJS) $(OBJDIR)/src/mimetype.o $(OBJDIR)/src/source_grounder.o $(OBJDIR)/src/ui/focus_manager.o $(OBJDIR)/src/enfilade/layoutfilade.o
+	$(CXX) $(LDFLAGS) -o $@ $^ $(XUDU_LIBS) $(TEST_LIBS)
+
+test/vagent-genesis: vagent_genesis_test
+	$(OBJDIR)/vagent_genesis_test $(if $(TEST_FILTER),--gtest_filter='$(TEST_FILTER)')
+
+test/vagent-frontend: vagent vagent_frontend_test
+	$(OBJDIR)/vagent_frontend_test $(if $(TEST_FILTER),--gtest_filter='$(TEST_FILTER)')
 
 # Reads a store as text without going through the loader, which is what lets
 # R11 say a format may stop being human-readable. Part of `all` on purpose,
@@ -1034,6 +1357,17 @@ endif
 $(OBJDIR)/ui-text-baseline: $(UI_TEXT_BASELINE_OBJS) $(LIBLINK)
 	$(CXX) $(LDFLAGS) -o $@ $(UI_TEXT_BASELINE_OBJS) $(APP_LDFLAGS) $(LIBS)
 
+# Real Session/LinkBeams component evidence over cloned diagnostic fixtures.
+# Optional: prepared scene placement does not replace an interactive journey.
+.PHONY: render-link-stress
+render-link-stress: $(OBJDIR)/render-link-stress
+ifdef GLEDITOR_ENABLE_VULKAN
+render-link-stress: shaders
+endif
+$(OBJDIR)/render-link-stress: $(LINK_STRESS_OBJS) $(COMMON_UI_OBJS) $(XUDU_CORE_OBJS) $(LIBLINK)
+	$(CXX) $(LDFLAGS) -o $@ $(LINK_STRESS_OBJS) $(COMMON_UI_OBJS) $(XUDU_CORE_OBJS) \
+	  $(APP_LDFLAGS) $(LIBS) $(XUDU_LIBS)
+
 # Proves the decode-index prototype (design/decode-index-spike.md) on real
 # files rather than leaving it a paper design: a PNG scanline checkpoint
 # spike (zlib inflateCopy()), an audio/video seek spike (FFmpeg
@@ -1068,52 +1402,90 @@ decode-index-spike:
 	@echo "decode-index-spike: libavformat/libavcodec/libavutil/zlib/libjpeg/libwebp not all found by pkg-config -- skipping (optional, see tools/decode-index-spike.cpp)"
 endif
 
+.PHONY: spikes spike-s1 spike-s2 spike-s3 spike-s4 spike-s5 spike-s6 spike-runner
+spike-s1: $(OBJDIR)/spike-s1
+$(OBJDIR)/spike-s1: $(call obj,tools/spikes/spike_s1_rankfilade.cpp) $(XUDU_CORE_OBJS) $(OBJDIR)/src/mimetype.o $(OBJDIR)/src/source_grounder.o $(OBJDIR)/src/ui/focus_manager.o $(LIBLINK)
+	$(CXX) $(LDFLAGS) $(RPATH_FLAGS) -o $@ $^ $(XUDU_LIBS) $(LIBS)
+
+spike-s2: $(OBJDIR)/spike-s2
+$(OBJDIR)/spike-s2: $(call obj,tools/spikes/spike_s2_zz9p.cpp)
+	$(CXX) $(LDFLAGS) -o $@ $^
+
+spike-s3: $(OBJDIR)/spike-s3
+$(OBJDIR)/spike-s3: $(call obj,tools/spikes/spike_s3_crdt_zz.cpp)
+	$(CXX) $(LDFLAGS) -o $@ $^
+
+spike-s4: $(OBJDIR)/spike-s4
+$(OBJDIR)/spike-s4: $(call obj,tools/spikes/spike_s4_layoutfilade.cpp) $(OBJDIR)/src/enfilade/layoutfilade.o $(LIBLINK)
+	$(CXX) $(LDFLAGS) $(RPATH_FLAGS) -o $@ $^ $(LIBS)
+
+spike-s5: $(OBJDIR)/spike-s5
+$(OBJDIR)/spike-s5: $(call obj,tools/spikes/spike_s5_arena_toss.cpp) $(XUDU_CORE_OBJS) $(OBJDIR)/src/mimetype.o $(OBJDIR)/src/source_grounder.o $(OBJDIR)/src/ui/focus_manager.o $(LIBLINK)
+	$(CXX) $(LDFLAGS) $(RPATH_FLAGS) -o $@ $^ $(XUDU_LIBS) $(LIBS)
+
+spike-s6: $(OBJDIR)/spike-s6
+$(OBJDIR)/spike-s6: $(call obj,tools/spikes/spike_s6_treefilade.cpp)
+	$(CXX) $(LDFLAGS) -o $@ $^
+
+spike-runner: $(OBJDIR)/spike-runner
+$(OBJDIR)/spike-runner: $(call obj,tools/spikes/spike_runner.cpp)
+	$(CXX) $(LDFLAGS) -o $@ $^ -pthread
+
+spikes: $(OBJDIR)/spike-s1 $(OBJDIR)/spike-s2 $(OBJDIR)/spike-s3 $(OBJDIR)/spike-s4 $(OBJDIR)/spike-s5 $(OBJDIR)/spike-s6 $(OBJDIR)/spike-runner
+	LD_LIBRARY_PATH=$(OBJDIR) $(OBJDIR)/spike-runner
+
 .PHONY: sample-xanadocs
-sample-xanadocs: $(OBJDIR)/xudu
+sample-xanadocs: $(OBJDIR)/xuzz
 	tools/create-sample-xanadocs.sh
 
 # The swarm tests proper, with the two peers on separate network stacks via
 # unprivileged user namespaces (unshare -Urnm).
 .PHONY: test/swarm
-test/swarm: $(OBJDIR)/xudu-swarm-peer $(OBJDIR)/xudu_test $(OBJDIR)/xuzz
+test/swarm: $(OBJDIR)/xudu-swarm-peer $(OBJDIR)/xuzz_test $(OBJDIR)/xuzz
 	tools/swarm-netns-test.sh
-	XUDU_SWARM_TEST_FILTER='PublicationOutboxNetworkTest.*' tools/swarm-netns-test.sh
+	XUDU_SWARM_TEST_FILTER='PublicationOutboxNetworkTest.*:MeshCheckpointNetworkTest.*' tools/swarm-netns-test.sh
 
 .PHONY: test/publication-swarm
-test/publication-swarm: $(OBJDIR)/xudu-swarm-peer $(OBJDIR)/xudu_test $(OBJDIR)/xuzz
-	XUDU_SWARM_TEST_FILTER='PublicationOutboxNetworkTest.*' tools/swarm-netns-test.sh
+test/publication-swarm: $(OBJDIR)/xudu-swarm-peer $(OBJDIR)/xuzz_test $(OBJDIR)/xuzz
+	XUDU_SWARM_TEST_FILTER='PublicationOutboxNetworkTest.*:MeshCheckpointNetworkTest.*' tools/swarm-netns-test.sh
 
 .PHONY: test/publication-local
 test/publication-local: $(OBJDIR)/xuzz
 	python3 tools/publication-local-test.py --binary $(OBJDIR)/xuzz --output $(OBJDIR)/publication-local
 
+.PHONY: test/ux-journey-plans
+test/ux-journey-plans:
+	python3 tools/ux-journey.py --check
+	python3 tests/tools/ux_journey_test.py
+
+test: test/ux-journey-plans
+
 # Network namespace suites that require two peers on separate network stacks.
-# Standalone xudu_test skips these; tools/swarm-netns-test.sh runs them.
-SWARM_NETNS_TESTS := SwarmTest.*:MutableNameTest.*:PublicationOutboxNetworkTest.*
+# Standalone xuzz_test skips these; tools/swarm-netns-test.sh runs them.
+SWARM_NETNS_TESTS := SwarmTest.*:MutableNameTest.*:PublicationOutboxNetworkTest.*:MeshCheckpointNetworkTest.*
 TEST_FILTER ?= -$(SWARM_NETNS_TESTS)
 
 # Programs the suites run as child processes (the E2E tests look for them
 # under build/), so a fresh checkout's `make test` builds them rather than
 # failing with "binary not found".
 TEST_PROGRAMS := $(addprefix $(OBJDIR)/,gleditor xudu xuzz zigzag xudu-dump \
-	xudu-swarm-peer vquery vpl vplc vprolog)
+	xudu-swarm-peer vquery vpl vplc vprolog vlace vlacec vicon viconc vagent)
 
 .PHONY: test test/all test/integration test/e2e-orchestration
-test: $(TEST_PROGRAMS) $(OBJDIR)/gleditor_test $(OBJDIR)/xudu_test $(OBJDIR)/xuzz_test $(OBJDIR)/zigzag_test
+test: $(TEST_PROGRAMS) $(OBJDIR)/gleditor_test $(OBJDIR)/xuzz_test $(OBJDIR)/zigzag_test
 	$(OBJDIR)/gleditor_test $(if $(TEST_FILTER),--gtest_filter='$(TEST_FILTER)')
-	$(OBJDIR)/xudu_test $(if $(TEST_FILTER),--gtest_filter='$(TEST_FILTER)')
 	$(OBJDIR)/xuzz_test $(if $(TEST_FILTER),--gtest_filter='$(TEST_FILTER)')
 	$(OBJDIR)/zigzag_test $(if $(TEST_FILTER),--gtest_filter='$(TEST_FILTER)')
 	@if [ -z "$(TEST_FILTER)" ] || [ "$(TEST_FILTER)" = "-$(SWARM_NETNS_TESTS)" ] || echo "$(TEST_FILTER)" | grep -qE 'Swarm|MutableName|PublicationOutboxNetwork|\*'; then \
 		tools/swarm-netns-test.sh && \
-		XUDU_SWARM_TEST_FILTER='PublicationOutboxNetworkTest.*' tools/swarm-netns-test.sh; \
+		XUDU_SWARM_TEST_FILTER='PublicationOutboxNetworkTest.*:MeshCheckpointNetworkTest.*' tools/swarm-netns-test.sh; \
 	fi
 
 test/all: test
 
 
 test/integration: test/e2e-orchestration
-test/e2e-orchestration: $(OBJDIR)/xudu $(OBJDIR)/xudu_test
+test/e2e-orchestration: $(OBJDIR)/xuzz $(OBJDIR)/xuzz_test
 	tools/xudu-e2e-orchestration.sh
 
 # produces gleditor_test.prof (a human-readable code coverage report) and
@@ -1133,29 +1505,31 @@ profile: gleditor_test
 	llvm-cov export $(OBJDIR)/gleditor_test --format=lcov --instr-profile=$${data} > coverage.lcov; \
 	$(RM) -f $${raw} $${data};
 
+.PHONY: profile/xuzz profile/xudu
+profile/xuzz: profile/xudu
 profile/xudu: CXXFLAGS += $(PROFILE_OPTS)
 profile/xudu: LDFLAGS += $(PROFILE_OPTS)
-profile/xudu: xudu_test
+profile/xudu: xuzz_test
 	set -e; \
-	raw=xudu_test.profraw; data=xudu_test.profdata; \
+	raw=xuzz_test.profraw; data=xuzz_test.profdata; \
 	trap "$(RM) -f $${raw} $${data}" EXIT HUP KILL TERM; \
-	LLVM_PROFILE_FILE=$${raw} $(OBJDIR)/xudu_test 2>&1 >/dev/null; \
+	LLVM_PROFILE_FILE=$${raw} $(OBJDIR)/xuzz_test 2>&1 >/dev/null; \
 	llvm-profdata merge -sparse $${raw} -o $${data}; \
-	llvm-cov show $(OBJDIR)/xudu_test -instr-profile=$${data} \
-		-show-line-counts-or-regions -show-branches=count -show-expansions > xudu_test.prof; \
-	llvm-cov export $(OBJDIR)/xudu_test --format=lcov --instr-profile=$${data} > xudu_coverage.lcov; \
+	llvm-cov show $(OBJDIR)/xuzz_test -instr-profile=$${data} \
+		-show-line-counts-or-regions -show-branches=count -show-expansions > xuzz_test.prof; \
+	llvm-cov export $(OBJDIR)/xuzz_test --format=lcov --instr-profile=$${data} > xuzz_coverage.lcov; \
 	$(RM) -f $${raw} $${data};
 
 profile/all: CXXFLAGS += $(PROFILE_OPTS)
 profile/all: LDFLAGS += $(PROFILE_OPTS)
-profile/all: gleditor_test xudu_test
+profile/all: gleditor_test xuzz_test
 	set -e; \
-	raw_gl=gleditor_test.profraw; raw_xu=xudu_test.profraw; data=all.profdata; \
+	raw_gl=gleditor_test.profraw; raw_xu=xuzz_test.profraw; data=all.profdata; \
 	trap "$(RM) -f $${raw_gl} $${raw_xu} $${data}" EXIT HUP KILL TERM; \
 	LLVM_PROFILE_FILE=$${raw_gl} $(OBJDIR)/gleditor_test 2>&1 >/dev/null; \
-	LLVM_PROFILE_FILE=$${raw_xu} $(OBJDIR)/xudu_test 2>&1 >/dev/null; \
+	LLVM_PROFILE_FILE=$${raw_xu} $(OBJDIR)/xuzz_test 2>&1 >/dev/null; \
 	llvm-profdata merge -sparse $${raw_gl} $${raw_xu} -o $${data}; \
-	llvm-cov report $(OBJDIR)/xudu_test -instr-profile=$${data}; \
+	llvm-cov report $(OBJDIR)/xuzz_test -instr-profile=$${data}; \
 	$(RM) -f $${raw_gl} $${raw_xu} $${data};
 
 profile/main: CXXFLAGS += $(PROFILE_OPTS)
@@ -1181,13 +1555,20 @@ run: private .UNVEIL += rx:gleditor
 run: $(OBJDIR)/gleditor
 	$(OBJDIR)/gleditor tests/samples/quick_brown_fox.txt
 
-DOXYGEN := $(shell command -v doxygen 2>/dev/null)
+DOXYGEN ?= doxygen
+.PHONY: doc doc-check
 doc:
-ifdef DOXYGEN
-	$(DOXYGEN)
-else
-	@echo "doxygen not found, skipping documentation build"
-endif
+	@command -v "$(DOXYGEN)" >/dev/null 2>&1 || { \
+	  echo "Doxygen is required: install it or set DOXYGEN=/path/to/doxygen" >&2; exit 1; }
+	@if command -v dot >/dev/null 2>&1; then \
+	  "$(DOXYGEN)" Doxyfile; \
+	else \
+	  echo "Graphviz dot not found; generating symbols without optional diagrams" >&2; \
+	  { cat Doxyfile; printf '\nHAVE_DOT = NO\n'; } | "$(DOXYGEN)" -; \
+	fi
+	python3 tools/check-doxygen-coverage.py
+
+doc-check: doc
 
 # -- formatting and linting ----------------------------------------------
 
@@ -1206,7 +1587,7 @@ endif
 GIT_LS := git ls-files --cached --others --exclude-standard
 CXX_FORMAT_FILES = $(shell $(GIT_LS) '*.cpp' '*.hpp' '*.h' '*.glsl' | grep -v '^thirdparty/')
 SH_FORMAT_FILES  = $(shell $(GIT_LS) '*.sh' | grep -v '^thirdparty/')
-YAML_FORMAT_FILES = .github/workflows/c-cpp.yml .github/workflows/packaging.yml .github/dependabot.yml
+YAML_FORMAT_FILES = .github/workflows/c-cpp.yml .github/workflows/ubuntu.yml .github/workflows/packaging.yml .github/dependabot.yml
 MD_FORMAT_FILES  = $(shell $(GIT_LS) '*.md' | grep -v '^thirdparty/')
 
 CLANG_FORMAT_MAJOR := 19
@@ -1273,7 +1654,7 @@ TIDY_FILES              ?= '^(?!.*thirdparty).*/(src|apps)/'
 TIDY_CHECKS             ?=
 TIDY_WARNINGS_AS_ERRORS ?=
 TIDY_HEADER_FILTER      ?= '^(include|src|apps)/'
-SCAN_BUILD_TARGETS      ?= lib gleditor xudu zigzag
+SCAN_BUILD_TARGETS      ?= lib gleditor xuzz zigzag
 SCAN_BUILD_FLAGS        ?= -o $(OBJDIR)/scan-reports
 CPPCHECK_FLAGS          ?= --enable=warning,style,performance,portability \
                            --suppress=missingIncludeSystem \
@@ -1362,9 +1743,13 @@ ifdef MDL
 	# it mdl reads the closing "---" as a second thematic break and flags
 	# MD035 against the "______" mdformat renders for real horizontal rules
 	# in the body.
+	# design/ is left out for now: its documents predate this lint and carry
+	# about 600 warnings, most of them headings longer than MD013 allows.
+	# mdformat still checks their formatting; drop the filter once they are
+	# tidied.
 	GEM_HOME="$${GEM_HOME:-$$(unset XDG_DATA_HOME; ruby -e 'puts Gem.user_dir' 2>/dev/null)}" \
 	GEM_PATH="$${GEM_PATH:-$$(unset XDG_DATA_HOME; ruby -e 'puts Gem.path.join(":")' 2>/dev/null)}" \
-	$(MDL) -i $(MD_FORMAT_FILES)
+	$(MDL) -i $(filter-out design/%,$(MD_FORMAT_FILES))
 else
 	@echo "mdl not found, skipping Markdown lint"
 endif
@@ -1439,6 +1824,7 @@ install: $(OBJDIR)/gleditor $(OBJDIR)/xuzz $(OBJDIR)/xudu $(OBJDIR)/zigzag
 ifdef GLEDITOR_ENABLE_VULKAN
 install: shaders
 endif
+
 install:
 	$(INSTALL) -d $(DESTDIR)$(bindir)
 	$(INSTALL) -m 755 $(OBJDIR)/gleditor $(DESTDIR)$(bindir)/gleditor
@@ -1500,11 +1886,15 @@ endif
 	$(INSTALL) -d $(DESTDIR)$(mandir)/man1
 	$(SED) 's,@DATADIR@,$(appdir),g' packaging/gleditor.1 > $(OBJDIR)/gleditor.1
 	$(INSTALL) -m 644 $(OBJDIR)/gleditor.1 $(DESTDIR)$(mandir)/man1/gleditor.1
+	$(SED) 's,@DATADIR@,$(appdir),g' packaging/xuzz.1 > $(OBJDIR)/xuzz.1
+	$(INSTALL) -m 644 $(OBJDIR)/xuzz.1 $(DESTDIR)$(mandir)/man1/xuzz.1
 	$(SED) 's,@DATADIR@,$(appdir),g' packaging/xudu.1 > $(OBJDIR)/xudu.1
 	$(INSTALL) -m 644 $(OBJDIR)/xudu.1 $(DESTDIR)$(mandir)/man1/xudu.1
 
 uninstall:
 	$(RM) -f $(DESTDIR)$(bindir)/gleditor
+	$(RM) -f $(DESTDIR)$(bindir)/xuzz
+	$(RM) -f $(DESTDIR)$(bindir)/zigzag
 	$(RM) -f $(DESTDIR)$(bindir)/xudu
 	$(RM) -f $(DESTDIR)$(libdir)/$(notdir $(LIBREAL))
 	$(RM) -f $(DESTDIR)$(libdir)/$(LIBNAME)
@@ -1515,6 +1905,7 @@ uninstall:
 	$(RM) -f $(DESTDIR)$(datadir)/metainfo/gleditor.metainfo.xml
 	$(RM) -f $(DESTDIR)$(datadir)/icons/hicolor/256x256/apps/gleditor.png
 	$(RM) -f $(DESTDIR)$(mandir)/man1/gleditor.1
+	$(RM) -f $(DESTDIR)$(mandir)/man1/xuzz.1
 	$(RM) -f $(DESTDIR)$(mandir)/man1/xudu.1
 
 # A release tarball, which is what the distribution packages build from. The
@@ -1544,10 +1935,26 @@ $(OBJDIR)/%.o: %.cpp
 # the build with "No rule to make target".
 # Dependencies must include this file itself: adding an include through an
 # existing header otherwise leaves that new transitive dependency undiscovered.
+# -MG lists a header that is not installed instead of failing on it. Every
+# goal reads every .dep file, so without it building the editor alone would
+# still need the Xanadu apps' headers (blake3.h, the ngtcp2 OpenSSL backend)
+# on a system that cannot have them, such as Ubuntu 24.04. A source that
+# really includes a missing header still fails, when it is compiled.
+# DEP_DROP_MISSING then takes the missing headers back out. Left in, each
+# names a file that never exists, with an empty -MP rule, so make counts it
+# as remade on every pass, regenerates the .dep and restarts without end.
+DEP_DROP_MISSING = awk 'function ex(f, l, r) { r = (getline l < f); close(f); return r >= 0 } \
+  { out = ""; for (i = 1; i <= NF; i++) { t = $$i; \
+      if (t == "\\") { out = out " \\"; continue } \
+      if (t ~ /:$$/) { if (NF == 1 && !ex(substr(t, 1, length(t) - 1))) { out = ""; break } \
+        out = out " " t; continue } \
+      if (ex(t)) out = out " " t } \
+    print substr(out, 2) }'
 $(OBJDIR)/%.dep: %.cpp Makefile
 	set -e; $(RM) -f $@; \
-	$(REAL_CXX) -MM -MP $(CXXFLAGS) $< > $@.$$$$; \
-	$(SED) 's,^\($(*F)\)\.o[ :]*,$(OBJDIR)/$*.o $(OBJDIR)/$*.j $@ : ,' < $@.$$$$ > $@; \
+	$(REAL_CXX) -MM -MP -MG $(CXXFLAGS) $< > $@.$$$$; \
+	$(DEP_DROP_MISSING) < $@.$$$$ | \
+	  $(SED) 's,^\($(*F)\)\.o[ :]*,$(OBJDIR)/$*.o $(OBJDIR)/$*.j $@ : ,' > $@; \
 	$(RM) -f $@.$$$$
 
 $(OBJDIR)/%.j: %.cpp
@@ -1559,8 +1966,11 @@ $(OBJDIR)/%.j: %.cpp
 # none of the C++-specific half of CXXFLAGS applies to this vendored C code,
 # and the parts that do (debug/optimisation level) are pulled in via
 # $(DEBUG_OPTS) directly instead.
+# -fPIC as for the C++: these objects go into libgleditor.so, and a compiler
+# that does not default to PIE (Fedora's under rpmbuild) would otherwise leave
+# relocations a shared object cannot hold.
 $(OBJDIR)/%.o: %.c
-	$(CC) $(DEBUG_OPTS) $(ZSTD_SEEKABLE_CFLAGS) -c -o $@ $<
+	$(CC) $(DEBUG_OPTS) -fPIC $(ZSTD_SEEKABLE_CFLAGS) -c -o $@ $<
 
 $(OBJDIR)/%.dep: %.c Makefile
 	set -e; $(RM) -f $@; \
@@ -1590,6 +2000,14 @@ $(OBJDIR)/compile_commands.json: $(JFILES)
 # dependency header. format, format-check and lint compile nothing either, and are
 # meant to run on a checkout that has not installed the build dependencies at
 # all.
-ifeq (,$(filter clean dist $(NO_SDL_GOALS),$(MAKECMDGOALS)))
+ifeq (,$(filter clean dist,$(MAKECMDGOALS)))
+ifneq (,$(filter-out $(NO_SDL_GOALS),$(or $(MAKECMDGOALS),all)))
 include $(DEPS)
 endif
+endif
+
+# This prepares a native, full-text reading fixture; navigation remains the
+# program's normal member/occurrence, Cross, Enter and Origin controls.
+.PHONY: prototype/kjv-links
+prototype/kjv-links: xuzz
+	python3 tools/create-kjv-link-prototype.py

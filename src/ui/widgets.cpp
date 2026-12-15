@@ -5,7 +5,9 @@
 #include <fribidi.h>
 #include <graphemebreak.h>
 #include <limits>
+#include <optional>
 #include <stdexcept>
+#include <tuple>
 #include <unordered_set>
 
 namespace gleditor::ui {
@@ -50,6 +52,32 @@ std::size_t aligned(const std::string &text, std::size_t at) {
   while (!boundary(breaks, at)) --at;
   return at;
 }
+std::pair<std::size_t, std::size_t> lineRange(std::string_view text,
+                                              std::size_t at) {
+  at = std::min(at, text.size());
+  const auto newlineBefore =
+      at == 0 ? std::string_view::npos : text.rfind('\n', at - 1);
+  const auto begin =
+      newlineBefore == std::string_view::npos ? 0 : newlineBefore + 1;
+  const auto newlineAfter = text.find('\n', at);
+  return {begin,
+          newlineAfter == std::string_view::npos ? text.size() : newlineAfter};
+}
+std::size_t graphemeColumn(const std::string &text, std::size_t begin,
+                           std::size_t at) {
+  std::size_t result = 0;
+  for (auto offset = begin; offset < at; offset = next(text, offset)) ++result;
+  return result;
+}
+std::size_t lineOffsetAtColumn(const std::string &text, std::size_t begin,
+                               std::size_t end, std::size_t column) {
+  auto offset = begin;
+  while (offset < end && column > 0) {
+    offset = std::min(next(text, offset), end);
+    --column;
+  }
+  return offset;
+}
 bool validUtf8(std::string_view value) {
   std::size_t i = 0;
   while (i < value.size()) {
@@ -82,6 +110,24 @@ bool validUtf8(std::string_view value) {
       return false;
   }
   return true;
+}
+std::string maskedText(std::string_view value) {
+  constexpr std::string_view mask = "\xE2\x80\xA2";
+  std::string result;
+  for (const auto byte : value)
+    if ((static_cast<unsigned char>(byte) & 0xC0U) != 0x80U)
+      result.append(mask);
+  return result;
+}
+std::size_t maskedCaret(std::string_view value, std::size_t caret) {
+  caret = std::min(caret, value.size());
+  while (caret > 0 && caret < value.size() &&
+         (static_cast<unsigned char>(value[caret]) & 0xC0U) == 0x80U)
+    --caret;
+  std::size_t count = 0;
+  for (std::size_t i = 0; i < caret; ++i)
+    if ((static_cast<unsigned char>(value[i]) & 0xC0U) != 0x80U) ++count;
+  return count * 3;
 }
 float caretPosition(const text::FittedText &fitted, const std::string &source,
                     std::size_t caret) {
@@ -168,7 +214,7 @@ std::pair<std::size_t, std::size_t> List::visibleRange(float viewport,
   const auto offset = std::clamp(static_cast<double>(scrollPx), 0.0, maxScroll);
   const auto first  = static_cast<std::size_t>(std::floor(offset / height));
   const auto last   = std::min(rows.size(), static_cast<std::size_t>(std::ceil(
-                                                (offset + viewport) / height)));
+                                              (offset + viewport) / height)));
   return {first > overscan ? first - overscan : 0,
           overscan > rows.size() - last ? rows.size() : last + overscan};
 }
@@ -186,35 +232,97 @@ bool Stepper::change(int direction) {
 void TextField::insert(std::string_view text) {
   if (!validUtf8(value) || !validUtf8(text))
     throw std::invalid_argument("Text input must be UTF-8");
+  if (sensitive && (text.find('\n') != std::string_view::npos ||
+                    text.find('\r') != std::string_view::npos))
+    throw std::invalid_argument(
+        "Sensitive text fields cannot contain a newline");
   caret = aligned(value, caret);
   value.insert(caret, text);
   caret += text.size();
+  preferredColumn.reset();
+  visualLineStarts.clear();
+  visualLineEnds.clear();
 }
-bool TextField::key(Key key, KeyMods) {
+bool TextField::key(Key key, KeyMods mods) {
   if (!validUtf8(value))
     throw std::invalid_argument("Text input must be UTF-8");
-  caret = aligned(value, caret);
+  if (sensitive && multiline)
+    throw std::invalid_argument("Sensitive text fields must be single-line");
+  caret                     = aligned(value, caret);
+  auto [lineBegin, lineEnd] = lineRange(value, caret);
+  std::optional<std::size_t> visualLine;
+  if (multiline && visualLineStarts.size() == visualLineEnds.size()) {
+    for (std::size_t i = 0; i < visualLineStarts.size(); ++i) {
+      if (caret >= visualLineStarts[i] && caret <= visualLineEnds[i]) {
+        visualLine = i;
+        lineBegin  = visualLineStarts[i];
+        lineEnd    = visualLineEnds[i];
+        if (caret == lineEnd && i + 1 < visualLineStarts.size() &&
+            visualLineStarts[i + 1] == caret)
+          continue;
+        break;
+      }
+    }
+  }
   switch (key) {
   case Key::Left:
     caret = previous(value, caret);
+    preferredColumn.reset();
     return true;
   case Key::Right:
     caret = next(value, caret);
+    preferredColumn.reset();
     return true;
   case Key::Home:
-    caret = 0;
+    caret = multiline && !held(mods, KeyMods::Ctrl) ? lineBegin : 0;
+    preferredColumn.reset();
     return true;
   case Key::End:
-    caret = value.size();
+    caret = multiline && !held(mods, KeyMods::Ctrl) ? lineEnd : value.size();
+    preferredColumn.reset();
     return true;
+  case Key::Return:
+    if (!multiline || sensitive) return false;
+    insert("\n");
+    return true;
+  case Key::Up:
+  case Key::Down: {
+    if (!multiline) return false;
+    const auto column =
+        preferredColumn.value_or(graphemeColumn(value, lineBegin, caret));
+    auto targetBegin = lineBegin;
+    auto targetEnd   = lineEnd;
+    if (visualLine) {
+      const auto target =
+          key == Key::Up
+              ? (*visualLine == 0 ? 0 : *visualLine - 1)
+              : std::min(*visualLine + 1, visualLineStarts.size() - 1);
+      targetBegin = visualLineStarts[target];
+      targetEnd   = visualLineEnds[target];
+    } else if (key == Key::Up) {
+      if (lineBegin > 0)
+        std::tie(targetBegin, targetEnd) = lineRange(value, lineBegin - 1);
+    } else if (lineEnd < value.size()) {
+      std::tie(targetBegin, targetEnd) = lineRange(value, lineEnd + 1);
+    }
+    caret           = lineOffsetAtColumn(value, targetBegin, targetEnd, column);
+    preferredColumn = column;
+    return true;
+  }
   case Key::Backspace: {
     const auto from = previous(value, caret);
     value.erase(from, caret - from);
     caret = from;
+    preferredColumn.reset();
+    visualLineStarts.clear();
+    visualLineEnds.clear();
     return true;
   }
   case Key::Delete:
     value.erase(caret, next(value, caret) - caret);
+    preferredColumn.reset();
+    visualLineStarts.clear();
+    visualLineEnds.clear();
     return true;
   default:
     return false;
@@ -248,17 +356,54 @@ WidgetScene::resolvePickingId(std::uint32_t pickingId) const {
     return std::nullopt;
   return (*pickingTargets)[pickingId - 1];
 }
+const LayoutBox *WidgetScene::hitTest(float x, float y) const {
+  if (const auto *direct = layout.hitTest(x, y)) {
+    if (direct->focusable && direct->enabled) {
+      return direct;
+    }
+  }
+  const float minHit    = virtualHitTargetMinPx;
+  const LayoutBox *best = nullptr;
+  float bestDistSq      = std::numeric_limits<float>::max();
+  for (auto it = layout.boxes.rbegin(); it != layout.boxes.rend(); ++it) {
+    if (!it->focusable || !it->enabled || it->rect.width <= 0.0F ||
+        it->rect.height <= 0.0F) {
+      continue;
+    }
+    const float padX = std::max(0.0F, (minHit - it->rect.width) * 0.5F);
+    const float padY = std::max(0.0F, (minHit - it->rect.height) * 0.5F);
+    const float l    = it->rect.left - padX;
+    const float b    = it->rect.bottom - padY;
+    const float r    = it->rect.left + it->rect.width + padX;
+    const float t    = it->rect.bottom + it->rect.height + padY;
+    if (x >= l && x < r && y >= b && y < t) {
+      const float cx     = it->rect.left + it->rect.width * 0.5F;
+      const float cy     = it->rect.bottom + it->rect.height * 0.5F;
+      const float distSq = (x - cx) * (x - cx) + (y - cy) * (y - cy);
+      if (distSq < bestDistSq) {
+        bestDistSq = distSq;
+        best       = &*it;
+      }
+    }
+  }
+  if (best) {
+    return best;
+  }
+  return layout.hitTest(x, y);
+}
 namespace {
 class WidgetBuilder {
 public:
   WidgetBuilder(const Widget &root, const UiMetrics &metrics,
                 const Theme &theme, text::ShapingCache &cache)
-      : metrics_(metrics), theme_(theme), cache_(cache) {
+      : metrics_(metrics), theme_(theme), cache_(cache),
+        preserveReadableControls_(root.preserveReadableControls) {
     collect(root);
   }
   WidgetScene build(const Widget &root, Rect bounds) {
-    scene_.layout.bounds = bounds;
-    const auto size      = natural(root, bounds.width);
+    scene_.layout.bounds         = bounds;
+    scene_.virtualHitTargetMinPx = theme_.buttonMetrics.virtualHitTargetMinPx;
+    const auto size              = natural(root, bounds.width);
     if (root.preferred.width > 0)
       bounds.width = std::min(bounds.width, metrics_.px(root.preferred.width));
     if (root.preferred.height > 0)
@@ -279,7 +424,7 @@ public:
       bounds.bottom  = top - bounds.height;
     }
     place(root, clampToSafeArea(metrics_.rounded(bounds), scene_.layout.bounds),
-          0);
+          std::nullopt);
     auto targets = std::make_shared<std::vector<WidgetId>>();
     targets->reserve(scene_.visuals.size());
     for (const auto &visual : scene_.visuals) targets->push_back(visual.id);
@@ -291,6 +436,7 @@ private:
   const UiMetrics &metrics_;
   const Theme &theme_;
   text::ShapingCache &cache_;
+  bool preserveReadableControls_{};
   WidgetScene scene_;
   std::unordered_set<WidgetId> ids_;
   WidgetId largest_{};
@@ -347,16 +493,30 @@ private:
   Size natural(const Widget &w, float width) {
     const auto p = pad(w.fontRole);
     Size size{width, line(w.fontRole) + p * 2};
-    if (const auto *label = std::get_if<Label>(&w.model)) {
+    if (const auto *input = std::get_if<TextField>(&w.model)) {
+      if (input->multiline && !input->sensitive)
+        size.height = line(w.fontRole) * w.maxLines + p * 2;
+    } else if (const auto *label = std::get_if<Label>(&w.model)) {
       size = measure(label->text, w.fontRole);
+      // Ink bounds can be shorter than the line accepted by the next fit,
+      // especially after pixel rounding at fractional display scales.
+      if (preserveReadableControls_)
+        size.height = std::max(size.height, std::ceil(line(w.fontRole)));
       if (label->purpose == TextPurpose::Title)
         size.height = line(FontRole::Title) * 2;
       if (label->purpose == TextPurpose::Description)
         size.height = line(w.fontRole) * w.maxLines;
     } else if (const auto *button = std::get_if<Button>(&w.model)) {
-      size = measure(button->text, w.fontRole);
-      size.width += 2 * p;
-      size.height = std::max(touch(), size.height + 2 * p);
+      size                = measure(button->text, w.fontRole);
+      const auto fontLine = font(w.fontRole)->metrics().lineHeight;
+      const auto hPad =
+          fontLine *
+          std::min(theme_.buttonMetrics.paddingHorizontalEm, theme_.paddingEm);
+      size.width += 2 * hPad;
+      const float btnHeight = metrics_.touchModality
+                                  ? theme_.buttonMetrics.heightTouchPx
+                                  : theme_.buttonMetrics.heightStandardPx;
+      size.height           = metrics_.px(btnHeight);
     } else if (const auto *badge = std::get_if<Badge>(&w.model)) {
       size = measure(badge->text, FontRole::Caption);
       size.width += 2 * p;
@@ -366,6 +526,10 @@ private:
           line(FontRole::Title) * 2 + line(FontRole::Body) * w.maxLines + 3 * p;
     else if (std::holds_alternative<Tooltip>(w.model))
       size.height = line(FontRole::Caption) * w.maxLines + 2 * p;
+    else if (std::holds_alternative<Tabs>(w.model))
+      // Both the group and each tab have padding around the label.
+      size.height =
+          std::max(touch(), std::ceil(line(w.fontRole)) + p * 2) + p * 2;
     else if (const auto *list = std::get_if<List>(&w.model))
       size.height = std::min(static_cast<float>(list->rows.size()),
                              static_cast<float>(w.maxLines)) *
@@ -379,13 +543,20 @@ private:
         size.height = std::max(
             size.height, metrics_.px(bounds.bottom + bounds.height) + 2 * p);
     } else if (container(w)) {
+      const auto flowWidth =
+          std::holds_alternative<ButtonFlow>(w.model) && w.preferred.width > 0
+              ? std::min(width, metrics_.px(w.preferred.width))
+              : width;
+      const auto flowContentWidth =
+          std::floor(std::max(0.0F, flowWidth - 2 * p));
       size.height    = p * 2;
       float rowWidth = 0, rowHeight = 0;
       for (const auto &child : w.children) {
-        const auto childSize = natural(child, std::max(0.0F, width - p * 2));
+        const auto childSize =
+            natural(child, std::max(0.0F, flowWidth - p * 2));
         if (std::holds_alternative<ButtonFlow>(w.model)) {
           if (rowWidth > 0 &&
-              rowWidth + gap() + childSize.width > width - p * 2) {
+              rowWidth + gap() + childSize.width > flowContentWidth) {
             size.height += rowHeight + gap();
             rowWidth  = 0;
             rowHeight = 0;
@@ -415,25 +586,33 @@ private:
                ? list.rowHeightPx
                : std::max(touch(), line(w.fontRole) + pad(w.fontRole));
   }
-  LayoutBox box(WidgetId id, WidgetId parent, Rect rect, float padding,
-                bool focusable, bool enabled) {
+  struct InteractionFlags {
+    bool focusable{false};
+    bool enabled{true};
+  };
+  LayoutBox box(WidgetId id, std::optional<WidgetId> parent, Rect rect,
+                float paddingX, float paddingY, InteractionFlags flags) {
     const auto original = rect;
     rect                = clampToSafeArea(metrics_.rounded(rect), original);
-    const auto p        = std::max(
-        0.0F, std::min({padding, rect.width * .5F, rect.height * .5F}));
+    const auto px       = std::max(0.0F, std::min(paddingX, rect.width * 0.5F));
+    const auto py = std::max(0.0F, std::min(paddingY, rect.height * 0.5F));
     LayoutBox result{id,
                      parent,
                      rect,
-                     metrics_.rounded({rect.left + p, rect.bottom + p,
-                                       std::max(0.0F, rect.width - 2 * p),
-                                       std::max(0.0F, rect.height - 2 * p)}),
-                     focusable,
-                     enabled};
+                     metrics_.rounded({rect.left + px, rect.bottom + py,
+                                       std::max(0.0F, rect.width - 2 * px),
+                                       std::max(0.0F, rect.height - 2 * py)}),
+                     flags.focusable,
+                     flags.enabled};
     result.contentRect = clampToSafeArea(result.contentRect, rect);
     scene_.layout.boxes.push_back(result);
-    if (focusable && enabled && rect.width > 0 && rect.height > 0)
+    if (flags.focusable && flags.enabled && rect.width > 0 && rect.height > 0)
       scene_.layout.focusOrder.push_back(id);
     return result;
+  }
+  LayoutBox box(WidgetId id, std::optional<WidgetId> parent, Rect rect,
+                float padding, InteractionFlags flags) {
+    return box(id, parent, rect, padding, padding, flags);
   }
   void visual(const Widget &w, LayoutBox geometry, std::string text,
               TextPurpose purpose, a11y::Role role, bool background = false,
@@ -461,7 +640,7 @@ private:
     text::TextFit constraints{.maxWidthPx  = geometry.contentRect.width,
                               .maxHeightPx = geometry.contentRect.height};
     if (purpose == TextPurpose::Counter) {
-      constraints.maxWidthPx = 0;
+      constraints.maxWidthPx = std::nullopt;
       constraints.overflow   = text::Overflow::Clip;
     }
     if (purpose == TextPurpose::Identifier)
@@ -475,22 +654,46 @@ private:
       item.fitted = cache_.fitted(text, item.font, constraints);
     scene_.visuals.push_back(std::move(item));
   }
-  void place(const Widget &w, Rect rect, WidgetId parent) {
+  void place(const Widget &w, Rect rect, std::optional<WidgetId> parent) {
     const bool button       = std::holds_alternative<Button>(w.model);
     const bool field        = std::holds_alternative<TextField>(w.model);
     const bool scrubber     = std::holds_alternative<Scrubber>(w.model);
     const auto *buttonModel = std::get_if<Button>(&w.model);
     const bool enabled      = !buttonModel || buttonModel->enabled;
-    const auto p = std::holds_alternative<Label>(w.model) ? 0 : pad(w.fontRole);
+    const auto p            = pad(w.fontRole);
+    float padX              = p;
+    float padY              = p;
+    if (buttonModel) {
+      const auto fontLine = font(w.fontRole)->metrics().lineHeight;
+      const auto measured = measure(buttonModel->text, w.fontRole);
+      const float hPad =
+          fontLine *
+          std::min(theme_.buttonMetrics.paddingHorizontalEm, theme_.paddingEm);
+      const float vPad =
+          fontLine *
+          std::min(theme_.buttonMetrics.paddingVerticalEm, theme_.paddingEm);
+      padX = rect.width >= measured.width + 2 * hPad
+                 ? hPad
+                 : std::max(0.0F, (rect.width - measured.width) * 0.5F - 0.5F);
+      padY = rect.height >= fontLine + 2 * vPad
+                 ? vPad
+                 : std::max(0.0F, (rect.height - fontLine) * 0.5F - 0.5F);
+    } else if (std::holds_alternative<Label>(w.model)) {
+      padX = 0.0F;
+      padY = 0.0F;
+    }
     auto geometry =
-        box(w.id, parent, rect, p, button || field || scrubber, enabled);
+        box(w.id, parent, rect, padX, padY,
+            {.focusable = button || field || scrubber, .enabled = enabled});
     scene_.layout.boxes.back().textInput     = field;
     scene_.layout.boxes.back().defaultAction = w.defaultAction;
-    if (parent && button) scene_.layout.boxes.back().focusGroup = parent;
+    if (parent && button) scene_.layout.boxes.back().focusGroup = *parent;
 
-    if (const auto *label = std::get_if<Label>(&w.model))
+    if (const auto *label = std::get_if<Label>(&w.model)) {
       visual(w, geometry, label->text, label->purpose, a11y::Role::Label);
-    else if (buttonModel) {
+      if (!label->accessibleLabel.empty())
+        scene_.visuals.back().accessibleLabel = label->accessibleLabel;
+    } else if (buttonModel) {
       visual(w, geometry, buttonModel->text, TextPurpose::Label,
              a11y::Role::Button, true, buttonModel->action);
       if (!buttonModel->accessibleLabel.empty())
@@ -505,27 +708,83 @@ private:
     else if (const auto *input = std::get_if<TextField>(&w.model)) {
       if (!validUtf8(input->value))
         throw std::invalid_argument("Text field must contain UTF-8");
+      if (input->sensitive && input->multiline)
+        throw std::invalid_argument(
+            "Sensitive text fields must be single-line");
+      const auto shownValue =
+          input->sensitive ? maskedText(input->value) : input->value;
       visual(w, geometry,
-             input->value.empty() ? input->placeholder : input->value,
-             TextPurpose::Label, a11y::Role::TextInput, true, input->action);
-      auto &item           = scene_.visuals.back();
+             input->multiline       ? std::string{}
+             : input->value.empty() ? input->placeholder
+                                    : shownValue,
+             TextPurpose::Label,
+             input->sensitive ? a11y::Role::PasswordInput
+                              : a11y::Role::TextInput,
+             true, input->action);
+      auto &item = scene_.visuals.back();
+      if (input->multiline)
+        item.text = input->value.empty() ? input->placeholder : shownValue;
       item.textInput       = true;
-      item.value           = input->value;
+      item.value           = input->sensitive ? shownValue : input->value;
       item.accessibleLabel = input->placeholder;
       const auto source =
-          input->value.empty() ? input->placeholder : input->value;
-      item.fitted = cache_.fitted(
-          source, item.font, text::TextFit{.overflow = text::Overflow::Clip});
+          input->value.empty() ? input->placeholder : shownValue;
+      if (input->multiline) {
+        item.fitted = cache_.fitted(
+            source, item.font,
+            text::TextFit{.maxWidthPx  = geometry.contentRect.width,
+                          .maxHeightPx = std::nullopt,
+                          .maxLines    = std::nullopt,
+                          .overflow    = text::Overflow::Wrap});
+      } else {
+        item.fitted = cache_.fitted(
+            source, item.font, text::TextFit{.overflow = text::Overflow::Clip});
+      }
       const auto caret  = aligned(input->value, input->caret);
-      const auto prefix = caretPosition(item.fitted, input->value, caret);
-      const auto maxScroll =
-          std::max(0.0F, item.fitted.widthPx - geometry.contentRect.width);
-      item.textOffsetPx = std::clamp(input->scrollPx, 0.0F, maxScroll);
-      if (prefix < item.textOffsetPx) item.textOffsetPx = prefix;
-      if (prefix > item.textOffsetPx + geometry.contentRect.width)
-        item.textOffsetPx = prefix - geometry.contentRect.width;
-      item.caretOffsetPx = std::clamp(prefix - item.textOffsetPx, 0.0F,
-                                      geometry.contentRect.width);
+      const auto prefix = caretPosition(
+          item.fitted, input->sensitive ? shownValue : input->value,
+          input->sensitive ? maskedCaret(input->value, caret) : caret);
+      if (input->multiline) {
+        item.multilineTextInput = true;
+        const auto &lines       = item.fitted.shaping.lines;
+        const auto lineEntry =
+            std::ranges::find_if(lines, [&](const auto &entry) {
+              const auto begin = static_cast<std::size_t>(entry.byteStart);
+              const auto end   = begin + entry.byteLength;
+              return caret >= begin && caret <= end;
+            });
+        const auto lineTop = lineEntry == lines.end() ? 0.0F : lineEntry->top;
+        const auto lineHeight = lineEntry == lines.end()
+                                    ? item.font->metrics().lineHeight
+                                    : lineEntry->barHeight;
+        const auto maxScroll =
+            std::max(0.0F, item.fitted.heightPx - geometry.contentRect.height);
+        auto scroll = std::clamp(input->verticalScrollPx, 0.0F, maxScroll);
+        if (input->followCaret) {
+          if (lineTop < scroll) scroll = lineTop;
+          if (lineTop + lineHeight > scroll + geometry.contentRect.height)
+            scroll = lineTop + lineHeight - geometry.contentRect.height;
+        }
+        item.verticalTextOffsetPx = std::clamp(scroll, 0.0F, maxScroll);
+        item.caretOffsetPx =
+            std::clamp(prefix, 0.0F, geometry.contentRect.width);
+        if (lineTop >= item.verticalTextOffsetPx &&
+            lineTop + lineHeight <=
+                item.verticalTextOffsetPx + geometry.contentRect.height)
+          item.caretOffsetYPx = geometry.contentRect.height - lineTop -
+                                lineHeight - item.verticalTextOffsetPx;
+        item.caretHeightPx = std::min(lineHeight, geometry.contentRect.height);
+      } else {
+        const auto maxScroll =
+            std::max(0.0F, item.fitted.widthPx - geometry.contentRect.width);
+        item.textOffsetPx = std::clamp(input->scrollPx, 0.0F, maxScroll);
+        if (prefix < item.textOffsetPx) item.textOffsetPx = prefix;
+        if (prefix > item.textOffsetPx + geometry.contentRect.width)
+          item.textOffsetPx = prefix - geometry.contentRect.width;
+        item.caretOffsetPx = std::clamp(prefix - item.textOffsetPx, 0.0F,
+                                        geometry.contentRect.width);
+        item.caretHeightPx = geometry.contentRect.height;
+      }
     } else if (const auto *control = std::get_if<Scrubber>(&w.model)) {
       visual(w, geometry, control->label, TextPurpose::Label, a11y::Role::Group,
              true, control->action);
@@ -584,7 +843,7 @@ private:
       for (const auto &tab : tabs->tabs) {
         auto size = measure(tab.text, w.fontRole);
         size.width += 2 * p;
-        size.height = touch();
+        size.height = std::max(touch(), std::ceil(line(w.fontRole)) + p * 2);
         items.push_back({.id        = tab.id,
                          .intrinsic = size,
                          .grow      = 1,
@@ -630,10 +889,11 @@ private:
         if (top - bottom < textHeight &&
             geometry.contentRect.height >= textHeight)
           continue;
-        row.bottom       = bottom;
-        row.height       = top - bottom;
-        const auto entry = box(list->rows[i].id, w.id, row, p * .5F, true,
-                               list->rows[i].enabled);
+        row.bottom = bottom;
+        row.height = top - bottom;
+        const auto entry =
+            box(list->rows[i].id, w.id, row, p * .5F,
+                {.focusable = true, .enabled = list->rows[i].enabled});
         scene_.layout.boxes.back().focusGroup = w.id;
         visual(w, entry, list->rows[i].text, list->rows[i].purpose,
                a11y::Role::ListItem, true, list->rows[i].action);
@@ -668,7 +928,8 @@ private:
       if (positioned->childBounds.size() != w.children.size())
         throw std::invalid_argument(
             "Positioned panel bounds must match children");
-      visual(w, geometry, {}, TextPurpose::Label, a11y::Role::Group);
+      visual(w, geometry, {}, TextPurpose::Label, a11y::Role::Group,
+             positioned->background);
       for (std::size_t i = 0; i < w.children.size(); ++i) {
         const auto &bounds = positioned->childBounds[i];
         if (!std::isfinite(bounds.left) || !std::isfinite(bounds.bottom) ||
@@ -702,12 +963,32 @@ private:
         titleId = generated();
         items.push_back({.id        = titleId,
                          .intrinsic = {geometry.contentRect.width,
-                                       line(FontRole::Title) * 2}});
+                                       line(FontRole::Title) * 2},
+                         .minimum   = {0, preserveReadableControls_
+                                              ? std::ceil(line(FontRole::Title))
+                                              : 0.0F}});
       }
-      for (const auto &child : w.children)
-        items.push_back(
-            {.id        = child.id,
-             .intrinsic = natural(child, geometry.contentRect.width)});
+      for (const auto &child : w.children) {
+        const auto intrinsic = natural(child, geometry.contentRect.width);
+        // Scrollable content can give up space before controls lose their
+        // labels. Description labels may wrap to fewer lines under pressure.
+        auto minimumHeight =
+            std::holds_alternative<Button>(child.model) ||
+                    std::holds_alternative<TextField>(child.model) ||
+                    std::holds_alternative<ButtonFlow>(child.model) ||
+                    std::holds_alternative<Tabs>(child.model)
+                ? intrinsic.height
+            : std::holds_alternative<Label>(child.model)
+                ? std::ceil(line(child.fontRole))
+                : 0.0F;
+        if (const auto *list = std::get_if<List>(&child.model);
+            list && !list->rows.empty())
+          minimumHeight = std::min(intrinsic.height, rowHeight(child, *list));
+        if (!preserveReadableControls_) minimumHeight = 0;
+        items.push_back({.id        = child.id,
+                         .intrinsic = intrinsic,
+                         .minimum   = {0, minimumHeight}});
+      }
       auto placed =
           std::holds_alternative<ButtonFlow>(w.model)
               ? flow(geometry.contentRect, items,

@@ -3,8 +3,8 @@
  * @brief Sovereign append-only permascroll bound to a verified cryptographic
  * identity.
  */
-#ifndef XUDU_USER_PERMASCROLL_HPP
-#define XUDU_USER_PERMASCROLL_HPP
+#ifndef XANADU_USER_PERMASCROLL_HPP
+#define XANADU_USER_PERMASCROLL_HPP
 
 #include <cstddef>
 #include <cstdint>
@@ -17,6 +17,8 @@
 #include <string>
 #include <string_view>
 #include <vector>
+
+#include <gleditor/cpp26.hpp>
 
 #include "identity/identity_engine.hpp"
 #include "identity/identity_layout.hpp"
@@ -41,7 +43,6 @@ struct DeviceDelegation {
   std::string deviceName;
   std::uint64_t issuedTimestamp{0};
   identity::X509Certificate certificate;
-  std::string gpgSignatureArmored{};
 
   /// Fluent setters chaining `this`
   DeviceDelegation *setMasterFingerprint(identity::Fingerprint fp) noexcept {
@@ -82,8 +83,6 @@ struct DeviceDelegation {
    */
   [[nodiscard]] bool verify(const identity::PubKey32 &masterPubKey,
                             std::uint64_t currentTime = 0) const;
-
-  [[nodiscard]] bool verify(std::string_view masterPublicKeyArmored) const;
 
   [[nodiscard]] std::string toTsv() const;
   [[nodiscard]] static std::optional<DeviceDelegation>
@@ -136,6 +135,17 @@ public:
    * offset.
    */
   PrimediaSpan append(std::string_view text);
+
+  /**
+   * @brief Run a span-address preflight while holding the append lock, then
+   *        append and return the exact span that was checked.
+   *
+   * A refusal from @p preflight leaves the spool untouched. The callback must
+   * not reenter a lock-taking API on this permascroll.
+   */
+  PrimediaSpan
+  appendChecked(std::string_view text,
+                gleditor::cpp26::function_ref<void(PrimediaSpan)> preflight);
 
   // findExistingSpan used to live here: a flat search of the whole
   // permascroll for text about to be appended, so an insert could point at an
@@ -218,7 +228,8 @@ public:
   std::optional<ScrollSegment>
   sealIncremental(const std::filesystem::path &outputDir,
                   const SignedProvenance &provenance,
-                  const std::vector<PublishedHoleRecord> &holes = {});
+                  const std::vector<PublishedHoleRecord> &holes = {},
+                  std::optional<std::uint64_t> expectedEnd      = std::nullopt);
 
   /// Synchronize unwritten active bytes to disk.
   bool flush();
@@ -289,4 +300,4 @@ private:
 
 } // namespace xanadu
 
-#endif // XUDU_USER_PERMASCROLL_HPP
+#endif // XANADU_USER_PERMASCROLL_HPP

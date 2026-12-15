@@ -22,6 +22,10 @@ class Gleditor < Formula
   # (whatever their libgtest-dev / gtest-devel / gtest package installed);
   # Homebrew has no such ambient location.
   depends_on "boost"
+  depends_on "curl"
+  depends_on "sqlite"
+  depends_on "gmime"
+  depends_on "libetpan"
   depends_on "fontconfig"
   depends_on "freetype"
   depends_on "fribidi"
@@ -111,6 +115,6 @@ class Gleditor < Formula
     # Both return before SDL, GL or the DHT are touched, so this is a real
     # check of the installed binary's dynamic dependencies and nothing more.
     system bin/"gleditor", "--version"
-    system bin/"xudu", "--version"
+    system bin/"xuzz", "--version"
   end
 end

@@ -5,6 +5,7 @@
 #include "xuzz_app.hpp"
 
 #include <algorithm>
+#include <atomic>
 #include <cstdint>
 #include <cstdlib>
 #include <exception>
@@ -13,6 +14,7 @@
 #include <fstream>
 #include <iostream>
 #include <memory>
+#include <mutex>
 #include <optional>
 #include <span>
 #include <sstream>
@@ -37,8 +39,11 @@
 #include "cli.hpp"
 #include "view_coordinator.hpp"
 
+#include "common/ui/evidence/evidence_case_panel.hpp"
+#include "common/ui/lens_file_picker.hpp"
 #include "common/ui/quotation_builder_overlay.hpp"
 #include "common/ui/store_object_manager.hpp"
+#include "common/ui/walks.hpp"
 #include "common/xanadu/config.hpp"
 #include "common/xanadu/framing.hpp"
 #include "common/xanadu/microversion.hpp"
@@ -47,13 +52,25 @@
 #include "common/xanadu/torrent.hpp"
 #include "common/xanadu/user_permascroll.hpp"
 #include "common/xanadu/vortex/vortex_host.hpp"
-#include "common/xanadu/zigzag/zz_xudu_projector.hpp"
+#include "common/xanadu/zigzag/arena_manifold.hpp"
+#include "common/xanadu/zigzag/filesystem_lens.hpp"
+#include "common/xanadu/zigzag/lens_uri.hpp"
+#include "common/xanadu/zigzag/projection_lens.hpp"
+#include "common/xanadu/zigzag/projection_session.hpp"
+#include "common/xanadu/zigzag/projection_surface.hpp"
+#include "common/xanadu/zigzag/projection_to_zz.hpp"
+#include "common/xanadu/zigzag/router_lens.hpp"
+#include "common/xanadu/zigzag/sql_lens.hpp"
+#include "common/xanadu/zigzag/sql_promotion.hpp"
+#include "common/xanadu/zigzag/xanadu_projector.hpp"
 #include "common/xanadu/zigzag/zzcore.hpp"
 
 #include "common/ui/hypertime_graph.hpp"
+#include "common/ui/link_directory_dialog.hpp"
 #include "common/ui/slice/zigzag_commands.hpp"
 #include "common/ui/xanadoc/batch_orchestrator.hpp"
 #include "common/ui/xanadoc/beams.hpp"
+#include "common/ui/xanadoc/branch_convergence_overlay.hpp"
 #include "common/ui/xanadoc/bridge_coordinator.hpp"
 #include "common/ui/xanadoc/kinetic_tether_overlay.hpp"
 #include "common/ui/xanadoc/link_context.hpp"
@@ -69,6 +86,8 @@
 #include "common/xanadu/link_navigation.hpp"
 #include "common/xanadu/link_panel.hpp"
 #include "common/xanadu/reading_place.hpp"
+#include "common/xanadu/session_container.hpp"
+#include "common/xanadu/store_loader.hpp"
 #include <gleditor/caret_motion.hpp>
 #include <gleditor/logging.hpp>
 
@@ -100,13 +119,26 @@ void applyKeymap(
     }
   }
 
-  for (const auto &[act, comboStr] :
-       xanadu::KeymapConfig::fromStore(store).bindings) {
+  const auto keymap = xanadu::KeymapConfig::fromStore(store);
+  for (const auto &[act, comboStr] : keymap.bindings) {
     const auto combo = gleditor::parseKeyCombo(comboStr);
     if (!combo) {
       GLEDITOR_LOG_WARN("xuzz.keymap", "{}: \"{}\" is not a key combination",
                         act, comboStr);
       continue;
+    }
+
+    // Older default keymaps assigned the same chords to document tabs and
+    // dimension bundles. Keep the tab reachable from either keyboard pane;
+    // the bundle's explicit Alt binding remains available.
+    if (xanadu::canonicalKeymapAction(act).starts_with("std:ui/bundle_")) {
+      const bool shadowsTab =
+          std::ranges::any_of(keymap.bindings, [&](const auto &binding) {
+            return xanadu::canonicalKeymapAction(binding.first)
+                       .starts_with("std:xuzz/doc_") &&
+                   gleditor::parseKeyCombo(binding.second) == combo;
+          });
+      if (shadowsTab) continue;
     }
 
     if (commands.rebind(act, combo->first, combo->second)) {
@@ -313,6 +345,575 @@ int XuzzApp::executeRaster(const std::string &slicePath,
   }
 }
 
+int XuzzApp::executeSessionExport(const CliOptions &opts) {
+  const fs::path outPath = opts.sessionExportPath;
+  if (outPath.empty()) {
+    std::cerr << "xuzz session export: missing output package path (--out)\n";
+    return 1;
+  }
+
+  std::shared_ptr<xanadu::UserPermascroll> userPermascroll;
+  if (!opts.permascrollPath.empty()) {
+    xanadu::UserPermascroll::Config cfg;
+    cfg.storageDir  = opts.permascrollPath;
+    userPermascroll = std::make_shared<xanadu::UserPermascroll>(std::move(cfg));
+  } else {
+    userPermascroll = xanadu::PermascrollRegistry::instance().defaultUser();
+  }
+
+  fs::path storeDir = opts.storePath;
+  if (!fs::exists(storeDir) && !opts.sessionDoc.empty()) {
+    storeDir = xanadu::xanadocsDirectory() / opts.sessionDoc;
+  }
+  if (!fs::exists(storeDir) &&
+      fs::exists(xanadu::xanadocsDirectory() / opts.storePath)) {
+    storeDir = xanadu::xanadocsDirectory() / opts.storePath;
+  }
+
+  auto storePtr = xanadu::loadStore(storeDir, userPermascroll);
+  if (!storePtr) {
+    std::cerr << "xuzz session export: failed to load store at " << storeDir
+              << "\n";
+    return 1;
+  }
+  auto &store = *storePtr;
+  if (store.opCount() == 0) {
+    std::cerr << "xuzz session export: store at " << storeDir
+              << " has no operations\n";
+    return 1;
+  }
+
+  const auto &pConfig = userPermascroll->config();
+  std::string deviceId =
+      pConfig.deviceId.empty() ? "export_device" : pConfig.deviceId;
+  if (deviceId == "main") {
+    deviceId = "export_device";
+  }
+
+  std::string masterFp = std::string(pConfig.masterIdentity.view());
+  if (masterFp.empty() || masterFp.size() != 64) {
+    masterFp = xanadu::computeSha256Hex(pConfig.deviceKeys.publicKey.bytes);
+  }
+
+  std::span<const std::uint8_t, 32> privKey(
+      pConfig.deviceKeys.secretKey.bytes.data(), 32);
+
+  std::vector<xanadu::CompactOpNode> explicitOps;
+  if (!opts.sessionVersions.empty() || !opts.sessionEditions.empty()) {
+    const auto targets =
+        store.resolveVersionTargets(opts.sessionVersions, opts.sessionEditions);
+    if (!targets.empty()) {
+      explicitOps = store.opsInAncestryOf(targets);
+    }
+  }
+
+  std::vector<xanadu::LinkPackage> selectedLinkPackages;
+  if (!opts.sessionLinks.empty()) {
+    for (const auto &item : opts.sessionLinks) {
+      if (std::filesystem::exists(item)) {
+        std::ifstream f(item, std::ios::binary);
+        if (f) {
+          std::string content((std::istreambuf_iterator<char>(f)),
+                              std::istreambuf_iterator<char>());
+          if (auto pkg = xanadu::decodeLinkPackage(content)) {
+            selectedLinkPackages.push_back(std::move(*pkg));
+          }
+        }
+      } else if (auto pkg = xanadu::decodeLinkPackage(item)) {
+        selectedLinkPackages.push_back(std::move(*pkg));
+      }
+    }
+  }
+
+  const bool encrypt = !opts.sessionPassword.empty();
+  auto fatPkgRes     = xanadu::createFatStorePackage(
+      store, deviceId, privKey, masterFp,
+      /*baseVersion=*/{}, /*headVersion=*/{}, encrypt, opts.sessionPassword,
+      selectedLinkPackages,
+      /*existingDeviceCert=*/std::nullopt,
+      /*masterPrivateKey=*/std::nullopt, explicitOps);
+
+  if (!fatPkgRes) {
+    std::cerr << "xuzz session export failed: createFatStorePackage error\n";
+    return 1;
+  }
+
+  auto exportBytesRes = xanadu::exportPackage(*fatPkgRes);
+  if (!exportBytesRes) {
+    std::cerr << "xuzz session export failed: exportPackage packaging error\n";
+    return 1;
+  }
+
+  if (outPath.has_parent_path()) {
+    std::error_code ec;
+    fs::create_directories(outPath.parent_path(), ec);
+  }
+  std::ofstream out(outPath, std::ios::binary | std::ios::trunc);
+  if (!out) {
+    std::cerr << "xuzz session export failed: cannot write to " << outPath
+              << "\n";
+    return 1;
+  }
+  out.write(reinterpret_cast<const char *>(exportBytesRes->data()),
+            static_cast<std::streamsize>(exportBytesRes->size()));
+
+  if (!opts.quiet) {
+    std::cout << "xuzz: exported session package to " << outPath.string()
+              << " (" << exportBytesRes->size() << " bytes, "
+              << (explicitOps.empty() ? store.opCount() : explicitOps.size())
+              << " ops)\n";
+  }
+  return 0;
+}
+
+int XuzzApp::executeSessionImport(CliOptions &opts, int /*argc*/,
+                                  char ** /*argv*/) {
+  const fs::path pkgPath = opts.sessionImportPath;
+  if (!fs::exists(pkgPath)) {
+    std::cerr << "xuzz session import: package file not found: " << pkgPath
+              << "\n";
+    return 1;
+  }
+
+  fs::path destDir = opts.sessionStationDir;
+  if (destDir.empty()) {
+    auto stem = pkgPath.stem().string();
+    if (stem.ends_with(".tar")) {
+      stem = stem.substr(0, stem.size() - 4);
+    }
+    destDir = xanadu::xanadocsDirectory() / stem;
+  }
+
+  std::shared_ptr<xanadu::UserPermascroll> userPermascroll;
+  if (!opts.permascrollPath.empty()) {
+    xanadu::UserPermascroll::Config cfg;
+    cfg.storageDir  = opts.permascrollPath;
+    userPermascroll = std::make_shared<xanadu::UserPermascroll>(std::move(cfg));
+  } else {
+    userPermascroll = xanadu::PermascrollRegistry::instance().defaultUser();
+  }
+
+  xanadu::ImportStorePackageOptions importOpts;
+  importOpts.passphrase = opts.sessionPassword;
+
+  auto importedRes = xanadu::importStorePackage(pkgPath, destDir, importOpts);
+  if (!importedRes) {
+    std::cerr << "xuzz session import failed: "
+              << xanadu::validationErrorToString(importedRes.error()) << "\n";
+    return 1;
+  }
+
+  if (!opts.quiet) {
+    std::cout << "xuzz: imported session package into station: "
+              << destDir.string() << "\n";
+  }
+
+  opts.storePath        = destDir.string();
+  opts.hasExplicitStore = true;
+  return 0;
+}
+
+int XuzzApp::executeSqlLensRaster(const std::string &uri,
+                                  const std::string &sqlBrowse,
+                                  const std::string &sqlQuery) {
+  // A sql: URI projects a read-only database: schema at open, then any
+  // requested browse/query materializes its first page (spec section
+  // 5.1's two modes). Read-only by construction -- browse/query mint no
+  // ops anywhere.
+  auto lens = zigzag::openSqlUri(uri);
+  if (!lens) {
+    std::cerr << "Error: " << lens.error() << "\n";
+    return 1;
+  }
+  auto *lensPtr = lens->get();
+  if (!sqlBrowse.empty()) {
+    if (const auto r = lensPtr->browse(sqlBrowse); !r) {
+      std::cerr << "Error: browse: " << r.error() << "\n";
+      return 1;
+    }
+  }
+  if (!sqlQuery.empty()) {
+    if (const auto r = lensPtr->query(sqlQuery, {}); !r) {
+      std::cerr << "Error: query: " << r.error() << "\n";
+      return 1;
+    }
+  }
+  zigzag::ArenaManifold arena;
+  zigzag::vortex::VortexCore core(arena);
+  zigzag::ProjectionSession session(std::move(*lens), core);
+  (void)session.refresh();
+  printProjectionTree(uri, session, core);
+  return 0;
+}
+
+void XuzzApp::printProjectionTree(const std::string &label,
+                                  zigzag::ProjectionSession &session,
+                                  zigzag::vortex::VortexCore &core) {
+  auto &arena          = core.arena();
+  const auto dRole     = core.findOrMintDimension("d.role");
+  const auto dMime     = core.findOrMintDimension("d.mime");
+  const auto dContains = core.findOrMintDimension(
+      std::string(zigzag::genericDimName(zigzag::GenericDim::Containment)));
+  const auto dSeq = core.findOrMintDimension(
+      std::string(zigzag::genericDimName(zigzag::GenericDim::Sequence)));
+
+  auto attr = [&](zigzag::CellRef c, zigzag::DimRef d) -> std::string {
+    auto nb = arena.linked(c, d, zigzag::Posward);
+    return nb.has_value() ? arena.textOf(*nb) : std::string{};
+  };
+
+  std::cout << "lens: " << label << " -> " << session.cellCount() << " cells, "
+            << session.roots().size() << " root(s)\n";
+
+  auto printTree = [&](auto &&self, zigzag::CellRef cell, int depth) -> void {
+    std::string indent(static_cast<std::size_t>(depth) * 2, ' ');
+    std::cout << indent << arena.textOf(cell) << "  [" << attr(cell, dRole)
+              << ", " << attr(cell, dMime) << "]\n";
+    auto child = arena.linked(cell, dContains, zigzag::Posward);
+    for (auto cur = child; cur.has_value();
+         cur      = arena.linked(*cur, dSeq, zigzag::Posward)) {
+      self(self, *cur, depth + 1);
+    }
+  };
+  for (const auto root : session.roots()) {
+    printTree(printTree, root, 0);
+  }
+}
+
+/// The interactive half of --lens: a live projection session whose
+/// refreshIfChanged() runs at each frame's quiesced point, re-adopting
+/// the arena into the visualizer when the source moved (the funnel's
+/// app side).
+class LensSurfaceContributor : public gleditor::FrameContributor {
+public:
+  LensSurfaceContributor(std::unique_ptr<zigzag::ProjectionLens> lens,
+                         zigzag::ZigzagVisualizer &viz, std::string label,
+                         xanadu::Store &annotationStore)
+      : surface_(std::move(lens)), annotationStore_(annotationStore),
+        label_(std::move(label)), viz_(viz) {
+    // A lens slice has no engine_; its cell edits route here and dirty
+    // the projection's cell -- lens.commit flushes them to the source.
+    viz_.setOnExternalCellEdit([this](zigzag::CellID id,
+                                      std::string_view text) {
+      const std::lock_guard lock(surfaceMutex_);
+      // The id a gesture carries is the store-minted one; the
+      // session's keyFor only knows the projected doc's ids.
+      const auto projected = viz_.adoptedProjectedId(id);
+      if (!projected.has_value()) {
+        return false;
+      }
+      const auto key =
+          surface_.session().keyFor(static_cast<zigzag::CellRef>(*projected));
+      return key.has_value() &&
+             surface_.session().editContent(*key, text).has_value();
+    });
+  }
+  void drawFrame(gleditor::FrameContext & /*ctx*/) override {
+    // swapLens releases the old session on the event thread; without the
+    // lock a frame could dereference it mid-teardown.
+    const std::lock_guard lock(surfaceMutex_);
+    const bool wasAdopted = adopted_.exchange(true);
+    if (!wasAdopted || surface_.session().refreshIfChanged()) {
+      if (viewSuspended_.load()) {
+        // A transient document (the file picker's tree) owns the slice
+        // view; the refresh above still ran, only the adoption waits.
+        return;
+      }
+      // Keep the reader's cell: a live re-adopt restores whatever is
+      // focused now, a resume (post-picker) the cell suspendView captured,
+      // a swap nothing -- the reader lands on the new source's root.
+      // focusCellId() is a minted-store id; the arena only knows the
+      // projected doc's ids, so the map translates both directions.
+      const auto focus =
+          wasAdopted ? focusedProjectedRef() : resumeFocus_.load();
+      viz_.adoptDocument(
+          zigzag::projectionToZz(label_, surface_.session(), surface_.arena()),
+          label_);
+      if (focus.has_value() && surface_.arena().contains(*focus)) {
+        if (const auto minted = viz_.adoptedMintedId(*focus);
+            minted.has_value()) {
+          viz_.focusCell(static_cast<zigzag::CellRef>(*minted));
+        }
+      }
+      GLEDITOR_LOG_INFO("xuzz.lens", "{} -> {} cells adopted", label_,
+                        surface_.session().cellCount());
+    }
+  }
+  [[nodiscard]] bool busy() const override { return false; }
+
+  /// The session, for callers driving lens verbs (browse/query happen
+  /// before the session wraps the lens; materialize/commit later).
+  [[nodiscard]] zigzag::ProjectionSession &session() {
+    return surface_.session();
+  }
+
+  /// Swap the projected source: arena, core and session are rebuilt in
+  /// one ProjectionSurface::reset (a CellRef from the old surface would
+  /// be a wild address in the new arena). The fresh projection is adopted
+  /// by the next drawFrame -- adopting here would race a queued document
+  /// emission landing on the render thread, and every adoption of this
+  /// view must serialize there. Throws what the projection throws; the
+  /// old surface survives a failed one.
+  LensSurfaceContributor *swapLens(std::unique_ptr<zigzag::ProjectionLens> lens,
+                                   std::string newLabel) {
+    const std::lock_guard lock(surfaceMutex_);
+    surface_.reset(std::move(lens));
+    promotion_.reset(); // it borrows the old surface's SqlLens
+    label_ = std::move(newLabel);
+    resumeFocus_.store(std::nullopt); // a new source lands on its own root
+    adopted_.store(false);
+    viewSuspended_.store(false);
+    return this;
+  }
+
+  /// Pause adoption while a transient document owns the slice view,
+  /// remembering the reader's cell so resumeView() can land them back on
+  /// it; resumeView() then marks the surface for a fresh adopt next frame.
+  void suspendView() {
+    const std::lock_guard lock(surfaceMutex_);
+    resumeFocus_.store(focusedProjectedRef());
+    viewSuspended_.store(true);
+  }
+  void resumeView() {
+    if (viewSuspended_.exchange(false)) {
+      adopted_.store(false);
+    }
+  }
+
+  /// A waitable descriptor for an event loop's wait path -- the lens's
+  /// own change signal (inotify fd on Linux).
+  [[nodiscard]] std::optional<int> waitableFd() const noexcept {
+    const std::lock_guard lock(surfaceMutex_);
+    return surface_.session().lens().waitableFd();
+  }
+
+  /// Materialize the next deferred window page -- the next-page
+  /// gesture. False when nothing is stubbed or the lens isn't windowed.
+  [[nodiscard]] bool materializeNextStub() {
+    const std::lock_guard lock(surfaceMutex_);
+    auto *w =
+        dynamic_cast<zigzag::WindowedLens *>(surface_.session().lensMut());
+    if (w == nullptr) {
+      return false;
+    }
+    const auto stub = w->nextStub();
+    if (!stub.has_value()) {
+      return false;
+    }
+    const auto r = w->materializePage(*stub);
+    if (!r) {
+      return false;
+    }
+    (void)surface_.session().refresh();
+    readoptKeepingFocus();
+    return true;
+  }
+
+  /// The cross-lens "open" gesture: mount the focused filesystem cell's
+  /// delegate lens (GitLens/LogLens/ConfigLens) under it -- a
+  /// RouterLens hop in. Focus stays on the cell it was on.
+  [[nodiscard]] bool openFocusedDelegate() {
+    const std::lock_guard lock(surfaceMutex_);
+    auto *router = routerLens();
+    if (router == nullptr) {
+      return false;
+    }
+    const auto key = focusedKey();
+    if (!key.has_value() || !router->open(*key).has_value()) {
+      return false;
+    }
+    (void)surface_.session().refresh();
+    readoptKeepingFocus();
+    return true;
+  }
+
+  /// The cross-lens "back" gesture: unmount the delegate at or above
+  /// the focus and land the reader on the mount cell it came through.
+  [[nodiscard]] bool backOutOfMount() {
+    const std::lock_guard lock(surfaceMutex_);
+    auto *router = routerLens();
+    if (router == nullptr) {
+      return false;
+    }
+    const auto key = focusedKey();
+    if (!key.has_value()) {
+      return false;
+    }
+    const auto mount = router->mountBoundary(*key);
+    if (!mount.has_value() || !router->unmount(*mount).has_value()) {
+      return false;
+    }
+    (void)surface_.session().refresh();
+    readoptKeepingFocus();
+    // One hop out lands on the mount cell -- the delegate's own cells
+    // just stale-marked, so staying on them would strand the reader.
+    // cellFor answers in the arena's space; focusCell speaks minted.
+    if (const auto cell = surface_.session().cellFor(*mount);
+        cell.has_value()) {
+      if (const auto minted =
+              viz_.adoptedMintedId(static_cast<zigzag::CellID>(*cell));
+          minted.has_value()) {
+        viz_.focusCell(static_cast<zigzag::CellRef>(*minted));
+      }
+    }
+    return true;
+  }
+
+  /// Commit dirty edits through the lens (the write gesture).
+  [[nodiscard]] bool commitDirty() {
+    const std::lock_guard lock(surfaceMutex_);
+    const auto c = surface_.session().commit();
+    GLEDITOR_LOG_INFO("xuzz.lens", "{}: {} dirty edit(s), commit {}", label_,
+                      surface_.session().dirtyCount(),
+                      c.has_value() ? "applied" : c.error().c_str());
+    return c.has_value();
+  }
+
+  /// Promote the focused subject (row) or page into the annotation
+  /// store -- the U-L5 crossing's user half.
+  [[nodiscard]] bool promoteFocused() {
+    const std::lock_guard lock(surfaceMutex_);
+    const auto key = focusedKey();
+    if (!key.has_value()) {
+      return false;
+    }
+    auto *sql = sqlLens();
+    if (sql == nullptr) {
+      return false;
+    }
+    if (!promotion_) {
+      promotion_ =
+          std::make_unique<zigzag::SqlPromotion>(*sql, annotationStore_);
+    }
+    if (const auto r = promotion_->ensureReady(); !r) {
+      return false;
+    }
+    // Subject first, then page -- the same gesture with the envelope
+    // built for the key's own shape.
+    if (const auto s = promotion_->promoteSubject(*key); s.has_value()) {
+      return true;
+    }
+    const auto p = promotion_->promotePage(*key);
+    return p.has_value();
+  }
+
+private:
+  /// The focused minted-store id as the projected doc's own cell ref --
+  /// the translator every focus-derived verb goes through. A gesture
+  /// that landed on a cell the current adoption doesn't map (focus on
+  /// a stale cell after a remint, say) yields no ref and the verb is a
+  /// no-op rather than a wrong-source call.
+  [[nodiscard]] std::optional<zigzag::CellRef> focusedProjectedRef() const {
+    const auto focus = viz_.focusCellId();
+    if (!focus) return std::nullopt;
+    const auto projected = viz_.adoptedProjectedId(*focus);
+    if (!projected.has_value()) {
+      return std::nullopt;
+    }
+    return static_cast<zigzag::CellRef>(*projected);
+  }
+  [[nodiscard]] std::optional<zigzag::ExternalKey> focusedKey() const {
+    const auto ref = focusedProjectedRef();
+    return ref.has_value() ? surface_.session().keyFor(*ref) : std::nullopt;
+  }
+
+  [[nodiscard]] zigzag::SqlLens *sqlLens() {
+    return dynamic_cast<zigzag::SqlLens *>(surface_.session().lensMut());
+  }
+
+  /// The lens as a RouterLens when --lens named a directory -- the
+  /// cross-lens mount/unmount gestures are its verbs.
+  [[nodiscard]] zigzag::RouterLens *routerLens() {
+    return dynamic_cast<zigzag::RouterLens *>(surface_.session().lensMut());
+  }
+
+  /// Re-adopt the projection and restore the reader's cell: refs are
+  /// stable across refreshes, so a still-present focus survives. The
+  /// minted-store id dies with the adoption -- the projected id is the
+  /// thing that carries over and translates back to a fresh minted one.
+  void readoptKeepingFocus() {
+    const auto focus = focusedProjectedRef();
+    viz_.adoptDocument(
+        zigzag::projectionToZz(label_, surface_.session(), surface_.arena()),
+        label_);
+    if (focus.has_value() && surface_.arena().contains(*focus)) {
+      if (const auto minted = viz_.adoptedMintedId(*focus);
+          minted.has_value()) {
+        viz_.focusCell(static_cast<zigzag::CellRef>(*minted));
+      }
+    }
+  }
+
+private:
+  zigzag::ProjectionSurface surface_;
+  /// Serializes surface_/viz_ access: drawFrame is render-thread, the
+  /// verb gestures and swapLens run on the event thread.
+  mutable std::mutex surfaceMutex_;
+  std::unique_ptr<zigzag::SqlPromotion> promotion_;
+  xanadu::Store &annotationStore_;
+  std::string label_;
+  zigzag::ZigzagVisualizer &viz_;
+  std::atomic<bool> adopted_{false};
+  std::atomic<bool> viewSuspended_{false};
+  /// suspendView's captured focus, as a projected (arena-space) ref:
+  /// the minted id would be a wild address in the re-adopted slice.
+  /// optional so "no focus held" is a value, not a magic ref.
+  std::atomic<std::optional<zigzag::CellRef>> resumeFocus_{std::nullopt};
+};
+
+int XuzzApp::executeLensRaster(const std::string &lensPath,
+                               const std::string &sqlBrowse,
+                               const std::string &sqlQuery) {
+  // A sql: URI (or a bare .db path, the shorthand) projects through
+  // SqlLens; anything else stays a FilesystemLens path.
+  if (lensPath.starts_with("sql:") || lensPath.ends_with(".db") ||
+      lensPath.ends_with(".sqlite") || lensPath.ends_with(".sqlite3")) {
+    return executeSqlLensRaster(lensPath, sqlBrowse, sqlQuery);
+  }
+  if (!sqlBrowse.empty() || !sqlQuery.empty()) {
+    std::cerr << "Error: --sql-browse/--sql-query need a sql: lens\n";
+    return 1;
+  }
+  // The scheme'd lenses dispatch through openLensUri (cfg:/log:/git:/
+  // journal:/dir:); a bare path stays the FilesystemLens it always was.
+  if (lensPath.starts_with("cfg:") || lensPath.starts_with("log:") ||
+      lensPath.starts_with("git:") || lensPath.starts_with("journal:") ||
+      lensPath.starts_with("dir:")) {
+    auto lens = zigzag::openLensUri(lensPath);
+    if (!lens) {
+      std::cerr << "Error: " << lens.error() << "\n";
+      return 1;
+    }
+    try {
+      zigzag::ArenaManifold arena;
+      zigzag::vortex::VortexCore core(arena);
+      zigzag::ProjectionSession session(std::move(*lens), core);
+      printProjectionTree(lensPath, session, core);
+      return 0;
+    } catch (const std::exception &err) {
+      std::cerr << "Error projecting lens: " << err.what() << "\n";
+      return 1;
+    }
+  }
+  // A bare path (or a union:/dir: URI) opens through the same dispatch
+  // as the interactive surface.
+  auto lens = zigzag::openLensUri(lensPath);
+  if (!lens) {
+    std::cerr << "Error: " << lens.error() << "\n";
+    return 1;
+  }
+  try {
+    zigzag::ArenaManifold arena;
+    zigzag::vortex::VortexCore core(arena);
+    zigzag::ProjectionSession session(std::move(*lens), core);
+    printProjectionTree(lensPath, session, core);
+    return 0;
+  } catch (const std::exception &err) {
+    std::cerr << "Error during lens projection: " << err.what() << "\n";
+    return 1;
+  }
+}
+
 int XuzzApp::run(const int argc, char **argv) {
   const auto state    = std::make_shared<AppState>();
   const bool detailed = CliParser::wantsEveryOption(argc, argv);
@@ -340,8 +941,25 @@ int XuzzApp::run(const int argc, char **argv) {
     return executeCheckAuthorship(opts.checkAuthorshipPath);
   }
 
+  // --lens rasters when the run is a raster; an interactive open flows
+  // on and the projected source becomes the slice view below.
+  if (!opts.lensPath.empty() && (opts.headless || opts.rasterMode)) {
+    return executeLensRaster(opts.lensPath, opts.sqlBrowse, opts.sqlQuery);
+  }
+
   if (opts.rasterMode) {
     return executeRaster(opts.slicePath, opts.storePath);
+  }
+
+  if (opts.isSessionExport) {
+    return executeSessionExport(opts);
+  }
+
+  if (opts.isSessionImport) {
+    const int rc = executeSessionImport(opts, argc, argv);
+    if (rc != 0 || opts.headless) {
+      return rc;
+    }
   }
 
   // 1. Initialize sovereign Permascroll
@@ -422,7 +1040,7 @@ int XuzzApp::run(const int argc, char **argv) {
                                         .passphrase = {}},
         openingStore);
     if (!opts.quiet) {
-      std::cout << "xudu: prepared " << opening.str() << " as " << manifest
+      std::cout << "xuzz: prepared " << opening.str() << " as " << manifest
                 << "\n";
     }
   }
@@ -499,6 +1117,10 @@ int XuzzApp::run(const int argc, char **argv) {
     }
   }
 
+  if (opts.compareDiff) {
+    map.setComparisonPage(true);
+  }
+
   xanadu::ImageOverlay images{std::string{}};
   auto docSwitcher = std::make_shared<gleditor::DocumentSwitcher>();
   gleditor::Form publishForm;
@@ -511,7 +1133,7 @@ int XuzzApp::run(const int argc, char **argv) {
   try {
     (void)session->publicationSubscriptions();
   } catch (const std::exception &error) {
-    GLEDITOR_LOG_DEBUG("xudu.publication", "Subscription cache refused: {}",
+    GLEDITOR_LOG_DEBUG("xuzz.publication", "Subscription cache refused: {}",
                        error.what());
   }
   try {
@@ -520,7 +1142,7 @@ int XuzzApp::run(const int argc, char **argv) {
     for (const auto &catalog : session->publicationDiscovery().cachedCatalogs())
       swarmCatalog.ingestAuthorCatalog(catalog);
   } catch (const std::exception &error) {
-    GLEDITOR_LOG_DEBUG("xudu.discovery", "Cached catalog refused: {}",
+    GLEDITOR_LOG_DEBUG("xuzz.discovery", "Cached catalog refused: {}",
                        error.what());
   }
   xanadu::SwarmTelescopeOverlay swarmTelescope(swarmCatalog, renderer, "");
@@ -551,7 +1173,7 @@ int XuzzApp::run(const int argc, char **argv) {
         if (!session->views().empty()) {
           auto &view   = session->views()[0];
           view.version = newVersion;
-          view.pieces  = session->store().rebuild(newVersion);
+          view.pieces  = session->store().rebuild(newVersion, view.selection);
         }
       });
 
@@ -562,39 +1184,45 @@ int XuzzApp::run(const int argc, char **argv) {
                          const bool shouldBeOpen) {
         if (!shouldBeOpen) {
           for (std::size_t i = 0; i < session->views().size(); ++i) {
-            if (session->views()[i].focusedBirth == birthOp) {
+            if (session->views()[i].selection ==
+                xanadu::XanadocSelection::birth(birthOp)) {
               views.closeDocument(static_cast<std::uint32_t>(i));
               break;
             }
           }
         } else {
           const auto ver = session->store().latest();
-          views.showAlongside(ver, 0.0F, 0, birthOp);
+          views.showAlongside(ver, 0.0F, 0,
+                              xanadu::XanadocSelection::birth(birthOp));
         }
       },
       [&views, &session](const xanadu::StructureKind kind) {
-        auto &st          = session->store();
-        const auto parent = st.latest();
-        xanadu::MicroversionId newVer;
-        std::uint32_t newBirth = 0;
-        if (kind == xanadu::StructureKind::Slice) {
-          const auto name = "Slice " + std::to_string(st.opCount() + 1);
-          if (st.homeCell() == zigzag::noCell) {
-            newVer = st.sliceGenesis(parent, name);
-          } else {
-            newVer = st.makeSlice(parent, name);
+        auto &st                      = session->store();
+        const auto parent             = st.latest();
+        const auto [newVer, newBirth] = [&] {
+          if (kind == xanadu::StructureKind::Slice) {
+            const auto name = "Slice " + std::to_string(st.opCount() + 1);
+            if (!st.homeCell()) {
+              const auto version = st.sliceGenesis(parent, name);
+              // Genesis also mints home/d.dims; its head is not the Slice
+              // birth.
+              return std::pair{version, st.sliceBirth().value()};
+            }
+            const auto version = st.makeSlice(parent, name);
+            return std::pair{version,
+                             st.segmentedOps().indexOf(version).value()};
           }
-          newBirth = static_cast<std::uint32_t>(st.opCount());
-        } else {
-          const auto name = "Document " + std::to_string(st.opCount() + 1);
-          newVer          = st.makeXanadoc(parent, name);
-          newBirth        = static_cast<std::uint32_t>(st.opCount());
-        }
-        views.showAlongside(newVer, 0.0F, 0, newBirth);
+          const auto name    = "Document " + std::to_string(st.opCount() + 1);
+          const auto version = st.makeXanadoc(parent, name);
+          return std::pair{version, st.segmentedOps().indexOf(version).value()};
+        }();
+        views.showAlongside(newVer, 0.0F, 0,
+                            xanadu::XanadocSelection::birth(newBirth));
       },
       [&views, &session](const std::uint32_t birthOp) {
         for (std::size_t i = 0; i < session->views().size(); ++i) {
-          if (session->views()[i].focusedBirth == birthOp) {
+          if (session->views()[i].selection ==
+              xanadu::XanadocSelection::birth(birthOp)) {
             views.closeDocument(static_cast<std::uint32_t>(i));
             break;
           }
@@ -602,12 +1230,14 @@ int XuzzApp::run(const int argc, char **argv) {
       },
       [&session](const std::uint32_t birthOp) -> bool {
         for (const auto &v : session->views()) {
-          if (v.focusedBirth == birthOp) {
+          if (v.selection == xanadu::XanadocSelection::birth(birthOp)) {
             return true;
           }
         }
         return false;
       });
+
+  xanadu::evidence::EvidenceCasePanel evidenceCasePanel(userPermascroll);
 
   docSwitcher->setCloseHandler([&views](const std::uint32_t docIndex) {
     views.closeDocument(docIndex);
@@ -663,58 +1293,6 @@ int XuzzApp::run(const int argc, char **argv) {
       });
 
   auto radialMenu = std::make_shared<gleditor::RadialMenu>();
-  radialMenu->setActionHandler(
-      [&session, &views, &quotationOverlay](
-          const std::string &id, [[maybe_unused]] const std::string &action,
-          const std::uint32_t docIndex, const std::uint32_t charOffset,
-          const std::uint32_t charLength) {
-        if (id == "format:bold") {
-          session->markDecorated(
-              docIndex, charOffset, charLength,
-              gleditor::decorationBit(gleditor::Decoration::Bold));
-        } else if (id == "format:italic") {
-          session->markDecorated(
-              docIndex, charOffset, charLength,
-              gleditor::decorationBit(gleditor::Decoration::Italic));
-        } else if (id == "format:underline") {
-          session->markDecorated(
-              docIndex, charOffset, charLength,
-              gleditor::decorationBit(gleditor::Decoration::Underline));
-        } else if (id == "format:superscript") {
-          session->markDecorated(
-              docIndex, charOffset, charLength,
-              gleditor::decorationBit(gleditor::Decoration::Superscript));
-        } else if (id == "format:subscript") {
-          session->markDecorated(
-              docIndex, charOffset, charLength,
-              gleditor::decorationBit(gleditor::Decoration::Subscript));
-        } else if (id == "align:left") {
-          session->setAlignment(docIndex, charOffset, charLength,
-                                gleditor::TextAlign::Left);
-        } else if (id == "align:centre" || id == "align:center") {
-          session->setAlignment(docIndex, charOffset, charLength,
-                                gleditor::TextAlign::Centre);
-        } else if (id == "align:right") {
-          session->setAlignment(docIndex, charOffset, charLength,
-                                gleditor::TextAlign::Right);
-        } else if (id == "align:justify") {
-          session->setAlignment(docIndex, charOffset, charLength,
-                                gleditor::TextAlign::Justify);
-        } else if (id == "op:pagebreak") {
-          session->insertBreak(docIndex, charOffset);
-        } else if (id == "op:transclude") {
-          views.transcludeSelection();
-        } else if (id == "op:quote") {
-          quotationOverlay.toggle();
-        } else if (id == "info:author") {
-          std::string authorStr = "Local Sovereign Author";
-          if (const auto *ps = session->userPermascroll()) {
-            authorStr = std::format("Author OpenPGP: {}",
-                                    ps->config().masterIdentity.view());
-          }
-          std::cout << "xuzz: " << authorStr << "\n";
-        }
-      });
 
   xanadu::LinkBeams links(*session, renderer);
   links.setVisible(!opts.noBeams);
@@ -757,12 +1335,117 @@ int XuzzApp::run(const int argc, char **argv) {
   KeyboardPane keyboardPane(state);
   renderer->addPickObserver(&keyboardPane);
 
-  linkContext.setFocusDocument(
-      [&views, &keyboardPane](const std::size_t viewIndex,
-                              const xanadu::Extent range) {
-        keyboardPane.leaveZigzag(false);
-        views.focusSpan(viewIndex, range.start, range.end);
-      });
+  xanadu::LinkPanelOverlay linkPanel(linkContext, *session);
+  linkContext.setDocumentEntryHandler([&views, &keyboardPane, &linkContext,
+                                       &links, &state, &linkPanel,
+                                       &renderer](const std::size_t viewIndex,
+                                                  const xanadu::Extent range,
+                                                  RenderState &rState) {
+    const auto visible = linkPanel.visibleCompanions();
+    std::vector<xanadu::DocumentSite> companions(visible.begin(),
+                                                 visible.end());
+    keyboardPane.leaveZigzag(false);
+    links.releaseCamera();
+    views.cancelReadingFrame();
+    views.focusSpanAt(rState, viewIndex, range.start, range.end);
+    if (const auto caret = renderer->editCaret())
+      linkPanel.noteNavigationSelection(*caret, linkContext.enteredLink());
+    if (viewIndex >= rState.docs.size() || !rState.docs[viewIndex]) return;
+    const auto &focused = *rState.docs[viewIndex];
+    const auto anchor   = focused.anchorFor(range.start);
+    const auto point    = anchor ? focused.worldPoint(*anchor) : std::nullopt;
+    const auto selected = linkContext.selection();
+    if (!point || !selected || !selected->occurrences) return;
+    // Keep previously visible companion geometry when a cursor is unchosen.
+    // Framing a page does not choose a navigation occurrence or record a visit.
+    for (const auto side : {xanadu::LinkSide::Left, xanadu::LinkSide::Right}) {
+      const auto &cursor  = selected->cursor(side);
+      const auto &members = selected->occurrences->members(side);
+      if (!cursor.member || !cursor.occurrence ||
+          *cursor.member >= members.size() ||
+          *cursor.occurrence >= members[*cursor.member].occurrences.size())
+        continue;
+      const auto *site = std::get_if<xanadu::DocumentSite>(
+          &members[*cursor.member].occurrences[*cursor.occurrence].site);
+      if (site) {
+        std::erase_if(companions, [&](const auto &visibleSite) {
+          return linkContext.viewIndexOf(visibleSite) ==
+                 linkContext.viewIndexOf(*site);
+        });
+        companions.push_back(*site);
+      }
+    }
+    if (const auto origin = linkContext.originSite();
+        origin && std::ranges::none_of(companions, [&](const auto &site) {
+          return linkContext.viewIndexOf(site) != viewIndex;
+        })) {
+      if (const auto *site = std::get_if<xanadu::DocumentSite>(&*origin))
+        if (std::ranges::find(companions, *site) == companions.end())
+          companions.push_back(*site);
+    }
+    for (const auto &site : companions) {
+      const auto other = linkContext.viewIndexOf(site);
+      if (!other || *other == viewIndex || *other >= rState.docs.size() ||
+          !rState.docs[*other])
+        continue;
+      auto &companion        = *rState.docs[*other];
+      const auto otherAnchor = companion.anchorFor(site.range.start);
+      const auto otherPoint =
+          otherAnchor ? companion.worldPoint(*otherAnchor) : std::nullopt;
+      if (!otherPoint) continue;
+      const auto focusedFrame   = focused.pageFrame(anchor->pageIndex);
+      const auto companionFrame = companion.pageFrame(otherAnchor->pageIndex);
+      if (!focusedFrame || !companionFrame) continue;
+      const auto pageEdges = [](const Doc::PageFrame &frame) {
+        return std::array{
+            glm::vec3(frame.localToWorld *
+                      glm::vec4(frame.leftPx, frame.topPx, 0, 1)),
+            glm::vec3(frame.localToWorld *
+                      glm::vec4(frame.rightPx, frame.topPx, 0, 1))};
+      };
+      const auto targetEdges = pageEdges(*focusedFrame);
+      const auto sourceEdges = pageEdges(*companionFrame);
+      const auto gap         = focusedFrame->marginPx *
+                       glm::length(glm::vec3(focusedFrame->localToWorld[0]));
+      auto model = companion.modelMatrix();
+      model[3].y += point->y - otherPoint->y;
+      model[3].x += otherPoint->x >= point->x
+                        ? targetEdges[1].x + gap - sourceEdges[0].x
+                        : targetEdges[0].x - gap - sourceEdges[1].x;
+      const auto delta =
+          glm::vec3(model[3]) - glm::vec3(companion.modelMatrix()[3]);
+      companion.animateMoveTo(*renderer->animTimeline(), glm::vec3(model[3]),
+                              0);
+      const auto paired = *otherPoint + delta;
+      {
+        const auto page      = focused.page(anchor->pageIndex);
+        const auto otherPage = companion.page(otherAnchor->pageIndex);
+        if (page && otherPage) {
+          std::scoped_lock lock(state->view);
+          auto &camera = state->view;
+          const float aspect =
+              camera.screenHeight > 0
+                  ? static_cast<float>(camera.screenWidth) / camera.screenHeight
+                  : 1.F;
+          const std::array movedEdges{sourceEdges[0] + delta,
+                                      sourceEdges[1] + delta};
+          const float left  = std::min(targetEdges[0].x, movedEdges[0].x);
+          const float right = std::max(targetEdges[1].x, movedEdges[1].x);
+          camera.pos.x      = (left + right) * .5F;
+          camera.pos.y      = point->y;
+          auto distance     = gleditor::spatial::framingDistance(
+              right - left, anchor->height * Doc::pixelsToWorld, camera.fov,
+              aspect);
+          if (const auto readable = xanadu::readableCameraDistance(
+                  anchor->height * Doc::pixelsToWorld,
+                  static_cast<float>(camera.screenHeight), camera.fov,
+                  views.readableTextPx()))
+            distance = std::min(distance, *readable);
+          camera.pos.z = std::max(point->z, paired.z) + distance;
+        }
+      }
+    }
+  });
   linkContext.setCaretQuery(
       [&renderer]() -> std::optional<xanadu::LinkContext::CaretPosition> {
         const auto *const caret = renderer->editCaret();
@@ -780,7 +1463,41 @@ int XuzzApp::run(const int argc, char **argv) {
       });
   links.setLinkContext(&linkContext);
 
-  xanadu::LinkPanelOverlay linkPanel(linkContext, *session);
+  xanadu::ui::LinkDirectoryDialog linkDirectory(linkContext,
+                                                state->defaultFontName);
+  if (opts.linkDirectoryDrawer) {
+    linkDirectory.setDisplayMode(
+        xanadu::ui::DirectoryDisplayMode::DockedDrawer);
+  }
+  if (!opts.linkDirectorySearch.empty()) {
+    linkDirectory.setSearchQuery(opts.linkDirectorySearch);
+  }
+  if (!opts.linkDirectoryFilter.empty()) {
+    if (opts.linkDirectoryFilter == "quotation") {
+      linkDirectory.setTypeFilter(xanadu::LinkType::Quotation);
+    } else if (opts.linkDirectoryFilter == "comment") {
+      linkDirectory.setTypeFilter(xanadu::LinkType::Comment);
+    } else if (opts.linkDirectoryFilter == "illustration") {
+      linkDirectory.setTypeFilter(xanadu::LinkType::Illustration);
+    } else if (opts.linkDirectoryFilter == "disagreement") {
+      linkDirectory.setTypeFilter(xanadu::LinkType::Disagreement);
+    }
+  }
+  if (!opts.linkDirectoryBalance.empty()) {
+    if (opts.linkDirectoryBalance == "1:1") {
+      linkDirectory.setBalanceFilter(xanadu::ui::BalanceFilter::OneToOne);
+    } else if (opts.linkDirectoryBalance == "1:N") {
+      linkDirectory.setBalanceFilter(xanadu::ui::BalanceFilter::OneToMany);
+    } else if (opts.linkDirectoryBalance == "N:M") {
+      linkDirectory.setBalanceFilter(xanadu::ui::BalanceFilter::ManyToMany);
+    }
+  }
+  if (opts.linkDirectoryAdvanced) {
+    linkDirectory.setAdvancedPrimediaOpen(true);
+  }
+  if (opts.linkDirectoryVisible || opts.linkDirectoryDrawer) {
+    linkDirectory.setVisible(true);
+  }
   const auto selectedPair = [&linkContext](const RenderState &rState,
                                            const auto &cellPoint)
       -> std::optional<xanadu::LinkPanelOverlay::AnchorPair> {
@@ -832,28 +1549,7 @@ int XuzzApp::run(const int argc, char **argv) {
           return std::nullopt;
         });
   });
-  linkPanel.setFramingHandler(
-      [&links, &state](const xanadu::LinkPanelOverlay::AnchorPair &points,
-                       ch::Timeline &timeline) {
-        const auto midpoint = 0.5F * (points[0] + points[1]);
-        glm::vec3 target;
-        {
-          std::scoped_lock locker(state->view);
-          const auto &view   = state->view;
-          const float aspect = view.screenHeight > 0
-                                   ? static_cast<float>(view.screenWidth) /
-                                         static_cast<float>(view.screenHeight)
-                                   : 4.0F / 3.0F;
-          const float fit    = gleditor::spatial::framingDistance(
-              std::max(std::abs(points[0].x - points[1].x) + 20.0F, 10.0F),
-              std::max(std::abs(points[0].y - points[1].y) + 20.0F, 10.0F),
-              view.fov, aspect, 1.5F);
-          target =
-              glm::vec3{midpoint.x, midpoint.y,
-                        std::clamp(std::max(view.pos.z, fit), 50.0F, 9500.0F)};
-        }
-        links.sworphCameraTo(target, timeline);
-      });
+  // Preview changes cursors and markings; explicit entry owns composition.
 
   xanadu::OverviewOverlay overview(state);
   const auto chosenPlaces = [&linkContext](const RenderState &rState,
@@ -891,8 +1587,8 @@ int XuzzApp::run(const int argc, char **argv) {
   // 5. Zigzag presentation & BridgeCoordinator
   auto zigzagPresentation = std::make_shared<zigzag::ZigzagVisualizer>("");
   auto &bridgeStore       = session->store(0);
-  zigzagPresentation->bindXuduStore(bridgeStore,
-                                    bridgeStore.primaryCurrentVersion());
+  zigzagPresentation->bindXanaduStore(bridgeStore,
+                                      bridgeStore.primaryCurrentVersion());
   const auto initialLayout = xanadu::LayoutConfig::fromStore(
       session->systemStore(xanadu::SystemDocKind::Layout));
   zigzagPresentation->setPresentationConfig(initialLayout.zigzag);
@@ -904,6 +1600,56 @@ int XuzzApp::run(const int argc, char **argv) {
   }
   zigzagPresentation->setPresentationTransformResolver(
       [&views] { return views.presentationTransform(); });
+
+  // A projected source becomes the slice view: the contributor owns the
+  // session and re-adopts it into the visualizer whenever the source
+  // moves (refreshIfChanged at the frame's quiesced point).
+  /// Where the picker opens: the lens's own directory, the last
+  /// pick's parent, else the cwd.
+  std::optional<fs::path> lensPickerDir;
+  std::unique_ptr<LensSurfaceContributor> lensSurface;
+  if (!opts.lensPath.empty()) {
+    auto lens = zigzag::openLensUri(opts.lensPath);
+    if (!lens) {
+      std::cerr << "Error: " << lens.error() << "\n";
+      return 1;
+    }
+    // sql: browse/query args drive the lens before the session wraps it.
+    if (auto *sqlLens = dynamic_cast<zigzag::SqlLens *>(lens->get());
+        sqlLens != nullptr) {
+      if (!opts.sqlBrowse.empty()) {
+        if (const auto r = sqlLens->browse(opts.sqlBrowse); !r) {
+          std::cerr << "Error: browse: " << r.error() << "\n";
+          return 1;
+        }
+      }
+      if (!opts.sqlQuery.empty()) {
+        if (const auto r = sqlLens->query(opts.sqlQuery, {}); !r) {
+          std::cerr << "Error: query: " << r.error() << "\n";
+          return 1;
+        }
+      }
+    }
+    lensSurface = std::make_unique<LensSurfaceContributor>(
+        std::move(*lens), *zigzagPresentation, opts.lensPath,
+        session->store(0));
+    // The picker starts in the open source's own directory: a file
+    // source's parent, a directory source itself.
+    if (const fs::path src{opts.lensPath}; std::filesystem::exists(src)) {
+      lensPickerDir = std::filesystem::is_directory(src)
+                          ? src
+                          : (src.has_parent_path() ? src.parent_path() : src);
+    }
+  }
+
+  // The browse-to-open picker (lens.open-source): a modal FocusScope that
+  // projects a directory into the same slice view the lens surface adopts
+  // into. The object lingers after it finishes -- its pick/cancel handlers
+  // run inside its own keyPressed, so destroying it there is deleting
+  // `this`; the next gesture replaces it, and its scope registration is
+  // what actually comes down on finish.
+  std::unique_ptr<xanadu::ui::LensFilePicker> lensPicker;
+  gleditor::ui::FocusManager::ScopeHandle lensPickerScope;
 
   xanadu::BridgeCoordinator bridgeCoordinator(links, renderer,
                                               *state->accessibility);
@@ -951,13 +1697,28 @@ int XuzzApp::run(const int argc, char **argv) {
             });
       });
 
-  const auto showZigzagFocus = [&zigzagPresentation, &renderer, &state] {
-    renderer->runWithState([&zigzagPresentation, &state](RenderState &) {
-      if (const auto centre = zigzagPresentation->focusCentre()) {
-        std::scoped_lock locker(state->view);
-        state->view.pos.x = centre->x;
-        state->view.pos.y = centre->y;
-      }
+  const auto showZigzagFocus = [&zigzagPresentation, &views, &links, &state] {
+    const auto target = zigzagPresentation->focusCell();
+    if (!target) return;
+    views.cancelReadingFrame();
+    views.placeCameraWhenReady([&zigzagPresentation, &views, &links, &state,
+                                target, frames = 0]() mutable {
+      if (zigzagPresentation->focusCell() != target) return true;
+      if (++frames < 2) return false;
+      const auto anchor = zigzagPresentation->cellAnchor(*target);
+      if (!anchor) return false;
+      std::scoped_lock locker(state->view);
+      auto &camera = state->view;
+      links.releaseCamera();
+      camera.pos.x = anchor->position.x;
+      camera.pos.y = anchor->position.y;
+      if (const auto distance = xanadu::readableCameraDistance(
+              anchor->lineHeight, static_cast<float>(camera.screenHeight),
+              camera.fov,
+              zigzagPresentation->presentationConfig().minReadableTextPx))
+        camera.pos.z = anchor->position.z + *distance;
+      views.cancelReadingFrame();
+      return frames >= 5;
     });
   };
 
@@ -972,7 +1733,9 @@ int XuzzApp::run(const int argc, char **argv) {
         showZigzagFocus();
       });
   linkContext.setCellFocusQuery(
-      [&zigzagPresentation] { return zigzagPresentation->focusCell(); });
+      [&zigzagPresentation]() -> std::optional<zigzag::CellRef> {
+        return zigzagPresentation->focusCell();
+      });
 
   std::size_t zigzagStoreIndex = 0;
   std::unordered_map<std::size_t, xanadu::MicroversionId> sliceHeads;
@@ -1006,12 +1769,12 @@ int XuzzApp::run(const int argc, char **argv) {
       if (!dim) continue;
       for (const auto direction :
            {zigzag::DimVector::NEG, zigzag::DimVector::POS}) {
-        auto cell        = root;
+        std::optional<zigzag::CellRef> cell = root;
         const float sign = direction == zigzag::DimVector::POS ? 1.0F : -1.0F;
         for (int depth = 1; depth <= radius; ++depth) {
-          cell = manifold.linked(cell, *dim, direction);
-          if (cell == zigzag::noCell || cell == root) break;
-          out.push_back({cell, manifold.textOf(cell, *store),
+          cell = manifold.linked(*cell, *dim, direction);
+          if (!cell || *cell == root) break;
+          out.push_back({*cell, manifold.textOf(*cell, *store),
                          axes[axis] * sign * static_cast<float>(depth),
                          static_cast<std::uint32_t>(depth)});
         }
@@ -1040,21 +1803,29 @@ int XuzzApp::run(const int argc, char **argv) {
           if (!found.isResolved()) {
             return std::string{" [foreign target absent]"};
           }
+          const auto foundCell = *found.cell;
           return std::format(" [resolved in store {} cell #{}: {}]", i,
-                             found.cell, folded.textOf(found.cell, foreign));
+                             foundCell, folded.textOf(foundCell, foreign));
         }
         return std::string{" [foreign slice not loaded]"};
       });
 
   const auto bindZigzag = [&session, &zigzagPresentation, &linkContext,
                            &bridgeCoordinator, &views, &map, &zigzagStoreIndex,
-                           &sliceHeads](RenderState &rState,
-                                        const std::size_t storeIndex,
-                                        const xanadu::MicroversionId &version) {
+                           &sliceHeads, &lensSurface](
+                              RenderState &rState, const std::size_t storeIndex,
+                              const xanadu::MicroversionId &version) {
     if (!zigzagPresentation->sliceHead().isZero()) {
       sliceHeads[zigzagStoreIndex] = zigzagPresentation->sliceHead();
     }
-    zigzagPresentation->bindXuduStore(session->store(storeIndex), version);
+    // While a lens surface owns the view -- or the picker's transient
+    // document does under suspendView -- a store rebind would clobber
+    // what is showing: the pane keeps the adopted projection. The
+    // bookkeeping below still runs so the next real store view lands
+    // correctly.
+    if (lensSurface == nullptr) {
+      zigzagPresentation->bindXanaduStore(session->store(storeIndex), version);
+    }
     zigzagStoreIndex       = storeIndex;
     sliceHeads[storeIndex] = version;
     map.setStoreIndex(storeIndex);
@@ -1070,21 +1841,58 @@ int XuzzApp::run(const int argc, char **argv) {
     }
   };
 
-  docSwitcher->setSelectHandler([&views, &renderer, &session, &bindZigzag,
-                                 &sliceHeads](const std::uint32_t docIndex) {
-    views.selectDoc(docIndex);
-    renderer->runWithState(
-        [&session, &bindZigzag, &sliceHeads, docIndex](RenderState &rState) {
-          if (docIndex >= session->views().size()) return;
-          const auto storeIndex = session->views()[docIndex].storeIndex;
-          const auto &store     = session->store(storeIndex);
-          if (store.homeCell() == zigzag::noCell) return;
-          const auto found = sliceHeads.find(storeIndex);
-          const auto version =
-              found != sliceHeads.end() ? found->second : store.latest();
-          bindZigzag(rState, storeIndex, version);
-        });
-  });
+  const auto pairedDocument =
+      [&renderer, docSwitcher, &session,
+       &zigzagStoreIndex]() -> std::optional<std::uint32_t> {
+    const auto *caret = renderer->editCaret();
+    const auto index  = caret && caret->active()
+                            ? std::optional{caret->documentIndex()}
+                            : docSwitcher->activeDocIndex();
+    if (!index || *index >= session->views().size() ||
+        session->views()[*index].storeIndex != zigzagStoreIndex) {
+      return std::nullopt;
+    }
+    return *index;
+  };
+  session->setAuthoredCommitHandler(
+      [zigzagPresentation, &pairedDocument, &zigzagStoreIndex, &sliceHeads,
+       &map, &linkContext, &bridgeCoordinator](
+          const std::uint32_t doc, const std::size_t storeIndex,
+          const xanadu::MicroversionId &parent,
+          const xanadu::MicroversionId &head) {
+        if (storeIndex != zigzagStoreIndex || pairedDocument() != doc ||
+            !zigzagPresentation->advanceEditingHead(parent, head)) {
+          return;
+        }
+        sliceHeads[storeIndex] = head;
+        map.setCurrent(head);
+        linkContext.setManifold(bridgeCoordinator.manifold(), storeIndex, head);
+        bridgeCoordinator.synchronize();
+      });
+  zigzagPresentation->setAuthoredCommitHandler(
+      [&session, &pairedDocument, &zigzagStoreIndex, &sliceHeads, &map,
+       &linkContext, &bridgeCoordinator](const xanadu::MicroversionId &parent,
+                                         const xanadu::MicroversionId &head) {
+        if (const auto doc = pairedDocument()) {
+          std::ignore = session->advanceViewAfterCommit(*doc, parent, head);
+        }
+        sliceHeads[zigzagStoreIndex] = head;
+        map.setCurrent(head);
+        linkContext.setManifold(bridgeCoordinator.manifold(), zigzagStoreIndex,
+                                head);
+        bridgeCoordinator.synchronize();
+      });
+
+  views.documentActivated = [&session, &bindZigzag, &keyboardPane](
+                                RenderState &rState, std::uint32_t docIndex) {
+    if (docIndex >= session->views().size()) return;
+    keyboardPane.leaveZigzag(false);
+    const auto &view = session->views()[docIndex];
+    if (!session->store(view.storeIndex).homeCell()) return;
+    bindZigzag(rState, view.storeIndex, view.version);
+  };
+  docSwitcher->setSelectHandler(
+      [&views](std::uint32_t docIndex) { views.selectDoc(docIndex); });
 
   overview.setMarkSource(
       [chosenPlaces, &zigzagPresentation](const RenderState &rState,
@@ -1142,8 +1950,38 @@ int XuzzApp::run(const int argc, char **argv) {
 
   // 6. ViewCoordinator (Unified, XanadocOnly, ZigzagOnly)
   ViewCoordinator viewCoordinator(views, zigzagPresentation, bridgeCoordinator,
-                                  renderer, state);
+                                  satelloidOverlay, renderer, state);
+  viewCoordinator.setModeChangedHandler(
+      [&keyboardPane, &showZigzagFocus](const ViewMode mode) {
+        if (mode == ViewMode::ZigzagOnly) {
+          keyboardPane.enterZigzag();
+          showZigzagFocus();
+        } else if (mode == ViewMode::XanadocOnly) {
+          keyboardPane.leaveZigzag(true);
+        }
+      });
   viewCoordinator.setViewMode(opts.viewMode);
+  views.cellSourceEntry =
+      [&bindZigzag, zigzagPresentation, &keyboardPane, &viewCoordinator,
+       &showZigzagFocus](RenderState &rState, const std::size_t index,
+                         const xanadu::CellSite &site) {
+        keyboardPane.enterZigzag();
+        bindZigzag(rState, index, site.version);
+        if (viewCoordinator.viewMode() == ViewMode::XanadocOnly)
+          viewCoordinator.setViewMode(ViewMode::Unified);
+        zigzagPresentation->focusCell(site.cell);
+        showZigzagFocus();
+      };
+  linkContext.setCellEntryHandler(views.cellSourceEntry);
+  linkContext.setFocusCell(
+      [&bridgeCoordinator, &keyboardPane, &showZigzagFocus,
+       &viewCoordinator](const zigzag::CellRef cell, xanadu::Extent) {
+        if (viewCoordinator.viewMode() == ViewMode::XanadocOnly)
+          viewCoordinator.setViewMode(ViewMode::Unified);
+        bridgeCoordinator.onDocumentLinkActivated(cell);
+        keyboardPane.enterZigzag();
+        showZigzagFocus();
+      });
 
   links.setOpener([&views](const xanadu::MicroversionId &version) {
     views.showAlongside(version);
@@ -1166,6 +2004,19 @@ int XuzzApp::run(const int argc, char **argv) {
         return std::nullopt;
       });
 
+  xanadu::BranchConvergenceOverlay convergenceOverlay(&session->store(0));
+  convergenceOverlay.setViews(&views);
+  convergenceOverlay.setHypertimeGraph(&map);
+  convergenceOverlay.setLinkBeams(&links);
+  convergenceOverlay.setSession(session.get());
+  convergenceOverlay.setRenderer(renderer);
+  if (auto vHost = zigzagPresentation->vortexHost()) {
+    convergenceOverlay.bindVortexHost(*vHost);
+  }
+  if (session->store(0).currentVersions().size() > 1) {
+    convergenceOverlay.detectConcurrentEdits();
+  }
+
   renderer->addSpanDecorator(session.get());
   renderer->addFrameContributor(docSwitcher.get());
   renderer->addFrameContributor(&map);
@@ -1182,6 +2033,8 @@ int XuzzApp::run(const int argc, char **argv) {
   renderer->addPickObserver(&overview);
   // Link choices must remain above the overview at large UI scales.
   renderer->addFrameContributor(&linkPanel);
+  renderer->addFrameContributor(&linkDirectory);
+  renderer->addPickObserver(&linkDirectory);
   renderer->addFrameContributor(radialMenu.get());
   renderer->addFrameContributor(&publishForm);
   renderer->addFrameContributor(&pouchDrawer);
@@ -1189,6 +2042,13 @@ int XuzzApp::run(const int argc, char **argv) {
   renderer->addFrameContributor(&swarmTelescope);
   renderer->addFrameContributor(&quotationOverlay);
   renderer->addFrameContributor(&storeObjectManager);
+  renderer->addFrameContributor(&evidenceCasePanel);
+  renderer->addFrameContributor(&convergenceOverlay);
+  renderer->addPickObserver(&convergenceOverlay);
+  renderer->addSpanDecorator(&convergenceOverlay);
+  if (lensSurface) {
+    renderer->addFrameContributor(lensSurface.get());
+  }
 
   state->accessibility->addSource(docSwitcher.get());
   state->accessibility->addSource(&links);
@@ -1196,6 +2056,7 @@ int XuzzApp::run(const int argc, char **argv) {
   state->accessibility->addSource(&kineticTetherOverlay);
   state->accessibility->addSource(&wireframeHullOverlay);
   state->accessibility->addSource(&linkPanel);
+  state->accessibility->addSource(&linkDirectory);
   state->accessibility->addSource(&overview);
   state->accessibility->addSource(&map);
   state->accessibility->addSource(&publishForm);
@@ -1203,16 +2064,35 @@ int XuzzApp::run(const int argc, char **argv) {
   state->accessibility->addSource(radialMenu.get());
   state->accessibility->addSource(&pouchDrawer);
   state->accessibility->addSource(&storeObjectManager);
+  state->accessibility->addSource(&evidenceCasePanel);
   state->accessibility->addSource(&swarmTelescope);
+  state->accessibility->addSource(&convergenceOverlay);
   state->accessibility->setToolkit("xuzz", TOSTRING(GLEDITOR_VERSION));
 
-  const auto showMapVersion = [&views, &map, &renderer, &session,
-                               &bindZigzag](const xanadu::MicroversionId &id) {
+  const auto mapViewIndex = [&session, &renderer,
+                             &map]() -> std::optional<std::size_t> {
+    if (const auto *caret = renderer->editCaret(); caret && caret->active()) {
+      const auto index = caret->documentIndex();
+      if (index < session->views().size() &&
+          session->views()[index].storeIndex == map.storeIndex())
+        return index;
+    }
+    for (std::size_t i = 0; i < session->views().size(); ++i) {
+      if (session->views()[i].storeIndex == map.storeIndex()) return i;
+    }
+    return std::nullopt;
+  };
+  const auto showMapVersion = [&views, &map, &renderer, &session, &bindZigzag,
+                               &mapViewIndex](
+                                  const xanadu::MicroversionId &id) {
     const auto storeIndex = map.storeIndex();
     const auto *caret     = renderer->editCaret();
     const auto previous   = caret && caret->active() ? caret->byteOffset() : 0U;
-    const auto length     = session->store(storeIndex).textOf(id).size();
-    views.showOnly(id, storeIndex);
+    const auto index      = mapViewIndex();
+    const auto selection  = index ? session->views()[*index].selection
+                                  : xanadu::XanadocSelection::automatic();
+    const auto length = session->store(storeIndex).textOf(id, selection).size();
+    views.showOnly(id, storeIndex, selection);
     renderer->runWithState([&renderer, at = std::min<std::size_t>(
                                            previous, length)](RenderState &) {
       if (auto *next = renderer->editCaret()) {
@@ -1226,21 +2106,25 @@ int XuzzApp::run(const int argc, char **argv) {
   map.setGoer(showMapVersion);
   map.setScrubHandler(showMapVersion);
   map.setCompareHandler([&views, &session, &renderer, &map, &links, &bindZigzag,
-                         zigzagPresentation, &state, &keyboardPane](
+                         zigzagPresentation, &state, &keyboardPane,
+                         &mapViewIndex](
                             const std::vector<xanadu::MicroversionId> &vers) {
     if (vers.empty()) return;
     GLEDITOR_LOG_DEBUG("xuzz.diff", "opening {} compared versions",
                        vers.size());
     const auto storeIndex = map.storeIndex();
-    const auto diff       = session->store(storeIndex).diffVersions(vers);
-    const auto count      = session->views().size();
+    const auto index      = mapViewIndex();
+    const auto selection  = index ? session->views()[*index].selection
+                                  : xanadu::XanadocSelection::automatic();
+    const auto diff  = session->store(storeIndex).diffVersions(vers, selection);
+    const auto count = session->views().size();
     for (std::size_t i = 0; i < count; i++) {
       renderer->push(RenderItemCloseDoc());
     }
     renderer->runWithState(
         [&session](RenderState &) { session->clearViews(); });
     for (const auto &v : vers) {
-      views.showAlongside(v, 0.0F, storeIndex);
+      views.showAlongside(v, 0.0F, storeIndex, selection);
     }
     const auto viewIndex = vers.size() - 1;
     const auto &baseline = diff.versions.front().text;
@@ -1261,12 +2145,13 @@ int XuzzApp::run(const int argc, char **argv) {
         changedCells, [&baselineSlice](const zigzag::CellRef cell) {
           return !baselineSlice.contains(cell);
         });
-    const auto changedCell = changedCells.empty() ? zigzag::noCell
-                             : freshCell != changedCells.end()
-                                 ? *freshCell
-                                 : changedCells.front();
-    const bool focusSlice  = zigzagPresentation->presentationVisible() &&
-                             changedCell != zigzag::noCell;
+    const std::optional<zigzag::CellRef> changedCell =
+        changedCells.empty() ? std::nullopt
+                             : std::optional{freshCell != changedCells.end()
+                                                 ? *freshCell
+                                                 : changedCells.front()};
+    const bool focusSlice =
+        zigzagPresentation->presentationVisible() && changedCell;
 
     renderer->runWithState([&views, &renderer, viewIndex, changeAt, &bindZigzag,
                             zigzagPresentation, &state, &keyboardPane, &links,
@@ -1297,7 +2182,7 @@ int XuzzApp::run(const int argc, char **argv) {
           if (!views.presentationTransform() || ++placedFrames < 2) {
             return false;
           }
-          const auto anchor = zigzagPresentation->cellAnchor(changedCell);
+          const auto anchor = zigzagPresentation->cellAnchor(*changedCell);
           if (!anchor) return false;
           std::scoped_lock locker(state->view);
           auto &camera = state->view;
@@ -1317,82 +2202,116 @@ int XuzzApp::run(const int argc, char **argv) {
       }
     });
   });
-  map.setOnionSkinHandler([&views, &session, &renderer, &map](
+  map.setOnionSkinHandler([&views, &session, &renderer, &map, &mapViewIndex](
                               const std::vector<xanadu::MicroversionId> &vers) {
     const auto count = session->views().size();
     for (std::size_t i = 0; i < count; i++) {
       renderer->push(RenderItemCloseDoc());
     }
+    const auto index     = mapViewIndex();
+    const auto selection = index ? session->views()[*index].selection
+                                 : xanadu::XanadocSelection::automatic();
     renderer->runWithState(
         [&session](RenderState &) { session->clearViews(); });
     for (const auto &v : vers) {
-      views.showAlongside(v, 0.0F, map.storeIndex());
+      views.showAlongside(v, 0.0F, map.storeIndex(), selection);
     }
     views.setOnionSkin(true);
   });
-  map.setQuoteHandler([&session, &views,
-                       &map](const xanadu::MicroversionId &srcVer,
-                             const std::uint32_t srcAt,
-                             const std::uint32_t srcLen) {
-    const auto chosen =
-        std::ranges::find_if(session->views(), [&map](const auto &view) {
-          return view.storeIndex == map.storeIndex();
-        });
-    if (chosen == session->views().end()) return;
-    auto &st           = session->store(map.storeIndex());
-    const auto headVer = chosen->version;
-    const auto headLen = static_cast<std::uint32_t>(st.textOf(headVer).size());
-    st.transclude(headVer, headLen, srcVer, srcAt, srcLen);
-    views.showOnly(headVer, map.storeIndex());
+  map.setQuoteHandler([&session, &views, &map,
+                       &mapViewIndex](const xanadu::MicroversionId &srcVer,
+                                      const std::uint32_t srcAt,
+                                      const std::uint32_t srcLen) {
+    const auto index = mapViewIndex();
+    if (!index) return;
+    const auto context = session->authoringContextForView(*index);
+    if (!context) return;
+    const auto selection = session->views()[*index].selection;
+    auto version         = session->views()[*index].version;
+    auto &store          = session->store(map.storeIndex());
+    auto at =
+        static_cast<std::uint32_t>(store.textOf(version, selection).size());
+    const auto spans = store.rebuild(srcVer, selection).spansFor(srcAt, srcLen);
+    for (const auto &span : spans) {
+      version = store.insertSpan(version, at, span, *context);
+      at += span.length;
+    }
+    views.showOnly(version, map.storeIndex(), selection);
   });
-  map.setAnnotateHandler([&map, &publishForm, &session, &renderer, &bindZigzag,
-                          &zigzagStoreIndex, zigzagPresentation](
-                             const xanadu::MicroversionId &target) {
-    if (map.storeIndex() != zigzagStoreIndex || target.isZero()) return;
-    auto &store = session->store(zigzagStoreIndex);
-    if (!store.getOp(target)) return;
-    const auto focus = zigzagPresentation->focusCell();
-    const auto index = zigzagStoreIndex;
-    gleditor::Form::Field note;
-    note.label    = "Annotation";
-    note.hint     = "Note attached to the selected OSMIC operation";
-    note.required = true;
-    publishForm.open(
-        "Annotate operation " + target.str(),
-        "Place its handle after the focused cell on d.1", {note},
-        [&session, &renderer, &bindZigzag, &map, zigzagPresentation, target,
-         focus, index](const std::vector<gleditor::Form::Field> &answers) {
-          if (answers.empty() || answers.front().answer().empty()) return;
-          renderer->runWithState(
-              [&session, &bindZigzag, &map, zigzagPresentation, target, focus,
-               index, note = answers.front().answer()](RenderState &rState) {
-                auto &store = session->store(index);
-                auto head =
-                    store.annotateVersion(zigzagPresentation->sliceHead(),
-                                          target, {.description = note});
-                auto folded         = store.rebuildManifold(head);
-                const auto targetOp = store.segmentedOps().indexOf(target);
-                const auto handle   = folded.findOpHandle(targetOp);
-                const auto dim      = folded.dimensionNamed("d.1", store);
-                if (!handle || !dim) return;
-                const auto anchor =
-                    folded.contains(focus) ? focus : folded.home();
-                const auto next =
-                    folded.linked(anchor, *dim, zigzag::DimVector::POS);
-                head = store.setLink(head, anchor, *dim, zigzag::DimVector::POS,
-                                     *handle);
-                if (next != zigzag::noCell && next != *handle) {
-                  folded = store.rebuildManifold(head);
-                  head   = store.setLink(head, *handle, *dim,
-                                         zigzag::DimVector::POS, next);
-                }
-                bindZigzag(rState, index, head);
-                zigzagPresentation->focusCell(*handle);
-                map.invalidate();
-                session->save(index);
-              });
-        });
+  struct AnnotationDestination {
+    std::size_t store;
+    xanadu::MicroversionId parent;
+    std::optional<zigzag::CellRef> cell;
+  };
+  std::optional<AnnotationDestination> annotationDestination;
+  map.setOpenedHandler([&renderer, &annotationDestination, &zigzagStoreIndex,
+                        zigzagPresentation] {
+    renderer->runWithState([&annotationDestination, &zigzagStoreIndex,
+                            zigzagPresentation](RenderState &) {
+      annotationDestination = AnnotationDestination{
+          zigzagStoreIndex, zigzagPresentation->sliceHead(),
+          zigzagPresentation->focusCell()};
+    });
   });
+  map.setAnnotateHandler(
+      [&map, &publishForm, &session, &renderer, &bindZigzag,
+       &annotationDestination, &pairedDocument,
+       zigzagPresentation](const xanadu::MicroversionId &target) {
+        if (!annotationDestination || !annotationDestination->cell ||
+            map.storeIndex() != annotationDestination->store || target.isZero())
+          return;
+        auto &store = session->store(annotationDestination->store);
+        if (!store.getOp(target)) return;
+        const auto [index, parent, focus] = *annotationDestination;
+        const auto anchorCell             = *focus;
+        gleditor::Form::Field note;
+        note.label    = "Annotation";
+        note.hint     = "Note attached to the selected OSMIC operation";
+        note.required = true;
+        publishForm.open(
+            "Annotate operation " + target.str(),
+            std::format("Place its handle after cell #{} on d.1 at version {}",
+                        anchorCell, parent.str()),
+            {note},
+            [&session, &renderer, &bindZigzag, &map, zigzagPresentation, target,
+             anchorCell, index, &pairedDocument,
+             parent](const std::vector<gleditor::Form::Field> &answers) {
+              if (answers.empty() || answers.front().answer().empty()) return;
+              renderer->runWithState(
+                  [&session, &bindZigzag, &map, zigzagPresentation, target,
+                   anchorCell, index, parent, &pairedDocument,
+                   note = answers.front().answer()](RenderState &rState) {
+                    auto &store         = session->store(index);
+                    auto head           = store.annotateVersion(parent, target,
+                                                                {.description = note});
+                    auto folded         = store.rebuildManifold(head);
+                    const auto targetOp = store.segmentedOps().indexOf(target);
+                    if (!targetOp || *targetOp == 0) return;
+                    const auto handle = folded.findOpHandle(*targetOp);
+                    const auto dim    = folded.dimensionNamed("d.1", store);
+                    const auto home   = folded.home();
+                    if (!handle || !dim || !home) return;
+                    const auto anchor =
+                        folded.contains(anchorCell) ? anchorCell : *home;
+                    const auto next =
+                        folded.linked(anchor, *dim, zigzag::DimVector::POS);
+                    head = store.setLink(head, anchor, *dim,
+                                         zigzag::DimVector::POS, *handle);
+                    if (next && *next != *handle) {
+                      folded = store.rebuildManifold(head);
+                      head   = store.setLink(head, *handle, *dim,
+                                             zigzag::DimVector::POS, *next);
+                    }
+                    if (const auto doc = pairedDocument())
+                      std::ignore = session->advanceViewAfterCommit(
+                          *doc, session->views()[*doc].version, head);
+                    bindZigzag(rState, index, head);
+                    zigzagPresentation->focusCell(*handle);
+                    map.invalidate();
+                    session->save(index);
+                  });
+            });
+      });
 
   // Handles are destroyed before the scopes they register.
   std::vector<gleditor::ui::FocusManager::ScopeHandle> modalScopes;
@@ -1400,9 +2319,9 @@ int XuzzApp::run(const int argc, char **argv) {
        std::initializer_list<gleditor::ui::FocusScope *>{
            zigzagPresentation.get(), &swarmTelescope, &publishForm,
            &quotationOverlay, &storeObjectManager, &pouchDrawer, &map,
-           radialMenu.get()}) {
+           radialMenu.get(), &evidenceCasePanel}) {
     modalScopes.push_back(state->focusManager.registerScope(
-        *scope, {.allowedCommands = {"quit", "std:xudu/quit"}}));
+        *scope, {.allowedCommands = {"quit", "std:xuzz/quit"}}));
   }
 
   renderer->addPickObserver(docSwitcher.get());
@@ -1413,6 +2332,7 @@ int XuzzApp::run(const int argc, char **argv) {
   renderer->addPickObserver(&swarmTelescope);
   renderer->addPickObserver(&quotationOverlay);
   renderer->addPickObserver(&storeObjectManager);
+  renderer->addPickObserver(&evidenceCasePanel);
 
   state->pressOnSelection = [&kineticTetherEngine, &session, renderer,
                              state](const std::uint32_t docIdx,
@@ -1427,12 +2347,12 @@ int XuzzApp::run(const int argc, char **argv) {
     const auto selEnd    = caret->selectionEnd();
     const auto &openView = session->views()[docIdx];
     const auto &st       = session->store(openView.storeIndex);
-    const auto spans     = st.rebuild(openView.version, openView.focusedBirth)
-                               .spansFor(selStart, selEnd - selStart);
+    const auto spans     = st.rebuild(openView.version, openView.selection)
+                           .spansFor(selStart, selEnd - selStart);
     if (spans.empty()) {
       return false;
     }
-    const auto text    = st.textOf(openView.version, openView.focusedBirth);
+    const auto text    = st.textOf(openView.version, openView.selection);
     const auto screenX = static_cast<float>(mx);
     const auto screenY = static_cast<float>(state->view.screenHeight - my);
     kineticTetherEngine.startDrag(
@@ -1453,9 +2373,9 @@ int XuzzApp::run(const int argc, char **argv) {
             .originOpRef      = std::nullopt,
             .originDocState   = std::nullopt,
             .originSource =
-                xanadu::PouchOrigin::Source{
-                    st.documentId().str(), openView.version, selStart, selEnd,
-                    std::nullopt, openView.focusedBirth},
+                xanadu::PouchOrigin::Source{st.documentId().str(),
+                                            openView.version, selStart, selEnd,
+                                            std::nullopt, openView.selection},
             .sourceStoreIndex = openView.storeIndex,
         },
         screenX, screenY);
@@ -1591,7 +2511,7 @@ int XuzzApp::run(const int argc, char **argv) {
           std::shared_ptr<Doc> doc;
           std::size_t store;
           xanadu::MicroversionId version;
-          std::uint32_t birth;
+          xanadu::XanadocSelection selection;
           std::uint64_t edits;
         };
         std::vector<Destination> destinations;
@@ -1599,7 +2519,7 @@ int XuzzApp::run(const int argc, char **argv) {
              i < before.docs.size() && i < session->views().size(); ++i) {
           const auto &view = session->views()[i];
           destinations.push_back({before.docs[i], view.storeIndex, view.version,
-                                  view.focusedBirth,
+                                  view.selection,
                                   before.docs[i]->editGeneration()});
         }
         renderer->pickThen(
@@ -1619,8 +2539,8 @@ int XuzzApp::run(const int argc, char **argv) {
                     rState.docs[doc] != destinations[doc].doc ||
                     session->storeIndexOf(doc) != destinations[doc].store ||
                     session->versionOf(doc) != destinations[doc].version ||
-                    session->views()[doc].focusedBirth !=
-                        destinations[doc].birth ||
+                    session->views()[doc].selection !=
+                        destinations[doc].selection ||
                     rState.docs[doc]->editGeneration() !=
                         destinations[doc].edits) {
                   kineticTetherEngine.cancelDrag();
@@ -1639,8 +2559,8 @@ int XuzzApp::run(const int argc, char **argv) {
                               .str() == payload.originSource->authority &&
                       session->versionOf(doc) ==
                           payload.originSource->version &&
-                      session->views()[doc].focusedBirth ==
-                          payload.originSource->focusedBirth &&
+                      session->views()[doc].selection ==
+                          payload.originSource->selection &&
                       *at >= payload.originCharStart &&
                       *at <= payload.originCharEnd;
                   kineticTetherEngine.cancelDrag();
@@ -1744,8 +2664,8 @@ int XuzzApp::run(const int argc, char **argv) {
                      version.isZero()
                          ? session->store(i).primaryCurrentVersion()
                          : version);
-          if (place.zigzagFocus != zigzag::noCell) {
-            zigzagPresentation->focusCell(place.zigzagFocus);
+          if (place.zigzagFocus) {
+            zigzagPresentation->focusCell(*place.zigzagFocus);
           }
           if (place.zigzagHasKeyboard) {
             keyboardPane.enterZigzag();
@@ -1754,9 +2674,13 @@ int XuzzApp::run(const int argc, char **argv) {
         }
       });
     }
-    renderer->runWithState([&linkContext](RenderState &) {
-      linkContext.restoreCurrentSelection();
-    });
+    renderer->runWithState(
+        [&linkContext, saved = resuming->link](RenderState &) {
+          if (saved)
+            linkContext.restoreSelection(*saved);
+          else
+            linkContext.restoreCurrentSelection();
+        });
   } else if (opts.askedVersion.empty() && opts.read.empty() &&
              opts.alongside.empty() && extraImports.empty()) {
     const auto &primaryStore = session->store(0);
@@ -1764,7 +2688,7 @@ int XuzzApp::run(const int argc, char **argv) {
     // A store that is all slice -- a query's result, say -- has an empty
     // page to show and its cells pinned at the page's edge, the rows off
     // the window. Open on what it holds: the slice, as Alt+Home would.
-    if (primaryStore.homeCell() != zigzag::noCell &&
+    if (primaryStore.homeCell() &&
         primaryStore.rebuild(primaryStore.primaryCurrentVersion()).length() ==
             0) {
       // Queued, as a resumed session's is: the pane's change handler, which
@@ -1813,12 +2737,16 @@ int XuzzApp::run(const int argc, char **argv) {
 
   // Audio & Video Widgets
   std::vector<std::shared_ptr<gleditor::MediaWidget>> audioWidgets;
-  const auto loadOrWarn = [](auto &widget,
-                             const gleditor::MediaResourcePtr &resource,
+  const auto loadOrWarn = [](auto &widget, auto &&makeResource,
                              const std::string_view mrl) {
-    if (const auto loaded = widget.load(resource); !loaded) {
-      GLEDITOR_LOG_WARN("xuzz.media", "cannot load {}: {}", mrl,
-                        gleditor::toString(loaded.error()));
+    try {
+      const auto resource = makeResource();
+      if (const auto loaded = widget.load(resource); !loaded) {
+        GLEDITOR_LOG_WARN("xuzz.media", "cannot load {}: {}", mrl,
+                          gleditor::toString(loaded.error()));
+      }
+    } catch (const std::exception &error) {
+      GLEDITOR_LOG_WARN("xuzz.media", "cannot load {}: {}", mrl, error.what());
     }
   };
   for (const auto &mrl : opts.audioMrls) {
@@ -1829,10 +2757,14 @@ int XuzzApp::run(const int argc, char **argv) {
           std::make_shared<gleditor::MemoryMediaStream>(std::move(dummy));
       loadOrWarn(
           *w,
-          gleditor::MediaResource::fromStream(stream, "White Noise (48 kHz)"),
+          [&] {
+            return gleditor::MediaResource::fromStream(stream,
+                                                       "White Noise (48 kHz)");
+          },
           mrl);
     } else {
-      loadOrWarn(*w, gleditor::MediaResource::fromFile(mrl), mrl);
+      loadOrWarn(
+          *w, [&] { return gleditor::MediaResource::fromFile(mrl); }, mrl);
     }
     w->setTitle(fs::path(mrl).filename().string());
     w->setVisible(true);
@@ -1851,10 +2783,14 @@ int XuzzApp::run(const int argc, char **argv) {
           std::make_shared<gleditor::MemoryMediaStream>(std::move(dummy));
       loadOrWarn(
           *w,
-          gleditor::MediaResource::fromStream(stream, "Sample Video (1080p)"),
+          [&] {
+            return gleditor::MediaResource::fromStream(stream,
+                                                       "Sample Video (1080p)");
+          },
           mrl);
     } else {
-      loadOrWarn(*w, gleditor::MediaResource::fromFile(mrl), mrl);
+      loadOrWarn(
+          *w, [&] { return gleditor::MediaResource::fromFile(mrl); }, mrl);
     }
     w->setTitle(fs::path(mrl).filename().string());
     w->setVisible(true);
@@ -1885,6 +2821,60 @@ int XuzzApp::run(const int argc, char **argv) {
 
   // 7. Application & Command Registration
   gleditor::Application app(state, renderer, opts.backend, "Xuzz");
+  radialMenu->setActionHandler(
+      [&app, &session, &views, &quotationOverlay](
+          const std::string &id, const std::string &action,
+          const std::uint32_t docIndex, const std::uint32_t charOffset,
+          const std::uint32_t charLength) {
+        if (action.starts_with("run:")) {
+          std::ignore = app.commands().run(std::string_view(action).substr(4));
+        } else if (id == "format:bold") {
+          session->markDecorated(
+              docIndex, charOffset, charLength,
+              gleditor::decorationBit(gleditor::Decoration::Bold));
+        } else if (id == "format:italic") {
+          session->markDecorated(
+              docIndex, charOffset, charLength,
+              gleditor::decorationBit(gleditor::Decoration::Italic));
+        } else if (id == "format:underline") {
+          session->markDecorated(
+              docIndex, charOffset, charLength,
+              gleditor::decorationBit(gleditor::Decoration::Underline));
+        } else if (id == "format:superscript") {
+          session->markDecorated(
+              docIndex, charOffset, charLength,
+              gleditor::decorationBit(gleditor::Decoration::Superscript));
+        } else if (id == "format:subscript") {
+          session->markDecorated(
+              docIndex, charOffset, charLength,
+              gleditor::decorationBit(gleditor::Decoration::Subscript));
+        } else if (id == "align:left") {
+          session->setAlignment(docIndex, charOffset, charLength,
+                                gleditor::TextAlign::Left);
+        } else if (id == "align:centre" || id == "align:center") {
+          session->setAlignment(docIndex, charOffset, charLength,
+                                gleditor::TextAlign::Centre);
+        } else if (id == "align:right") {
+          session->setAlignment(docIndex, charOffset, charLength,
+                                gleditor::TextAlign::Right);
+        } else if (id == "align:justify") {
+          session->setAlignment(docIndex, charOffset, charLength,
+                                gleditor::TextAlign::Justify);
+        } else if (id == "op:pagebreak") {
+          session->insertBreak(docIndex, charOffset);
+        } else if (id == "op:transclude") {
+          views.transcludeSelection();
+        } else if (id == "op:quote") {
+          quotationOverlay.toggle();
+        } else if (id == "info:author") {
+          std::string authorStr = "Local Sovereign Author";
+          if (const auto *ps = session->userPermascroll()) {
+            authorStr = std::format("Author OpenPGP: {}",
+                                    ps->config().masterIdentity.view());
+          }
+          std::cout << "xuzz: " << authorStr << "\n";
+        }
+      });
 
   // A. Xanadoc Commands
   app.commands().registerAction(std::string(xanadu::settings::kKeymapQuit),
@@ -1941,9 +2931,11 @@ int XuzzApp::run(const int argc, char **argv) {
               }
               auto mx = static_cast<float>(state->mouseX);
               auto my = static_cast<float>(state->mouseY);
-              if (mx <= 0.0F && my <= 0.0F && state->clickX >= 0) {
-                mx = static_cast<float>(state->clickX);
-                my = static_cast<float>(state->clickY);
+              if (mx <= 0.0F && my <= 0.0F) {
+                if (const auto click = state->lastClickPosition()) {
+                  mx = static_cast<float>(click->x);
+                  my = static_cast<float>(click->y);
+                }
               }
               radialMenu->openAtWindowCoords(mx, my, doc, start, len);
             });
@@ -1952,6 +2944,142 @@ int XuzzApp::run(const int argc, char **argv) {
   app.commands().registerAction(std::string(xanadu::settings::kKeymapBack),
                                 "go to the previous state, losing nothing",
                                 [&views] { views.back(); });
+
+  // The lens verbs stay registered even without --lens: a picker pick
+  // creates the surface lazily, and its RouterLens needs open/back.
+  app.commands().registerAction(
+      std::string(xanadu::settings::kKeymapLensNextPage),
+      "materialize the lens's next deferred page", [&lensSurface] {
+        if (lensSurface != nullptr && lensSurface->materializeNextStub()) {
+          GLEDITOR_LOG_INFO("xuzz.lens", "materialized next page");
+        }
+      });
+  app.commands().registerAction(
+      std::string(xanadu::settings::kKeymapLensCommit),
+      "commit the lens's dirty edits to its source", [&lensSurface] {
+        if (lensSurface != nullptr && lensSurface->commitDirty()) {
+          GLEDITOR_LOG_INFO("xuzz.lens", "committed dirty edits");
+        }
+      });
+  app.commands().registerAction(
+      std::string(xanadu::settings::kKeymapLensPromote),
+      "promote the focused row or page into the annotation store",
+      [&lensSurface] {
+        if (lensSurface != nullptr && lensSurface->promoteFocused()) {
+          GLEDITOR_LOG_INFO("xuzz.lens", "promoted the focused cell");
+        }
+      });
+  app.commands().registerAction(
+      std::string(xanadu::settings::kKeymapLensOpen),
+      "mount the focused file cell's delegate lens (RouterLens)",
+      [&lensSurface] {
+        if (lensSurface != nullptr && lensSurface->openFocusedDelegate()) {
+          GLEDITOR_LOG_INFO("xuzz.lens",
+                            "mounted the focused cell's delegate lens");
+        }
+      });
+  app.commands().registerAction(
+      std::string(xanadu::settings::kKeymapLensBack),
+      "unmount the delegate lens at or above the focus", [&lensSurface] {
+        if (lensSurface != nullptr && lensSurface->backOutOfMount()) {
+          GLEDITOR_LOG_INFO("xuzz.lens", "unmounted the delegate lens");
+        }
+      });
+
+  // Browse-to-open: the picker projects a directory tree into the same
+  // slice view the lens surface adopts into, so finding a source and
+  // opening it are two halves of one gesture. Registered without
+  // --lens too -- the pick creates the LensSurfaceContributor lazily.
+  const auto openLensSource = [&] {
+    if (lensPicker != nullptr && !lensPicker->finished()) {
+      return; // already up
+    }
+    const fs::path root = lensPickerDir.value_or(fs::current_path());
+    auto picker         = std::make_unique<xanadu::ui::LensFilePicker>(root);
+    auto *const raw     = picker.get();
+    raw->setLabel("lens source: " + root.string());
+    // The sink hops to the render thread: adoptDocument rewrites the
+    // visualizer's store/engine, which the render loop reads every frame.
+    raw->setDocumentSink(
+        [renderer, zigzagPresentation](zigzag::ZzStructureDocument &&doc) {
+          const auto sourcePath = doc.meta.name;
+          renderer->runWithState([zigzagPresentation, doc = std::move(doc),
+                                  sourcePath](RenderState &) mutable {
+            zigzagPresentation->adoptDocument(std::move(doc), sourcePath);
+          });
+        });
+    // Hand the slice view back to what was showing before the picker:
+    // the live lens's projection, or the bound xanadu store. Every finish
+    // path -- pick, failed pick, cancel -- runs this.
+    const auto restoreSliceView = [&] {
+      if (lensSurface != nullptr) {
+        lensSurface->resumeView();
+      } else {
+        renderer->runWithState([&bindZigzag, &session, &zigzagStoreIndex,
+                                &sliceHeads](RenderState &rState) {
+          const auto it = sliceHeads.find(zigzagStoreIndex);
+          bindZigzag(
+              rState, zigzagStoreIndex,
+              it != sliceHeads.end()
+                  ? it->second
+                  : session->store(zigzagStoreIndex).primaryCurrentVersion());
+        });
+      }
+    };
+    // root is a local: the handler outlives this frame, so it takes a copy.
+    raw->setOnPick([&, root, restoreSliceView](const fs::path &path) {
+      // The picker is already finished and deactivated here; its scope
+      // registration comes down first so no exit below can skip it.
+      lensPickerScope.reset();
+      lensPickerDir = path.has_parent_path() ? path.parent_path() : root;
+      auto lens     = zigzag::openLensUri(path.string());
+      if (!lens) {
+        GLEDITOR_LOG_WARN("xuzz.lens", "cannot open {} as a lens: {}",
+                          path.string(), lens.error());
+        restoreSliceView();
+        return;
+      }
+      const auto label = path.string();
+      try {
+        if (lensSurface != nullptr) {
+          lensSurface->swapLens(std::move(*lens), label);
+        } else {
+          lensSurface = std::make_unique<LensSurfaceContributor>(
+              std::move(*lens), *zigzagPresentation, label, session->store(0));
+          auto *const surface = lensSurface.get();
+          renderer->runWithState([renderer, surface](RenderState &) {
+            renderer->addFrameContributor(surface);
+          });
+        }
+        GLEDITOR_LOG_INFO("xuzz.lens", "opened {} as a lens", label);
+      } catch (const std::exception &err) {
+        GLEDITOR_LOG_WARN("xuzz.lens", "cannot project {}: {}", label,
+                          err.what());
+        restoreSliceView(); // the old surface outlives a failed swap
+      }
+    });
+    raw->setOnCancel([&] {
+      lensPickerScope.reset();
+      restoreSliceView();
+    });
+    if (lensSurface != nullptr) {
+      lensSurface->suspendView();
+    }
+    // A finished picker being replaced may still hold a live registration
+    // (a finish path that skipped its handler); it comes down while the
+    // scope it names is still alive, not after the unique_ptr swap below
+    // destroys it.
+    lensPickerScope.reset();
+    lensPicker      = std::move(picker);
+    lensPickerScope = state->focusManager.registerScope(
+        *raw, {.allowedCommands = {"quit", "std:xuzz/quit"}});
+    raw->open();
+  };
+  app.commands().registerAction(
+      std::string(xanadu::settings::kKeymapLensOpenSource),
+      "browse for a local file or directory and open it as a lens",
+      openLensSource);
+
   app.commands().registerAction(std::string(xanadu::settings::kKeymapNewDoc),
                                 "create a new sovereign document quad",
                                 [&views] { views.newDocument(); });
@@ -2069,6 +3197,37 @@ int XuzzApp::run(const int argc, char **argv) {
       "show or hide the links and transclusions between documents",
       [&links] { links.toggle(); });
   app.commands().registerAction(
+      std::string(xanadu::settings::kKeymapConvergenceToggle),
+      "show or hide the branch convergence assistant banner",
+      [&convergenceOverlay] {
+        if (convergenceOverlay.isConvergenceActive()) {
+          convergenceOverlay.setConvergenceActive(false);
+          convergenceOverlay.setPaletteVisible(false);
+        } else if (convergenceOverlay.isBannerVisible()) {
+          convergenceOverlay.setBannerVisible(false);
+        } else {
+          convergenceOverlay.setBannerVisible(true);
+        }
+      });
+  app.commands().registerAction(
+      std::string(xanadu::settings::kKeymapConvergenceAdoptSpan),
+      "adopt active span in branch convergence assistant",
+      [&convergenceOverlay] {
+        static_cast<void>(convergenceOverlay.adoptSelectedSpan());
+      });
+  app.commands().registerAction(
+      std::string(xanadu::settings::kKeymapConvergenceRetainEditions),
+      "retain both branches as separate editions", [&convergenceOverlay] {
+        static_cast<void>(
+            convergenceOverlay.retainBothAsNamedEditions("main", "peer"));
+      });
+  app.commands().registerAction(
+      std::string(xanadu::settings::kKeymapConvergenceSynthesizeEdition),
+      "synthesize unified edition from converged branches",
+      [&convergenceOverlay] {
+        static_cast<void>(convergenceOverlay.synthesizeNewEdition());
+      });
+  app.commands().registerAction(
       std::string(xanadu::settings::kKeymapSworph),
       "let a link coming into view bring its far document over",
       [&links] { links.setSworph(!links.sworphing()); });
@@ -2133,7 +3292,7 @@ int XuzzApp::run(const int argc, char **argv) {
              {},
              CaretMotion::DocumentEnd,
              "to the end of the document"},
-    };
+        };
     for (const auto &[move, select, motion, where] : motions) {
       app.commands().registerAction(
           std::string(move), std::string("move the caret ") + where,
@@ -2228,9 +3387,11 @@ int XuzzApp::run(const int argc, char **argv) {
               }
               auto mx = static_cast<float>(state->mouseX);
               auto my = static_cast<float>(state->mouseY);
-              if (mx <= 0.0F && my <= 0.0F && state->clickX >= 0) {
-                mx = static_cast<float>(state->clickX);
-                my = static_cast<float>(state->clickY);
+              if (mx <= 0.0F && my <= 0.0F) {
+                if (const auto click = state->lastClickPosition()) {
+                  mx = static_cast<float>(click->x);
+                  my = static_cast<float>(click->y);
+                }
               }
               radialMenu->openAtWindowCoords(mx, my, doc, start, len);
             });
@@ -2245,6 +3406,9 @@ int XuzzApp::run(const int argc, char **argv) {
   app.commands().registerAction(
       "store-manager-toggle", "toggle store object manager drawer",
       [&storeObjectManager] { storeObjectManager.toggle(); });
+  app.commands().registerAction(
+      "evidence-case-toggle", "toggle evidence case panel",
+      [&evidenceCasePanel] { evidenceCasePanel.toggle(); });
   app.commands().registerAction("physics-toggle",
                                 "toggle 3-way tension spring layout physics",
                                 [&links] { links.togglePhysics(); });
@@ -2331,10 +3495,9 @@ int XuzzApp::run(const int argc, char **argv) {
       const auto docIdx   = where.doc;
       const auto storeIdx = session->storeIndexOf(docIdx);
       const auto ver      = session->versionOf(docIdx);
-      const auto spans =
-          session->store(storeIdx)
-              .rebuild(ver, session->views()[docIdx].focusedBirth)
-              .spansFor(where.start, where.end - where.start);
+      const auto spans    = session->store(storeIdx)
+                             .rebuild(ver, session->views()[docIdx].selection)
+                             .spansFor(where.start, where.end - where.start);
       if (spans.empty()) {
         return;
       }
@@ -2346,7 +3509,7 @@ int XuzzApp::run(const int argc, char **argv) {
       }
       auto start      = where.start;
       const auto text = session->store(storeIdx).textOf(
-          ver, session->views()[docIdx].focusedBirth);
+          ver, session->views()[docIdx].selection);
       for (const auto &span : *carried) {
         xanadu::PouchItem item;
         item.span            = span;
@@ -2362,7 +3525,7 @@ int XuzzApp::run(const int argc, char **argv) {
             item.originCharStart,
             start,
             std::nullopt,
-            session->views()[docIdx].focusedBirth};
+            session->views()[docIdx].selection};
         if (isLeft)
           pouchDrawer.forge().dropLeft(std::move(item));
         else
@@ -2375,45 +3538,44 @@ int XuzzApp::run(const int argc, char **argv) {
 
   const auto dropSelectionToZone = [&views, &pouchDrawer,
                                     &session](const std::string_view zoneId) {
-    views.withCaret(
-        [&pouchDrawer, &session,
-         zoneId](RenderState &, const xanadu::Views::Where &where, Caret *) {
-          if (!where.hasRange) {
-            std::cout << "xuzz: select text to drop into pouch first\n";
-            return;
-          }
-          const auto docIdx   = where.doc;
-          const auto storeIdx = session->storeIndexOf(docIdx);
-          const auto ver      = session->versionOf(docIdx);
-          const auto spans =
-              session->store(storeIdx)
-                  .rebuild(ver, session->views()[docIdx].focusedBirth)
-                  .spansFor(where.start, where.end - where.start);
-          if (spans.empty()) {
-            return;
-          }
-          const auto carried = xanadu::carrySpans(
-              session->store(storeIdx), pouchDrawer.manager().store(), spans);
-          if (!carried) {
-            std::cout << "xuzz: " << carried.error() << "\n";
-            return;
-          }
-          const auto text = session->store(storeIdx).textOf(
-              ver, session->views()[docIdx].focusedBirth);
-          auto start = where.start;
-          for (const auto &span : *carried) {
-            const auto item = pouchDrawer.manager().dropSpan(
-                zoneId, span, text.substr(start, span.length),
-                xanadu::PouchOrigin{
-                    .source = xanadu::PouchOrigin::Source{
-                        session->store(storeIdx).documentId().str(), ver, start,
-                        start + static_cast<std::uint32_t>(span.length),
-                        std::nullopt, session->views()[docIdx].focusedBirth}});
-            start += static_cast<std::uint32_t>(span.length);
-            std::cout << "xuzz: dropped span into pouch zone '" << zoneId
-                      << "' (item " << item.itemId << ")\n";
-          }
-        });
+    views.withCaret([&pouchDrawer, &session,
+                     zoneId](RenderState &, const xanadu::Views::Where &where,
+                             Caret *) {
+      if (!where.hasRange) {
+        std::cout << "xuzz: select text to drop into pouch first\n";
+        return;
+      }
+      const auto docIdx   = where.doc;
+      const auto storeIdx = session->storeIndexOf(docIdx);
+      const auto ver      = session->versionOf(docIdx);
+      const auto spans    = session->store(storeIdx)
+                             .rebuild(ver, session->views()[docIdx].selection)
+                             .spansFor(where.start, where.end - where.start);
+      if (spans.empty()) {
+        return;
+      }
+      const auto carried = xanadu::carrySpans(
+          session->store(storeIdx), pouchDrawer.manager().store(), spans);
+      if (!carried) {
+        std::cout << "xuzz: " << carried.error() << "\n";
+        return;
+      }
+      const auto text = session->store(storeIdx).textOf(
+          ver, session->views()[docIdx].selection);
+      auto start = where.start;
+      for (const auto &span : *carried) {
+        const auto item = pouchDrawer.manager().dropSpan(
+            zoneId, span, text.substr(start, span.length),
+            xanadu::PouchOrigin{
+                .source = xanadu::PouchOrigin::Source{
+                    session->store(storeIdx).documentId().str(), ver, start,
+                    start + static_cast<std::uint32_t>(span.length),
+                    std::nullopt, session->views()[docIdx].selection}});
+        start += static_cast<std::uint32_t>(span.length);
+        std::cout << "xuzz: dropped span into pouch zone '" << zoneId
+                  << "' (item " << item.itemId << ")\n";
+      }
+    });
   };
 
   app.commands().registerAction(
@@ -2514,6 +3676,7 @@ int XuzzApp::run(const int argc, char **argv) {
        "choose the previous place the member appears"},
       {kKeymapLinkCross, "make the other side of the link active"},
       {kKeymapLinkEnter, "go to the chosen place"},
+      {"std:xuzz/link_cancel_entry", "cancel pending endpoint entry"},
       {kKeymapLinkOrigin, "return to where the link was selected"},
       {kKeymapLinkDismiss, "put the selected link away"},
       {kKeymapActivityBack, "return to the previous visit"},
@@ -2531,6 +3694,41 @@ int XuzzApp::run(const int argc, char **argv) {
         });
   }
 
+  app.commands().registerAction("std:xuzz/link_directory",
+                                "show or hide link directory dialog",
+                                [&linkDirectory] { linkDirectory.toggle(); });
+  app.commands().registerAction(
+      "std:xuzz/link_directory_drawer", "toggle link directory docked drawer",
+      [&linkDirectory] {
+        if (linkDirectory.displayMode() ==
+            xanadu::ui::DirectoryDisplayMode::Modal) {
+          linkDirectory.setDisplayMode(
+              xanadu::ui::DirectoryDisplayMode::DockedDrawer);
+        } else {
+          linkDirectory.setDisplayMode(xanadu::ui::DirectoryDisplayMode::Modal);
+        }
+        linkDirectory.setVisible(true);
+      });
+
+  app.commands().registerAction(
+      "std:xuzz/link_controls_previous", "previous link controls page",
+      [renderer, &linkPanel] {
+        renderer->runWithState(
+            [&linkPanel](RenderState &) { linkPanel.pageControls(-1); });
+      });
+  app.commands().registerAction(
+      "std:xuzz/link_controls_next", "next link controls page",
+      [renderer, &linkPanel] {
+        renderer->runWithState(
+            [&linkPanel](RenderState &) { linkPanel.pageControls(1); });
+      });
+  app.commands().registerAction(
+      "std:xuzz/link_controls", "show link controls or return to reading",
+      [renderer, &linkPanel] {
+        renderer->runWithState(
+            [&linkPanel](RenderState &) { linkPanel.toggleControls(); });
+      });
+
   app.commands().registerAction(
       std::string(xanadu::settings::kKeymapOverviewToggle),
       "show or hide the overview of every open page", [&renderer, &overview] {
@@ -2544,7 +3742,9 @@ int XuzzApp::run(const int argc, char **argv) {
       {.activateFocus =
            [&keyboardPane, zigzagPresentation, &bridgeCoordinator] {
              keyboardPane.leaveZigzag(false);
-             bridgeCoordinator.activateCell(zigzagPresentation->focusCell());
+             if (const auto cell = zigzagPresentation->focusCell()) {
+               bridgeCoordinator.activateCell(*cell);
+             }
            },
        .leave =
            [&keyboardPane, &kineticTetherEngine] {
@@ -2562,34 +3762,42 @@ int XuzzApp::run(const int argc, char **argv) {
                  [action = std::move(action)](RenderState &) { action(); });
            }});
 
-  const auto startSlice =
-      [&views, &session, &keyboardPane, &bindZigzag, &state,
-       zigzagPresentation](RenderState &rState, const std::size_t storeIndex,
-                           const xanadu::MicroversionId &parent) {
-        auto &store = session->store(storeIndex);
-        if (store.homeCell() != zigzag::noCell) {
-          state->showDialog(render::DiagnosticSeverity::Info,
-                            "Store already has a slice",
-                            "Open its existing slice to continue editing it.");
-          return;
-        }
-        const auto version = store.sliceGenesis(parent);
-        session->save(storeIndex);
-        bindZigzag(rState, storeIndex, version);
-        keyboardPane.enterZigzag();
-        views.placeCameraWhenReady(
-            [&views, &state, zigzagPresentation, placedFrames = 0]() mutable {
-              if (!views.presentationTransform() || ++placedFrames < 2)
-                return false;
-              if (const auto centre = zigzagPresentation->focusCentre()) {
-                std::scoped_lock locker(state->view);
-                state->view.pos.x = centre->x;
-                state->view.pos.y = centre->y;
-              }
-              return true;
-            });
-        std::cout << "xuzz: started a new slice (store " << storeIndex << ")\n";
-      };
+  const auto startSlice = [&views, &session, &keyboardPane, &bindZigzag, &state,
+                           &renderer, docSwitcher, zigzagPresentation](
+                              RenderState &rState, const std::size_t storeIndex,
+                              const xanadu::MicroversionId &parent) {
+    auto &store = session->store(storeIndex);
+    if (store.homeCell()) {
+      state->showDialog(render::DiagnosticSeverity::Info,
+                        "Store already has a slice",
+                        "Open its existing slice to continue editing it.");
+      return;
+    }
+    const auto version = store.sliceGenesis(parent);
+    const auto *caret  = renderer->editCaret();
+    const auto doc     = caret && caret->active()
+                             ? std::optional{caret->documentIndex()}
+                             : docSwitcher->activeDocIndex();
+    if (doc && *doc < session->views().size() &&
+        session->views()[*doc].storeIndex == storeIndex) {
+      std::ignore = session->advanceViewAfterCommit(*doc, parent, version);
+    }
+    session->save(storeIndex);
+    bindZigzag(rState, storeIndex, version);
+    keyboardPane.enterZigzag();
+    views.placeCameraWhenReady(
+        [&views, &state, zigzagPresentation, placedFrames = 0]() mutable {
+          if (!views.presentationTransform() || ++placedFrames < 2)
+            return false;
+          if (const auto centre = zigzagPresentation->focusCentre()) {
+            std::scoped_lock locker(state->view);
+            state->view.pos.x = centre->x;
+            state->view.pos.y = centre->y;
+          }
+          return true;
+        });
+    std::cout << "xuzz: started a new slice (store " << storeIndex << ")\n";
+  };
   app.commands().registerAction(
       std::string(xanadu::settings::kKeymapNewSlice),
       "start a new ZigZag slice, in a new xanadoc of its own",
@@ -2649,8 +3857,8 @@ int XuzzApp::run(const int argc, char **argv) {
                                 zigzagPresentation](RenderState &) {
           const auto *manifold = bridgeCoordinator.manifold();
           const auto cell      = zigzagPresentation->focusCell();
-          if (manifold == nullptr || cell == zigzag::noCell) return;
-          views.addCellToPendingLink(manifold->contentOf(cell),
+          if (manifold == nullptr || !cell) return;
+          views.addCellToPendingLink(manifold->contentOf(*cell),
                                      zigzagStoreIndex);
         });
       });
@@ -2673,8 +3881,8 @@ int XuzzApp::run(const int argc, char **argv) {
                                 &quotedCellSpans](RenderState &) {
           const auto *manifold = bridgeCoordinator.manifold();
           const auto cell      = zigzagPresentation->focusCell();
-          if (manifold == nullptr || cell == zigzag::noCell) return;
-          const auto content = manifold->contentOf(cell);
+          if (manifold == nullptr || !cell) return;
+          const auto content = manifold->contentOf(*cell);
           if (content.empty()) {
             std::cout << "xuzz: focused cell has no content to "
                          "transclude\n";
@@ -2706,8 +3914,9 @@ int XuzzApp::run(const int argc, char **argv) {
             linkContext.setManifold(bridgeCoordinator.manifold(),
                                     zigzagStoreIndex,
                                     zigzagPresentation->sliceHead());
-            std::cout << "xuzz: transcluded into new cell "
-                      << zigzagPresentation->focusCell() << "\n";
+            if (const auto cell = zigzagPresentation->focusCell()) {
+              std::cout << "xuzz: transcluded into new cell " << *cell << "\n";
+            }
           }
         });
       });
@@ -2716,10 +3925,10 @@ int XuzzApp::run(const int argc, char **argv) {
       std::string(xanadu::settings::kKeymapInsertExternRef),
       "choose a cell in another loaded slice and reference its birth",
       [&renderer, &session, &publishForm, &bindZigzag, zigzagPresentation,
-       &zigzagStoreIndex] {
+       &zigzagStoreIndex, &pairedDocument] {
         renderer->runWithState([&renderer, &session, &publishForm, &bindZigzag,
-                                zigzagPresentation,
-                                &zigzagStoreIndex](RenderState &) {
+                                zigzagPresentation, &zigzagStoreIndex,
+                                &pairedDocument](RenderState &) {
           gleditor::Form::Field choice;
           choice.label         = "Foreign cell";
           choice.hint          = "Select a cell from another open slice";
@@ -2728,12 +3937,13 @@ int XuzzApp::run(const int argc, char **argv) {
           for (std::size_t i = 0; i < session->storeCount(); ++i) {
             if (i == zigzagStoreIndex) continue;
             const auto &foreign = session->store(i);
-            if (foreign.isSystem() || foreign.homeCell() == zigzag::noCell)
-              continue;
+            if (foreign.isSystem() || !foreign.homeCell()) continue;
             const auto folded = foreign.rebuildManifold(foreign.latest());
+            const auto home   = folded.home();
+            const auto dims   = folded.dimsDimension();
             for (const auto &cell : folded.cells()) {
-              if (cell.birthOp == folded.home() ||
-                  cell.birthOp == folded.dimsDimension())
+              if ((home && cell.birthOp == *home) ||
+                  (dims && cell.birthOp == *dims))
                 continue;
               const auto label = folded.textOf(cell.birthOp, foreign);
               choice.options.push_back(std::to_string(i) + ": cell #" +
@@ -2756,7 +3966,8 @@ int XuzzApp::run(const int argc, char **argv) {
               "cell's original operation",
               {std::move(choice)},
               [&renderer, &session, &bindZigzag, zigzagPresentation, localIndex,
-               focus](const std::vector<gleditor::Form::Field> &answers) {
+               focus, &pairedDocument](
+                  const std::vector<gleditor::Form::Field> &answers) {
                 if (answers.empty()) return;
                 const auto selected = answers.front().answer();
                 const auto colon    = selected.find(':');
@@ -2767,39 +3978,43 @@ int XuzzApp::run(const int argc, char **argv) {
                     std::stoul(selected.substr(colon + 1)));
                 renderer->runWithState([&session, &bindZigzag,
                                         zigzagPresentation, localIndex, focus,
-                                        foreignIndex,
-                                        foreignCell](RenderState &rState) {
+                                        foreignIndex, foreignCell,
+                                        &pairedDocument](RenderState &rState) {
                   if (foreignIndex >= session->storeCount() ||
                       foreignIndex == localIndex)
                     return;
                   const auto &foreign = session->store(foreignIndex);
                   const auto birth = foreign.segmentedOps().idOf(foreignCell);
-                  if (birth.isZero()) return;
-                  auto &local = session->store(localIndex);
+                  if (!birth || birth->isZero()) return;
+                  auto &local       = session->store(localIndex);
+                  const auto parent = zigzagPresentation->sliceHead();
                   auto head =
-                      local.registerScroll(zigzagPresentation->sliceHead(),
-                                           foreign.documentId().str());
+                      local.registerScroll(parent, foreign.documentId().str());
                   const auto scroll = local.scrollRegistry().scrollIdForKey(
                       foreign.documentId().str());
                   if (!scroll) return;
                   const xanadu::ExternOpRef target{.scroll   = *scroll,
-                                                   .produces = birth};
+                                                   .produces = *birth};
                   head                   = local.makeExternRef(head, target);
                   const auto placeholder = local.placeholderForExtern(target);
                   auto folded            = local.rebuildManifold(head);
                   const auto dim         = folded.dimensionNamed("d.1", local);
-                  if (!placeholder || !dim) return;
+                  const auto home        = folded.home();
+                  if (!placeholder || !dim || !home) return;
                   const auto anchor =
-                      folded.contains(focus) ? focus : folded.home();
+                      focus && folded.contains(*focus) ? *focus : *home;
                   const auto next =
                       folded.linked(anchor, *dim, zigzag::DimVector::POS);
                   head = local.setLink(head, anchor, *dim,
                                        zigzag::DimVector::POS, *placeholder);
-                  if (next != zigzag::noCell && next != *placeholder) {
+                  if (next && *next != *placeholder) {
                     folded = local.rebuildManifold(head);
                     head   = local.setLink(head, *placeholder, *dim,
-                                           zigzag::DimVector::POS, next);
+                                           zigzag::DimVector::POS, *next);
                   }
+                  if (const auto doc = pairedDocument())
+                    std::ignore =
+                        session->advanceViewAfterCommit(*doc, parent, head);
                   bindZigzag(rState, localIndex, head);
                   zigzagPresentation->focusCell(*placeholder);
                   session->save(localIndex);
@@ -2850,6 +4065,63 @@ int XuzzApp::run(const int argc, char **argv) {
         });
       });
 
+  auto walksState = std::make_shared<
+      std::pair<std::optional<xanadu::VisitId>, std::string>>();
+  app.commands().registerAction(
+      std::string(xanadu::settings::kKeymapWalks),
+      "preview, restore, reference and annotate saved walks",
+      [&app, &renderer, &linkContext, &publishForm, walksState] {
+        renderer->runWithState([&app, &renderer, &linkContext, &publishForm,
+                                walksState](RenderState &) {
+          xanadu::openWalksForm(
+              publishForm, linkContext.walkEntries(),
+              walksState->first ? walksState->first
+                                : linkContext.currentVisit(),
+              [&linkContext](const xanadu::OccurrenceSite &site) {
+                return linkContext.describe(site);
+              },
+              [&app, &renderer, &linkContext,
+               walksState](xanadu::WalksAction action) {
+                renderer->runWithState([&app, &linkContext, walksState,
+                                        action =
+                                            std::move(action)](RenderState &) {
+                  walksState->first = action.visit;
+                  switch (action.kind) {
+                  case xanadu::WalksActionKind::Enter:
+                    if (linkContext.execute(
+                            xanadu::nav::EnterVisit{action.visit})) {
+                      walksState->second.clear();
+                      return;
+                    }
+                    walksState->second =
+                        "Unavailable saved visit. Close Walks to keep reading, "
+                        "or choose another visit.";
+                    break;
+                  case xanadu::WalksActionKind::Preview:
+                    walksState->second = linkContext.previewVisit(action.visit);
+                    break;
+                  case xanadu::WalksActionKind::Reference:
+                    walksState->second =
+                        linkContext.referenceVisit(action.visit)
+                            ? "Visit reference saved."
+                            : "Unavailable visit.";
+                    break;
+                  case xanadu::WalksActionKind::Annotate:
+                    walksState->second = linkContext.annotateVisit(
+                                             action.visit, action.annotation)
+                                             ? "Annotation saved."
+                                             : "Choose a known visit and enter "
+                                               "a nonempty annotation.";
+                    break;
+                  }
+                  std::ignore = app.commands().run(
+                      std::string(xanadu::settings::kKeymapWalks));
+                });
+              },
+              walksState->second);
+        });
+      });
+
   // C. View Mode Toggling Commands
   app.commands().registerAction(
       "std:xuzz/cycle_view_mode",
@@ -2876,8 +4148,21 @@ int XuzzApp::run(const int argc, char **argv) {
   state->documentTakesText = [&keyboardPane] {
     return !keyboardPane.inZigzag();
   };
+  zigzagPresentation->accessibilityActivated = [&keyboardPane] {
+    keyboardPane.enterZigzag();
+  };
   zigzagPresentation->setHasKeyboard(false);
-  keyboardPane.setChangeHandler([zigzagPresentation](const bool zigzagHas) {
+  keyboardPane.setChangeHandler([zigzagPresentation, &session, &renderer,
+                                 docSwitcher,
+                                 &satelloidOverlay](const bool zigzagHas) {
+    satelloidOverlay.setEndpointPreviewVisible(!zigzagHas);
+    if (zigzagHas) {
+      const auto *caret = renderer->editCaret();
+      const auto doc    = caret && caret->active()
+                              ? std::optional{caret->documentIndex()}
+                              : docSwitcher->activeDocIndex();
+      if (doc) session->flushUncommitted(*doc);
+    }
     zigzagPresentation->setHasKeyboard(zigzagHas);
   });
   for (const auto &command : std::vector(app.commands().all())) {
@@ -2906,11 +4191,12 @@ int XuzzApp::run(const int argc, char **argv) {
   // 8. System Store Change Watcher Callback
   session->setSystemDocChangedCallback(
       [&app, radialMenu, docSwitcher, &pouchDrawer, &links, &map, &linkPanel,
-       &views, &overview, &storeObjectManager, &quotationOverlay,
-       &swarmTelescope, &satelloidOverlay, &kineticTetherOverlay,
-       &wireframeHullOverlay, readablePx, &session, zigzagPresentation,
-       &bridgeCoordinator, &showKeyHints, state, applyTypography](
-          const xanadu::SystemDocKind kind, const xanadu::Store &store) {
+       &views, &overview, &storeObjectManager, &evidenceCasePanel,
+       &quotationOverlay, &swarmTelescope, &satelloidOverlay,
+       &kineticTetherOverlay, &wireframeHullOverlay, readablePx, &session,
+       zigzagPresentation, &bridgeCoordinator, &showKeyHints, state,
+       applyTypography,
+       &opts](const xanadu::SystemDocKind kind, const xanadu::Store &store) {
         std::cout << "xuzz: system doc updated (" << xanadu::systemDocUri(kind)
                   << ")\n";
         const auto model = xanadu::SystemStoreModel::fromStore(store);
@@ -2931,8 +4217,11 @@ int XuzzApp::run(const int argc, char **argv) {
           break;
         }
         case xanadu::SystemDocKind::Settings: {
-          session->setAutoSave(std::chrono::seconds(
-              xanadu::SettingsConfig::fromStore(store).autoSaveSeconds));
+          const auto settings = xanadu::SettingsConfig::fromStore(store);
+          session->setAutoSave(std::chrono::seconds(settings.autoSaveSeconds));
+          state->documentPalette.store(std::make_shared<const DocumentPalette>(
+              DocumentPalette{.paper = settings.pagePaperColour,
+                              .ink   = settings.pageInkColour}));
           if (auto vHost = zigzagPresentation->vortexHost()) {
             vHost->loadConfigFromStore(store);
           }
@@ -2960,6 +4249,7 @@ int XuzzApp::run(const int argc, char **argv) {
           overview.setConfig(uiCfg.overview);
           pouchDrawer.setConfig(uiCfg.pouchPanel);
           storeObjectManager.setConfig(uiCfg.storePanel);
+          evidenceCasePanel.setPresentationConfig(uiCfg.evidenceModal);
           satelloidOverlay.setConfig(uiCfg.satelloidCard);
           kineticTetherOverlay.setConfig(uiCfg.tetherCard);
           kineticTetherOverlay.setTetherConfig(uiCfg.tether);
@@ -2968,7 +4258,7 @@ int XuzzApp::run(const int argc, char **argv) {
           swarmTelescope.setConfig(uiCfg.telescopeModal);
           map.setConfig(uiCfg.hypertimeModal);
           docSwitcher->setVisible(uiCfg.tabBarVisible);
-          map.setVisible(uiCfg.hypertimeMapVisible);
+          map.setVisible(opts.mapVisible || uiCfg.hypertimeMapVisible);
           break;
         }
         case xanadu::SystemDocKind::Pouches:
@@ -2979,10 +4269,12 @@ int XuzzApp::run(const int argc, char **argv) {
 
   // Apply active system doc configurations at launch
   {
-    session->setAutoSave(std::chrono::seconds(
-        xanadu::SettingsConfig::fromStore(
-            session->systemStore(xanadu::SystemDocKind::Settings))
-            .autoSaveSeconds));
+    const auto settings = xanadu::SettingsConfig::fromStore(
+        session->systemStore(xanadu::SystemDocKind::Settings));
+    session->setAutoSave(std::chrono::seconds(settings.autoSaveSeconds));
+    state->documentPalette.store(
+        std::make_shared<const DocumentPalette>(DocumentPalette{
+            .paper = settings.pagePaperColour, .ink = settings.pageInkColour}));
     const auto kmIdx = session->systemStoreIndex(xanadu::SystemDocKind::Keymap);
     const auto &kmStore = session->store(kmIdx);
     state->focusManager.setGlobalCommandAllowList(
@@ -3003,6 +4295,7 @@ int XuzzApp::run(const int argc, char **argv) {
       overview.setConfig(uiCfg.overview);
       pouchDrawer.setConfig(uiCfg.pouchPanel);
       storeObjectManager.setConfig(uiCfg.storePanel);
+      evidenceCasePanel.setPresentationConfig(uiCfg.evidenceModal);
       satelloidOverlay.setConfig(uiCfg.satelloidCard);
       kineticTetherOverlay.setConfig(uiCfg.tetherCard);
       kineticTetherOverlay.setTetherConfig(uiCfg.tether);
@@ -3011,7 +4304,7 @@ int XuzzApp::run(const int argc, char **argv) {
       swarmTelescope.setConfig(uiCfg.telescopeModal);
       map.setConfig(uiCfg.hypertimeModal);
       docSwitcher->setVisible(uiCfg.tabBarVisible);
-      map.setVisible(uiCfg.hypertimeMapVisible);
+      map.setVisible(opts.mapVisible || uiCfg.hypertimeMapVisible);
     }
     const auto loIdx = session->systemStoreIndex(xanadu::SystemDocKind::Layout);
     const auto &loStore = session->store(loIdx);
@@ -3047,6 +4340,13 @@ int XuzzApp::run(const int argc, char **argv) {
     place.zigzagVersion     = zigzagPresentation->sliceHead().str();
     place.zigzagFocus       = zigzagPresentation->focusCell();
     place.zigzagHasKeyboard = keyboardPane.inZigzag();
+    if (const auto selected = linkContext.selection()) {
+      place.link = xanadu::LinkVisitContext{.key    = selected->key,
+                                            .active = selected->active,
+                                            .left   = selected->left,
+                                            .right  = selected->right,
+                                            .origin = selected->origin};
+    }
     session->rememberPlace(place);
   }
   session->saveAll();
@@ -3054,7 +4354,7 @@ int XuzzApp::run(const int argc, char **argv) {
   for (const auto &result : session->waitForContentRetention()) {
     if (!result.outcome) {
       retentionFailed = true;
-      GLEDITOR_LOG_WARN("xudu.publication",
+      GLEDITOR_LOG_WARN("xuzz.publication",
                         "Draft saved; offline quotation retention failed: {}",
                         result.outcome.error());
     }

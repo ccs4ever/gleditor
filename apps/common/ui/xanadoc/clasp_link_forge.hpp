@@ -3,8 +3,8 @@
  * @brief Tripartite Clasp Assembly Bench widget for N x M asymmetric
  * hyperlinking.
  */
-#ifndef XUDU_CLASP_LINK_FORGE_HPP
-#define XUDU_CLASP_LINK_FORGE_HPP
+#ifndef XANADU_CLASP_LINK_FORGE_HPP
+#define XANADU_CLASP_LINK_FORGE_HPP
 
 #include <atomic>
 #include <cstdint>
@@ -93,19 +93,21 @@ public:
   void cycleType() noexcept;
   void cycleTier() noexcept;
 
-  void setLinkType(const LinkType type) noexcept {
+  LinkForgeWidget *setLinkType(const LinkType type) noexcept {
     if (selectedType_ != type) {
       selectedType_ = type;
       changed();
     }
+    return this;
   }
   [[nodiscard]] LinkType linkType() const noexcept { return selectedType_; }
 
-  void setProminenceTier(const ProminenceTier tier) noexcept {
+  LinkForgeWidget *setProminenceTier(const ProminenceTier tier) noexcept {
     if (selectedTier_ != tier) {
       selectedTier_ = tier;
       changed();
     }
+    return this;
   }
   [[nodiscard]] ProminenceTier prominenceTier() const noexcept {
     return selectedTier_;
@@ -210,4 +212,4 @@ private:
 
 } // namespace xanadu
 
-#endif // XUDU_CLASP_LINK_FORGE_HPP
+#endif // XANADU_CLASP_LINK_FORGE_HPP

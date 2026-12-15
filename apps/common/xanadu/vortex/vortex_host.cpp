@@ -7,6 +7,7 @@
 #include <algorithm>
 #include <format>
 #include <iostream>
+#include <thread>
 
 #include <gleditor/logging.hpp>
 
@@ -26,7 +27,8 @@ bool hasKeymapGroups(xanadu::Store &store,
   return DimensionRegistry::instance()
       .get(store, xanadu::kDimGroups)
       .and_then([&](const DimRef groups) {
-        return step(manifold, store.homeCell(), groups);
+        return store.homeCell().and_then(
+            [&](const CellRef home) { return step(manifold, home, groups); });
       })
       .has_value();
 }
@@ -70,25 +72,74 @@ VortexHostConfig VortexHostConfig::fromStore(const xanadu::Store &store) {
     cfg.defaultBundle = std::get<std::string>(bundleVals[0]);
   }
 
+  const auto workerVals =
+      xanadu::getSetting(store, xanadu::settings::kVortexWorkerThreads);
+  if (!workerVals.empty() &&
+      std::holds_alternative<std::int64_t>(workerVals[0])) {
+    cfg.workerThreads =
+        static_cast<std::size_t>(std::get<std::int64_t>(workerVals[0]));
+  }
+
+  const auto thresholdVals =
+      xanadu::getSetting(store, xanadu::settings::kVortexParallelThreshold);
+  if (!thresholdVals.empty() &&
+      std::holds_alternative<std::int64_t>(thresholdVals[0])) {
+    cfg.parallelThreshold =
+        static_cast<std::size_t>(std::get<std::int64_t>(thresholdVals[0]));
+  }
+
+  const auto orParVals =
+      xanadu::getSetting(store, xanadu::settings::kVortexOrParallelSearch);
+  if (!orParVals.empty() && std::holds_alternative<bool>(orParVals[0])) {
+    cfg.orParallelSearch = std::get<bool>(orParVals[0]);
+  }
+
+  const auto logicVals =
+      xanadu::getSetting(store, xanadu::settings::kVortexLogicMaxCycles);
+  if (!logicVals.empty() &&
+      std::holds_alternative<std::int64_t>(logicVals[0]) &&
+      std::get<std::int64_t>(logicVals[0]) > 0) {
+    cfg.logicMaxCycles =
+        static_cast<std::size_t>(std::get<std::int64_t>(logicVals[0]));
+  }
+
   return cfg;
 }
 
+static_assert(kDefaultLogicCycleBudget ==
+                  static_cast<std::size_t>(
+                      xanadu::settings::kVortexLogicMaxCyclesDefault),
+              "the seeded setting and the engine fallback must agree");
+
 VortexHost::VortexHost(const Manifold *baseManifold)
-    : arena_(baseManifold), core_(arena_), vm_(core_), stdlib_(core_, vm_),
-      vqlEngine_(core_), vqlCompiler_(core_, vm_), vplEngine_(core_) {
+    : baseManifold_(baseManifold), primary_(baseManifold),
+      vqlEngine_(primary_.core),
+      vqlCompiler_(vqlEngine_.coordinator(), primary_.vm),
+      vplExecutor_(
+          std::make_unique<xanadu::vpl::Executor>(primary_.core, primary_.vm)) {
   initHostServices();
 }
 
-void VortexHost::initHostServices() {
-  stdlib_.bootstrap();
+WorkerContext &VortexHost::makeWorkerContext() {
+  // Stage 1 (vortex-multithreading-study.md §3.3): hold an additional context
+  // over the SAME shared base. Single-threaded still -- this starts no thread;
+  // it only lets the host own more than one execution context. unique_ptr in a
+  // deque keeps the returned reference stable as more are added.
+  extraContexts_.push_back(std::make_unique<WorkerContext>(baseManifold_));
+  extraContexts_.back()->stdlib.bootstrap();
+  return *extraContexts_.back();
+}
 
-  if (const auto sweepOp = stdlib_.resolve("std:gc/sweep")) {
-    gcCursor_ = vm_.spawnCursor(*sweepOp, "sys:gc");
+void VortexHost::initHostServices() {
+  primary_.stdlib.bootstrap();
+
+  if (const auto sweepOp = primary_.stdlib.resolve("std:gc/sweep")) {
+    gcCursor_ = primary_.vm.spawnCursor(*sweepOp, "sys:gc");
   }
 
   // Register native Vortex routines for keymap actions
   auto regPair = [&](std::string_view legacy, std::string_view canonical) {
-    if (const auto op = stdlib_.resolve(canonical)) {
+    if (const auto op = primary_.stdlib.resolve(canonical)) {
       registerActionRoutine(legacy, *op);
       registerActionRoutine(canonical, *op);
     }
@@ -105,17 +156,28 @@ void VortexHost::initHostServices() {
   regPair("hop-tail", "std:nav/hop_tail");
   regPair("jump-home", "std:nav/jump_home");
   regPair("duplicate-focus-cell", "std:zigzag/duplicate");
+
+  // Stage 2: build the data-parallel worker pool from config (defaults until a
+  // store is bound) and attach it to the primary stdlib.
+  applyParallelConfig();
 }
 
 void VortexHost::bindManifold(const Manifold *baseManifold) {
-  arena_ = ArenaManifold(baseManifold);
+  // Reassign the primary arena in place: primary_.core/vm/stdlib hold
+  // references into primary_.arena, and move-assigning the arena replaces its
+  // contents while keeping those references valid. Record the base so any
+  // worker contexts made afterwards overlay the same one (Stage 1 §3.3).
+  vqlEngine_.clearVariables();
+  vplExecutor_->clearVariables();
+  baseManifold_  = baseManifold;
+  primary_.arena = ArenaManifold(baseManifold);
+  extraContexts_.clear();
   initHostServices();
 }
 
 void VortexHost::bindStore(xanadu::Store *store) {
   boundStore_ = store;
-  stdlib_.setBoundStore(store);
-  vplEngine_.setStore(store);
+  primary_.stdlib.setBoundStore(store);
   if (boundStore_) {
     loadConfigFromStore(*boundStore_);
   }
@@ -123,13 +185,28 @@ void VortexHost::bindStore(xanadu::Store *store) {
 
 void VortexHost::loadConfigFromStore(const xanadu::Store &store) {
   config_ = VortexHostConfig::fromStore(store);
+  applyParallelConfig();
+}
+
+void VortexHost::applyParallelConfig() {
+  // Resolve the worker count: 0 => probe hardware_concurrency, else the
+  // configured value; a pool of 1 starts no threads (caller-only). Build the
+  // pool and attach it to the primary stdlib with the configured threshold.
+  std::size_t threads = config_.workerThreads;
+  if (threads == 0) {
+    const unsigned hw = std::thread::hardware_concurrency();
+    threads           = (hw == 0) ? 1 : static_cast<std::size_t>(hw);
+  }
+  workerPool_ =
+      std::make_unique<VortexWorkerPool>(static_cast<std::uint32_t>(threads));
+  primary_.stdlib.setWorkerPool(workerPool_.get(), config_.parallelThreshold);
 }
 
 std::size_t VortexHost::stepScheduler(std::optional<std::size_t> cycleBudget) {
   const std::size_t budget = cycleBudget.value_or(config_.schedulerCycleBudget);
   std::size_t executed     = 0;
   for (std::size_t i = 0; i < budget; ++i) {
-    std::size_t stepCount = vm_.stepScheduler();
+    std::size_t stepCount = primary_.vm.stepScheduler();
     if (stepCount == 0) {
       break;
     }
@@ -145,41 +222,47 @@ std::size_t VortexHost::stepScheduler(std::optional<std::size_t> cycleBudget) {
   return executed;
 }
 
-std::size_t VortexHost::triggerGarbageCollection() { return stdlib_.gcSweep(); }
+std::size_t VortexHost::triggerGarbageCollection() {
+  return primary_.stdlib.gcSweep();
+}
 
 DimRef VortexHost::resolveDimRef(std::string_view dimName) {
-  if (dimName == "d.spin") return core_.dims().spin;
-  if (dimName == "d.grab") return core_.dims().grab;
-  if (dimName == "d.step") return core_.dims().step;
-  if (dimName == "d.contract") return core_.dims().contract;
-  if (dimName == "d.clone") return core_.dims().clone;
-  if (dimName == "d.cursors") return core_.dims().cursors;
-  if (dimName == "d.cache") return core_.dims().cache;
-  if (dimName == "d.vars") return core_.dims().vars;
-  if (dimName == "d.values") return core_.dims().values;
-  if (dimName == "d.pinning-cursors") return core_.dims().pinningCursors;
-  if (dimName == "d.name") return core_.dims().name;
-  if (dimName == "d.stdlib") return core_.dims().stdlib;
-  if (dimName == "d.clause") return core_.dims().clause;
+  if (dimName == "d.spin") return primary_.core.dims().spin;
+  if (dimName == "d.grab") return primary_.core.dims().grab;
+  if (dimName == "d.step") return primary_.core.dims().step;
+  if (dimName == "d.contract") return primary_.core.dims().contract;
+  if (dimName == "d.clone") return primary_.core.dims().clone;
+  if (dimName == "d.cursors") return primary_.core.dims().cursors;
+  if (dimName == "d.cache") return primary_.core.dims().cache;
+  if (dimName == "d.vars") return primary_.core.dims().vars;
+  if (dimName == "d.values") return primary_.core.dims().values;
+  if (dimName == "d.pinning-cursors")
+    return primary_.core.dims().pinningCursors;
+  if (dimName == "d.name") return primary_.core.dims().name;
+  if (dimName == "d.stdlib") return primary_.core.dims().stdlib;
+  if (dimName == "d.clause") return primary_.core.dims().clause;
 
-  return core_.mintDimension(dimName);
+  return primary_.core.mintDimension(dimName);
 }
 
 bool VortexHost::dispatchAction(const std::string_view actionName) {
   ViewAxisBinding axes{};
-  CellRef newFocusOut{};
-  return dispatchAction(actionName, 0, axes, newFocusOut);
+  std::optional<CellRef> newFocusOut;
+  return dispatchAction(actionName, std::nullopt, axes, newFocusOut);
 }
 
-bool VortexHost::dispatchAction(std::string_view actionName, CellRef focusCell,
+bool VortexHost::dispatchAction(std::string_view actionName,
+                                std::optional<CellRef> focusCell,
                                 const ViewAxisBinding &axes,
-                                CellRef &newFocusOut) {
+                                std::optional<CellRef> &newFocusOut) {
   ViewAxisBinding mutableAxes = axes;
   return dispatchAction(actionName, focusCell, mutableAxes, newFocusOut);
 }
 
-bool VortexHost::dispatchAction(std::string_view actionName, CellRef focusCell,
-                                ViewAxisBinding &axes, CellRef &newFocusOut) {
+bool VortexHost::dispatchAction(std::string_view actionName,
+                                std::optional<CellRef> focusCell,
+                                ViewAxisBinding &axes,
+                                std::optional<CellRef> &newFocusOut) {
   newFocusOut                      = focusCell;
   const std::string_view canonical = xanadu::canonicalKeymapAction(actionName);
 
@@ -197,7 +280,7 @@ bool VortexHost::dispatchAction(std::string_view actionName, CellRef focusCell,
     }
     auto res = executeScript(macroIt->second, focusCell);
     if (res.success && !res.affectedCells.empty()) {
-      newFocusOut = res.affectedCells.back();
+      newFocusOut = gleditor::fromSentinel<noCell>(res.affectedCells.back());
     }
     return res.success;
   }
@@ -209,8 +292,8 @@ bool VortexHost::dispatchAction(std::string_view actionName, CellRef focusCell,
   if (customIt != customActionRoutines_.end()) {
     if (const auto routineCell =
             gleditor::fromSentinel<zigzag::noCell>(customIt->second)) {
-      CellRef cursor = vm_.spawnCursor(*routineCell, actionName);
-      if (const auto ran = vm_.run(cursor, 1000); !ran.success) {
+      CellRef cursor = primary_.vm.spawnCursor(*routineCell, actionName);
+      if (const auto ran = primary_.vm.run(cursor, 1000); !ran.success) {
         GLEDITOR_LOG_WARN("vortex.host", "action {} failed: {}", actionName,
                           ran.errorMessage);
       }
@@ -223,112 +306,122 @@ bool VortexHost::dispatchAction(std::string_view actionName, CellRef focusCell,
     return true;
   }
 
-  // Navigation actions
-  if (actionName == "step-x-pos" || canonical == "std:nav/step_x_pos") {
-    newFocusOut = stdlib_.zzStep(focusCell, resolveDimRef(axes.x_dimension),
-                                 DimVector::POS);
-    return true;
-  }
-  if (actionName == "step-x-neg" || canonical == "std:nav/step_x_neg") {
-    newFocusOut = stdlib_.zzStep(focusCell, resolveDimRef(axes.x_dimension),
-                                 DimVector::NEG);
-    return true;
-  }
-  if (actionName == "step-y-pos" || canonical == "std:nav/step_y_pos") {
-    newFocusOut = stdlib_.zzStep(focusCell, resolveDimRef(axes.y_dimension),
-                                 DimVector::POS);
-    return true;
-  }
-  if (actionName == "step-y-neg" || canonical == "std:nav/step_y_neg") {
-    newFocusOut = stdlib_.zzStep(focusCell, resolveDimRef(axes.y_dimension),
-                                 DimVector::NEG);
-    return true;
-  }
-  if (actionName == "step-z-pos" || canonical == "std:nav/step_z_pos") {
-    newFocusOut = stdlib_.zzStep(focusCell, resolveDimRef(axes.z_dimension),
-                                 DimVector::POS);
-    return true;
-  }
-  if (actionName == "step-z-neg" || canonical == "std:nav/step_z_neg") {
-    newFocusOut = stdlib_.zzStep(focusCell, resolveDimRef(axes.z_dimension),
-                                 DimVector::NEG);
-    return true;
-  }
-  if (actionName == "hop-head" || canonical == "std:nav/hop_head") {
-    newFocusOut = stdlib_.hopHead(focusCell, resolveDimRef(axes.x_dimension));
-    return true;
-  }
-  if (actionName == "hop-tail" || canonical == "std:nav/hop_tail") {
-    newFocusOut = stdlib_.hopTail(focusCell, resolveDimRef(axes.x_dimension));
-    return true;
-  }
   if (actionName == "jump-home" || canonical == "std:nav/jump_home") {
-    newFocusOut = stdlib_.jumpHome();
+    newFocusOut = gleditor::fromSentinel<noCell>(primary_.stdlib.jumpHome());
     return true;
   }
 
+  if (!focusCell) {
+    return false;
+  }
+  const CellRef focusedCell = *focusCell;
+
+  // Navigation actions
+  if (actionName == "step-x-pos" || canonical == "std:nav/step_x_pos") {
+    newFocusOut = primary_.stdlib.zzStep(
+        focusedCell, resolveDimRef(axes.x_dimension), DimVector::POS);
+    return true;
+  }
+  if (actionName == "step-x-neg" || canonical == "std:nav/step_x_neg") {
+    newFocusOut = primary_.stdlib.zzStep(
+        focusedCell, resolveDimRef(axes.x_dimension), DimVector::NEG);
+    return true;
+  }
+  if (actionName == "step-y-pos" || canonical == "std:nav/step_y_pos") {
+    newFocusOut = primary_.stdlib.zzStep(
+        focusedCell, resolveDimRef(axes.y_dimension), DimVector::POS);
+    return true;
+  }
+  if (actionName == "step-y-neg" || canonical == "std:nav/step_y_neg") {
+    newFocusOut = primary_.stdlib.zzStep(
+        focusedCell, resolveDimRef(axes.y_dimension), DimVector::NEG);
+    return true;
+  }
+  if (actionName == "step-z-pos" || canonical == "std:nav/step_z_pos") {
+    newFocusOut = primary_.stdlib.zzStep(
+        focusedCell, resolveDimRef(axes.z_dimension), DimVector::POS);
+    return true;
+  }
+  if (actionName == "step-z-neg" || canonical == "std:nav/step_z_neg") {
+    newFocusOut = primary_.stdlib.zzStep(
+        focusedCell, resolveDimRef(axes.z_dimension), DimVector::NEG);
+    return true;
+  }
+  if (actionName == "hop-head" || canonical == "std:nav/hop_head") {
+    newFocusOut =
+        primary_.stdlib.hopHead(focusedCell, resolveDimRef(axes.x_dimension));
+    return true;
+  }
+  if (actionName == "hop-tail" || canonical == "std:nav/hop_tail") {
+    newFocusOut =
+        primary_.stdlib.hopTail(focusedCell, resolveDimRef(axes.x_dimension));
+    return true;
+  }
   // Editing actions
   if (actionName == "insert-cell-x-pos" ||
       canonical == "std:zigzag/insert_cell_x_pos") {
-    newFocusOut = stdlib_.zzInsert(focusCell, resolveDimRef(axes.x_dimension),
-                                   DimVector::POS, "New Cell");
+    newFocusOut =
+        primary_.stdlib.zzInsert(focusedCell, resolveDimRef(axes.x_dimension),
+                                 DimVector::POS, "New Cell");
     return true;
   }
   if (actionName == "insert-cell-x-neg" ||
       canonical == "std:zigzag/insert_cell_x_neg") {
-    newFocusOut = stdlib_.zzInsert(focusCell, resolveDimRef(axes.x_dimension),
-                                   DimVector::NEG, "New Cell");
+    newFocusOut =
+        primary_.stdlib.zzInsert(focusedCell, resolveDimRef(axes.x_dimension),
+                                 DimVector::NEG, "New Cell");
     return true;
   }
   if (actionName == "insert-cell-y-pos" ||
       canonical == "std:zigzag/insert_cell_y_pos") {
-    newFocusOut = stdlib_.zzInsert(focusCell, resolveDimRef(axes.y_dimension),
-                                   DimVector::POS, "New Cell");
+    newFocusOut =
+        primary_.stdlib.zzInsert(focusedCell, resolveDimRef(axes.y_dimension),
+                                 DimVector::POS, "New Cell");
     return true;
   }
   if (actionName == "insert-cell-y-neg" ||
       canonical == "std:zigzag/insert_cell_y_neg") {
-    newFocusOut = stdlib_.zzInsert(focusCell, resolveDimRef(axes.y_dimension),
-                                   DimVector::NEG, "New Cell");
+    newFocusOut =
+        primary_.stdlib.zzInsert(focusedCell, resolveDimRef(axes.y_dimension),
+                                 DimVector::NEG, "New Cell");
     return true;
   }
   if (actionName == "unlink-x-pos" || canonical == "std:zigzag/unlink_x_pos") {
-    stdlib_.zzUnlink(focusCell, resolveDimRef(axes.x_dimension),
-                     DimVector::POS);
+    primary_.stdlib.zzUnlink(focusedCell, resolveDimRef(axes.x_dimension),
+                             DimVector::POS);
     return true;
   }
   if (actionName == "unlink-x-neg" || canonical == "std:zigzag/unlink_x_neg") {
-    stdlib_.zzUnlink(focusCell, resolveDimRef(axes.x_dimension),
-                     DimVector::NEG);
+    primary_.stdlib.zzUnlink(focusedCell, resolveDimRef(axes.x_dimension),
+                             DimVector::NEG);
     return true;
   }
   if (actionName == "delete-focus-cell" ||
       canonical == "std:zigzag/delete_focus_cell" ||
       canonical == "std:zigzag/delete_focus_cell_bksp") {
-    stdlib_.zzDelete(focusCell);
+    primary_.stdlib.zzDelete(focusedCell);
     return true;
   }
   if (actionName == "duplicate-focus-cell" ||
       canonical == "std:zigzag/duplicate") {
-    newFocusOut = stdlib_.zzDuplicate(focusCell);
-    if (boundStore_ && newFocusOut != noCell &&
-        zigzag::isEphemeral(newFocusOut)) {
+    newFocusOut = primary_.stdlib.zzDuplicate(focusedCell);
+    if (boundStore_ && newFocusOut && zigzag::isEphemeral(*newFocusOut)) {
       zigzag::PromotionBudget budget{.maxOps = 1000};
       auto promoted =
           zigzag::promote(*boundStore_, boundStore_->primaryCurrentVersion(),
-                          arena_, newFocusOut, budget);
+                          primary_.arena, *newFocusOut, budget);
       if (!promoted || promoted->cells.empty()) {
         GLEDITOR_LOG_WARN("vortex.edit",
                           "duplicate promotion refused for arena cell {}",
-                          newFocusOut);
-        newFocusOut = noCell;
+                          *newFocusOut);
+        newFocusOut = std::nullopt;
         return false;
       }
       boundStore_->repointCurrentVersion(promoted->version);
       // promote() lists newly minted cells in discovery order, root first.
       newFocusOut = promoted->cells.front();
       GLEDITOR_LOG_DEBUG("vortex.edit", "duplicate promoted to {}",
-                         newFocusOut);
+                         *newFocusOut);
     }
     return true;
   }
@@ -351,39 +444,39 @@ bool VortexHost::dispatchAction(std::string_view actionName, CellRef focusCell,
     return true;
   }
   if (actionName == "swap-xy" || canonical == "std:ui/swap_axes") {
-    stdlib_.swapAxes(axes);
+    primary_.stdlib.swapAxes(axes);
     return true;
   }
   if (actionName == "cycle-dims-forward" ||
       canonical == "std:ui/cycle_dims_forward") {
-    stdlib_.cycleDims(axes, true);
+    primary_.stdlib.cycleDims(axes, true);
     return true;
   }
   if (actionName == "cycle-dims-backward" ||
       canonical == "std:ui/cycle_dims_backward") {
-    stdlib_.cycleDims(axes, false);
+    primary_.stdlib.cycleDims(axes, false);
     return true;
   }
   if (actionName == "bundle-execution" ||
       canonical == "std:ui/bundle_execution") {
-    stdlib_.applyBundle(axes, DimensionBundle::Execution);
+    primary_.stdlib.applyBundle(axes, DimensionBundle::Execution);
     return true;
   }
   if (actionName == "bundle-scope" || canonical == "std:ui/bundle_scope") {
-    stdlib_.applyBundle(axes, DimensionBundle::Scope);
+    primary_.stdlib.applyBundle(axes, DimensionBundle::Scope);
     return true;
   }
   if (actionName == "bundle-contract" ||
       canonical == "std:ui/bundle_contract") {
-    stdlib_.applyBundle(axes, DimensionBundle::Contract);
+    primary_.stdlib.applyBundle(axes, DimensionBundle::Contract);
     return true;
   }
   if (actionName == "bundle-logic" || canonical == "std:ui/bundle_logic") {
-    stdlib_.applyBundle(axes, DimensionBundle::Logic);
+    primary_.stdlib.applyBundle(axes, DimensionBundle::Logic);
     return true;
   }
   if (actionName == "bundle-stdlib" || canonical == "std:ui/bundle_stdlib") {
-    stdlib_.applyBundle(axes, DimensionBundle::Stdlib);
+    primary_.stdlib.applyBundle(axes, DimensionBundle::Stdlib);
     return true;
   }
   if (actionName == "bundle-cycle" || canonical == "std:ui/bundle_cycle") {
@@ -400,17 +493,18 @@ bool VortexHost::dispatchAction(std::string_view actionName, CellRef focusCell,
                axes.y_dimension == "d.predicate") {
       next = DimensionBundle::Stdlib;
     }
-    stdlib_.applyBundle(axes, next);
+    primary_.stdlib.applyBundle(axes, next);
     return true;
   }
 
   // Stdlib fallback: check if standard library has a registered routine cell
-  const auto stdlibOp = stdlib_.resolve(canonical).or_else([&] {
-    return canonical != actionName ? stdlib_.resolve(actionName) : std::nullopt;
+  const auto stdlibOp = primary_.stdlib.resolve(canonical).or_else([&] {
+    return canonical != actionName ? primary_.stdlib.resolve(actionName)
+                                   : std::nullopt;
   });
   if (stdlibOp) {
-    CellRef cursor = vm_.spawnCursor(*stdlibOp, canonical);
-    if (const auto ran = vm_.run(cursor, 1000); !ran.success) {
+    CellRef cursor = primary_.vm.spawnCursor(*stdlibOp, canonical);
+    if (const auto ran = primary_.vm.run(cursor, 1000); !ran.success) {
       GLEDITOR_LOG_WARN("vortex.host", "action {} failed: {}", canonical,
                         ran.errorMessage);
     }
@@ -422,13 +516,13 @@ bool VortexHost::dispatchAction(std::string_view actionName, CellRef focusCell,
 
 void VortexHost::setView(ViewAxisBinding &axes, std::string_view dimX,
                          std::string_view dimY, std::string_view dimZ) {
-  stdlib_.setView(axes, dimX, dimY, dimZ);
+  primary_.stdlib.setView(axes, dimX, dimY, dimZ);
 }
 
 bool VortexHost::exportLibrary(std::string_view moduleName,
                                const std::string &destinationPath) const {
   xanadu::Store store;
-  if (!stdlib_.exportModuleToStore(moduleName, store)) {
+  if (!primary_.stdlib.exportModuleToStore(moduleName, store)) {
     return false;
   }
   try {
@@ -442,7 +536,7 @@ bool VortexHost::exportLibrary(std::string_view moduleName,
 bool VortexHost::exportStandardLibrary(
     const std::string &destinationPath) const {
   xanadu::Store store;
-  if (!stdlib_.exportStandardLibraryToStore(store)) {
+  if (!primary_.stdlib.exportStandardLibraryToStore(store)) {
     return false;
   }
   try {
@@ -464,8 +558,7 @@ bool VortexHost::importLibrary(const std::string &sourcePath) {
 }
 
 bool VortexHost::importLibrary(const xanadu::Store &store) {
-  CellRef res = stdlib_.importModuleFromStore(store);
-  return res != noCell;
+  return primary_.stdlib.importModuleFromStore(store).has_value();
 }
 
 bool VortexHost::hasCustomAction(std::string_view actionName) const {
@@ -484,28 +577,28 @@ void VortexHost::registerActionMacro(std::string_view actionName,
 }
 
 std::vector<std::string> VortexHost::availableModules() const {
-  return stdlib_.modules();
+  return primary_.stdlib.modules();
 }
 
 std::vector<std::string>
 VortexHost::symbolsInModule(std::string_view modulePath) const {
-  return stdlib_.symbolsInModule(modulePath);
+  return primary_.stdlib.symbolsInModule(modulePath);
 }
 
-CellRef VortexHost::cloneSymbolToChain(std::string_view symbolPath,
-                                       CellRef targetCell) {
+std::optional<CellRef>
+VortexHost::cloneSymbolToChain(std::string_view symbolPath,
+                               CellRef targetCell) {
   if (symbolPath.starts_with("#")) {
-    CellRef op = arena_.makeCell(symbolPath);
-    if (targetCell != noCell && arena_.contains(targetCell)) {
-      core_.link(targetCell, core_.dims().step, DimVector::POS, op);
+    CellRef op = primary_.arena.makeCell(symbolPath);
+    if (targetCell != noCell && primary_.arena.contains(targetCell)) {
+      primary_.core.setLink(targetCell, primary_.core.dims().step,
+                            DimVector::POS, op);
     }
     return op;
   }
-  return stdlib_.resolve(symbolPath)
-      .transform([&](const CellRef sym) {
-        return stdlib_.zzCloneToChain(sym, targetCell);
-      })
-      .value_or(noCell);
+  return primary_.stdlib.resolve(symbolPath).and_then([&](const CellRef sym) {
+    return primary_.stdlib.zzCloneToChain(sym, targetCell);
+  });
 }
 
 xanadu::vql::CompilationResult VortexHost::compileAndAttachVQL(
@@ -514,17 +607,17 @@ xanadu::vql::CompilationResult VortexHost::compileAndAttachVQL(
   xanadu::vql::CompilationOptions options;
   options.targetLibrary = false;
   auto result           = vqlCompiler_.compile(queryString, options);
-  if (!result.success || result.entryOpcode == noCell) {
+  if (!result.success || !result.entryOpcode) {
     return result;
   }
 
-  if (targetCell != noCell && arena_.contains(targetCell)) {
+  if (targetCell != noCell && primary_.arena.contains(targetCell)) {
     const DimRef dim = resolveDimRef(attachDimension);
-    core_.link(targetCell, dim, dir, result.entryOpcode);
+    primary_.core.setLink(targetCell, dim, dir, *result.entryOpcode);
   }
 
   if (spawnThread) {
-    vm_.spawnCursor(result.entryOpcode, "vql_exec");
+    primary_.vm.spawnCursor(*result.entryOpcode, "vql_exec");
   }
 
   return result;
@@ -534,11 +627,11 @@ std::optional<zigzag::Promoted> VortexHost::promoteAndAttachToStore(
     CellRef entryOpcode, CellRef persistentTarget,
     std::string_view attachDimension, DimVector dir, xanadu::Store &store,
     const xanadu::MicroversionId &parent) {
-  if (entryOpcode == noCell || !arena_.contains(entryOpcode)) {
+  if (entryOpcode == noCell || !primary_.arena.contains(entryOpcode)) {
     return std::nullopt;
   }
 
-  auto promoted = zigzag::promote(store, parent, arena_, entryOpcode);
+  auto promoted = zigzag::promote(store, parent, primary_.arena, entryOpcode);
   if (!promoted || promoted->cells.empty()) {
     return std::nullopt;
   }
@@ -565,25 +658,92 @@ std::optional<zigzag::Promoted> VortexHost::promoteAndAttachToStore(
   return promoted;
 }
 
+VortexHost *
+VortexHost::setVQLExecutionOptions(xanadu::vql::QueryExecutionOptions options) {
+  vqlOptions_ = options;
+  return this;
+}
+
+std::expected<std::vector<CellRef>, xanadu::vql::QueryExecutionError>
+VortexHost::executeVQLChecked(std::string_view query,
+                              const std::vector<CellRef> &contextCells) {
+  xanadu::vql::QueryExecutor executor(vqlEngine_, primary_.vm, vqlOptions_);
+  return executor.execute(query, contextCells);
+}
+
 std::vector<CellRef>
 VortexHost::executeVQL(std::string_view queryOrWeave,
                        const std::vector<CellRef> &contextCells) {
-  try {
-    xanadu::vql::Parser parser(queryOrWeave);
-    auto expr = parser.parseQuery();
-    if (std::holds_alternative<xanadu::vql::PathExpression>(expr.expr)) {
-      return vqlEngine_.evaluatePath(
-          std::get<xanadu::vql::PathExpression>(expr.expr), contextCells);
-    }
-    return vqlEngine_.execute(expr);
-  } catch (const std::exception &err) {
-    std::cerr << "VortexHost::executeVQL error: " << err.what() << "\n";
-    return {};
-  }
+  auto result = executeVQLChecked(queryOrWeave, contextCells);
+  if (result) return std::move(*result);
+  GLEDITOR_LOG_WARN("vql.execute", "{}", result.error().message);
+  return {};
 }
 
-std::optional<CellRef> VortexHost::navigatePath(std::string_view pathExpr,
-                                                CellRef currentFocus) {
+std::vector<std::vector<std::string>> VortexHost::executeVQLBatchParallel(
+    const std::vector<std::string> &queries,
+    gleditor::cpp26::function_ref<void(WorkerContext &, std::size_t)> prepare) {
+  std::vector<std::vector<std::string>> results(queries.size());
+  if (queries.empty()) {
+    return results;
+  }
+
+  // One worker context per query, each overlaying the shared frozen base.
+  // Building them up front (serially) keeps makeWorkerContext single-threaded;
+  // the parallel phase only touches each context's own arena.
+  std::vector<WorkerContext *> contexts;
+  contexts.reserve(queries.size());
+  for (std::size_t i = 0; i < queries.size(); ++i) {
+    contexts.push_back(&makeWorkerContext());
+  }
+
+  // Runs query i on context i: populate its ephemeral cells, then evaluate the
+  // query on a VQLEngine bound to that context's core, rendering results to
+  // context-independent strings so the batch is comparable and deterministic.
+  const auto runOne = [&](std::size_t i) {
+    WorkerContext &ctx = *contexts[i];
+    prepare(ctx, i);
+    xanadu::vql::VQLEngine engine(ctx.core);
+    xanadu::vql::QueryExecutor executor(engine, ctx.vm, vqlOptions_);
+    const auto execution = executor.execute(queries[i]);
+    const auto cells     = execution ? *execution : std::vector<CellRef>{};
+    std::vector<std::string> rendered;
+    rendered.reserve(cells.size());
+    for (const CellRef c : cells) {
+      // Render each result cell to a context-independent string so the batch
+      // is comparable across worker arenas and deterministic.
+      const CellValue v = ctx.core.render(c).value();
+      rendered.push_back(std::visit(
+          [](const auto &held) -> std::string {
+            using T = std::remove_cvref_t<decltype(held)>;
+            if constexpr (std::is_same_v<T, std::string>) {
+              return held;
+            } else if constexpr (std::is_same_v<T, bool>) {
+              return held ? "true" : "false";
+            } else {
+              return std::to_string(held);
+            }
+          },
+          v));
+    }
+    results[i] = std::move(rendered);
+  };
+
+  if (workerPool_ != nullptr && queries.size() > 1 &&
+      workerPool_->parallelism() > 1) {
+    workerPool_->run(static_cast<std::uint32_t>(queries.size()),
+                     [&](std::uint32_t i) { runOne(i); });
+  } else {
+    for (std::size_t i = 0; i < queries.size(); ++i) {
+      runOne(i);
+    }
+  }
+  return results;
+}
+
+std::optional<CellRef>
+VortexHost::navigatePath(std::string_view pathExpr,
+                         std::optional<CellRef> currentFocus) {
   try {
     std::string query(pathExpr);
     while (!query.empty() &&
@@ -598,19 +758,14 @@ std::optional<CellRef> VortexHost::navigatePath(std::string_view pathExpr,
       return std::nullopt;
     }
 
-    xanadu::vql::Parser parser(query);
-    auto expr = parser.parseQuery();
-    std::vector<CellRef> results;
-    if (std::holds_alternative<xanadu::vql::PathExpression>(expr.expr)) {
-      std::vector<CellRef> ctx;
-      if (currentFocus != noCell) {
-        ctx.push_back(currentFocus);
-      }
-      results = vqlEngine_.evaluatePath(
-          std::get<xanadu::vql::PathExpression>(expr.expr), ctx);
-    } else {
-      results = vqlEngine_.execute(expr);
+    std::vector<CellRef> ctx;
+    if (currentFocus) ctx.push_back(*currentFocus);
+    const auto execution = executeVQLChecked(query, ctx);
+    if (!execution) {
+      GLEDITOR_LOG_WARN("vql.execute", "{}", execution.error().message);
+      return std::nullopt;
     }
+    const auto &results = *execution;
     if (!results.empty() && results.front() != noCell) {
       return results.front();
     }
@@ -620,9 +775,10 @@ std::optional<CellRef> VortexHost::navigatePath(std::string_view pathExpr,
   return std::nullopt;
 }
 
-VortexHost::ScriptResult VortexHost::executeScript(std::string_view script,
-                                                   CellRef contextCell,
-                                                   xanadu::Store *store) {
+VortexHost::ScriptResult
+VortexHost::executeScript(std::string_view script,
+                          std::optional<CellRef> contextCell,
+                          xanadu::Store *store) {
   ScriptResult res;
   try {
     std::string_view trimmed = script;
@@ -645,8 +801,8 @@ VortexHost::ScriptResult VortexHost::executeScript(std::string_view script,
       if (store && !res.affectedCells.empty()) {
         for (CellRef c : res.affectedCells) {
           if (zigzag::isEphemeral(c)) {
-            if (!zigzag::promote(*store, store->primaryCurrentVersion(), arena_,
-                                 c)) {
+            if (!zigzag::promote(*store, store->primaryCurrentVersion(),
+                                 primary_.arena, c)) {
               // Past the promotion budget, or not a cell of this arena: the
               // result stays in the arena, and the store does not have it.
               GLEDITOR_LOG_WARN("vortex.edit",
@@ -680,22 +836,14 @@ VortexHost::ScriptResult VortexHost::executeScript(std::string_view script,
       return res;
     }
 
-    if (contextCell != noCell) {
-      vqlEngine_.setVariable(".", contextCell);
+    std::vector<CellRef> ctx;
+    if (contextCell) ctx.push_back(*contextCell);
+    const auto execution = executeVQLChecked(trimmed, ctx);
+    if (!execution) {
+      res.message = execution.error().message;
+      return res;
     }
-    xanadu::vql::Parser parser(trimmed);
-    auto expr = parser.parseQuery();
-    std::vector<CellRef> cells;
-    if (std::holds_alternative<xanadu::vql::PathExpression>(expr.expr)) {
-      std::vector<CellRef> ctx;
-      if (contextCell != noCell) {
-        ctx.push_back(contextCell);
-      }
-      cells = vqlEngine_.evaluatePath(
-          std::get<xanadu::vql::PathExpression>(expr.expr), ctx);
-    } else {
-      cells = vqlEngine_.execute(expr);
-    }
+    const auto &cells = *execution;
 
     res.affectedCells = cells;
     res.success       = true;
@@ -704,8 +852,8 @@ VortexHost::ScriptResult VortexHost::executeScript(std::string_view script,
     if (store && !cells.empty()) {
       for (CellRef c : cells) {
         if (zigzag::isEphemeral(c)) {
-          if (!zigzag::promote(*store, store->primaryCurrentVersion(), arena_,
-                               c)) {
+          if (!zigzag::promote(*store, store->primaryCurrentVersion(),
+                               primary_.arena, c)) {
             // Past the promotion budget, or not a cell of this arena: the
             // result stays in the arena, and the store does not have it.
             GLEDITOR_LOG_WARN("vortex.edit",
@@ -749,8 +897,13 @@ VortexHost::ScriptResult VortexHost::executeVPL(std::string_view expr) {
       return res;
     }
 
-    auto view         = vplEngine_.evaluate(trimmed);
-    res.affectedCells = view.collectCells(arena_);
+    auto execution = vplExecutor_->execute(trimmed);
+    if (!execution) {
+      res.message = "VPL Error: " + execution.error().message;
+      return res;
+    }
+    auto view         = std::move(execution->view);
+    res.affectedCells = view.collectCells(primary_.arena);
     res.success       = true;
     if (view.isScalar()) {
       if (view.isString()) {
@@ -761,7 +914,7 @@ VortexHost::ScriptResult VortexHost::executeVPL(std::string_view expr) {
         res.message = std::format("VPL Result: {}", view.scalarInt());
       }
     } else {
-      auto sh              = view.shape(arena_);
+      auto sh              = view.shape(primary_.arena);
       std::string shapeStr = "[";
       for (std::size_t i = 0; i < sh.size(); ++i) {
         if (i > 0) {
@@ -783,17 +936,95 @@ VortexHost::ScriptResult VortexHost::executeVPL(std::string_view expr) {
 std::vector<LogicSolution> VortexHost::solveLogic(std::string_view goalQuery,
                                                   std::size_t maxSolutions) {
   try {
-    xanadu::vprolog::Compiler compiler(core_);
+    xanadu::vprolog::Compiler compiler(primary_.core);
     auto query = compiler.compileQuery(goalQuery);
     if (query.goals.empty()) {
       return {};
     }
-    return stdlib_.solveQuery(query.goals, compiler.customPredicates(),
-                              maxSolutions);
+    primary_.stdlib.setLogicCycleBudget(config_.logicMaxCycles);
+    return primary_.stdlib.solveQuery(query.goals, compiler.customPredicates(),
+                                      maxSolutions);
   } catch (const std::exception &err) {
     std::cerr << "VortexHost::solveLogic error: " << err.what() << "\n";
     return {};
   }
+}
+
+std::vector<std::vector<std::string>>
+VortexHost::solveLogicBatchParallel(const std::vector<std::string> &goalQueries,
+                                    std::size_t maxSolutions) {
+  std::vector<std::vector<std::string>> results(goalQueries.size());
+  if (goalQueries.empty()) {
+    return results;
+  }
+
+  // Render one solution's variable bindings to a stable, context-independent
+  // string so solutions compare across worker arenas: "name=value" pairs
+  // sorted by variable name, joined. The strings come from
+  // LogicSolution::formatted, which the solver renders while the bindings are
+  // live: solve() releases its arena mark before returning, so the binding
+  // cells themselves no longer exist by the time this runs.
+  const auto renderSolution = [](WorkerContext &,
+                                 const LogicSolution &sol) -> std::string {
+    std::vector<std::string> parts;
+    parts.reserve(sol.formatted.size());
+    for (const auto &[name, value] : sol.formatted)
+      parts.push_back(name + "=" + value);
+    std::ranges::sort(parts);
+    std::string joined;
+    for (std::size_t i = 0; i < parts.size(); ++i) {
+      if (i != 0) {
+        joined += ';';
+      }
+      joined += parts[i];
+    }
+    return joined;
+  };
+
+  // Solve query i on worker context ctx: compile the query in that context's
+  // core, solve on that context's stdlib, render each solution. Everything --
+  // the clause database, the arena trail, mark/release -- stays inside ctx.
+  const auto runOne = [&](std::size_t i, WorkerContext &ctx) {
+    std::vector<std::string> rendered;
+    try {
+      xanadu::vprolog::Compiler compiler(ctx.core);
+      auto query = compiler.compileQuery(goalQueries[i]);
+      if (query.goals.empty()) {
+        results[i] = {};
+        return;
+      }
+      ctx.stdlib.setLogicCycleBudget(config_.logicMaxCycles);
+      auto sols = ctx.stdlib.solveQuery(
+          query.goals, compiler.customPredicates(), maxSolutions);
+      rendered.reserve(sols.size());
+      for (const auto &sol : sols) {
+        rendered.push_back(renderSolution(ctx, sol));
+      }
+    } catch (const std::exception &err) {
+      std::cerr << "solveLogicBatchParallel error: " << err.what() << "\n";
+      rendered.clear();
+    }
+    results[i] = std::move(rendered);
+  };
+
+  // Opt-in gate: default off runs serially on the primary context, so serial
+  // vprolog behaviour is unchanged. On, with a pool, fans one query per worker
+  // context; results stay in submission order regardless of completion order.
+  if (config_.orParallelSearch && workerPool_ != nullptr &&
+      goalQueries.size() > 1 && workerPool_->parallelism() > 1) {
+    std::vector<WorkerContext *> contexts;
+    contexts.reserve(goalQueries.size());
+    for (std::size_t i = 0; i < goalQueries.size(); ++i) {
+      contexts.push_back(&makeWorkerContext());
+    }
+    workerPool_->run(static_cast<std::uint32_t>(goalQueries.size()),
+                     [&](std::uint32_t i) { runOne(i, *contexts[i]); });
+  } else {
+    for (std::size_t i = 0; i < goalQueries.size(); ++i) {
+      runOne(i, primary_);
+    }
+  }
+  return results;
 }
 
 bool VortexHost::defineMacro(std::string_view name, std::string_view vqlExpr,
@@ -803,7 +1034,7 @@ bool VortexHost::defineMacro(std::string_view name, std::string_view vqlExpr,
   if (persistStore) {
     try {
       auto parent = persistStore->primaryCurrentVersion();
-      if (persistStore->homeCell() == noCell) {
+      if (!persistStore->homeCell()) {
         parent = xanadu::initializeSystemStoreGenesis(
             *persistStore, xanadu::SystemDocKind::Keymap, parent);
       } else {
@@ -833,7 +1064,7 @@ bool VortexHost::defineMacro(std::string_view name, std::string_view vqlExpr,
 }
 
 void VortexHost::loadMacrosFromStore(const xanadu::Store &keymapStore) {
-  if (keymapStore.opCount() == 0 || keymapStore.homeCell() == noCell) {
+  if (keymapStore.opCount() == 0 || !keymapStore.homeCell()) {
     return;
   }
   const auto model = xanadu::SystemStoreModel::fromStore(keymapStore);
@@ -850,7 +1081,7 @@ xanadu::MicroversionId VortexHost::saveMacroToStore(
     std::string_view keyBinding, xanadu::Store &keymapStore) {
   macroRegistry_[std::string(macroName)] = std::string(vqlExpr);
   auto parent                            = keymapStore.primaryCurrentVersion();
-  if (keymapStore.homeCell() == noCell) {
+  if (!keymapStore.homeCell()) {
     parent = xanadu::initializeSystemStoreGenesis(
         keymapStore, xanadu::SystemDocKind::Keymap, parent);
   } else {

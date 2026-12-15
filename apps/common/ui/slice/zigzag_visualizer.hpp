@@ -13,7 +13,7 @@
 #include "common/xanadu/vortex/vortex_host.hpp"
 #include "common/xanadu/zigzag/manifold.hpp"
 #include "common/xanadu/zigzag/presentation_surface.hpp"
-#include "common/xanadu/zigzag/zz_xudu_projector.hpp"
+#include "common/xanadu/zigzag/xanadu_projector.hpp"
 #include "common/xanadu/zigzag/zzcore.hpp"
 #include "common/xanadu/zigzag/zzstructure.hpp"
 
@@ -22,6 +22,7 @@
 #include <chrono>
 #include <cstdint>
 #include <functional>
+#include <limits>
 #include <memory>
 #include <optional>
 #include <span>
@@ -167,23 +168,25 @@ public:
   [[nodiscard]] std::optional<gleditor::InputArea> textArea() const override;
 
   // -- ZigZag Actions -------------------------------------------------------
-  void adoptDocument(ZzStructureDocument &&doc, std::string sourcePath,
-                     const std::unordered_map<CellID, XuduProjectionProvenance>
-                         *origins = nullptr);
+  void adoptDocument(
+      ZzStructureDocument &&doc, std::string sourcePath,
+      const std::unordered_map<CellID, XanaduProjectionProvenance> *origins =
+          nullptr);
   void populateFallbackStructure();
 
-  void adoptXuduStore(const xanadu::Store &store,
-                      const std::vector<xanadu::MicroversionId> &versions);
-  void bindXuduStore(xanadu::Store &store,
-                     const xanadu::MicroversionId &version);
-  void reloadStoreVersion(const xanadu::MicroversionId &version,
-                          zigzag::CellRef newFocus = zigzag::noCell);
+  void adoptXanaduStore(const xanadu::Store &store,
+                        const std::vector<xanadu::MicroversionId> &versions);
+  void bindXanaduStore(xanadu::Store &store,
+                       const xanadu::MicroversionId &version);
+  void
+  reloadStoreVersion(const xanadu::MicroversionId &version,
+                     std::optional<zigzag::CellRef> newFocus = std::nullopt);
   ZigzagVisualizer *setOnOpenQuoteBuilder(std::function<void()> cb) {
     onOpenQuoteBuilder_ = std::move(cb);
     return this;
   }
-  void adoptXuduDocs(const std::vector<XuduDocInput> &docs,
-                     const std::vector<xanadu::Link> &links = {});
+  void adoptXanaduDocs(const std::vector<XanaduDocInput> &docs,
+                       const std::vector<xanadu::Link> &links = {});
   [[nodiscard]] ZzRasterResult
   rasterize(const DimID &primaryDim   = "d.doc",
             const DimID &secondaryDim = "d.transclude") const;
@@ -197,6 +200,7 @@ public:
     navigateFocus(dimension, positive ? DimVector::POS : DimVector::NEG);
   }
   void navigateFocusTo(CellID id);
+  std::function<void()> accessibilityActivated;
 
   void swapDimensions(int axis1, int axis2);
   void cycleDimensions(bool forward = true);
@@ -326,7 +330,9 @@ public:
   }
   /// Remember the focused cell as the far end of the next link.
   ZigzagVisualizer *markFocus() noexcept;
-  [[nodiscard]] CellID markedCell() const noexcept { return markedCell_; }
+  [[nodiscard]] std::optional<CellID> markedCell() const noexcept {
+    return markedCell_;
+  }
   /**
    * @brief Link the focused cell to the marked one along the active X
    *        dimension, then forget the mark.
@@ -441,7 +447,38 @@ public:
   }
   bool deleteFocusCell();
   ZigzagVisualizer *updateFocusCellText(const std::string &text);
+
+  /// A host that owns the document's write path when there is no
+  /// engine_ (an adopted projection). Set by a lens surface: the hook
+  /// receives (focused cell id, new text) and returns whether it was
+  /// accepted; a false return means the edit silently no-ops as it
+  /// does today. Nullopt disables the hook -- the store path applies.
+  ZigzagVisualizer *
+  setOnExternalCellEdit(std::function<bool(CellID, std::string_view)> hook) {
+    onExternalCellEdit_ = std::move(hook);
+    return this;
+  }
   bool saveStore(const std::string &filePath = {}) const;
+
+  /// The two id spaces an adopted document lives across: the document
+  /// names cells in the producer's space (a projection arena's refs, an
+  /// xanadu doc's pre-mint ids), and adoptDocument's slice mints them
+  /// into a store's op-index space. Focus, picking and visible_cells_
+  /// all speak the minted space; a surface that projects the document
+  /// needs both directions to translate a focused minted id back to
+  /// the projected id its session knows.
+  [[nodiscard]] std::optional<CellID> adoptedProjectedId(CellID minted) const {
+    const auto it = adoptedMintedToProjected_.find(minted);
+    return it == adoptedMintedToProjected_.end()
+               ? std::nullopt
+               : std::optional<CellID>{it->second};
+  }
+  [[nodiscard]] std::optional<CellID> adoptedMintedId(CellID projected) const {
+    const auto it = adoptedProjectedToMinted_.find(projected);
+    return it == adoptedProjectedToMinted_.end()
+               ? std::nullopt
+               : std::optional<CellID>{it->second};
+  }
 
   [[nodiscard]] bool isProtected(CellRef id) const;
 
@@ -452,8 +489,11 @@ public:
   /// operation: "only a user-generated update persists; navigation never does"
   /// (design R8), and drawing a frame is less than navigation. Minting belongs
   /// to the verbs a person invokes -- inserting a cell, making a link.
-  [[nodiscard]] std::optional<DimRef> dimensionRef(const DimID &name) const;
-  [[nodiscard]] CellID focusCellId() const { return accursed_cell_focus_; }
+  [[nodiscard]] std::optional<DimensionQuery>
+  dimensionRef(const DimID &name) const;
+  [[nodiscard]] std::optional<CellID> focusCellId() const {
+    return accursed_cell_focus_;
+  }
   [[nodiscard]] std::optional<xanadu::CellAnchor>
   cellAnchor(CellRef cell) const override;
   /// Show a chosen link occurrence outside the focused neighborhood without
@@ -464,11 +504,22 @@ public:
   [[nodiscard]] const Manifold &manifold() const noexcept override {
     return engine_->manifold();
   }
-  [[nodiscard]] CellRef focusCell() const noexcept override {
-    return static_cast<CellRef>(accursed_cell_focus_);
+  [[nodiscard]] std::optional<CellRef> focusCell() const noexcept override {
+    if (!accursed_cell_focus_ ||
+        *accursed_cell_focus_ > std::numeric_limits<CellRef>::max()) {
+      return std::nullopt;
+    }
+    return static_cast<CellRef>(*accursed_cell_focus_);
   }
-  void focusCell(const CellRef cell) override {
-    navigateFocusTo(static_cast<CellID>(cell));
+  void focusCell(const std::optional<CellRef> cell) override {
+    if (cell) {
+      navigateFocusTo(static_cast<CellID>(*cell));
+    } else {
+      accursed_cell_focus_.reset();
+      cellEditing_ = false;
+      rebuildActiveViewTopology();
+      invalidateAccessibility();
+    }
   }
   void activateCell(CellRef cell) override;
   void setCellActivationCallback(
@@ -517,6 +568,19 @@ public:
   [[nodiscard]] std::uint64_t bridgeRevision() const noexcept override {
     return revision_;
   }
+  using AuthoredCommitHandler =
+      UnifiedTransclusionEngine::AuthoredCommitHandler;
+  ZigzagVisualizer *setAuthoredCommitHandler(AuthoredCommitHandler handler) {
+    authoredCommitHandler_ = std::move(handler);
+    if (engine_) engine_->setAuthoredCommitHandler(authoredCommitHandler_);
+    return this;
+  }
+
+  /// Synchronize an authored descendant without rebinding a historical view
+  /// or moving the focus, axes, or camera.
+  bool advanceEditingHead(const xanadu::MicroversionId &parent,
+                          const xanadu::MicroversionId &head);
+
   void setBridgeInvalidationCallback(
       xanadu::ZigzagPresentationSurface::InvalidationCallback callback)
       override {
@@ -605,7 +669,7 @@ public:
 private:
   void refreshCellLayouts();
   /// Point the view at the dimensions the home cell links along when it
-  /// links along neither of the current two; see bindXuduStore().
+  /// links along neither of the current two; see bindXanaduStore().
   void fitViewToHome();
 
   std::string fontName_;
@@ -626,6 +690,7 @@ private:
   std::uint32_t linkHighlightBorder_{};
   xanadu::ZigzagPresentationSurface::InvalidationCallback
       bridgeInvalidationCallback_;
+  AuthoredCommitHandler authoredCommitHandler_;
 
   std::string structure_name_;
   std::string current_slice_path_;
@@ -633,7 +698,7 @@ private:
   std::shared_ptr<xanadu::UserPermascroll> userPermascroll_;
   xanadu::Store *store_{nullptr};
   std::unique_ptr<UnifiedTransclusionEngine> engine_;
-  CellID accursed_cell_focus_{0};
+  std::optional<CellID> accursed_cell_focus_;
   std::optional<CellRef> preview_cell_;
   ViewAxisBinding current_view_;
 
@@ -689,7 +754,11 @@ private:
   std::unordered_map<CellRef, std::shared_ptr<const render::PickSemanticTarget>>
       pickTargets_;
   std::string pickTargetVersion_;
-  std::unordered_map<CellRef, XuduProjectionProvenance> sourceOrigins_;
+  std::unordered_map<CellRef, XanaduProjectionProvenance> sourceOrigins_;
+  /// adoptDocument's slice map, both directions: the document's own
+  /// cell ids <-> the store ids they minted into. Rebuilt per adoption.
+  std::unordered_map<CellID, CellID> adoptedProjectedToMinted_;
+  std::unordered_map<CellID, CellID> adoptedMintedToProjected_;
 
   DimensionBundle dimension_bundle_{DimensionBundle::Custom};
   std::shared_ptr<vortex::VortexHost> vortex_host_{nullptr};
@@ -713,9 +782,11 @@ private:
   /// replaces it, so a new cell's placeholder is not typed after.
   bool cellEditWhole_{false};
   std::string cellEditText_;
-  CellID markedCell_{0};
+  std::optional<CellID> markedCell_;
 
   bool commandBarVisible_{false};
+  /// Lens surface's write hook -- see setOnExternalCellEdit.
+  std::function<bool(CellID, std::string_view)> onExternalCellEdit_;
   std::string commandBarText_;
   std::string commandBarFeedback_;
   bool commandBarFeedbackIsError_{false};

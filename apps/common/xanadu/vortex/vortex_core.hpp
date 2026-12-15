@@ -50,20 +50,49 @@ struct SystemDimensions {
   DimRef dims{noCell};           ///< Dimension directory rank off home
   DimRef stdlib{noCell}; ///< Standard library module directory rank off home
   DimRef clause{noCell}; ///< Clause database rank off predicate cells (Vlog)
+  DimRef scan{noCell};   ///< String-scanning cursor rank off home; a cursor's
+                         ///< content is &pos, its +d.grab &subject (vicon
+                         ///< std:goal, spec section 6.1)
   DimRef stores{noCell}; ///< Multi-store connection rank off home
+  std::optional<DimRef> runtimeObjectClaim;
 };
 
 enum class ContractViolationKind : std::uint8_t {
   None,
   Precondition,
   Postcondition,
+  /// P15 (design/vagent-metaprogramming.md §6.5/M10): the write funnel
+  /// refused a program-value write aimed at an opcodeMap_-registered
+  /// cell's clone master — kind immutability, which no trail could
+  /// undo because the map is not arena state.
+  KindImmutability,
 };
 
 struct ExecutionResult {
   bool success{true};
   ContractViolationKind contractViolation{ContractViolationKind::None};
-  CellRef failingClause{noCell};
+  std::optional<CellRef> failingClause;
   std::string errorMessage;
+};
+
+/**
+ * @brief The typed arm of a writeValue/splice refusal (P15).
+ *
+ * The funnel's other nullopt — "the arena cannot reach the target" —
+ * carries no fault; a write *refused* by the installed kind predicate
+ * names why through this channel so each call site can surface a typed
+ * `success=false` ExecutionResult.
+ */
+enum class WriteFault : std::uint8_t {
+  /// No refusal — either the write landed or the target is simply not
+  /// an arena cell (the legacy nullopt arm).
+  None,
+  /// The VM-installed kind predicate claimed the target's resolved
+  /// clone master: the cell is opcodeMap_-registered, so restating its
+  /// content would desync the registered kind (spec §6.5/M10). Fresh
+  /// cells are never claimed — an unregistered cell's content is its
+  /// kind and cannot desync.
+  OpcodeKind,
 };
 
 /**
@@ -71,13 +100,21 @@ struct ExecutionResult {
  * Negative offsets and lengths count from the end of the content.
  */
 inline std::pair<std::size_t, std::size_t>
-resolve_range(std::size_t size, std::int64_t offset, std::int64_t length) {
+resolve_range(std::size_t size, std::int64_t offset,
+              std::optional<std::int64_t> length) {
   const auto signed_size = static_cast<std::int64_t>(size);
   std::int64_t from      = (offset < 0) ? signed_size + offset : offset;
   from                   = std::clamp<std::int64_t>(from, 0, signed_size);
 
-  std::int64_t to = (length < 0) ? signed_size + length + 1 : from + length;
-  to              = std::clamp<std::int64_t>(to, from, signed_size);
+  // Clamp positive lengths before adding to avoid overflowing the endpoint.
+  std::int64_t to = signed_size;
+  if (length) {
+    if (*length < 0)
+      to = signed_size + *length + 1;
+    else if (*length < signed_size - from)
+      to = from + *length;
+  }
+  to = std::clamp<std::int64_t>(to, from, signed_size);
 
   return {static_cast<std::size_t>(from), static_cast<std::size_t>(to - from)};
 }
@@ -98,38 +135,76 @@ public:
   [[nodiscard]] const ArenaManifold &arena() const noexcept { return arena_; }
 
   // -- The Single-Primitive Core ----------------------------------------------
-  /**
-   * @brief Inspects, creates, breaks, or redirects dimensional links.
-   *
-   * target omitted        -> read: linked cell or nullopt.
-   * target == -1          -> allocate: fresh cell minted and linked.
-   * target == 0           -> isolate: severs link, returns previously linked
-   * cell. target == literal ref -> establishes link to target.
-   */
-  std::optional<CellRef> link(CellRef cell, DimRef dim, DimVector dir,
-                              std::optional<CellRef> target = std::nullopt);
-  std::optional<CellRef>
-  link(CellRef cell, DirectedDim target,
-       std::optional<CellRef> linkTarget = std::nullopt) {
-    return link(cell, target.dim, target.dir, linkTarget);
+  /// Read the neighbour along a dimension, or nullopt when there is none.
+  [[nodiscard]] std::optional<CellRef> readLink(CellRef cell, DimRef dim,
+                                                DimVector dir) const;
+  [[nodiscard]] std::optional<CellRef> readLink(CellRef cell,
+                                                DirectedDim target) const {
+    return readLink(cell, target.dim, target.dir);
   }
-  std::optional<CellRef> link(CellRef cell, DimRef dim, bool negward,
-                              std::optional<CellRef> target = std::nullopt) {
-    return link(cell, dim, fromNegward(negward), target);
+  [[nodiscard]] std::optional<CellRef> readLink(CellRef cell, DimRef dim,
+                                                bool negward) const {
+    return readLink(cell, dim, fromNegward(negward));
+  }
+  /// Establish a link to an existing cell.
+  std::optional<CellRef> setLink(CellRef cell, DimRef dim, DimVector dir,
+                                 CellRef target);
+  std::optional<CellRef> setLink(CellRef cell, DirectedDim target,
+                                 CellRef linkTarget) {
+    return setLink(cell, target.dim, target.dir, linkTarget);
+  }
+  std::optional<CellRef> setLink(CellRef cell, DimRef dim, bool negward,
+                                 CellRef target) {
+    return setLink(cell, dim, fromNegward(negward), target);
+  }
+  /// Mint a fresh cell and link it to this position.
+  std::optional<CellRef> allocateLink(CellRef cell, DimRef dim, DimVector dir);
+  std::optional<CellRef> allocateLink(CellRef cell, DirectedDim target) {
+    return allocateLink(cell, target.dim, target.dir);
+  }
+  std::optional<CellRef> allocateLink(CellRef cell, DimRef dim, bool negward) {
+    return allocateLink(cell, dim, fromNegward(negward));
+  }
+  /// Sever a link and return the former neighbour, if one existed.
+  std::optional<CellRef> isolateLink(CellRef cell, DimRef dim, DimVector dir);
+  std::optional<CellRef> isolateLink(CellRef cell, DirectedDim target) {
+    return isolateLink(cell, target.dim, target.dir);
+  }
+  std::optional<CellRef> isolateLink(CellRef cell, DimRef dim, bool negward) {
+    return isolateLink(cell, dim, fromNegward(negward));
   }
 
   /**
    * @brief Reads, slices, or splices cell content in the universal currency of
    * CellRef.
    *
-   * Read whole (offset 0, len -1, no repl) -> returns cell itself.
+   * An absent length means the whole remaining value; a supplied negative
+   * length retains the language's count-from-end meaning.
    * Read slice (offset/len specified)      -> returns ephemeral cell quoting
    * range. Write (replacement specified)         -> splices on clone master,
    * returns cell.
    */
   std::optional<CellRef>
-  value(CellRef cell, std::int64_t offset = 0, std::int64_t length = -1,
-        std::optional<CellValue> replacement = std::nullopt);
+  readValue(CellRef cell, std::int64_t offset = 0,
+            std::optional<std::int64_t> length = std::nullopt);
+  /// The write funnel P15 guards (spec §6.5/M10): every program-value
+  /// write resolves through this arm. When @p fault is non-null it is
+  /// always written — WriteFault::None for a landed write or the
+  /// legacy "not an arena cell" nullopt, WriteFault::OpcodeKind when
+  /// the installed kind predicate refuses — so the VM can map the
+  /// refusal to a typed `success=false` ExecutionResult per site.
+  std::optional<CellRef> writeValue(CellRef cell, std::int64_t offset,
+                                    std::optional<std::int64_t> length,
+                                    const CellValue &replacement,
+                                    WriteFault *fault = nullptr);
+  /// Install the kind predicate the funnel consults on the resolved
+  /// clone master — P15's `opcodeMap_.contains(masterOf(cell))`. The
+  /// VortexVM over this core installs it at construction; a second VM
+  /// sharing the core re-installs its own map's view.
+  VortexCore *setWriteGuard(std::function<bool(CellRef master)> guard) {
+    writeGuard_ = std::move(guard);
+    return this;
+  }
 
   // -- Named Vocabulary Helpers -----------------------------------------------
   std::optional<CellRef> newCell(CellRef cell, DimRef dim,
@@ -162,12 +237,16 @@ public:
   }
 
   std::optional<CellRef> splice(CellRef cell, std::int64_t offset,
-                                std::int64_t length, const CellValue &val);
+                                std::int64_t length, const CellValue &val,
+                                WriteFault *fault = nullptr);
   std::optional<CellRef> insert(CellRef cell, std::int64_t offset,
-                                const CellValue &val);
-  std::optional<CellRef> append(CellRef cell, const CellValue &val);
+                                const CellValue &val,
+                                WriteFault *fault = nullptr);
+  std::optional<CellRef> append(CellRef cell, const CellValue &val,
+                                WriteFault *fault = nullptr);
   std::optional<CellRef> erase(CellRef cell, std::int64_t offset,
-                               std::int64_t length);
+                               std::int64_t length,
+                               WriteFault *fault = nullptr);
 
   /// Mints a new named dimension and links it to the d.dims rank tail.
   CellRef mintDimension(std::string_view name);
@@ -194,10 +273,11 @@ public:
   void exportSymbol(CellRef moduleCell, std::string_view symbolName,
                     CellRef entryOp);
 
-  [[nodiscard]] CellValue get(CellRef cell, std::int64_t offset = 0,
-                              std::int64_t length = -1);
-  [[nodiscard]] CellValue render(CellRef cell) const;
-  [[nodiscard]] bool isTruthy(CellRef cell) const;
+  [[nodiscard]] std::optional<CellValue>
+  get(CellRef cell, std::int64_t offset = 0,
+      std::optional<std::int64_t> length = std::nullopt);
+  [[nodiscard]] std::optional<CellValue> render(CellRef cell) const;
+  [[nodiscard]] std::optional<bool> isTruthy(CellRef cell) const;
   [[nodiscard]] static bool evaluateTruthiness(const CellValue &val);
 
   [[nodiscard]] std::function<CellRef()> cloneGenerator(CellRef source);
@@ -210,7 +290,7 @@ public:
 
   // -- Parameter Pre/Postprocessing Pipelines ---------------------------------
   [[nodiscard]] bool hasPipeline(CellRef paramCell) const;
-  [[nodiscard]] CellRef getPipelineHead(CellRef paramCell) const;
+  [[nodiscard]] std::optional<CellRef> getPipelineHead(CellRef paramCell) const;
   void attachPipeline(CellRef paramCell, CellRef firstOp);
 
   // -- Design by Contract -----------------------------------------------------
@@ -220,7 +300,7 @@ public:
   void attachPostcondition(CellRef opcode, CellRef conditionOp);
 
   // -- Pinning & Memory Lifecycle ---------------------------------------------
-  CellRef pin(std::string_view name, CellRef targetNode);
+  CellRef pin(std::string_view name, std::optional<CellRef> targetNode);
   [[nodiscard]] std::optional<CellRef> findPin(std::string_view name) const;
   bool flushPin(std::string_view name);
   bool retirePin(std::string_view name);
@@ -256,6 +336,10 @@ private:
   ArenaManifold &arena_;
   CellRef home_{noCell};
   SystemDimensions dims_{};
+  /// P15's installed predicate (spec §6.5/M10): consulted on the
+  /// resolved clone master inside writeValue — empty while no VortexVM
+  /// over this core has installed one.
+  std::function<bool(CellRef)> writeGuard_;
 };
 
 } // namespace zigzag::vortex

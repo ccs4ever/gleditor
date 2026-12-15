@@ -54,6 +54,11 @@ struct CliOptions {
   ViewMode viewMode{ViewMode::Unified};
   std::string storePath{"xanadoc"};
   std::string slicePath;
+  std::string lensPath; ///< a filesystem path or sql: URI to project
+  /// With a sql: lens: browse one schema table (name), and/or run one
+  /// read-only statement (text).
+  std::string sqlBrowse;
+  std::string sqlQuery;
   bool rasterMode{false};
   bool quiet{false};
   bool headless{false};
@@ -75,9 +80,23 @@ struct CliOptions {
   std::string dumpPermascrollPath;
   bool exportOsmic{false};
 
+  // Session Exchange Packages (.xuzzpkg)
+  std::string sessionExportPath;
+  std::string sessionImportPath;
+  std::string sessionDoc;
+  std::string sessionPassword;
+  std::string sessionStationDir;
+  std::vector<std::string> sessionLinks;
+  std::vector<std::string> sessionEditions;
+  std::vector<std::string> sessionVersions;
+  bool isSessionCommand{false};
+  bool isSessionExport{false};
+  bool isSessionImport{false};
+
   // UI state
   bool onionSkin{false};
   bool mapVisible{false};
+  bool compareDiff{false};
   bool pouchOpen{false};
   bool telescopeVisible{false};
   bool physicsEnabled{false};
@@ -85,6 +104,14 @@ struct CliOptions {
   bool noSworph{false};
   bool wholePages{false};
   bool hasExplicitStore{false};
+
+  // Link Directory UI
+  bool linkDirectoryVisible{false};
+  bool linkDirectoryDrawer{false};
+  std::string linkDirectorySearch;
+  std::string linkDirectoryFilter;
+  std::string linkDirectoryBalance;
+  bool linkDirectoryAdvanced{false};
 
   // Media & Widgets
   std::vector<std::string> audioMrls;

@@ -226,8 +226,9 @@ struct Tree {
   std::uint64_t focus{};
 
   [[nodiscard]] bool empty() const { return nodes.empty(); }
-  [[nodiscard]] std::uint64_t root() const {
-    return nodes.empty() ? 0 : nodes.front().id;
+  [[nodiscard]] std::optional<std::uint64_t> root() const {
+    if (nodes.empty()) return std::nullopt;
+    return nodes.front().id;
   }
   /// The node with this id, or nothing. Linear: the trees here have tens of
   /// nodes, not thousands, and a map would cost more to build than it saves.
@@ -439,6 +440,14 @@ inline constexpr std::size_t runLimit = 200;
  */
 [[nodiscard]] std::size_t characterIndexOf(std::string_view text,
                                            std::size_t byteOffset);
+
+/// Describe editable text using stable child IDs and Unicode scalar positions.
+/// The caller reserves a contiguous block of run IDs and supplies only text
+/// that may be exposed to assistive technologies (masked text for secrets).
+void appendTextRuns(Builder &into, Node &owner, std::uint64_t firstRunLocal,
+                    std::string_view text,
+                    std::optional<std::size_t> caretByte = std::nullopt,
+                    std::size_t maximumRuns              = 32768);
 
 } // namespace gleditor::a11y
 

@@ -1,6 +1,6 @@
 /**
  * @file views.cpp
- * @brief Document presentation and views coordinator for Xudu.
+ * @brief Document presentation and views coordinator for Xuzz.
  */
 #include "views.hpp"
 
@@ -13,6 +13,7 @@
 #include <memory>
 #include <optional>
 #include <span>
+#include <stdexcept>
 #include <string>
 #include <utility>
 #include <vector>
@@ -103,7 +104,7 @@ void Views::drawFrame(gleditor::FrameContext &ctx) {
             render::DiagnosticSeverity::Error));
         publicationNoticeError_ = true;
       }
-      GLEDITOR_LOG_DEBUG("xudu.publication",
+      GLEDITOR_LOG_DEBUG("xuzz.publication",
                          "Update notice delivery failed: {}", error.what());
     }
   }
@@ -140,9 +141,9 @@ void Views::frameForReading(const gleditor::FrameContext &ctx) {
                           glm::vec4(frame->leftPx, frame->topPx, 0.0F, 1.0F));
   const glm::vec3 topRight(frame->localToWorld *
                            glm::vec4(frame->rightPx, frame->topPx, 0.0F, 1.0F));
-  const float halfH       = *distance * std::tan(glm::radians(view.fov) * 0.5F);
-  const float halfW       = halfH * static_cast<float>(view.screenWidth) /
-                            static_cast<float>(view.screenHeight);
+  const float halfH = *distance * std::tan(glm::radians(view.fov) * 0.5F);
+  const float halfW = halfH * static_cast<float>(view.screenWidth) /
+                      static_cast<float>(view.screenHeight);
   const float x           = topRight.x - topLeft.x <= 2.0F * halfW
                                 ? 0.5F * (topLeft.x + topRight.x)
                                 : topLeft.x + halfW;
@@ -244,13 +245,14 @@ Views::widgetRectFor(const Doc &doc, const std::uint32_t docOffset) const {
 }
 
 void Views::showOnly(const MicroversionId &version,
-                     const std::size_t storeIndex) {
+                     const std::size_t storeIndex,
+                     const XanadocSelection selection) {
   const auto count = session.views().size();
   for (std::size_t i = 0; i < count; i++) {
     renderer->push(RenderItemCloseDoc());
   }
   renderer->runWithState([this](RenderState &) { session.clearViews(); });
-  showAlongside(version, 0.0F, storeIndex);
+  showAlongside(version, 0.0F, storeIndex, selection);
 }
 
 void Views::syncMediaWidgets(RenderState &rState) {
@@ -309,17 +311,17 @@ void Views::syncMediaWidgets(RenderState &rState) {
 
 void Views::showAlongside(const MicroversionId &version, const float depthZ,
                           const std::size_t storeIndex,
-                          const std::uint32_t focusedBirth) {
+                          const XanadocSelection selection) {
   renderer->push(RenderItemOpenDoc(
-      session.sourceFor(version, storeIndex, focusedBirth), depthZ));
+      session.sourceFor(version, storeIndex, selection), depthZ));
   renderer->runWithState(
-      [this, version, storeIndex, focusedBirth](RenderState &rState) {
+      [this, version, storeIndex, selection](RenderState &rState) {
         if (rState.docs.empty()) {
           return;
         }
         primaryDocument_ = rState.docs.front();
         rState.docs.back()->addObserver(&session);
-        session.viewOpened(version, storeIndex, focusedBirth);
+        session.viewOpened(version, storeIndex, selection);
         map.setCurrent(session.views().front().version);
         syncMediaWidgets(rState);
       });
@@ -344,7 +346,7 @@ std::optional<glm::mat4> Views::presentationTransform() const {
 }
 
 void Views::swingBackToSpan(const PouchItem &item) {
-  renderer->runWithState([this, item](RenderState &) {
+  renderer->runWithState([this, item](RenderState &rState) {
     const auto unavailable = [this](std::string reason) {
       state->showDialog(render::DiagnosticSeverity::Warning,
                         "Quotation source unavailable", std::move(reason));
@@ -361,17 +363,29 @@ void Views::swingBackToSpan(const PouchItem &item) {
                   "The saved quotation can still be inserted.");
       return;
     }
-    if (source.cell) {
-      unavailable("Returning to a saved cell quotation is not available yet.");
-      return;
-    }
     const auto &store = session.store(*storeIndex);
     if (!store.segmentedOps().contains(source.version)) {
       unavailable("The saved source version is unavailable.");
       return;
     }
-    const auto spans   = store.rebuild(source.version, source.focusedBirth)
-                             .spansFor(source.start, source.end - source.start);
+    Version text;
+    if (source.cell) {
+      const auto slice = store.rebuildManifold(source.version);
+      if (!slice.contains(*source.cell) || !cellSourceEntry) {
+        unavailable("The saved source cell is unavailable.");
+        return;
+      }
+      const auto content = slice.contentOf(*source.cell);
+      text.insertSpans(
+          0, std::vector<PrimediaSpan>(content.begin(), content.end()));
+    } else {
+      text = store.rebuild(source.version, source.selection);
+    }
+    if (source.end < source.start) {
+      unavailable("The saved source range is invalid.");
+      return;
+    }
+    const auto spans   = text.spansFor(source.start, source.end - source.start);
     const auto &pouch  = session.systemStore(SystemDocKind::Pouches);
     const auto matches = [&](const PrimediaSpan &span) {
       if (span.scroll == localScroll && item.span.scroll == localScroll &&
@@ -387,18 +401,27 @@ void Views::swingBackToSpan(const PouchItem &item) {
       return;
     }
     if (sourceLeaving) sourceLeaving();
+    if (source.cell) {
+      const CellSite site{.store   = store.documentId(),
+                          .version = source.version,
+                          .cell    = *source.cell,
+                          .range   = {source.start, source.end}};
+      cellSourceEntry(rState, *storeIndex, site);
+      if (sourceEntered) sourceEntered(site);
+      return;
+    }
     std::optional<std::size_t> docIndex;
     for (std::size_t i = 0; i < session.views().size(); ++i) {
       const auto &view = session.views()[i];
       if (view.storeIndex == *storeIndex && view.version == source.version &&
-          view.focusedBirth == source.focusedBirth) {
+          view.selection == source.selection) {
         docIndex = i;
         break;
       }
     }
     if (!docIndex) {
       docIndex = session.views().size();
-      showAlongside(source.version, 0.0F, *storeIndex, source.focusedBirth);
+      showAlongside(source.version, 0.0F, *storeIndex, source.selection);
     }
     renderer->runWithState([this, source, storeIndex = *storeIndex,
                             doc = *docIndex](RenderState &rState) {
@@ -406,7 +429,7 @@ void Views::swingBackToSpan(const PouchItem &item) {
           !renderer->editCaret() || doc >= session.views().size() ||
           session.storeIndexOf(doc) != storeIndex ||
           session.versionOf(doc) != source.version ||
-          session.views()[doc].focusedBirth != source.focusedBirth)
+          session.views()[doc].selection != source.selection)
         return;
       activateDocument(rState, static_cast<std::uint32_t>(doc));
       focusSpanAt(rState, doc, source.start, source.end);
@@ -488,6 +511,8 @@ void Views::focusSpan(const std::size_t docIndex, const std::uint32_t charStart,
 void Views::focusSpanAt(RenderState &rState, const std::size_t docIndex,
                         const std::uint32_t charStart,
                         const std::uint32_t charEnd) {
+  GLEDITOR_LOG_DEBUG("xuzz.links", "focus document {} range [{},{})", docIndex,
+                     charStart, charEnd);
   if (docIndex >= session.views().size() || docIndex >= rState.docs.size() ||
       !rState.docs[docIndex])
     return;
@@ -519,7 +544,7 @@ void Views::focusContent(std::vector<PrimediaSpan> content) {
         return;
       }
     }
-    GLEDITOR_LOG_DEBUG("xudu.links",
+    GLEDITOR_LOG_DEBUG("xuzz.links",
                        "activated cell content is in no open document");
   });
 }
@@ -531,12 +556,13 @@ void Views::back() {
     }
     const auto here = session.views().front().version;
     if (here.isZero()) {
-      std::cout << "xudu: already at the null document\n";
+      std::cout << "xuzz: already at the null document\n";
       return;
     }
     const auto there = here.parent();
-    std::cout << "xudu: " << here.str() << " -> " << there.str() << "\n";
-    showOnly(there, session.views().front().storeIndex);
+    std::cout << "xuzz: " << here.str() << " -> " << there.str() << "\n";
+    showOnly(there, session.views().front().storeIndex,
+             session.views().front().selection);
   });
 }
 
@@ -549,15 +575,15 @@ void Views::forward() {
     const auto here     = session.views().front().version;
     const auto children = session.store(sIdx).children(here);
     if (children.empty()) {
-      std::cout << "xudu: " << here.str() << " has no successor\n";
+      std::cout << "xuzz: " << here.str() << " has no successor\n";
       return;
     }
-    std::cout << "xudu: " << here.str() << " -> " << children.front().str();
+    std::cout << "xuzz: " << here.str() << " -> " << children.front().str();
     if (children.size() > 1) {
       std::cout << " (of " << children.size() << " futures)";
     }
     std::cout << "\n";
-    showOnly(children.front(), sIdx);
+    showOnly(children.front(), sIdx, session.views().front().selection);
   });
 }
 
@@ -584,7 +610,7 @@ void Views::scrubHistory(const bool backward) {
           (it != hist.end())
               ? static_cast<std::size_t>(std::distance(hist.begin(), it) + 1)
               : 0U;
-      std::cout << "xudu: hypertime scrub -> " << newVer.str() << " (" << step
+      std::cout << "xuzz: hypertime scrub -> " << newVer.str() << " (" << step
                 << "/" << hist.size() << ")\n";
     }
   });
@@ -644,14 +670,14 @@ void Views::moveCaret(const gleditor::CaretMotion motion, const bool extend) {
 void Views::transcludeSelection() {
   withCaret([this](RenderState &, const Where &where, Caret *) {
     if (!where.hasRange) {
-      std::cout << "xudu: select something to transclude first\n";
+      std::cout << "xuzz: select something to transclude first\n";
       return;
     }
     const auto from   = session.versionOf(where.doc);
     const auto sIdx   = session.storeIndexOf(where.doc);
     const auto quoted = session.store(sIdx).transclude(
         MicroversionId{}, 0, from, where.start, where.end - where.start);
-    std::cout << "xudu: transcluded [" << where.start << "," << where.end
+    std::cout << "xuzz: transcluded [" << where.start << "," << where.end
               << ") of " << from.str() << " into " << quoted.str() << "\n";
     showAlongside(quoted, 0.0F, sIdx);
   });
@@ -660,7 +686,7 @@ void Views::transcludeSelection() {
 void Views::linkSelection() {
   withCaret([this](RenderState &, const Where &where, Caret *) {
     if (!where.hasRange) {
-      std::cout << "xudu: select something to xanalink first\n";
+      std::cout << "xuzz: select something to xanalink first\n";
       return;
     }
     const auto version = session.versionOf(where.doc);
@@ -674,7 +700,7 @@ void Views::linkSelection() {
                         .start      = where.start,
                         .end        = where.end,
                         .spans      = std::move(spans)};
-      std::cout << "xudu: xanalink from doc " << where.doc << " ["
+      std::cout << "xuzz: xanalink from doc " << where.doc << " ["
                 << where.start << "," << where.end
                 << ") -- select the other end and press ctrl-l again\n";
       return;
@@ -693,7 +719,7 @@ void Views::linkSelection() {
     link.left        = *left;
     link.right       = std::move(spans);
     const auto after = session.addLink(where.doc, link);
-    std::cout << "xudu: link doc " << pending->doc << " [" << pending->start
+    std::cout << "xuzz: link doc " << pending->doc << " [" << pending->start
               << "," << pending->end << ") -> doc " << where.doc << " ["
               << where.start << "," << where.end << ") at " << after.str()
               << "\n";
@@ -704,10 +730,10 @@ void Views::linkSelection() {
 void Views::cancelLink() {
   renderer->runWithState([this](RenderState &) {
     if (!pending) {
-      std::cout << "xudu: no link waiting for its other end\n";
+      std::cout << "xuzz: no link waiting for its other end\n";
       return;
     }
-    std::cout << "xudu: dropped the link begun at doc " << pending->doc << " ["
+    std::cout << "xuzz: dropped the link begun at doc " << pending->doc << " ["
               << pending->start << "," << pending->end << ")\n";
     pending.reset();
   });
@@ -716,11 +742,11 @@ void Views::cancelLink() {
 void Views::addCellToPendingLink(const std::span<const PrimediaSpan> content,
                                  const std::size_t sourceStoreIndex) {
   if (!pending) {
-    std::cout << "xudu: select a document passage with Ctrl+L first\n";
+    std::cout << "xuzz: select a document passage with Ctrl+L first\n";
     return;
   }
   if (content.empty()) {
-    std::cout << "xudu: focused cell has no content to link\n";
+    std::cout << "xuzz: focused cell has no content to link\n";
     return;
   }
   const auto carried = carrySpans(session.store(sourceStoreIndex),
@@ -732,7 +758,7 @@ void Views::addCellToPendingLink(const std::span<const PrimediaSpan> content,
   }
   pending->right.insert(pending->right.end(), carried->begin(), carried->end());
   ++pending->rightCells;
-  std::cout << "xudu: added cell " << pending->rightCells
+  std::cout << "xuzz: added cell " << pending->rightCells
             << " to the pending link; choose another or finish the link\n";
 }
 
@@ -740,11 +766,11 @@ void Views::finishCellLink() {
   if (pending && (pending->doc >= session.views().size() ||
                   session.storeIndexOf(pending->doc) != pending->storeIndex)) {
     pending.reset();
-    std::cout << "xudu: link destination was closed; begin a new link\n";
+    std::cout << "xuzz: link destination was closed; begin a new link\n";
     return;
   }
   if (!pending || pending->right.empty()) {
-    std::cout << "xudu: select a passage and add at least one cell first\n";
+    std::cout << "xuzz: select a passage and add at least one cell first\n";
     return;
   }
   xanadu::Link link;
@@ -753,7 +779,7 @@ void Views::finishCellLink() {
   link.left        = std::move(pending->spans);
   link.right       = std::move(pending->right);
   const auto after = session.addLink(pending->doc, std::move(link));
-  std::cout << "xudu: linked document passage to " << pending->rightCells
+  std::cout << "xuzz: linked document passage to " << pending->rightCells
             << " cell(s) at " << after.str() << "\n";
   pending.reset();
 }
@@ -761,19 +787,19 @@ void Views::finishCellLink() {
 void Views::publishCurrent(const std::string &salt) {
   renderer->runWithState([this, salt](RenderState &) {
     if (session.views().empty()) {
-      std::cout << "xudu: nothing open to publish\n";
+      std::cout << "xuzz: nothing open to publish\n";
       state->showDialog(render::DiagnosticSeverity::Warning,
                         "Nothing to publish",
                         "No document is open. Open one, and what is under "
                         "the caret is what gets published.");
       return;
     }
-    auto *const caret  = renderer->editCaret();
-    const auto which   = nullptr != caret && caret->active() &&
-                                 caret->documentIndex() < session.views().size()
-                             ? caret->documentIndex()
-                             : 0U;
-    const auto version = session.versionOf(which);
+    auto *const caret   = renderer->editCaret();
+    const auto which    = nullptr != caret && caret->active() &&
+                               caret->documentIndex() < session.views().size()
+                              ? caret->documentIndex()
+                              : 0U;
+    const auto version  = session.versionOf(which);
     const auto storeIdx = session.storeIndexOf(which);
     const auto who      = session.author();
 
@@ -790,16 +816,16 @@ void Views::publishCurrent(const std::string &salt) {
     for (const auto &key : signingKeys(session.settings().signing())) {
       keys.options.push_back(key.describe());
       keys.optionValues.push_back(key.fingerprint);
-      const bool wanted = who.gpgKey.empty()
+      const bool wanted = who.signingKey.empty()
                               ? key.preferred
-                              : key.fingerprint.ends_with(who.gpgKey) ||
-                                    key.identity.contains(who.gpgKey);
+                              : key.fingerprint.ends_with(who.signingKey) ||
+                                    key.identity.contains(who.signingKey);
       if (wanted) {
         keys.chosen = keys.options.size() - 1;
       }
     }
     if (keys.options.empty()) {
-      std::cout << "xudu: no signing key in the keyring\n";
+      std::cout << "xuzz: no signing key in the keyring\n";
       state->showDialog(
           render::DiagnosticSeverity::Error, "No signing key",
           "The keyring has no secret key to sign an authorship record with, "
@@ -878,19 +904,21 @@ void Views::publishCurrent(const std::string &salt) {
     asked.push_back(std::move(fTopics));
 
     Field editions;
-    editions.label        = "Editions";
-    editions.kind         = Kind::Choice;
-    editions.options      = {"Keep all existing editions"};
-    editions.optionValues = {"keep"};
-    auto editionHead      = session.store(storeIdx).structureHead();
-    if (editionHead.isZero()) editionHead = session.store(storeIdx).latest();
+    editions.label         = "Editions";
+    editions.kind          = Kind::Choice;
+    editions.options       = {"Keep all existing editions"};
+    editions.optionValues  = {"keep"};
+    const auto editionHead = session.store(storeIdx).structureHead().value_or(
+        session.store(storeIdx).latest());
     std::string review;
     for (const auto &edition : session.store(storeIdx).editions(editionHead)) {
-      const auto target = edition.targetVersion.str();
+      const auto editionId =
+          session.store(storeIdx).segmentedOps().idOf(edition.cell);
+      if (!editionId || !edition.targetVersion) continue;
+      const auto target = edition.targetVersion->str();
       editions.options.push_back("Repoint " + edition.name + " (" + target +
                                  ") to " + version.str());
-      editions.optionValues.push_back(
-          session.store(storeIdx).segmentedOps().idOf(edition.cell).str());
+      editions.optionValues.push_back(editionId->str());
       if (!review.empty()) review += "; ";
       review += edition.name + " → " + target;
     }
@@ -934,12 +962,12 @@ void Views::publishAnswers(const MicroversionId &version,
                            const std::size_t storeIdx,
                            const std::vector<gleditor::Form::Field> &answers) {
   Session::PublishRequest request;
-  request.salt          = answers[0].answer();
-  request.title         = answers[1].answer();
-  request.author.name   = answers[2].answer();
-  request.author.email  = answers[3].answer();
-  request.author.gpgKey = answers[4].answer();
-  request.passphrase    = answers[5].answer();
+  request.salt              = answers[0].answer();
+  request.title             = answers[1].answer();
+  request.author.name       = answers[2].answer();
+  request.author.email      = answers[3].answer();
+  request.author.signingKey = answers[4].answer();
+  request.passphrase        = answers[5].answer();
   if (!answers[7].answer().empty()) {
     request.extra.emplace_back("rights", answers[7].answer());
   }
@@ -969,10 +997,10 @@ void Views::publishAnswers(const MicroversionId &version,
       [this, version, which, storeIdx, request](RenderState &) {
         try {
           const auto path = session.publishDocument(version, request, storeIdx);
-          std::cout << "xudu: prepared doc " << which << " as " << path
+          std::cout << "xuzz: prepared doc " << which << " as " << path
                     << "; inspect Publication status with Ctrl+Shift+P\n";
         } catch (const std::exception &err) {
-          std::cout << "xudu: cannot publish: " << err.what() << "\n";
+          std::cout << "xuzz: cannot publish: " << err.what() << "\n";
           state->showDialog(render::DiagnosticSeverity::Error,
                             "Could not publish " + version.str(), err.what());
         }
@@ -1021,7 +1049,7 @@ void Views::publicationStatus() {
                     renderer->runWithState([this, id](RenderState &) {
                       try {
                         session.publicationOutbox().retry(id);
-                        std::cout << "xudu: publication retry queued\n";
+                        std::cout << "xuzz: publication retry queued\n";
                       } catch (const std::exception &error) {
                         state->showDialog(render::DiagnosticSeverity::Error,
                                           "Publication retry", error.what());
@@ -1044,16 +1072,17 @@ void Views::saveCurrent() {
       return;
     }
     auto *const caret = renderer->editCaret();
-    auto which        = switcher ? switcher->activeDocIndex() : 0U;
+    auto which =
+        switcher ? switcher->activeDocIndex() : std::optional<std::uint32_t>{};
     if (nullptr != caret && caret->active() &&
         caret->documentIndex() < session.views().size()) {
       which = caret->documentIndex();
     }
-    if (which >= session.views().size()) {
+    if (!which || *which >= session.views().size()) {
       session.saveAll();
       return;
     }
-    const auto storeIdx = session.storeIndexOf(which);
+    const auto storeIdx = session.storeIndexOf(*which);
     if (session.isTemporaryStore(storeIdx)) {
       using Field         = gleditor::Form::Field;
       namespace fs        = std::filesystem;
@@ -1084,7 +1113,7 @@ void Views::saveCurrent() {
           });
     } else {
       session.save(storeIdx);
-      std::cout << "xudu: saved draft to " << session.path(storeIdx) << "\n";
+      std::cout << "xuzz: saved draft to " << session.path(storeIdx) << "\n";
       if (!session.store(storeIdx).scrolls().empty())
         renderer->push(RenderItemNotification(
             "Draft saved. Preparing offline quotations…"));
@@ -1105,10 +1134,10 @@ void Views::preserveAnswers(const std::size_t storeIdx,
       fs::create_directories(targetDir);
       session.saveTo(storeIdx, targetDir);
       session.setStorePath(storeIdx, targetDir.string(), false);
-      std::cout << "xudu: preserved temporary store to " << targetDir.string()
+      std::cout << "xuzz: preserved temporary store to " << targetDir.string()
                 << "\n";
     } catch (const std::exception &err) {
-      std::cout << "xudu: cannot preserve store: " << err.what() << "\n";
+      std::cout << "xuzz: cannot preserve store: " << err.what() << "\n";
       state->showDialog(render::DiagnosticSeverity::Error,
                         "Could not preserve xanadoc", err.what());
     }
@@ -1134,13 +1163,14 @@ void Views::closeActive() {
       return;
     }
     auto *const caret = renderer->editCaret();
-    auto which        = switcher ? switcher->activeDocIndex() : 0U;
+    auto which =
+        switcher ? switcher->activeDocIndex() : std::optional<std::uint32_t>{};
     if (nullptr != caret && caret->active() &&
         caret->documentIndex() < rState.docs.size()) {
       which = caret->documentIndex();
     }
-    if (which < rState.docs.size()) {
-      closeDocument(which);
+    if (which && *which < rState.docs.size()) {
+      closeDocument(*which);
     }
   });
 }
@@ -1165,13 +1195,14 @@ void Views::activateDocument(RenderState &rState, const std::uint32_t index) {
     caret->placeAt(index, 0);
   }
   frameTarget_ = rState.docs[index];
+  if (documentActivated) documentActivated(rState, index);
 }
 
 std::size_t Views::newDocument() {
   const auto storeIndex = session.createNewStore("");
   showAlongside(MicroversionId{}, 0.0F, storeIndex);
   activateNewest();
-  std::cout << "xudu: created new sovereign document (store " << storeIndex
+  std::cout << "xuzz: created new sovereign document (store " << storeIndex
             << ")\n";
   return storeIndex;
 }
@@ -1270,7 +1301,7 @@ void Views::spawnTranscludedDocument(const TetherPayload &payload,
     session.save(destination);
     showAlongside(version, 0.0F, destination);
     activateNewest();
-    std::cout << "xudu: spawned transcluded document version " << version.str()
+    std::cout << "xuzz: spawned transcluded document version " << version.str()
               << " from origin version " << payload.originVersion.str() << " ["
               << payload.originCharStart << ", " << payload.originCharEnd
               << ")\n";
@@ -1513,13 +1544,24 @@ void Views::publicationDownloadStatus(const std::string &id) {
   });
 }
 
-void Views::publicationUpdates(const std::string &selected,
-                               std::int64_t sequence) {
+void Views::publicationUpdates(const std::optional<std::string> selected,
+                               const std::optional<std::int64_t> sequence) {
+  if (selected && selected->empty()) {
+    throw std::invalid_argument("publication subscription id must be nonempty");
+  }
+  if (sequence && *sequence < 0) {
+    throw std::invalid_argument("publication sequence must be nonnegative");
+  }
   renderer->runWithState([this, selected, sequence](RenderState &) {
     using Field = gleditor::Form::Field;
     try {
       auto &subscriptions = session.publicationSubscriptions();
       const auto statuses = subscriptions.statuses();
+      if (selected && std::ranges::none_of(statuses, [&](const auto &status) {
+            return status.id == *selected;
+          })) {
+        throw std::invalid_argument("publication subscription not found");
+      }
       Field action;
       action.label         = "Action";
       action.kind          = gleditor::Form::Kind::Choice;
@@ -1548,7 +1590,7 @@ void Views::publicationUpdates(const std::string &selected,
                                    link.key.hex().substr(0, 12) + " #" +
                                    std::to_string(status.sequence));
         followed.optionValues.push_back(status.id);
-        if (status.id == selected)
+        if (selected && status.id == *selected)
           followed.chosen = followed.options.size() - 1;
         for (const auto &notice : status.notices) {
           if (notice.acknowledged) continue;
@@ -1558,7 +1600,8 @@ void Views::publicationUpdates(const std::string &selected,
                                     " → #" + std::to_string(notice.sequence));
           updates.optionValues.push_back(status.id + "@" +
                                          std::to_string(notice.sequence));
-          if (status.id == selected && notice.sequence == sequence)
+          if (selected && status.id == *selected && sequence &&
+              notice.sequence == *sequence)
             updates.chosen = updates.options.size() - 1;
         }
       }
@@ -1586,26 +1629,26 @@ void Views::publicationUpdates(const std::string &selected,
       form.open(
           "Publication updates", std::move(note),
           {std::move(action), std::move(followed), std::move(updates)},
-          [this](const auto &answers) {
-            const auto action   = answers[0].answer();
-            const auto selected = answers[1].answer();
-            const auto update   = answers[2].answer();
+          [this, selected](const auto &answers) {
+            const auto action         = answers[0].answer();
+            const auto selectedAnswer = answers[1].answer();
+            const auto update         = answers[2].answer();
             if (action == "close") return;
             try {
               auto &subscriptions = session.publicationSubscriptions();
               std::string id;
-              std::int64_t seq{-1};
+              std::optional<std::int64_t> seq;
               if (!update.empty()) {
                 const auto split = update.find('@');
                 id               = update.substr(0, split);
                 seq              = std::stoll(update.substr(split + 1));
               }
               if (action == "open" || action == "earlier" || action == "ack") {
-                if (id.empty())
+                if (id.empty() || !seq)
                   throw std::logic_error("No verified update selected");
                 const auto status = subscriptions.status(id);
                 const auto found  = std::ranges::find(
-                    status.notices, seq, &PublicationUpdateNotice::sequence);
+                    status.notices, *seq, &PublicationUpdateNotice::sequence);
                 if (found == status.notices.end())
                   throw std::logic_error("Update is no longer pending");
                 if (action != "ack") {
@@ -1623,16 +1666,31 @@ void Views::publicationUpdates(const std::string &selected,
                   activateNewest();
                   if (action == "open") {
                     frameNewestComparison();
-                    subscriptions.acknowledge(id, seq);
+                    subscriptions.acknowledge(id, *seq);
                   }
                   return;
                 }
-                subscriptions.acknowledge(id, seq);
+                subscriptions.acknowledge(id, *seq);
               }
-              if (action == "check") subscriptions.checkNow(selected);
+              if (action == "check" || action == "pause" ||
+                  action == "resume") {
+                if (selectedAnswer.empty())
+                  throw std::logic_error("No subscription selected");
+                const auto currentStatuses = subscriptions.statuses();
+                if (std::ranges::none_of(currentStatuses, [&](const auto &s) {
+                      return s.id == selectedAnswer;
+                    })) {
+                  throw std::logic_error("Subscription is no longer available");
+                }
+              }
+              if (action == "check") subscriptions.checkNow(selectedAnswer);
               if (action == "pause" || action == "resume")
-                subscriptions.setEnabled(selected, action == "resume");
-              publicationUpdates(selected, seq);
+                subscriptions.setEnabled(selectedAnswer, action == "resume");
+              publicationUpdates(
+                  selectedAnswer.empty()
+                      ? std::nullopt
+                      : std::optional<std::string>{selectedAnswer},
+                  seq);
             } catch (const std::exception &error) {
               Field back;
               back.label         = "Action";
@@ -1703,7 +1761,7 @@ void Views::insertSpanAt(RenderState &rState, const std::uint32_t doc,
   if (auto *const caret = renderer->editCaret(); caret) {
     caret->placeAt(doc, at + static_cast<std::uint32_t>(span.length));
   }
-  std::cout << "xudu: transcluded " << span.length << " bytes into doc " << doc
+  std::cout << "xuzz: transcluded " << span.length << " bytes into doc " << doc
             << " at " << at << "\n";
 }
 
@@ -1719,7 +1777,7 @@ void Views::insertPageBreak(const std::uint32_t docIndex,
       rState.docs[docIndex]->load(*src);
       syncMediaWidgets(rState);
     }
-    std::cout << "xudu: page break inserted at doc " << docIndex << " offset "
+    std::cout << "xuzz: page break inserted at doc " << docIndex << " offset "
               << charOffset << "\n";
   });
 }
@@ -1735,7 +1793,7 @@ void Views::insertPageBreakAtCaret() {
       rState.docs[where.doc]->load(*src);
       syncMediaWidgets(rState);
     }
-    std::cout << "xudu: page break inserted at doc " << where.doc << " offset "
+    std::cout << "xuzz: page break inserted at doc " << where.doc << " offset "
               << where.start << "\n";
   });
 }
@@ -1748,12 +1806,12 @@ void Views::exportOsmic() {
     }
     auto *const caret   = renderer->editCaret();
     const auto which    = (nullptr != caret && caret->active() &&
-                           caret->documentIndex() < session.views().size())
+                        caret->documentIndex() < session.views().size())
                               ? caret->documentIndex()
                               : 0U;
     const auto storeIdx = session.storeIndexOf(which);
     session.store(storeIdx).saveOsmicText(session.path(storeIdx));
-    std::cout << "xudu: exported osmic text for doc " << which << " ("
+    std::cout << "xuzz: exported osmic text for doc " << which << " ("
               << session.path(storeIdx) << ")\n";
   });
 }
@@ -1765,18 +1823,18 @@ void Views::importFile(const std::string &filePath) {
     }
     std::ifstream file(filePath, std::ios::binary);
     if (!file) {
-      std::cout << "xudu: cannot read import file: " << filePath << "\n";
+      std::cout << "xuzz: cannot read import file: " << filePath << "\n";
       return;
     }
     const std::string bytes((std::istreambuf_iterator<char>(file)),
                             std::istreambuf_iterator<char>());
     auto *const caret   = renderer->editCaret();
     const auto docIdx   = (nullptr != caret && caret->active() &&
-                           caret->documentIndex() < session.views().size())
+                         caret->documentIndex() < session.views().size())
                               ? caret->documentIndex()
                               : 0U;
     const auto at       = (nullptr != caret && caret->active() &&
-                           caret->documentIndex() == docIdx)
+                     caret->documentIndex() == docIdx)
                               ? caret->byteOffset()
                               : 0U;
     const auto detected = gleditor::MimeDetector::detectFile(filePath);
@@ -1790,7 +1848,7 @@ void Views::importFile(const std::string &filePath) {
         syncMediaWidgets(rState);
       }
     }
-    std::cout << "xudu: imported file " << filePath << " into doc " << docIdx
+    std::cout << "xuzz: imported file " << filePath << " into doc " << docIdx
               << " at offset " << at << " -> version " << prod.str() << "\n";
   });
 }
@@ -1984,7 +2042,7 @@ void Views::openDocumentFromPath(const std::string &chosen) {
     const auto head = sysStore.primaryCurrentVersion();
     showAlongside(head, 0.0F, sIdx);
     activateNewest();
-    std::cout << "xudu: opened system document " << chosen << " (store " << sIdx
+    std::cout << "xuzz: opened system document " << chosen << " (store " << sIdx
               << ")\n";
     return;
   }
@@ -2008,7 +2066,7 @@ void Views::openDocumentFromPath(const std::string &chosen) {
       const auto head = st.primaryCurrentVersion();
       showAlongside(head, 0.0F, sIdx);
       activateNewest();
-      std::cout << "xudu: opened store " << chosen << " (store " << sIdx
+      std::cout << "xuzz: opened store " << chosen << " (store " << sIdx
                 << ")\n";
     } catch (const std::exception &err) {
       state->showDialog(render::DiagnosticSeverity::Error,
@@ -2019,7 +2077,7 @@ void Views::openDocumentFromPath(const std::string &chosen) {
       const auto [sIdx, imported] = session.importFileToTemporaryStore(chosen);
       showAlongside(imported, 0.0F, sIdx);
       activateNewest();
-      std::cout << "xudu: imported file " << chosen << " to temporary store "
+      std::cout << "xuzz: imported file " << chosen << " to temporary store "
                 << sIdx << "\n";
     } catch (const std::exception &err) {
       state->showDialog(render::DiagnosticSeverity::Error,
@@ -2044,8 +2102,10 @@ void Views::nextDoc() {
       return;
     }
     const auto total = static_cast<std::uint32_t>(rState.docs.size());
-    const auto cur   = switcher ? switcher->activeDocIndex() : 0U;
-    const auto next  = (cur + 1U) % total;
+    const auto cur =
+        switcher ? switcher->activeDocIndex() : std::optional<std::uint32_t>{};
+    if (!cur) return;
+    const auto next = (*cur + 1U) % total;
     selectDoc(next);
   });
 }
@@ -2056,8 +2116,10 @@ void Views::prevDoc() {
       return;
     }
     const auto total = static_cast<std::uint32_t>(rState.docs.size());
-    const auto cur   = switcher ? switcher->activeDocIndex() : 0U;
-    const auto prev  = (cur + total - 1U) % total;
+    const auto cur =
+        switcher ? switcher->activeDocIndex() : std::optional<std::uint32_t>{};
+    if (!cur) return;
+    const auto prev = (*cur + total - 1U) % total;
     selectDoc(prev);
   });
 }
@@ -2069,7 +2131,7 @@ void Views::printHistory() {
     const auto sIdx =
         session.views().empty() ? 0 : session.views().front().storeIndex;
     const auto &st = session.store(sIdx);
-    std::cout << "xudu: " << st.opCount() << " operations, "
+    std::cout << "xuzz: " << st.opCount() << " operations, "
               << st.primedia().size() << " bytes of primedia\n";
     for (const auto &id : st.allVersions()) {
       const auto op = st.getOp(id);
@@ -2085,8 +2147,8 @@ void Views::setOnionSkin(const bool enabled) {
     if (onionSkinMode_ == enabled) {
       return;
     }
-    onionSkinMode_ = enabled;
-    if (onionSkinMode_) {
+    if (enabled) {
+      activeOnionIdx_.reset();
       auto *const caret = renderer->editCaret();
       if (caret && caret->active() &&
           caret->documentIndex() < rState.docs.size()) {
@@ -2094,11 +2156,16 @@ void Views::setOnionSkin(const bool enabled) {
       } else if (switcher) {
         activeOnionIdx_ = switcher->activeDocIndex();
       }
+      if (!activeOnionIdx_) return;
+    }
+    onionSkinMode_ = enabled;
+    if (onionSkinMode_) {
       arrangeOnionSkin(rState);
       state->showDialog(render::DiagnosticSeverity::Info, "3D Onion Skin",
                         "Onion skin mode active: scroll wheel cycles " +
                             std::to_string(rState.docs.size()) + " documents.");
     } else {
+      activeOnionIdx_.reset();
       arrangeAlongside(rState);
     }
   });
@@ -2107,11 +2174,11 @@ void Views::setOnionSkin(const bool enabled) {
 void Views::toggleOnionSkin() { setOnionSkin(!onionSkinMode_); }
 
 void Views::arrangeOnionSkin(RenderState &rState) {
-  if (rState.docs.empty()) {
+  if (rState.docs.empty() || !activeOnionIdx_) {
     return;
   }
   const auto total  = rState.docs.size();
-  const auto active = activeOnionIdx_ % total;
+  const auto active = *activeOnionIdx_ % total;
   for (std::size_t i = 0; i < total; ++i) {
     if (!rState.docs[i]) {
       continue;
@@ -2155,22 +2222,22 @@ void Views::arrangeAlongside(RenderState &rState) {
 
 void Views::cycleOnionSkin(const int delta) {
   renderer->runWithState([this, delta](RenderState &rState) {
-    if (rState.docs.empty()) {
+    if (rState.docs.empty() || !activeOnionIdx_) {
       return;
     }
     const int n = static_cast<int>(rState.docs.size());
-    int nextIdx = (static_cast<int>(activeOnionIdx_) + delta) % n;
+    int nextIdx = (static_cast<int>(*activeOnionIdx_) + delta) % n;
     if (nextIdx < 0) {
       nextIdx += n;
     }
     activeOnionIdx_ = static_cast<std::size_t>(nextIdx);
     arrangeOnionSkin(rState);
     if (switcher) {
-      switcher->setActiveDocIndex(static_cast<std::uint32_t>(activeOnionIdx_));
+      switcher->setActiveDocIndex(static_cast<std::uint32_t>(*activeOnionIdx_));
     }
     auto *const caret = renderer->editCaret();
     if (caret) {
-      caret->placeAt(static_cast<std::uint32_t>(activeOnionIdx_), 0);
+      caret->placeAt(static_cast<std::uint32_t>(*activeOnionIdx_), 0);
     }
   });
 }

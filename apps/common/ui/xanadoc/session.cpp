@@ -43,6 +43,9 @@ namespace xanadu {
 
 namespace {
 
+// Faster DHT policy used only by the in-process publication test transports.
+constexpr int kTestPublicationDhtPacketsPerSecond = 100;
+
 /// The branch @p version is on, as its name spells it without the state
 /// number: "3b2" is on "3b", "a1" on "a", and the main line on nothing.
 std::string branchOf(const MicroversionId &version) {
@@ -91,13 +94,13 @@ std::filesystem::path xanadocsDirectory() {
   namespace fs = std::filesystem;
   if (const char *xdgData = std::getenv("XDG_DATA_HOME");
       nullptr != xdgData && '\0' != *xdgData) {
-    return fs::path(xdgData) / "xudu" / "xanadocs";
+    return fs::path(xdgData) / "xuzz" / "xanadocs";
   }
   if (const char *home = std::getenv("HOME");
       nullptr != home && '\0' != *home) {
-    return fs::path(home) / ".local" / "share" / "xudu" / "xanadocs";
+    return fs::path(home) / ".local" / "share" / "xuzz" / "xanadocs";
   }
-  return fs::temp_directory_path() / "xudu" / "xanadocs";
+  return fs::temp_directory_path() / "xuzz" / "xanadocs";
 }
 
 Session::Session(std::string aStorePath,
@@ -154,17 +157,41 @@ MicroversionId Session::importBranch(const std::size_t storeIndex,
   return imported;
 }
 
+void Session::notifyAuthoredCommit(const std::uint32_t docIndex,
+                                   const MicroversionId &parent,
+                                   const MicroversionId &head) {
+  if (authoredCommitHandler_ && parent != head && docIndex < open.size()) {
+    authoredCommitHandler_(docIndex, open[docIndex].storeIndex, parent, head);
+  }
+}
+
+bool Session::advanceViewAfterCommit(const std::uint32_t docIndex,
+                                     const MicroversionId &parent,
+                                     const MicroversionId &head) {
+  if (docIndex >= open.size() || open[docIndex].version != parent ||
+      !open[docIndex].uncommittedLog.empty() ||
+      (head != parent && !parent.isAncestorOf(head))) {
+    return false;
+  }
+  refresh(docIndex, head);
+  return true;
+}
+
 MicroversionId Session::insertText(const std::uint32_t docIndex,
                                    const std::uint32_t at,
                                    std::string_view newText) {
   if (docIndex >= open.size()) {
     return MicroversionId{};
   }
-  const auto sIdx        = open[docIndex].storeIndex;
-  auto &st               = store(sIdx);
-  const auto prod        = st.insert(open[docIndex].version, at, newText);
+  const auto parent  = open[docIndex].version;
+  const auto sIdx    = open[docIndex].storeIndex;
+  auto &st           = store(sIdx);
+  const auto context = textContextForView(docIndex);
+  if (!context) return MicroversionId{};
+  const auto selection = open[docIndex].selection;
+  const auto prod = st.insert(open[docIndex].version, at, newText, *context);
   open[docIndex].version = prod;
-  open[docIndex].pieces  = st.rebuild(prod);
+  open[docIndex].pieces  = st.rebuild(prod, selection);
   invalidate();
   if (st.isSystem()) {
     st.repointCurrentVersion(prod);
@@ -180,6 +207,7 @@ MicroversionId Session::insertText(const std::uint32_t docIndex,
                       at + static_cast<std::uint32_t>(newText.size()), 0);
     }
   }
+  notifyAuthoredCommit(docIndex, parent, prod);
   return prod;
 }
 
@@ -212,8 +240,11 @@ MicroversionId Session::insertMedia(const std::uint32_t docIndex,
   if (!focus.has_value() || !focus->isValid()) {
     return MicroversionId{};
   }
-  const auto sIdx = open[docIndex].storeIndex;
-  auto &st        = store(sIdx);
+  const auto parent  = open[docIndex].version;
+  const auto sIdx    = open[docIndex].storeIndex;
+  auto &st           = store(sIdx);
+  const auto context = textContextForView(docIndex);
+  if (!context) return MicroversionId{};
 
   const auto fileName =
       filePath.empty() ? "media.dat"
@@ -222,10 +253,11 @@ MicroversionId Session::insertMedia(const std::uint32_t docIndex,
       retainMediaScroll(bytes, fileName, mimeType, publishedDir(sIdx));
 
   const auto prod = st.transcludeExternal(open[docIndex].version, at, scroll, 0,
-                                          bytes.size());
+                                          bytes.size(), *context);
   open[docIndex].version = prod;
-  open[docIndex].pieces  = st.rebuild(prod);
+  open[docIndex].pieces  = st.rebuild(prod, open[docIndex].selection);
   invalidate();
+  notifyAuthoredCommit(docIndex, parent, prod);
   return prod;
 }
 
@@ -235,11 +267,15 @@ MicroversionId Session::insertBreak(const std::uint32_t docIndex,
     return MicroversionId{};
   }
   flushUncommitted(docIndex);
-  const auto sIdx = open[docIndex].storeIndex;
-  auto &st        = store(sIdx);
-  const auto prod = st.insertBreak(open[docIndex].version, at);
+  const auto parent  = open[docIndex].version;
+  const auto sIdx    = open[docIndex].storeIndex;
+  auto &st           = store(sIdx);
+  const auto context = textContextForView(docIndex);
+  if (!context) return MicroversionId{};
+  const auto prod = st.insertBreak(open[docIndex].version, at, *context);
   save(sIdx);
   refresh(docIndex, prod);
+  notifyAuthoredCommit(docIndex, parent, prod);
   return prod;
 }
 
@@ -249,12 +285,17 @@ MicroversionId Session::insertSpan(const std::uint32_t docIndex,
   if (docIndex >= open.size()) {
     return MicroversionId{};
   }
-  const auto sIdx        = open[docIndex].storeIndex;
-  auto &st               = store(sIdx);
-  const auto prod        = st.insertSpan(open[docIndex].version, at, span);
+  const auto parent  = open[docIndex].version;
+  const auto sIdx    = open[docIndex].storeIndex;
+  auto &st           = store(sIdx);
+  const auto context = textContextForView(docIndex);
+  if (!context) return MicroversionId{};
+  const auto selection = open[docIndex].selection;
+  const auto prod = st.insertSpan(open[docIndex].version, at, span, *context);
   open[docIndex].version = prod;
-  open[docIndex].pieces  = st.rebuild(prod);
+  open[docIndex].pieces  = st.rebuild(prod, selection);
   invalidate();
+  notifyAuthoredCommit(docIndex, parent, prod);
   return prod;
 }
 
@@ -266,22 +307,26 @@ MicroversionId Session::transclude(const std::uint32_t destDocIndex,
   if (destDocIndex >= open.size() || srcDocIndex >= open.size()) {
     return MicroversionId{};
   }
+  const auto parent      = open[destDocIndex].version;
   const auto srcVer      = open[srcDocIndex].pieces;
   const auto sourceSpans = srcVer.spansFor(srcStart, srcLength);
   const auto destSIdx    = open[destDocIndex].storeIndex;
   auto &st               = store(destSIdx);
+  const auto context     = textContextForView(destDocIndex);
+  if (!context) return MicroversionId{};
   const auto spans =
       carrySpans(store(open[srcDocIndex].storeIndex), st, sourceSpans);
   if (!spans) throw std::invalid_argument(spans.error());
   auto curVer          = open[destDocIndex].version;
   std::uint32_t curPos = destPos;
   for (const auto &span : *spans) {
-    curVer = st.insertSpan(curVer, curPos, span);
+    curVer = st.insertSpan(curVer, curPos, span, *context);
     curPos += span.length;
   }
   open[destDocIndex].version = curVer;
-  open[destDocIndex].pieces  = st.rebuild(curVer);
+  open[destDocIndex].pieces  = st.rebuild(curVer, open[destDocIndex].selection);
   invalidate();
+  notifyAuthoredCommit(destDocIndex, parent, curVer);
   return curVer;
 }
 
@@ -293,7 +338,8 @@ MicroversionId Session::transcludeText(const std::uint32_t destDocIndex,
     return MicroversionId{};
   }
   const auto srcSIdx = open[srcDocIndex].storeIndex;
-  const auto srcText = store(srcSIdx).textOf(open[srcDocIndex].version);
+  const auto srcText = store(srcSIdx).textOf(open[srcDocIndex].version,
+                                             open[srcDocIndex].selection);
   const auto pos     = srcText.find(queryText);
   if (pos == std::string::npos) {
     throw std::runtime_error("query text not found in source document: " +
@@ -320,12 +366,12 @@ Session::~Session() {
     // unwinding from another exception, so the flush's own failure is
     // reported and swallowed rather than propagated.
     std::cerr << std::format(
-        "xudu [warning]: failed to flush uncommitted edits on session "
+        "xuzz [warning]: failed to flush uncommitted edits on session "
         "teardown: {}\n",
         err.what());
   } catch (...) {
     // Same reasoning as above, for a throw that isn't std::exception-derived.
-    std::cerr << "xudu [warning]: failed to flush uncommitted edits on "
+    std::cerr << "xuzz [warning]: failed to flush uncommitted edits on "
                  "session teardown (non-standard exception)\n";
   }
   // Flushing can queue retention; drain before temporary sources disappear.
@@ -342,7 +388,7 @@ Session::~Session() {
       std::error_code ec;
       std::filesystem::remove_all(entry.path, ec);
     } else {
-      std::cout << "xudu: kept untitled xanadoc at " << entry.path << "\n";
+      std::cout << "xuzz: kept untitled xanadoc at " << entry.path << "\n";
     }
   }
 }
@@ -359,8 +405,8 @@ void Session::useSwarm(const bool privateNetwork) {
   }
 }
 
-std::uint16_t Session::swarmPort() const {
-  return nullptr == swarmSource ? 0 : swarmSource->listenPort();
+std::optional<std::uint16_t> Session::swarmPort() const {
+  return nullptr == swarmSource ? std::nullopt : swarmSource->listenPort();
 }
 
 const ContentSource &Session::content() const {
@@ -564,8 +610,8 @@ Author Session::author() {
     if (!who->email.empty()) {
       chosen.email = who->email;
     }
-    if (!who->gpgKey.empty()) {
-      chosen.gpgKey = who->gpgKey;
+    if (!who->signingKey.empty()) {
+      chosen.signingKey = who->signingKey;
     }
   }
   return chosen;
@@ -598,7 +644,7 @@ const MutableKeys &Session::identity() {
                                std::filesystem::perms::owner_read |
                                    std::filesystem::perms::owner_write,
                                std::filesystem::perm_options::replace, ignored);
-  std::cout << "xudu: minted this machine's name " << keys->publicKey.hex()
+  std::cout << "xuzz: minted this machine's name " << keys->publicKey.hex()
             << "\n";
   return *keys;
 }
@@ -629,8 +675,8 @@ PublicationOutbox &Session::publicationOutbox() {
       swarm.listenInterfaces               = publicationListen_;
       swarm.restrictDhtToDistinctNetworks  = false;
       swarm.allowManyConnectionsPerAddress = true;
-      swarm.dhtPacketsPerSecond            = 100;
-      options.makeTransport                = publicationSwarmTransport(
+      swarm.dhtPacketsPerSecond = kTestPublicationDhtPacketsPerSecond;
+      options.makeTransport     = publicationSwarmTransport(
           keys, swarm, publicationNodes_,
           xanadocsDirectory().parent_path() / "author-catalog" /
               keys.publicKey.hex());
@@ -651,7 +697,7 @@ PublicationInbox &Session::publicationInbox() {
       swarm.listenInterfaces = publicationListen_.substr(0, colon + 1) + "0";
       swarm.restrictDhtToDistinctNetworks  = false;
       swarm.allowManyConnectionsPerAddress = true;
-      swarm.dhtPacketsPerSecond            = 100;
+      swarm.dhtPacketsPerSecond = kTestPublicationDhtPacketsPerSecond;
       options.makeTransport =
           publicationDownloadSwarmTransport(swarm, publicationNodes_);
     }
@@ -716,6 +762,14 @@ std::uint64_t Session::packageRenderId(const LinkKey &key) {
   packageRenderIds_.emplace(name, id);
   return id;
 }
+std::uint32_t Session::selectedLinkColour(const LinkKey &key,
+                                          const Link &link) {
+  const bool package = readerLinkPackages().find(key) != nullptr;
+  return linkColourWithInstanceShift(
+      package || key.authority != store().documentId() ? packageRenderId(key)
+                                                       : key.id,
+      link.type, package ? ProminenceTier::Curated : link.tier);
+}
 LinkKey Session::presentationLinkKey(const std::uint64_t id) const {
   if (const auto found = packageRenderKeys_.find(id);
       found != packageRenderKeys_.end())
@@ -738,8 +792,8 @@ LinkPackageExchange &Session::linkPackageExchange() {
       swarm.listenInterfaces = publicationListen_.substr(0, colon + 1) + "0";
       swarm.restrictDhtToDistinctNetworks  = false;
       swarm.allowManyConnectionsPerAddress = true;
-      swarm.dhtPacketsPerSecond            = 100;
-      options.makePublisher                = publicationSwarmTransport(
+      swarm.dhtPacketsPerSecond = kTestPublicationDhtPacketsPerSecond;
+      options.makePublisher     = publicationSwarmTransport(
           mine, swarm, publicationNodes_,
           xanadocsDirectory().parent_path() / "author-catalog" /
               mine.publicKey.hex());
@@ -831,8 +885,8 @@ PublicationDiscovery &Session::publicationDiscovery() {
       swarm.listenInterfaces = publicationListen_.substr(0, colon + 1) + "0";
       swarm.restrictDhtToDistinctNetworks  = false;
       swarm.allowManyConnectionsPerAddress = true;
-      swarm.dhtPacketsPerSecond            = 100;
-      options.makeTransport                = publicationDiscoverySwarmTransport(
+      swarm.dhtPacketsPerSecond = kTestPublicationDhtPacketsPerSecond;
+      options.makeTransport     = publicationDiscoverySwarmTransport(
           swarm, publicationNodes_, options.directory / "scratch");
     }
     publicationDiscovery_ =
@@ -862,8 +916,8 @@ PublicationSubscriptions &Session::publicationSubscriptions() {
       swarm.listenInterfaces = publicationListen_.substr(0, colon + 1) + "0";
       swarm.restrictDhtToDistinctNetworks  = false;
       swarm.allowManyConnectionsPerAddress = true;
-      swarm.dhtPacketsPerSecond            = 100;
-      options.makeTransport                = publicationDownloadSwarmTransport(
+      swarm.dhtPacketsPerSecond = kTestPublicationDhtPacketsPerSecond;
+      options.makeTransport     = publicationDownloadSwarmTransport(
           swarm, publicationNodes_, {}, std::chrono::seconds{30});
       options.pollInterval = std::chrono::seconds{2};
     }
@@ -890,7 +944,7 @@ Session::openDownloadedPublication(std::string_view id) {
   if (index == stores.size())
     index = loadAuxiliaryStore(downloaded.storePath.string());
   invalidate();
-  std::cout << "xudu: opened downloaded publication " << downloaded.title
+  std::cout << "xuzz: opened downloaded publication " << downloaded.title
             << " (complete store " << index << ")\n";
   return {index, downloaded.version};
 }
@@ -912,8 +966,7 @@ std::string Session::publishDocument(const MicroversionId &version,
   st.sealMetadata();
   if (request.editionToRepoint && !request.newEditionName.empty())
     throw std::invalid_argument("choose repointing or a new edition");
-  auto metadataHead = st.structureHead();
-  if (metadataHead.isZero()) metadataHead = st.latest();
+  const auto metadataHead = st.structureHead().value_or(st.latest());
   if (request.editionToRepoint)
     (void)st.repointEdition(metadataHead, *request.editionToRepoint, version);
   else if (!request.newEditionName.empty())
@@ -934,8 +987,8 @@ std::string Session::publishDocument(const MicroversionId &version,
   if (!request.author.email.empty()) {
     who.email = request.author.email;
   }
-  if (!request.author.gpgKey.empty()) {
-    who.gpgKey = request.author.gpgKey;
+  if (!request.author.signingKey.empty()) {
+    who.signingKey = request.author.signingKey;
   }
   if (!who.named()) {
     throw std::runtime_error(
@@ -999,9 +1052,9 @@ std::string Session::publishDocument(const MicroversionId &version,
     }
     if (const auto scroll = st.scroll(piece.scroll); scroll.has_value()) {
       const auto key = scrollKey(*scroll);
-      if (!key.empty() &&
-          std::ranges::find(record.quotes, key) == record.quotes.end()) {
-        record.quotes.push_back(key);
+      if (key &&
+          std::ranges::find(record.quotes, *key) == record.quotes.end()) {
+        record.quotes.push_back(*key);
       }
     }
   }
@@ -1110,7 +1163,7 @@ Session::readPublication(const std::string &aPath) {
       *pub, roots, stores[0].store->userPermascrollPtr(), destination);
   const auto index = addStore(std::move(restored), destination.string(), false);
   invalidate();
-  std::cout << "xudu: read " << pub->describe() << " as " << pub->version.str()
+  std::cout << "xuzz: read " << pub->describe() << " as " << pub->version.str()
             << " (complete store " << index << ")\n";
   return {index, pub->version};
 }
@@ -1120,11 +1173,13 @@ MicroversionId Session::addLink(const std::uint32_t docIndex, Link link) {
   if (docIndex >= open.size()) {
     return MicroversionId{};
   }
+  const auto parent   = open[docIndex].version;
   const auto sIdx     = open[docIndex].storeIndex;
   auto &st            = store(sIdx);
   const auto produced = st.addLink(open[docIndex].version, std::move(link));
   refresh(docIndex, produced);
   save(sIdx);
+  notifyAuthoredCommit(docIndex, parent, produced);
   return produced;
 }
 
@@ -1381,7 +1436,7 @@ Store *Session::activity() {
     activityStore = std::move(opened);
   } catch (const std::exception &err) {
     activityRefused = true;
-    std::cerr << "xudu: not resuming or recording where you were: the "
+    std::cerr << "xuzz: not resuming or recording where you were: the "
                  "activity store at "
               << dir.string() << " cannot be read (" << err.what()
               << "); it is left untouched\n";
@@ -1397,7 +1452,7 @@ std::optional<xanadu::ReadingPlace> Session::lastPlace() {
   try {
     return xanadu::latestPlace(*store);
   } catch (const std::exception &err) {
-    std::cerr << "xudu: cannot read where you were: " << err.what() << "\n";
+    std::cerr << "xuzz: cannot read where you were: " << err.what() << "\n";
     return std::nullopt;
   }
 }
@@ -1460,19 +1515,23 @@ Session::versionShowing(const std::vector<PrimediaSpan> &ends,
 
 void Session::viewOpened(const MicroversionId &version,
                          const std::size_t storeIndex,
-                         const std::uint32_t focusedBirth) {
+                         const XanadocSelection selection) {
   const auto &st = store(storeIndex);
-  const auto targetBirth =
-      (focusedBirth != 0) ? focusedBirth : st.activeXanadocOnBranch(version);
+  std::optional<std::uint32_t> targetBirth;
+  if (selection.isAutomatic()) {
+    targetBirth = st.activeXanadocOnBranch(version);
+  } else if (const auto *const birth = selection.birthSelection()) {
+    targetBirth = birth->birthOp();
+  }
   std::vector<std::uint32_t> path;
-  if (targetBirth != 0) {
-    path = st.containmentPath(targetBirth);
+  if (targetBirth) {
+    path = st.containmentPath(*targetBirth);
   }
   open.push_back(OpenView{.version         = version,
                           .storeIndex      = storeIndex,
-                          .focusedBirth    = targetBirth,
+                          .selection       = selection,
                           .containmentPath = std::move(path),
-                          .pieces          = st.rebuild(version, targetBirth),
+                          .pieces          = st.rebuild(version, selection),
                           .decorations     = {},
                           .decoratedAt     = 0,
                           .uncommittedLog  = {}});
@@ -1495,48 +1554,86 @@ Session::focusTargetForView(const std::size_t docIndex) const {
   }
   const auto &view = open[docIndex];
   const auto &st   = store(view.storeIndex);
-  if (view.focusedBirth != 0) {
-    if (!st.validateContainment(view.focusedBirth)) {
+  if (view.selection.isRoot()) return FocusTarget::rootXanadoc();
+  std::optional<std::uint32_t> birth;
+  auto containmentPath = view.containmentPath;
+  if (view.selection.isAutomatic()) {
+    birth = st.activeXanadocOnBranch(view.version);
+    if (birth) {
+      containmentPath = st.containmentPath(*birth);
+    }
+  } else if (const auto *const selected = view.selection.birthSelection()) {
+    birth = selected->birthOp();
+  }
+  if (birth) {
+    if (!st.validateContainment(*birth)) {
       return std::nullopt;
     }
-    const auto kind = st.structureKindOfOp(view.focusedBirth);
-    return FocusTarget{
-        .kind            = kind,
-        .birthOp         = view.focusedBirth,
-        .containmentPath = view.containmentPath,
-    };
+    const auto kind = st.structureKindOfOp(*birth);
+    if (!kind) {
+      return std::nullopt;
+    }
+    auto target = FocusTarget::structure(*kind, *birth, containmentPath);
+    return target.isValid() ? std::optional{std::move(target)} : std::nullopt;
   }
-  const auto activeXanadoc = st.activeXanadocOnBranch(view.version);
-  if (activeXanadoc != 0 && st.validateContainment(activeXanadoc)) {
-    return FocusTarget{
-        .kind            = StructureKind::Xanadoc,
-        .birthOp         = activeXanadoc,
-        .containmentPath = st.containmentPath(activeXanadoc),
-    };
-  }
-  return FocusTarget{
-      .kind            = StructureKind::Xanadoc,
-      .birthOp         = 0,
-      .containmentPath = {},
-  };
+  return FocusTarget::rootXanadoc();
 }
 
 void Session::setFocusTarget(const std::size_t docIndex,
-                             const std::uint32_t birthOp) {
+                             const std::optional<FocusTarget> target) {
   if (docIndex >= open.size()) {
     return;
   }
   auto &view     = open[docIndex];
   const auto &st = store(view.storeIndex);
-  if (birthOp == 0) {
-    view.focusedBirth = 0;
-    view.containmentPath.clear();
+  if (!target) {
+    view.selection   = XanadocSelection::automatic();
+    const auto birth = st.activeXanadocOnBranch(view.version);
+    view.containmentPath =
+        birth ? st.containmentPath(*birth) : std::vector<std::uint32_t>{};
+    view.pieces = st.rebuild(view.version, view.selection);
+    invalidate();
     return;
   }
-  if (st.validateContainment(birthOp)) {
-    view.focusedBirth    = birthOp;
-    view.containmentPath = st.containmentPath(birthOp);
+  if (target->isRootXanadoc()) {
+    view.selection = XanadocSelection::root();
+    view.containmentPath.clear();
+    view.pieces = st.rebuild(view.version, view.selection);
+    invalidate();
+    return;
   }
+  const auto *structure = target->structureFocus();
+  if (structure != nullptr && st.validateContainment(structure->birthOp)) {
+    view.selection       = XanadocSelection::birth(structure->birthOp);
+    view.containmentPath = st.containmentPath(structure->birthOp);
+    view.pieces          = st.rebuild(view.version, view.selection);
+    invalidate();
+  }
+}
+
+std::optional<MicroversionId>
+Session::textContextForView(const std::size_t docIndex) const {
+  if (docIndex >= open.size()) return std::nullopt;
+  const auto &view = open[docIndex];
+  const auto &st   = store(view.storeIndex);
+  std::optional<std::uint32_t> birth;
+  if (view.selection.isAutomatic()) {
+    birth = st.activeXanadocOnBranch(view.version);
+  } else if (view.selection.isRoot()) {
+    return MicroversionId{};
+  } else if (const auto *const selected = view.selection.birthSelection()) {
+    birth = selected->birthOp();
+  }
+  if (!birth) return MicroversionId{};
+  if (!st.validateContainment(*birth)) return std::nullopt;
+  const auto lastOp       = st.lastOpOnStructure(view.version, *birth);
+  const auto contextIndex = lastOp.value_or(*birth);
+  return st.segmentedOps().idOf(contextIndex);
+}
+
+std::optional<MicroversionId>
+Session::authoringContextForView(const std::size_t docIndex) const {
+  return textContextForView(docIndex);
 }
 
 std::size_t Session::systemStoreIndex(const SystemDocKind kind) {
@@ -1592,7 +1689,7 @@ std::size_t Session::systemStoreIndex(const SystemDocKind kind) {
       std::error_code moved;
       std::filesystem::rename(dir, aside, moved);
       std::cerr << std::format(
-          "xudu [warning]: the system {} xanadoc could not be read ({}). It "
+          "xuzz [warning]: the system {} xanadoc could not be read ({}). It "
           "has been moved to {} and a default one written in its place.\n",
           systemDocName(kind), refusal, aside.string());
       std::filesystem::create_directories(dir);
@@ -1610,9 +1707,9 @@ std::size_t Session::systemStoreIndex(const SystemDocKind kind) {
       // An explicit document permascroll may differ from the one that wrote
       // these settings. Never mint replacements for names we cannot resolve.
       const auto groups = manifold.dimensionNamed(kDimGroups, *sysStore);
+      const auto home   = sysStore->homeCell();
       const bool readable =
-          groups &&
-          manifold.linked(sysStore->homeCell(), *groups) != zigzag::noCell &&
+          groups && home && manifold.linked(*home, *groups).has_value() &&
           std::ranges::all_of(
               std::array{kDimVars, kDimValues, kDimSubgroups, kDimClone,
                          kDimNotes, kDimSchemas, kDimAlternates, kDimDefault},
@@ -1627,7 +1724,7 @@ std::size_t Session::systemStoreIndex(const SystemDocKind kind) {
           retainForOffline(*sysStore, dir);
         }
       } else {
-        GLEDITOR_LOG_WARN("xudu.settings",
+        GLEDITOR_LOG_WARN("xuzz.settings",
                           "UI settings structure cannot be resolved with the "
                           "active permascroll; leaving the store unchanged");
       }
@@ -1783,10 +1880,10 @@ void Session::refresh(const std::uint32_t docIndex,
   // most of the answer. Only a move that is not one step on -- travelling in
   // hypertime, or several edits recorded before anything asked to see them --
   // has to replay the history from the null document.
-  const auto birth = open[docIndex].focusedBirth;
+  const auto selection = open[docIndex].selection;
   if (!st.advance(open[docIndex].pieces, open[docIndex].version, version,
-                  birth)) {
-    open[docIndex].pieces = st.rebuild(version, birth);
+                  selection)) {
+    open[docIndex].pieces = st.rebuild(version, selection);
   }
   open[docIndex].version = version;
   invalidate();
@@ -2045,9 +2142,15 @@ std::vector<ClassifiedStretch> classifyRun(const Store &st,
 
 std::shared_ptr<VersionTextSource>
 Session::sourceFor(const MicroversionId &version, const std::size_t storeIndex,
-                   const std::uint32_t scopedBirth) const {
+                   const XanadocSelection selection) const {
   const auto &st     = store(storeIndex);
-  const auto rebuilt = st.rebuild(version, scopedBirth);
+  const auto rebuilt = st.rebuild(version, selection);
+  std::optional<std::uint32_t> scopedBirth;
+  if (selection.isAutomatic()) {
+    scopedBirth = st.activeXanadocOnBranch(version);
+  } else if (const auto *const birth = selection.birthSelection()) {
+    scopedBirth = birth->birthOp();
+  }
   gleditor::MagicMimeDetector magic;
 
   std::string concatext;
@@ -2143,32 +2246,35 @@ Session::sourceFor(const MicroversionId &version, const std::size_t storeIndex,
       std::make_move_iterator(formattingResult.blockStyles.begin()),
       std::make_move_iterator(formattingResult.blockStyles.end()));
 
-  std::string title;
-  if (scopedBirth != 0) {
-    title = st.resolveStructureName(version, scopedBirth);
+  std::optional<std::string> structureName;
+  if (scopedBirth) {
+    structureName = st.resolveStructureName(version, *scopedBirth);
   }
-  if (title.empty() && st.isSystem()) {
+  const bool hasStructureName =
+      structureName.has_value() && !structureName->empty();
+  std::string title = std::move(structureName).value_or(std::string{});
+  if (!hasStructureName && st.isSystem()) {
     if (const auto kind = systemDocKindForStoreIndex(storeIndex)) {
       title = std::string(systemDocUri(*kind));
     }
   }
-  if (title.empty() && !version.isZero()) {
+  if (!hasStructureName && title.empty() && !version.isZero()) {
     if (const auto ann = st.versionAnnotation(version);
         ann && !ann->alias.empty()) {
       title = ann->alias;
     }
   }
-  if (title.empty() && scopedBirth != 0) {
-    title =
-        (st.structureKindOfOp(scopedBirth) == StructureKind::Slice ? "Slice "
-                                                                   : "Doc ") +
-        std::to_string(scopedBirth);
+  if (!hasStructureName && title.empty() && scopedBirth) {
+    if (const auto kind = st.structureKindOfOp(*scopedBirth)) {
+      title = (*kind == StructureKind::Slice ? "Slice " : "Doc ") +
+              std::to_string(*scopedBirth);
+    }
   }
   // The store's own name, which does not change as it is edited. The version
   // name used to stand in, so a tab read "1", then "3" once a transclusion
   // reloaded it. An untitled store has no name of its own yet; the tab bar
   // numbers those.
-  if (title.empty() && !isTemporaryStore(storeIndex)) {
+  if (!hasStructureName && title.empty() && !isTemporaryStore(storeIndex)) {
     const auto named =
         std::filesystem::path(path(storeIndex)).lexically_normal();
     auto base = named.filename().string();
@@ -2183,7 +2289,8 @@ Session::sourceFor(const MicroversionId &version, const std::size_t storeIndex,
   // branch -- the version name without its last number -- tells them apart
   // and, unlike the version, stays put while either is edited.
   if (const auto branch = branchOf(version); !branch.empty()) {
-    title = (title.empty() ? std::string{"Untitled"} : title) + " · " + branch;
+    if (title.empty() && !hasStructureName) title = "Untitled";
+    title += " · " + branch;
   }
 
   auto target =
@@ -2200,8 +2307,38 @@ Session::mediaSpansFor(const MicroversionId &version,
   if (storeIndex >= stores.size() || !stores[storeIndex].store) {
     return {};
   }
-  const auto &st     = store(storeIndex);
+  const auto &st = store(storeIndex);
+  if (mediaClassificationEpoch_ != epoch) {
+    mediaClassifications_.clear();
+    mediaClassificationEpoch_ = epoch;
+  }
+  const auto stableLocal = [&st](const auto &pieces) {
+    if (st.publishedLocalScroll() != localScroll) return false;
+    const auto available = st.userPermascroll().size();
+    for (const auto &run : pieces) {
+      if (run.scroll == breakMarkerScroll) continue;
+      if (!run.isLocal() || run.start > available ||
+          run.length > available - run.start ||
+          !st.segmentsOverlapping(localScroll, run.start, run.length).empty())
+        return false;
+    }
+    return true;
+  };
+  const auto key = std::pair{storeIndex, version};
+  if (const auto cached = mediaClassifications_.find(key);
+      cached != mediaClassifications_.end()) {
+    const auto &entry = cached->second;
+    if (entry.document == st.documentId() &&
+        entry.operationCount == st.opCount() && stableLocal(entry.pieces)) {
+      GLEDITOR_LOG_TRACE("xuzz.media", "Reusing local media classification");
+      return entry.spans;
+    }
+    mediaClassifications_.erase(cached);
+  }
   const auto rebuilt = st.rebuild(version);
+  // Missing/bootstrap/external content can arrive without a new operation.
+  // Segment metadata can also change without one, so check it on every hit.
+  const bool retain = stableLocal(rebuilt.pieces());
   gleditor::MagicMimeDetector magic;
 
   std::vector<MediaSpanInfo> list;
@@ -2263,6 +2400,12 @@ Session::mediaSpansFor(const MicroversionId &version,
       docOffset += static_cast<std::uint32_t>(kMediaAnchor.size());
     }
   }
+  if (retain)
+    mediaClassifications_.emplace(
+        key, MediaClassification{.document       = st.documentId(),
+                                 .operationCount = st.opCount(),
+                                 .pieces         = rebuilt.pieces(),
+                                 .spans          = list});
   return list;
 }
 
@@ -2443,17 +2586,17 @@ void Session::flushUncommitted(const std::optional<std::uint32_t> docIndex) {
       view.uncommittedLog.clear();
       return;
     }
-
-    const auto sIdx        = view.storeIndex;
-    auto &st               = store(sIdx);
-    auto curVersion        = view.version;
-    const auto targetBirth = focus->birthOp;
-    MicroversionId ctxId{};
-    if (targetBirth != 0) {
-      const auto lastOp = st.lastOpOnStructure(curVersion, targetBirth);
-      ctxId             = (lastOp != 0) ? st.segmentedOps().idOf(lastOp)
-                                        : st.segmentedOps().idOf(targetBirth);
+    const auto context = textContextForView(which);
+    if (!context) {
+      view.uncommittedLog.clear();
+      return;
     }
+
+    const auto sIdx   = view.storeIndex;
+    auto &st          = store(sIdx);
+    const auto parent = view.version;
+    auto curVersion   = parent;
+    const auto ctxId  = *context;
 
     for (const auto &op : compacted) {
       if (op.kind == OpKind::Insert) {
@@ -2468,7 +2611,7 @@ void Session::flushUncommitted(const std::optional<std::uint32_t> docIndex) {
           // whoever typed the line first. Storage economy is a real goal, but
           // it belongs below the address layer, not at it.
           curVersion = st.insert(curVersion, op.at, op.text, ctxId);
-          GLEDITOR_LOG_DEBUG("xudu.edit", "{} insert {} bytes at {}",
+          GLEDITOR_LOG_DEBUG("xuzz.edit", "{} insert {} bytes at {}",
                              curVersion.str(), op.text.size(), op.at);
           if (swarmSource && !st.isSystem()) {
             if (auto appliedOp = st.getOp(curVersion)) {
@@ -2482,7 +2625,7 @@ void Session::flushUncommitted(const std::optional<std::uint32_t> docIndex) {
       } else if (op.kind == OpKind::Delete) {
         if (op.length > 0) {
           curVersion = st.erase(curVersion, op.at, op.length, ctxId);
-          GLEDITOR_LOG_DEBUG("xudu.edit", "{} delete {} bytes at {}",
+          GLEDITOR_LOG_DEBUG("xuzz.edit", "{} delete {} bytes at {}",
                              curVersion.str(), op.length, op.at);
           if (swarmSource && !st.isSystem()) {
             if (auto appliedOp = st.getOp(curVersion)) {
@@ -2495,6 +2638,7 @@ void Session::flushUncommitted(const std::optional<std::uint32_t> docIndex) {
     }
 
     refresh(static_cast<std::uint32_t>(which), curVersion);
+    notifyAuthoredCommit(static_cast<std::uint32_t>(which), parent, curVersion);
     if (st.isSystem()) {
       st.repointCurrentVersion(curVersion);
       if (systemDocChangedCallback_) {
@@ -2621,7 +2765,7 @@ void Session::markDecorated(const std::size_t docIndex, const std::uint32_t at,
     link.left  = content;
     link.right.push_back(xanadu::vocabularySpanFor(*attribute));
     version = st.addLink(version, link);
-    GLEDITOR_LOG_DEBUG("xudu.edit", "{} format {} [{}, {})", version.str(),
+    GLEDITOR_LOG_DEBUG("xuzz.edit", "{} format {} [{}, {})", version.str(),
                        xanadu::formatAttributeName(*attribute), start,
                        start + effLen);
   }
@@ -2679,7 +2823,7 @@ void Session::setAlignment(const std::size_t docIndex, const std::uint32_t at,
   link.left  = content;
   link.right.push_back(xanadu::vocabularySpanFor(*attribute));
   auto version = st.addLink(open[docIndex].version, link);
-  GLEDITOR_LOG_DEBUG("xudu.edit", "{} align {} [{}, {})", version.str(),
+  GLEDITOR_LOG_DEBUG("xuzz.edit", "{} align {} [{}, {})", version.str(),
                      xanadu::formatAttributeName(*attribute), start,
                      start + effLen);
   save(sIdx);
@@ -2876,6 +3020,13 @@ void Session::applyRemoteScrollSealed(
   }
 }
 
+std::uint64_t Session::linkHighlightLayer(const LinkKey &key) {
+  const auto name = key.authority.str() + ":" + std::to_string(key.id);
+  const auto [at, inserted] =
+      highlightLayers_.try_emplace(name, highlightLayers_.size() + 1);
+  return at->second;
+}
+
 void Session::decorate(const Doc &doc, std::vector<gleditor::SpanStyle> &out) {
   const auto which = doc.documentIndex();
   if (which >= open.size()) {
@@ -2924,7 +3075,10 @@ void Session::decorate(const Doc &doc, std::vector<gleditor::SpanStyle> &out) {
         for (const auto &span : *ends) {
           for (const auto &extent : mine.occurrencesOf(span)) {
             found.push_back(gleditor::SpanStyle{
-                .start = extent.start, .end = extent.end, .colour = colour});
+                .start  = extent.start,
+                .end    = extent.end,
+                .colour = colour,
+                .layer  = linkHighlightLayer({entry.store->documentId(), id})});
           }
         }
       }
@@ -2950,7 +3104,8 @@ void Session::decorate(const Doc &doc, std::vector<gleditor::SpanStyle> &out) {
           found.push_back(
               {.start  = std::get<DocumentSite>(match.site).range.start,
                .end    = std::get<DocumentSite>(match.site).range.end,
-               .colour = colour});
+               .colour = colour,
+               .layer  = linkHighlightLayer(key)});
   }
 
   // Passages that are withheld or transcopyright-locked in this document's
@@ -3048,6 +3203,7 @@ ImageOverlay::bottomLeftOf(const Placement &p) {
 }
 
 void ImageOverlay::drawFrame(gleditor::FrameContext &ctx) {
+  const render::RegionScope contentClip(*ctx.state.device, ctx.contentRegion);
   if (!canvas || !ctx.state.documentsVisible) {
     return;
   }

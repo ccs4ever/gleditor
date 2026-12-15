@@ -13,6 +13,7 @@
 
 #include <algorithm>
 #include <array>
+#include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
@@ -82,20 +83,20 @@ public:
     ON_CALL(*this, resizeBuffer)
         .WillByDefault(
             [this](const render::BufferHandle handle, const std::size_t bytes) {
-              buffers[handle.id].resize(bytes, std::byte{});
+              buffers[*handle.id].resize(bytes, std::byte{});
               return handle;
             });
     ON_CALL(*this, updateBuffer)
         .WillByDefault([this](const render::BufferHandle handle,
                               const std::size_t offset,
                               const std::span<const std::byte> data) {
-          auto &buf = buffers[handle.id];
+          auto &buf = buffers[*handle.id];
           if (offset + data.size() > buf.size()) {
             buf.resize(offset + data.size(), std::byte{});
           }
           std::memcpy(buf.data() + offset, data.data(), data.size());
-          writtenBytes[handle.id] =
-              std::max(writtenBytes[handle.id], offset + data.size());
+          writtenBytes[*handle.id] =
+              std::max(writtenBytes[*handle.id], offset + data.size());
         });
     ON_CALL(*this, createPipeline)
         .WillByDefault([this](const render::PipelineDesc &) {
@@ -107,7 +108,7 @@ public:
   [[nodiscard]] ImageRowMirror imageRowAt(const render::BufferHandle handle,
                                           const std::size_t byteOffset) const {
     ImageRowMirror row{};
-    std::memcpy(&row, buffers.at(handle.id).data() + byteOffset, sizeof(row));
+    std::memcpy(&row, buffers.at(*handle.id).data() + byteOffset, sizeof(row));
     return row;
   }
 
@@ -159,6 +160,9 @@ TEST_F(CanvasImageTest, degenerateOrInvalidImagesAddNothing) {
   canvas->addImage(0.0F, 0.0F, 0.0F, 10.0F, valid);
   canvas->addImage(0.0F, 0.0F, 10.0F, 0.0F, valid);
   canvas->addImage(0.0F, 0.0F, 10.0F, 10.0F, ImageResource{});
+  auto negativeLayer  = valid;
+  negativeLayer.layer = -1;
+  canvas->addImage(0.0F, 0.0F, 10.0F, 10.0F, negativeLayer);
 
   canvas->commit();
   EXPECT_TRUE(canvas->empty());
@@ -181,7 +185,8 @@ TEST_F(CanvasImageTest, anImageRowCarriesTheResourcesUvRectVerbatim) {
   EXPECT_FLOAT_EQ(row.uv[1], image.v0);
   EXPECT_FLOAT_EQ(row.uv[2], image.u1);
   EXPECT_FLOAT_EQ(row.uv[3], image.v1);
-  EXPECT_EQ(row.layer, static_cast<std::uint32_t>(image.layer));
+  ASSERT_TRUE(image.layer.has_value());
+  EXPECT_EQ(row.layer, static_cast<std::uint32_t>(*image.layer));
   EXPECT_EQ(row.tint, 0x11223344U);
 }
 
@@ -209,7 +214,7 @@ TEST_F(CanvasImageTest, addRectStaysOnTheGlyphStreamAlone) {
   // The image buffer exists from construction (the pool reserves its initial
   // capacity eagerly), but addRect alone must never write to it: nothing
   // committed to the image stream, and it stays all zero.
-  const auto &imageContents = device->buffers.at(imageBuffer().id);
+  const auto &imageContents = device->buffers.at(*imageBuffer().id);
   EXPECT_TRUE(std::ranges::all_of(
       imageContents, [](const std::byte b) { return std::byte{0} == b; }));
 }
@@ -312,19 +317,32 @@ TEST_F(CanvasImageTest,
   ASSERT_GT(height, 5.0F);
   const auto fitted = gleditor::text::fit("W", font, {});
   canvas->setTag(render::tagKindOverlay, 42);
-  canvas->pushClip({3.1F, 2.1F, 3.8F, height - 4.2F});
+  // The same glyph unclipped first, to learn where its quad sits. Its height
+  // in the box follows the font's ascent and hinting, which vary with the
+  // installed fonts and FreeType, so the clipped row's vertical crop is
+  // measured from this rather than assumed.
+  canvas->addText(state, {0, 0, width, height}, fitted, 0xFFFFFFFFU, 0);
+  constexpr float clipBottom = 2.1F;
+  canvas->pushClip({3.1F, clipBottom, 3.8F, height - 4.2F});
   gleditor::text::ShapingStatsScope capture;
   canvas->addText(state, {0, 0, width, height}, fitted, 0xFFFFFFFFU, 0);
   canvas->commit();
   EXPECT_EQ(capture.stats().layoutCalls, 0U);
   EXPECT_EQ(capture.stats().harfbuzzCalls, 0U);
-  const auto row = device->glyphRowAt();
+  const auto whole = device->glyphRowAt(0);
+  const float wholeBottom =
+      whole.pos[1] - static_cast<float>((whole.quad >> 8U) & 0xFFFU) * 0.5F;
+  ASSERT_LT(wholeBottom, clipBottom);
+  // Whole texels, cropped inward: the first row the clip leaves is the
+  // first whole one at or above its edge.
+  const auto croppedRows =
+      static_cast<unsigned>(std::ceil(clipBottom - wholeBottom));
+  const auto row = device->glyphRowAt(1);
   EXPECT_FLOAT_EQ(row.pos[0], 5.0F);
   EXPECT_EQ(row.quad >> 20U, 2U);
   EXPECT_EQ(row.atlas >> 16U,
             static_cast<unsigned>(glyph->texCoords.topLeft.x) + 4U);
-  EXPECT_EQ(row.atlas & 65535U,
-            static_cast<unsigned>(glyph->texCoords.topLeft.y) + 3U);
+  EXPECT_EQ(row.atlas & 65535U, (whole.atlas & 65535U) + croppedRows);
   EXPECT_EQ(row.paper & 65535U, 42U);
   canvas->popClip();
   EXPECT_THROW(canvas->popClip(), std::logic_error);

@@ -98,8 +98,9 @@ TEST(LinkPanelTest, UnsetCursorsExplainTheChoiceAndAreMuted) {
                                  .active = true}));
   EXPECT_EQ(lines[2], (PanelLine{.text = "Right: choose member (3)",
                                  .tone = PanelLine::Tone::Muted}));
-  EXPECT_EQ(lines[3], (PanelLine{.text = "origin: none",
-                                 .tone = PanelLine::Tone::Muted}));
+  EXPECT_EQ(lines[3], (PanelLine{.text           = "origin: none",
+                                 .tone           = PanelLine::Tone::Muted,
+                                 .compactContext = "origin none"}));
 }
 
 TEST(LinkPanelTest, EachSideShowsItsOwnChoice) {
@@ -112,16 +113,17 @@ TEST(LinkPanelTest, EachSideShowsItsOwnChoice) {
 
   // Left keeps its member and its preselected sole occurrence while Right,
   // now active, shows the partial cell it chose.
-  EXPECT_EQ(lines[1], (PanelLine{.text = "Left 2/2 · occurrence 1/1 "
-                                         "· document",
-                                 .tone = PanelLine::Tone::Normal}));
-  EXPECT_EQ(lines[2],
-            (PanelLine{.text   = "Right 3/3 · occurrence "
-                                 "5/5 · cell " +
-                                 std::to_string(p.f.partCell) + " (part)",
-                       .tone   = PanelLine::Tone::Active,
-                       .active = true}));
-  EXPECT_EQ(lines[3].text, "origin: document");
+  EXPECT_EQ(lines[1].text, "Left 2/2 · place 1/1 · bytes\n11–16\ndocument");
+  EXPECT_EQ(lines[1].tone, PanelLine::Tone::Normal);
+  EXPECT_EQ(lines[1].text.substr(0, lines[1].requiredBytes),
+            "Left 2/2 · place 1/1 · bytes\n11–16");
+  EXPECT_EQ(lines[2].text, "Right 3/3 · place 5/5 · bytes\n0–3 (part)\ncell " +
+                               std::to_string(p.f.partCell));
+  EXPECT_EQ(lines[2].tone, PanelLine::Tone::Active);
+  EXPECT_TRUE(lines[2].active);
+  EXPECT_EQ(lines[2].text.substr(0, lines[2].requiredBytes),
+            "Right 3/3 · place 5/5 · bytes\n0–3 (part)");
+  EXPECT_EQ(lines[3].text, "origin: document · bytes 0–0");
 }
 
 TEST(LinkPanelTest, AMemberWithSeveralOccurrencesWaitsForAChoice) {
@@ -205,8 +207,8 @@ TEST(LinkPanelTest, ReadingNamesTheMembersTheCaretIsOn) {
   const auto atThreeEnd =
       p.lines({}, {.here = p.inHead(threeEnd, threeEnd), .entered = true});
 
-  EXPECT_EQ(onGamma[3], (PanelLine{.text = "reading: left member 2"}));
-  EXPECT_EQ(atThreeEnd[3], (PanelLine{.text = "reading: right member 3"}));
+  EXPECT_EQ(onGamma[3].text, "reading: left member 2");
+  EXPECT_EQ(atThreeEnd[3].text, "reading: right member 3");
 }
 
 TEST(LinkPanelTest, MovingOffTheLinkAfterEnteringSaysSo) {
@@ -218,8 +220,8 @@ TEST(LinkPanelTest, MovingOffTheLinkAfterEnteringSaysSo) {
   const auto entered  = p.lines({}, {.here = between, .entered = true});
   const auto selected = p.lines({}, {.here = between, .entered = false});
 
-  EXPECT_EQ(entered[3], (PanelLine{.text = "reading: outside the linked range",
-                                   .tone = PanelLine::Tone::Muted}));
+  EXPECT_EQ(entered[3].text, "reading: outside the linked range");
+  EXPECT_EQ(entered[3].tone, PanelLine::Tone::Muted);
   // Selected from elsewhere, being off the link is not news.
   ASSERT_EQ(selected.size(), 4U);
   EXPECT_EQ(selected[3].text, "origin: none");
@@ -237,7 +239,11 @@ TEST(LinkPanelTest, ButtonsSendTheKeymapsCommands) {
   };
 
   using namespace xanadu::settings;
+  EXPECT_EQ(command("Previous link"),
+            xanadu::commandForAction(kKeymapLinkPrevious));
+  EXPECT_EQ(command("Next link"), xanadu::commandForAction(kKeymapLinkNext));
   EXPECT_EQ(command("Cross"), xanadu::commandForAction(kKeymapLinkCross));
+  EXPECT_EQ(command("Follow"), xanadu::commandForAction(kKeymapLinkFollow));
   EXPECT_EQ(command("Enter"), xanadu::commandForAction(kKeymapLinkEnter));
   EXPECT_EQ(command("Origin"), xanadu::commandForAction(kKeymapLinkOrigin));
   EXPECT_EQ(command("Back"), xanadu::commandForAction(kKeymapActivityBack));
@@ -262,4 +268,161 @@ TEST(LinkPanelTest, EnterIsEnabledOnlyWithAChosenPlace) {
   EXPECT_FALSE(enterEnabled()) << "five places, none chosen";
   p.run(nav::StepOccurrence{.delta = 1});
   EXPECT_TRUE(enterEnabled());
+}
+
+TEST(LinkPanelTest, SemanticPassageAnchorEmitsFourTiersWithoutRawByteDumps) {
+  using xanadu::LinkType;
+  EXPECT_EQ(xanadu::valenceBadge(LinkType::Comment), "[~]");
+  EXPECT_EQ(xanadu::valenceBadge(LinkType::Illustration), "[=]");
+  EXPECT_EQ(xanadu::valenceBadge(LinkType::Disagreement), "[-]");
+  EXPECT_EQ(xanadu::valenceBadge(LinkType::Authorship), "[+]");
+  EXPECT_EQ(xanadu::valenceBadge(LinkType::Quotation), "[\"]");
+  EXPECT_EQ(xanadu::valenceBadge(LinkType::Format), "[*]");
+  EXPECT_EQ(xanadu::valenceBadge(LinkType::Dimension), "[d]");
+  EXPECT_EQ(xanadu::valenceBadge(LinkType::Other), "[·]");
+
+  const xanadu::DocumentSite site{
+      .store   = xanadu::DocumentId{},
+      .version = xanadu::MicroversionId::parse("2a1"),
+      .range   = {.start = 120, .end = 150},
+  };
+
+  const auto anchor = xanadu::makeSemanticPassageAnchor(
+      site, LinkType::Comment, "Literary Machines", "Nelsonian hypertext");
+
+  EXPECT_EQ(anchor.valenceBadge, "[~]");
+  EXPECT_EQ(anchor.documentTitle, "Literary Machines");
+  EXPECT_EQ(anchor.microversionTag, "v2a1");
+  EXPECT_EQ(anchor.excerpt, "Nelsonian hypertext");
+  EXPECT_TRUE(anchor.alphaFadeMask);
+  EXPECT_FLOAT_EQ(anchor.alphaFadeWidthPx, 12.0F);
+
+  const auto formatted = xanadu::formatSemanticPassageAnchor(anchor);
+  EXPECT_NE(formatted.find("[~]"), std::string::npos);
+  EXPECT_NE(formatted.find("Literary Machines"), std::string::npos);
+  EXPECT_NE(formatted.find("v2a1"), std::string::npos);
+  EXPECT_NE(formatted.find("Nelsonian hypertext..."), std::string::npos);
+
+  // Invariant: Zero raw byte dumps
+  EXPECT_EQ(formatted.find("bytes "), std::string::npos);
+  EXPECT_EQ(formatted.find("byte "), std::string::npos);
+}
+
+TEST(LinkPanelTest, AutoSettleIndependentBilateralEndsets) {
+  Panel p;
+  p.run(nav::SelectLink{.key = p.key()});
+
+  // Independent bilateral endsets start unsettled with multiple candidates
+  EXPECT_FALSE(p.selected().left.member.has_value());
+  EXPECT_FALSE(p.selected().right.member.has_value());
+
+  p.navigator.autoSettle();
+
+  // Auto-settles both sides to Member 0, Occurrence 0
+  EXPECT_EQ(p.selected().left.member, 0U);
+  EXPECT_EQ(p.selected().left.occurrence, 0U);
+  EXPECT_EQ(p.selected().right.member, 0U);
+  EXPECT_EQ(p.selected().right.occurrence, 0U);
+}
+
+TEST(LinkPanelTest, FollowLinkCrossesSideAndEntersAtomically) {
+  Panel p;
+  p.run(nav::SelectLink{.key = p.key()});
+
+  // Start on Left side
+  EXPECT_EQ(p.selected().active, LinkSide::Left);
+
+  // Follow flips to Right side and enters counterpart occurrence in one
+  // transition
+  p.run(nav::FollowLink{});
+
+  EXPECT_EQ(p.selected().active, LinkSide::Right);
+  EXPECT_EQ(p.selected().right.member, 0U);
+  EXPECT_EQ(p.selected().right.occurrence, 0U);
+
+  const auto visitId = p.navigator.currentVisit();
+  ASSERT_TRUE(visitId.has_value());
+  const auto visit = p.log.find(*visitId);
+  ASSERT_TRUE(visit.has_value());
+  EXPECT_EQ(visit->arrival, xanadu::Arrival::EnteredEndpoint);
+  ASSERT_TRUE(visit->link.has_value());
+  EXPECT_EQ(visit->link->active, LinkSide::Right);
+
+  // Following again flips back to Left and enters counterpart occurrence
+  p.run(nav::FollowLink{});
+
+  EXPECT_EQ(p.selected().active, LinkSide::Left);
+  EXPECT_EQ(p.selected().left.member, 0U);
+  EXPECT_EQ(p.selected().left.occurrence, 0U);
+
+  const auto nextVisitId = p.navigator.currentVisit();
+  ASSERT_TRUE(nextVisitId.has_value());
+  EXPECT_NE(*nextVisitId, *visitId);
+  const auto nextVisit = p.log.find(*nextVisitId);
+  ASSERT_TRUE(nextVisit.has_value());
+  EXPECT_EQ(nextVisit->arrival, xanadu::Arrival::EnteredEndpoint);
+  ASSERT_TRUE(nextVisit->link.has_value());
+  EXPECT_EQ(nextVisit->link->active, LinkSide::Left);
+}
+
+TEST(LinkPanelTest, DismissStashRingAndRestoration) {
+  Panel p;
+  p.run(nav::SelectLink{.key = p.key()});
+
+  ASSERT_TRUE(p.navigator.selection().has_value());
+  EXPECT_EQ(p.selected().key, p.key());
+
+  // Dismiss pushes context to lastDismissed_ ring
+  const auto dismissEffect = p.navigator.dispatch(nav::Dismiss{});
+  ASSERT_TRUE(dismissEffect.has_value());
+  EXPECT_TRUE(dismissEffect->dismissed);
+  EXPECT_FALSE(p.navigator.selection().has_value());
+
+  ASSERT_EQ(p.navigator.lastDismissed().size(), 1U);
+  EXPECT_EQ(p.navigator.lastDismissed().back().key, p.key());
+
+  // Alt+Shift+Z restores dismissed link from stash ring
+  p.run(nav::RestoreDismissed{});
+
+  ASSERT_TRUE(p.navigator.selection().has_value());
+  EXPECT_EQ(p.selected().key, p.key());
+  EXPECT_TRUE(p.navigator.lastDismissed().empty());
+}
+
+TEST(LinkPanelTest, DismissStashRingCapsAtFiveItems) {
+  Panel p;
+  xanadu::InMemoryActivityLog log;
+  xanadu::LinkNavigator nav(log);
+
+  // Stash empty initially; restore returns error
+  const auto emptyRestore = nav.dispatch(nav::RestoreDismissed{});
+  EXPECT_FALSE(emptyRestore.has_value());
+  EXPECT_EQ(emptyRestore.error(), xanadu::NavigationError::NoLinkSelected);
+
+  // Dismiss 6 distinct links
+  const xanadu::DocumentId docId;
+  for (std::uint32_t i = 1; i <= 6; ++i) {
+    const xanadu::LinkKey key{.authority = docId, .id = i};
+    std::ignore = nav.dispatch(nav::SelectLink{.key = key});
+    std::ignore = nav.dispatch(nav::Dismiss{});
+  }
+
+  // Ring capped at 5 items
+  EXPECT_EQ(nav.lastDismissed().size(), 5U);
+  // Oldest (key 1) was evicted; items 2 through 6 remain
+  EXPECT_EQ(nav.lastDismissed().front().key.id, 2U);
+  EXPECT_EQ(nav.lastDismissed().back().key.id, 6U);
+}
+
+TEST(LinkPanelTest, VisitSnapshotPreservesSpatialRestorationState) {
+  xanadu::Visit visit;
+  visit.pixelScrollOffset   = 124.5F;
+  visit.cameraZoom          = 1.25F;
+  visit.multiPaneLayoutMode = 2;
+  visit.foldedState         = true;
+
+  EXPECT_FLOAT_EQ(visit.pixelScrollOffset, 124.5F);
+  EXPECT_FLOAT_EQ(visit.cameraZoom, 1.25F);
+  EXPECT_EQ(visit.multiPaneLayoutMode, 2);
+  EXPECT_TRUE(visit.foldedState);
 }

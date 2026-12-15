@@ -9,6 +9,7 @@
 #include <cstring>
 #include <format>
 #include <iostream>
+#include <limits>
 #include <stdexcept>
 #include <string>
 #include <string_view>
@@ -32,6 +33,11 @@ constexpr GLint glyphAtlasUnit = 0;
 /// an integer colour buffer.
 constexpr GLsizeiptr pickingReadBytes = 4 * sizeof(GLuint);
 
+template <typename Map, typename Resource>
+auto findResource(Map &map, const Resource &resource) {
+  return resource.id ? map.find(*resource.id) : map.end();
+}
+
 GLenum bufferTarget(const BufferKind kind) {
   switch (kind) {
   case BufferKind::Vertex:
@@ -47,6 +53,19 @@ GLenum bufferTarget(const BufferKind kind) {
 }
 
 } // namespace
+
+std::uint32_t DeviceGL::allocateHandleId() {
+  if (!nextHandleId) {
+    throw std::overflow_error("DeviceGL: resource handle IDs exhausted");
+  }
+  const auto id = *nextHandleId;
+  if (id == std::numeric_limits<std::uint32_t>::max()) {
+    nextHandleId.reset();
+  } else {
+    ++*nextHandleId;
+  }
+  return id;
+}
 
 DeviceGL::DeviceGL(const Backend backend) : backendKind(backend) {
   if (Backend::OpenGL != backend && Backend::OpenGLES != backend) {
@@ -71,6 +90,9 @@ void DeviceGL::initialize(AutoSDLWindow &window) {
   }
 
   api.load();
+  if ((backendKind == Backend::OpenGL && !api.DepthRange) ||
+      (backendKind == Backend::OpenGLES && !api.DepthRangef))
+    throw std::runtime_error("Missing GL depth-range entry point");
   setupDebugOutput();
 
   std::cout << std::format(
@@ -276,6 +298,7 @@ void DeviceGL::resize(const int width, const int height) {
 
 BufferHandle DeviceGL::createBuffer(const BufferKind kind,
                                     const std::size_t bytes) {
+  const auto id = allocateHandleId();
   BufferRecord record{};
   record.target = bufferTarget(kind);
   record.bytes  = bytes;
@@ -285,13 +308,13 @@ BufferHandle DeviceGL::createBuffer(const BufferKind kind,
                  GL_DYNAMIC_DRAW);
   api.BindBuffer(record.target, 0);
 
-  const BufferHandle handle{nextHandleId++};
-  buffers.emplace(handle.id, record);
+  const BufferHandle handle{.id = id};
+  buffers.emplace(id, record);
   return handle;
 }
 
 void DeviceGL::destroyBuffer(const BufferHandle buffer) {
-  const auto it = buffers.find(buffer.id);
+  const auto it = findResource(buffers, buffer);
   if (buffers.end() == it) {
     return;
   }
@@ -301,7 +324,7 @@ void DeviceGL::destroyBuffer(const BufferHandle buffer) {
 
 void DeviceGL::updateBuffer(const BufferHandle buffer, const std::size_t offset,
                             const std::span<const std::byte> data) {
-  const auto it = buffers.find(buffer.id);
+  const auto it = findResource(buffers, buffer);
   if (buffers.end() == it) {
     throw std::invalid_argument("DeviceGL::updateBuffer: unknown buffer");
   }
@@ -318,7 +341,7 @@ void DeviceGL::copyBufferRange(const BufferHandle buffer,
                                const std::size_t srcOffset,
                                const std::size_t dstOffset,
                                const std::size_t bytes) {
-  const auto it = buffers.find(buffer.id);
+  const auto it = findResource(buffers, buffer);
   if (buffers.end() == it) {
     throw std::invalid_argument("DeviceGL::copyBufferRange: unknown buffer");
   }
@@ -348,7 +371,7 @@ void DeviceGL::copyBufferRange(const BufferHandle buffer,
 
 BufferHandle DeviceGL::resizeBuffer(const BufferHandle buffer,
                                     const std::size_t bytes) {
-  const auto it = buffers.find(buffer.id);
+  const auto it = findResource(buffers, buffer);
   if (buffers.end() == it) {
     throw std::invalid_argument("DeviceGL::resizeBuffer: unknown buffer");
   }
@@ -390,6 +413,7 @@ BufferHandle DeviceGL::resizeBuffer(const BufferHandle buffer,
 TextureHandle DeviceGL::createTextureArray(const int size, const int layers,
                                            const TextureFormat format,
                                            const int levels) {
+  const auto id        = allocateHandleId();
   GLint internalFormat = GL_R8;
   GLenum formatEnum    = GL_RED;
   std::size_t bpp      = 1;
@@ -435,13 +459,13 @@ TextureHandle DeviceGL::createTextureArray(const int size, const int layers,
   api.BindTexture(GL_TEXTURE_2D_ARRAY, 0);
   diagnostics.raiseIfError("creating texture array");
 
-  const TextureHandle handle{nextHandleId++};
-  textures.emplace(handle.id, record);
+  const TextureHandle handle{.id = id};
+  textures.emplace(id, record);
   return handle;
 }
 
 void DeviceGL::generateMipmaps(const TextureHandle texture) {
-  const auto it = textures.find(texture.id);
+  const auto it = findResource(textures, texture);
   if (textures.end() == it || 1 >= it->second.levels) {
     return;
   }
@@ -452,7 +476,7 @@ void DeviceGL::generateMipmaps(const TextureHandle texture) {
 }
 
 void DeviceGL::destroyTexture(const TextureHandle texture) {
-  const auto it = textures.find(texture.id);
+  const auto it = findResource(textures, texture);
   if (textures.end() == it) {
     return;
   }
@@ -467,7 +491,7 @@ void DeviceGL::updateTextureLayer(const TextureHandle texture, const int layer,
   if (0 == width || 0 == height) {
     return;
   }
-  const auto it = textures.find(texture.id);
+  const auto it = findResource(textures, texture);
   if (textures.end() == it) {
     throw std::invalid_argument(
         "DeviceGL::updateTextureLayer: unknown texture");
@@ -512,7 +536,7 @@ bool DeviceGL::renderIntoTextureLayer(
     const TextureHandle texture, const int layer,
     const gleditor::cpp26::function_ref<void(unsigned fbo, void *glContext)>
         fn) {
-  const auto it = textures.find(texture.id);
+  const auto it = findResource(textures, texture);
   if (textures.end() == it) {
     diagnostics.record(DiagnosticSeverity::Error,
                        "DeviceGL::renderIntoTextureLayer: unknown texture");
@@ -570,6 +594,7 @@ GLuint DeviceGL::compileStage(const GLenum stage, const std::string &source,
 }
 
 PipelineHandle DeviceGL::createPipeline(const PipelineDesc &desc) {
+  const auto id = allocateHandleId();
   const auto vertexSource =
       assembleShaderSource(backendKind, ShaderStage::Vertex, desc.vertexSource);
   const auto fragmentSource = assembleShaderSource(
@@ -606,12 +631,18 @@ PipelineHandle DeviceGL::createPipeline(const PipelineDesc &desc) {
   api.DeleteShader(vertexShader);
   api.DeleteShader(fragmentShader);
 
-  record.layout      = desc.layout;
-  record.depthTest   = desc.depthTest;
-  record.mvpLoc      = api.GetUniformLocation(record.program, "uMVP");
-  record.opacityLoc  = api.GetUniformLocation(record.program, "uOpacity");
-  record.identityLoc = api.GetUniformLocation(record.program, "uIdentity");
-  record.atlasLoc    = api.GetUniformLocation(record.program, "uGlyphAtlas");
+  record.layout        = desc.layout;
+  record.depthTest     = desc.depthTest;
+  record.writesPicking = desc.writesPicking;
+  record.mvpLoc        = api.GetUniformLocation(record.program, "uMVP");
+  record.opacityLoc    = api.GetUniformLocation(record.program, "uOpacity");
+  record.identityLoc   = api.GetUniformLocation(record.program, "uIdentity");
+  record.paperColourLoc =
+      api.GetUniformLocation(record.program, "uPaperColour");
+  record.inkColourLoc = api.GetUniformLocation(record.program, "uInkColour");
+  record.paletteEnabledLoc =
+      api.GetUniformLocation(record.program, "uPaletteEnabled");
+  record.atlasLoc = api.GetUniformLocation(record.program, "uGlyphAtlas");
 
   if (const GLuint blockIndex =
           api.GetUniformBlockIndex(record.program, "Highlights");
@@ -621,17 +652,37 @@ PipelineHandle DeviceGL::createPipeline(const PipelineDesc &desc) {
 
   api.GenVertexArrays(1, &record.vao);
 
-  const PipelineHandle handle{nextHandleId++};
-  pipelines.emplace(handle.id, record);
+  const PipelineHandle handle{.id = id};
+  pipelines.emplace(id, record);
   return handle;
 }
 
+RenderDevice *DeviceGL::setRegion(const std::optional<RegionId> region) {
+  RenderDevice::setRegion(region);
+  const auto &r = regionOf(region);
+  api.Viewport(r.viewLeft, r.viewBottom, r.viewWidth, r.viewHeight);
+  if (backendKind == Backend::OpenGL)
+    api.DepthRange(r.nearDepth, r.farDepth);
+  else
+    api.DepthRangef(r.nearDepth, r.farDepth);
+  if (region) {
+    api.Enable(GL_SCISSOR_TEST);
+    api.Scissor(r.clipLeft, r.clipBottom, r.clipWidth, r.clipHeight);
+  } else {
+    api.Disable(GL_SCISSOR_TEST);
+  }
+  return this;
+}
+
 bool DeviceGL::beginFrame() {
+  beginRegions(targetWidth, targetHeight);
+  setRegion(std::nullopt);
   api.BindFramebuffer(GL_FRAMEBUFFER, offscreenFbo);
   constexpr std::array<GLenum, 2> targets = {GL_COLOR_ATTACHMENT0,
                                              GL_COLOR_ATTACHMENT1};
   api.DrawBuffers(static_cast<GLsizei>(targets.size()), targets.data());
   api.Viewport(0, 0, targetWidth, targetHeight);
+  api.DepthMask(GL_TRUE);
   api.Clear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
   // The picking attachment is an integer target, which the fixed-point clear
   // does not touch.
@@ -641,6 +692,8 @@ bool DeviceGL::beginFrame() {
 }
 
 void DeviceGL::endFrame() {
+  setRegion(std::nullopt);
+  endRegions();
   // Debug output is synchronous, so anything the driver objected to during this
   // frame has already been recorded. Raise it here, from our own stack, rather
   // than from inside the driver callback where unwinding is undefined.
@@ -662,7 +715,7 @@ void DeviceGL::endFrame() {
 }
 
 void DeviceGL::bindPipeline(const PipelineHandle pipeline) {
-  const auto it = pipelines.find(pipeline.id);
+  const auto it = findResource(pipelines, pipeline);
   if (pipelines.end() == it) {
     throw std::invalid_argument("DeviceGL::bindPipeline: unknown pipeline");
   }
@@ -681,12 +734,16 @@ void DeviceGL::bindPipeline(const PipelineHandle pipeline) {
   // opacity one and blends to exactly what it would have written unblended.
   // The picking attachment is an integer target, and the spec says blending is
   // not applied to those, so this cannot disturb a tag.
+  const std::array<GLenum, 2> targets{GL_COLOR_ATTACHMENT0,
+                                      GL_COLOR_ATTACHMENT1};
+  api.DrawBuffers(it->second.writesPicking ? 2 : 1, targets.data());
+  api.DepthMask(it->second.writesPicking ? GL_TRUE : GL_FALSE);
   api.Enable(GL_BLEND);
   api.BlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
 }
 
 void DeviceGL::bindAtlasTexture(const TextureHandle texture) {
-  const auto it = textures.find(texture.id);
+  const auto it = findResource(textures, texture);
   if (textures.end() == it) {
     return;
   }
@@ -750,8 +807,8 @@ void DeviceGL::drawGlyphs(const DrawUniforms &uniforms,
   if (0 == instanceCount) {
     return;
   }
-  const auto pipelineIt = pipelines.find(boundPipeline.id);
-  const auto bufferIt   = buffers.find(vertices.id);
+  const auto pipelineIt = findResource(pipelines, boundPipeline);
+  const auto bufferIt   = findResource(buffers, vertices);
   if (pipelines.end() == pipelineIt || buffers.end() == bufferIt) {
     throw std::invalid_argument(
         "DeviceGL::drawGlyphs: unknown pipeline or buffer");
@@ -767,6 +824,12 @@ void DeviceGL::drawGlyphs(const DrawUniforms &uniforms,
   if (-1 != record.identityLoc) {
     api.Uniform1ui(record.identityLoc, uniforms.identity);
   }
+  if (-1 != record.paperColourLoc)
+    api.Uniform1ui(record.paperColourLoc, uniforms.paperColour);
+  if (-1 != record.inkColourLoc)
+    api.Uniform1ui(record.inkColourLoc, uniforms.inkColour);
+  if (-1 != record.paletteEnabledLoc)
+    api.Uniform1ui(record.paletteEnabledLoc, uniforms.paletteEnabled);
 
   // The draw starts partway into the vertex buffer. Baking that offset into
   // the attribute pointers works on OpenGL ES too, where the base-instance

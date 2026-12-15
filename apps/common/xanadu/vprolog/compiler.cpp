@@ -7,7 +7,9 @@
 #include <algorithm>
 #include <cctype>
 #include <functional>
+#include <stdexcept>
 
+#include "common/xanadu/vortex/logic_compile.hpp"
 #include "common/xanadu/vprolog/parser.hpp"
 
 namespace xanadu::vprolog {
@@ -84,12 +86,12 @@ Compiler::lowerTerm(const Term &term,
     return vlog_.makeTerm(comp->functor, loweredArgs);
   }
 
-  return zigzag::noCell;
+  throw std::invalid_argument("unsupported Prolog term");
 }
 
-zigzag::CellRef Compiler::compileClause(const Clause &clause) {
+std::optional<zigzag::CellRef> Compiler::compileClause(const Clause &clause) {
   if (clause.isDirective || clause.isQuery) {
-    return zigzag::noCell;
+    return std::nullopt;
   }
 
   std::string functor;
@@ -102,7 +104,17 @@ zigzag::CellRef Compiler::compileClause(const Clause &clause) {
     functor = atom->name;
     arity   = 0;
   } else {
-    return zigzag::noCell;
+    return std::nullopt;
+  }
+
+  // A clause for a lowered builtin would never be consulted (the builtin is
+  // emitted first), so accepting it silently is a lie; '$'-prefixed names are
+  // the compiler's own internal predicates.
+  const zigzag::vortex::logic::PredicateKey key{functor, arity};
+  if (zigzag::vortex::logic::isControlBuiltin(key) ||
+      functor.starts_with('$')) {
+    throw zigzag::vortex::logic::LogicRefusal("cannot redefine builtin " +
+                                              key.display());
   }
 
   zigzag::CellRef predCell = getOrCreatePredicate(functor, arity);
@@ -230,16 +242,10 @@ CompiledQuery Compiler::compileQuery(std::string_view queryString) {
 
 std::vector<zigzag::vortex::LogicSolution>
 Compiler::solve(const CompiledQuery &query, std::size_t maxSolutions) {
-  if (query.goals.empty()) {
-    return {};
-  }
   return stdlib_.solveQuery(query.goals, customPredicates(), maxSolutions);
 }
 
 bool Compiler::solveOnce(const CompiledQuery &query) {
-  if (query.goals.empty()) {
-    return false;
-  }
   return stdlib_.solveOnce(query.goals, customPredicates());
 }
 

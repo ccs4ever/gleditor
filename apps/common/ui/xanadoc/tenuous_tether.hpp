@@ -9,8 +9,8 @@
  * (clamped quadratic NURBS arc with alpha ~ 0.25), preventing visual
  * disorientation and maintaining Nelsonian deep provenance.
  */
-#ifndef XUDU_TENUOUS_TETHER_HPP
-#define XUDU_TENUOUS_TETHER_HPP
+#ifndef XANADU_TENUOUS_TETHER_HPP
+#define XANADU_TENUOUS_TETHER_HPP
 
 #include <cstddef>
 #include <cstdint>
@@ -41,7 +41,6 @@ struct FlyingTetherAnchor {
     std::size_t targetId;
   };
   LinkTargetKind targetKind{LinkTargetKind::Document};
-  zigzag::CellRef cellRef{zigzag::noCell};
 
   glm::vec3 originPos{
       0.0F}; ///< Resting home coordinate in background (Z ~ -40)
@@ -143,4 +142,4 @@ private:
 
 } // namespace xanadu
 
-#endif // XUDU_TENUOUS_TETHER_HPP
+#endif // XANADU_TENUOUS_TETHER_HPP
