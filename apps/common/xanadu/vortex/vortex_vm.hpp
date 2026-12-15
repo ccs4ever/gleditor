@@ -890,7 +890,15 @@ private:
   std::uint64_t nextChoiceId_{1};
   FrameLimits frameLimits_;
   bool relationProviderActive_{false};
-  std::unordered_map<std::string, RelationProvider> relationProviders_;
+  // The function behind a struct rather than as the map's value type
+  // itself: libc++ otherwise brings std::expected's comparison operators
+  // into every comparison of the map's iterators, through argument-dependent
+  // lookup on the function's result type, and then rejects the comparison
+  // as depending on itself.
+  struct RegisteredRelation {
+    RelationProvider provider;
+  };
+  std::unordered_map<std::string, RegisteredRelation> relationProviders_;
   LogicalClosureLimits closureLimits_;
   std::size_t closureValuesCreated_{};
   std::size_t closureEnvironmentCellsCreated_{};

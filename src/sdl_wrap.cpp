@@ -66,13 +66,12 @@ AutoSDLGL::~AutoSDLGL() {
   }
 }
 
-AutoSDLSurface::AutoSDLSurface(const char *fileName)
-    : surface(IMG_Load(fileName)) {
+AutoSDLSurface::AutoSDLSurface(const char *fileName) {
   // The window icon is decoration. Failing to load it must not stop the editor
   // from starting -- which it used to, both when SDL_image was unavailable and
   // whenever the program was run from a directory that does not hold the file.
 #ifdef GLEDITOR_HAVE_SDL_IMAGE
-
+  surface = IMG_Load(fileName);
   if (nullptr == surface) {
     std::cerr << "could not load window icon " << fileName << ": "
               << SDL_GetError() << "\n";

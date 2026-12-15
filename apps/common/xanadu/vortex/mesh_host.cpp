@@ -162,11 +162,6 @@ makeSwarmHostTransport(std::shared_ptr<MeshSwarmTransport> transport) {
     throw std::invalid_argument("mesh host: missing swarm transport");
   return std::make_shared<SwarmHostTransport>(std::move(transport));
 }
-struct MeshHost::Dispatch {
-  ImmutableJob job;
-  std::vector<CapabilityGrant> grants;
-  bool announce{};
-};
 struct MeshHost::Client {
   struct Lease {
     FrontierTaskState state{FrontierTaskState::Ready};

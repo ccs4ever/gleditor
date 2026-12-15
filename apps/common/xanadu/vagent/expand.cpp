@@ -238,7 +238,7 @@ private:
   // resolution's named refusal, not a mark.
   void detectTemplate(const Decl &decl) {
     if (decl.kind != DeclKind::Method || decl.parameters.empty()) return;
-    const auto scan = [&](this auto &&scan, const Expr &node) -> void {
+    const auto scan = [&](const auto &scan, const Expr &node) -> void {
       if (node.kind == ExprKind::Splice && !node.children.empty()) {
         const Expr &operand = *node.children.front();
         if (operand.kind == ExprKind::Identifier && operand.stamp &&
@@ -251,18 +251,18 @@ private:
           markTemplate(&decl, {});
       }
       for (const auto &child : node.children)
-        if (child) scan(*child);
+        if (child) scan(scan, *child);
       for (const ExprPtr *meta : {&node.scope, &node.recipients, &node.deadline,
                                   &node.guard, &node.recovery})
-        if (*meta) scan(**meta);
+        if (*meta) scan(scan, **meta);
     };
     for (const ExprPtr *slot : {&decl.initializer, &decl.body, &decl.guard,
                                 &decl.trigger, &decl.deadline})
-      if (*slot) scan(**slot);
+      if (*slot) scan(scan, **slot);
     for (const auto &contract : decl.contracts)
-      if (contract.condition) scan(*contract.condition);
+      if (contract.condition) scan(scan, *contract.condition);
     for (const auto &clause : decl.goalClauses)
-      if (clause.condition) scan(*clause.condition);
+      if (clause.condition) scan(scan, *clause.condition);
   }
 
   void walkExpr(ExprPtr &slot, Site &site) {
@@ -447,7 +447,7 @@ private:
       // resolve — an outside binding.
       return node.stamp->scope <= meta.scopeWatermark;
     };
-    const auto visit = [&](this auto &&visit, Expr &node) -> void {
+    const auto visit = [&](const auto &visit, Expr &node) -> void {
       switch (node.kind) {
       case ExprKind::Code:
         return; // nested bodies capture under their own watermark
@@ -501,12 +501,12 @@ private:
         break;
       }
       for (auto &child : node.children)
-        if (child) visit(*child);
+        if (child) visit(visit, *child);
       for (ExprPtr *meta2 : {&node.scope, &node.recipients, &node.deadline,
                              &node.guard, &node.recovery})
-        if (*meta2) visit(**meta2);
+        if (*meta2) visit(visit, **meta2);
     };
-    visit(body);
+    visit(visit, body);
   }
 
   // §5.6's classification, recomputed after expansion consumed whatever
@@ -519,7 +519,7 @@ private:
   void reclassify(Expr &root, FragmentRecord &record,
                   const FragmentMeta &meta) {
     bool closed      = true;
-    const auto visit = [&](this auto &&visit, const Expr &node) -> void {
+    const auto visit = [&](const auto &visit, const Expr &node) -> void {
       if (node.kind == ExprKind::Code) return;
       if ((node.kind == ExprKind::Identifier ||
            node.kind == ExprKind::LogicVariable) &&
@@ -533,12 +533,12 @@ private:
         // already fired for frame-bound ones.
       }
       for (const auto &child : node.children)
-        if (child) visit(*child);
+        if (child) visit(visit, *child);
       for (const ExprPtr *meta : {&node.scope, &node.recipients, &node.deadline,
                                   &node.guard, &node.recovery})
-        if (*meta) visit(**meta);
+        if (*meta) visit(visit, **meta);
     };
-    visit(root);
+    visit(visit, root);
     record.closed = closed && !meta.outerParamRefs;
   }
 
@@ -985,7 +985,7 @@ private:
   // body keeps the alias, where the enclosing record's env resolves it
   // by name.
   void renameCaptures(Expr &node) {
-    const auto visit = [&](this auto &&visit, Expr &node2) -> void {
+    const auto visit = [&](const auto &visit, Expr &node2) -> void {
       if (node2.kind == ExprKind::Code) return;
       if ((node2.kind == ExprKind::Identifier ||
            node2.kind == ExprKind::LogicVariable) &&
@@ -1005,13 +1005,13 @@ private:
         return;
       }
       for (auto &child : node2.children)
-        if (child) visit(*child);
+        if (child) visit(visit, *child);
       for (const ExprPtr *meta :
            {&node2.scope, &node2.recipients, &node2.deadline, &node2.guard,
             &node2.recovery})
-        if (*meta) visit(**meta);
+        if (*meta) visit(visit, **meta);
     };
-    visit(node);
+    visit(visit, node);
   }
 
   // Per-clone binding-identity freshening: a substituted body carries
@@ -1024,7 +1024,7 @@ private:
   void remapScopes(Expr &node, std::uint64_t watermark,
                    std::optional<std::uint64_t> exempt) {
     std::map<std::uint64_t, std::uint64_t> remap;
-    const auto visit = [&](this auto &&visit, Expr &node2) -> void {
+    const auto visit = [&](const auto &visit, Expr &node2) -> void {
       if (node2.stamp && node2.stamp->scope > watermark &&
           node2.stamp->scope != exempt) {
         auto &fresh = remap[node2.stamp->scope];
@@ -1032,12 +1032,12 @@ private:
         node2.stamp->scope = fresh;
       }
       for (auto &child : node2.children)
-        if (child) visit(*child);
+        if (child) visit(visit, *child);
       for (ExprPtr *meta : {&node2.scope, &node2.recipients, &node2.deadline,
                             &node2.guard, &node2.recovery})
-        if (*meta) visit(**meta);
+        if (*meta) visit(visit, **meta);
     };
-    visit(node);
+    visit(visit, node);
   }
 
   // Identifier uses inside an instantiated body: an enclosing template
@@ -1097,7 +1097,7 @@ private:
                         "templates exist only at expansion time",
                         decl->loc},
              chain);
-    const auto scan = [&](this auto &&scan, const Expr &node) -> void {
+    const auto scan = [&](const auto &scan, const Expr &node) -> void {
       std::string_view barred;
       switch (node.kind) {
       case ExprKind::Return:
@@ -1125,18 +1125,18 @@ private:
         return;
       }
       for (const auto &child : node.children)
-        if (child) scan(*child);
+        if (child) scan(scan, *child);
       for (const ExprPtr *meta : {&node.scope, &node.recipients, &node.deadline,
                                   &node.guard, &node.recovery})
-        if (*meta) scan(**meta);
+        if (*meta) scan(scan, **meta);
     };
     for (const ExprPtr *slot : {&decl->initializer, &decl->body, &decl->guard,
                                 &decl->trigger, &decl->deadline})
-      if (*slot) scan(**slot);
+      if (*slot) scan(scan, **slot);
     for (const auto &contract : decl->contracts)
-      if (contract.condition) scan(*contract.condition);
+      if (contract.condition) scan(scan, *contract.condition);
     for (const auto &clause : decl->goalClauses)
-      if (clause.condition) scan(*clause.condition);
+      if (clause.condition) scan(scan, *clause.condition);
   }
 
   void callOrTemplate(ExprPtr &slot, Site &site) {
@@ -1259,7 +1259,7 @@ private:
     // re-resolves; cap$N aliases of the parameters inside nested literal
     // bodies resolve through the same channel.
     if (s_d) {
-      const auto repoint = [&](this auto &&repoint, ExprPtr &slotRef) {
+      const auto repoint = [&](const auto &repoint, ExprPtr &slotRef) {
         Expr &node2 = *slotRef;
         if (node2.kind == ExprKind::Identifier && node2.stamp &&
             node2.stamp->ordinal && node2.stamp->scope == *s_d &&
@@ -1280,34 +1280,34 @@ private:
         }
         for (auto &child : node2.children) {
           if (!child) continue;
-          repoint(child);
+          repoint(repoint, child);
           parentSlot_[child.get()] = &child;
         }
         for (ExprPtr *meta : {&node2.scope, &node2.recipients, &node2.deadline,
                               &node2.guard, &node2.recovery})
           if (*meta) {
-            repoint(*meta);
+            repoint(repoint, *meta);
             parentSlot_[meta->get()] = meta;
           }
       };
-      repoint(cloned);
+      repoint(repoint, cloned);
       // Every scope minted inside the def's env is per-site — internal
       // bindings get fresh ids; owner-scope and program-scope bindings
       // keep theirs.
       std::map<std::uint64_t, std::uint64_t> remap;
-      const auto freshen = [&](this auto &&freshen, Expr &node2) -> void {
+      const auto freshen = [&](const auto &freshen, Expr &node2) -> void {
         if (node2.stamp && node2.stamp->scope >= *s_d) {
           auto &fresh = remap[node2.stamp->scope];
           if (!fresh) fresh = ++seeds_.nextScope;
           node2.stamp->scope = fresh;
         }
         for (auto &child : node2.children)
-          if (child) freshen(*child);
+          if (child) freshen(freshen, *child);
         for (ExprPtr *meta : {&node2.scope, &node2.recipients, &node2.deadline,
                               &node2.guard, &node2.recovery})
-          if (*meta) freshen(**meta);
+          if (*meta) freshen(freshen, **meta);
       };
-      freshen(*cloned);
+      freshen(freshen, *cloned);
     }
     Site sub;
     sub.owner = site.owner;
@@ -1397,7 +1397,7 @@ private:
   void sweepDeadLets() {
     for (;;) {
       std::set<std::pair<std::uint64_t, std::string>> refs;
-      const auto collectDecl = [&](this auto &&collectDecl,
+      const auto collectDecl = [&](const auto &collectDecl,
                                    const Decl &decl) -> void {
         for (const ExprPtr *slot : {&decl.initializer, &decl.body, &decl.guard,
                                     &decl.trigger, &decl.deadline})
@@ -1406,9 +1406,11 @@ private:
           if (contract.condition) collectRefs(*contract.condition, refs);
         for (const auto &clause : decl.goalClauses)
           if (clause.condition) collectRefs(*clause.condition, refs);
-        for (const auto &member : decl.members) collectDecl(member);
+        for (const auto &member : decl.members)
+          collectDecl(collectDecl, member);
       };
-      for (const auto &decl : program_.declarations) collectDecl(decl);
+      for (const auto &decl : program_.declarations)
+        collectDecl(collectDecl, decl);
       for (const auto &[key, record] : fragments_)
         if (record.body.body) collectRefs(*record.body.body, refs);
       std::vector<std::pair<std::pair<std::uint64_t, std::string>, Expr *>>
@@ -1452,20 +1454,20 @@ private:
   // sibling Decls and every nested Expr address stable (a vector move
   // steals the members buffer, so member-of-member addresses survive).
   void removeTemplates() {
-    const auto sweep = [&](this auto &&sweep, Decl &decl) -> void {
+    const auto sweep = [&](const auto &sweep, Decl &decl) -> void {
       std::vector<std::size_t> doomed;
       for (std::size_t i = 0; i < decl.members.size(); ++i)
         if (templates_.contains(&decl.members[i])) doomed.push_back(i);
       for (auto it = doomed.rbegin(); it != doomed.rend(); ++it)
         decl.members.erase(decl.members.begin() + static_cast<long>(*it));
-      for (auto &member : decl.members) sweep(member);
+      for (auto &member : decl.members) sweep(sweep, member);
     };
-    for (auto &decl : program_.declarations) sweep(decl);
+    for (auto &decl : program_.declarations) sweep(sweep, decl);
   }
 
   void residualScan() {
     std::set<const Expr *> seen;
-    const auto scanDecl = [&](this auto &&scanDecl, const Decl &decl) -> void {
+    const auto scanDecl = [&](const auto &scanDecl, const Decl &decl) -> void {
       for (const ExprPtr *slot : {&decl.initializer, &decl.body, &decl.guard,
                                   &decl.trigger, &decl.deadline})
         if (*slot) residualExpr(**slot, {}, seen);
@@ -1473,9 +1475,9 @@ private:
         if (contract.condition) residualExpr(*contract.condition, {}, seen);
       for (const auto &clause : decl.goalClauses)
         if (clause.condition) residualExpr(*clause.condition, {}, seen);
-      for (const auto &member : decl.members) scanDecl(member);
+      for (const auto &member : decl.members) scanDecl(scanDecl, member);
     };
-    for (const auto &decl : program_.declarations) scanDecl(decl);
+    for (const auto &decl : program_.declarations) scanDecl(scanDecl, decl);
   }
 
   // `run`/`reify` under `std:meta` are the evaluated positions that DO

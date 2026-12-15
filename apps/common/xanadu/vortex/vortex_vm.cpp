@@ -823,8 +823,8 @@ ExecutionResult VortexVM::executeProbeLink(const CellRef opcode,
 VortexVM *VortexVM::setRelationProvider(std::string relation,
                                         RelationProvider provider) {
   if (provider)
-    relationProviders_.insert_or_assign(std::move(relation),
-                                        std::move(provider));
+    relationProviders_.insert_or_assign(
+        std::move(relation), RegisteredRelation{std::move(provider)});
   else
     relationProviders_.erase(relation);
   return this;
@@ -893,7 +893,7 @@ ExecutionResult VortexVM::executeRelationNext(const CellRef opcode) {
                   *relationName + "'");
     // A copy: the provider may legitimately replace itself, which would
     // destroy the function this call is running inside.
-    const RelationProvider provider = registered->second;
+    const RelationProvider provider = registered->second.provider;
 
     std::vector<CellRef> arguments;
     arguments.reserve(arity);
