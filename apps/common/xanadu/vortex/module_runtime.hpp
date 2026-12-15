@@ -34,4 +34,14 @@ namespace zigzag::vortex::abi {
 [[nodiscard]] Result<CellRef> symbolEntry(const Context &context,
                                           SymbolHandle symbol) noexcept;
 
+/// What a SymbolHandle names, for a producer-side reader: the module cell of
+/// its generation, its key, and the entry cell its export runs from.
+struct SymbolSource {
+  CellRef module{noCell};
+  ExportKey key;
+  CellRef entry{noCell};
+};
+[[nodiscard]] Result<SymbolSource> symbolSource(const Context &context,
+                                                SymbolHandle symbol) noexcept;
+
 } // namespace zigzag::vortex::abi
