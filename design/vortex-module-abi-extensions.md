@@ -6,14 +6,14 @@ Version: **revision 2**, 2026-12-14 (revision 1 plus the consumer card OAF-40 an
 templates are specified in [`vortex-vql-scalar-extraction.md`](vortex-vql-scalar-extraction.md) (the
 extraction document) and are summarized here only where this round changes them.
 
-Status: design only. This round changes no source, format, fixture, build, or test. Every register
-entry below (`PR-25` to `PR-30`, and `PR-31` and `PR-32` added by revision 2) is **pending owner
-approval**, except where a row says the owner approved it; the author of this document cannot
-approve them. No extension is implemented until the owner approves its entries, and each card keeps
-the status "designed, pending owner approval of PR-n" until then. No claim in this document was
-executed: the round had no build slot. A claim about the code was checked by reading it, with the
-file and line given; a claim about behavior that only a run can settle is marked "argued, not run"
-and has a test in the card that settles it.
+Status: the design round changed no source, format, fixture, build, or test, and no claim in the
+design text was executed: the round had no build slot. A claim about the code was checked by reading
+it, with the file and line given; a claim about behavior that only a run can settle is marked
+"argued, not run" and has a test in the card that settles it. On 2026-12-14 the owner approved every
+register entry below (`PR-25` to `PR-30`, PR-30 being the optional wire change) and accepted E-Q1,
+the foundation card. **OAF-34 has landed** (§3.7), and §3 now describes the code and not the design;
+the other cards stay "designed" until each lands, in the order of §12.1, one opcode-row card at a
+time. Revision 2 (the consumer card OAF-40) adds `PR-31` and `PR-32`, which are pending the owner.
 
 A section number written `§n` names this document. A section of the core document is written
 `core §n`, and of the extraction document `extraction §n`. Register entries (`PR-n`), cards
@@ -70,18 +70,21 @@ because it lies outside the module ABI. None was fixed in source: this round wri
    when the ABI major is equal and the minor is at least `abi-min`. The descriptor reader decodes
    both rows into `ModuleInfo::abi` (`V/module_descriptor.cpp:305-312`), and nothing compares them:
    the only other reader of that member is a test (`tests/xuzz/module_descriptor_test.cpp:237`). A
-   module that writes `abi-major` 9 loads. Assigned to OAF-34. Because every module writes `abi-min`
-   from the runtime's current minor (`V/module_descriptor.cpp:945-948,1152-1155`) and the digest
-   commits to it (`V/module_identity.cpp:345-346`), raising `kAbiVersion.minor`
-   (`V/module_abi.hpp:50`) for an appended enumerator would change the `ModuleId` of every module
-   built afterwards. §3.3 therefore does not raise it: an extension id is the version gate, and no
-   extension in this round appends to a core enumerator without one.
+   module that writes `abi-major` 9 loads. **Fixed by OAF-34** (§3.7), at `verifyAndLink` and
+   `instantiate`; `finish` writes the ABI rows itself from `kAbiVersion`, so it has nothing to
+   compare. Because every module writes `abi-min` from the runtime's current minor
+   (`V/module_descriptor.cpp:945-948,1152-1155`) and the digest commits to it
+   (`V/module_identity.cpp:345-346`), raising `kAbiVersion.minor` (`V/module_abi.hpp:50`) for an
+   appended enumerator would change the `ModuleId` of every module built afterwards. §3.3 therefore
+   does not raise it: an extension id is the version gate, and no extension in this round appends to
+   a core enumerator without one.
 1. **"Refused by name" (core §17) does not hold once an extension appends an enumerator.**
    `verifyAndLink` decodes the whole module with `readModuleInfo` (`V/module_runtime.cpp:3939`)
    before it reads the extension list (`:3946-3951`), and the decoder range-checks every enumerator
    (`V/module_descriptor.cpp:424-468`). A module that uses `SymbolKind` 10 and requires its
    extension is `Malformed{MalformedDescriptor}` on a runtime without the extension, not
-   `Unsupported` with an `ExtensionDetail`. Assigned to OAF-34 (read the extension records first).
+   `Unsupported` with an `ExtensionDetail`. **Fixed by OAF-34**: `verifyAndLink` and `instantiate`
+   read the ABI and extension records (`readModuleGate`) before `readModuleInfo`.
 1. **A module-level payload block has no producer.** Core §6.2 and §6.4 describe `+d.module.payload`
    on `M`, and the closure walk takes that chain as a root (`V/module_identity.cpp:420-426`). But
    `ModuleBuilder` offers only `Export::payloads` (`V/module_builder.hpp:88-102`), the writer's
@@ -89,7 +92,7 @@ because it lies outside the module ABI. None was fixed in source: this round wri
    payloads only per export (`:539`). Three extensions here (`ext.capabilities`, `ext.targets`, and
    the optional provenance record of `ext.compile-time`) need a module-level block. Assigned to
    OAF-34 (`ModuleBuilder::addPayload`, `ModuleInfo::payloads`); both files are `module_*` new code,
-   so no register entry.
+   so no register entry. **Fixed by OAF-34.**
 1. **The `ext.*` table of core §17 names the wrong files for four extensions.** It lists
    `V/mesh_actor.*` for `ext.capabilities`, `Z/arena_manifold.*` for `ext.linked-calls`, and
    `Z/arena_manifold.*` and `Z/vlog.*` for `ext.logic-update`, and a `CallMode::Tail` for
@@ -147,57 +150,103 @@ First consumer: every other card in this document. Its own verification runs on 
 
 ### 3.2 ABI surface
 
+As landed. `ext.*` ids are plain strings; the registry and the checks are in the new files
+`V/module_extensions.{hpp,cpp}` (producer-internal, because they name `CellRef`).
+
 ```cpp
-// module_abi.hpp (new code): the registry of implemented extensions.
+// module_abi.hpp: the registry of implemented extensions.
 class Runtime {
 public:
-  // Marks @p id as implemented. Like registerPayloadSchema (module_abi.hpp:895), it is called before
-  // any context is created; an extension card's installer calls it, and nothing else does.
+  // Marks @p id as implemented. Like registerPayloadSchema, it is called before any context is
+  // created; an extension card's installer calls it, and nothing else does. std::invalid_argument
+  // for an empty id, which no module record names.
   Runtime *enableExtension(std::string id);
   [[nodiscard]] bool hasExtension(std::string_view id) const noexcept;
 };
 
-// A module-level payload block: producer and consumer halves (module_builder.hpp, module_abi.hpp).
+// A module-level payload block: producer and consumer halves.
 class ModuleBuilder { Result<void> addPayload(const PayloadBlock &); /* ...existing... */ };
 struct ModuleInfo { /* ...existing... */ std::vector<PayloadInfo> payloads; };  // appended
 
 // FaultDetail gains one alternative, so an ABI refusal is typed and not text:
-struct AbiDetail { AbiVersion required; AbiVersion have; };   // Unsupported: the module's range
+struct AbiDetail { AbiVersion required; AbiVersion have; };  // Unsupported: the module's range, ours
 ```
 
+```cpp
+// module_extensions.hpp (new): the registry and the checks, free functions over plain data.
+class ExtensionRegistry { void enable(std::string); bool has(std::string_view) const; };  // locked
+Fault unsupportedExtension(std::string id, const std::string &message);
+std::optional<Fault> checkAbiRange(const AbiVersion &module, const std::string &path,
+                                   const AbiVersion &have = kAbiVersion);
+std::optional<Fault> checkExtensions(std::span<const ExtensionRequirement>, const std::string &path,
+                                     const ExtensionRegistry &);
+struct OpRow { CellRef op; std::optional<std::int64_t> ordinal; };
+using RowLookup = std::function<const OpcodeInfo *(std::int64_t)>;   // the table, or a test's rows
+std::optional<Fault> checkOpcodeRows(std::span<const OpRow>, const std::string &path,
+                                     std::span<const ExtensionRequirement>,
+                                     std::span<const ServiceRequirement>,
+                                     const RowLookup & = tableRow);
+// module_descriptor.hpp: the two records a runtime must read first.
+struct ModuleGate { AbiVersion abi; std::vector<ExtensionRequirement> extensions; };
+Result<ModuleGate> readModuleGate(const VortexVM &, const ModuleDimensions &, CellRef module);
+```
+
+The registry is a member of `Runtime::Shared` (`V/module_runtime.cpp`), so every context of a
+runtime sees it, including one created before an id was enabled. A later card that needs "is
+extension X on" at `instantiate` calls `impl.shared->extensions.has(id)` and refuses with
+`unsupportedExtension`; that is the hook OAF-35 uses for `ext.sandbox` (§4.2).
+
 The opcode table (PR-25, `V/opcode_table.hpp`) gains two fields on `OpcodeInfo`, both
-`std::string_view` and empty by default:
+`std::string_view` and empty by default, appended after `captureRefusal`:
 
 ```cpp
 std::string_view extension;       // "ext.tail-call": a module holding this row must require it
 std::string_view requiresService; // "vql.contract-executor": a service the row reaches when it runs
 ```
 
-No row sets either in OAF-34. A `static_assert` over the table says a row whose `extension` is
-non-empty has an ordinal at or past the count when OAF-34 landed (111 rows today, ordinals 0 to 110,
-`V/opcode_table.hpp:1487`), so an extension row can only be appended. OAF-35 sets `requiresService`
-on the two `Family::Contract` rows (`V/opcode_table.hpp:875,885`); the rows of the other cards set
-`extension`.
+No row sets either in OAF-34. `kFirstExtensionOrdinal` is 111, the count when OAF-34 landed
+(ordinals 0 to 110), and a `static_assert` over `opcodeTable` (the constexpr function
+`extensionRowsAreAppended`, which a test also runs over a synthetic table that breaks the rule) says
+no row below it names an extension, so an extension row can only be appended. A second
+`static_assert` says the table never shrinks below 111. OAF-35 sets `requiresService` on the two
+`Family::Contract` rows (`V/opcode_table.hpp:875,885`); the rows of the other cards set `extension`.
 
 Behavior, all in new code:
 
-- **Acceptance of a required extension.** The two sites that refuse every required extension today
-  with "core has none" (`V/module_runtime.cpp:3733-3738` in `finish`, `:3946-3951` in
-  `verifyAndLink`) refuse only an extension the runtime has not enabled. An optional extension a
-  runtime lacks stays ignored (core §7.11). The refusal keeps its form: `Unsupported` with an
-  `ExtensionDetail`.
-- **Extension records first.** `verifyAndLink` reads the module's extension chain, and checks it,
-  before it calls `readModuleInfo` (finding 2), so a module that uses an extension's enumerator is
-  refused by the extension's name on a runtime without it.
-- **The ABI range.** `finish` and `verifyAndLink` compare `abi` with `kAbiVersion`: a different
-  major, or an `abi-min` above the runtime's minor, is `Unsupported` with an `AbiDetail`.
-- **Opcode rows against the module.** Where the two sites check that each op of the enumeration is
-  an opcode of the table (`V/module_runtime.cpp:3766-3773` and `:3978-3985`), they also check each
-  row's `extension` and `requiresService`. A row with an `extension` the module does not list as
-  required is `Malformed{MalformedDescriptor}` naming the op, the row, and the extension. A row with
-  a `requiresService` the module does not list as a required service is the same refusal. A module
-  that lists an extension it uses no row of is fine (an extension may also be a payload or an
-  enumerator).
+- **Acceptance of a required extension.** The sites that refused every required extension with "core
+  has none" refuse only an extension the runtime has not enabled, by `checkExtensions`: `finish`
+  (from the builder's list, before any cell is written), `verifyAndLink`, and `instantiate`. An
+  optional extension a runtime lacks stays ignored (core §7.11). The refusal keeps its form:
+  `Unsupported` with an `ExtensionDetail`. `instantiate` is a third site that the first design did
+  not name: a module in a `ContextBase` (a store mounted as a base) reaches a context with no
+  `finish` or `verifyAndLink`, and the service records are already checked there, so an extension
+  gate that skipped it would have a bypass.
+- **Records first.** `verifyAndLink` and `instantiate` call `readModuleGate` and check it before
+  `readModuleInfo` (finding 2), so a module that uses an extension's enumerator is refused by the
+  extension's name on a runtime without it. In `verifyAndLink` the package's cells are already
+  imported into the arena at that point (the closure and its id are verified there first), as they
+  are for every later refusal such as a missing dependency; the refusal publishes nothing.
+- **The ABI range.** `verifyAndLink` and `instantiate` compare `abi` with `kAbiVersion` after the
+  gate read and before the extension list: a different major, or an `abi-min` above the runtime's
+  minor, is `Unsupported` with an `AbiDetail`. A negative or oversized `abi` row is
+  `Malformed{MalformedDescriptor}`, not a range. `finish` does not compare: its builder writes the
+  ABI rows from `kAbiVersion` itself, so the check would be dead code there (the first design listed
+  `finish`).
+- **Opcode rows against the module.** Where `finish` and `verifyAndLink` check that each op of the
+  enumeration is an opcode of the table, `checkOpcodeRows` also checks each row's `extension` and
+  `requiresService`. A row with an `extension` the module does not list as **required** is
+  `Malformed{MalformedDescriptor}` naming the op, the row, and the extension; a row with a
+  `requiresService` the module does not list as a required service is the same refusal. A module
+  that lists an extension or service it holds no row of is fine (an extension may also be a payload
+  or an enumerator). `instantiate` does not run this check: a base-resident module's ops are the
+  host's own, and OAF-35's profile check covers that site.
+- **The module-level payload block.** `addPayload` refuses an empty namespace, a root outside the
+  source arena, and a second block of one namespace (`Malformed{MalformedDescriptor}`), and writes
+  the blocks in order of namespace, so the id does not depend on the order they were added in. The
+  reader and `ModuleInfo::payloads` share one routine with the per-export blocks. A **required**
+  module-level block whose namespace has no registered schema, or a lower version, is refused
+  `Unsupported` with that namespace at `finish` and at `verifyAndLink`, as the export-level blocks
+  are at `finish`.
 
 ### 3.3 Format and version impact
 
@@ -220,12 +269,21 @@ None persisted. `kModuleManifestFormat` stays 1 (`V/module_abi.hpp:53`), the ops
 
 ### 3.4 Interaction with landed code
 
-`Runtime::Shared` (`V/module_runtime.cpp:333-348`) holds the payload schemas under a mutex and is
-where the enabled-extension set lives. `Runtime::registerPayloadSchema` (`:4120-4125`) is the
-pattern. The VAgent table builder iterates the opcode table (`X/vagent/meta.cpp:123-158`); the two
-new fields are read by nobody there. `tests/xuzz/opcode_tables_agree_test.cpp` and
+`Runtime::Shared` (`V/module_runtime.cpp`) holds the payload schemas under a mutex and the
+`ExtensionRegistry`, which has its own lock. `Runtime::registerPayloadSchema` is the pattern for
+`enableExtension`. The VAgent table builder iterates the opcode table (`X/vagent/meta.cpp:123-158`);
+the two new fields are read by nobody there. `tests/xuzz/opcode_tables_agree_test.cpp` and
 `tests/xuzz/vortex_mask_probe_wiring_test.cpp:82` (which uses `opcodeCount`) are the tests a new row
-touches; OAF-34 adds no row.
+touches; OAF-34 adds no row. `Runtime::Shared::unknownRequiredPayload` is the one routine for the
+required-schema check at `finish` and `verifyAndLink`.
+
+**Found while landing, not fixed.** `verifyAndLink` never checked the *export-level* required
+payload blocks against the registered schemas (`finish` does, and the comment at the site says it
+runs "what finish checks"). A package whose export carries a required block of an unregistered
+namespace therefore links. The card's rule is that nothing that loads today stops loading, so OAF-34
+left it; it is a one-loop fix over `info->exports` with the existing helper, and it should land with
+a card that already changes what a package may carry (OAF-36 reads a module-level block of the same
+kind).
 
 ### 3.5 Threat model
 
@@ -237,22 +295,40 @@ without it gets `Unsupported`, not an unconfined instance (§4.2).
 
 ### 3.6 Tests
 
-| Area             | Required case                                                                                                                                                                                                       |
-| ---------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Extension gate   | A module requiring an unknown extension is `Unsupported` with that id, in `finish` and in `verifyAndLink`; after `enableExtension` it loads.                                                                        |
-| Refused by name  | A package whose module uses an enumerator ordinal past the core count and requires its extension is `Unsupported`, not `Malformed`, on a runtime without it.                                                        |
-| ABI range        | `abi-major` 2, and `abi-min` 1 on a `{1, 0}` runtime, are each `Unsupported` with an `AbiDetail` (`ModuleDescriptorTest` writes the rows by hand).                                                                  |
-| Optional ignored | A module listing an unknown optional extension loads, as core §7.11 says.                                                                                                                                           |
-| Opcode metadata  | A table-driven check over a synthetic row table (the function takes the lookup) refuses a row with an unlisted `extension` or `requiresService`; the real table sets neither, so this card has no real row to test. |
-| Identity         | Every existing installer id and module fixture id is unchanged (`ModuleInstallerTest`, the package fixtures).                                                                                                       |
-| Payload          | A module-level payload block round-trips through `addPayload`, `inspect`, the closure digest, and a `.xuzzpkg` package.                                                                                             |
+`tests/xuzz/module_extension_test.cpp` (new), 36 cases in five suites. The package cases build a
+module in an `Engine`, promote it to a store, package it, and call `verifyAndLink` on an
+`AbiFixture`.
+
+| Area            | Case (suite `.` name)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           |
+| --------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Registry        | `ModuleExtensionRegistryTest`: nothing enabled by default and ids are exact (`ext.future.2` is another id); an empty id throws `std::invalid_argument`; the registry is shared by a runtime's contexts, including one created earlier, and not by another runtime.                                                                                                                                                                                                                                                                                              |
+| Extension gate  | `ModuleExtensionGateTest`: `finish` and `verifyAndLink` refuse a required unknown extension by name and load after `enableExtension`; an enabled id does not accept another; an unknown optional extension is ignored at both; the first unavailable required id is the one named.                                                                                                                                                                                                                                                                              |
+| Refused by name | `AModuleUsingAnAppendedEnumeratorIsRefusedByTheExtensionsName`: a package whose module has a `SymbolKind` of ordinal 10 and requires `ext.future` is `Unsupported` on a runtime without it. With the extension enabled the decode runs and the module is `Malformed`, which proves the order. Without naming it the module is `Malformed`. `readModuleGate` succeeds where `readModuleInfo` cannot.                                                                                                                                                             |
+| Instantiate     | `InstantiateRefusesABaseResidentModule...`: a store mounted as a base holds a module that requires `ext.future`; `instantiate` is `Unsupported` until the runtime enables it.                                                                                                                                                                                                                                                                                                                                                                                   |
+| ABI range       | `ModuleAbiRangeTest`: the rule over a table of ranges and a `have` of `{1, 3}`; a package with `abi-major` 2, and one with `abi-min` 1 on a `{1, 0}` runtime, are each `Unsupported` with an `AbiDetail`; a negative row is `Malformed`; the range is checked before the extension list; a module of this range loads with its id. The package's ABI rows and id row are rewritten by the test, because the builder writes only `kAbiVersion`.                                                                                                                  |
+| Opcode metadata | `ModuleOpcodeRowTest`: a synthetic row table (the function takes the lookup) refuses a row with an unlisted, optional-only, or other extension and a row with an unlisted or optional-only service, naming op, row and id; both fields on one row need both listed; an unused listing is fine; an ordinal the table lacks or a cell with no Int64 is `Malformed`. The real table accepts every row with nothing listed, and `extensionRowsAreAppended` holds for it and fails for a synthetic table that breaks the rule.                                       |
+| Payload         | `ModuleModulePayloadTest`: a block round-trips through `addPayload`, `readModuleInfo`, the closure digest (the id changes), `finish` and `inspect`, and a `.xuzzpkg` package keeps it and the id; a module without a block keeps the id it always had; insertion order does not change the id; the builder refuses an empty namespace, a root outside the arena, and a second block of one namespace; a required block with no schema (or an older one) is `Unsupported` with its namespace at `finish` and at `verifyAndLink`, and an optional one is ignored. |
+| Identity        | Every existing installer id and module fixture id is unchanged: `ModuleInstallerTest`, `ModuleIdentityTest`, and the package fixtures pass unedited.                                                                                                                                                                                                                                                                                                                                                                                                            |
 
 ### 3.7 Card
 
-**OAF-34 — extension gate (S).** Depends on OAF-11 (landed). Files: `V/module_abi.hpp`,
-`V/module_builder.hpp`, `V/module_descriptor.{hpp,cpp}` (module-level payload write and read),
-`V/module_runtime.cpp` (the two sites, the ABI range, the registry), `V/opcode_table.hpp` (PR-25),
-`tests/xuzz/module_extension_test.cpp` (new). Edge behavior: nothing that loads today stops loading.
+**OAF-34: extension gate (S). Status: landed fe3ff742.** Depends on OAF-11 (landed). Files:
+`V/module_abi.hpp`, `V/module_builder.hpp`, `V/module_descriptor.{hpp,cpp}` (`readModuleGate`, the
+module-level payload write and read), `V/module_extensions.{hpp,cpp}` (new), `V/module_runtime.cpp`
+(`finish`, `verifyAndLink`, `instantiate`, `Runtime::Shared`, `enableExtension`),
+`V/opcode_table.hpp` (PR-25), `tests/xuzz/module_extension_test.cpp` (new). Edge behavior: nothing
+that loads today stops loading, and nothing persisted changed: `kModuleManifestFormat` is 1, the ops
+format is 8, `kAbiVersion` is `{1, 0}`, no `ModuleId` or fixture moved, and no fixture was
+regenerated.
+
+What the next card needs. OAF-35 enables its id with `Runtime::enableExtension("ext.sandbox")` and
+refuses a sandbox request without it through `impl.shared->extensions` and `unsupportedExtension`
+(§4.2); it sets `requiresService` on the two `Family::Contract` rows, and
+`ModuleOpcodeRowTest.TheRealTableAcceptsEveryCoreRowWithNothingListed` skips a row that names one,
+so that test needs no edit. A card that appends an opcode row sets `extension` on it (the row
+ordinal must be at least `kFirstExtensionOrdinal`, or the build fails) and lists the extension as
+required in the modules that hold the row; `finish` and `verifyAndLink` then refuse a module that
+holds the row without it.
 
 ## 4. `ext.sandbox` (OAF-35)
 
@@ -1224,7 +1300,7 @@ Vprolog's compiler (`X/vprolog/compiler.cpp:186-188`).
 ### 10.2 What the code allows
 
 - A query reads each predicate's clause rank once, when it lowers: `lowerQuery`
-  (`V/module_runtime.cpp:3445-3453`) compiles the reachable predicates, and `clausesOf` walks each
+  (`V/module_runtime.cpp:3484-3490`) compiles the reachable predicates, and `clausesOf` walks each
   predicate's `d.clause` rank at that moment (`V/logic_compile_core.cpp:270-292`, called only from
   the predicate lowering at `:732`). A lowered call is a **snapshot**. For a dynamic predicate the
   context does not hand the lowering a rank at all, and the call lowers to a relation loop, which
@@ -1251,13 +1327,13 @@ enum class UpdateView : std::uint8_t { Snapshot, LogicalUpdate };  // OAF-40; ap
 
 - **Storage (OAF-40).** A `PredicateSet` export whose view is not `Snapshot` stores its ordinal on
   the symbol in one new dimension, `d.module.update-view`. Today the descriptor is not stored: the
-  reader gives every predicate the default (`V/module_descriptor.cpp:538`). A module that uses the
+  reader gives every predicate the default (`V/module_descriptor.cpp:596`). A module that uses the
   view requires `ext.logic-update` (`ModuleBuilder::addExtension`, `V/module_builder.hpp:130`).
 - **Not image-class.** Revision 1 made such a predicate image-class, its clause cells imported into
   the instance image. That cannot hold updates, because the image is arena cells. The published
   clauses are the seed and are read once at `instantiate` into the instance's database, and the
   predicate is left out of `InstanceBody::predicates` so the lowering does not see static clauses
-  for it (`V/module_runtime.cpp:2905-2909`). `imageClass` does not change.
+  for it (`V/module_runtime.cpp:2943-2947`). `imageClass` does not change.
 - **Staging rows (OAF-39).** Two appended rows, `StageClause` (one input: the clause term; the
   position, end or front, is a second input) and `StageRetract` (one input: a clause identity, the
   one the read returned; one Bool output, true when the clause was alive and is now erased), both
@@ -1475,29 +1551,29 @@ No pair is mutually exclusive.
 
 ## 13. Proposal Register: PR-25 to PR-30
 
-Every entry below is **pending owner approval.** The format is core §14's. The cards in the Cards
-column are those whose approval the entry needs. `PR-16` (approved 2026-12-13) is the entry for
-OAF-19's predicate. The cards with no entry are OAF-36, OAF-37, and OAF-38: each lives in new
-`module_*` files and in the registry hooks of OAF-34, which are new code, and none touches an
-existing engine, core, VM, arena, store, mesh, or runtime file.
+`PR-25` to `PR-30` were **approved by the owner on 2026-12-14** (PR-30, the optional wire change,
+included). `PR-31` and `PR-32` were added by revision 2 and are **pending owner approval**. PR-25
+has landed with OAF-34. The format is core §14's. The cards in the Cards column are those whose
+approval the entry needs. `PR-16` (approved 2026-12-13) is the entry for OAF-19's predicate. The
+cards with no entry are OAF-36, OAF-37, and OAF-38: each lives in new `module_*` files and in the
+registry hooks of OAF-34, which are new code, and none touches an existing engine, core, VM, arena,
+store, mesh, or runtime file.
 
-**Revision 2.** The owner approved `PR-25` to `PR-30` on 2026-12-14 (`.logs/w1/owner-rulings.md`).
-The two entries below them, `PR-31` and `PR-32`, were added with the consumer card OAF-40 and are
-pending. OAF-40 itself needs no entry beyond `PR-31`: its edits are new files, the Vprolog compiler
-and its callers, and hooks in the module layer
-([`vprolog-dynamic-predicates.md`](vprolog-dynamic-predicates.md) §9.1). The heading keeps its
-anchor.
+**Revision 2.** `PR-31` and `PR-32` were added with the consumer card OAF-40. OAF-40 itself needs no
+entry beyond `PR-31`: its edits are new files, the Vprolog compiler and its callers, and hooks in
+the module layer ([`vprolog-dynamic-predicates.md`](vprolog-dynamic-predicates.md) §9.1). The
+heading keeps its anchor.
 
-| PR (status)                                             | Cards                                                   | Existing files touched                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           | Why it cannot live in the caller or compiler                                                                                                                                                                                                                                                                                                                                             | Price                                                                                                                                                                                                                                                                                                                                                                                | Fallback if declined                                                                                                                                                                                 |
-| ------------------------------------------------------- | ------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| PR-25 (pending owner approval)                          | OAF-34 (and the rows of OAF-35, OAF-25, OAF-23, OAF-39) | `V/opcode_table.hpp`: `OpcodeInfo::extension` and `OpcodeInfo::requiresService`, both `std::string_view` and empty by default; one `static_assert` that a row with an `extension` has an ordinal at or past the count at landing                                                                                                                                                                                                                                                                                                 | The table is where opcode facts live (PR-2's argument: a fact kept beside its row cannot drift from it). The module layer can read the fields but cannot add them to a row                                                                                                                                                                                                               | Two `string_view` fields per row, 32 bytes on a 64-bit target, about 3.5 KB of constant data for 111 rows. No row sets either at landing. No VM change                                                                                                                                                                                                                               | A side table in new code, `module_extensions.hpp`, keyed by ordinal, with a test that every row past 110 has an entry. It can drift from the row it describes, and the test is the only guard        |
-| PR-26 (pending owner approval)                          | OAF-35                                                  | `V/vortex_vm.hpp` (`setStrictOpcodes`), `V/vortex_vm.cpp` (one test in `stepImpl` where the cursor's opcode is decoded, `:4620`: under strict decoding only a registered op runs), `V/vortex_core.hpp` (`ExecutionResult::unregisteredOpcode`, beside PR-13's `stopped` and `steps`); `V/opcode_table.hpp` (`requiresService` on the two `Family::Contract` rows, `:875,885`, under PR-25's field)                                                                                                                               | The decode is private to the VM: `getOpcodeKind` falls back to reading any in-range Int64 as an opcode when the cell is not registered (`V/vortex_vm.cpp:491-500`), and only the VM can refuse that. A caller can wrap `run` but cannot see which opcode a step executes, and a program can make such a cell at run time                                                                 | One boolean test per step when strict decoding is off; when on, the map lookup the decode already makes, and nothing more. Not measured: the card measures it on the call benchmark and the owner sets the accepted regression (recommended 2 percent). `ExecutionResult` gains one optional member. A base-resident module's ops are registered at `instantiate`, once per instance | A load-time check only. It is a diagnostic and not a guarantee: a program that forges an op after load runs it. The sandbox then claims only what `verify` can prove, and says so                    |
-| PR-27 (pending owner approval)                          | OAF-25                                                  | `V/opcode_kind.hpp` and `V/opcode_table.hpp` (two rows, `TailInvokeFrame` and `TailApplyClosure`), `V/vortex_frames.cpp` (a tail mode of `invokeFramePrepared`, the new case in `executeFrameOpcode`, one pop helper shared with `ReturnFrame`), `V/vortex_closures.cpp` (the tail path to `invokeFramePrepared`, `:1716`), `V/vortex_vm.{hpp,cpp}` (dispatch and declarations)                                                                                                                                                  | The activation stack and the typed-register tables are VM-private (`activationFrames_`, PR-20). Replacing the top frame needs the pop and the push to be one journalled step with `ReturnFrame`'s rollback; a compiler cannot reuse a frame, because the call opcode owns frame creation                                                                                                 | No cost to an existing opcode. Two rows. Depth is constant, cells are linear in iterations (§8.3), so it is not a space guarantee. Ordinals are assigned in landing order                                                                                                                                                                                                            | None needed by anything but VLACE. VLACE keeps its recursion strategy and its 512-frame limit (the U-Q11 default)                                                                                    |
-| PR-28 (pending owner approval)                          | OAF-23                                                  | `V/opcode_kind.hpp` and `V/opcode_table.hpp` (one row, `LinkedCall`), `V/vortex_vm.{hpp,cpp}` (`setLinkResolver` and the dispatch), `V/vortex_frames.cpp` (the new case in `executeFrameOpcode`), `V/vortex_closures.cpp` (the closure-descriptor path), `X/system_docs.{hpp,cpp}` (three keys: `vortex.revocation.trusted_keys`, `vortex.revocation.store`, `vortex.revocation.poll_seconds`), `U/vortex_host.{hpp,cpp}` (the composition root creates the list and the feed; settings are read at `U/vortex_host.cpp:150-165`) | A call that names a dependency's frame is a VM operation on VM-private frames, and its resolution must come from the context that holds the rank, which the VM must reach through a seam as it reaches the contract executor. The settings table is the registry for tunables, and the host is the one composition root                                                                  | One row, one function-pointer member, one integer compare per linked call against the cached link epoch. A VM with no resolver refuses the row. Three documented settings. Modules without a linked call are unchanged in id and cost                                                                                                                                                | No linked calls: a cross-module call stays `resolve` and `invoke` (core §6.5), and a VQL or VPL import compiles by copying the dependency's code or is refused, as VLACE's importing module is today |
-| PR-29 (approved 2026-12-14; revised by PR-32)           | OAF-39                                                  | `V/opcode_kind.hpp` and `V/opcode_table.hpp` (two rows, `StageClause` and `StageRetract`), `V/vortex_vm.{hpp,cpp}` (`setUpdateSink` and the two executors)                                                                                                                                                                                                                                                                                                                                                                       | The rows need VM dispatch, and the update must reach a list outside the arena, because the arena undoes what a backtracking call wrote. A caller can neither add a row nor hold a list the VM writes to                                                                                                                                                                                  | Two rows and one function-pointer member; no cost to other opcodes. Runs after OAF-40, the consumer (E-Q7, ruled 2026-12-14)                                                                                                                                                                                                                                                         | OAF-40's interim write relations stay: correct, but not gateable apart from reads                                                                                                                    |
-| PR-30 (pending owner approval; a wire change, optional) | OAF-23 (separate commit)                                | `X/identity/identity_layout.hpp` (one `MessageType` value), `X/identity/identity_network_controller.{hpp,cpp}` (the handler and the broadcast), `X/identity/identity_serialization.{hpp,cpp}` (the record codec)                                                                                                                                                                                                                                                                                                                 | A message type is a value in the wire enum, and a peer plugin receives it                                                                                                                                                                                                                                                                                                                | One new peer message, verified before it is added and re-sent only when new. Needs the approval U-Q3 withholds for wire changes (OAF-22)                                                                                                                                                                                                                                             | Poll only: the feed of §9.4, with its latency of one poll interval                                                                                                                                   |
-| PR-31 (pending owner approval)                          | OAF-40                                                  | `X/system_docs.{hpp,cpp}`: one settings key, `vortex.logic.dynamic_max_bytes`                                                                                                                                                                                                                                                                                                                                                                                                                                                    | The settings table is the registry for tunables, and a host reads it through `getSetting`. The dynamic clause database is memory outside the arena's limits and needs a cap, and a constant in the card would be a number the owner has not chosen                                                                                                                                       | One documented setting; no default is shipped until the owner chooses (recommended 64 MiB, argued, not measured). Not a hot path                                                                                                                                                                                                                                                     | `DynamicLimits` is built by each host from a constant of its own, and the key is absent                                                                                                              |
-| PR-32 (pending owner approval)                          | OAF-39                                                  | Those of PR-29 (`V/opcode_kind.hpp`, `V/opcode_table.hpp`, `V/vortex_vm.{hpp,cpp}`), and added by this entry `V/logic_compile_core.cpp`: four rows in the refused-goal table for OAF-40's `$` names, so a stale module is refused by name and not failed quietly                                                                                                                                                                                                                                                                 | Revises what PR-29 covers: `StageRetract` takes a clause identity and not a head pattern (a pattern match is a second unifier, against the owner's V1 ruling); the sink applies at once and not at the outermost commit; `Transactional` is dropped; the rows' extension id is `ext.logic-update.2`. The rows still need VM dispatch and a sink the VM calls, which a caller cannot hold | As PR-29: two rows and one function-pointer member. A smaller card than approved                                                                                                                                                                                                                                                                                                     | PR-29 stands as approved and OAF-39 builds a deferred commit and a head-pattern match, which cannot serve Prolog; OAF-40's interim relations then stay for good                                      |
+| PR (status)                                          | Cards                                                   | Existing files touched                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           | Why it cannot live in the caller or compiler                                                                                                                                                                                                                                                                                                                                             | Price                                                                                                                                                                                                                                                                                                                                                                                | Fallback if declined                                                                                                                                                                                 |
+| ---------------------------------------------------- | ------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| PR-25 (approved 2026-12-14; landed with OAF-34)      | OAF-34 (and the rows of OAF-35, OAF-25, OAF-23, OAF-39) | `V/opcode_table.hpp`: `OpcodeInfo::extension` and `OpcodeInfo::requiresService`, both `std::string_view` and empty by default; one `static_assert` that a row with an `extension` has an ordinal at or past the count at landing                                                                                                                                                                                                                                                                                                 | The table is where opcode facts live (PR-2's argument: a fact kept beside its row cannot drift from it). The module layer can read the fields but cannot add them to a row                                                                                                                                                                                                               | Two `string_view` fields per row, 32 bytes on a 64-bit target, about 3.5 KB of constant data for 111 rows. No row sets either at landing. No VM change                                                                                                                                                                                                                               | A side table in new code, `module_extensions.hpp`, keyed by ordinal, with a test that every row past 110 has an entry. It can drift from the row it describes, and the test is the only guard        |
+| PR-26 (approved 2026-12-14)                          | OAF-35                                                  | `V/vortex_vm.hpp` (`setStrictOpcodes`), `V/vortex_vm.cpp` (one test in `stepImpl` where the cursor's opcode is decoded, `:4620`: under strict decoding only a registered op runs), `V/vortex_core.hpp` (`ExecutionResult::unregisteredOpcode`, beside PR-13's `stopped` and `steps`); `V/opcode_table.hpp` (`requiresService` on the two `Family::Contract` rows, `:875,885`, under PR-25's field)                                                                                                                               | The decode is private to the VM: `getOpcodeKind` falls back to reading any in-range Int64 as an opcode when the cell is not registered (`V/vortex_vm.cpp:491-500`), and only the VM can refuse that. A caller can wrap `run` but cannot see which opcode a step executes, and a program can make such a cell at run time                                                                 | One boolean test per step when strict decoding is off; when on, the map lookup the decode already makes, and nothing more. Not measured: the card measures it on the call benchmark and the owner sets the accepted regression (recommended 2 percent). `ExecutionResult` gains one optional member. A base-resident module's ops are registered at `instantiate`, once per instance | A load-time check only. It is a diagnostic and not a guarantee: a program that forges an op after load runs it. The sandbox then claims only what `verify` can prove, and says so                    |
+| PR-27 (approved 2026-12-14)                          | OAF-25                                                  | `V/opcode_kind.hpp` and `V/opcode_table.hpp` (two rows, `TailInvokeFrame` and `TailApplyClosure`), `V/vortex_frames.cpp` (a tail mode of `invokeFramePrepared`, the new case in `executeFrameOpcode`, one pop helper shared with `ReturnFrame`), `V/vortex_closures.cpp` (the tail path to `invokeFramePrepared`, `:1716`), `V/vortex_vm.{hpp,cpp}` (dispatch and declarations)                                                                                                                                                  | The activation stack and the typed-register tables are VM-private (`activationFrames_`, PR-20). Replacing the top frame needs the pop and the push to be one journalled step with `ReturnFrame`'s rollback; a compiler cannot reuse a frame, because the call opcode owns frame creation                                                                                                 | No cost to an existing opcode. Two rows. Depth is constant, cells are linear in iterations (§8.3), so it is not a space guarantee. Ordinals are assigned in landing order                                                                                                                                                                                                            | None needed by anything but VLACE. VLACE keeps its recursion strategy and its 512-frame limit (the U-Q11 default)                                                                                    |
+| PR-28 (approved 2026-12-14)                          | OAF-23                                                  | `V/opcode_kind.hpp` and `V/opcode_table.hpp` (one row, `LinkedCall`), `V/vortex_vm.{hpp,cpp}` (`setLinkResolver` and the dispatch), `V/vortex_frames.cpp` (the new case in `executeFrameOpcode`), `V/vortex_closures.cpp` (the closure-descriptor path), `X/system_docs.{hpp,cpp}` (three keys: `vortex.revocation.trusted_keys`, `vortex.revocation.store`, `vortex.revocation.poll_seconds`), `U/vortex_host.{hpp,cpp}` (the composition root creates the list and the feed; settings are read at `U/vortex_host.cpp:150-165`) | A call that names a dependency's frame is a VM operation on VM-private frames, and its resolution must come from the context that holds the rank, which the VM must reach through a seam as it reaches the contract executor. The settings table is the registry for tunables, and the host is the one composition root                                                                  | One row, one function-pointer member, one integer compare per linked call against the cached link epoch. A VM with no resolver refuses the row. Three documented settings. Modules without a linked call are unchanged in id and cost                                                                                                                                                | No linked calls: a cross-module call stays `resolve` and `invoke` (core §6.5), and a VQL or VPL import compiles by copying the dependency's code or is refused, as VLACE's importing module is today |
+| PR-29 (approved 2026-12-14; revised by PR-32)        | OAF-39                                                  | `V/opcode_kind.hpp` and `V/opcode_table.hpp` (two rows, `StageClause` and `StageRetract`), `V/vortex_vm.{hpp,cpp}` (`setUpdateSink` and the two executors)                                                                                                                                                                                                                                                                                                                                                                       | The rows need VM dispatch, and the update must reach a list outside the arena, because the arena undoes what a backtracking call wrote. A caller can neither add a row nor hold a list the VM writes to                                                                                                                                                                                  | Two rows and one function-pointer member; no cost to other opcodes. Runs after OAF-40, the consumer (E-Q7, ruled 2026-12-14)                                                                                                                                                                                                                                                         | OAF-40's interim write relations stay: correct, but not gateable apart from reads                                                                                                                    |
+| PR-30 (approved 2026-12-14; a wire change, optional) | OAF-23 (separate commit)                                | `X/identity/identity_layout.hpp` (one `MessageType` value), `X/identity/identity_network_controller.{hpp,cpp}` (the handler and the broadcast), `X/identity/identity_serialization.{hpp,cpp}` (the record codec)                                                                                                                                                                                                                                                                                                                 | A message type is a value in the wire enum, and a peer plugin receives it                                                                                                                                                                                                                                                                                                                | One new peer message, verified before it is added and re-sent only when new. Needs the approval U-Q3 withholds for wire changes (OAF-22)                                                                                                                                                                                                                                             | Poll only: the feed of §9.4, with its latency of one poll interval                                                                                                                                   |
+| PR-31 (pending owner approval)                       | OAF-40                                                  | `X/system_docs.{hpp,cpp}`: one settings key, `vortex.logic.dynamic_max_bytes`                                                                                                                                                                                                                                                                                                                                                                                                                                                    | The settings table is the registry for tunables, and a host reads it through `getSetting`. The dynamic clause database is memory outside the arena's limits and needs a cap, and a constant in the card would be a number the owner has not chosen                                                                                                                                       | One documented setting; no default is shipped until the owner chooses (recommended 64 MiB, argued, not measured). Not a hot path                                                                                                                                                                                                                                                     | `DynamicLimits` is built by each host from a constant of its own, and the key is absent                                                                                                              |
+| PR-32 (pending owner approval)                       | OAF-39                                                  | Those of PR-29 (`V/opcode_kind.hpp`, `V/opcode_table.hpp`, `V/vortex_vm.{hpp,cpp}`), and added by this entry `V/logic_compile_core.cpp`: four rows in the refused-goal table for OAF-40's `$` names, so a stale module is refused by name and not failed quietly                                                                                                                                                                                                                                                                 | Revises what PR-29 covers: `StageRetract` takes a clause identity and not a head pattern (a pattern match is a second unifier, against the owner's V1 ruling); the sink applies at once and not at the outermost commit; `Transactional` is dropped; the rows' extension id is `ext.logic-update.2`. The rows still need VM dispatch and a sink the VM calls, which a caller cannot hold | As PR-29: two rows and one function-pointer member. A smaller card than approved                                                                                                                                                                                                                                                                                                     | PR-29 stands as approved and OAF-39 builds a deferred commit and a head-pattern match, which cannot serve Prolog; OAF-40's interim relations then stay for good                                      |
 
 Notes on the entries.
 
@@ -1521,7 +1597,7 @@ Each has a recommended default so work can proceed on it. IDs are this document'
 
 | ID    | Question                                                                                                                                                                                                                         | Recommended default                                                                                                                                                                                                                                                                                                                                       | Blocks                    |
 | ----- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------- |
-| E-Q1  | Is OAF-34, a foundation card that is not on the owner's list, accepted? It fixes two gate defects (§2 findings 1 and 2) and adds the registry and PR-25.                                                                         | Yes. Its size is S, and without it several cards edit the same two sites and a table.                                                                                                                                                                                                                                                                     | All                       |
+| E-Q1  | Is OAF-34, a foundation card that is not on the owner's list, accepted? It fixes two gate defects (§2 findings 1 and 2) and adds the registry and PR-25.                                                                         | Yes. Its size is S, and without it several cards edit the same two sites and a table. **Accepted 2026-12-14; landed.**                                                                                                                                                                                                                                    | All                       |
 | E-Q2  | Does the owner accept that the sandbox gives no read confinement for shared code, and that the base a context is made over is the boundary (§4.5)? And who reviews the `Isolated` list, and what if VAgent images do not fit it? | Accept. The owner reviews the admitted set before the profile is exposed. VAgent is expected not to fit `Isolated` because of `RunCall`; it runs under `Full`, and the list changes only by an explicit line, so the agent is not made to fit silently.                                                                                                   | OAF-35                    |
 | E-Q3  | Which keys may revoke a module id?                                                                                                                                                                                               | The host's trusted set (`vortex.revocation.trusted_keys`), empty by default, not tied to authorship. Publisher self-revocation by listing the publisher's key.                                                                                                                                                                                            | OAF-23                    |
 | E-Q4  | Is cross-peer delegation of capabilities wanted, and if so on what token (`DimCap`, a macaroon, or a signed record like §9.4's)?                                                                                                 | Not in OAF-36. Grants are context-local and host-mediated. Decide when a service needs it.                                                                                                                                                                                                                                                                | none                      |
@@ -1660,7 +1736,8 @@ as a design that has had one reader, not as a reviewed one.
 1. **`handleIncomingDeviceRevocation` does not verify** (§2 finding 6). Outside the module ABI;
    reported (E-Q14).
 1. **No extension has a critic's verdict.** Each owner decision in §14 and each register entry in
-   §13 is the author's recommendation, and none is approved.
+   §13 was the author's recommendation when this pass was made; the owner's rulings of 2026-12-14
+   (all of PR-25 to PR-30, and E-Q1) came after it and are recorded where they apply.
 
 ## 17. Change history
 
@@ -1669,6 +1746,12 @@ as a design that has had one reader, not as a reviewed one.
   definitions of OAF-19, OAF-23, and OAF-25, register entries PR-25 to PR-30 (pending owner
   approval), the order, consumer paths, and conflicts. The core document's §14, §15, and §17 and the
   extraction document's §3 were corrected and linked to this document in the same change.
+- 2026-12-14 (OAF-34): the foundation card landed. The owner approved PR-25 to PR-30 and accepted
+  E-Q1 the same day. §3 now describes the code: the registry and checks are in
+  `V/module_extensions.*`, `instantiate` is a third gate site (§3.2), `finish` does not compare the
+  ABI range, the module-level payload block has a required-schema check, and the test table (§3.6)
+  names the real suites. §2 findings 1 to 3 are marked fixed, and the export-level payload gap of
+  `verifyAndLink` is recorded in §3.4. PR-25 in §13 is marked landed.
 - 2026-12-14 (revision 2): the consumer card OAF-40 (Vprolog `dynamic`, `assert`, `retract`,
   designed in [`vprolog-dynamic-predicates.md`](vprolog-dynamic-predicates.md)) after the owner's
   ruling on E-Q7. §10 is rewritten: `LogicalUpdate` is buildable and is built by OAF-40,

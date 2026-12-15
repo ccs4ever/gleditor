@@ -323,6 +323,10 @@ struct ModuleInfo {
   std::vector<ExportInfo> exports;
   std::vector<ServiceRequirement> services;
   std::vector<ExtensionRequirement> extensions;
+  /// The module-level payload blocks, `+d.module.payload` on the module cell
+  /// (§6.2), in canonical order (by namespace). An export's blocks are on
+  /// ExportInfo.
+  std::vector<PayloadInfo> payloads;
 };
 
 // -- Faults (§7.7) -----------------------------------------------------------
@@ -352,6 +356,14 @@ struct RefusalDetail {
 struct ExtensionDetail {
   std::string id;
 };
+/// Unsupported: the ABI range a module asks for (`abi-major`, `abi-min`) and
+/// the range this runtime has (§7.11).
+struct AbiDetail {
+  AbiVersion required;
+  AbiVersion have;
+  friend constexpr bool operator==(const AbiDetail &,
+                                   const AbiDetail &) = default;
+};
 /// DependentsLive: one live dependent.
 struct DependentDetail {
   ModuleId dependent;
@@ -380,7 +392,7 @@ struct WriteDetail {
 
 using FaultDetail =
     std::variant<std::monostate, BudgetDetail, ContractDetail, RefusalDetail,
-                 ExtensionDetail, DependentDetail, WriteDetail>;
+                 ExtensionDetail, DependentDetail, WriteDetail, AbiDetail>;
 
 /// Supplied by the frontend, never inferred.
 struct SourceSpan {
@@ -894,13 +906,22 @@ public:
   /// higher version, is refused at finish. Call before creating contexts.
   Runtime *registerPayloadSchema(std::string namespaceId,
                                  std::uint32_t version);
+  /// Marks extension @p id as implemented (§17). A module that requires an
+  /// extension the runtime has not enabled is refused by name
+  /// (Unsupported with an ExtensionDetail), at finish, verifyAndLink and
+  /// instantiate; an optional one is ignored. Nothing is enabled by default:
+  /// the extension's own installer calls this, from the composition root,
+  /// before any context is created. std::invalid_argument for an empty id.
+  Runtime *enableExtension(std::string id);
+  [[nodiscard]] bool hasExtension(std::string_view id) const noexcept;
   ~Runtime();
   Runtime(const Runtime &)            = delete;
   Runtime &operator=(const Runtime &) = delete;
 
   /// The per-ContextBase write ranges of base-resident generations (§6.4),
-  /// built once under a std::once_flag and shared by its contexts, and the
-  /// payload schemas. Engine-side: defined in module_runtime.cpp.
+  /// built once under a std::once_flag and shared by its contexts, the payload
+  /// schemas, and the enabled extensions. Engine-side: defined in
+  /// module_runtime.cpp.
   struct Shared;
 
 private:

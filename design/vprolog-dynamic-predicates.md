@@ -17,7 +17,9 @@ Paths are abbreviated as in the core document: `X/` for `apps/common/xanadu/`, `
 ([`vortex-module-abi.md`](vortex-module-abi.md), revision 10) is written `core §n`, and of the
 extensions document ([`vortex-module-abi-extensions.md`](vortex-module-abi-extensions.md)) `ext §n`.
 Line numbers drift; the card that implements a part re-checks them. The evidence tree is
-`origin/feature/vql-completion` at `517ee24b`.
+`origin/feature/vql-completion` at `517ee24b`. OAF-34 landed while this card was being written, so
+the line numbers of `V/module_runtime.cpp` and `V/module_descriptor.cpp` were re-checked at
+`bf245a45`, which includes it.
 
 ## 1. Decisions in one page
 
@@ -67,10 +69,10 @@ Each finding is a fact the design depends on.
 | F6  | `RelationNext` is the VM's seam to state outside the arena. A relation answers one tuple at or after a position under a limit fixed by the first call. The emitted loop is `RelationNext; fail unless found; update position and limit; Choice retry; unify each argument with its answer`. The VM function for a relation name is set with the public `VortexVM::setRelationProvider`, and the registry's own installer knows only a fixed list of 16 names. | `V/logic_relations.cpp:1014-1086` (emitter), `:39-56` (name list), `:1093-1131` (`installRelationProvider`); `V/vortex_vm.hpp:811`; `V/vortex_vm.cpp:1318-1326,1328-1470` |
 | F7  | A provider is documented as a read-only accessor that may mint arena cells "only for its answers" and must not re-enter the VM. The documented contract does not forbid a host-side effect; it does not promise one is undone if the step then fails.                                                                                                                                                                                                         | `V/logic_compile.hpp:154-156`; `V/vortex_vm.hpp:90-96`; `V/opcode_kind.hpp:157-160`                                                                                       |
 | F8  | The arena undoes every write made after a choice point when the search backtracks: cells minted above the mark are truncated, and every link and value write is trailed. A clause linked onto a predicate's rank under a mark is therefore gone after `release`.                                                                                                                                                                                              | `Z/arena_manifold.hpp:1074-1087`; `V/vortex_vm.cpp:1980-2046` (`pushChoicePointImpl`, `backtrack`); core §9.4                                                             |
-| F9  | A published module is never written. A module query runs under a write scan, and a write to a published cell is `PublishedWrite`. A Vprolog module's predicate ranks are published cells, so an `assertz` that linked onto one would be refused even without backtracking.                                                                                                                                                                                    | `V/module_runtime.cpp:1130-1190` (`scanWrites`); core §6.4                                                                                                                |
-| F10 | A module instance collects its `PredicateSet` cells once, at `instantiate`, and a query passes that list as the lowering's candidate predicates. A predicate not in the list has no static clauses to the lowering.                                                                                                                                                                                                                                           | `V/module_runtime.cpp:2900-2909`, `:3411-3414`, `:3445-3455`                                                                                                              |
-| F11 | A stream's resume reinstalls the relation providers of its own compile context when another stream's were installed last, so per-stream provider state is already an interleaving-safe pattern.                                                                                                                                                                                                                                                               | `V/module_runtime.cpp:1910-1912`                                                                                                                                          |
-| F12 | A module with state per root instance already exists: the instance image, which a root owns and `unload` drops. `UpdateView` has one value, and the descriptor reader gives every predicate the default.                                                                                                                                                                                                                                                      | `V/module_runtime.cpp:2936-3000`; `V/module_abi.hpp:202,251`; `V/module_descriptor.cpp:538`                                                                               |
+| F9  | A published module is never written. A module query runs under a write scan, and a write to a published cell is `PublishedWrite`. A Vprolog module's predicate ranks are published cells, so an `assertz` that linked onto one would be refused even without backtracking.                                                                                                                                                                                    | `V/module_runtime.cpp:1160-1220` (`scanWrites`); core §6.4                                                                                                                |
+| F10 | A module instance collects its `PredicateSet` cells once, at `instantiate`, and a query passes that list as the lowering's candidate predicates. A predicate not in the list has no static clauses to the lowering.                                                                                                                                                                                                                                           | `V/module_runtime.cpp:2943-2947`, `:3449-3452`, `:3484-3493`                                                                                                              |
+| F11 | A stream's resume reinstalls the relation providers of its own compile context when another stream's were installed last, so per-stream provider state is already an interleaving-safe pattern.                                                                                                                                                                                                                                                               | `V/module_runtime.cpp:1930-1932`                                                                                                                                          |
+| F12 | A module with state per root instance already exists: the instance image, which a root owns and `unload` drops. `UpdateView` has one value, and the descriptor reader gives every predicate the default.                                                                                                                                                                                                                                                      | `V/module_runtime.cpp:2975-3049`; `V/module_abi.hpp:202,251`; `V/module_descriptor.cpp:596`                                                                               |
 | F13 | `call/1..4`, `->`, `;`, `*->`, `catch/3`, `throw/1`, `findall/3`, and `forall/2` are not lowered. Run-time errors in lowered code abort the query with a named error; there are no error terms.                                                                                                                                                                                                                                                               | `V/logic_compile_core.cpp:73-79`; `V/logic_compile_builtins.cpp:84` (`emitRaise`); `design/projects/vm-restoration-coordinator-plan.md:818`                               |
 | F14 | Three callers run a Vprolog program outside `Compiler::solve`: the batch-parallel host path builds a fresh `Compiler` per worker and compiles only a goal; the host's single-query path builds a fresh `Compiler` per call; the mesh source route compiles a whole program and then calls `stdlib().solve` directly.                                                                                                                                          | `U/vortex_host.cpp:1254-1261`, `:1306-1313`; `X/frontend_runner.cpp:247-275`                                                                                              |
 
@@ -184,7 +186,7 @@ public:
 its number in the clause), an Int64, a double, a text (an atom and a string are both a text cell,
 `X/vprolog/compiler.cpp:90-113`), or a compound (functor and child range). A cell number is never
 stored, because a number does not name a cell for long: a truncating `release` reuses it
-(`Z/arena_manifold.hpp:1089-1096`), and a collection moves cells (`V/module_runtime.cpp:962-964`).
+(`Z/arena_manifold.hpp:1089-1096`), and a collection moves cells (`V/module_runtime.cpp:987-989`).
 The serializer is iterative (a 100,000-element list must not overflow the C++ stack, as `isCyclic`
 already guarantees, `V/logic_compile_core.cpp:301`) and refuses by name a cyclic term (it reuses
 `isCyclic`, `V/logic_compile.hpp:125`), a cell whose value is a reference (the `#N` literal,
@@ -208,7 +210,7 @@ an update of a builtin is a permission error too.
 of the source file. They are the seed: `instantiate` calls `seedFromRank` for each dynamic
 predicate, once per root, which appends them in rank order at generation 1. The published rank is
 never read again, and `instantiate` does **not** put a dynamic predicate's cell in
-`InstanceBody::predicates` (`V/module_runtime.cpp:2905-2909`), so the lowering finds no static
+`InstanceBody::predicates` (`V/module_runtime.cpp:2943-2947`), so the lowering finds no static
 clauses for it (F3, F10) and the dispatch reaches the relation. For a `Compiler` session,
 `compileClause` of a clause for a declared predicate links the clause on the predicate's rank as
 today (so `moduleOf` can publish the seed) and also calls `appendClause`; the session's candidate
@@ -217,18 +219,18 @@ list leaves the predicate out.
 **Why this is not the instance image.** ext §10.3 made a predicate with a non-`Snapshot` view
 image-class: its clause cells imported into the image. That cannot hold the updates, since the image
 is arena cells, and an arena cell written under a mark is undone (F8). The seed is the only part
-that is cells, and it stays in the published module. `imageClass` (`V/module_runtime.cpp:2790`) does
+that is cells, and it stays in the published module. `imageClass` (`V/module_runtime.cpp:2811`) does
 not change, `InstanceBody::imageCells` does not grow, and a collection has nothing to retain for the
 database (§7).
 
 **Descriptor.** `UpdateView` becomes `{Snapshot, LogicalUpdate}` (`V/module_abi.hpp:202`). A
 `PredicateSet` whose view is `LogicalUpdate` stores its ordinal in one dimension,
 `d.module.update-view`, written by the builder and read by `readModuleInfo` (today it writes nothing
-and the reader defaults every predicate, `V/module_descriptor.cpp:538`). The dimension is minted
+and the reader defaults every predicate, `V/module_descriptor.cpp:596`). The dimension is minted
 only when used, so a module with no dynamic predicate keeps its `ModuleId` (core §6.4, the closure
 digest). A module that uses the view requires the extension `ext.logic-update` through
-`ModuleBuilder::addExtension` (`V/module_builder.hpp:130`), which OAF-34 makes refuse by name on a
-runtime that has not enabled it (ext §3.2). OAF-40 enables the id; OAF-39 revises it (§6).
+`ModuleBuilder::addExtension` (`V/module_builder.hpp:130`), which OAF-34 (landed) refuses by name on
+a runtime that has not enabled it (ext §3.2). OAF-40 enables the id; OAF-39 revises it (§6).
 
 A Vprolog module also requires the extension when its source holds an update goal, declared
 predicate or not: `assertz(T)` with a variable `T` compiles to `'$assertz'`, which a lowering with
@@ -347,7 +349,7 @@ freed (a stale function left on a long-lived VM) fails by name and does not touc
   already hold their generation (core §6.7). The database belongs to the instance, so it outlives
   retirement and ends with `unload`, which returns `OpenScope` while a stream is open and otherwise
   drops the root's bodies and with them their databases.
-- **Collection.** The database holds no cell, so `forEachRegistryCell` (`V/module_runtime.cpp:963`)
+- **Collection.** The database holds no cell, so `forEachRegistryCell` (`V/module_runtime.cpp:988`)
   has nothing new to visit and a compaction cannot dangle it. A collection that runs between two
   queries leaves the database intact (a test in §10).
 - **Promotion and packaging.** The database is not exported. `exportModule` and `.xuzzpkg` carry the
@@ -478,7 +480,7 @@ error for a static or builtin target.
 
 ### 5.1 OAF-40 — Vprolog dynamic predicates (L)
 
-Depends on OAF-34 (the extension gate, for the id and the early refusal), OAF-11 and OAF-17
+Depends on OAF-34 (landed: the extension gate, for the id and the early refusal), OAF-11, and OAF-17
 (landed). Needs `PR-31` approved before its settings key lands; the rest has no register entry
 (§9.1). Size L. The author's estimate, not a measurement: about 900 lines of new engine code, 400 of
 Vprolog, 200 of module hooks, and 1,200 of tests.
@@ -490,8 +492,8 @@ Files, all new unless marked:
   `RuntimeLimits::dynamicMaxBytes` (optional), the dimension, `d.module.update-view` in
   `kModuleDimensionNames` (new-code files; the name list is the one place, ext §3.3).
 - `V/module_runtime.cpp`: `InstanceBody::dynamic`; seed and exclusion at `instantiate`
-  (`:2900-2909`); `registerInto` and `install` in `query` (`:3445-3455`) and at the stream resume
-  (`:1910`); the `Run` around a query stream; enabling the id. Each is a call into the new file.
+  (`:2943-2947`); `registerInto` and `install` in `query` (`:3484-3493`) and at the stream resume
+  (`:1930`); the `Run` around a query stream; enabling the id. Each is a call into the new file.
 - `X/vprolog/parser.cpp`, `compiler.{hpp,cpp}`: the prefix operator, the directive, the rewrite, the
   database, `solve`, `moduleOf`.
 - `apps/vprolog/main.cpp`, `X/frontend_runner.cpp`: §3.10 and §3.9.

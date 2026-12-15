@@ -14,15 +14,16 @@ templates, `VqlAdd`, `VqlCompare`) moved to
 keeps its decision record and the hooks it reserves (§12, §17).
 
 Status: implemented, apart from the conditional and deferred cards. OAF-1 to OAF-12 and OAF-14 to
-OAF-17 landed, and OAF-10 closed the workstream with the conformance matrix of §16.4. OAF-29 (PR-24)
-and OAF-30 landed after it. OAF-12b and OAF-18 are conditional and not funded (U-Q1); OAF-13, OAF-20
-to OAF-22, OAF-24, OAF-26 to OAF-28, and OAF-31 to OAF-33 are deferred cards, each scheduled on its
-own (§15). OAF-19, OAF-23, OAF-25, and the new OAF-34 to OAF-40 are the extension cards: designed on
-2026-12-14; the owner approved PR-25 to PR-30 that day, and PR-31 and PR-32 (OAF-40, OAF-39) are
-pending (§14, §17). The text below is the design as approved, corrected where the code differs; each
-card's "landed" subsection records the corrections. Every change to an existing file is listed in
-the [Proposal Register](#14-proposal-register) and needed owner approval. Register entries are
-numbered `PR-1` and up. The tree already uses `P16` for VAgent's end-of-turn checkpoint ceremony
+OAF-17 landed, and OAF-10 closed the workstream with the conformance matrix of §16.4. OAF-29
+(PR-24), OAF-30, and OAF-34 (PR-25) landed after it. OAF-12b and OAF-18 are conditional and not
+funded (U-Q1); OAF-13, OAF-20 to OAF-22, OAF-24, OAF-26 to OAF-28, and OAF-31 to OAF-33 are deferred
+cards, each scheduled on its own (§15). OAF-19, OAF-23, OAF-25, and the new OAF-34 to OAF-40 are the
+extension cards: designed on 2026-12-14; the owner approved PR-25 to PR-30 the same day, OAF-34 has
+landed, and the others are not yet implemented; PR-31 and PR-32 (OAF-40, OAF-39) are pending (§14,
+§17). The text below is the design as approved, corrected where the code differs; each card's
+"landed" subsection records the corrections. Every change to an existing file is listed in the
+[Proposal Register](#14-proposal-register) and needed owner approval. Register entries are numbered
+`PR-1` and up. The tree already uses `P16` for VAgent's end-of-turn checkpoint ceremony
 (`V/mesh_actor.hpp:260-273`, `X/vagent/p16.hpp`), so this register is `PR-n` and the document never
 writes a bare `P<k>` for a register entry.
 
@@ -1291,6 +1292,7 @@ public:
   Result<void> addDependency(const ModuleId &, std::span<const ImportBinding>) noexcept;
   Result<void> addService(const ServiceRequirement &) noexcept;
   Result<void> addExtension(std::string id, bool required) noexcept;
+  Result<void> addPayload(const PayloadBlock &) noexcept;     // a module-level block (§6.2; OAF-34)
   Result<void> addExport(const Export &) noexcept;           // refuses a duplicate key
   // Imports that closure into `context`'s own arena with `importCells` (§6.9), with no promote and
   // no scratch store; refused with OpenScope while a scope or stream is open.
@@ -1361,6 +1363,10 @@ public:
   // closes the base region, all before any mark exists (§7.14).
   Result<std::unique_ptr<Context>> createContext(const ContextOptions &) noexcept;
   const RuntimeLimits &limits() const noexcept;
+  // Marks an extension implemented (§17, OAF-34); a module requiring another one is `Unsupported`.
+  // Nothing is enabled by default. Chains; both are called before contexts are created.
+  Runtime *enableExtension(std::string id);
+  bool hasExtension(std::string_view id) const noexcept;
 
   Runtime(const Runtime &) = delete;
   Runtime &operator=(const Runtime &) = delete;
@@ -2028,7 +2034,7 @@ The one list of fault kinds, and what raises each:
 | `Refused`                                          | An actual, port, presence, arity, scope-end mode, or scalar the ABI will not accept (`RefusalDetail`)                        |
 | `Malformed`                                        | A descriptor, ordinal, package, digest, or payload is not well formed, or `verify` proves that a frame writes published code |
 | `PublishedWrite`                                   | A call wrote a cell of a published generation, found by the write scan (§6.4); per call, and the module is not marked        |
-| `Unsupported`                                      | A required extension, symbol kind, or `UpdateView` the runtime lacks (`ExtensionDetail` or `RefusalDetail`)                  |
+| `Unsupported`                                      | A required extension, ABI range, symbol kind, or `UpdateView` the runtime lacks (`ExtensionDetail`, `AbiDetail`)             |
 | `MissingModule`, `MissingSymbol`, `MissingService` | An id, an export, or a service record names something the context does not have                                              |
 | `Unresolved`, `DuplicateExport`, `DependencyCycle` | A link error found before publication; a boundary reference to an unnamed cell (§6.4)                                        |
 | `IdentityMismatch`                                 | A locator's bytes, or the cells of a generation at export or `instantiate`, hash to a different `ModuleId`                   |
@@ -2049,6 +2055,7 @@ enum class RefusalReason : std::uint8_t {
 struct RefusalDetail { RefusalReason reason; };            // legal on Refused, Malformed, Unsupported
 struct ExtensionDetail { std::string id; };                // Unsupported: the extension id
 struct DependentDetail { ModuleId dependent; };            // DependentsLive: one live dependent
+struct AbiDetail { AbiVersion required, have; };           // Unsupported: the module's range, the runtime's (§7.11)
 enum class WriteVia : std::uint8_t { Link, Value, Content };
 struct WriteDetail {                                       // PublishedWrite, built on the failure path
   std::optional<std::uint32_t> ordinal;  // the cell's visit order in its generation's walk (§6.4)
@@ -2056,7 +2063,7 @@ struct WriteDetail {                                       // PublishedWrite, bu
   std::optional<std::uint32_t> actual;   // index of the call's actual that named a published cell
 };
 using FaultDetail = std::variant<std::monostate, BudgetDetail, ContractDetail, RefusalDetail,
-                                 ExtensionDetail, DependentDetail, WriteDetail>;
+                                 ExtensionDetail, DependentDetail, WriteDetail, AbiDetail>;
 
 struct SourceSpan { std::string sourceName; std::uint32_t line, column, length; };
 
@@ -2541,8 +2548,10 @@ ABI values serialize through their canonical form, never by dumping C++ structs.
   extension is ignored. As landed, the runtime reads `abi-major` and `abi-min` and compares neither
   (`V/module_descriptor.cpp:305-312`), and refuses every required extension; OAF-34
   ([extensions §3](vortex-module-abi-extensions.md#3-the-shared-foundation-oaf-34)) enforces this
-  rule and accepts the extensions a host enables. A new format gets a new version and the old reader
-  is deleted. An enumerator ordinal is append-only within an ABI major (§6.2).
+  rule at `verifyAndLink` and `instantiate` (`finish` builds its rows from this runtime's constants,
+  so it has nothing to compare) and accepts the extensions a host enables
+  (`Runtime::enableExtension`). A new format gets a new version and the old reader is deleted. An
+  enumerator ordinal is append-only within an ABI major (§6.2).
 
 ### 7.12 Generations and hot replacement
 
@@ -3692,7 +3701,7 @@ that is not yet sized. Every card that touches existing core files names its reg
 |     - | OAF-31  | OAF-17                       | -    | Deferred (finding of OAF-17): the logic solver's time grows with the square of a list recursion's depth, so `deep/1` over a 10,000-deep list returns through `Context::query` in about 183 s (`vprolog` before OAF-17: 1,000 deep 1.1 s, 2,000 deep 4.1 s, 4,000 deep 18.7 s). The §16.1 case runs 2,000 deep until this is fixed.                                                                                                                                                                                                                                         | Decided when scheduled.                                                                                       |
 |     - | OAF-32  | OAF-17                       | -    | Deferred (finding of OAF-17): a query's candidates are `std:logic`'s predicates and the module's, matched by name, so a user `append/3` answers once from each (14 answers for `append(X, Y, [1, 2])`). Candidates should come from the module's own exports and its declared dependencies. The tests spell the predicate `join`.                                                                                                                                                                                                                                          | Decided when scheduled.                                                                                       |
 |     - | OAF-33  | OAF-10                       | -    | Deferred (OAF-10): the conformance cases of §16.4 that no landed code can yet produce or that need a shape no front end emits, listed there by row, and the VM's `Deref` answering a cell number as an Int64 (§16.4 open findings).                                                                                                                                                                                                                                                                                                                                        | Decided when scheduled.                                                                                       |
-|     - | OAF-34  | OAF-11                       | S    | Foundation for the extension cards (not on the owner's list): a runtime registry of enabled extensions, `ModuleBuilder::addPayload`, extension records read before the descriptor decode, the ABI range rule of §7.11 (unenforced today), and PR-25's two opcode-row fields. Status: designed, pending owner approval of PR-25. [Extensions §3](vortex-module-abi-extensions.md#3-the-shared-foundation-oaf-34).                                                                                                                                                           | None; no `ModuleId` changes.                                                                                  |
+|     - | OAF-34  | OAF-11                       | S    | Foundation for the extension cards (not on the owner's list): a runtime registry of enabled extensions, `ModuleBuilder::addPayload`, extension records read before the descriptor decode, the ABI range rule of §7.11, and PR-25's two opcode-row fields. Status: landed fe3ff742 (PR-25 approved 2026-12-14). [Extensions §3](vortex-module-abi-extensions.md#3-the-shared-foundation-oaf-34).                                                                                                                                                                            | None; no `ModuleId` changes.                                                                                  |
 |     - | OAF-35  | OAF-34                       | M    | `ext.sandbox`: opcode profiles (`Sealed`, `Isolated`, `Full`) with a golden-pinned allowlist, a service allowlist, a per-instance quota, and strict opcode decoding in the VM. Status: designed, pending owner approval of PR-25, PR-26. [Extensions §4](vortex-module-abi-extensions.md#4-extsandbox-oaf-35).                                                                                                                                                                                                                                                             | None persisted.                                                                                               |
 |     - | OAF-36  | OAF-34, OAF-35               | M    | `ext.capabilities`: structured scopes, requests in a module-level payload, host grants, attenuation, revocation; enforced for `Service` and `Target` only. No existing core file. Status: designed, no register entry. [Extensions §5](vortex-module-abi-extensions.md#5-extcapabilities-oaf-36).                                                                                                                                                                                                                                                                          | Payload namespace and two dimension names; no `ModuleId` change without a request.                            |
 |     - | OAF-37  | OAF-34, OAF-35               | S    | `ext.targets`: a module-level target declaration verified with the sandbox profiles; `vortex.vm` and `vortex.mesh-sealed` built in. No existing core file. Status: designed, no register entry. [Extensions §6](vortex-module-abi-extensions.md#6-exttargets-oaf-37).                                                                                                                                                                                                                                                                                                      | Payload namespace; none otherwise.                                                                            |
@@ -3964,8 +3973,8 @@ in these places:
 Part 2 landed these:
 
 - **Finish.** `ModuleBuilder::finish(Context &, const LinkOptions &)` refuses, before any cell is
-  written, a required extension (the core knows none: `Unsupported` with `ExtensionDetail`), a
-  required service that `ContextBase::setup` did not return (`MissingService`), a required payload
+  written, a required extension the runtime has not enabled (`Unsupported` with `ExtensionDetail`),
+  a required service that `ContextBase::setup` did not return (`MissingService`), a required payload
   block whose namespace has no registered schema (`Runtime::registerPayloadSchema`; `Unsupported`
   with the namespace), an op whose value is no ordinal of the opcode table, a dependency missing
   from `LinkOptions::against` (or the current set), and more dependencies or exports than
@@ -4951,8 +4960,8 @@ and 13 wait for a card (OAF-31 one, OAF-33 twelve).
 
 The extension tier is what the wildcard scenarios ask for beyond the core. It is named so that the
 core does not preclude it, and each extension is refused by name when a module requires one the
-runtime lacks (`Unsupported` with an `ExtensionDetail` naming the extension id; OAF-34 makes this
-hold for a module that uses an extension's enumerators too, which today fail first as `Malformed`,
+runtime lacks (`Unsupported` with an `ExtensionDetail` naming the extension id; since OAF-34 this
+holds for a module that uses an extension's enumerators too, which failed first as `Malformed`,
 [extensions §2](vortex-module-abi-extensions.md#2-findings)). **None is on the critical path of any
 core card.** An extension is funded only when a named in-tree consumer exists, or when the owner
 makes it a card of its own. On 2026-12-14 the owner scheduled eight of them after OAF-30
@@ -5231,3 +5240,6 @@ has its own plan and spike. A decided question blocks no card.
   state that `LogicalUpdate` is built by OAF-40 and describe the Vprolog surface; §14 and §14.1 gain
   `PR-31` and `PR-32` (pending owner approval); §15 gains OAF-40 and revises OAF-39 (size M, after
   OAF-40, applying at once); §17's `ext.logic-update` row follows. `Transactional` stays reserved.
+- 2026-12-14 (OAF-34): the extension gate landed (PR-25, approved the same day): the OAF-34 row,
+  §7.11 (the ABI range rule is enforced at `verifyAndLink` and `instantiate`), the §7 listings
+  (`AbiDetail`, `addPayload`, `enableExtension`), the OAF-11c finish bullet, and §17.

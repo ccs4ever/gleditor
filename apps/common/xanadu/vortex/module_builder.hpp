@@ -128,6 +128,12 @@ public:
                              std::span<const ImportBinding> bindings);
   Result<void> addService(const ServiceRequirement &service);
   Result<void> addExtension(std::string id, bool required);
+  /// Records a module-level payload block (§6.2): `+d.module.payload` on the
+  /// module cell, a root of the closure walk, so it is inside the ModuleId. A
+  /// second block of one namespace, an empty namespace, or a root outside the
+  /// source arena is Malformed{MalformedDescriptor}. Written in canonical order
+  /// (by namespace), whatever order the producer added them in.
+  Result<void> addPayload(const PayloadBlock &block);
   /// Refuses a second export with the same key (DuplicateExport), a key of
   /// the wrong form for the kind, a definition outside the table, a second
   /// Initializer, and a routine descriptor that §9.1's validity table
@@ -153,6 +159,9 @@ public:
   }
 
 private:
+  /// The checks addExport and addPayload share for one payload block.
+  [[nodiscard]] std::optional<Fault>
+  checkPayload(const PayloadBlock &block, const std::string &owner) const;
   ModuleBuilder(VortexCore &source, ModuleDimensions dims, ModulePath path,
                 std::string version)
       : source_(&source), dims_(dims), path_(std::move(path)),
@@ -167,6 +176,7 @@ private:
   std::vector<DependencyInfo> dependencies_;
   std::vector<ServiceRequirement> services_;
   std::vector<ExtensionRequirement> extensions_;
+  std::vector<PayloadBlock> payloads_;
   std::vector<Export> exports_;
   bool built_{false};
 };
