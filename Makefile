@@ -120,8 +120,10 @@ $(error GLEDITOR_SDL must be 2 or 3, got "$(GLEDITOR_SDL)")
 endif
 # These goals need no native development packages on the host. Formatting and
 # linting compile nothing; documentation parses source without a native build;
-# swarm-image compiles inside its container.
-NO_SDL_GOALS := format format-check lint swarm-image doc doc-check
+# swarm-image compiles inside its container. dist only runs git archive and
+# tar, and the distribution package jobs run it before their own dependency
+# step has installed anything.
+NO_SDL_GOALS := format format-check lint swarm-image doc doc-check dist
 ifneq (,$(filter-out $(NO_SDL_GOALS),$(or $(MAKECMDGOALS),all)))
 ifneq ($(shell pkg-config --exists $(SDL_PKG) && echo 1),1)
 $(error $(SDL_PKG) not found by pkg-config; install it or set GLEDITOR_SDL to the other major version)
@@ -331,6 +333,18 @@ MAIL_LIBS := $(if $(MAIL_PKGS),$(shell pkg-config $(STATIC) --libs $(MAIL_PKGS))
 UNAME_S := $(shell uname -s 2>/dev/null || echo unknown)
 ifneq (,$(filter MINGW% MSYS% CYGWIN%,$(UNAME_S)))
 WINDOWS := 1
+# MinGW's time.h declares the POSIX gmtime_r and localtime_r only when asked
+# for the thread-safe functions; the code uses them as it would on Linux.
+override CXXFLAGS += -D_POSIX_THREAD_SAFE_FUNCTIONS=200112L
+endif
+
+# timegm, which the X.509 validity check turns broken-down UTC times into
+# seconds with. MinGW's C library has none; the code then falls back to the
+# same arithmetic done with <chrono>'s calendar.
+HAVE_TIMEGM := $(shell printf '\043include <ctime>\nauto f = timegm;\n' | \
+    $(REAL_CXX) $(CXXFLAGS) -fsyntax-only -x c++ - >/dev/null 2>&1 && echo 1)
+ifeq ($(HAVE_TIMEGM),1)
+override CXXFLAGS += -DGLEDITOR_HAVE_TIMEGM=1
 endif
 
 # -- accessibility -------------------------------------------------------------
@@ -409,9 +423,12 @@ endif
 # distribution packages accesskit-c at all, so whoever has it has whichever
 # release they happened to unpack. The header itself carries no version, and a
 # renamed function cannot be detected from the preprocessor, so the name is
-# looked for in the header the compiler is about to read.
+# looked for in the header the compiler is about to read. The path is quoted
+# and the test is for a positive answer: on Windows ACCESSKIT_DIR holds
+# backslashes the shell would eat, grep then finds no file and prints nothing,
+# and "nothing" is not "0", which once switched the newer name on for 0.22.
 ifneq ($(A11Y_HEADER),)
-ifneq ($(shell grep -c accesskit_tree_info_new $(A11Y_HEADER) 2>/dev/null),0)
+ifeq ($(shell grep -qs accesskit_tree_info_new '$(A11Y_HEADER)' && echo 1),1)
 A11Y_CFLAGS += -DGLEDITOR_ACCESSKIT_TREE_INFO=1
 endif
 endif
@@ -605,6 +622,10 @@ override CXXFLAGS += -DGLEDITOR_HAVE_SYSTEMD=1 $(SYSTEMD_CFLAGS)
 endif
 
 XUDU_LIBS := $(shell pkg-config $(STATIC) --libs $(XUDU_PKGS)) $(PG_LIBS) $(SYSTEMD_LIBS) $(MAIL_LIBS)
+ifdef WINDOWS
+# Winsock, for WSAPoll and shutdown in apps/common/xanadu/socket_compat.hpp.
+XUDU_LIBS += -lws2_32
+endif
 # Matches XUDU_PKGS because ZIGZAG_SHARED_CORE_OBJS is XUDU_CORE_OBJS: zigzag
 # links the whole xanalogical engine, so it needs whatever that engine needs.
 ZIGZAG_PKGS := $(XUDU_PKGS)
@@ -1566,7 +1587,7 @@ doc-check: doc
 GIT_LS := git ls-files --cached --others --exclude-standard
 CXX_FORMAT_FILES = $(shell $(GIT_LS) '*.cpp' '*.hpp' '*.h' '*.glsl' | grep -v '^thirdparty/')
 SH_FORMAT_FILES  = $(shell $(GIT_LS) '*.sh' | grep -v '^thirdparty/')
-YAML_FORMAT_FILES = .github/workflows/c-cpp.yml .github/workflows/packaging.yml .github/dependabot.yml
+YAML_FORMAT_FILES = .github/workflows/c-cpp.yml .github/workflows/ubuntu.yml .github/workflows/packaging.yml .github/dependabot.yml
 MD_FORMAT_FILES  = $(shell $(GIT_LS) '*.md' | grep -v '^thirdparty/')
 
 CLANG_FORMAT_MAJOR := 19
@@ -1722,9 +1743,13 @@ ifdef MDL
 	# it mdl reads the closing "---" as a second thematic break and flags
 	# MD035 against the "______" mdformat renders for real horizontal rules
 	# in the body.
+	# design/ is left out for now: its documents predate this lint and carry
+	# about 600 warnings, most of them headings longer than MD013 allows.
+	# mdformat still checks their formatting; drop the filter once they are
+	# tidied.
 	GEM_HOME="$${GEM_HOME:-$$(unset XDG_DATA_HOME; ruby -e 'puts Gem.user_dir' 2>/dev/null)}" \
 	GEM_PATH="$${GEM_PATH:-$$(unset XDG_DATA_HOME; ruby -e 'puts Gem.path.join(":")' 2>/dev/null)}" \
-	$(MDL) -i $(MD_FORMAT_FILES)
+	$(MDL) -i $(filter-out design/%,$(MD_FORMAT_FILES))
 else
 	@echo "mdl not found, skipping Markdown lint"
 endif
@@ -1910,10 +1935,26 @@ $(OBJDIR)/%.o: %.cpp
 # the build with "No rule to make target".
 # Dependencies must include this file itself: adding an include through an
 # existing header otherwise leaves that new transitive dependency undiscovered.
+# -MG lists a header that is not installed instead of failing on it. Every
+# goal reads every .dep file, so without it building the editor alone would
+# still need the Xanadu apps' headers (blake3.h, the ngtcp2 OpenSSL backend)
+# on a system that cannot have them, such as Ubuntu 24.04. A source that
+# really includes a missing header still fails, when it is compiled.
+# DEP_DROP_MISSING then takes the missing headers back out. Left in, each
+# names a file that never exists, with an empty -MP rule, so make counts it
+# as remade on every pass, regenerates the .dep and restarts without end.
+DEP_DROP_MISSING = awk 'function ex(f, l, r) { r = (getline l < f); close(f); return r >= 0 } \
+  { out = ""; for (i = 1; i <= NF; i++) { t = $$i; \
+      if (t == "\\") { out = out " \\"; continue } \
+      if (t ~ /:$$/) { if (NF == 1 && !ex(substr(t, 1, length(t) - 1))) { out = ""; break } \
+        out = out " " t; continue } \
+      if (ex(t)) out = out " " t } \
+    print substr(out, 2) }'
 $(OBJDIR)/%.dep: %.cpp Makefile
 	set -e; $(RM) -f $@; \
-	$(REAL_CXX) -MM -MP $(CXXFLAGS) $< > $@.$$$$; \
-	$(SED) 's,^\($(*F)\)\.o[ :]*,$(OBJDIR)/$*.o $(OBJDIR)/$*.j $@ : ,' < $@.$$$$ > $@; \
+	$(REAL_CXX) -MM -MP -MG $(CXXFLAGS) $< > $@.$$$$; \
+	$(DEP_DROP_MISSING) < $@.$$$$ | \
+	  $(SED) 's,^\($(*F)\)\.o[ :]*,$(OBJDIR)/$*.o $(OBJDIR)/$*.j $@ : ,' > $@; \
 	$(RM) -f $@.$$$$
 
 $(OBJDIR)/%.j: %.cpp
@@ -1925,8 +1966,11 @@ $(OBJDIR)/%.j: %.cpp
 # none of the C++-specific half of CXXFLAGS applies to this vendored C code,
 # and the parts that do (debug/optimisation level) are pulled in via
 # $(DEBUG_OPTS) directly instead.
+# -fPIC as for the C++: these objects go into libgleditor.so, and a compiler
+# that does not default to PIE (Fedora's under rpmbuild) would otherwise leave
+# relocations a shared object cannot hold.
 $(OBJDIR)/%.o: %.c
-	$(CC) $(DEBUG_OPTS) $(ZSTD_SEEKABLE_CFLAGS) -c -o $@ $<
+	$(CC) $(DEBUG_OPTS) -fPIC $(ZSTD_SEEKABLE_CFLAGS) -c -o $@ $<
 
 $(OBJDIR)/%.dep: %.c Makefile
 	set -e; $(RM) -f $@; \

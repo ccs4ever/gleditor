@@ -13,6 +13,8 @@
 #include <tuple>
 #include <utility>
 
+#include "common/xanadu/sigpipe_block.hpp"
+
 #if !defined(_WIN32)
 #include <fcntl.h>
 #include <poll.h>
@@ -26,11 +28,11 @@
 namespace xanadu::evidence {
 namespace {
 
+#if !defined(_WIN32)
 EffectResult rejected(std::string detail) {
   return {.outcome = EffectOutcome::Rejected, .detail = std::move(detail)};
 }
 
-#if !defined(_WIN32)
 class FileDescriptor {
 public:
   explicit FileDescriptor(int value = -1) : value_(value) {}
@@ -76,35 +78,6 @@ bool makePipe(FileDescriptor &readEnd, FileDescriptor &writeEnd) {
 std::string systemError(std::string_view action, int error) {
   return std::string{action} + ": " + std::strerror(error);
 }
-
-class SigpipeBlock {
-public:
-  SigpipeBlock() {
-    sigemptyset(&set_);
-    sigaddset(&set_, SIGPIPE);
-    if (pthread_sigmask(SIG_BLOCK, &set_, &previous_) == 0) {
-      active_ = true;
-      sigset_t pending{};
-      if (sigpending(&pending) == 0)
-        wasPending_ = sigismember(&pending, SIGPIPE) == 1;
-    }
-  }
-  ~SigpipeBlock() {
-    if (!active_) return;
-    if (!wasPending_) {
-      timespec noWait{};
-      while (sigtimedwait(&set_, nullptr, &noWait) == SIGPIPE) {
-      }
-    }
-    static_cast<void>(pthread_sigmask(SIG_SETMASK, &previous_, nullptr));
-  }
-
-private:
-  sigset_t set_{};
-  sigset_t previous_{};
-  bool active_{};
-  bool wasPending_{};
-};
 
 void closeChildEnds(posix_spawn_file_actions_t &actions,
                     const std::array<int, 6> &descriptors, int keepIn,

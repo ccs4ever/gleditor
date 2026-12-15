@@ -1065,8 +1065,9 @@ void LinkBeams::alignPair(std::size_t fromDocIdx, std::size_t toDocIdx,
   if (fromDocIdx >= state.docs.size() || toDocIdx >= state.docs.size()) {
     return;
   }
-  const auto &near = state.docs[fromDocIdx];
-  const auto &far  = state.docs[toDocIdx];
+  // Not plain near and far: windows.h defines both as empty macros.
+  const auto &nearDoc = state.docs[fromDocIdx];
+  const auto &farDoc  = state.docs[toDocIdx];
 
   // Everything below is worked out against where the documents are going
   // rather than where they are. A document part way through an earlier move
@@ -1087,17 +1088,17 @@ void LinkBeams::alignPair(std::size_t fromDocIdx, std::size_t toDocIdx,
     return point ? std::optional{atRest(doc, *point)} : std::nullopt;
   };
 
-  const auto nearAt = restingPoint(*near, fromAnchor);
-  const auto farAt  = restingPoint(*far, toAnchor);
+  const auto nearAt = restingPoint(*nearDoc, fromAnchor);
+  const auto farAt  = restingPoint(*farDoc, toAnchor);
   if (!nearAt || !farAt) {
     return;
   }
 
-  const glm::vec3 nearPos(near->getModel()[3]);
-  const glm::vec3 farPos(far->getModel()[3]);
+  const glm::vec3 nearPos(nearDoc->getModel()[3]);
+  const glm::vec3 farPos(farDoc->getModel()[3]);
 
-  const auto nearPage = near->page(fromAnchor.pageIndex);
-  const auto farPage  = far->page(toAnchor.pageIndex);
+  const auto nearPage = nearDoc->page(fromAnchor.pageIndex);
+  const auto farPage  = farDoc->page(toAnchor.pageIndex);
   float nearHalfWidth = fallbackDocHalfWidth;
   float farHalfWidth  = fallbackDocHalfWidth;
   if (nearPage.has_value() && farPage.has_value()) {
@@ -1125,27 +1126,27 @@ void LinkBeams::alignPair(std::size_t fromDocIdx, std::size_t toDocIdx,
     }
   };
 
-  reach(*near, fromEndAnchor, nearMinY, nearMaxY);
-  reach(*far, toEndAnchor, farMinY, farMaxY);
+  reach(*nearDoc, fromEndAnchor, nearMinY, nearMaxY);
+  reach(*farDoc, toEndAnchor, farMinY, farMaxY);
 
   for (auto &s : strands) {
     if ((linkId && s.link == *linkId) ||
         (s.from.doc == fromDocIdx && s.to.doc == toDocIdx)) {
       s.aligned = true;
-      reach(*near, s.fromAnchor, nearMinY, nearMaxY);
-      reach(*near, s.fromEndAnchor, nearMinY, nearMaxY);
-      reach(*far, s.toAnchor, farMinY, farMaxY);
-      reach(*far, s.toEndAnchor, farMinY, farMaxY);
+      reach(*nearDoc, s.fromAnchor, nearMinY, nearMaxY);
+      reach(*nearDoc, s.fromEndAnchor, nearMinY, nearMaxY);
+      reach(*farDoc, s.toAnchor, farMinY, farMaxY);
+      reach(*farDoc, s.toEndAnchor, farMinY, farMaxY);
     }
   }
 
   for (auto &ts : transclusionStrands) {
     if (ts.from.doc == fromDocIdx && ts.to.doc == toDocIdx) {
       ts.aligned = true;
-      reach(*near, ts.fromAnchor, nearMinY, nearMaxY);
-      reach(*near, ts.fromEndAnchor, nearMinY, nearMaxY);
-      reach(*far, ts.toAnchor, farMinY, farMaxY);
-      reach(*far, ts.toEndAnchor, farMinY, farMaxY);
+      reach(*nearDoc, ts.fromAnchor, nearMinY, nearMaxY);
+      reach(*nearDoc, ts.fromEndAnchor, nearMinY, nearMaxY);
+      reach(*farDoc, ts.toAnchor, farMinY, farMaxY);
+      reach(*farDoc, ts.toEndAnchor, farMinY, farMaxY);
     }
   }
 
@@ -1275,7 +1276,7 @@ void LinkBeams::alignPair(std::size_t fromDocIdx, std::size_t toDocIdx,
     // The document being brought over is the subject of the move, so it is the
     // one that takes longest and starts first. Everything else in this
     // function is timed against it; see gleditor::anim::sworphSubject.
-    far->animateMoveTo(timeline, target, gleditor::anim::sworphSubject);
+    farDoc->animateMoveTo(timeline, target, gleditor::anim::sworphSubject);
   }
 
   for (std::size_t d = 0; d < state.docs.size(); ++d) {

@@ -19,6 +19,7 @@
 #include <gleditor/draw_budget.hpp>
 #include <gleditor/glyphcache/types.hpp>
 #include <gleditor/render/diagnostics.hpp>
+#include <gleditor/stdlib_compat.hpp>
 #include <gleditor/ui/focus_manager.hpp>
 #include <gleditor/ui/metrics.hpp>
 
@@ -31,9 +32,9 @@ struct AppState {
   std::string defaultFontName;
   // Theme snapshots can be replaced by live app configuration without
   // copying font descriptions on every frame.
-  std::atomic<std::shared_ptr<const gleditor::ui::Theme>> uiTheme{
+  gleditor::compat::atomic_shared_ptr<const gleditor::ui::Theme> uiTheme{
       std::make_shared<const gleditor::ui::Theme>()};
-  std::atomic<std::shared_ptr<const DocumentPalette>> documentPalette{};
+  gleditor::compat::atomic_shared_ptr<const DocumentPalette> documentPalette{};
   std::atomic<float> contentScale{1.0F};
   std::atomic<float> uiScale{1.0F};
   std::atomic<float> fontScale{1.0F};
