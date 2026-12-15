@@ -1,8 +1,9 @@
 /**
  * @file promote_scaling_benchmark_test.cpp
  * @brief How ArenaManifold's promote() cost grows with the size of its
- *        closure (design/projects/promote-spike.md). A measurement, not a
- *        gate: every case is DISABLED_, so run it with
+ *        closure (design/projects/promote-spike.md). `PlainChainIsLinear` is
+ *        a gate (OAF-30); the other two cases are the measuring tool and are
+ *        DISABLED_, so run them with
  *        `--gtest_also_run_disabled_tests --gtest_filter='PromoteScaling*'`.
  *
  * `GLEDITOR_PROMOTE_SIZES` is a comma list of cell counts (default
@@ -16,10 +17,13 @@
  */
 #include <gtest/gtest.h>
 
+#include <algorithm>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
 #include <ctime>
+#include <limits>
+#include <optional>
 #include <sstream>
 #include <string>
 #include <vector>
@@ -73,30 +77,62 @@ struct Report {
   }
 };
 
+/// Promote a chain of @p cells scalar cells into a fresh store and return
+/// the thread CPU milliseconds the promote took; nullopt when it failed.
+[[nodiscard]] std::optional<double> promotePlainChain(const std::size_t cells) {
+  ArenaManifold arena;
+  const DimRef step  = arena.makeCell("d.step");
+  const CellRef head = arena.makeScalarCell(std::int64_t{1});
+  CellRef previous   = head;
+  for (std::size_t i = 1; i < cells; ++i) {
+    const CellRef cell =
+        arena.makeScalarCell(static_cast<std::int64_t>(i % 1000));
+    if (!arena.link(previous, step, DimVector::POS, cell)) return std::nullopt;
+    previous = cell;
+  }
+  xanadu::Store store;
+  const auto at       = store.sliceGenesis(xanadu::MicroversionId{});
+  const double start  = cpuMillis();
+  const auto promoted = promote(
+      store, at, arena, head,
+      PromotionBudget{.maxOps = static_cast<std::uint32_t>(cells + 16)});
+  const double ms = cpuMillis() - start;
+  if (!promoted.has_value() || promoted->cells.size() != cells + 1)
+    return std::nullopt;
+  return ms;
+}
+
 TEST(PromoteScaling, DISABLED_PlainChain) {
   Report report{.shape = "plain"};
   for (const std::size_t cells : sizes()) {
-    ArenaManifold arena;
-    const DimRef step  = arena.makeCell("d.step");
-    const CellRef head = arena.makeScalarCell(std::int64_t{1});
-    CellRef previous   = head;
-    for (std::size_t i = 1; i < cells; ++i) {
-      const CellRef cell =
-          arena.makeScalarCell(static_cast<std::int64_t>(i % 1000));
-      ASSERT_TRUE(arena.link(previous, step, DimVector::POS, cell));
-      previous = cell;
-    }
-    xanadu::Store store;
-    const auto at       = store.sliceGenesis(xanadu::MicroversionId{});
-    const double start  = cpuMillis();
-    const auto promoted = promote(
-        store, at, arena, head,
-        PromotionBudget{.maxOps = static_cast<std::uint32_t>(cells + 16)});
-    const double ms = cpuMillis() - start;
-    ASSERT_TRUE(promoted.has_value());
-    EXPECT_EQ(promoted->cells.size(), cells + 1);
-    report.line(cells, ms);
+    const auto ms = promotePlainChain(cells);
+    ASSERT_TRUE(ms.has_value()) << cells << " cells";
+    report.line(cells, *ms);
   }
+}
+
+// promote writes a mint and a link per cell, and each write used to walk the
+// chain so far twice (OAF-30), so 4x the cells cost about 16x the time. A
+// ratio of CPU times stays true under load where an absolute time would not;
+// linear growth gives about 4 (3.6 to 4.2 measured), the old code 16 or more.
+// The best of three runs per size keeps one slow run from deciding it.
+TEST(PromoteScaling, PlainChainIsLinear) {
+  constexpr std::size_t small = 20'000;
+  constexpr std::size_t large = 4 * small;
+  const auto best             = [](const std::size_t cells) {
+    double least = std::numeric_limits<double>::max();
+    for (int run = 0; run < 3; ++run) {
+      const auto ms = promotePlainChain(cells);
+      EXPECT_TRUE(ms.has_value()) << cells << " cells";
+      if (!ms) return std::numeric_limits<double>::max();
+      least = std::min(least, *ms);
+    }
+    return least;
+  };
+  const double ratio = best(large) / best(small);
+  std::printf("[promote-scaling] 4x cells (%zu to %zu) cost x%.2f\n", small,
+              large, ratio);
+  EXPECT_LT(ratio, 8.0);
 }
 
 TEST(PromoteScaling, DISABLED_ModuleExport) {

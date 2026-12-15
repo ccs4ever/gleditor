@@ -361,15 +361,12 @@ TEST(ModuleImageBenchmarkTest, BaseResidentTenThousandCellsWholeModuleImage) {
   measureBaseResident(10'000, true, 50);
 }
 // The large base-resident cases promote 199,900 cells into the base store
-// first, which takes about six minutes (promote's cost grows faster than its
-// closure: 0.33 seconds at 10,000 cells), so they run on request with
-// --gtest_also_run_disabled_tests. Their numbers are in §7.10.
-TEST(ModuleImageBenchmarkTest,
-     DISABLED_BaseResidentTwoHundredThousandCellsOneExport) {
+// first. That took about six minutes while every write walked the operation
+// chain (OAF-30); it is linear now. Their numbers are in §7.10.
+TEST(ModuleImageBenchmarkTest, BaseResidentTwoHundredThousandCellsOneExport) {
   measureBaseResident(kLarge, false, 5);
 }
-TEST(ModuleImageBenchmarkTest,
-     DISABLED_BaseResidentTwoHundredThousandCellsWhole) {
+TEST(ModuleImageBenchmarkTest, BaseResidentTwoHundredThousandCellsWhole) {
   measureBaseResident(kLarge, true, 5);
 }
 

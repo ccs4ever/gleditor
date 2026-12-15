@@ -1,8 +1,8 @@
 # OAF-30 spike: why `ArenaManifold::promote` grows faster than its closure
 
-Status: spike done; the fix card is pending the owner's go-ahead. Date: 2026-12-14. Branch:
-`cardOAF30spike`; the instrumented build behind the measurements is commit `2646ed35` on branch
-`cardOAF30spike-probe` (not merged).
+Status: spike done; the fix landed as OAF-30 (commit `ed2fb508`, see "Result of the fix" at the
+end). Date: 2026-12-14. Branch: `cardOAF30spike`; the instrumented build behind the measurements is
+commit `2646ed35` on branch `cardOAF30spike-probe` (not merged).
 
 ## Finding
 
@@ -272,3 +272,32 @@ OAF-30 stays the id; this spike closes its first half.
 - Size: small. About 60 lines of code and the tests; one build and gate cycle.
 - Decision for the owner: whether both large benchmarks join the default gate (about 16 s) or only
   one does.
+
+## Result of the fix (OAF-30)
+
+Landed as written, with three differences from the proposal:
+
+- `Chronofilade::jumpAncestor` takes the longest table hop (2^17) repeatedly, so it is right for any
+  step count and a jump past the root answers State 0; it does not return `nullopt`.
+- `Chronofilade::lowestCommonAncestor` had the same loss of high bits, in its lift and in its
+  descent (a common ancestor 2^18 or more hops up ended on the wrong operation). It now lifts with
+  `jumpAncestor` and repeats the top hop while the two paths still differ. The proposal did not list
+  it; the fix is in `Chronofilade`, and a test
+  (`DeepChain.LowestCommonAncestorBeyondTheLiftingLimit`) pins it.
+- The same reachability loop appeared a second time in `Store::resolveTextContext` (explicit text
+  contexts). Both sites now call one `Store::contextOnPath`. That path still walks, once, in
+  `lastOpOnStructure`, so a text edit at a deep context is not faster; only the duplicate is gone.
+
+CPU time of `promote` of a plain chain (`PromoteScaling`), before and after:
+
+| Cells   | Before     | After  |
+| ------- | ---------- | ------ |
+| 10,000  | 393 ms     | 21 ms  |
+| 50,000  | 8,857 ms   | 109 ms |
+| 199,900 | 358,359 ms | 411 ms |
+
+`exportModule` of the module case: 48 ms, 250 ms and 1,147 ms at 10,000, 50,000 and 199,900 cells.
+Four times the cells cost 3.8 to 4.6 times the time (the gate asserts under 8). The two large
+base-resident cases run in 7.3 s and 8.0 s, and both are in the default gate. The tests are
+`tests/xuzz/store_ancestry_test.cpp` and `PromoteScaling.PlainChainIsLinear`; `DISABLED_PlainChain`
+and `DISABLED_ModuleExport` stay as the measuring tool.
