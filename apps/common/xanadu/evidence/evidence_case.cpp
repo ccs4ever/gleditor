@@ -21,7 +21,9 @@
 #include <utility>
 
 #ifdef _WIN32
+#ifndef NOMINMAX // libstdc++ on MinGW defines it already
 #define NOMINMAX
+#endif
 #include <fcntl.h>
 #include <io.h>
 #include <windows.h>
@@ -30,6 +32,7 @@
 #include <unistd.h>
 #endif
 
+#include "common/xanadu/owner_only.hpp"
 #include "common/xanadu/zigzag/cell_views.hpp"
 
 namespace xanadu::evidence {
@@ -308,7 +311,7 @@ void installStoreSnapshot(Store &store, const std::filesystem::path &directory,
     throw std::runtime_error("cannot create evidence save staging directory");
   }
   StagingDirectory cleanup{stage};
-  if (::chmod(stage.c_str(), S_IRWXU) != 0) {
+  if (!makeOwnerOnly(stage)) {
     throw std::runtime_error("cannot make evidence staging directory private");
   }
 
@@ -821,7 +824,7 @@ void EvidenceCase::create(const std::filesystem::path &path,
   impl_->ownerLock = acquireOwnerLock(path);
   try {
     std::filesystem::create_directories(path);
-    if (::chmod(path.c_str(), S_IRWXU) != 0) {
+    if (!makeOwnerOnly(path)) {
       throw std::runtime_error("cannot make evidence case directory private");
     }
     impl_->store = std::make_unique<Store>(impl_->permascroll);
@@ -861,7 +864,7 @@ void EvidenceCase::open(const std::filesystem::path &path) {
   }
   impl_->ownerLock = acquireOwnerLock(path);
   try {
-    if (::chmod(path.c_str(), S_IRWXU) != 0) {
+    if (!makeOwnerOnly(path)) {
       throw std::runtime_error(
           "cannot enforce private evidence case permissions");
     }
@@ -902,7 +905,7 @@ void EvidenceCase::close() {
 void EvidenceCase::save() {
   if (!impl_->store) throw std::logic_error("evidence case is not open");
   impl_->advanceTo(impl_->store->latest());
-  if (::chmod(impl_->directory.c_str(), S_IRWXU) != 0) {
+  if (!makeOwnerOnly(impl_->directory)) {
     throw std::runtime_error(
         "cannot enforce private evidence case permissions");
   }
@@ -2059,7 +2062,7 @@ void EvidenceCase::exportSelection(
     throw std::runtime_error("evidence export destination is not empty");
   }
   std::filesystem::create_directories(destination);
-  if (::chmod(destination.c_str(), S_IRWXU) != 0) {
+  if (!makeOwnerOnly(destination)) {
     throw std::runtime_error("cannot make evidence export private");
   }
   output.save(destination.string());
