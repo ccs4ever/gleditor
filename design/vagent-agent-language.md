@@ -2,7 +2,7 @@
 
 | field         | value                                                                                                                                                                                                                       |
 | ------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| version       | 3.9 (see [Appendix](#appendix-versioning-and-change-history))                                                                                                                                                               |
+| version       | 3.10 (see [Appendix](#appendix-versioning-and-change-history))                                                                                                                                                              |
 | status        | Implementation in progress: source frontend and P1/P12/P13 are present; Vortex lowering and actor execution are not yet built. See [progress](vagent-implementation.md).                                                    |
 | compiles to   | Vortex opcode streams over an `ArenaManifold`, run one turn at a time by a Spool-Mesh actor executor                                                                                                                        |
 | rests on      | Vortex ([runtime](vortex-hyperstructural-runtime.md)), Vlog ([logic](vlog-logic-extension.md)), vicon ([goals](vicon-goal-directed-language.md)), the Spool-Mesh actor runtime (`apps/common/xanadu/vortex/mesh_actor.hpp`) |
@@ -1041,8 +1041,8 @@ ______________________________________________________________________
   reserved field names, which user code cannot declare or assign.
 
 - Literals: integers (`42`, `1_000`, `0x2A`), floats (`3.5`, `1e-3`), strings (`"..."` with `\n`,
-  `\t`, `\"`, `\\`, `\u{...}`), `true`, `false`, `()`, `none`, durations (`250ms`, `2s`, `5min`),
-  and the `cells"..."` prefixed string of §8.7. The prefix is part of one token: `cells "##"` is an
+  `\t`, `\"`, `\\`, `\u{...}`), `()`, `none`, durations (`250ms`, `2s`, `5min`), and the
+  `cells"..."` prefixed string of §8.7. The prefix is part of one token: `cells "##"` is an
   identifier followed by a string, and any other prefix on a string literal is a syntax error.
 
 - `<-` is one token, so `a<-1` is an assignment; the checker warns when `<-` has no space before it.
@@ -1078,10 +1078,11 @@ An expression succeeds with a value or fails (vicon §4.1).
 
 - `a < b` produces `b` or fails; `a == b` produces `b` or fails. Comparison does not chain: write
   `a < b & b < c`. `==` compares values of one static type; `1 == 1.0` is a type error.
-- `true` and `false` are values of type `Bool`. In a condition, a guard, or an operand of `&`, `|`
-  or `not`, an expression of type `Bool` whose outermost operator is not a comparison is rejected,
-  with the message "compare with `== true`", because a `false` value is a success. `sealed == false`
-  is accepted: its outermost operator is a comparison, which fails when `sealed` is `true`.
+- There is no `Bool` type and no `true` or `false`. A condition, a guard, and an operand of `&`, `|`
+  or `not` test whether an expression succeeds; the value it produces is never inspected. A
+  yes-or-no fact is a nullary predicate (`predicate sealed()`), held with `believe`, dropped with
+  `forget` and tested with `believes sealed()` (§8.6). A `def` used as a test succeeds or fails:
+  `def big(x: Int) { x > 5 }`.
 - `not e` succeeds with `()` if `e` fails and fails if `e` succeeds. It binds looser than
   comparison.
 - `&` is conjunction: `e1 & e2` evaluates `e2` for each result of `e1` until `e2` succeeds. `|` is
@@ -1245,16 +1246,16 @@ staged to that name.
 
 ### 8.7 Types
 
-`Int`, `Float`, `Str`, `Bool`, `()`, `Duration`, `Time`, `Agent` (an agent name), `Space` (a host
-name and a space name), `Intention` and `Timer` (scalar ids), `Cell` (a cell reference, §5.9),
-`Event` (the supertype of all events), `Opt<T>`, `[T]` (a list), `Map<K, V>` (from `std:agent`,
-§5.9), and declared events and records. `record Name { fields }` declares a record with no wire
-kind; geometry such as a `Point` is a record the program declares. `predicate p(args)` declares a
-belief predicate and `question q(args): T` an askable query. Values are copied when stored (V11) —
-except `Cell`, which is the one identity that is not copied: a `Cell` value refers to an existing
-arena cell rather than naming a new one. `==` and `!=` compare `Cell` operands by identity; ordered
-comparison is a type error. Types are checked statically, including belief terms against their
-predicates; locals are inferred.
+`Int`, `Float`, `Str`, `()`, `Duration`, `Time`, `Agent` (an agent name), `Space` (a host name and a
+space name), `Intention` and `Timer` (scalar ids), `Cell` (a cell reference, §5.9), `Event` (the
+supertype of all events), `Opt<T>`, `[T]` (a list), `Map<K, V>` (from `std:agent`, §5.9), and
+declared events and records. `record Name { fields }` declares a record with no wire kind; geometry
+such as a `Point` is a record the program declares. `predicate p(args)` declares a belief predicate
+and `question q(args): T` an askable query. Values are copied when stored (V11) — except `Cell`,
+which is the one identity that is not copied: a `Cell` value refers to an existing arena cell rather
+than naming a new one. `==` and `!=` compare `Cell` operands by identity; ordered comparison is a
+type error. Types are checked statically, including belief terms against their predicates; locals
+are inferred.
 
 A `cells"path"` expression navigates the arena and yields `[Cell]`. The string body is VQL path
 source, embedded behind the `cells` prefix because VQL's `#`, `/`, `%`, `?` and braces collide with
@@ -1433,9 +1434,9 @@ Notes the grammar cannot carry:
 - **`return`** is accepted in methods, answers and `def`s; a handler or plan ends at the end of its
   block or by `fail`.
 - **Static restrictions**: positions and pure conditions (§8.2, §8.3), suspension points (§6.6),
-  read-only answers (§7.1), the `Bool` rule (§8.2), places as assignment targets, reserved implicit
-  event fields (§5.5) and `$` names, plan parameters named as the goal's, terms typed by their
-  predicates, `ask` typed by its question, `within` on every effect method, case convention.
+  read-only answers (§7.1), places as assignment targets, reserved implicit event fields (§5.5) and
+  `$` names, plan parameters named as the goal's, terms typed by their predicates, `ask` typed by
+  its question, `within` on every effect method, case convention.
 
 ### 8.10 Differences from SARL
 
@@ -1779,6 +1780,7 @@ event Payload { data: Str }
 event SealedPayload { key_id: Str, data: Str }
 event SecurityAlert { level: Int }
 event OutgoingReport { recipient: Agent, content: Str }
+predicate sealed()
 
 capacity Transport {
   def send_payload(dest: Agent, data: Str)
@@ -1800,19 +1802,17 @@ behavior Reporter {
 agent Adaptive(alert_level: Int, key_id: Str) {
   install Loopback()
   behavior Reporter
-  var sealed: Bool := false
-
-  on SecurityAlert as a [a.level > alert_level & sealed == false] {
+  on SecurityAlert as a [a.level > alert_level & not believes sealed()] {
     install Sealed(key_id)
-    sealed := true
+    believe sealed()
   }
 }
 ```
 
 An `OutgoingReport` before the alert dispatches `send_payload` to `Loopback`. The alert's turn
 uninstalls `Loopback` and installs `Sealed`, whose instance carries the capacity name `Transport`.
-The next report reaches `Sealed`; `Reporter` is unchanged. `sealed == false` is accepted by the
-`Bool` rule because its outermost operator is a comparison. `send_payload` is not an `effect`:
+The next report reaches `Sealed`; `Reporter` is unchanged. `sealed()` is a nullary predicate the
+agent believes once sealed, so a second alert's guard fails. `send_payload` is not an `effect`:
 emitting is staged messaging, not a device action.
 
 ### 12.3 A rover with goals, plans, effects and a reversible choice
@@ -2161,28 +2161,27 @@ names this event; without it, the handler reads `occurrence.amount`. The paramet
 a field of the event, not an automatically imported local. `:=` is permitted here because each
 assignment is a bounded statement (§8.3). The local disappears after the turn; `total` survives it.
 
-#### A `Bool` value is not a condition: `==`, guards, total `if`
+#### A yes-or-no fact is a predicate: `believes`, guards, total `if`
 
 ```vagent
 event Enable
 event Work
+predicate enabled()
 
 agent Switch {
-  var enabled: Bool := false
   var count: Int := 0
-  on Enable { enabled := true }
+  on Enable { believe enabled() }
   on Work {
-    if enabled == true then count := count + 1
+    if believes enabled() then count := count + 1
   }
 }
 ```
 
 A `Work{}` before `Enable{}` leaves `count` at 0 and the handler succeeds. After enabling, it
 increments. `if` without `else` succeeds with `()` when its condition fails; it does not fail the
-handler. Writing `if enabled then ...` would be rejected: even the value `false` is a successful
-expression, so the checker requires the explicit comparison. To skip the whole handler instead, put
-`[enabled == true]` after `on Work`. Conditions and guards are pure; assignments belong in the body
-(§8.2).
+handler. There is no `Bool` field to test: `believes enabled()` succeeds when the agent holds the
+fact and fails otherwise. To skip the whole handler instead, put `[believes enabled()]` after
+`on Work`. Conditions and guards are pure; assignments belong in the body (§8.2).
 
 #### First result versus search: `|`, comparisons and parentheses
 
@@ -2191,19 +2190,20 @@ event Check
 
 agent Match(value: Int) {
   var first: Int := 0
-  var accepted: Bool := false
+  var matched: Int := 0
   on Check {
     let n := (1 | 2)
     first := n
-    if value == (1 | 2) then accepted := true
+    matched := value == (1 | 2)
   }
 }
 ```
 
-For `Match(2)`, `first` becomes 1 while `accepted` becomes true. A bounded `let` takes the first
-result and cuts its remaining alternatives. The comparison can instead search its right operand: 1
-does not match 2, so it tries 2. The parentheses matter: `value == 1 | 2` means `(value == 1) | 2`,
-whose right arm always succeeds. `|` is alternation, not boolean-or (§8.4).
+For `Match(2)`, `first` becomes 1 while `matched` becomes 2. A bounded `let` takes the first result
+and cuts its remaining alternatives. The comparison can instead search its right operand: 1 does not
+match 2, so it tries 2 and succeeds with it. For `Match(3)` the comparison fails, so the handler
+fails and its write to `first` is undone. The parentheses matter: `value == 1 | 2` means
+`(value == 1) | 2`, whose right arm always succeeds. `|` is alternation, not boolean-or (§8.4).
 
 #### Reversible choice inside one statement: `<-`, `&`, `|`
 
@@ -2565,21 +2565,21 @@ capacity Lamp {
 }
 native skill HostLamp implements Lamp
 goal Light() perform
+predicate finished()
 
 agent Lighting {
   uses Lamp
   install HostLamp()
-  var finished: Bool := false
   on Start { adopt Light() }
   plan light for Light {
     set_level(3)
-    finished := true
+    believe finished()
   }
 }
 ```
 
 The harness must provide the `HostLamp` native binding. The effect call stages work and suspends
-`Light`; `finished` changes only after the host reports success. On failure or timeout that
+`Light`; `finished()` is believed only after the host reports success. On failure or timeout that
 statement fails and the following assignment is not reached; timeout stages best-effort cancel.
 `uses Lamp` makes its method available for resolution, while `install HostLamp()` supplies the
 implementation. The deadline belongs to the capacity method. A method declared without `effect` is
@@ -2689,10 +2689,10 @@ For a single Start, the first plan segment writes 1 and yields. `yield` makes th
 for another turn; it does not promise a particular external message will run first. If the harness
 delivers Cancel at that suspension before the intention resumes, `drop` ends it and progress stays
 at `1`. Without cancellation it eventually resumes and writes 2 under the required service contract.
-The `if job` tests presence: the optional read succeeds with an intention id, or fails when absent;
-it is not a bare Bool condition. Dropping an already-ended id is a no-op, but leaving an old id in a
-field does not make that intention live. Dropping a parent intention also drops its subgoals and
-stages cancellation of delegated/in-flight work (§6.4).
+The `if job` tests presence: the optional read succeeds with an intention id, or fails when absent.
+Dropping an already-ended id is a no-op, but leaving an old id in a field does not make that
+intention live. Dropping a parent intention also drops its subgoals and stages cancellation of
+delegated/in-flight work (§6.4).
 
 #### Stop a child versus terminate self: `stop`, `terminate`, `Destroy`
 
@@ -3207,6 +3207,12 @@ others continue, and checkpoint/resume across cache eviction without changing pr
 ______________________________________________________________________
 
 ## Appendix: Versioning and Change History
+
+**3.10 — Conditions without Booleans.** `Bool`, `true` and `false` are gone, and with them the
+syntactic `Bool` rule: a condition tests only whether an expression succeeds. A yes-or-no fact is a
+nullary predicate, and a `def` used as a test succeeds or fails. A `def` in an agent or behavior may
+leave out its result type and take it from its body (§8.5). See
+[the goal-directed truth plan](vagent-goal-directed-truth.md).
 
 **3.9 — Effect recovery grammar clarified during implementation.** The wait contract's effect
 failure/deadline recovery now has an explicit statement-level grammar. Bare calls and direct

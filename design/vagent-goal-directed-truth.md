@@ -9,6 +9,9 @@ The language owner answered §5's questions on 2026-12-15: take every recommenda
 compatibility window, no reserved words kept for old spellings and no migration diagnostics. The one
 sub-question still open is noted in Q3.
 
+Progress: phases 0 to 3 are done, so `Bool`, `true` and `false` are gone from the C++ front end,
+lowering, docs and tests. Phase 4, `Opt`, is next.
+
 ## Contents
 
 - [1. Why](#1-why)
@@ -83,18 +86,18 @@ field; `available >= count` as a plan statement in place of `if available < coun
 
 ## 4. The goal-directed replacements
 
-| Imperative habit                                      | Goal-directed form                                                                    | Today                           |
-| ----------------------------------------------------- | ------------------------------------------------------------------------------------- | ------------------------------- |
-| `if value > 5 then return 5` then `value`             | `value > 5 \| value`                                                                  | checks                          |
-| `if available < count then fail`                      | `available >= count` as a statement                                                   | checks                          |
-| `where true == false`, `drop when true == true`       | `where fail`, `drop when ()`                                                          | checks                          |
-| `var enabled: Bool`, `if enabled == true then …`      | `predicate enabled()`, `believe`/`forget enabled()`, `if believes enabled() then …`   | checks                          |
-| `if value == (1 \| 2) then accepted := true`          | `matched := value == (1 \| 2)`: keep the value that matched                           | checks with `matched: Opt<Int>` |
-| `finished := true` as a plan's last statement         | nothing: the plan's success is the goal's outcome (`GoalAchieved`)                    | checks                          |
-| `def big(x: Int): Bool { if x > 5 then true else … }` | `def big(x: Int) { x > 5 }`, called as a condition                                    | checks (phase 2)                |
-| `if validate(c) == true then …`                       | `if validate(c) then …`, with `validate` succeeding with `()` or failing              | phase 3                         |
-| `var task: Opt<Intention> := none`                    | a field that may be empty without an `Opt` type (Q3); reading it still tests presence | phase 4                         |
-| `module_named(name)` returning `Opt<Cell>`            | `module_named(name)` returning `Cell` or failing                                      | phase 4                         |
+| Imperative habit                                      | Goal-directed form                                                                    | Today            |
+| ----------------------------------------------------- | ------------------------------------------------------------------------------------- | ---------------- |
+| `if value > 5 then return 5` then `value`             | `value > 5 \| value`                                                                  | checks           |
+| `if available < count then fail`                      | `available >= count` as a statement                                                   | checks           |
+| `where true == false`, `drop when true == true`       | `where fail`, `drop when ()`                                                          | checks           |
+| `var enabled: Bool`, `if enabled == true then …`      | `predicate enabled()`, `believe`/`forget enabled()`, `if believes enabled() then …`   | checks           |
+| `if value == (1 \| 2) then accepted := true`          | `matched := value == (1 \| 2)`: keep the value that matched                           | checks (phase 3) |
+| `finished := true` as a plan's last statement         | nothing: the plan's success is the goal's outcome (`GoalAchieved`)                    | checks           |
+| `def big(x: Int): Bool { if x > 5 then true else … }` | `def big(x: Int) { x > 5 }`, called as a condition                                    | checks (phase 2) |
+| `if validate(c) == true then …`                       | `if validate(c) then …`, with `validate` succeeding with `()` or failing              | checks (phase 3) |
+| `var task: Opt<Intention> := none`                    | a field that may be empty without an `Opt` type (Q3); reading it still tests presence | phase 4          |
+| `module_named(name)` returning `Opt<Cell>`            | `module_named(name)` returning `Cell` or failing                                      | phase 4          |
 
 ## 5. Decisions
 
@@ -135,15 +138,15 @@ from all three as it does today.
 
 **Phase 0, done.** This document, and the `capped` and workshop examples in the goal-directed form.
 
-**Phase 1, no language change.**
+**Phase 1, done (finished inside phase 3).**
 
-1. Lower a clause with no `where` as `where ()` and type guard, holds, drop and succeed heads `()`
-   instead of `Bool` (`decls.cpp`); the stub body for a refused head becomes `()`.
-1. Rewrite runtime tests' always/never tests to `where fail` and `drop when ()`.
-1. Rewrite examples where §4 has a form that checks today and needs no decision. Done for `capped`
-   (guide, design §12.6, `mini_06`) and the guide's workshop (`available >= count`). The `Bool` flag
-   examples (`complete`, `finished`, `accepted`, `enabled`) wait for Q2, because their rewrite picks
-   the flag idiom.
+1. A clause with no `where` lowers as `where ()`, and guard, holds, drop and succeed heads are typed
+   `()` instead of `Bool` (`decls.cpp`); the stub body for a refused head is `()`.
+1. The runtime tests' always/never tests use `where fail` and `drop when ()`, and the fragment heads
+   the mutation and plasticity tests mint carry a `()` result.
+1. `capped` (guide, design §12.6, `mini_06`) and the guide's workshop (`available >= count`) use the
+   goal-directed form. The flag examples (`complete`, `finished`, `accepted`, `enabled`, `sealed`)
+   use nullary predicates or keep the matched value.
 
 **Phase 2, done.** The checker infers a `def`'s result type when `: T` is left off. A method is
 checked on demand when a caller reaches it first, a recursive call is refused with a request to
@@ -151,17 +154,22 @@ declare the type, and `check()` writes each inferred type back onto its declarat
 sees it exactly as if it had been written. `capped` in the guide, design §12.6 and `mini_06` lost
 its `: Int`.
 
-**Phase 3, after Q1 and Q2: remove Bool.**
+**Phase 3, done: remove Bool.**
 
-1. Lexer and parser: `true`/`false` stop producing `ExprKind::Boolean`. Delete `ExprKind::Boolean`.
-1. Checker: drop `Bool` from the scalar set and `literalExpressible`; delete the five "compare
-   explicitly" rules, which no longer have anything to guard.
-1. Scalar compiler: delete `Scalar::Bool`, `conditionValue` and the Boolean `static` result path.
-1. `std:meta`: `validate(cell)` succeeds with `()` or fails; update `meta.cpp`,
-   `prelude/meta.vagent` and the adapter binding.
-1. `marshal.hpp`, executor thunk classification, `decls.cpp` var-holder seeding.
-1. Migrate every in-tree source (§7), then rewrite the guide's "Conditions test success" chapter
-   around success tests and predicates, and §8.2 and §12.6 of the design.
+1. Lexer and parser: `true` and `false` are ordinary names, and `ExprKind::Boolean` is gone.
+1. Checker: `Bool` is out of the scalar set and `literalExpressible`, and the five "compare
+   explicitly" rules are deleted. `Bool`, `true` and `false` are unknown names.
+1. Scalar compiler: `Scalar::Bool`, `conditionValue` and the Boolean `static` result path are gone;
+   an `if` test's value is never inspected.
+1. `std:meta`: `validate(cell)` is declared with a `()` result in `prelude/meta.vagent` and the
+   checker, so it succeeds or fails. No runtime binding calls it from vagent yet, so `meta.cpp` is
+   unchanged.
+1. `marshal.hpp`, executor thunk classification and `decls.cpp` var-holder seeding lost their
+   Boolean cases. The Vortex `CellValue` still has a `bool` alternative, shared with other
+   languages; vagent no longer produces it.
+1. Every in-tree source is migrated (§7). The guide's "Conditions test success" chapter is rewritten
+   around success tests and predicates, and so are §8.1, §8.2, §8.7, §12 and the change history of
+   the design and the `Bool` mentions in the metaprogramming design.
 
 **Phase 4, after Q3: Opt becomes place emptiness.**
 

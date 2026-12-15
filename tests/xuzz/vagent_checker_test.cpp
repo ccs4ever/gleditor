@@ -112,14 +112,25 @@ TEST(VagentCheckerTest, AwaitBindingsAreAvailableAfterResumption) {
   EXPECT_TRUE(errors.empty()) << describe(errors);
 }
 
-TEST(VagentCheckerTest, RejectsBareBoolConditionsAndBooleanSearchOperands) {
-  rejects(
-      R"(event Tick agent A { var enabled: Bool := true on Tick [enabled] {} })",
-      DiagnosticCode::TypeMismatch);
+TEST(VagentCheckerTest, HasNoBooleanTypeOrLiterals) {
+  // Success and failure are the only truth: a yes-or-no fact is a
+  // nullary predicate, and `true`/`false` are ordinary unknown names.
+  rejects(R"(event Tick agent A { var enabled: Bool := 0 })",
+          DiagnosticCode::UnknownName);
   rejects(R"(event Tick agent A { on Tick { true & () } })",
-          DiagnosticCode::TypeMismatch);
+          DiagnosticCode::UnknownName);
   rejects(R"(event Tick agent A { on Tick { not false } })",
-          DiagnosticCode::TypeMismatch);
+          DiagnosticCode::UnknownName);
+  const auto flag = diagnostics(R"(
+    event Enable
+    event Tick
+    predicate enabled()
+    agent A {
+      on Enable { believe enabled() }
+      on Tick [believes enabled()] {}
+    }
+  )");
+  EXPECT_TRUE(flag.empty()) << describe(flag);
 }
 
 TEST(VagentCheckerTest, RejectsTransitiveImpureConditions) {
@@ -423,12 +434,10 @@ TEST(VagentCheckerTest, GoalKindsRequireTheirDeclaredConditions) {
           DiagnosticCode::InvalidDeclaration);
 }
 
-TEST(VagentCheckerTest, NominalRecordsAndBooleansHaveNoInventedOrdering) {
+TEST(VagentCheckerTest, NominalRecordsHaveNoInventedOrdering) {
   rejects(R"(record Point { x: Int } event Tick agent A {
     on Tick { if Point{x: 1} < Point{x: 2} then () }
   })",
-          DiagnosticCode::TypeMismatch);
-  rejects(R"(event Tick agent A { on Tick { if true < false then () } })",
           DiagnosticCode::TypeMismatch);
   const auto errors = diagnostics(R"(event Tick agent A {
     on Tick { if "a" < "b" then () }

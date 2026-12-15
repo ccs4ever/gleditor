@@ -40,7 +40,6 @@ enum class ExprKind : std::uint8_t {
   Float,
   String,
   Duration,
-  Boolean,
   None,
   Unit,
   Identifier,

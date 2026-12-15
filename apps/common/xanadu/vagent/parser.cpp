@@ -985,8 +985,6 @@ ExprPtr Parser::primary() {
   default:
     break;
   }
-  if (acceptWord("true") || acceptWord("false"))
-    return make(ExprKind::Boolean, token.loc, token.text);
   if (acceptWord("none")) return make(ExprKind::None, token.loc);
   if (acceptWord("if")) {
     auto result = make(ExprKind::If, token.loc);

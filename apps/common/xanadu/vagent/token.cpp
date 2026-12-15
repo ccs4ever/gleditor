@@ -65,9 +65,7 @@ bool isReservedWord(std::string_view word) noexcept {
                                                "where",
                                                "while",
                                                "within",
-                                               "yield",
-                                               "true",
-                                               "false"};
+                                               "yield"};
   return std::ranges::find(words, word) != std::end(words);
 }
 

@@ -52,7 +52,7 @@ bool numeric(const Type &type) {
 // sealed artifact as artifact data.
 bool literalExpressible(const Type &type) {
   return type.name == "Int" || type.name == "Float" || type.name == "Str" ||
-         type.name == "Bool" || type.name == "()";
+         type.name == "()";
 }
 bool sameDeadline(const Expr *left, const Expr *right) {
   if (!left || !right) return left == right;
@@ -704,8 +704,8 @@ void Checker::expectType(const Type &actual, const Type &expected,
 }
 void Checker::validateType(const Type &type, SourceLocation loc) {
   static const std::set<std::string_view> scalars{
-      "Int",   "Float", "Str",       "Bool",  "()",    "Duration", "Time",
-      "Agent", "Space", "Intention", "Timer", "Event", "Cell",     "Code"};
+      "Int",   "Float",     "Str",   "()",    "Duration", "Time", "Agent",
+      "Space", "Intention", "Timer", "Event", "Cell",     "Code"};
   const auto *decl = global(type.name);
   const bool user =
       decl && (decl->kind == DeclKind::Record || decl->kind == DeclKind::Event);
@@ -1003,7 +1003,7 @@ std::optional<Function> Checker::function(const Expr &callee, const Decl *owner,
       return builtin({named("Str")}, optional(code(named("Cell"))));
     if (name == "label_of")
       return builtin({named("Cell")}, optional(named("Str")));
-    if (name == "validate") return builtin({named("Cell")}, named("Bool"));
+    if (name == "validate") return builtin({named("Cell")}, unit);
     if (name == "weight_of")
       return builtin({named("Cell")}, optional(named("Float")));
     if (name == "value_of") return builtin({named("Cell")}, any);
@@ -1445,13 +1445,7 @@ Type Checker::condition(const Expr &expression, Environment &env,
   context.pure        = true;
   context.stageEffect = false;
   context.suspend     = false;
-  auto value          = infer(expression, env, context);
-  if (value.name == "Bool" &&
-      !(expression.kind == ExprKind::Binary && comparison(expression.text)))
-    report(DiagnosticCode::TypeMismatch,
-           "a Bool condition must compare with '== true' or '== false'",
-           expression.loc);
-  return value;
+  return infer(expression, env, context);
 }
 
 void Checker::deadline(const Expr *expression, Environment &env,
@@ -1549,7 +1543,6 @@ bool Checker::staticClosed(const Expr &expression, Environment &env,
   case ExprKind::Float:
   case ExprKind::String:
   case ExprKind::Duration:
-  case ExprKind::Boolean:
   case ExprKind::None:
   case ExprKind::Unit:
     return closed;
@@ -1738,8 +1731,6 @@ Type Checker::infer(const Expr &expression, Environment &env, Context context) {
     return named("Str");
   case ExprKind::Duration:
     return named("Duration");
-  case ExprKind::Boolean:
-    return named("Bool");
   case ExprKind::None:
     return absent;
   case ExprKind::Unit:
@@ -1771,16 +1762,8 @@ Type Checker::infer(const Expr &expression, Environment &env, Context context) {
     }
     if (expression.text == "not") {
       auto local = copyEnvironment(env, expression.loc);
-      auto value =
-          expression.children.empty()
-              ? unknown
-              : infer(*expression.children.front(), local, operand(context));
-      if (value.name == "Bool" &&
-          !(expression.children[0]->kind == ExprKind::Binary &&
-            comparison(expression.children[0]->text)))
-        report(DiagnosticCode::TypeMismatch,
-               "a Bool operand of 'not' must be compared explicitly",
-               expression.loc);
+      if (!expression.children.empty())
+        infer(*expression.children.front(), local, operand(context));
       return unit;
     }
     auto value = child(0, operand(context));
@@ -1852,30 +1835,11 @@ Type Checker::infer(const Expr &expression, Environment &env, Context context) {
           env[name] = binding;
       }
       expectType(right, left, rightExpr.loc);
-      for (const auto *part : {&leftExpr, &rightExpr}) {
-        const auto &value = part == &leftExpr ? left : right;
-        if (value.name == "Bool" &&
-            !(part->kind == ExprKind::Binary && comparison(part->text)))
-          report(DiagnosticCode::TypeMismatch,
-                 "Bool alternatives must compare explicitly", part->loc);
-      }
       return left;
     }
     auto left  = infer(leftExpr, env, operand(context));
     auto right = infer(rightExpr, env, operand(context));
-    if (expression.text == "&") {
-      if (left.name == "Bool" &&
-          !(leftExpr.kind == ExprKind::Binary && comparison(leftExpr.text)))
-        report(DiagnosticCode::TypeMismatch,
-               "Bool conjunction operands must compare explicitly",
-               leftExpr.loc);
-      if (right.name == "Bool" &&
-          !(rightExpr.kind == ExprKind::Binary && comparison(rightExpr.text)))
-        report(DiagnosticCode::TypeMismatch,
-               "Bool conjunction operands must compare explicitly",
-               rightExpr.loc);
-      return right;
-    }
+    if (expression.text == "&") return right;
     if (comparison(expression.text)) {
       expectType(right, left, rightExpr.loc);
       if (expression.text != "==" && expression.text != "!=") {
@@ -1998,7 +1962,6 @@ Type Checker::infer(const Expr &expression, Environment &env, Context context) {
       case ExprKind::Integer:
       case ExprKind::Float:
       case ExprKind::String:
-      case ExprKind::Boolean:
       case ExprKind::Unit:
         return true;
       case ExprKind::Identifier: {
@@ -2462,7 +2425,7 @@ Type Checker::infer(const Expr &expression, Environment &env, Context context) {
     require(value == unknown || literalExpressible(value),
             DiagnosticCode::TypeMismatch,
             "'static' result must be a literal-expressible scalar (Int, "
-            "Float, Str, Bool or ()), not " +
+            "Float, Str or ()), not " +
                 typeName(value),
             expression.loc);
     return value;
@@ -2905,9 +2868,8 @@ std::expected<void, std::vector<Diagnostic>> Checker::run() try {
                                      : program_.imports.front().loc);
   }
   static const std::set<std::string_view> builtinTypes{
-      "Int",   "Float", "Str",   "Bool",      "Duration",
-      "Time",  "Agent", "Space", "Intention", "Timer",
-      "Event", "List",  "Map",   "Opt",       "Code"};
+      "Int",       "Float", "Str",   "Duration", "Time", "Agent", "Space",
+      "Intention", "Timer", "Event", "List",     "Map",  "Opt",   "Code"};
   for (const auto &decl : program_.declarations) {
     require(!builtinTypes.contains(decl.name), DiagnosticCode::DuplicateName,
             "declaration shadows built-in type '" + decl.name + "'", decl.loc);

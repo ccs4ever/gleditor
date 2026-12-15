@@ -239,7 +239,7 @@ is discarded: none of it reaches the sealed artifact. `e` must be pure (`pureBod
 inside `static` (they have no value until instantiation); arena-reading *forms* are forbidden —
 `cells"…"`, `believes`, `findall`, `run`, host/effect calls and the implicit names (`self`,
 `parent`, `inner`, `outer`, `occurrence`); and the result type is restricted to the
-literal-expressible scalars `Int`/`Float`/`Str`/`Bool`/`()` — a `Cell`/`Code` result would bake a
+literal-expressible scalars `Int`/`Float`/`Str`/`()` — a `Cell`/`Code` result would bake a
 compile-arena handle into the sealed artifact. *Realist wins — arbitrary compile-time vagent
 evaluation is refused in §11.* *Price:* one bounded VM run per `static` — and per *site*: a `static`
 inside a spliced fragment re-evaluates once per expansion site — plus the residue above.
@@ -491,10 +491,10 @@ The scalar kernel proves the fragment shape exists. `Compiler::compileStatement`
 `CompiledStatement{entry, result, produced, resultType}` (`compiler.hpp:28-34`) — three cells plus
 an optional result type in the arena. `emitStatement` (`compiler.cpp:849-872`) mints a `ChoiceDepth`
 read, a `Choice` whose alternative is a failure tail, a `Cut` to the recorded depth on success, a
-`Halt`, and scalar `true`/`false`/`produced` cells. The emitted graph is entirely cells: opcode
-cells (`mint`, `compiler.cpp:512-514` → `vm_.mintOpcode`), `+d.spin` chains (`spin()`,
-`compiler.cpp:519-522`), wing bindings (`core_.bindInput`/`bindOutput`, slots on `+d.grab`/`-d.grab`
-chained `+d.step`, `vortex_core.cpp:354-414`), and `Jump` targets as `reference()` cells —
+`Halt`, and scalar `produced` cells. The emitted graph is entirely cells: opcode cells (`mint`,
+`compiler.cpp:512-514` → `vm_.mintOpcode`), `+d.spin` chains (`spin()`, `compiler.cpp:519-522`),
+wing bindings (`core_.bindInput`/`bindOutput`, slots on `+d.grab`/`-d.grab` chained `+d.step`,
+`vortex_core.cpp:354-414`), and `Jump` targets as `reference()` cells —
 `makeScalarCell(int64(target))` (`compiler.cpp:516-518`).
 
 A fragment is the same object with a `Return` tail and a head cell — so `code"…"` fragments need no
@@ -782,7 +782,7 @@ error by definition.
 
 `splice` in statement position on `Code<()>` is the "macro call" form: the fragment body is inlined
 as the statement. The type rule is the same as any expression in that position, so a `Code<Int>`
-spliced where a `Bool`-tested operand is wanted is a type error — the `requireSame` discipline
+spliced where a `Str` operand is wanted is a type error — the `requireSame` discipline
 (`compiler.cpp:189-193`) applied one stage earlier.
 
 At expansion each splice site instantiates a fresh *clone* of the fragment AST (`cloneExpr`, §5.6):
@@ -867,7 +867,7 @@ alternative (value-snapshot captures, which would break the cell identity model)
 
 ### 5.4 Parameterized fragments
 
-`code"w: Int, b: Bool | if b then w + 1 else w"` — a fragment is a template. Two uses:
+`code"w: Int, b: Int | if b > 0 then w + 1 else w"` — a fragment is a template. Two uses:
 
 - `splice c(3, flag)` expands inline, **call-by-value**: the expand stage binds each argument to a
   fresh `let` local at the head of the expanded body — each argument evaluated once, in argument
@@ -913,9 +913,9 @@ before fragment emission ran, so nothing reaches `fragment.cpp`.
   outright — `cells"…"` in any mode (a non-mutating `cells` is `pureBody`-pure but would read the
   *compile* arena), `believes`, `findall`, `run`, host/effect calls, and the implicit names `self`,
   `parent`, `inner`, `outer`, `occurrence`.
-- `e`'s result type must be literal-expressible: `Int`, `Float`, `Str`, `Bool` or `()`. A `Cell` or
-  `Code` result would emit a compile-arena handle as artifact data — the §4.5 stale-handle failure
-  baked in at compile time.
+- `e`'s result type must be literal-expressible: `Int`, `Float`, `Str` or `()`. A `Cell` or `Code`
+  result would emit a compile-arena handle as artifact data — the §4.5 stale-handle failure baked in
+  at compile time.
 - The kernel lowers `e`, runs it in the compile arena with `vm_.run(cursor, staticFuel)`, reads the
   `result` cell (`CellValue`, `vortex_core.hpp:29`) — which must match `e`'s checked type — then
   unlinks the eval cursor from `+d.cursors` and emits the value as a `literal()` in the enclosing
@@ -1120,7 +1120,7 @@ sits in the top half — `reflect` names the program-structure subset of it (`pr
 | `plan_named(qualified: Str): Opt<Cell>`                                            | pure          | `Opt<Cell>`                                                          | a clause cell by its qualified `module:Agent.plan` name — matches every clause `+d.name` label verbatim — learned clauses included, by their minted `patch:<n>` spelling, never by the user alias; declared handlers carry no `+d.name` to match (§6.6, spec V15)                                                                                                                                                                                                                                                                                                                                                                                     |
 | `code_named(label: Str): Opt<Code<Cell>>`                                          | pure          | `Opt<Code<Cell>>`                                                    | `d.code` rank lookup by `d.name` label, falling through on a miss to the program-image label walk — so literal heads re-resolve by the same call (§6.7); the space is *head labels only* — qualified names are `symbol_named`/`plan_named`'s space, clause labels `plan_named`'s                                                                                                                                                                                                                                                                                                                                                                      |
 | `label_of(c: Cell): Opt<Str>`                                                      | pure          | `Opt<Str>`                                                           | reads a `+d.name`-bearing cell's label — a head's `+d.name` or a learned clause's `patch:<n>` (the rediscovery read the `clauses_of` idiom ends in) — the cell reaching the `Cell` parameter through `cells"…"` (`cells"$a/+d.code"` over the registered rank, `a := agent_cell()` — `d.code` hangs on the agent cell, not arena `home`, so `##` reads an empty rank; `cells"$clause/+d.spin"` for an installed copy; a clause cell from `clauses_of` directly — all three paths yield `[Cell]`, so the caller indexes/`for`s down to the single `Cell`), since the head-producing reads yield `Code<Cell>` and no `Code`→`Cell` coercion exists (M3) |
-| `validate(c: Cell): Bool`                                                          | pure          | `Bool`                                                               | the well-formedness walk of §7.2 — per-op `maxCycles`-bounded, seen-set on `d.validate`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               |
+| `validate(c: Cell)`                                                                | pure          | `()`                                                                 | the well-formedness walk of §7.2 — per-op `maxCycles`-bounded, seen-set on `d.validate`; succeeds when the graph is well formed and fails otherwise                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   |
 | `weight_of(cell: Cell): Opt<Float>`                                                | pure          | `Opt<Float>`                                                         | a `d.weight`/`d.vars` scalar read (§8)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                |
 | `value_of(c: Cell): any`                                                           | pure          | `any`                                                                | reads a `Cell`'s content — the `Code<Cell>` companion: `run` yields the produced cell, `value_of` reads its bits (§6.2)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               |
 | `next_rand(seed: Cell): Int`                                                       | pure          | `Int`                                                                | wrapping-safe mix over `Int` ops (32-bit halves via `DivMod`); the seed lives in a state cell (§8.6)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  |
@@ -2383,8 +2383,8 @@ At compile time, the static guarantees are complete, because expansion finishes 
   error, not a runtime event.
 - `static` evaluates only what purity and closedness make deterministic — and only what the
   literal-expressible result types can carry back.
-- Suspension positions, the `Bool` rule, `:=`/`bounded` positions, read-only answers — all apply
-  inside `code"…"` unchanged, because the checker treats the body as ordinary code.
+- Suspension positions, `:=`/`bounded` positions, read-only answers — all apply inside `code"…"`
+  unchanged, because the checker treats the body as ordinary code.
 
 ### 7.2 What the runtime checks
 
@@ -2712,10 +2712,9 @@ agent Waiter {
 `static` runs `60 * 1000` in the compile arena; `splice` instantiates `policy` with the folded
 literal — both resolved before the artifact is sealed, nothing at run time. The fragment's free name
 `w` binds to `timed`'s plan parameter at the literal's own position — the `cap$0` rename binds it to
-that cell (§5.3) — and the splice produces an `Int`, so the `> 0` comparison satisfies the `Bool`
-rule rather than leaving a bare `Bool` in condition position. (The examples in §9.2–§9.4 assume the
-executor lowering for belief/action bodies — §4.1's scope note; only §9.1 is inside today's scalar
-subset.)
+that cell (§5.3) — and the splice produces an `Int`, which the `> 0` comparison tests. (The examples
+in §9.2–§9.4 assume the executor lowering for belief/action bodies — §4.1's scope note; only §9.1 is
+inside today's scalar subset.)
 
 ______________________________________________________________________
 
@@ -2935,7 +2934,7 @@ ______________________________________________________________________
 | -------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | An AST-as-cells side representation                                  | two truths to keep in sync; the opcode graph is already the executable truth (Vortex §7.3); an AST format buys source-level quoting at the cost of a metacircular compiler to make it runnable — deferred as U-M5, not the base representation                                                                                     |
 | Textual `eval(string)`                                               | a string assembled at run time has no static type — `Code<T>`'s `T` would be unprovable; runtime parsing ships the parser per arena and grants unbounded authority; `cells"…"`'s precedent is *narrow at check time*, which `eval` cannot do                                                                                       |
-| Untyped `Code` (no parameter)                                        | a splice would accept a `Float` fragment where `Bool` is wanted; `T` is the price of the same-type guarantee (M3)                                                                                                                                                                                                                  |
+| Untyped `Code` (no parameter)                                        | a splice would accept a `Float` fragment where `Int` is wanted; `T` is the price of the same-type guarantee (M3)                                                                                                                                                                                                                   |
 | `,name` / `,expr` unquote inside `code"…"`                           | `,` collides with `ArgList` inside the string (`code"f(a, b)"`); general expression unquotes need macro-time evaluation, which M5 restricts to `static`. `splice` is the one uniform spelling                                                                                                                                      |
 | Full unrestricted self-modification via `cells"…"` on program cells  | raw `cells`+`Value` surgery has no signature checks, no `validate`, and (until P15) a kind-rewrite hole; `std:meta` verbs are the typed, checked door. Raw access is not *prevented* — the machine cannot forbid it — but it is documented as unguarded                                                                            |
 | New opcodes for graft/validate/reify                                 | the surgery is `Link`/`New`/`Value`/`Break`/`Splice`/`Linked` — all present, composed through the focus-slot idiom; validation is a `Linked`-walk; new C++ must justify why it is not Vortex (vagent-runtime-grounding.md's rule). P15 is the residue that genuinely needs the VM; P16 is adapter ceremony over existing machinery |

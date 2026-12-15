@@ -583,7 +583,7 @@ TEST(VagentPlasticityTest, PlanLibraryIsTheSynapticStructure) {
   // where test (+d.grab) is the condition, its +d.spin body the action.
   const auto mkRule = [&](std::string_view label) {
     const auto test =
-        mintFragmentHead(h, OpcodeKind::Return, "src:t", true, "Bool");
+        mintFragmentHead(h, OpcodeKind::Return, "src:t", true, "()");
     const auto body = mintFragmentHead(h, OpcodeKind::Return, "src:b", false);
     return mintClause(h, feed, label, test.head, body.head);
   };
@@ -619,7 +619,7 @@ TEST(VagentPlasticityTest, PlanLibraryIsTheSynapticStructure) {
 
   // Growing a rule is learn_plan — appended at the tail of the bank.
   const auto test =
-      mintFragmentHead(h, OpcodeKind::Return, "src:near", true, "Bool");
+      mintFragmentHead(h, OpcodeKind::Return, "src:near", true, "()");
   const auto body = mintFragmentHead(h, OpcodeKind::Return, "src:go", false);
   const auto learned =
       h.rt().learnPlan("demo:Feed", "near_water", test.head, body.head);
@@ -659,7 +659,7 @@ TEST(VagentPlasticityTest, HebbianGrowthOfARuleRank) {
   // candidate rule into the Feed rank.
   const auto grow = [&](std::string_view alias) {
     const auto test =
-        mintFragmentHead(h, OpcodeKind::Return, "src:t", true, "Bool");
+        mintFragmentHead(h, OpcodeKind::Return, "src:t", true, "()");
     const auto body   = mintFragmentHead(h, OpcodeKind::Return, "src:b", false);
     const auto clause = h.rt().learnPlan("Feed", alias, test.head, body.head);
     EXPECT_TRUE(clause.has_value()) << clause.error();
@@ -742,18 +742,18 @@ TEST(VagentPlasticityTest, ProgramSearchIsCellSearch) {
   // The incumbent rule on the bank, weighted — the bar candidates score
   // against.
   const auto incTest =
-      mintFragmentHead(h, OpcodeKind::Return, "src:it", true, "Bool");
+      mintFragmentHead(h, OpcodeKind::Return, "src:it", true, "()");
   const auto incBody = mintFragmentHead(h, OpcodeKind::Return, "src:ib", false);
   const auto incumbent =
       mintClause(h, feed, "demo:Feed.incumbent", incTest.head, incBody.head);
   ASSERT_TRUE(h.rt().setWeight(incumbent, 0.5).has_value());
 
   const auto baseRule =
-      mintSelfDescribingHead(h, OpcodeKind::Return, "src:rule", true, "Bool");
+      mintSelfDescribingHead(h, OpcodeKind::Return, "src:rule", true, "()");
   const auto candBody =
       mintFragmentHead(h, OpcodeKind::Return, "src:cb", false);
   const auto perturbed =
-      mintFragmentHead(h, OpcodeKind::Return, "src:p", true, "Bool");
+      mintFragmentHead(h, OpcodeKind::Return, "src:p", true, "()");
   const auto fitnessLow  = mintFitnessHead(h, 0.4, "fitness-low");
   const auto fitnessHigh = mintFitnessHead(h, 0.9, "fitness-high");
 
@@ -821,7 +821,7 @@ TEST(VagentPlasticityTest, LearnWhereTightensAPlansOwnWhere) {
   const auto guard = h.mintSymbol(h.ownModule, "Guard");
   const auto &dims = h.core.dims();
   const auto original =
-      mintFragmentHead(h, OpcodeKind::Return, "src:p07", true, "Bool");
+      mintFragmentHead(h, OpcodeKind::Return, "src:p07", true, "()");
   const auto clause =
       mintClause(h, guard, "demo:Guard.cautious", original.head, noCell);
 
@@ -834,7 +834,7 @@ TEST(VagentPlasticityTest, LearnWhereTightensAPlansOwnWhere) {
   // learn_where validates, re-points +d.grab at the tightened test's
   // installed copy, and records the patch.
   const auto tighter =
-      mintFragmentHead(h, OpcodeKind::Return, "src:p09", true, "Bool");
+      mintFragmentHead(h, OpcodeKind::Return, "src:p09", true, "()");
   ASSERT_TRUE(h.rt().learnWhere(*found, tighter.head).has_value());
   const auto grabbed = h.arena.linked(clause, dims.grab, Posward);
   ASSERT_TRUE(grabbed.has_value());
@@ -863,7 +863,7 @@ TEST(VagentPlasticityTest, LearnWhereTightensAPlansOwnWhere) {
   // A learned attach *does* record its prior: a second learn_where's
   // chain names the fresh copy plus the first's registered head.
   const auto tightest =
-      mintFragmentHead(h, OpcodeKind::Return, "src:p95", true, "Bool");
+      mintFragmentHead(h, OpcodeKind::Return, "src:p95", true, "()");
   ASSERT_TRUE(h.rt().learnWhere(clause, tightest.head).has_value());
   const auto patch2 = latestPatch(h.arena, h.agentCell, h.binds.dims.patch);
   ASSERT_NE(patch2, noCell);
@@ -875,7 +875,7 @@ TEST(VagentPlasticityTest, LearnWhereTightensAPlansOwnWhere) {
   // Pure-required: the condition structure can grow and re-point but
   // cannot itself act — an impure-flagged test refuses the where arm.
   const auto impure =
-      mintFragmentHead(h, OpcodeKind::Return, "src:act", false, "Bool");
+      mintFragmentHead(h, OpcodeKind::Return, "src:act", false, "()");
   EXPECT_FALSE(h.rt().learnWhere(clause, impure.head).has_value());
   EXPECT_FALSE(h.rt().graftWhere(clause, impure.head).has_value());
 
@@ -1263,7 +1263,7 @@ TEST(VagentPlasticityTest, ActorExecutorRunsTheWorkedExamples) {
     goal Forage() perform
     agent A {
       on Sighting { believe sees("berry"); adopt Forage() }
-      plan scout for Forage where true == false { emit Alarm{} }
+      plan scout for Forage where fail { emit Alarm{} }
       plan forage for Forage { emit Meal{} }
     }
   )");

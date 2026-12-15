@@ -55,8 +55,9 @@ capacity Meta {
 
   // The reads. `validate` walks the op graph under the bound constants
   // (Linked ceiling, per-op arity table, impure-kind set) that arrive
-  // as data cells in the bind set — never as prelude literals.
-  def validate(cell: Cell): Bool
+  // as data cells in the bind set — never as prelude literals. It
+  // succeeds with () on a well-formed graph and fails otherwise.
+  def validate(cell: Cell)
   def weight_of(cell: Cell): Opt<Float>
   def next_rand(seed: Cell): Int
 

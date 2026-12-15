@@ -166,7 +166,7 @@ struct Lowerer {
   std::expected<CellRef, Diagnostic>
   emitDeclHead(const Decl &decl, const Expr &body,
                const std::vector<Parameter> &params, std::string_view label,
-               Type result, bool stubIsBoolean) {
+               Type result) {
     if (auto head = emitHead(decl, body, params, label, Type{result}))
       return head;
     // A pure body that refused emission is a gap, not the designed
@@ -174,8 +174,7 @@ struct Lowerer {
     // them), so only the gap case joins the image's degraded audit.
     if (!bodyHasHostVerb(body)) image.stubbed.push_back(decl.name);
     Expr stub;
-    stub.kind = stubIsBoolean ? ExprKind::Boolean : ExprKind::Unit;
-    stub.text = stubIsBoolean ? "true" : "";
+    stub.kind = ExprKind::Unit;
     stub.loc  = decl.loc;
     return emitHead(decl, stub, params, label, std::move(result));
   }
@@ -296,7 +295,7 @@ struct Lowerer {
   // '?'-prefixed text cells — MetaRuntime::termUnifies reads them as
   // wildcards. Used for `believes`-shaped goal conditions, which the
   // scalar emitter cannot lower and emitDeclHead would otherwise stub
-  // to a vacuous `true`.
+  // to a vacuous success.
   std::expected<CellRef, Diagnostic> marshalPattern(const Expr &expr) {
     return marshalPatternExpr(arena, core, expr);
   }
@@ -313,8 +312,6 @@ struct Lowerer {
           static_cast<std::int64_t>(std::stoll(expr.text)));
     case ExprKind::Float:
       return arena.makeScalarCell(std::stod(expr.text));
-    case ExprKind::Boolean:
-      return arena.makeScalarCell(expr.text == "true");
     case ExprKind::String:
       return arena.makeCell(expr.text);
     case ExprKind::Term:
@@ -740,7 +737,7 @@ struct Lowerer {
     // in `binding`), and `within`'s deadline must be a literal so the
     // runtime can hold blocked_until as a plain scalar.
     if (expr.kind == ExprKind::AwaitEvent || expr.kind == ExprKind::AwaitTerm) {
-      // The `[guard]` is a wake filter: it mints a Bool head whose
+      // The `[guard]` is a wake filter: it mints a test head whose
       // params are the clause's plus the `as` binding (a Cell ref-box
       // the runtime fills with the delivered payload term — `r.job`
       // reaches it through #FIND like an `on` alias). A guard-false
@@ -753,7 +750,7 @@ struct Lowerer {
               .name = *expr.binding, .type = Type{"Cell"}, .loc = expr.loc});
         auto head = emitHead(decl, *expr.guard, ps,
                              std::format("{}:await:guard", label(clauseName)),
-                             Type{"Bool"});
+                             Type{"()"});
         if (!head) return std::unexpected(head.error());
         guardHead = *head;
       }
@@ -977,10 +974,9 @@ struct Lowerer {
       segment.loc  = decl.loc;
       for (const auto *stmt : run) segment.children.push_back(cloneExpr(*stmt));
       run.clear();
-      auto head =
-          emitDeclHead(decl, segment, params,
-                       std::format("{}:seg{}", label(clauseName), member),
-                       Type{"()"}, false);
+      auto head = emitDeclHead(
+          decl, segment, params,
+          std::format("{}:seg{}", label(clauseName), member), Type{"()"});
       if (head) {
         linkMember(*head);
       } else {
@@ -1018,10 +1014,9 @@ struct Lowerer {
         Expr stub;
         stub.kind = ExprKind::Unit;
         stub.loc  = stmt->loc;
-        auto head =
-            emitDeclHead(decl, stub, params,
-                         std::format("{}:seg{}", label(clauseName), member),
-                         Type{"()"}, false);
+        auto head = emitDeclHead(
+            decl, stub, params,
+            std::format("{}:seg{}", label(clauseName), member), Type{"()"});
         if (head) {
           linkMember(*head);
         } else {
@@ -1083,30 +1078,29 @@ struct Lowerer {
 };
 
 // One clause = a guard head (+d.grab) plus a body head (+d.spin). A
-// decl with no guard lowers `where true` so the clause shape is
+// decl with no guard lowers `where ()` so the clause shape is
 // uniform for clauseFormals/graft checks.
 CellRef Lowerer::lowerClauseBody(const Decl &decl, CellRef host,
                                  const std::vector<Parameter> &params,
                                  std::string_view clauseName) {
-  Expr trueGuard;
-  trueGuard.kind        = ExprKind::Boolean;
-  trueGuard.text        = "true";
-  trueGuard.loc         = decl.loc;
-  const Expr &guardExpr = decl.guard ? *decl.guard : trueGuard;
+  Expr always;
+  always.kind           = ExprKind::Unit;
+  always.loc            = decl.loc;
+  const Expr &guardExpr = decl.guard ? *decl.guard : always;
 
-  // A Boolean test position must never take emitDeclHead's stub —
-  // an unlowerable `where` is a refusal, not a vacuous `true` the
+  // A test position must never take emitDeclHead's stub —
+  // an unlowerable `where` is a refusal, not a vacuous success the
   // selector would silently pass.
   const auto test =
       emitHead(decl, guardExpr, params,
-               std::format("{}:guard", label(clauseName)), Type{"Bool"});
+               std::format("{}:guard", label(clauseName)), Type{"()"});
   if (!test) {
     errors.push_back(test.error());
     return noCell;
   }
-  const auto body = emitDeclHead(
-      decl, decl.body ? *decl.body : trueGuard, params,
-      std::format("{}:body", label(clauseName)), Type{"()"}, false);
+  const auto body =
+      emitDeclHead(decl, decl.body ? *decl.body : always, params,
+                   std::format("{}:body", label(clauseName)), Type{"()"});
   if (!body) {
     errors.push_back(body.error());
     return noCell;
@@ -1144,7 +1138,7 @@ void Lowerer::lowerFieldSlot(CellRef descriptor, const Decl &member,
     auto head =
         emitDeclHead(member, *member.initializer, ownerParams,
                      std::format("{}:field:{}", label(ownerName), member.name),
-                     member.result.value_or(Type{"<any>"}), false);
+                     member.result.value_or(Type{"<any>"}));
     if (!head) {
       errors.push_back(head.error());
       return;
@@ -1328,7 +1322,7 @@ void Lowerer::lowerDecl(const Decl &decl, bool insideAgent) {
       if (const auto rec = varsRecord(arena, core, sym, "symKind", true))
         zigzag::expectWritten(arena.link(*rec, dims().values, DimVector::POS,
                                          arena.makeCell("predicate")));
-    // The goal's clauses lower to named Bool heads keyed off its vars
+    // The goal's clauses lower to named test heads keyed off its vars
     // record — dropTest is §3.5's reconsideration boundary, succeedTest
     // the achieve-goal completion check, holdsTest the maintain
     // restorer's condition. goalKind rides alongside so the retire
@@ -1353,7 +1347,7 @@ void Lowerer::lowerDecl(const Decl &decl, bool insideAgent) {
         if (!field) continue;
         // `holds believes p(...) [from self]` is a bank query, not a
         // scalar condition — emitHead cannot lower it and the stub
-        // fallback would mint a vacuous `true`. Top-level `&`
+        // fallback would mint a vacuous success. Top-level `&`
         // conjuncts split: belief conjuncts marshal as unification
         // patterns on a holdsBelief container's +d.grab, the scalar
         // remainder lowers as holdsTest, and the monitor rung ANDs
@@ -1490,7 +1484,7 @@ void Lowerer::lowerDecl(const Decl &decl, bool insideAgent) {
           }
           auto head =
               emitHead(decl, *remainder, hparams,
-                       std::format("{}:holdsTest", label(name)), Type{"Bool"});
+                       std::format("{}:holdsTest", label(name)), Type{"()"});
           if (!head) {
             errors.push_back(head.error());
             return;
@@ -1502,10 +1496,10 @@ void Lowerer::lowerDecl(const Decl &decl, bool insideAgent) {
         }
         // drop/succeed conditions are pure scalar tests — emitHead
         // direct so an unlowerable condition refuses instead of
-        // stubbing `true`.
+        // stubbing `()`.
         auto head =
             emitHead(decl, *condition, paramsOf(decl, name),
-                     std::format("{}:{}", label(name), field), Type{"Bool"});
+                     std::format("{}:{}", label(name), field), Type{"()"});
         if (!head) {
           errors.push_back(head.error());
           return;
@@ -1544,7 +1538,7 @@ void Lowerer::lowerDecl(const Decl &decl, bool insideAgent) {
     }
     const auto head =
         emitDeclHead(decl, *decl.body, decl.parameters, label(symName),
-                     decl.result.value_or(Type{"()"}), false);
+                     decl.result.value_or(Type{"()"}));
     if (!head) {
       errors.push_back(head.error());
       return;
@@ -1688,21 +1682,19 @@ void Lowerer::lowerDecl(const Decl &decl, bool insideAgent) {
         // plus the +d.step spine when the body holds host verbs — so
         // install/uninstall replay it through the executor's ordinary
         // clause dispatch.
-        Expr trueGuard;
-        trueGuard.kind  = ExprKind::Boolean;
-        trueGuard.text  = "true";
-        trueGuard.loc   = member.loc;
+        Expr always;
+        always.kind     = ExprKind::Unit;
+        always.loc      = member.loc;
         const auto test = emitHead(
-            member, trueGuard, decl.parameters,
-            std::format("{}:{}:guard", label(name), member.name), Type{"Bool"});
+            member, always, decl.parameters,
+            std::format("{}:{}:guard", label(name), member.name), Type{"()"});
         if (!test) {
           errors.push_back(test.error());
           continue;
         }
-        const auto body =
-            emitDeclHead(member, *member.body, decl.parameters,
-                         std::format("{}:{}:body", label(name), member.name),
-                         Type{"()"}, false);
+        const auto body = emitDeclHead(
+            member, *member.body, decl.parameters,
+            std::format("{}:{}:body", label(name), member.name), Type{"()"});
         if (!body) {
           errors.push_back(body.error());
           continue;
@@ -1972,10 +1964,6 @@ void Lowerer::lowerDecl(const Decl &decl, bool insideAgent) {
       case ExprKind::Float:
         core.writeValue(holder, 0, std::nullopt,
                         CellValue{std::stod(init.text)});
-        break;
-      case ExprKind::Boolean:
-        core.writeValue(holder, 0, std::nullopt,
-                        CellValue{init.text == "true"});
         break;
       case ExprKind::String:
         core.writeValue(holder, 0, std::nullopt, CellValue{init.text});

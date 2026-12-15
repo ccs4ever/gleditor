@@ -183,12 +183,12 @@ independently shippable.
 - `checker.cpp`: `static`'s checker-side refusal set, all four §5.5 arms — the `pureBody` impurity
   bar, the arena-reading *form* bar (`cells"…"` any mode, `believes`, `findall`, `run`, the implicit
   `self`/`parent`/`inner`/`outer`/`occurrence` names), the literal-expressible result-type rule
-  (`Int`/`Float`/`Str`/`Bool`/`()` — a `Cell`/`Code` result is a stale-handle refusal), and
-  closedness; position-mask re-verification; stamp-honoring (resolve owns name truth) — the
-  un-stamped-input rule resolves to **env-walk fallback**: `check()` is a public API
-  (`checker.hpp:30`) whose ~25 existing `vagent_checker_test.cpp` call sites never run resolve, so
-  refusing un-stamped `Identifier`s breaks the suite — stamps are honored where present, the env
-  walk covers their absence; a `Code` node with no table record is a named refusal. **Per-fragment
+  (`Int`/`Float`/`Str`/`()` — a `Cell`/`Code` result is a stale-handle refusal), and closedness;
+  position-mask re-verification; stamp-honoring (resolve owns name truth) — the un-stamped-input
+  rule resolves to **env-walk fallback**: `check()` is a public API (`checker.hpp:30`) whose ~25
+  existing `vagent_checker_test.cpp` call sites never run resolve, so refusing un-stamped
+  `Identifier`s breaks the suite — stamps are honored where present, the env walk covers their
+  absence; a `Code` node with no table record is a named refusal. **Per-fragment
   arity/purity/`closed` tables** (§5.6) — `closed` is computed here off the per-fragment
   *outside-reference classification* `expand` leaves behind: state-side refs (`cap$N` captures,
   `cells"…"`-path ref-box `int64` slots) and name-resolvable program refs count *toward* `closed`; a

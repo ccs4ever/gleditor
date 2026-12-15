@@ -674,12 +674,13 @@ TEST(VAgentParserTest, ParseCodeBodyParsesPlainLabelledAndParameterized) {
   ASSERT_TRUE(labelled->body);
   EXPECT_EQ(labelled->body->kind, ExprKind::Binary);
 
-  auto two = Parser::parseCodeBody("w: Int, b: Bool | if b then w + 1 else w");
+  auto two =
+      Parser::parseCodeBody("w: Int, b: Int | if b > 0 then w + 1 else w");
   ASSERT_TRUE(two) << formatDiagnostic(two.error());
   EXPECT_FALSE(two->label);
   ASSERT_EQ(two->parameters.size(), 2U);
   EXPECT_EQ(two->parameters[1].name, "b");
-  EXPECT_EQ(two->parameters[1].type.name, "Bool");
+  EXPECT_EQ(two->parameters[1].type.name, "Int");
   EXPECT_EQ(two->body->kind, ExprKind::If);
 }
 
@@ -873,7 +874,7 @@ TEST(VAgentAstCloneTest, CloneExprCopiesEveryFieldAndOwnsEveryNode) {
   original.scope                  = makeExpr(ExprKind::Identifier, "inner");
   original.recipients             = makeExpr(ExprKind::Identifier, "parent");
   original.deadline               = makeExpr(ExprKind::Duration, "1s");
-  original.guard                  = makeExpr(ExprKind::Boolean, "true");
+  original.guard                  = makeExpr(ExprKind::Unit);
   original.recovery               = makeExpr(ExprKind::Integer, "0");
 
   const auto copy = cloneExpr(original);
@@ -895,7 +896,7 @@ TEST(VAgentAstCloneTest, CloneDeclCopiesNestedMembersClausesAndFlags) {
                                      .type = Type{"Int", {}},
                                      .key  = true,
                                      .loc  = SourceLocation{9, 13, 111}}};
-  original.result       = Type{"Bool", {}};
+  original.result       = Type{"Int", {}};
   original.names        = {"Base", "Mixin"};
   original.target       = "parentGoal";
   original.goalKind     = GoalKind::Maintain;
@@ -903,7 +904,7 @@ TEST(VAgentAstCloneTest, CloneDeclCopiesNestedMembersClausesAndFlags) {
   Contract contract;
   contract.postcondition = true;
   contract.loc           = SourceLocation{10, 3, 120};
-  contract.condition     = makeExpr(ExprKind::Boolean, "true");
+  contract.condition     = makeExpr(ExprKind::Unit);
   original.contracts.push_back(std::move(contract));
   GoalClause clause;
   clause.kind      = GoalClause::Kind::Drop;

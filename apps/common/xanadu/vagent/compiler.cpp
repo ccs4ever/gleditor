@@ -34,7 +34,6 @@ enum class Scalar : std::uint8_t {
   Int,
   Float,
   Str,
-  Bool,
   Unit,
   Cell,
   CellList,
@@ -49,7 +48,6 @@ std::optional<Scalar> scalarType(const Type &type) {
   if (type.name == "Int") return Scalar::Int;
   if (type.name == "Float") return Scalar::Float;
   if (type.name == "Str") return Scalar::Str;
-  if (type.name == "Bool") return Scalar::Bool;
   if (type.name == "()") return Scalar::Unit;
   if (type.name == "Cell") return Scalar::Cell;
   return std::nullopt;
@@ -63,8 +61,6 @@ std::optional<Type> resultType(Scalar type) {
     return Type{"Float", {}};
   case Scalar::Str:
     return Type{"Str", {}};
-  case Scalar::Bool:
-    return Type{"Bool", {}};
   case Scalar::Unit:
     return Type{"()", {}};
   case Scalar::Cell:
@@ -243,16 +239,13 @@ public:
         value &&
         (!expected ? (std::holds_alternative<std::int64_t>(*value) ||
                       std::holds_alternative<double>(*value) ||
-                      std::holds_alternative<std::string>(*value) ||
-                      std::holds_alternative<bool>(*value))
+                      std::holds_alternative<std::string>(*value))
                    : (*expected == Scalar::Int &&
                       std::holds_alternative<std::int64_t>(*value)) ||
                          (*expected == Scalar::Float &&
                           std::holds_alternative<double>(*value)) ||
                          (*expected == Scalar::Str &&
                           std::holds_alternative<std::string>(*value)) ||
-                         (*expected == Scalar::Bool &&
-                          std::holds_alternative<bool>(*value)) ||
                          (*expected == Scalar::Unit &&
                           std::holds_alternative<std::string>(*value) &&
                           std::get<std::string>(*value).empty()));
@@ -365,7 +358,6 @@ private:
           (*type == Scalar::Int &&
            std::holds_alternative<std::int64_t>(value)) ||
           (*type == Scalar::Float && std::holds_alternative<double>(value)) ||
-          (*type == Scalar::Bool && std::holds_alternative<bool>(value)) ||
           (*type == Scalar::Str &&
            std::holds_alternative<std::string>(value)) ||
           (*type == Scalar::Unit &&
@@ -405,13 +397,6 @@ private:
     if (left != Scalar::Bottom && right != Scalar::Bottom && left != right)
       refuse(expression, DiagnosticCode::TypeMismatch,
              "scalar operands require the same static type");
-  }
-
-  static void conditionValue(const Expr &expression, Scalar type) {
-    if (type == Scalar::Bool &&
-        !(expression.kind == ExprKind::Binary && comparison(expression.text)))
-      refuse(expression, DiagnosticCode::TypeMismatch,
-             "a Bool search operand must be compared explicitly");
   }
 
   Scalar preflight(const Expr &expression, bool bounded, std::size_t depth,
@@ -469,14 +454,6 @@ private:
       literals_[&expression] = expression.text;
       type                   = Scalar::Str;
       break;
-    case ExprKind::Boolean:
-      arity(0);
-      if (expression.text != "true" && expression.text != "false")
-        refuse(expression, DiagnosticCode::TypeMismatch,
-               "invalid Bool literal");
-      literals_[&expression] = expression.text == "true";
-      type                   = Scalar::Bool;
-      break;
     case ExprKind::Unit:
       arity(0);
       type = Scalar::Unit;
@@ -514,7 +491,6 @@ private:
                  "unary '-' requires a number");
         type = value;
       } else if (expression.text == "not") {
-        conditionValue(operand, value);
         type = Scalar::Unit;
       } else {
         refuse(expression, DiagnosticCode::InvalidDeclaration,
@@ -549,12 +525,8 @@ private:
                  "rank under the binding cell");
         type = rightType == Scalar::Bottom ? Scalar::Bottom : Scalar::Unit;
       } else if (op == "&") {
-        conditionValue(left, leftType);
-        conditionValue(right, rightType);
         type = leftType == Scalar::Bottom ? Scalar::Bottom : rightType;
       } else if (op == "|") {
-        conditionValue(left, leftType);
-        conditionValue(right, rightType);
         requireSame(expression, leftType, rightType);
         type = leftType == Scalar::Bottom ? rightType : leftType;
       } else {
@@ -672,9 +644,8 @@ private:
       if (expression.children.size() != 2 && expression.children.size() != 3)
         refuse(expression, DiagnosticCode::InvalidDeclaration,
                "invalid scalar conditional arity");
-      const auto test =
-          preflight(*expression.children[0], false, depth + 1, true);
-      conditionValue(*expression.children[0], test);
+      // The test's value is never inspected: only its success matters.
+      (void)preflight(*expression.children[0], false, depth + 1, true);
       const auto thenType =
           preflight(*expression.children[1], bounded, depth + 1, pure, false,
                     expression.children.size() == 2 ? ResultUse::Value : use);
@@ -772,11 +743,10 @@ private:
       const auto value =
           preflight(*expression.children.front(), false, depth + 1, pure);
       if (value != Scalar::Int && value != Scalar::Float &&
-          value != Scalar::Str && value != Scalar::Bool &&
-          value != Scalar::Unit)
+          value != Scalar::Str && value != Scalar::Unit)
         refuse(expression, DiagnosticCode::TypeMismatch,
                "'static' operand must have a literal-expressible scalar "
-               "type (Int, Float, Str, Bool or ())");
+               "type (Int, Float, Str or ())");
       // §5.5 inside a fragment: a `static` is judged in the context the
       // parameter lands in, and a parameter is unvalued there — the
       // run/graft emission has no activation to evaluate against, so

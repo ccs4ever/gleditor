@@ -259,7 +259,7 @@ TEST(VagentSelectTest, WhereGuardsSkipFailingClauses) {
   SelectorFixture f;
   f.setup("module demo\ngoal Work() perform\n"
           "agent A {\n"
-          "  plan slow for Work where true == false { }\n"
+          "  plan slow for Work where fail { }\n"
           "  plan fast for Work { }\n"
           "}");
   ASSERT_TRUE(f.meta);
@@ -387,7 +387,7 @@ TEST(VagentExecutorTest, OnHandlerGuardEvaluatesBeforeTheBody) {
   VagentExecutor exec;
   // The [guard] is a real filter now — before this, dispatch ran every
   // clause's body unconditionally. `emit` makes the selection visible:
-  // const-false's handler stages nothing, const-true's does.
+  // the failing guard's handler stages nothing, the succeeding one's does.
   const auto image =
       h.lower("module demo\nevent Tick\nevent Fired\nevent Nope\n"
               "agent A {\n"
@@ -409,7 +409,7 @@ TEST(VagentExecutorTest, OnHandlerGuardArityBindsFromTheDeliveredPayload) {
   ExecutorHarness h;
   VagentExecutor exec;
   // A param'd event's clause declares the event's fields as its guard
-  // head's params — `where true` on Ping is arity 1, not arity 0. A
+  // head's params — `where ()` on Ping is arity 1, not arity 0. A
   // name-only percept can't satisfy the contract, so dispatch reads
   // the arity refusal as a falsy guard and skips the clause; the
   // delivered record supplies `n` by name and the handler fires.
@@ -804,7 +804,7 @@ TEST(VagentExecutorTest, FaultBackoffRetriesThenDropWhenCancels) {
     return std::nullopt;
   }};
   const auto image = h.lower("module demo\nevent Tick\n"
-                             "goal Work() perform { drop when true == true }\n"
+                             "goal Work() perform { drop when () }\n"
                              "goal Missing() perform\n"
                              "agent A {\n"
                              "  on Tick { adopt Work() }\n"
@@ -835,7 +835,7 @@ TEST(VagentExecutorTest, FaultBackoffRetriesThenDropWhenCancels) {
   ASSERT_TRUE(exec(h.execution(), h.ctx));
   EXPECT_EQ(field("faults"), 2);
 
-  // Turn 3 — at the cap the goal's `drop when true` is the
+  // Turn 3 — at the cap the goal's `drop when ()` is the
   // reconsideration boundary: the intention drops off the rank.
   ASSERT_TRUE(exec(h.execution(), h.ctx));
   EXPECT_TRUE(zigzag::rankAfter(arena, image->agentCell, iDim).empty());
@@ -2009,16 +2009,16 @@ TEST(VagentExecutorTest, AdoptArgsBindPositionallyIntoTheWhereGuard) {
   EXPECT_EQ(arena.outstandingMarks(), 0u);
 }
 
-TEST(VagentExecutorTest, UnlowerableBooleanConditionsRefuseNotStub) {
+TEST(VagentExecutorTest, UnlowerableConditionsRefuseNotStub) {
   ExecutorHarness h;
   // `u` is bound by nothing — the scalar remainder has no meaning
-  // for it and must refuse rather than stub `true`.
+  // for it and must refuse rather than stub a vacuous success.
   EXPECT_FALSE(
       h.lower("module demo\npredicate level(value: Int)\n"
               "goal Enough() maintain { holds believes level(?v) from self & "
               "u >= 1 }\n"
               "agent A { plan fix for Enough { believe level(9) } }"));
-  // A `where` guard is the same Boolean test position — a belief
+  // A `where` guard is the same test position — a belief
   // query there refuses instead of silently passing selection.
   EXPECT_FALSE(h.lower("module demo\nevent Tick\npredicate p(value: Int)\n"
                        "goal Work() achieve { succeed when 1 == 1 }\n"

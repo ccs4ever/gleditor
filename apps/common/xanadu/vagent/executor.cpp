@@ -686,8 +686,7 @@ VagentExecutor::operator()(const ActorExecution &exec, WorkerContext &ctx) {
     if (inner.starts_with("Opt<") && inner.ends_with('>'))
       inner = inner.substr(4, inner.size() - 5);
     return inner != "Int" && inner != "Float" && inner != "Str" &&
-           inner != "Bool" && inner != "()" && inner != "Duration" &&
-           inner != "Time";
+           inner != "()" && inner != "Duration" && inner != "Time";
   };
 
   // §9.2's lifecycle events: a raise journals the percept — it is
@@ -2180,9 +2179,8 @@ VagentExecutor::operator()(const ActorExecution &exec, WorkerContext &ctx) {
     return names;
   };
   // §8.2's production test: a condition succeeds by producing, whatever
-  // the produced value — `a == b` yields `b` even when `b` is `0` or
-  // `false`, which is why the checker bars bare Bool conditions from
-  // these positions. Refusal and non-production are the only failures.
+  // the produced value — `a == b` yields `b` even when `b` is `0`.
+  // Refusal and non-production are the only failures.
   const auto runCondition = [&](CellRef head, CellRef i,
                                 std::optional<std::vector<CellValue>> args =
                                     std::nullopt) -> MetaRunOutcome {
