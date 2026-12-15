@@ -349,6 +349,11 @@ enum class RefusalReason : std::uint8_t {
   MalformedDescriptor,
   MalformedPackage,
   WritesPublishedCode,
+  /// ext.sandbox: an opcode the instance's profile does not admit, at
+  /// instantiate or, for a cell that is not a registered opcode, at a step.
+  OpcodeForbidden,
+  /// ext.sandbox: an opcode row reaches a service the profile does not list.
+  ServiceForbidden,
 };
 
 /// Legal on Refused, Malformed and Unsupported.
@@ -572,8 +577,37 @@ struct ContextBase; ///< module_builder.hpp: a Manifold, its reader, a hook
 struct ContextOptions {
   const ContextBase *base{nullptr};
 };
+/// Which opcodes an instance may run (ext.sandbox, extensions §4.3). The
+/// predicate is one function (module_sandbox.hpp), shared with ext.targets.
+enum class OpcodeProfile : std::uint8_t {
+  /// The rows a sealed mesh artifact may hold, minus any row that needs an
+  /// extension or a service.
+  Sealed,
+  /// The rows the golden file tests/samples/vortex/sandbox_isolated.txt
+  /// allows: code that may call, loop, backtrack and build its own cells, and
+  /// reads nothing from the host. A row the file does not list is denied.
+  Isolated,
+  /// Every row, except one whose service is not listed or whose extension is
+  /// not enabled.
+  Full,
+};
+/// What a host lets an instance do (ext.sandbox). A module does not name it:
+/// a module cannot enforce its own confinement.
+struct SandboxProfile {
+  OpcodeProfile opcodes{OpcodeProfile::Isolated};
+  /// A row that names a service (OpcodeInfo::requiresService) runs only if
+  /// the service is listed.
+  std::vector<std::string> services;
+  /// Spent across every call of the instance, whose root allowance each call
+  /// also keeps (§7.8). A dimension left empty is unbounded; the activation
+  /// depth is a cap on each call and is not spent.
+  BudgetLimit lifetime;
+};
 struct InstanceOptions {
   BudgetLimit budget; ///< bounds the image imports and initializers (§6.7)
+  /// Set on a runtime that has not enabled ext.sandbox, instantiate is
+  /// Unsupported and nothing runs: never an unconfined instance.
+  std::optional<SandboxProfile> sandbox;
 };
 /// With replaceExistingPath the `base` handle is consumed (§6.7, §7.14).
 struct PublishOptions {

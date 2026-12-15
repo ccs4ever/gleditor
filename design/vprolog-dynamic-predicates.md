@@ -540,10 +540,12 @@ the extension id to `ext.logic-update.2`. §6 gives the split.
 | No way to deny writes and still allow reads        | The sandbox golden file (OAF-35) lists `StageClause` apart from `RelationNext`, which every logic query uses |
 | Bytes counted against the database's own cap       | The sink returns a refusal before the step publishes, and the instance quota (OAF-35) sees the bytes         |
 
-The first is the strong one. Under OAF-35's `Isolated` profile every logic query is already denied
-(it needs `RelationNext`), but under `Full` a host cannot grant reads and refuse writes with OAF-40
-alone. OAF-39 is what lets it. Without a host that needs that, OAF-39 is a cleanup, and the owner
-may defer it again at no loss of function (E-Q18).
+The first is the strong one. OAF-35's profiles check the ops a module enumerates, and a logic
+query's lowered code is minted by trusted C++, so a query is not denied under `Isolated` (it needs
+`RelationNext`, which the profile never sees); a host cannot grant reads and refuse writes with
+OAF-40 alone. OAF-39 is what lets it, and it must gate the staging rows where they are lowered or in
+the sink, because the profile will not see them either (extensions §10.4). Without a host that needs
+that, OAF-39 is a cleanup, and the owner may defer it again at no loss of function (E-Q18).
 
 **How the rows differ from the approved text** (this is `PR-32`; the files and the count of rows are
 `PR-29`'s):
@@ -589,7 +591,7 @@ The decision is deferred to the owner with this recommendation (E-Q13, §11).
 | Collection (`reclaim`, `compact`)       | None: no cell is held. The database is C++ memory and is outside the arena's `maxCells` and the call's scratch budget, which is why the cap exists (§3.8).                                                                                                                       |
 | Streams and LIFO (core §7.5)            | A snapshot lives in a stream's frame slots, so a stream opened, partly pulled, and resumed after another stream updated the database still sees its snapshot. A compaction drops only what no live call can see (§3.7), so another stream's update cannot take a clause from it. |
 | OR-parallel (`kVortexOrParallelSearch`) | The batch path isolates by construction (§3.9). The setting is read at `U/vortex_host.cpp:111` and gates only a fan-out of independent queries.                                                                                                                                  |
-| Sandbox (OAF-35)                        | OAF-40 runs under `Full`, since a logic query uses `RelationNext`. OAF-39 adds the write gate.                                                                                                                                                                                   |
+| Sandbox (OAF-35)                        | A logic query runs under any profile: its lowered code is minted, not enumerated. OAF-39 adds the write gate.                                                                                                                                                                    |
 | `ext.trace`, `ext.migration`            | Unfunded; §3.6 and §3.9 say what they would need.                                                                                                                                                                                                                                |
 
 ## 8. Persistence

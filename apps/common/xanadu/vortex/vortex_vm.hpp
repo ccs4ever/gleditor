@@ -729,6 +729,15 @@ public:
   /// marks (module ABI §7.5); the context lowers it around its own unwinds.
   VortexVM *setCutFloor(std::size_t floor) noexcept;
   [[nodiscard]] std::size_t cutFloor() const noexcept { return cutFloor_; }
+  /// Strict opcode decoding (ext.sandbox, PR-26). Off, a step decodes any
+  /// Int64 cell in the opcode range as an opcode when the cell is not
+  /// registered (getOpcodeKind), and a cell no decode names runs as Nop. On,
+  /// a step whose cursor cell is not registered (mintOpcode, setOpcodeKind or
+  /// registerProgramOps) fails with ExecutionResult::unregisteredOpcode, so
+  /// a program cannot forge an opcode by writing a number into a cell it
+  /// owns. The module ABI turns it on for the duration of a sandboxed call.
+  VortexVM *setStrictOpcodes(bool strict) noexcept;
+  [[nodiscard]] bool strictOpcodes() const noexcept { return strictOpcodes_; }
   /// Names @p owner the stream owner, or none, without touching the stream
   /// tables. The module ABI's LIFO entries (§7.5) each own the streams of
   /// their pooled cursor while they are innermost, so an inner entry's table
@@ -1261,6 +1270,7 @@ private:
   FrameProbe frameProbe_;
   std::vector<ChoicePoint> choiceStack_;
   std::size_t cutFloor_{0};
+  bool strictOpcodes_{false};
   std::vector<std::uint16_t> currentDeweyPath_;
   std::vector<std::uint16_t> oraclePath_;
   std::size_t oracleCursor_{0};

@@ -885,7 +885,10 @@ describe(const OpcodeKind kind) noexcept {
                       .family               = Family::Contract,
                       .meshRunnable         = true,
                       .outputPublication    = OutputPublication::Executor,
-                      .typedRegisterCarrier = true};
+                      .typedRegisterCarrier = true,
+                      // The executor VQL installs: a sandbox lists it or
+                      // refuses the row (ext.sandbox, PR-26).
+                      .requiresService = "vql.contract-executor"};
   case OpcodeKind::RequireContract: // 48
     return OpcodeInfo{.kind                 = OpcodeKind::RequireContract,
                       .identifier           = "RequireContract",
@@ -895,7 +898,8 @@ describe(const OpcodeKind kind) noexcept {
                       .family               = Family::Contract,
                       .meshRunnable         = true,
                       .outputPublication    = OutputPublication::Executor,
-                      .typedRegisterCarrier = true};
+                      .typedRegisterCarrier = true,
+                      .requiresService      = "vql.contract-executor"};
   case OpcodeKind::CopyCellRefs: // 49
     return OpcodeInfo{.kind                    = OpcodeKind::CopyCellRefs,
                       .identifier              = "CopyCellRefs",

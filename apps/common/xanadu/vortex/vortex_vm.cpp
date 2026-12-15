@@ -2180,6 +2180,11 @@ VortexVM *VortexVM::setCutFloor(const std::size_t floor) noexcept {
   return this;
 }
 
+VortexVM *VortexVM::setStrictOpcodes(const bool strict) noexcept {
+  strictOpcodes_ = strict;
+  return this;
+}
+
 void VortexVM::clearChoicePoints() { cut(0); }
 
 VortexVM *VortexVM::setScopedChoiceLimits(const ScopedChoiceLimits limits) {
@@ -4651,6 +4656,17 @@ ExecutionResult VortexVM::stepImpl(CellRef cursor) {
                            .failingClause     = std::nullopt,
                            .errorMessage      = "Halted"};
   }
+
+  // After the Halt case, which ends the run and executes nothing. A cell that
+  // is not in opcodeMap_ was not minted or enumerated by trusted code, so it
+  // is data a program wrote, whatever Int64 it holds (PR-26).
+  if (strictOpcodes_ && !opcodeMap_.contains(*op))
+    return {.success      = false,
+            .errorMessage = "cell " + std::to_string(*op) +
+                            " is not a registered opcode, and strict opcode "
+                            "decoding is on",
+            .fault              = FaultCause{FaultKind::Refused},
+            .unregisteredOpcode = *op};
 
   if (activationDepth(cursor) != 0 && kind != OpcodeKind::ReturnFrame &&
       !transferTargetOperand(kind) &&
