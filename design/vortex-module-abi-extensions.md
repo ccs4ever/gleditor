@@ -1,0 +1,1605 @@
+# Vortex module ABI: the extension designs
+
+Version: **revision 1**, 2026-12-14. This is the design round that the owner scheduled on 2026-12-14
+for the reserved extensions of [`vortex-module-abi.md`](vortex-module-abi.md) (the core document,
+revision 10, §17). Inline templates are specified in
+[`vortex-vql-scalar-extraction.md`](vortex-vql-scalar-extraction.md) (the extraction document) and
+are summarized here only where this round changes them.
+
+Status: design only. This round changes no source, format, fixture, build, or test. Every register
+entry below (`PR-25` to `PR-30`) is **pending owner approval**; the author of this document cannot
+approve them. No extension is implemented until the owner approves its entries, and each card keeps
+the status "designed, pending owner approval of PR-n" until then. No claim in this document was
+executed: the round had no build slot. A claim about the code was checked by reading it, with the
+file and line given; a claim about behavior that only a run can settle is marked "argued, not run"
+and has a test in the card that settles it.
+
+A section number written `§n` names this document. A section of the core document is written
+`core §n`, and of the extraction document `extraction §n`. Register entries (`PR-n`), cards
+(`OAF-n`), and open questions (`U-Q<k>`) keep the core document's numbers; this document's own open
+questions are `E-Q<k>` (§14). Paths are abbreviated as in the core document: `X/` for
+`apps/common/xanadu/`, `V/` for `X/vortex/`, `Z/` for `X/zigzag/`, and `U/` for `apps/common/ui/`.
+The evidence tree is `origin/feature/vql-completion` at `b02e807d` (worktree `cardEXTD`). Line
+numbers drift; the card that implements an entry re-checks them.
+
+## 1. Summary
+
+Eight extensions and one foundation card. The foundation, OAF-34, is not on the owner's list. It is
+here because the extensions share three small needs (a runtime that can accept a required extension,
+an opcode row that can say which extension or service it needs, and a producer for a module-level
+payload block), and because reading the code for this round found defects in those gates that the
+extensions would otherwise hit (§2, E-Q1).
+
+| Extension              | Card   | Size | First consumer                                                                                                 | Register entries      | Depends on                  |
+| ---------------------- | ------ | ---- | -------------------------------------------------------------------------------------------------------------- | --------------------- | --------------------------- |
+| (foundation)           | OAF-34 | S    | Every card below; its own tests run on the existing module suites                                              | PR-25                 | OAF-11 (landed)             |
+| `ext.sandbox`          | OAF-35 | M    | Module-backed actor admission (`apps/vagent/main.cpp:192`); the sealed-artifact allowlist is the reference one | PR-26                 | OAF-34                      |
+| `ext.capabilities`     | OAF-36 | M    | The same admission callback, for `Service` scopes only (§5)                                                    | none                  | OAF-34, OAF-35              |
+| `ext.targets`          | OAF-37 | S    | `vortex.mesh-sealed`: the sealed mesh artifact, which exists today                                             | none                  | OAF-34, OAF-35              |
+| `ext.compile-time`     | OAF-38 | M    | None yet for a module symbol; VAgent's `static` is the parity oracle                                           | none                  | OAF-34, OAF-35              |
+| `ext.tail-call`        | OAF-25 | L    | VLACE (`count`-style recursion, refused at 512 frames today)                                                   | PR-27                 | OAF-12, OAF-34              |
+| `ext.linked-calls`     | OAF-23 | XL   | VQL library exports called from a module; source-level VQL imports (OAF-23 step 2) do not exist yet            | PR-28; PR-30 optional | OAF-15, OAF-34, OAF-35      |
+| `ext.logic-update`     | OAF-39 | L    | None yet; Vprolog has no `assert` or `retract` (§10)                                                           | PR-29                 | OAF-34; gated on a consumer |
+| `ext.inline-templates` | OAF-19 | M    | None yet; OAF-12b (conditional) would be first                                                                 | PR-16 (approved)      | OAF-12, OAF-34              |
+
+Reading the table. "Size" is the card's own scope, not counting a consumer that does not exist yet.
+OAF-23 is XL because the owner's ruling puts source-level imports on it (core §15); its extension
+step alone is L (§9.9). "Depends on" lists only the extension cards and the landed cards they need;
+§12 gives the order in which to land them and the pairs that conflict.
+
+What the round could not do: three of the designs have no consumer in the tree. `ext.compile-time`
+and `ext.logic-update` have none for the new surface, and `ext.inline-templates` has none outside
+the conditional OAF-12b. Each says so under "First consumer" and gives a verification path that does
+not invent one (§12.2). For `ext.logic-update` the design finds that the view the core document
+reserved first, `LogicalUpdate`, cannot be built on the current logic lowering, and it recommends
+that the card not run before a consumer exists (§10, E-Q7).
+
+## 2. Findings
+
+Reading the code for this round turned up the items below. Each is either corrected in the core
+document or extraction document by this change, or assigned to a card here, or reported to the owner
+because it lies outside the module ABI. None was fixed in source: this round writes documents only.
+
+1. **The ABI range rule of core §7.11 is not enforced.** Core §7.11 says a runtime accepts a module
+   when the ABI major is equal and the minor is at least `abi-min`. The descriptor reader decodes
+   both rows into `ModuleInfo::abi` (`V/module_descriptor.cpp:305-312`), and nothing compares them:
+   the only other reader of that member is a test (`tests/xuzz/module_descriptor_test.cpp:237`). A
+   module that writes `abi-major` 9 loads. Assigned to OAF-34. Because every module writes `abi-min`
+   from the runtime's current minor (`V/module_descriptor.cpp:945-948,1152-1155`) and the digest
+   commits to it (`V/module_identity.cpp:345-346`), raising `kAbiVersion.minor`
+   (`V/module_abi.hpp:50`) for an appended enumerator would change the `ModuleId` of every module
+   built afterwards. §3.3 therefore does not raise it: an extension id is the version gate, and no
+   extension in this round appends to a core enumerator without one.
+1. **"Refused by name" (core §17) does not hold once an extension appends an enumerator.**
+   `verifyAndLink` decodes the whole module with `readModuleInfo` (`V/module_runtime.cpp:3939`)
+   before it reads the extension list (`:3946-3951`), and the decoder range-checks every enumerator
+   (`V/module_descriptor.cpp:424-468`). A module that uses `SymbolKind` 10 and requires its
+   extension is `Malformed{MalformedDescriptor}` on a runtime without the extension, not
+   `Unsupported` with an `ExtensionDetail`. Assigned to OAF-34 (read the extension records first).
+1. **A module-level payload block has no producer.** Core §6.2 and §6.4 describe `+d.module.payload`
+   on `M`, and the closure walk takes that chain as a root (`V/module_identity.cpp:420-426`). But
+   `ModuleBuilder` offers only `Export::payloads` (`V/module_builder.hpp:88-102`), the writer's
+   `payloads()` takes a symbol (`V/module_descriptor.cpp:893-914`), and `readModuleInfo` reads
+   payloads only per export (`:539`). Three extensions here (`ext.capabilities`, `ext.targets`, and
+   the optional provenance record of `ext.compile-time`) need a module-level block. Assigned to
+   OAF-34 (`ModuleBuilder::addPayload`, `ModuleInfo::payloads`); both files are `module_*` new code,
+   so no register entry.
+1. **The `ext.*` table of core §17 names the wrong files for four extensions.** It lists
+   `V/mesh_actor.*` for `ext.capabilities`, `Z/arena_manifold.*` for `ext.linked-calls`, and
+   `Z/arena_manifold.*` and `Z/vlog.*` for `ext.logic-update`, and a `CallMode::Tail` for
+   `ext.tail-call`. §5 shows `ext.capabilities` needs no existing file, §9 shows `ext.linked-calls`
+   needs the VM and the opcode table and not the arena, §10 puts the logic update channel in the VM
+   and the context, and §8 shows tail position is a property of compiled code, so `CallRequest`
+   gains no mode. The table is corrected (core §17).
+1. **Extraction §3 is stale after OAF-2 and OAF-3.** It cites the `impure` field of `OpcodeInfo`
+   (`V/opcode_table.hpp:249-252`) and `X/vagent/meta.cpp:154`; OAF-2 removed the field, and VAgent's
+   test is now `vagentImpure` in `X/vagent/opcode_policy.hpp`, read at `X/vagent/meta.cpp:158`. It
+   says `Cut` accepts zero inputs (`V/opcode_table.hpp:937-948`); OAF-3 made `Cut` take exactly one
+   input (`V/opcode_table.hpp:851-860`). Its line citations for `Return`, `Fail`, `Cut`, `Assert`,
+   and `IsAbsent` are about 130 lines out. The exclusion list it gives is still right, and nine rows
+   (not seven) carry `sourceMutatingFrom`: `Link`, `Break`, `New`, `Value`, `Splice`, `Clone`,
+   `MaskLinks`, `FieldSet`, and `ApplyShape`. Corrected in extraction §3.
+1. **The identity layer's revocation handler does not verify its record.** `IdentityPeerPlugin`
+   decodes a `DeviceRevocationBroadcast` and calls `handleIncomingDeviceRevocation`
+   (`X/identity/identity_network_controller.cpp:575-584`), which quarantines the device key and
+   gossips the record to every connected peer (`:1112-1119`) without checking the master signature.
+   `StandardCryptoEngine::verifyDeviceRevocation` exists
+   (`X/identity/standard_crypto_engine.cpp:414`) and its only caller is a test
+   (`tests/xuzz/standard_crypto_engine_test.cpp:154`). This is outside the module ABI and is not
+   fixed here; it matters because §9.4 models module revocation on that broadcast and verifies the
+   signature before it accepts a record. Reported to the owner (E-Q14).
+1. **`PinHistorical` is not marked `readsHostState`.** It maps run-time cells through an attached
+   historical space fold the host supplies (`V/vortex_streams.cpp:679-707`), but its row sets only
+   `stream` (`V/opcode_table.hpp`, ordinal 91). A profile derived from the `readsHostState` flag
+   would admit it. §4.3 therefore makes the sandbox profile an explicit, golden-pinned allowlist
+   with default deny for new rows, and uses the flags only as a cross-check.
+1. **VLACE's design says proper tail calls are normative; its lowering has none.** The VLACE
+   language design (`design/vlace-functional-language.md` §6.7) says a tail application lowers to a
+   frame-reusing call. The lowering emits `ApplyClosure` for every application
+   (`X/vlace/lower_kernel.cpp:111-124,1044-1052`), has no tail-position analysis, and caps recursion
+   at 512 frames (`X/vlace/lower_context.hpp:51`, `X/vlace/run_vm.cpp:92`); the test
+   `RecursionDeeperThanTheFrameBudgetIsRefusedCleanly` pins `count 100000` as `BudgetExhausted`
+   (`tests/xuzz/vlace_lower_kernel_test.cpp:269-277`). The core document's U-Q11 default ("VLACE
+   keeps its recursion strategy") describes the code correctly. The VLACE design text is not edited
+   here (E-Q9).
+1. **Core §6.7 cites a stale line for the opcode decode.** It places the VM's decode of an in-range
+   Int64 as an opcode at `V/vortex_vm.cpp:564-575`; the code is `getOpcodeKind` at
+   `V/vortex_vm.cpp:491-500`, and `opcodeKindAt` is at `V/opcode_table.hpp:1550`, not `:1686`. The
+   fact is unchanged and §4 depends on it. Corrected in core §6.7.
+
+## 3. The shared foundation: OAF-34
+
+### 3.1 Purpose
+
+Give every extension the same three things, once: a way for a host to say which extensions its
+runtime implements; a way for an opcode row to say which extension or service it needs; and the
+acceptance rule that core §7.11 already states. Without them each extension card would edit the same
+two refusal sites in `V/module_runtime.cpp` and the same table, and would collide.
+
+First consumer: every other card in this document. Its own verification runs on landed suites
+(§3.6).
+
+### 3.2 ABI surface
+
+```cpp
+// module_abi.hpp (new code): the registry of implemented extensions.
+class Runtime {
+public:
+  // Marks @p id as implemented. Like registerPayloadSchema (module_abi.hpp:895), it is called before
+  // any context is created; an extension card's installer calls it, and nothing else does.
+  Runtime *enableExtension(std::string id);
+  [[nodiscard]] bool hasExtension(std::string_view id) const noexcept;
+};
+
+// A module-level payload block: producer and consumer halves (module_builder.hpp, module_abi.hpp).
+class ModuleBuilder { Result<void> addPayload(const PayloadBlock &); /* ...existing... */ };
+struct ModuleInfo { /* ...existing... */ std::vector<PayloadInfo> payloads; };  // appended
+
+// FaultDetail gains one alternative, so an ABI refusal is typed and not text:
+struct AbiDetail { AbiVersion required; AbiVersion have; };   // Unsupported: the module's range
+```
+
+The opcode table (PR-25, `V/opcode_table.hpp`) gains two fields on `OpcodeInfo`, both
+`std::string_view` and empty by default:
+
+```cpp
+std::string_view extension;       // "ext.tail-call": a module holding this row must require it
+std::string_view requiresService; // "vql.contract-executor": a service the row reaches when it runs
+```
+
+No row sets either in OAF-34. A `static_assert` over the table says a row whose `extension` is
+non-empty has an ordinal at or past the count when OAF-34 landed (111 rows today, ordinals 0 to 110,
+`V/opcode_table.hpp:1487`), so an extension row can only be appended. OAF-35 sets `requiresService`
+on the two `Family::Contract` rows (`V/opcode_table.hpp:875,885`); the rows of the other cards set
+`extension`.
+
+Behavior, all in new code:
+
+- **Acceptance of a required extension.** The two sites that refuse every required extension today
+  with "core has none" (`V/module_runtime.cpp:3733-3738` in `finish`, `:3946-3951` in
+  `verifyAndLink`) refuse only an extension the runtime has not enabled. An optional extension a
+  runtime lacks stays ignored (core §7.11). The refusal keeps its form: `Unsupported` with an
+  `ExtensionDetail`.
+- **Extension records first.** `verifyAndLink` reads the module's extension chain, and checks it,
+  before it calls `readModuleInfo` (finding 2), so a module that uses an extension's enumerator is
+  refused by the extension's name on a runtime without it.
+- **The ABI range.** `finish` and `verifyAndLink` compare `abi` with `kAbiVersion`: a different
+  major, or an `abi-min` above the runtime's minor, is `Unsupported` with an `AbiDetail`.
+- **Opcode rows against the module.** Where the two sites check that each op of the enumeration is
+  an opcode of the table (`V/module_runtime.cpp:3766-3773` and `:3978-3985`), they also check each
+  row's `extension` and `requiresService`. A row with an `extension` the module does not list as
+  required is `Malformed{MalformedDescriptor}` naming the op, the row, and the extension. A row with
+  a `requiresService` the module does not list as a required service is the same refusal. A module
+  that lists an extension it uses no row of is fine (an extension may also be a payload or an
+  enumerator).
+
+### 3.3 Format and version impact
+
+None persisted. `kModuleManifestFormat` stays 1 (`V/module_abi.hpp:53`), the ops format stays 8,
+`kAbiVersion` stays `{1, 0}`, and no `ModuleId` changes. The rule for the rest of the round:
+
+- **An extension id names one fixed surface, and is its own version.** An incompatible revision is a
+  new id (`ext.sandbox.2`), never a bump of the id's meaning. The extension record has no version
+  field today and gets none.
+- **Appended enumerators and opcode ordinals do not raise the ABI minor.** They are reachable only
+  through the extension that introduces them, and §3.2 makes a module that uses one declare it. The
+  minor is for an enumerator a module could use without any extension, and none exists in this
+  round. If the owner prefers a minor per extension, `abi-min` must first become a derived value
+  (the least minor the module's content needs) and not the runtime's current minor, or every
+  `ModuleId` changes at the first bump (finding 1, E-Q12).
+- **New `d.module.*` dimension names are filed in one place.** `kModuleDimensionNames`
+  (`V/module_descriptor.hpp`, 33 names) is read by the minting and by the lineage sweep
+  (`X/vagent/lineage.cpp:160`), so appending a name there is a change to new code and needs no
+  register entry. The extensions of this round add none beyond the two in §5.2.
+
+### 3.4 Interaction with landed code
+
+`Runtime::Shared` (`V/module_runtime.cpp:333-348`) holds the payload schemas under a mutex and is
+where the enabled-extension set lives. `Runtime::registerPayloadSchema` (`:4120-4125`) is the
+pattern. The VAgent table builder iterates the opcode table (`X/vagent/meta.cpp:123-158`); the two
+new fields are read by nobody there. `tests/xuzz/opcode_tables_agree_test.cpp` and
+`tests/xuzz/vortex_mask_probe_wiring_test.cpp:82` (which uses `opcodeCount`) are the tests a new row
+touches; OAF-34 adds no row.
+
+### 3.5 Threat model
+
+None beyond the extension cards. The one security-relevant default is stated here so the other cards
+can rely on it: **no extension is enabled unless the composition root enables it**, and a module
+that requires an extension the root did not enable is refused by name. An extension that restricts
+(the sandbox) is therefore never silently absent: a host that asks for a sandbox on a runtime
+without it gets `Unsupported`, not an unconfined instance (§4.2).
+
+### 3.6 Tests
+
+| Area             | Required case                                                                                                                                                                                                       |
+| ---------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Extension gate   | A module requiring an unknown extension is `Unsupported` with that id, in `finish` and in `verifyAndLink`; after `enableExtension` it loads.                                                                        |
+| Refused by name  | A package whose module uses an enumerator ordinal past the core count and requires its extension is `Unsupported`, not `Malformed`, on a runtime without it.                                                        |
+| ABI range        | `abi-major` 2, and `abi-min` 1 on a `{1, 0}` runtime, are each `Unsupported` with an `AbiDetail` (`ModuleDescriptorTest` writes the rows by hand).                                                                  |
+| Optional ignored | A module listing an unknown optional extension loads, as core §7.11 says.                                                                                                                                           |
+| Opcode metadata  | A table-driven check over a synthetic row table (the function takes the lookup) refuses a row with an unlisted `extension` or `requiresService`; the real table sets neither, so this card has no real row to test. |
+| Identity         | Every existing installer id and module fixture id is unchanged (`ModuleInstallerTest`, the package fixtures).                                                                                                       |
+| Payload          | A module-level payload block round-trips through `addPayload`, `inspect`, the closure digest, and a `.xuzzpkg` package.                                                                                             |
+
+### 3.7 Card
+
+**OAF-34 — extension gate (S).** Depends on OAF-11 (landed). Files: `V/module_abi.hpp`,
+`V/module_builder.hpp`, `V/module_descriptor.{hpp,cpp}` (module-level payload write and read),
+`V/module_runtime.cpp` (the two sites, the ABI range, the registry), `V/opcode_table.hpp` (PR-25),
+`tests/xuzz/module_extension_test.cpp` (new). Edge behavior: nothing that loads today stops loading.
+
+## 4. `ext.sandbox` (OAF-35)
+
+### 4.1 Purpose and first consumer
+
+Let a host run a module it does not control with three bounds that the core tier lacks: which
+opcodes may execute, which services the instance may reach, and how much the instance may spend over
+its whole life.
+
+First consumer: module-backed actor admission. The authorizer in `apps/vagent/main.cpp:192-205`
+grants every spawn the same numbers (a million instructions and cells, one hour, `immutable`); with
+the sandbox the host's callback picks a profile per `ModuleId`. The reference profile already
+exists: the sealed mesh artifact admits exactly the rows whose `meshRunnable` flag is set
+(`pureOpcode`, `V/mesh_evaluator.cpp:121`; the check, `:151-160`), 64 of the 111 rows. That gives a
+differential test against shipped code (§4.7).
+
+### 4.2 ABI surface
+
+```cpp
+// module_abi.hpp (new code). Append-only enumerators, as core §6.2.
+enum class OpcodeProfile : std::uint8_t { Sealed, Isolated, Full };
+
+struct SandboxProfile {
+  OpcodeProfile opcodes{OpcodeProfile::Isolated};
+  std::vector<std::string> services;  // a row that names requiresService runs only if listed
+  BudgetLimit lifetime;               // spent across every call of the instance; nullopt: unbounded
+};
+struct InstanceOptions { BudgetLimit budget; std::optional<SandboxProfile> sandbox; };  // appended
+// RefusalReason gains OpcodeForbidden and ServiceForbidden (module_abi.hpp:330-345); OAF-36
+// adds ScopeNotEnforced and NotAttenuated.
+```
+
+- `ext.sandbox` is a runtime feature. A module does not name it, because a module cannot enforce its
+  own confinement. A host that sets `InstanceOptions::sandbox` on a runtime that has not enabled
+  `ext.sandbox` gets `Unsupported` with `ExtensionDetail{"ext.sandbox"}` from `instantiate`, never
+  an unconfined instance.
+- **At `instantiate`** the context checks every op of every module of the dependency closure against
+  the profile before any image import or initializer runs, and returns the first violation as
+  `Refused{OpcodeForbidden}` or `Refused{ServiceForbidden}`. The message names the module, the op's
+  ordinal in its enumeration, and the opcode row. The check reads each module's op enumeration (core
+  §6.2). It records the services the rows use (`requiresService`) with the instance, and it
+  registers with the VM the op enumeration of any closure member the context has not imported
+  itself, because the next rule runs only registered ops.
+- **At every call** that passes through `arm` (§4.4) the context sets **strict opcode decoding** on
+  the VM, and `restore` puts it back. Under it a cell that is not a registered opcode is not decoded
+  from its Int64 value: the step fails, and the context reports it as a `Failed` outcome whose fault
+  is `Refused{OpcodeForbidden}`, with `blame` set. `arm` also refuses, before anything runs, an
+  instance whose recorded services are not all in the effective service list (§5.2). A stream's
+  `pull` re-arms, so strictness, the service check, and the quota apply to every pull.
+- **The quota** is a `BudgetLimit` held on the root `InstanceBody`. `arm` takes the smaller of the
+  request, the scope's remainder, the root allowance (core §7.8), and the instance's remainder;
+  `restore` subtracts the call's `Usage` from it. A call that finds a dimension at zero fails
+  `Failed{Budget}` with a `BudgetDetail` naming that dimension, and the message says "instance
+  quota". The cells dimension counts cells minted, not cells live, because a scope's cells are
+  truncated at its end; a live-cell and peak quota is `ext.budget-extra`, which stays reserved.
+
+### 4.3 The profiles
+
+| Profile    | A row is allowed when                                                                                         | Meant for                                                                                      |
+| ---------- | ------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------- |
+| `Sealed`   | `meshRunnable`, and `extension` and `requiresService` are empty                                               | Code that must be sealable. Equal to today's mesh allowlist, and a test pins the equality.     |
+| `Isolated` | Listed `allow` in the golden file `tests/samples/vortex/sandbox_isolated.txt`                                 | Code that may call, loop, backtrack, and build its own cells, and reads nothing from the host. |
+| `Full`     | Every row whose `requiresService` is empty or listed in `services`; a row with an `extension` only if enabled | A host that wants capability grants (§5) and the quota but no opcode restriction.              |
+
+The `Isolated` list is a file, not a rule, for two reasons found in the code. A rule over the flags
+misses `PinHistorical`, which reads a host-supplied space fold and sets only `stream`
+(`V/vortex_streams.cpp:679-707`; finding 7). And a rule would admit a newly appended row by default.
+The file has one line per row, `allow` or `deny` and a reason code, and a test fails if a row of the
+table is missing from it, so an appended row (every extension card appends some) is denied until
+someone classifies it. The draft the card starts from is: deny a row with `readsHostState` (15 rows
+today: ordinals 80, 86 to 88, 97 to 103, and 106 to 109), deny `JumpIndirect` (a control target read
+at run time, `V/opcode_table.hpp:1403`), deny `PinHistorical`, deny `RunCall` and `RunResume` (their
+head is an operand that may be chosen at run time, `OpcodeInfo::headOperand`), deny a row with a
+`requiresService` unless the profile lists it, and allow the rest. Two cross-checks in the test: no
+`allow` row has `readsHostState`, and no `allow` row has a control target `viaReference`. The owner
+reviews the admitted set before the profile is exposed (E-Q2).
+
+### 4.4 Interaction with landed code
+
+- **Why the VM must hold a switch (PR-26).** The check at `instantiate` covers the ops a module
+  enumerates, and cannot be the guarantee alone, because the VM decodes any Int64 cell in the opcode
+  range as an opcode when it is not in `opcodeMap_` (`getOpcodeKind`, `V/vortex_vm.cpp:491-500`). A
+  program can write an Int64 into a cell it owns with `Value`, link that cell into its own `+d.spin`
+  chain with `Link`, and jump to it. No `verify` sees that. This is the same shape as the write scan
+  of core §6.4: a static check is the diagnostic, the dynamic check is the guarantee. (Argued, not
+  run: the card's first test builds the forged-op program and shows it runs without PR-26, §4.7.)
+- **What strict decoding relies on.** Every op the trusted C++ makes goes through
+  `VortexVM::mintOpcode` (`V/vortex_vm.cpp:459-466`), which registers it: the stdlib
+  (`V/vortex_stdlib.cpp:58,282`), the logic lowering (`V/logic_compile_core.cpp:357`), and the call
+  trampolines (`V/module_runtime.cpp:1414`). A module's own ops are registered by
+  `registerProgramOps` from its enumeration (`V/module_runtime.cpp:3850`, `:3986`, and the image at
+  `:2969`), which "reads a recorded enumeration, never a value scan" (`V/vortex_vm.cpp:285-296`). A
+  registered op's kind is the map's, not the cell's current value (`V/vortex_vm.cpp:491-500`), and
+  the write funnel guards registered cells (`ContractViolationKind::KindImmutability`,
+  `V/fault_kind.hpp:28`). So under strict decoding the ops that can run are the enumerated ones and
+  the runtime's own, and the enumerated ones were checked at `instantiate`. **What it does not
+  cover:** an op that trusted C++ mints at run time on a program's behalf, which VAgent's graft and
+  learn do (core §11.3). Those ops are registered and are not in any enumeration, so the profile
+  never sees them. A host that sandboxes a VAgent image must disable graft and learn or give
+  VAgent's validator the profile; `Isolated` already denies `RunCall`, which VAgent's fragments
+  need, so VAgent is expected to run under `Full` and not under `Isolated` (E-Q2).
+- **Where it is armed.** `arm` (`V/module_runtime.cpp:657-709`) is the one place a call's limits are
+  set; its callers are `invoke` (`:1234`), `runTrampoline` (`:1669`), `pull` (`:1893`),
+  `instantiate` (`:2248`), `readExport` (`:3262`), `query` (`:3419`), `finish` (`:3803`), and
+  `verifyAndLink` (`:3906`). `restore` (`:747`) is the one place they are put back. `arm` gains the
+  callee's `InstanceBody`, and a call with none (the context-level `makeScalar`, `finish`,
+  `verifyAndLink`) turns nothing on. The VM side is one flag, tested where `stepImpl` decodes the
+  cursor's opcode (`V/vortex_vm.cpp:4620`), after the `Halt` case.
+- **Dependencies run under the root's profile.** An instance owns its dependency images (core §6.7),
+  so the profile of the root covers the whole closure, and a dependency's code has no authority the
+  root lacks. A published dependency's shared code runs from published cells under the same strict
+  decoding, because the switch is VM state for the duration of the call.
+- **Services.** `ProvidedService` lists what `ContextBase::setup` installed
+  (`V/module_runtime.cpp:386`, `:4174`). Today the module's `ServiceRequirement` records are checked
+  at load (`:3739-3747`, `:3952-3959`, `:2889-2895`), but a module that omits the record still runs
+  `MatchContract` when an executor is installed, because the VM does not read the records. OAF-35
+  sets `requiresService = "vql.contract-executor"` on the two `Family::Contract` rows
+  (`V/opcode_table.hpp:875,885`), so the executor is reachable only if the profile lists it.
+
+### 4.5 Threat model
+
+Assets: the context's cells, the host services, the wall clock, and the instance's budget. Attacker:
+the author of a module, or a peer who names one by `programRef`.
+
+| Threat                                                                        | Today                                                                                                                                                                                                                                                                                                                              | With the sandbox                                                                                                                                      |
+| ----------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Forge an op the profile forbids at run time                                   | Possible: decode of any in-range Int64 (`V/vortex_vm.cpp:491-500`)                                                                                                                                                                                                                                                                 | Stopped at the step by strict decoding: a cell that is not a registered opcode is not an op (PR-26)                                                   |
+| Name any cell by number (`CellOfInt`, `IntOfCell`)                            | Possible: the table refuses a constant only at export (`V/opcode_table.hpp:1316-1327`, `computedOperand`); a computed number is allowed                                                                                                                                                                                            | Denied in `Sealed` and `Isolated`                                                                                                                     |
+| Read the clock or the history                                                 | `CurrentTimestamp` reads `system_clock` (`V/vortex_string.cpp:273`); `Hypertime` reads the high-water mark                                                                                                                                                                                                                         | Denied in `Sealed` and `Isolated`                                                                                                                     |
+| Reach a service the module did not declare                                    | Reachable if an executor is installed, whatever the records say                                                                                                                                                                                                                                                                    | Reachable only if the profile lists it                                                                                                                |
+| Jump into another module's code by a computed target                          | `JumpIndirect` reads its target at run time (`V/opcode_table.hpp:1403-1410`)                                                                                                                                                                                                                                                       | Denied in `Isolated`                                                                                                                                  |
+| Spend without end across many calls                                           | Each call is bounded by `arm`; the sum is not                                                                                                                                                                                                                                                                                      | Bounded by the instance quota                                                                                                                         |
+| Ops that trusted C++ mints at run time for a program (VAgent graft and learn) | Run: they are registered by `mintOpcode` and are in no enumeration                                                                                                                                                                                                                                                                 | **Not checked.** The profile sees only enumerated ops; a sandboxed VAgent image needs graft and learn off, or the profile given to VAgent's validator |
+| Write published code                                                          | Caught by the write scan (core §6.4)                                                                                                                                                                                                                                                                                               | Unchanged                                                                                                                                             |
+| Read cells the module was not handed                                          | **Not stopped.** Argued, not run: from an exported symbol cell, `Link` along `d.symbols` reaches `M`; from `M`, `d.stdlib` reaches the rank and `home` (core §6.4). `Link` publishes a reference, not a number (`V/opcode_table.hpp`, ordinal 16: `OutputPublication::Reference`), so each step feeds the next with no `CellOfInt` | **Not stopped for shared-code exports, if the fixture of §4.7 confirms it.** See below.                                                               |
+
+The last row is the limit of the design, and it is stated because the S11 row of core §11.8 invites
+the opposite reading. The argument is from the topology and the opcode table, and no run has
+confirmed it; the first test of the card is the fixture that settles it (§4.7), and the paragraph
+changes if the fixture fails. Code that holds a `Link` opcode and a dimension constant can walk the
+cell graph from any cell it holds. A shared-code export (a frame, a closure, a predicate) runs from
+the published cells, which link back to the module cell and so to the `d.stdlib` rank and `home`.
+Image-class code runs in a private image with no edge to `home` unless the closure held a reference
+cell naming it (core §6.4), so with the number-naming rows denied it is confined to its image and
+its actuals. So the sandbox gives **no read confinement for shared code, and the boundary that does
+is the `ContextBase`**: untrusted code runs in a context whose base holds nothing the host would not
+show its author. A real link wall (refuse a `Link` whose target lies outside the instance's range)
+costs a range test on every link read, the hottest read in the VM; it is not proposed (E-Q2,
+rejected alternative 1 in §15). Side channels are out of scope: timing, and `Usage`, which reports
+spent cells and fuel to the caller.
+
+### 4.6 Format and version impact
+
+No persisted format changes. No `ModuleId` changes (a module does not name the extension). The
+enumerators `OpcodeProfile`, the two `RefusalReason` values, and the appended `InstanceOptions`
+field are in-memory and append-only. The golden file is new, with no reader outside the test.
+
+### 4.7 Tests
+
+| Area              | Required case                                                                                                                                                                                                                                                                                                                              |
+| ----------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| Reference profile | For every row of the table, `Sealed` admits it exactly when `pureOpcode` (`V/mesh_evaluator.cpp:121`) does, with `extension` and `requiresService` empty.                                                                                                                                                                                  |
+| Golden file       | Every row has a line; no `allow` row has `readsHostState` or a `viaReference` control target; `PinHistorical` and `JumpIndirect` are `deny`.                                                                                                                                                                                               |
+| Forged op         | A module whose frame forges an op (an in-range Int64 written into a cell it owns, linked into its own `+d.spin` chain, for `CurrentTimestamp` and for `Add`) and jumps to it: runs with no sandbox (the attack fixture, argued not run); under any profile the step fails `Refused{OpcodeForbidden}` and the context is usable afterwards. |
+| Number naming     | A module that reads a base cell through `CellOfInt` returns the value with no profile and is stopped under `Isolated`.                                                                                                                                                                                                                     |
+| Load-time         | `instantiate` under `Sealed` refuses a module holding `InvokeFrame`, naming the module, the op, and the row; nothing is imported.                                                                                                                                                                                                          |
+| Services          | The VQL contract fixtures (`tests/xuzz/vql_module_test.cpp:262`) run under `Full` with `vql.contract-executor` listed and fail with `ServiceForbidden` without it.                                                                                                                                                                         |
+| Quota             | Three calls of 40 percent of a fuel quota: the third fails `Budget` naming `Fuel` and "instance quota"; the owner's limits are restored (`ModuleFaultBudgetTest`'s restore checks).                                                                                                                                                        |
+| Re-arm            | A stream opened under a profile runs each `pull` under strict decoding and the quota: a pull that reaches a forbidden row fails, and `close` still succeeds.                                                                                                                                                                               |
+| No extension      | `instantiate` with a sandbox on a runtime that did not enable `ext.sandbox` is `Unsupported`, and nothing runs.                                                                                                                                                                                                                            |
+| Read walk         | A module whose frame walks `Link` from its own export symbol to `home` and reads a base cell, with no `CellOfInt`: runs under `Full`, and shows whether `Isolated` stops it. The result decides the last row of §4.5.                                                                                                                      |
+| VAgent fit        | `tests/samples/vagent/mini_01.vagent` under `Isolated` is expected not to fit, because VAgent's fragments use `RunCall`; under `Full` it runs. The card measures it, and the owner decides whether the profile or the agent changes (E-Q2).                                                                                                |
+| Cost              | The `module_call_benchmark_test.cpp` call benchmark with and without a sandbox: one boolean test per step; the owner sets the accepted regression (recommended default 2 percent).                                                                                                                                                         |
+| Registration      | A module whose shared code is in the base (never imported by this context), instantiated under a sandbox, runs: `instantiate` registered its op enumeration. Without that step the same call stops under strict decoding (pins the registration).                                                                                          |
+| Trusted code      | `invoke` of each convention, a `query` of a `PredicateSet`, and `createCallable` run under strict decoding, because their trampolines and lowered code are registered by `mintOpcode`.                                                                                                                                                     |
+
+### 4.8 Card
+
+**OAF-35 — `ext.sandbox` (M).** Depends on OAF-34. Files: new `V/module_sandbox.{hpp,cpp}` (the
+profiles, the service check, the quota), `V/module_abi.hpp`, `V/module_runtime.cpp` (`arm`,
+`restore`, `instantiate`), `V/opcode_table.hpp` (the two `requiresService` values), and the VM
+change of PR-26 (`V/vortex_vm.{hpp,cpp}`, `V/vortex_core.hpp`);
+`tests/samples/vortex/sandbox_isolated.txt`; `tests/xuzz/module_sandbox_test.cpp`. Edge behavior:
+with no sandbox set, nothing changes, and the strict decoding is off.
+
+## 5. `ext.capabilities` (OAF-36)
+
+### 5.1 Purpose and first consumer
+
+Separate what a module asks for, which is part of its identity, from what a host grants, which is
+policy; give the admission callback structured data to decide on; and add attenuation, expiry, and
+revocation of grants. Core §10 says the core tier "adds no capability model": the manifest requests
+nothing and admission is `ActorGrant`.
+
+First consumer: the admission callback (`MeshActorRuntime::Authorizer`, `V/mesh_actor.hpp:175`; the
+all-granting example is `apps/vagent/main.cpp:192-205`), for one scope kind. Only `Service` has an
+enforcement point today: it compiles to the sandbox's service list (§5.2). No other kind has a
+reader: no module-visible service reads a store, a publication, a span, or an endpoint (those are
+`ext.host-services` and `ext.effects`, reserved). The design is complete for six kinds and enforced
+for one, and §5.2 refuses to grant a kind nothing enforces. The tree has two near neighbours that
+this does not replace: `CapabilityGrant`, a signed right to run one job (`V/mesh_jobs.hpp:39-47`),
+and `DimCap`, an HMAC macaroon over dimension names (`Z/dim_cap.hpp:38-60`) that no production code
+uses (its only callers are `Z/dim_cap.cpp` and `tests/xuzz/dim_cap_test.cpp`). The ABI type here is
+`ScopeGrant`, to keep the names apart.
+
+### 5.2 ABI surface
+
+```cpp
+// module_abi.hpp. A scope is a structured record; no field is a prefix or a pattern.
+enum class ScopeKind : std::uint8_t { Store, Publication, Span, Endpoint, Service, Target };
+enum class Access : std::uint8_t { Read, Write };            // Write includes Read
+enum class Scheme : std::uint8_t { Https, Tcp, Udp };
+struct StoreScope       { std::string store; Access access; };   // the host's name for a store
+struct PublicationScope { std::string publisher; std::string salt; Access access; };   // hex key
+struct SpanScope        { std::string scroll; std::uint64_t start, length; Access access; };
+struct EndpointScope    { Scheme scheme; std::string host; std::uint16_t port; };
+struct ServiceScope     { std::string service; };
+struct TargetScope      { std::string target; };                 // an OAF-37 target id
+using Scope = std::variant<StoreScope, PublicationScope, SpanScope, EndpointScope, ServiceScope,
+                           TargetScope>;                         // order = ScopeKind ordinal
+
+struct CapabilityRequest { Scope scope; bool required; };     // read from the module
+struct ScopeGrant {                                              // chosen by the host
+  std::uint64_t id; Scope scope;
+  std::optional<std::uint64_t> parent;                           // the grant it was narrowed from
+  std::optional<std::chrono::system_clock::time_point> expiresAt;
+};
+struct GrantSpec {                                               // what the host asks for
+  Scope scope;
+  std::optional<std::uint64_t> parent;                           // a live grant of this context
+  std::optional<std::chrono::system_clock::time_point> expiresAt;
+};
+struct ModuleInfo { /* ... */ std::vector<CapabilityRequest> capabilityRequests; };   // appended
+struct InstanceOptions { /* ... */ std::vector<GrantSpec> grants; };                   // appended
+
+class Context {                                                  // appended
+  Result<void> revokeGrant(std::uint64_t grant);                 // the grant and its descendants
+  std::vector<ScopeGrant> grants(InstanceHandle) const;          // the context assigns the ids
+};
+```
+
+**The request, in cells.** It is a module-level payload block (OAF-34) with namespace
+`ext.capabilities`, version 1, `required` false. Its root is a chain, on `+d.step`, of request
+records entered by the new dimension `d.module.capability`. A record's text is the kind name
+(`store`, `publication`, `span`, `endpoint`, `service`, `target`); `+d.module.required` is its flag
+(the dimension exists, core §6.2); and its fields are scalar cells in a chain on the new dimension
+`d.module.scope-field`, in this order and type: `store` (text store, Int64 access); `publication`
+(text 64-hex publisher, text salt, Int64 access); `span` (text scroll, Int64 start, Int64 length,
+Int64 access); `endpoint` (Int64 scheme, text host, Int64 port); `service` (text id); `target` (text
+id). A reader range-checks each ordinal (core §6.2) and refuses a `start` or `length` that does not
+fit an Int64 as `Malformed{MalformedDescriptor}`. Because a payload block is a root of the closure
+walk (`V/module_identity.cpp:420-426`), the request is inside the `ModuleId`: the same module with a
+different request has a different id. A module with no request has the same id as before.
+
+**Granting.** `InstanceOptions::grants` is what the host chose, and a request grants nothing by
+itself. The context assigns each grant an id and keeps them in one context-wide table. The
+enforceable scope kinds are those the runtime has registered (`Runtime::enableScope(ScopeKind)`,
+called by whichever service installs enforcement; OAF-36 registers `Service`, and OAF-37 registers
+`Target`). A grant of an unregistered kind is `Refused{ScopeNotEnforced}` at `instantiate`. A
+**required** request of an unregistered kind makes `instantiate` `Unsupported` with
+`ExtensionDetail{"ext.capabilities.scope.store"}` (and so on); an optional one is recorded and never
+satisfied. Nothing is granted that nothing enforces.
+
+**Attenuation.** A `GrantSpec` with a `parent` is accepted by `instantiate` only if its scope is
+contained in the parent's, kind by kind and field by field, never by string prefix; otherwise it is
+`Refused{NotAttenuated}`, and nothing is instantiated. Containment is: a `store` scope needs the
+same store and an access no wider; `publication` the same key and salt and an access no wider;
+`span` the same scroll, an interval inside the parent's (`GlobalSpan::intersect`,
+`X/publication.hpp:78`: `parent.intersect(child) == child`), and an access no wider; `endpoint` and
+`service` and `target` equality. The result is a `ScopeGrant` with `parent` set. Delegation is
+therefore between instances of one context, through the host: the parent grant belongs to one
+instance and the child to another. A module cannot pass authority at run time, because the VM has no
+value that carries it; an unforgeable run-time capability value is `ext.resources`, which stays
+reserved.
+
+**Revocation.** `revokeGrant` marks the grant and every descendant, in whichever instance. The
+effect is at the next entry: `arm` re-reads the instance's grants, so the next `invoke`, `run`, and
+`pull` see the change; a call already running is not interrupted, and a host that must stop it fires
+the call's stop token. An `expiresAt` in the past is the same refusal, read at the same place, and
+uses the wall clock as `ActorGrant::expiresAt` does (`V/mesh_actor.hpp:62-75`).
+
+**Enforcement.** A grant set reduces to a service list. With a sandbox profile the effective list is
+the profile's `services` intersected with the granted `ServiceScope`s. With no sandbox profile and a
+non-empty `grants`, the instance runs under the `Full` profile with only the granted services.
+`instantiate` records which services the instance's rows use (§4.2), and at every entry `arm`
+compares that set with the effective list and refuses with `Refused{ServiceForbidden}` before
+anything runs if one is missing. A revoked or expired grant therefore takes effect at the next entry
+for the price of one set comparison. With neither a profile nor grants, nothing changes.
+
+### 5.3 Interaction with landed code
+
+`ActorGrant` (`V/mesh_actor.hpp:62-75`) gains no field. The authorizer and the executor are closures
+that the host builds and that share host state (`apps/vagent/main.cpp:192,205`), so the host can
+carry a grant set from one to the other without a new member of a core struct, and checkpoint and
+resume re-admit under a fresh capability (core §10), so a stored grant would be stale anyway. The
+core §17 row that lists `V/mesh_actor.*` for this extension is corrected. The two new dimension
+names are minted at context creation with the other 33 (`V/module_runtime.cpp:4175`); they add two
+cells to every context's base region, so any test that pins a context's cell count changes by two,
+and the card finds them. If the owner prefers contexts to stay byte-identical, the names can be
+minted at the first payload of the namespace, which needs a mark-free moment and is the same rule as
+`ensureModuleDimensions`.
+
+### 5.4 Threat model
+
+| Threat                                   | Mitigation                                                                                                                                       |
+| ---------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------ |
+| A module asks for more than it needs     | A request is advisory; the grant is the host's. The core rule stands: the manifest grants nothing.                                               |
+| A request is altered in transit          | The request is inside the `ModuleId`; a changed request is a different id, which fails the pin. Who vouches for an id is U-Q12, unchanged.       |
+| A grant is widened by delegation         | `instantiate` checks containment per kind; the test vectors of §5.6 include the boundary cases (an interval one byte over, a write from a read). |
+| A dependency uses the root's authority   | By design: the root's grants cover its closure, because instances are per root (core §6.7). A dependency has no authority of its own to confuse. |
+| A revoked grant is used                  | Refused at the next entry; the in-flight call completes unless the host cancels it. The window is one call, bounded by its budget.               |
+| A grant is granted that nothing enforces | Refused (§5.2).                                                                                                                                  |
+| A grant outlives a checkpoint            | Grants are registry state, never serialized; resume re-admits through the authorizer (core §10).                                                 |
+
+Out of scope: cross-peer delegation (it needs a signed token, and whether to build it on `DimCap` is
+E-Q4), and unforgeable run-time capability values.
+
+### 5.5 Format and version impact
+
+Payload namespace `ext.capabilities` version 1, and two appended dimension names; no manifest format
+change (it stays 1), no ops format change, no `ModuleId` change for a module without a request.
+`ScopeKind`, `Access`, and `Scheme` are append-only.
+
+### 5.6 Tests
+
+| Area          | Required case                                                                                                                                              |
+| ------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Round trip    | A module with one request of each kind builds, packages, imports, and `inspect` returns the same six records; its `ModuleId` differs from the one without. |
+| Identity      | A module with no request has the id it had before OAF-36 (the installer and fixture ids).                                                                  |
+| Service grant | A VQL contract module runs under `Full` with a `ServiceScope{"vql.contract-executor"}` grant, and is `Refused{ServiceForbidden}` without it.               |
+| Unenforceable | A required `store` request is `Unsupported` with the scope id; a grant of `store` is refused; an optional `store` request is recorded and not granted.     |
+| Attenuation   | Containment vectors per kind: equal, narrower, wider by one byte, a write from a read, a different salt, a different port. Only the first two succeed.     |
+| Revocation    | Revoking a parent grant refuses the next call under the child; an expired grant refuses at the next `pull`; an in-flight call completes.                   |
+| Admission     | `module_mesh_admission_test.cpp`'s spawn and resume, with an authorizer that grants by request: the same `programRef` gets the grant on resume.            |
+
+### 5.7 Card
+
+**OAF-36 — `ext.capabilities` (M).** Depends on OAF-34 and OAF-35. Files: new
+`V/module_capability.{hpp,cpp}`, `V/module_abi.hpp`, `V/module_descriptor.{hpp,cpp}` (two dimension
+names, the request records), `V/module_runtime.cpp`; `tests/xuzz/module_capability_test.cpp`. It
+touches no existing core file, so it has no register entry.
+
+## 6. `ext.targets` (OAF-37)
+
+### 6.1 Purpose and first consumer
+
+Let a module say which execution targets it is written for, and let `verify` check the claim with
+the same opcode-set machinery as the sandbox. Core §17 describes it as "heterogeneous targets beyond
+the opcode set check"; what exists today is that single check, that each op is an ordinal of the
+runtime's table (`V/module_runtime.cpp:3766-3773`, `:3978-3985`).
+
+First consumer: `vortex.mesh-sealed`, which is a real second target already in the tree: a sealed
+artifact holds only `meshRunnable` rows and one entry program (`V/mesh_evaluator.cpp:119-160`;
+`sealVortexProgram` (`:687-700`) refuses a frame or closure row by its `meshRefusal`, `:154-158`). A
+`GraphEntry` module that is meant to travel as a job can now say so and be refused at verify, not at
+seal. GPU or native targets would need a lowering function and a runtime that runs its output;
+neither exists, and the design only leaves room (below).
+
+### 6.2 ABI surface
+
+```cpp
+struct TargetInfo {                  // what a runtime implements; append-only members
+  std::string id;                    // "vortex.vm", "vortex.mesh-sealed"
+  OpcodeProfile opcodes;             // the same predicate as the sandbox (§4.3)
+  std::vector<SymbolKind> kinds;     // export kinds the target can hold; empty: any
+};
+class Runtime { Runtime *enableTarget(TargetInfo); };            // appended
+struct ModuleInfo { /* ... */ std::vector<std::string> targets; };   // appended; from the payload
+struct TargetDetail { std::vector<std::string> declared, available; };  // FaultDetail, appended
+```
+
+The declaration is a module-level payload block, namespace `ext.targets`, version 1, `required`
+true: a chain on `+d.step` of records whose text is a target id. A module with no declaration is
+written for `vortex.vm`, as every module is today. The runtime registers `vortex.vm` (profile
+`Full`, any kind) and `vortex.mesh-sealed` (profile `Sealed`, kinds `{GraphEntry}`) itself.
+
+- **At `finish` and `verifyAndLink`**, for each declared target the runtime implements, every op of
+  the enumeration must be allowed by the target's profile and every export's kind must be in
+  `kinds`; otherwise `Malformed{MalformedDescriptor}` naming the target, the op or export, and the
+  row. A module that declares only targets the runtime does not implement is `Unsupported` with a
+  `TargetDetail`. A module that declares several is checked against each target the runtime has, and
+  may run on any.
+- **The two predicates are one.** `Sealed`, `Isolated`, and `Full` are defined once, in OAF-35's
+  `module_sandbox`, and a `TargetInfo` names one. This is why §12 puts OAF-35 first and why the pair
+  would conflict if built apart.
+
+### 6.3 Interaction with landed code
+
+The mesh path keeps its own check (`V/mesh_evaluator.cpp:151-160`), because a sealed artifact is
+decoded on a receiver that has no module. `ext.targets` adds an earlier, module-level check and does
+not replace it. `sealVortexProgram`'s other limits (512 cells and instructions, core §7.8) are not a
+target property and stay at the seal. The `ModuleId` covers the payload, so a module that changes
+its target list has a new id.
+
+### 6.4 Threat model
+
+None added. A target declaration is a claim by the module's author that the host verifies, and a
+module that lies is refused at load. It is not authority: running on a target is decided by the
+runtime, and a module cannot widen what the runtime implements.
+
+### 6.5 Format and version impact
+
+Payload namespace `ext.targets` version 1; no manifest, ops, or `ModuleId` change for a module that
+does not declare. `TargetInfo` is append-only, and a later lowering function is an appended member.
+
+### 6.6 Tests
+
+| Area        | Required case                                                                                                                                                                                                                               |
+| ----------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Mesh-sealed | For each `GraphEntry` fixture that the existing export path seals (`module_mesh_admission_test.cpp`'s adder and the VQL mesh-eligible samples), a module declaring `vortex.mesh-sealed` verifies and its sealed form has no opcode refusal. |
+| Refusal     | A module declaring `vortex.mesh-sealed` that holds `InvokeFrame` is refused at `finish`, naming the target and the row, before any cell is imported.                                                                                        |
+| Kind        | A module declaring `vortex.mesh-sealed` that exports a `Routine` is refused naming the kind.                                                                                                                                                |
+| No target   | A runtime with only `vortex.vm` refuses a module declaring only `vortex.mesh-sealed`, with a `TargetDetail` that lists both sets.                                                                                                           |
+| Default     | A module with no declaration loads on a runtime that registered nothing, as today.                                                                                                                                                          |
+
+The mesh-sealed case is one-directional on purpose: target verification passing means the sealer
+raises no opcode refusal for the module, not that the sealer accepts it, because the sealer has size
+limits the target does not model.
+
+### 6.7 Card
+
+**OAF-37 — `ext.targets` (S).** Depends on OAF-34 and OAF-35. Files: new
+`V/module_target.{hpp,cpp}`; `V/module_abi.hpp`, `V/module_runtime.cpp`;
+`tests/xuzz/module_target_test.cpp`. No existing core file, no register entry.
+
+## 7. `ext.compile-time` (OAF-38)
+
+### 7.1 Purpose and first consumer
+
+Let a compiler run an exported entry of a library module while it compiles another module, in a
+closed, deterministic environment, and bake the scalar result into the module it is compiling as a
+literal. Core §17 names the surface as "a `CompileTimeEntry` symbol kind and a closed compiler
+environment"; core §11.8 S01 gives the constraint: generated artifacts obey the same identity rules,
+and no compile-arena cell leaks.
+
+First consumer: **none yet for a module symbol, and this is stated plainly.** VAgent evaluates
+`static e` inline: it lowers the operand, runs it on the compile VM under `staticFuel` with no mark,
+and reads a literal-expressible scalar (`X/vagent/compiler.cpp:187-260`, `staticFuel` default
+100,000 at `X/vagent/compiler.hpp:46`). It never calls another module, and its checker admits only
+three import paths (`std:agent`, `std:goal`, `std:meta`, `X/vagent/checker.cpp:2790-2794`, OAF-27).
+So the module-symbol form has no caller until VAgent can import a module, which is OAF-27 or OAF-23.
+VAgent's `static` is the parity oracle (§7.6), not a consumer.
+
+### 7.2 ABI surface
+
+```cpp
+// module_abi.hpp. SymbolKind gains CompileTimeEntry at ordinal 10; kSymbolKindCount becomes 11.
+struct CompileTimeOptions { BudgetLimit budget; };        // defaults to the root allowance, core §7.8
+class Context {
+  // Runs @p entry of @p module on @p args and returns its one scalar result. Refuses a context that
+  // holds anything the caller did not put there (below).
+  Result<OwnedValue> evaluateCompileTime(ModuleSetHandle, const SymbolRef &entry,
+                                         std::span<const Value> args,
+                                         const CompileTimeOptions &) noexcept;
+};
+```
+
+- **The kind.** A `CompileTimeEntry` export has a routine descriptor in storage form D (core §9.1):
+  convention `FrameRoutine` or `WingRoutine`, every parameter and the one result `Cell` class,
+  `Required` or `Optional` presence (no `Variadic`, no `Stream`, no `Groups`), no captures, no
+  yield, `ExactlyOne` result. `verify` refuses anything else as `Malformed{MalformedDescriptor}`.
+  The kind is gated by the extension: a module that exports one requires `ext.compile-time`
+  (OAF-34's rule).
+- **The closed environment is a context, not a flag.** `evaluateCompileTime` is refused with
+  `InvalidState` unless the context was created with no base (`ContextOptions::base == nullptr`,
+  `V/module_abi.hpp:557-559`) and holds no module outside the set it is given. It instantiates the
+  entry's module itself, under `SandboxProfile{Isolated, no services}` (the caller's options may
+  narrow that and cannot widen it), runs the entry in its own scope, and unloads the instance. A
+  host creates one such context for compile-time evaluation and imports the library module into it
+  from package bytes (`verifyAndLink`), so nothing the compiler built can be named: the compiler's
+  cells are in another arena (core §7.2: a handle names one context's registry), and the context's
+  own arena holds nothing but the standard library, so even a link walk (§4.5) finds nothing to
+  read.
+- **Arguments and result are scalars.** The `Value` alternatives allowed are `Int64`, `Double`,
+  `Bool`, and `Text` (the literal-expressible set of VAgent's rule, `X/vagent/compiler.cpp:236-258`,
+  plus `Double` as `Float`). A `Reference`, `Stream`, `Callable`, `View`, or `Absent` is
+  `Refused{WrongValueClass}`, in or out; a result that is not one scalar is the same refusal. This
+  is the rule that keeps a compile-arena handle from becoming artifact data.
+- **Determinism is the profile's, plus a fixed budget.** `Isolated` denies the clock, the history,
+  and number naming (§4.3), so the result is a function of the module's `ModuleId`, the key, and the
+  arguments. The budget is the caller's `CompileTimeOptions` (VAgent would pass its `staticFuel`),
+  falling back to the existing root allowance. An evaluation that exhausts it is `Failed{Budget}`,
+  which a compiler reports as a compile error, as VAgent does for a `static` that runs out
+  (`X/vagent/compiler.cpp:224-230`). No new setting is introduced.
+- **Provenance is optional and does not bind.** A compiler may record, in an optional payload
+  `ext.compile-time` version 1 on the module it builds, the producer's `ModuleId`, the key, and a
+  digest of the arguments and result. A runtime that does not know the payload drops it (core §6.2),
+  and the built module has no runtime dependency on the producer. Its `ModuleId` commits to the
+  literal and to the record, not to a later run of the producer.
+
+### 7.3 Interaction with landed code
+
+`Context::createContext` with no base is the existing base-less arena
+(`V/module_runtime.cpp:4162-4194` and the tests that use `AbiFixture`). `invoke` is the call path;
+`evaluateCompileTime` is `bind` plus `invoke` plus a class check in one scope, so it adds no VM
+path. The profile is OAF-35's. `X/vagent/compiler.cpp:199-260` is the code a later VAgent card would
+replace for the cross-module case; the inline `static` stays inline.
+
+### 7.4 Threat model
+
+A compile-time entry runs code from a package at build time, on the machine of whoever compiles.
+That is the same trust question as running it: the closed context has no base to read, the
+`Isolated` profile has no clock, history, service, or computed jump, and the budget is bounded per
+call. It does not defend the compiler against side channels or against a hostile entry that returns
+a plausible wrong literal, which is what the `ModuleId` pin is for. Nothing in this extension needs
+the sandbox's quota; a caller that wants one passes a sandbox profile at `instantiate`.
+
+### 7.5 Format and version impact
+
+`SymbolKind` gains an ordinal (append-only, core §6.2); the extension id is the gate, so
+`kAbiVersion` stays (§3.3). Payload namespace `ext.compile-time` version 1, optional. No manifest,
+ops, or existing-`ModuleId` change.
+
+### 7.6 Tests
+
+| Area        | Required case                                                                                                                                                                                                                                                                                    |
+| ----------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| Parity      | For the scalar cases of `VAgentCompilerTest.StaticFoldsScalarValuesIntoTheEnclosingGraph` (`tests/xuzz/vagent_compiler_test.cpp:906-960`: `2 * 3`, a string join, a float product, `true`, `()`), a hand-built `CompileTimeEntry` module computing the same expression returns the same literal. |
+| Closed      | `evaluateCompileTime` on a context that has a base is `InvalidState`; on the closed context an entry that reads `CellOfInt` is stopped by the profile.                                                                                                                                           |
+| Classes     | A `Reference` argument, a `Stream` result, and an `Absent` result are each `Refused{WrongValueClass}`.                                                                                                                                                                                           |
+| Determinism | The same `(ModuleId, key, args)` twice, in two fresh contexts, gives equal results; an entry that reads `CurrentTimestamp` is refused by the profile.                                                                                                                                            |
+| Budget      | An entry that loops is `Failed{Budget}` within the caller's fuel, and the context is usable afterwards.                                                                                                                                                                                          |
+| Gate        | A module exporting `CompileTimeEntry` is `Unsupported` on a runtime without the extension, by name, before the kind ordinal is decoded (OAF-34).                                                                                                                                                 |
+| Identity    | A module built with a literal and no provenance record has the same id whichever producer computed it; with a record, its id includes the producer's `ModuleId`.                                                                                                                                 |
+
+### 7.7 Card
+
+**OAF-38 — `ext.compile-time` (M).** Depends on OAF-34 and OAF-35. Files: new
+`V/module_compile_time.{hpp,cpp}`; `V/module_abi.hpp` (`SymbolKind`, `kSymbolKindCount`),
+`V/module_descriptor.{hpp,cpp}` (kind table, validity row), `V/module_runtime.cpp`;
+`tests/xuzz/module_compile_time_test.cpp`. No existing core file, no register entry. Sequencing: do
+it after the cards that have consumers (§12.1), and not before OAF-27 or OAF-23 gives VAgent a way
+to import a module (E-Q8).
+
+## 8. `ext.tail-call` (OAF-25)
+
+### 8.1 Purpose and first consumer
+
+Let compiled code call in tail position without growing the activation stack. Core §17 reserves
+`CallMode::Tail` and a runtime flag; U-Q11 left VLACE on its own recursion strategy.
+
+First consumer: VLACE. Today every application lowers to `ApplyClosure`
+(`X/vlace/lower_kernel.cpp:111-124,1044-1052`), there is no tail-position analysis, and a recursion
+more than 512 frames deep is refused as `BudgetExhausted` (`evaluationNestingBudget`,
+`X/vlace/lower_context.hpp:51`, set at `X/vlace/run_vm.cpp:92`). The existing test pins the refusal:
+`count 100000` (a non-tail `1 + count (n - 1)`) fails and `count 100` passes
+(`tests/xuzz/vlace_lower_kernel_test.cpp:269-277`). The VLACE language design says proper tail calls
+are normative (finding 8); this card is what makes that sentence true, in two steps: the VM
+extension (step 1), then the VLACE lowering that emits it (step 2, a frontend change with no
+register entry).
+
+### 8.2 ABI surface
+
+No host-side mode. `CallRequest` (`V/module_abi.hpp:611`) gains no field, because a host call is
+never a tail call: its trampoline is one `InvokeFrame` followed by the trampoline's own `Halt` (core
+§7.6, "Entry"). Tail position is a property of compiled code, so the surface is two appended opcode
+rows, both with `extension = "ext.tail-call"`, `meshRunnable` false, and a `meshRefusal` naming
+frames:
+
+| Row                | Form                                                            | Meaning                                                                                                                                               |
+| ------------------ | --------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `TailInvokeFrame`  | In: the callee's frame descriptor, then the actuals. Out: none. | `InvokeFrame` that replaces the active frame. The callee's result ports must match the active frame's result ports in count and kind.                 |
+| `TailApplyClosure` | In: as `ApplyClosure`. Out: none.                               | `ApplyClosure` that replaces the active frame, for VLACE's applications (`ApplyClosure` reaches `invokeFramePrepared`, `V/vortex_closures.cpp:1716`). |
+
+A tail row has no `+d.spin` successor. A module that holds one requires `ext.tail-call` (OAF-34's
+rule). `verify` (new code, `V/module_verify.cpp`) refuses, as `Malformed{MalformedDescriptor}`, a
+tail row with a successor, and a tail row outside a frame body. The static walk of
+`verifyFrameWrites` treats the two rows as it treats `InvokeFrame`: it does not follow into the
+callee, which is checked as its own definition (core §6.4).
+
+Run-time behavior of a tail row, in the VM:
+
+1. Refuse when the active frame owns a mutation group, a participating guard, or a pending guard
+   validation. `ReturnFrame` refuses an owned mutation group (`V/vortex_frames.cpp:773-774`) and
+   runs the guards' validation at its return (`:784-799`); a tail call would skip that validation,
+   so it refuses the case, with its own message, and never skips a frame's postconditions.
+1. Read the actuals from the active frame's locals, as `InvokeFrame` reads its inputs (`:748-757`),
+   all before anything is written.
+1. Pop the active frame, journalling the pop on the rollback path that `ReturnFrame` already has
+   (`:843-870`), then push the callee with `invokeFramePrepared`, passing the popped frame's
+   `parentResultSlots` as the result destinations and its `returnOpcode` as the continuation. The
+   depth test (`:473-475`) then runs against the stack without the popped frame, so depth is
+   constant.
+1. Erase the popped frame's backing cells from the typed-register tables, as `ReturnFrame` does. The
+   cells themselves stay in the arena.
+
+### 8.3 What the extension does and does not bound
+
+This is the point the VLACE design glosses, so it is argued from the code. `invokeFramePrepared`
+mints one fresh backing cell per local with `arena.makeCell()` (`V/vortex_frames.cpp:604-609`), and
+nothing frees a cell inside a call: the arena truncates only on `release`, and a collection runs
+only with an empty stack (core §7.14). So a tail loop of N iterations over a frame with L locals
+keeps its **depth** at one and its **cells** at about N times L. The loop is then bounded by the
+call's cell ceiling (`vortex.call.max_cells`, 1,048,576) and by its cycles and fuel, not by
+`maxDepth`: with three locals a loop can run about 350,000 iterations, against 512 frames today, but
+it is not constant space. Reusing the popped frame's backing cells when the descriptors match would
+make a self-tail loop constant in cells, and it is unsound in general: a closure created in the
+frame captures backing cells by reference, so the next iteration would overwrite what the closure
+sees, and VLACE creates closures for thunks all the time (`X/vlace/lower_kernel.cpp:583-600`). A
+compiler that proves a frame creates none could use a reuse form later; it is not proposed (E-Q11,
+rejected alternative 8 in §15).
+
+### 8.4 Interaction with landed code
+
+- The frame stack is `activationFrames_`, one of the 18 tables of PR-20, and a `ChoicePoint`
+  snapshots and restores it whole (`V/vortex_vm.hpp:490-540`, the macro; `activationFrames_` is
+  `Transient, Restored` at `:515-516`). Backtracking into a choice point taken before the tail call
+  therefore restores the popped frame: the tail call needs no special undo for it.
+- `ReturnFrame`'s result forwarding (`V/vortex_frames.cpp:895-905`) and the tail path share the pop
+  and the typed-register erase; the card factors them into one helper.
+- The sandbox golden file (§4.3) must classify both rows, and a module that holds them under
+  `Sealed` is refused (not `meshRunnable`).
+- The write scan, the budgets, and cancellation are unchanged: a tail loop spends cycles and fuel
+  like any loop, and a stop token stops it.
+
+### 8.5 Threat model
+
+None added, with one point stated so nobody reads the extension as a resource exemption. A tail loop
+escapes the depth limit (`vortex.call.max_depth`) and nothing else: cycles, fuel, cells, and the
+instance quota all still apply. A test pins that an unbounded tail loop ends as `Budget`.
+
+### 8.6 Format and version impact
+
+Two opcode ordinals appended after the last row at landing; the integers are persisted in cells, so
+they are append-only and no ops-format bump is needed (the existing precedent is `IsAbsent` and
+`IsNumber`, "appended to preserve persisted opcode-kind integers", `V/opcode_kind.hpp:381-396`). The
+mesh artifact is unchanged (the rows are refused at seal). The extension id gates the rows (§3.3).
+Ordinals are assigned in landing order among the cards that append rows (§12.3).
+
+### 8.7 Tests
+
+| Area           | Required case                                                                                                                                                                              |
+| -------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| Depth          | A self-recursive frame of 10,000 iterations by `TailInvokeFrame` completes under `maxDepth` 128; the same by `InvokeFrame` fails "activation frame depth limit exceeded" (pinned).         |
+| Results        | The callee's results arrive in the original caller's slots and continuation; a `Stream` result port forwards; a result-port mismatch is refused.                                           |
+| Refusals       | A tail call from a frame with an owned guard, a mutation group, or a pending validation is refused, naming which of the three it is; a tail row with a successor is `Malformed` at verify. |
+| Backtracking   | A choice point taken in the caller, a tail call, a failure: the caller's frame is restored and the next alternative runs.                                                                  |
+| Cells          | A tail loop of N iterations over L locals mints N times L backing cells and stops with `Budget` naming `Cells` at the ceiling (pins §8.3); an infinite tail loop ends at `Cycles`.         |
+| Closures       | `TailApplyClosure` of a closure that captured the caller's locals sees the captures intact after the pop.                                                                                  |
+| Gate           | A module with a tail row and no `ext.tail-call` is `Malformed`; on a runtime without the extension it is `Unsupported` by name.                                                            |
+| VLACE (step 2) | A tail-recursive `loop n acc` over 100,000 evaluates; the non-tail `count 100000` is still `BudgetExhausted` (`vlace_lower_kernel_test.cpp:269`); VLACE's end-to-end suites are unchanged. |
+
+### 8.8 Card
+
+**OAF-25 — `ext.tail-call` (L).** Depends on OAF-12 (landed) and OAF-34. Files: `V/opcode_kind.hpp`,
+`V/opcode_table.hpp`, `V/vortex_frames.cpp`, `V/vortex_closures.cpp`, `V/vortex_vm.{hpp,cpp}`
+(PR-27); `V/module_verify.cpp`; step 2: `X/vlace/lower_kernel.cpp` (tail position: a function body,
+the arms of a tail `if` and `case`, the body of a `let`, as the VLACE design lists them);
+`tests/xuzz/vortex_tail_call_test.cpp`, `tests/xuzz/vlace_lower_kernel_test.cpp`.
+
+## 9. `ext.linked-calls` (OAF-23)
+
+### 9.1 Purpose and first consumer
+
+Let one module's code call an export of a dependency directly, with a call that is part of the
+module's own code and its `ModuleId`, instead of through `resolve` and `invoke` (core §6.5). The
+core tier forbids it because a module's code holds no cell of another module (core §6.4). The owner
+ruled on 2026-12-13 that the extension may not let code name any version in a module's history,
+because that would let an attacker target a bug that a later generation patched, and that its design
+must say which versions a link may name and how superseded or revoked versions are refused.
+
+First consumer, stated honestly. The compilers that would emit a link do not exist yet: VQL and VPL
+have no import syntax (U-Q4, which OAF-23 carries as step 2), and VLACE's import of a module is
+refused today because the importer's closure would copy the dependency's code
+(`X/vlace/lower_modules.cpp:143-153`, pinned by `VlaceModuleTest.AnImportingModuleIsNotBuiltYet`,
+`tests/xuzz/vlace_module_test.cpp:117`). VLACE's exports are `Data` thunks, not frames, so the call
+form below does not serve them (E-Q10). The verified path that needs no invented consumer is a
+caller module built by hand with `ModuleBuilder`, as `tests/xuzz/module_lifecycle_test.cpp` builds
+its fixtures, calling a real VQL library export (the per-def exports of
+`X/vql/compile_module.cpp:197`, OAF-15: a `Generator` over `FrameRoutine`, shared code, whose
+descriptor is a closure descriptor). Step 2 then makes VQL's own compiler emit the link for an
+import.
+
+### 9.2 The version rule
+
+A link may name exactly one version of a dependency: the one that, at the moment of the check, is
+
+1. a module cell on the context's live `d.stdlib` rank, and
+1. the last live cell at its `ModulePath` (`findModuleByPath`, `V/module_loader.cpp:283-290`, the
+   same definition `publish` uses for `replaceExistingPath`, `V/module_runtime.cpp:3089`), and
+1. not in the host's revocation list (§9.4).
+
+It never names an older generation, even one that stays on the rank because a published dependent
+pins it (core §6.7), and never a retired one. The manifest rule is unchanged and is part of the
+check: a link must name an id that is a dependency record of the same module, so a link is both
+exact (one id) and current (that id is the live one at its path). A module built against `D@v1`
+links only while `D@v1` is current. When `D@v2` is published at the path, every link to `v1` stops
+resolving, and the dependent must be rebuilt against `v2`, which is a new `ModuleId` for it. That is
+the price, and it is the owner's rule. Ordinary `resolve` and `invoke` of `v1` keep working, as core
+§6.5 says: the rule belongs to the extension and does not change the core.
+
+**Refused by name.** A link that fails is `FaultKind::Unresolved` with a `LinkDetail` that names the
+id it was asked for and why: revoked (with the record's reason) or superseded (with the id that is
+current). The message reads, for example, `lib:caller links lib:dep 3f9c...: superseded by 81ab...`.
+
+### 9.3 ABI surface
+
+```cpp
+// module_abi.hpp
+enum class LinkRefusal : std::uint8_t { Revoked, Superseded };
+struct LinkDetail {                      // an appended FaultDetail alternative
+  ModuleId target;                       // the id the link names
+  LinkRefusal why;
+  std::optional<ModuleId> current;       // Superseded: the id that is current at the path
+  std::optional<ModuleRevocationReason> reason;   // Revoked: the record's reason (§9.4)
+};
+```
+
+**In a module.** The call site's operand names the dependency by a **reference cell to the
+dependency's binding record** (core §6.2: `dependency +d.module.binding`, whose text is the remote
+export name and which carries `+d.module.arity` for a predicate). Nothing new is stored in the
+manifest: the dependency's exact id and the remote key are already a binding record, and the
+reference cell is owned by one call site (core §6.3, form 3), so many calls to one export are many
+reference cells and not a fan-in of links. The reference does not name a cell of the dependency, so
+core §6.4's rule that code holds no cell of another module is kept. The digest therefore gains the
+call sites: the closure walk numbers a binding record that a reference names, reads its dependency
+parent through the `d.module.binding` back-edge, and stops at `M` as it does for any anchor edge.
+**Argued, not run:** that two modules with equal code and bindings hash equal, and that a module
+with no linked call keeps its id. The card's first test settles it; if the walk's handling of a
+manifest record fails the identity tests, the fallback is a dedicated link record on one new
+dimension, `d.module.link`, kept out of the manifest part.
+
+**The opcode.** `LinkedCall` is one appended row, `extension = "ext.linked-calls"`, `Family::Frame`,
+`frameCondition` true, not `meshRunnable`, `meshRefusal` "a linked call needs a module registry".
+Input 0 is the reference cell to the binding record; outputs are the result slots. The operands
+after input 0 are those of the callee's own kind, which `finish` reads from the dependency's
+descriptor when it links the module and refuses if they do not match (`Malformed`): for a frame
+descriptor, the actuals as for `InvokeFrame` (`V/vortex_frames.cpp:745-757`); for a closure
+descriptor, which is what VQL's per-def exports have, the operands of `ApplyClosure` after its
+handle: the call mode, the context stream, the count, and the name and value pairs. The host's own
+call of such an export shows the sequence the VM runs: a `CreateClosure` of the descriptor with no
+captures, then an `ApplyClosure` in `Explicit` mode (`V/module_runtime.cpp:1569-1620`).
+
+**In the VM.** One seam, in the pattern of `setContractExecutor` (`V/vortex_vm.hpp:913`,
+`V/vortex_contracts.cpp:26`):
+
+```cpp
+// vortex_vm.hpp (PR-28)
+using LinkResolver = std::function<std::optional<CellRef>(CellRef binding)>;   // the callee's frame descriptor
+VortexVM *setLinkResolver(const LinkResolver &);
+```
+
+`LinkedCall` calls the resolver with the binding cell. On an answer it runs the callee's own path
+with that descriptor:
+`invokeFramePrepared(descriptor, actuals, results, cursor, continuation, opcode)` for a frame
+descriptor, and the create-then-apply sequence above for a closure descriptor. On `nullopt`, or with
+no resolver installed, it fails with an untyped failure whose `failingClause` is the opcode cell,
+which is what every VM site does; the context then builds the typed `Unresolved` fault from its own
+record of why it refused, as it already derives `blame` from the failing clause (core §7.7). The VM
+learns no ABI type, so `V/` keeps no include of `module_abi.hpp`.
+
+**In the context.** The context keeps a table from binding cell to its call-site record (the owning
+module's id, the dependency id, the remote key), built when a module is published or imported. It is
+a context table, not a VM table, so it is not one of PR-20's 18; a collection rekeys it with the
+rest of the registry. The resolver answers by the rule of §9.2, caches the answer per binding cell,
+and drops the cache when the **link epoch** changes. The epoch is one integer that `publish`,
+`retire`, and a change of the revocation snapshot advance; the VM-side cost of a linked call is one
+integer compare against the cached epoch.
+
+**Callee kinds in v1.** A `Routine` or a `Generator` over `FrameRoutine` (form A, core §9.1), whose
+frame or closure descriptor takes no capture inputs: shared code that runs from the dependency's
+published cells with its locals as activation cells, so the write scan covers its range (core §6.4).
+Any other kind (`ClosureTemplate`, a wing or fragment export, `GraphEntry`, `PredicateSet`, `Data`,
+`View`) is refused at link as `Unsupported`, naming the kind, because image-class code runs in a
+per-root image and a closure needs captures. A `Groups` port is refused (U-Q5). A linked call is not
+a tail call; across modules a tail call would be `TailInvokeFrame` with a resolver, which nothing
+needs because the dependency graph is acyclic (core §6.5) and a non-recursive call gains nothing.
+
+### 9.4 Revocation: recorded, distributed, checked
+
+**Recorded.** A revocation names one generation by `ModuleId`, never a path.
+
+```cpp
+enum class ModuleRevocationReason : std::uint8_t { Vulnerable, Superseded, Withdrawn, Malicious };
+struct ModuleRevocationRecord {
+  ModuleId id;
+  ModuleRevocationReason reason;
+  std::optional<ModuleId> supersededBy;       // the fixed generation, when there is one
+  std::uint64_t sequence;                      // per signer, strictly increasing
+  std::array<std::uint8_t, 32> signer;         // Ed25519 public key
+  std::array<std::uint8_t, 64> signature;
+};
+```
+
+The signature is over the domain string `xanadu-module-revocation-v1\n` and the canonical bencode of
+the first four fields and `sequence`. The domain separation follows the identity layer's
+(`kDomainDeviceRevocation = "xanadu-device-revocation-v2\n"`, `X/identity/identity_engine.hpp:26`),
+and the signing and verifying use `StandardCryptoEngine::signWithDomain` and `verifyWithDomain`,
+which are public (`X/identity/standard_crypto_engine.hpp:129-135`), so no existing file changes. The
+set of records is **grow-only**: there is no record that un-revokes, because an id is a content hash
+and a corrected module is a new generation with a new id; re-publishing the same bytes gives the
+same id, which stays revoked. Merging two lists is a union, so a replayed, reordered, or duplicated
+record does nothing, and any transport works without ordering. `sequence` only lets a feed skip
+records it has seen.
+
+**Who may revoke.** A record counts only if its signer is in the host's trusted revoker set, the
+setting `vortex.revocation.trusted_keys`, an ordered list with one hex key per cell in the shape of
+the existing list-valued settings (`d.args`, `X/system_docs.hpp`). It is not tied to authorship: the
+module's origin row is an unverified assertion until U-Q12's trust root exists (core §6.1), so "the
+author may revoke" cannot be made true here. A host that wants publisher self-revocation lists the
+publisher's key. The cost is that a trusted revoker can disable any module on that host, which is
+why the set is host policy (E-Q3).
+
+**Held.** In `abi::RevocationList`, an object the host owns and a module cannot reach, so a module
+cannot carry its own un-revocation. It is thread-safe: it hands out an immutable snapshot
+(`std::shared_ptr<const Snapshot>`) that each context takes at every ABI entry, so the VM never
+locks. It is persisted in an append-only store at the path in `vortex.revocation.store`, one cell
+per record with the fields as scalar cells on a small vocabulary of its own (`d.revoke.reason`,
+`d.revoke.by`, `d.revoke.sequence`, `d.revoke.signature`, `d.revoke.superseded-by`), loaded at
+startup. A store is append-only by construction, so the persisted list cannot lose a record, and its
+history is the audit trail.
+
+**Distributed.** Three ways, in order of preference.
+
+1. **The feed, with no wire change (the default).** A host-side `RevocationFeed` polls, for each
+   trusted key `K`, the BEP 46 name `(K, "xanadu-module-revocations")` with
+   `SwarmContentSource::resolveMutable` (`X/swarm.hpp:243-258`), which returns an answer only when
+   its signature checks out against `K`. The answer is the info hash of an immutable list of
+   records; the feed fetches it through the same content source, verifies every record (signature,
+   domain, signer in the trusted set), merges the new ones, and persists them. A trusted publisher
+   publishes with `publishMutable` and a larger `sequence` (`X/swarm.hpp:271`), which the DHT
+   requires to replace the old pointer, so serving an older list cannot remove an entry. The poll
+   interval is `vortex.revocation.poll_seconds`. A peer therefore learns a revocation within one
+   interval plus DHT propagation; "freshness comes from asking again" (`X/swarm.hpp:249-252`).
+1. **A push, as a wire change (optional, PR-30).** A `ModuleRevocationBroadcast` peer message
+   modelled on `DeviceRevocationBroadcast` (`X/identity/identity_layout.hpp:253`, handler
+   `X/identity/identity_network_controller.cpp:575-584`, broadcast `:854-865`). The receiver
+   **verifies** the signature and signer before it adds the record, which the device handler does
+   not (finding 6), and re-sends only a record that was new to its set, so gossip stops. It needs
+   the owner's approval as a wire change (U-Q3, OAF-22), so it is not in the default design (E-Q5).
+1. **A local entry.** An operator adds a record on one host, signed by a local trusted key or marked
+   `local` and never forwarded.
+
+**Checked.** At five places, each against the snapshot the context holds; `retire` is listed because
+it is unchanged.
+
+| Where                              | What is checked                                                                                            | Result                                                           |
+| ---------------------------------- | ---------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------- |
+| `finish` and `verifyAndLink`       | Each link record of the module: the dependency id is revoked, or not the live generation at its path       | `Unresolved` with a `LinkDetail`; nothing is published           |
+| `publish`, at the publishing link  | The same, again, with the rank as it is now (a generation may have been published since `finish`)          | `Unresolved`; the link is not written                            |
+| `instantiate`                      | The link records of the root and every closure member                                                      | `Unresolved`; no image is imported                               |
+| Each linked call                   | The cached resolution against the link epoch; on a mismatch, the rule again                                | `Failed{Unresolved}` at that call                                |
+| Admission of a module-backed actor | The root id and every id of its closure against the list, by the host's authorizer, at spawn and at resume | `ActorError::NotAuthorized` (`V/mesh_actor.cpp:153-165,255-270`) |
+| `retire`                           | Unchanged: refused while a live dependent names the id (`DependentsLive`)                                  | Unchanged                                                        |
+
+**What a revocation does to a dependent that is already linked.** It fails closed, at its next
+linked call: the call returns `Failed{Unresolved}` naming the id, the activation is rolled back as
+any failure is, and the instance stays usable for calls that do not reach the link. `instantiate` of
+the dependent is refused. The host may drain it. The call is not interrupted mid-flight, because the
+VM holds no lock and the snapshot is read at entry; the window is one call, bounded by its budget.
+The same holds for supersession by publication: the moment `D@v2` is published at the path, a
+dependent linked to `v1` fails at its next linked call. The rebuild cannot close that window: the
+dependent's `finish` needs `D@v2` in a published set, so `D@v2` is published first and the dependent
+fails until its own rebuild is published. A host that cannot accept the gap drains the dependent
+before it publishes `D@v2`.
+
+**How a mesh peer learns it.** By the feed or the push above, into its own list, and its next
+admission and its next linked call see it. It cannot learn what it cannot reach: a peer kept away
+from every trusted revoker keeps the old list. Supersession by publication is local to the context's
+rank, so a peer that has not yet published `v2` still treats `v1` as current; **a publisher who
+patches a vulnerability must therefore also revoke the old id, with reason `Vulnerable` and
+`supersededBy`**, because that is the only signal that reaches a peer. A remote requester sees only
+"failed", because a typed failure over the wire is OAF-22 (core §10). The job path is not covered: a
+flattened artifact carries no module identity (core §6.10), and a module with a linked call cannot
+be sealed (the row is not `meshRunnable`, and sealing refuses frames).
+
+### 9.5 Interaction with landed code
+
+- `retireModule` and `dependencyIds` (`V/module_loader.cpp:241` and `:380-421`) already refuse a
+  retire while a dependency record names the id, and a linked call's target is a dependency record,
+  so a linked dependent keeps its dependency alive without new code.
+- `publish` (`V/module_runtime.cpp:3060-3131`) gains the check just before `publishModule`
+  (`:3110`); `instantiate` (`:2230-2275`) gains the closure check; `finish` and `verifyAndLink` gain
+  it beside the `MissingModule` dependency test (`:3783-3788`, `:3971-3976`).
+- `verifyFrameWrites` (`V/module_verify.cpp`) stops at `LinkedCall`, whose callee is checked as its
+  own definition.
+- The composition root reads the settings and builds the runtime (`U/vortex_host.cpp:150-165`, where
+  `limit(keys::kVortexCallMaxFuel, ...)` is at `:163`); it creates the list and the feed there. That
+  file and `X/system_docs.{hpp,cpp}` (three keys: `vortex.revocation.trusted_keys`,
+  `vortex.revocation.store`, `vortex.revocation.poll_seconds`) are in PR-28.
+- A VQL import is emitted by `X/vql/compile_module.cpp` in step 2; VQL and VPL change as callers (no
+  register entry).
+
+### 9.6 Threat model
+
+| Threat                                                        | Mitigation                                                                                                                                                                                                   |
+| ------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| Aim a call at a patched bug in an older generation            | A link names only the live generation at its path (§9.2); the older id fails as `Superseded` locally and as `Revoked` where the publisher's record has arrived.                                              |
+| Hijack a link by publishing a new generation at the same path | A link names an exact id. A new generation has another id; the old link stops resolving and is not redirected, because the runtime never chooses "latest" (core §6.1).                                       |
+| Make a revoked id live again                                  | It cannot be: the set is grow-only and the id is a content hash, so the same bytes are the same revoked id.                                                                                                  |
+| Delete or roll back a record                                  | The persisted store is append-only; the feed merges by union, and a replaced DHT pointer needs a larger sequence, so an older list adds nothing and removes nothing.                                         |
+| Forge a revocation to disable a good module                   | The record needs a signature from a trusted key, under the domain string; the check runs before the record is added.                                                                                         |
+| Replay or reorder records                                     | Harmless: a union of a set.                                                                                                                                                                                  |
+| Bypass the check with a cached resolution                     | The cache is keyed by binding cell and the link epoch; the epoch advances on publish, retire, and a change of snapshot.                                                                                      |
+| Race between `finish` and `publish`                           | The check runs again at the publishing link, with the snapshot taken at that call.                                                                                                                           |
+| A revoked dependency of a dependency                          | Each closure member's links are checked at `instantiate`, and each linked call at its own call.                                                                                                              |
+| Eclipse: keep a peer away from the feed                       | **Residual.** The guarantee is as strong as the peer's reach to a trusted revoker. A host may refuse linked modules when its last good poll is older than a bound; that is an option, off by default (E-Q6). |
+| Revocation of a checkpointed actor's root                     | Resume re-admits through the authorizer (core §10) and is refused by the list.                                                                                                                               |
+
+### 9.7 Format and version impact
+
+One opcode ordinal appended at landing (persisted integers, append-only); the extension id gates it.
+No manifest change: binding records exist. No `ModuleId` change for a module with no linked call
+(argued, not run, §9.3). The host's revocation store is new, with its own five dimension names and
+its record version in the domain string (`-v1`); it is not a module store and has no reader outside
+the host. Three settings keys. PR-30, if approved, appends a `MessageType` value
+(`X/identity/identity_layout.hpp:245-275`), which is a wire change.
+
+### 9.8 Tests
+
+| Area           | Required case                                                                                                                                                                                                     |
+| -------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Identity       | A module with no linked call keeps its id; two modules with equal code, equal bindings, and a call each hash equal; a call to another export hashes differently.                                                  |
+| Call           | A hand-built caller with a `LinkedCall` to a VQL library `Generator` returns the library's answers through `invoke` and `pull`.                                                                                   |
+| Current only   | After `D@v2` is published at the path with `replaceExistingPath`, `finish` of a caller built against `v1` is `Unresolved` with `Superseded` and `current` set to `v2`; `resolve` and `invoke` of `v1` still work. |
+| Already linked | A caller instantiated against `v1`: publishing `v2` makes its next linked call `Failed{Unresolved}`, rolls back, and leaves the context usable.                                                                   |
+| Revoked        | The same with a revocation record for `v1` and no `v2`: `Revoked` with the record's reason; `publish` refuses the caller; instantiate refuses it.                                                                 |
+| Revocation set | A record signed by an untrusted key, with a bad signature, or under another domain adds nothing; a duplicate and a reordered pair leave one entry; there is no way to remove one.                                 |
+| Persistence    | A list reloaded from its store has the same set; the store has one cell per record and loses none across a restart.                                                                                               |
+| Feed           | With a local DHT pair (the harness the swarm tests use), a published list is picked up within one poll, a lower sequence is ignored, and an untrusted key's list is dropped.                                      |
+| Admission      | `module_mesh_admission_test.cpp`'s spawn and resume: a root whose closure holds a revoked id is `NotAuthorized` at spawn and at resume.                                                                           |
+| Kinds          | A link to a `ClosureTemplate`, a wing export, a `GraphEntry`, or a `Data` export is `Unsupported` naming the kind.                                                                                                |
+| Mesh           | A module with a linked call is refused by `sealVortexProgram` with the row's `meshRefusal`.                                                                                                                       |
+| Push (PR-30)   | If approved: the receiver verifies before it adds, a record with a bad signature is dropped without quarantining anything, and a known record is not re-sent.                                                     |
+
+### 9.9 Card
+
+**OAF-23 — `ext.linked-calls` with source-level imports (XL).** The owner's ruling gives the card
+both. Depends on OAF-15 (landed), OAF-34, and OAF-35 (the golden file must classify `LinkedCall`).
+Step 1, the extension, is L: PR-28's files (`V/opcode_kind.hpp`, `V/opcode_table.hpp`,
+`V/vortex_vm.{hpp,cpp}`, `V/vortex_frames.cpp`, `V/vortex_closures.cpp`, `X/system_docs.{hpp,cpp}`,
+`U/vortex_host.{hpp,cpp}`), new `V/module_link.{hpp,cpp}`, `V/module_revocation.{hpp,cpp}`,
+`V/module_revocation_feed.{hpp,cpp}`, changes to `V/module_runtime.cpp` and `V/module_verify.cpp`,
+and its tests. Step 2, source-level VQL and VPL imports, is L: the import syntax and
+`X/vql/compile_module.cpp` emitting the link. PR-30 is a separate approval and a separate commit.
+Edge behavior: with the extension not enabled, nothing changes, the resolver is not installed, and
+`LinkedCall` is refused by name.
+
+## 10. `ext.logic-update` (OAF-39)
+
+### 10.1 Purpose and first consumer
+
+Let a logic program change its own clause database in a way the module model can hold. Core §9.4
+reserves `LogicalUpdate`, `Transactional`, and a mutable clause database, and says a non-trailed
+write channel "would have to be designed and priced first".
+
+First consumer: **none yet.** Vprolog has no `assert` or `retract` (a search of `X/vprolog` for
+either finds nothing), VAgent keeps its state in the instance image and not in clauses, and Vicon
+has no database. The only code that adds a clause does it while building a program:
+`VortexStdLib::addClause` (`V/vortex_stdlib.cpp:2975-2991`) for the stdlib's own predicates, and
+Vprolog's compiler (`X/vprolog/compiler.cpp:186-188`) for a user's. The recommendation is that this
+card not start before a frontend has the source forms that need it (E-Q7).
+
+### 10.2 What the code allows
+
+- A query reads each predicate's clause rank once, when it lowers: `lowerQuery`
+  (`V/module_runtime.cpp:3445-3453`) compiles the reachable predicates, and `clausesOf` walks each
+  predicate's `d.clause` rank at that moment (`V/logic_compile_core.cpp:269-292`, called only from
+  the predicate lowering at `:732`). The running code never re-reads a rank. So a query is already a
+  **snapshot** of the database for the calls it compiled.
+- A clause written under a live choice point is undone by backtracking: Vlog's undo is the arena's
+  mark and release (`Z/vlog.hpp:10-20`), and every link write is trailed
+  (`ArenaManifold::setOneSide`, `Z/arena_manifold.cpp:1541`; `trail`, `:2474-2535`). An `assert`
+  that must outlive a failure cannot be an ordinary arena write.
+- Published code is never written (core §6.4), so a mutable predicate cannot live in published
+  cells. It must be image-class: its clause rank in the instance image, which is private to the root
+  instance and is not in the store (core §6.7).
+
+From these, the two views the core document reserved are not equally buildable:
+
+| View            | Meaning                                                                                                                     | Buildable on the current lowering                                                                                                                                                                                                                                                                                  |
+| --------------- | --------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `Transactional` | Updates made during a call are applied together when the outermost scope commits, and visible to queries opened after that. | Yes (§10.3).                                                                                                                                                                                                                                                                                                       |
+| `LogicalUpdate` | Prolog's: an assert is visible to the next goal of the same query and survives backtracking.                                | **No.** The next goal was compiled before the assert ran. It needs dynamic predicates that iterate their rank at run time, with a generation counter so each call keeps its own view: a new opcode and a new compile path in `V/logic_compile_core.cpp`. That is not designed here. It stays reserved and refused. |
+
+### 10.3 ABI surface (`Transactional`)
+
+```cpp
+enum class UpdateView : std::uint8_t { Snapshot, Transactional, LogicalUpdate };  // appended
+// LogicDescriptor::updateView already exists (module_abi.hpp:251). LogicalUpdate is refused:
+// Unsupported with ExtensionDetail{"ext.logic-update.logical-update"}.
+```
+
+- **Storage.** A `PredicateSet` export whose view is not `Snapshot` stores its ordinal on the symbol
+  in one new dimension, `d.module.update-view`. Today the descriptor is not stored: the reader gives
+  every predicate the default (`V/module_descriptor.cpp:538`).
+- **Image-class.** Core §6.4's table of classes gains one row: a `PredicateSet` whose view is not
+  `Snapshot` is image-class. `instantiate` imports its clause cells into the instance image, and the
+  instance's predicate list (`V/module_runtime.cpp:2900-2909` at `instantiate`, `:3411-3414` at
+  `query`) names the image's cells.
+- **Staging.** Two appended rows, `StageClause` (a head and body goals as terms) and `StageRetract`
+  (a head pattern), both with `extension = "ext.logic-update"` and
+  `requiresService = "logic.update"`. Their bodies call a VM seam, `VortexVM::setUpdateSink`, in the
+  pattern of §9.3, and the sink appends a **serialized** clause to a list the context owns in C++
+  memory. It is serialized and not held as cells because arena cells made under the call's marks are
+  undone when the call backtracks, and the point is that a staged update survives backtracking. The
+  staged bytes are charged to the call's scratch budget, so a flood ends as `Budget` naming
+  `ScratchBytes`.
+- **Commit.** When the outermost scope ends with `Commit`, or the outermost stream is closed with
+  `Commit`, and the LIFO stack is therefore empty with no mark outstanding, the context applies the
+  staged updates to the image's clause ranks inside one `arm`, under one arena mark that it discards
+  on success and releases on failure, so the commit is all or nothing. Untrailed, they are durable
+  for the instance's life. `Rollback`, `Abandon`, and any failure discard the staged list. Queries
+  opened after the commit re-lower and see the new clauses; a query already open keeps the clauses
+  it compiled.
+- **Where it lasts.** Until `unload`: the image is not in the store. A durable database needs a new
+  generation (below, rejected alternative 7).
+
+### 10.4 Interaction with landed code
+
+The update sink is a third one-off VM setter beside `setContractExecutor` and §9's resolver; if
+`ext.host-services` (reserved) is designed first, all three should register through it (E-Q13). The
+write scan allows image writes and still refuses a write to published cells. The staging rows are
+service-gated, so a sandbox profile that does not list `logic.update` refuses them, and a capability
+grant of `ServiceScope{"logic.update"}` enables them (§5.2). Nothing in PR-20's table list changes:
+the staging list is not cell-keyed, and the image's clause cells are already tracked as
+`InstanceBody::imageCells` (`V/module_runtime.cpp:120-141`).
+
+### 10.5 Threat model
+
+An integrity question and a resource question. Integrity: an update is visible only to later queries
+of the same root instance, and another instance of the same module has its own image, so one tenant
+cannot change another's database (core §6.7: two roots have two images). Rollback and abandon
+discard staged updates, so a failed call leaves none. Resource: the staging list is memory outside
+the arena's own limits, which is why it is charged to the call's scratch budget and to the instance
+quota, and why a flood ends as `Budget` and not as an allocation failure.
+
+### 10.6 Format and version impact
+
+`UpdateView` gains two ordinals (in-memory and one stored Int64 ordinal, append-only); one new
+dimension name, `d.module.update-view`; two opcode ordinals appended; the extension id gates all of
+it. No manifest or ops-format change, and no `ModuleId` change for a module with no dynamic
+predicate.
+
+### 10.7 Tests
+
+| Area          | Required case                                                                                                                                                                                          |
+| ------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| Pin (today)   | A clause linked onto a predicate's rank under a mark is gone after `release` (an arena-level test with `addClause`); a query that lowered before the write does not see it.                            |
+| Visibility    | Hand-built module with a dynamic predicate: a clause staged during a query is not seen by it; after the outermost commit a new query sees it; an instance of the same module made separately does not. |
+| Rollback      | `Rollback`, `close(Abandon)`, and a failed call each leave the database as it was.                                                                                                                     |
+| Backtracking  | A staged clause survives a failure inside the call and is applied at commit.                                                                                                                           |
+| Atomic commit | A commit that runs out of cells midway leaves the rank as it was (the mark is released).                                                                                                               |
+| Flood         | A call that stages past its scratch budget ends `Budget` naming `ScratchBytes`; the instance quota counts the bytes.                                                                                   |
+| Refused       | `LogicalUpdate` is `Unsupported` by name; a `StageClause` under `Isolated` without the service is `Refused{OpcodeForbidden}`.                                                                          |
+
+### 10.8 Card
+
+**OAF-39 — `ext.logic-update` (L), gated on a consumer.** Depends on OAF-34, and on OAF-35 for the
+service gate. Files: `V/opcode_kind.hpp`, `V/opcode_table.hpp`, `V/vortex_vm.{hpp,cpp}` (PR-29); new
+`V/module_logic_update.{hpp,cpp}`; `V/module_descriptor.{hpp,cpp}`, `V/module_runtime.cpp` (image
+classification, commit); `tests/xuzz/module_logic_update_test.cpp`. The card is scheduled by the
+owner and designed here; the recommendation is to hold it until a frontend has `assertz` and
+`retract` (E-Q7). Nothing else depends on it.
+
+## 11. `ext.inline-templates` (OAF-19)
+
+The design is the extraction document's (§3, §4, §6.3, §8); this round adds the card definition,
+corrects its stale evidence, and fixes its dependencies.
+
+**What changes in the design.** The legality predicate gains two conjuncts that read OAF-34's
+fields: `extension` and `requiresService` must be empty. They are redundant with `meshRunnable`
+today, because every row that sets either is not `meshRunnable`, but they keep the predicate correct
+if a later row sets one and is marked runnable, and they say what the predicate means. The predicate
+is also pinned the way §4.3 pins the sandbox: a golden file
+`tests/samples/vortex/template_legal.txt` with one line per row, so an appended row cannot become
+legal in a template unclassified. The corrections to extraction §3 are listed in finding 5; they are
+made in that document by this change.
+
+**ABI surface.** As the extraction document: `CallConvention::InlineTemplate` at ordinal 4
+(`kCallConventionCount` 4 to 5, `V/module_abi.hpp:183-189`), `ParamClass::Slot` at ordinal 3
+(`kParamClassCount` 3 to 4, `:192`), `expandTemplate` and its two structs in `module_builder.hpp`,
+and the extension id. A module requires the extension to hold either enumerator, and OAF-34 makes
+that refusal come before the decode (finding 2), which matters here because ordinal 4 is exactly
+what today's decoder refuses as `Malformed`.
+
+**First consumer.** None. OAF-12b is conditional and its template fails its gate (extraction §5.6),
+so no frontend uses the machinery. The verification path is a hand-built template module: a
+two-instruction add template and a caller graph, expanded by `expandTemplate` into a compiler core
+and run, and compared with the same graph written out by hand.
+
+**Threat model.** None added: expansion runs no code and instantiates no module (extraction §4).
+
+**Format and version impact.** Two enumerator ordinals appended (append-only), the extension id as
+the gate, no manifest, ops, or `ModuleId` change for a module that does not use them. PR-16, the
+register entry for the predicate's one edit to `V/opcode_table.hpp`, was approved on 2026-12-13
+together with PR-1 to PR-23; the two added conjuncts read PR-25's fields and so ride on PR-25's
+approval.
+
+**Tests.** Extraction §8's three rows (sealed artifacts apply only if OAF-12b lands), plus: the
+predicate over every row against the golden file; a template that uses each excluded opcode is
+refused by `verify`; `bind` of an `InlineTemplate` symbol is `Unsupported`; a module that requires
+the extension on a runtime without it is refused by name; two expansions of one template get
+disjoint private slots; and a control target outside the template is refused.
+
+**Card: OAF-19 — `ext.inline-templates` (M).** Depends on OAF-12 (landed) and OAF-34. Files:
+`V/opcode_table.hpp` (the predicate, PR-16), `V/module_abi.hpp`, `V/module_descriptor.cpp`,
+`V/module_builder.{hpp,cpp}` (`expandTemplate`), `V/module_verify.cpp`;
+`tests/samples/vortex/template_legal.txt`; `tests/xuzz/module_template_test.cpp`.
+
+## 12. Order, consumers, and conflicts
+
+### 12.1 Dependency order
+
+```text
+OAF-34 ─┬─► OAF-35 ─┬─► OAF-36   capabilities
+        │           ├─► OAF-37   targets
+        │           ├─► OAF-38   compile-time   (a caller needs OAF-27 or OAF-23 step 2)
+        │           ├─► OAF-23   linked calls   (also needs OAF-15, landed)
+        │           └─► OAF-39   logic update   (gated on a consumer)
+        ├─► OAF-19   inline templates           (also needs OAF-12, landed)
+        └─► OAF-25   tail calls                 (also needs OAF-12, landed)
+```
+
+Recommended landing order: **OAF-34, OAF-35, OAF-19, OAF-25, OAF-37, OAF-36, OAF-23, OAF-38,
+OAF-39.** The reasons, in order:
+
+1. OAF-34 first: every other card enables itself through its registry and reads its fields.
+1. OAF-35 second: the profiles and the golden file are the shared predicate that OAF-36, OAF-37, and
+   OAF-38 use, and every card that appends an opcode row must classify the row in that file.
+1. OAF-19 and OAF-25 next. OAF-19 appends no opcode row. OAF-25 is the smaller of the two cards that
+   edit the frame code, and has a consumer with a pinned test.
+1. OAF-37 and OAF-36 touch only new files and the shared hook sites; they can land at any point
+   after OAF-35.
+1. OAF-23 after OAF-25, because both edit `executeFrameOpcode` and `stepImpl`. It is the largest
+   card and the only one that needs owner decisions on revocation (E-Q3, E-Q5, E-Q6) before it
+   starts.
+1. OAF-38 and OAF-39 last: neither has a caller today (§7.1, §10.1).
+
+Each card is also independent of the ones it is not joined to above: OAF-19, OAF-25, and OAF-23 do
+not need each other. Nothing in the core tier or in OAF-1 to OAF-33 depends on any of them.
+
+### 12.2 The minimal verified consumer path
+
+What lets each extension be tested without inventing a consumer, and what stays unverified.
+
+| Card   | Verified by (code that exists today)                                                                                                 | Not verified until a consumer exists                              |
+| ------ | ------------------------------------------------------------------------------------------------------------------------------------ | ----------------------------------------------------------------- |
+| OAF-34 | The landed module suites: the extension and ABI refusals, installer and fixture ids unchanged                                        | A real opcode row that sets `extension` (the first is OAF-25's)   |
+| OAF-35 | `pureOpcode` (`V/mesh_evaluator.cpp:121`) as the reference for `Sealed`; the VQL contract fixtures for services; the attack fixtures | Whether VAgent images fit `Isolated` (measured by the card, E-Q2) |
+| OAF-36 | The authorizer pattern of `module_mesh_admission_test.cpp`; the VQL contract service as the one enforceable scope                    | Any scope kind other than `Service` and `Target`                  |
+| OAF-37 | `vortex.mesh-sealed` against the existing sealed-artifact path and the mesh-eligible fixtures                                        | A target other than the two built in                              |
+| OAF-38 | Parity with VAgent's `static` over `vagent_compiler_test.cpp:906-960`                                                                | A compiler that imports a module and calls an entry               |
+| OAF-25 | The VM tests (hand-built frames); VLACE's `vlace_lower_kernel_test.cpp:269` as the step-2 consumer                                   | Nothing, once step 2 lands                                        |
+| OAF-23 | A hand-built caller module and a real VQL library export                                                                             | A compiler that emits the link (step 2); a VLACE import (E-Q10)   |
+| OAF-39 | Arena-level pins and hand-built modules with the staging rows                                                                        | Any frontend source form (`assertz`, `retract`)                   |
+| OAF-19 | A hand-built template module expanded by `expandTemplate`                                                                            | A frontend that uses a template (OAF-12b, conditional)            |
+
+### 12.3 Conflicts
+
+None of these is a design conflict between two extensions. Each is a place where building the two at
+once, or in the wrong order, breaks one of them.
+
+1. **Opcode rows: OAF-25, OAF-23, and OAF-39 (and OAF-12b, if funded) append rows to the same two
+   files.** Ordinals are assigned in landing order (extraction §5.2; `V/opcode_table.hpp:1509-1517`
+   asserts that a row's ordinal is its position, so a reserved gap cannot exist). Two branches that
+   each append "the next ordinal" collide, and one of them must renumber before it merges, which is
+   the one thing the append-only rule forbids once an ordinal has been persisted. Land them one at a
+   time. Tests that pin `opcodeCount` (`tests/xuzz/vortex_mask_probe_wiring_test.cpp:82`) change
+   with each.
+1. **The sandbox golden file: OAF-35 against every card that appends a row.** The test denies an
+   unclassified row, so a card that lands a row before OAF-35 has no file to put its line in, and
+   one that lands after fails CI until it adds the line. The order in §12.1 avoids the first; the
+   second is the intended friction.
+1. **The opcode-set predicate: OAF-35 and OAF-37.** They define the same thing twice if built apart:
+   which rows a profile admits. OAF-37 must name an OAF-35 profile and add none. Built in the given
+   order they do not conflict.
+1. **The hook sites in `V/module_runtime.cpp`.** OAF-34, 35, 36, 37, 38, 23, and 39 all add a few
+   lines to `finish`, `verifyAndLink`, `instantiate`, `arm`, and `publish`. They are separate edits,
+   and a parallel build of two cards will conflict textually in those functions. Each card keeps its
+   logic in its own new file and its edit to `module_runtime.cpp` to a call.
+1. **Three one-off VM setters.** `setContractExecutor` exists; OAF-23 adds `setLinkResolver` and
+   OAF-39 adds `setUpdateSink`. This does not conflict with the reserved `ext.host-services`, but
+   building the three first and the generic table second means moving them (E-Q13).
+1. **Two revocation mechanisms.** OAF-36 revokes grants, which are host-local; OAF-23 revokes module
+   ids, which are distributed. They share the idea of a signed record and a trusted key and nothing
+   else, and no code. If both land, a shared `module_trust` helper for the signature check is a
+   refactor, not a prerequisite.
+1. **OAF-38 and OAF-27.** Not a conflict: OAF-38 needs a caller, and VAgent's import gate
+   (`X/vagent/checker.cpp:2790-2794`) is OAF-27's. Land OAF-38 after one of them or hold it.
+
+No pair is mutually exclusive.
+
+## 13. Proposal Register: PR-25 to PR-30
+
+Every entry below is **pending owner approval.** The format is core §14's. The cards in the Cards
+column are those whose approval the entry needs. `PR-16` (approved 2026-12-13) is the entry for
+OAF-19's predicate. The cards with no entry are OAF-36, OAF-37, and OAF-38: each lives in new
+`module_*` files and in the registry hooks of OAF-34, which are new code, and none touches an
+existing engine, core, VM, arena, store, mesh, or runtime file.
+
+| PR (status)                                             | Cards                                                   | Existing files touched                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           | Why it cannot live in the caller or compiler                                                                                                                                                                                                                                                                             | Price                                                                                                                                                                                                                                                                                                                                                                                | Fallback if declined                                                                                                                                                                                 |
+| ------------------------------------------------------- | ------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| PR-25 (pending owner approval)                          | OAF-34 (and the rows of OAF-35, OAF-25, OAF-23, OAF-39) | `V/opcode_table.hpp`: `OpcodeInfo::extension` and `OpcodeInfo::requiresService`, both `std::string_view` and empty by default; one `static_assert` that a row with an `extension` has an ordinal at or past the count at landing                                                                                                                                                                                                                                                                                                 | The table is where opcode facts live (PR-2's argument: a fact kept beside its row cannot drift from it). The module layer can read the fields but cannot add them to a row                                                                                                                                               | Two `string_view` fields per row, 32 bytes on a 64-bit target, about 3.5 KB of constant data for 111 rows. No row sets either at landing. No VM change                                                                                                                                                                                                                               | A side table in new code, `module_extensions.hpp`, keyed by ordinal, with a test that every row past 110 has an entry. It can drift from the row it describes, and the test is the only guard        |
+| PR-26 (pending owner approval)                          | OAF-35                                                  | `V/vortex_vm.hpp` (`setStrictOpcodes`), `V/vortex_vm.cpp` (one test in `stepImpl` where the cursor's opcode is decoded, `:4620`: under strict decoding only a registered op runs), `V/vortex_core.hpp` (`ExecutionResult::unregisteredOpcode`, beside PR-13's `stopped` and `steps`); `V/opcode_table.hpp` (`requiresService` on the two `Family::Contract` rows, `:875,885`, under PR-25's field)                                                                                                                               | The decode is private to the VM: `getOpcodeKind` falls back to reading any in-range Int64 as an opcode when the cell is not registered (`V/vortex_vm.cpp:491-500`), and only the VM can refuse that. A caller can wrap `run` but cannot see which opcode a step executes, and a program can make such a cell at run time | One boolean test per step when strict decoding is off; when on, the map lookup the decode already makes, and nothing more. Not measured: the card measures it on the call benchmark and the owner sets the accepted regression (recommended 2 percent). `ExecutionResult` gains one optional member. A base-resident module's ops are registered at `instantiate`, once per instance | A load-time check only. It is a diagnostic and not a guarantee: a program that forges an op after load runs it. The sandbox then claims only what `verify` can prove, and says so                    |
+| PR-27 (pending owner approval)                          | OAF-25                                                  | `V/opcode_kind.hpp` and `V/opcode_table.hpp` (two rows, `TailInvokeFrame` and `TailApplyClosure`), `V/vortex_frames.cpp` (a tail mode of `invokeFramePrepared`, the new case in `executeFrameOpcode`, one pop helper shared with `ReturnFrame`), `V/vortex_closures.cpp` (the tail path to `invokeFramePrepared`, `:1716`), `V/vortex_vm.{hpp,cpp}` (dispatch and declarations)                                                                                                                                                  | The activation stack and the typed-register tables are VM-private (`activationFrames_`, PR-20). Replacing the top frame needs the pop and the push to be one journalled step with `ReturnFrame`'s rollback; a compiler cannot reuse a frame, because the call opcode owns frame creation                                 | No cost to an existing opcode. Two rows. Depth is constant, cells are linear in iterations (§8.3), so it is not a space guarantee. Ordinals are assigned in landing order                                                                                                                                                                                                            | None needed by anything but VLACE. VLACE keeps its recursion strategy and its 512-frame limit (the U-Q11 default)                                                                                    |
+| PR-28 (pending owner approval)                          | OAF-23                                                  | `V/opcode_kind.hpp` and `V/opcode_table.hpp` (one row, `LinkedCall`), `V/vortex_vm.{hpp,cpp}` (`setLinkResolver` and the dispatch), `V/vortex_frames.cpp` (the new case in `executeFrameOpcode`), `V/vortex_closures.cpp` (the closure-descriptor path), `X/system_docs.{hpp,cpp}` (three keys: `vortex.revocation.trusted_keys`, `vortex.revocation.store`, `vortex.revocation.poll_seconds`), `U/vortex_host.{hpp,cpp}` (the composition root creates the list and the feed; settings are read at `U/vortex_host.cpp:150-165`) | A call that names a dependency's frame is a VM operation on VM-private frames, and its resolution must come from the context that holds the rank, which the VM must reach through a seam as it reaches the contract executor. The settings table is the registry for tunables, and the host is the one composition root  | One row, one function-pointer member, one integer compare per linked call against the cached link epoch. A VM with no resolver refuses the row. Three documented settings. Modules without a linked call are unchanged in id and cost                                                                                                                                                | No linked calls: a cross-module call stays `resolve` and `invoke` (core §6.5), and a VQL or VPL import compiles by copying the dependency's code or is refused, as VLACE's importing module is today |
+| PR-29 (pending owner approval)                          | OAF-39                                                  | `V/opcode_kind.hpp` and `V/opcode_table.hpp` (two rows, `StageClause` and `StageRetract`), `V/vortex_vm.{hpp,cpp}` (`setUpdateSink` and the two executors)                                                                                                                                                                                                                                                                                                                                                                       | The rows need VM dispatch, and the update must reach a list outside the arena, because the arena undoes what a backtracking call wrote. A caller can neither add a row nor hold a list the VM writes to                                                                                                                  | Two rows and one function-pointer member; no cost to other opcodes. Not funded before a consumer exists (E-Q7)                                                                                                                                                                                                                                                                       | Logic programs keep read-only databases, as now                                                                                                                                                      |
+| PR-30 (pending owner approval; a wire change, optional) | OAF-23 (separate commit)                                | `X/identity/identity_layout.hpp` (one `MessageType` value), `X/identity/identity_network_controller.{hpp,cpp}` (the handler and the broadcast), `X/identity/identity_serialization.{hpp,cpp}` (the record codec)                                                                                                                                                                                                                                                                                                                 | A message type is a value in the wire enum, and a peer plugin receives it                                                                                                                                                                                                                                                | One new peer message, verified before it is added and re-sent only when new. Needs the approval U-Q3 withholds for wire changes (OAF-22)                                                                                                                                                                                                                                             | Poll only: the feed of §9.4, with its latency of one poll interval                                                                                                                                   |
+
+Notes on the entries.
+
+- PR-25 is shared. OAF-35 is its first user (the `requiresService` values), and each card that
+  appends a row sets `extension` on it.
+- PR-26 sets `requiresService` on two rows. That edit is listed under PR-26, where the field is
+  used, and the field itself is PR-25's.
+- PR-27, PR-28, and PR-29 each append rows. They must land one at a time (§12.3).
+- The settings keys of PR-28 add to the table that core §7.8 started. The design invents no number
+  for them: the store path follows the XDG data directory the other stores use, the trusted set is
+  empty (no revoker is trusted until the host lists one), and the poll interval is the owner's to
+  set, so the card must not ship a default the owner has not chosen. Nothing here is a hot path.
+
+## 14. Open questions for the owner
+
+Each has a recommended default so work can proceed on it. IDs are this document's.
+
+| ID    | Question                                                                                                                                                                                                                         | Recommended default                                                                                                                                                                                                                                     | Blocks     |
+| ----- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------- |
+| E-Q1  | Is OAF-34, a foundation card that is not on the owner's list, accepted? It fixes two gate defects (§2 findings 1 and 2) and adds the registry and PR-25.                                                                         | Yes. Its size is S, and without it several cards edit the same two sites and a table.                                                                                                                                                                   | All        |
+| E-Q2  | Does the owner accept that the sandbox gives no read confinement for shared code, and that the base a context is made over is the boundary (§4.5)? And who reviews the `Isolated` list, and what if VAgent images do not fit it? | Accept. The owner reviews the admitted set before the profile is exposed. VAgent is expected not to fit `Isolated` because of `RunCall`; it runs under `Full`, and the list changes only by an explicit line, so the agent is not made to fit silently. | OAF-35     |
+| E-Q3  | Which keys may revoke a module id?                                                                                                                                                                                               | The host's trusted set (`vortex.revocation.trusted_keys`), empty by default, not tied to authorship. Publisher self-revocation by listing the publisher's key.                                                                                          | OAF-23     |
+| E-Q4  | Is cross-peer delegation of capabilities wanted, and if so on what token (`DimCap`, a macaroon, or a signed record like §9.4's)?                                                                                                 | Not in OAF-36. Grants are context-local and host-mediated. Decide when a service needs it.                                                                                                                                                              | none       |
+| E-Q5  | Is PR-30, the push message for revocations, approved as a wire change?                                                                                                                                                           | No. Poll only until OAF-22 decides wire changes together. The design works on the poll.                                                                                                                                                                 | PR-30 only |
+| E-Q6  | Should a host refuse linked modules when it has been unable to reach any trusted revoker for longer than a bound (fail closed when blind)?                                                                                       | Offer it as an option, default off: a bound is a new setting and an availability trade the host should choose.                                                                                                                                          | none       |
+| E-Q7  | Should OAF-39 run before a frontend has `assertz` and `retract`? And is `LogicalUpdate` to stay reserved?                                                                                                                        | No to the first: park the card until a consumer card exists. Yes to the second: it needs a dynamic-predicate lowering that this round does not design.                                                                                                  | OAF-39     |
+| E-Q8  | When should OAF-38 run, given it has no caller for the module-symbol form?                                                                                                                                                       | After OAF-27 or OAF-23 step 2, or park it.                                                                                                                                                                                                              | OAF-38     |
+| E-Q9  | The VLACE design (§6.7) calls proper tail calls normative; the lowering has none (finding 8). Edit the design text now?                                                                                                          | No. Leave it until OAF-25 step 2 lands, then it becomes true; the VLACE document is not this workstream's.                                                                                                                                              | none       |
+| E-Q10 | Linked calls in v1 reach `Routine` and `Generator` over `FrameRoutine` only. VLACE's exports are `Data` thunks. Is a `LinkedRead` form (read a dependency's `Data` value into the caller) wanted?                                | No. It needs a value-copy semantics and closure captures that are not designed, and VLACE is the only consumer. VLACE importing modules stay refused.                                                                                                   | none       |
+| E-Q11 | A tail call gives constant stack depth and linear cells (§8.3). Is that enough, or is a mid-call collection of dead frame cells wanted?                                                                                          | Enough. A mid-call collection breaks the empty-stack rule of core §7.14 and is a different design.                                                                                                                                                      | none       |
+| E-Q12 | Should each extension raise the ABI minor?                                                                                                                                                                                       | No. The extension id is the gate and the version; the minor stays 0 (§3.3). A per-extension minor first needs `abi-min` to be derived, or every `ModuleId` changes.                                                                                     | none       |
+| E-Q13 | Design `ext.host-services` before OAF-39, so the contract executor, the link resolver, and the update sink share one seam?                                                                                                       | Before OAF-39, yes if OAF-39 is unparked. OAF-23 proceeds with its own setter and moves later.                                                                                                                                                          | OAF-39     |
+| E-Q14 | The identity layer's device-revocation handler does not verify its record (§2 finding 6). Open a fix card?                                                                                                                       | Yes, as a bug card outside this workstream, not part of any card here.                                                                                                                                                                                  | none       |
+
+## 15. Rejected alternatives
+
+1. **A link wall for read confinement.** Refuse any `Link` whose target lies outside the instance's
+   range. It would give the sandbox the read isolation §4.5 says it lacks. A range test on every
+   link read is the hottest check in the VM, and the dependency closure, the actuals, and the
+   dimension cells all legitimately lie outside the range. The boundary is the context's base.
+1. **Capability values inside the VM.** A run-time value that carries authority, passed between
+   modules. It needs an unforgeable handle with owner state and idempotent release, which is
+   `ext.resources`. Grants are registry state, and delegation goes through the host.
+1. **An ABI minor per extension.** It changes every `ModuleId` built afterwards, because `abi-min`
+   is stamped from the runtime's minor and is in the digest (finding 1). The extension id is the
+   gate.
+1. **Reserved opcode ordinals for each extension.** The table asserts a row's ordinal is its
+   position (`V/opcode_table.hpp:1509-1517`), so a hole cannot be declared, and a reserved ordinal
+   for a card that never lands would be a permanent hole in persisted integers.
+1. **`LogicalUpdate` by re-lowering a query mid-flight.** The solver's frames, choice points, and
+   bindings are compiled code and arena cells; re-lowering would need a mapping from old state to
+   new, which is the dynamic-predicate lowering the design declines to invent.
+1. **Revocation as a flag, a rank, or a cell of the module.** A flag on a published cell is a write
+   to published code, which the write scan exists to refuse (core §6.4). A second rank breaks
+   retirement's one-plain-unlink rule (core §6.7). And a module that carries its own revocation can
+   carry its own un-revocation.
+1. **A generation per commit for the logic database.** Each commit becomes a published module with a
+   new `ModuleId`, which makes the database durable and replayable. It costs a closure walk and a
+   digest per commit, and `publish` needs an empty stack. It suits a rarely-updated knowledge base
+   and is a later option, not the default.
+1. **Reusing the popped frame's backing cells in a tail call.** It would make a self-tail loop
+   constant in cells. It is unsound whenever a closure captured one of the frame's cells (§8.3).
+1. **A revocation that expires.** An attacker waits it out. A revoked id stays revoked.
+1. **Linking by path, or to "latest".** The runtime never chooses "latest" (core §6.1), and a path
+   is a label; a link that follows the path would follow an attacker's new generation.
+1. **A sandbox profile derived only from the flags.** `PinHistorical` has no `readsHostState` flag
+   (finding 7), and a new row would be admitted by default. The golden file is default-deny.
+1. **Capability grants as a field of `ActorGrant`.** Core code would carry a structure the runtime
+   does not read, and the host already holds both ends of the callback (§5.3).
+1. **A sandbox the module declares.** A module cannot enforce its own confinement; a declaration
+   would be advice. The profile is the host's choice and the runtime's check.
+1. **A linked call as `ApplyClosure` on a reference to the dependency's descriptor.** `InvokeFrame`
+   requires its descriptor to be a direct graph reference and refuses a reference cell
+   (`V/vortex_frames.cpp:745-746`), so a reference would need a new opcode anyway, and
+   `ApplyClosure` needs a closure value that a frame export does not have.
+1. **A general `HostService` table first.** It is the reserved `ext.host-services`. The three
+   setters here are small and are moved when it exists (E-Q13).
+
+## 16. The critique pass
+
+One pass, made by the author after the draft was complete, and not by an independent critic: the
+round had no read-only critics and no build, and says so. The method was a cold re-read of the whole
+document against the tree, plus a script that extracted every `file:line` citation of this document
+(193) and printed the cited line, which was then compared with the claim by hand. The core
+document's review process (`projects/vortex-module-abi-review/README.md`) used six critics over
+seven rounds and did not converge; this pass is far weaker, and the owner should read this document
+as a design that has had one reader, not as a reviewed one.
+
+**Defects found and fixed.**
+
+1. **Stale or wrong citations in the draft.** More than a dozen groups, among them the
+   manifest-format constant (the draft cited line 44; it is 53), the two op-check loops in `finish`
+   and `verifyAndLink`, the dimension minting, `mintOpcode`, the guard handling of `ReturnFrame`,
+   the per-local `makeCell`, `GlobalSpan::intersect`, the predicate collection in `instantiate` and
+   `query`, the broadcast function, the `resolveMutable` quotations, and the two sealed-artifact
+   lines that core §6.4 cites for `sealVortexProgram` (`:145-147,182-183`, which are
+   `validateProgram` lines, not the frame refusal; the refusal is by each row's `meshRefusal`,
+   `:154-158`). Corrected here. Core §6.4 cited `V/vortex_vm.cpp:5731` twice for the run-end `Halt`
+   check; it is `:5618`, and both are corrected.
+1. **A sandbox opcode mask in `stepImpl` would have stopped the runtime's own code.** The first
+   draft put a per-step mask in the VM. The context's call trampolines use `CellOfReference` (a
+   `readsHostState` row), `RunCall`, and `RunResume` (`V/module_runtime.cpp:1569-1620` and the
+   fragment trampoline), and a lowered query uses `RelationNext`, all of which `Isolated` denies, so
+   the mask would have failed every call. §4 now checks the ops a module enumerates at `instantiate`
+   and makes the VM refuse an unregistered opcode cell (strict decoding). PR-26 is rewritten, its
+   price falls to one boolean test per step, and the residual (ops that trusted C++ mints for a
+   program at run time, as VAgent graft does) is stated in §4.4 and §4.5.
+1. **`ReturnFrame` does not refuse guards; it validates them.** The draft said a tail call would be
+   refused "with `ReturnFrame`'s message". Only an owned mutation group is refused
+   (`V/vortex_frames.cpp:773-774`). §8.2 now says what the tail path must do and why it refuses.
+1. **Capability attenuation could not carry its parent.** The draft's `attenuate` returned an id
+   that `InstanceOptions::grants` had no way to take. Grants are now `GrantSpec`s with an optional
+   parent, checked at `instantiate`, with `Refused{NotAttenuated}`; revocation takes effect through
+   a service comparison at `arm`, which the mask no longer provides.
+1. **The revocation window cannot be closed by a combined publish.** The draft said a host could
+   publish the dependent's rebuild in the same `publish` call. A rebuild's `finish` needs `D@v2` in
+   a published set first. §9.4 now says the gap exists and how a host avoids it (drain first).
+1. **A VQL export is a closure descriptor, not a frame descriptor.** The host's own call of one
+   builds `CreateClosure` and `ApplyClosure` (`V/module_runtime.cpp:1569-1620`). §9.3 now gives
+   `LinkedCall` both callee forms, and PR-28 gains `V/vortex_closures.cpp`.
+1. **The compile-time context needed to say who sets the profile.** §7.2 now has
+   `evaluateCompileTime` instantiate the entry under `SandboxProfile{Isolated}` itself.
+1. **Two contradictions between claims and tests.** The compile-time identity test contradicted the
+   optional provenance record; a sandbox "re-arm" test assumed an API to narrow a profile that does
+   not exist. Both rewritten.
+1. **Overclaims about counts and need.** "Six of the eight extensions need the same gates" is now
+   "each needs one of three things"; "the sandbox's declaration" was dropped (a module does not name
+   the sandbox); the line count of unclassified rows was checked (111 rows, 64 `meshRunnable`, 15
+   `readsHostState`, by reading the table) and is stated as read from the table.
+1. **`Link` publishes a reference.** The read-confinement argument of §4.5 needed this: the `Link`
+   row is `OutputPublication::Reference`, so a chain of links needs no `CellOfInt`.
+
+**Defects found and not fixed, with the reason.**
+
+1. **Six claims are argued from the code and not run**, each with the test that settles it in its
+   card: the forged-op fixture (§4.4), the link-walk read (§4.5), the digest of a call site that
+   names a binding record (§9.3), whether VAgent fits `Isolated` (it is expected not to, §4.4), the
+   cost of the strict-decoding test, and the cell count of a tail loop (§8.3). A documentation round
+   cannot run them.
+1. **The core document's other citations were not re-checked** beyond the ones this round touches or
+   relies on. The script found lines outside the file in sections this round did not edit
+   (`V/vortex_stdlib.cpp:3767-3790` in core §6.9 is past the end of a 3,733-line file), as well as
+   artifacts of its own parsing. A line-number sweep of the core document is a separate job.
+1. **The VLACE design document** says tail calls are normative while the lowering has none (§2
+   finding 8). It is another workstream's document and is left for OAF-25 step 2 (E-Q9).
+1. **`handleIncomingDeviceRevocation` does not verify** (§2 finding 6). Outside the module ABI;
+   reported (E-Q14).
+1. **No extension has a critic's verdict.** Each owner decision in §14 and each register entry in
+   §13 is the author's recommendation, and none is approved.
+
+## 17. Change history
+
+- 2026-12-14 (revision 1): the design round for the seven extensions the owner scheduled on
+  2026-12-14, plus the foundation card OAF-34, the card definitions OAF-34 to OAF-39 and the
+  definitions of OAF-19, OAF-23, and OAF-25, register entries PR-25 to PR-30 (pending owner
+  approval), the order, consumer paths, and conflicts. The core document's §14, §15, and §17 and the
+  extraction document's §3 were corrected and linked to this document in the same change.

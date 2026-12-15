@@ -1,16 +1,20 @@
 # VQL scalar extraction: inline templates for `VqlAdd` and `VqlCompare`
 
-Version: **revision 2**, 2026-12-13. Revision 1, 2026-12-12, was split out of
-[`vortex-module-abi.md`](vortex-module-abi.md) (the core document) in that document's revision 8,
-after round-7 critique. Its history before the split is in the core document's change history and in
+Version: **revision 3**, 2026-12-14. Revision 2, 2026-12-13, made inline templates their own card;
+revision 3 corrects the evidence of §3 and records that the owner scheduled the card. Revision 1,
+2026-12-12, was split out of [`vortex-module-abi.md`](vortex-module-abi.md) (the core document) in
+that document's revision 8, after round-7 critique. Its history before the split is in the core
+document's change history and in
 [`projects/vortex-module-abi-review/`](projects/vortex-module-abi-review/).
 
 Status: conditional proposal. This is a design document only. It changes no source, format, fixture,
 build, or test. Everything in it is unfunded under the default outcome of U-Q1: **as designed, the
 `std:vql/add` template fails its gate, so opcodes 58 (`VqlCompare`) and 65 (`VqlAdd`) stay VQL-owned
 until a cheaper design exists.** The core ABI does not depend on anything below. Since revision 2
-the inline-template machinery is a card of its own, OAF-19, for niche cases, and its timing is
-unfunded (owner, 2026-12-13); the `VqlAdd` extraction, OAF-12b, would build on it.
+the inline-template machinery is a card of its own, OAF-19, for niche cases (owner, 2026-12-13); the
+owner scheduled it with the extension cards on 2026-12-14, and its card definition is in
+[`vortex-module-abi-extensions.md`](vortex-module-abi-extensions.md) §11. The `VqlAdd` extraction,
+OAF-12b, would build on it and stays conditional and unfunded.
 
 A section number written `§n` names this document. A section of the core document is written
 `core §n`. Register entries (`PR-n`), cards (`OAF-n`), and open questions (`U-Q<k>`) keep the core
@@ -61,9 +65,9 @@ for it:
 This section is the design that OAF-19 implements. The only consumer it has been measured against is
 the `std:vql/add` template of §5 (OAF-12b), which fails its gate as written, so under the default
 outcome of U-Q1 nothing in the core tier needs it. The owner ruled on 2026-12-13 that the machinery
-is its own card, for niche cases, with its timing unfunded; no consumer is named yet. Nothing in the
-core depends on it: `InlineTemplate`, `Slot`, `expandTemplate`, the predicate below, and PR-16's
-change to `V/opcode_table.hpp` are one funded or unfunded unit.
+is its own card, for niche cases; the owner scheduled it on 2026-12-14, and no consumer is named
+yet. Nothing in the core depends on it: `InlineTemplate`, `Slot`, `expandTemplate`, the predicate
+below, and PR-16's change to `V/opcode_table.hpp` are one funded or unfunded unit.
 
 An `InlineTemplate` is a private graph, formal slot bindings, result slot bindings, and
 control-target placeholders. The compiler clones it at each call site through `expandTemplate` (§4),
@@ -72,40 +76,46 @@ has private slots, so inlining is safe without frame isolation, and a sealed mes
 the instantiated primitive graph, not a live frame.
 
 **Legality is a predicate over the opcode table, not a denylist.** It reads only fields that stay in
-`OpcodeInfo` once PR-2 has removed `impure`, `vagentValidates`, and the VAgent canonical forms
-(`V/opcode_table.hpp:249-252`; the only reader of `impure` is VAgent's table builder,
-`X/vagent/meta.cpp:154`). The predicate is: an opcode may appear in a template only if its row has
+`OpcodeInfo`. PR-2 (OAF-2, landed) removed `impure`, `vagentValidates`, and the VAgent canonical
+forms from the row; VAgent's own test is `vagentImpure` in `X/vagent/opcode_policy.hpp`, read at
+`X/vagent/meta.cpp:158`. The predicate is: an opcode may appear in a template only if its row has
 
 - `meshRunnable` (its effects stay in the private arena and it is a function of the artifact alone,
-  `V/opcode_table.hpp:243-245`),
+  `V/opcode_table.hpp:240-242`),
 - `family == Plain`,
 - none of `stream`, `readsHostState`, or `sourceMutatingFrom`,
+- and, from revision 3, an empty `extension` and an empty `requiresService` (the fields PR-25 adds,
+  `vortex-module-abi-extensions.md` §3; today every row that will set one is also not
+  `meshRunnable`, so the two conjuncts say what the predicate means and do not yet change a result),
 
 and, if it has a `controlTarget`, it is a `Jump` or `Branch` whose target resolves inside the
-template. `sourceMutatingFrom` is the structural-write test. The seven rows that carry `impure`
-today (`Link`, `Break`, `New`, `Value`, `Splice`, `FieldSet`, `ApplyShape`) each also carry
-`sourceMutatingFrom` (`V/opcode_table.hpp:619-697,1309-1311,1501-1505`), so dropping `impure` loses
-no exclusion. `IsAbsent` fails the predicate on its own flags: it reads the VM's reference table,
-sets `readsHostState`, is not `meshRunnable`, and carries `meshRefusal = kMeshCellReference`
-(`V/opcode_table.hpp:1583-1594`; `V/vortex_vm.cpp:4503-4510`). The flag is correct, since a sealed
-form has no reference table, so no template may use it. PR-16 lists this predicate and the exclusion
-list as the one change it makes to `V/opcode_table.hpp` besides the new rows.
+template. `sourceMutatingFrom` is the structural-write test. The seven rows that carried `impure`
+(`Link`, `Break`, `New`, `Value`, `Splice`, `FieldSet`, `ApplyShape`) each also carry
+`sourceMutatingFrom`, as do `Clone` and `MaskLinks`: nine rows in all (ordinals 16 to 21, 76, 83,
+and 102), so removing `impure` lost no exclusion. `IsAbsent` fails the predicate on its own flags:
+it reads the VM's reference table, sets `readsHostState`, is not `meshRunnable`, and carries
+`meshRefusal = kMeshCellReference` (`V/opcode_table.hpp:1448-1457`; `V/vortex_vm.cpp:4375-4383`).
+The flag is correct, since a sealed form has no reference table, so no template may use it. PR-16
+lists this predicate and the exclusion list as the one change it makes to `V/opcode_table.hpp`
+besides the new rows.
 
 An explicit exclusion list is kept next to the table, so a new row must opt in:
 `{Call, Return, Halt, Fail, Cut, Choice, ScopedChoice, ChoiceDepth, JumpIndirect}`. Those opcodes
 share the caller's cursor, return chain, and choice stack: `Return` would pop the caller's frame
-(`V/vortex_vm.cpp:4305-4320`), `Halt` end its cursor, `Fail` backtrack into its choice points
-(`:4605-4615`), and `Cut` with its default barrier 0 discard every choice point on the VM stack
-(`:4637-4647`; `Cut` accepts zero inputs, `V/opcode_table.hpp:937-948`). `Return`, `Halt`, `Fail`,
-and `Cut` carry no control-target operand, and `Call` and `Choice` carry one but are neither `Jump`
-nor `Branch`, so the target rule alone would not exclude them.
+(`V/vortex_vm.cpp:4178-4193`), `Halt` end its cursor, `Fail` backtrack into its choice points
+(`:4477-4490`), and `Cut` discard the choice points above its barrier (`:4509-4513`). Since OAF-3
+`Cut` takes exactly one input, the barrier (`V/opcode_table.hpp:851-860`), so a template cannot cut
+by accident with a default of 0; it stays excluded because any barrier it could name is the
+caller's. `Return`, `Halt`, `Fail`, and `Cut` carry no control-target operand, and `Call` and
+`Choice` carry one but are neither `Jump` nor `Branch`, so the target rule alone would not exclude
+them.
 
 Additionally the template has no free references other than its parameters, core constants, and
 declared dependencies, has bounded static control flow, and declares its result slots, each of which
 every non-refusing path writes exactly once. Its last instruction is a `Nop` join, so that every
 exit `Jump` names a cell of the template and `expandTemplate` can remap it; a label with no
 instruction on it has no cell to name. It raises a refusal only with `Assert` and a text diagnostic
-(`V/vortex_vm.cpp:4374-4392`). A template that fails validation is a build failure, and `verify`
+(`V/vortex_vm.cpp:4247-4266`). A template that fails validation is a build failure, and `verify`
 runs the predicate over every template a module ships.
 
 **What OAF-19 appends to the core enums.** `CallConvention::InlineTemplate` (ordinal 4: compiled
@@ -355,7 +365,7 @@ service costs more machinery and delays `VqlCompare` (U-Q1).
 
 OAF-12b and OAF-18 are rows 16 and 17 of the core document's card table (core §15), and both are
 conditional. Neither lands under the default outcome of U-Q1, and no core card depends on either.
-OAF-19 (§6.3) is the inline-template machinery as a card of its own, unfunded as to timing.
+OAF-19 (§6.3) is the inline-template machinery as a card of its own, scheduled on 2026-12-14.
 
 ### 6.1 OAF-12b — `VqlAdd` extraction (conditional)
 
@@ -380,14 +390,15 @@ a refusal only after hand-built emitters and fixtures move. Tests: `vql_comparis
 `vql_stream_comparison_vm_test.cpp`, the shape, path, and `equalByValue` suites, the VQL export,
 host, and mesh routes, `vagent_arity_test.cpp`, and the comparison benchmark.
 
-### 6.3 OAF-19 — Inline templates (`ext.inline-templates`), unfunded as to timing
+### 6.3 OAF-19 — Inline templates (`ext.inline-templates`)
 
 **Why a card of its own.** Until revision 2 the machinery rode with OAF-12b, whose only consumer
 fails its gate (§5.6), so the machinery could not land on its own merits. The owner ruled on
-2026-12-13 that inline templates are their own card, for niche cases, and that its timing stays
-unfunded. A niche consumer can then use the machinery without the `VqlAdd` extraction, and the
-extraction can be dropped without losing the design in §3 and §4. No in-tree consumer is named,
-which is why the card has no date; OAF-12b would be its first.
+2026-12-13 that inline templates are their own card, for niche cases, and scheduled it with the
+extension cards on 2026-12-14. A niche consumer can then use the machinery without the `VqlAdd`
+extraction, and the extraction can be dropped without losing the design in §3 and §4. No in-tree
+consumer is named; OAF-12b would be its first, and the card's verification path is a hand-built
+template module (`vortex-module-abi-extensions.md` §11).
 
 **Scope.** `CallConvention::InlineTemplate` and `ParamClass::Slot` (§3, appended, no existing
 ordinal moves), `expandTemplate` and its two structs (§4), the legality predicate and exclusion list
@@ -406,7 +417,7 @@ default outcome.
 
 | Field                  | Content                                                                                                                                                                                                                |
 | ---------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Cards                  | OAF-12b and OAF-18, both conditional; OAF-19 for the legality predicate, unfunded as to timing.                                                                                                                        |
+| Cards                  | OAF-12b and OAF-18, both conditional; OAF-19 for the legality predicate (scheduled 2026-12-14).                                                                                                                        |
 | Existing files touched | `V/opcode_kind.hpp`, `V/opcode_table.hpp` (the rows, and the §3 template-legality predicate and exclusion list), `V/vortex_vm.{hpp,cpp}`, `V/vortex_string.cpp`, `V/vortex_comparison.{hpp,cpp}`, `X/vagent/meta.cpp`. |
 | Why not in the caller  | The primitives need VM acceptance and mesh metadata, and the retirement of 58 and 65 edits their rows.                                                                                                                 |
 | Price                  | Four rows in OAF-12b and three conditional rows in OAF-18. As designed, `a + b` fails the §5.6 gate (§5.3). Fixtures and hand-built emitters move.                                                                     |
@@ -461,8 +472,8 @@ ahead; `InferScalarText` only if the owner accepts a VQL-policy row; worker star
 **The template as designed fails this gate** (§5.3, §5.6). This document does not redesign it or
 move the gate. **Default outcome: opcodes 58 and 65 stay VQL-owned until a cheaper design exists**,
 `VqlCompare` and OAF-18 are not attempted, OAF-12 lands the callable machinery without the rows or
-any template machinery, and OAF-12b does not land. OAF-19 is a separate card with no date. Blocks:
-OAF-12b, OAF-18, OAF-8.
+any template machinery, and OAF-12b does not land. OAF-19 is a separate card, scheduled on its own.
+Blocks: OAF-12b, OAF-18, OAF-8.
 
 ## 11. Change history
 
@@ -471,6 +482,11 @@ OAF-12b, OAF-18, OAF-8.
   sealed-artifact row of core §16.1, and six rejected alternatives). Numbering and cross references
   rewritten; the content is otherwise as the critics reviewed it in rounds 1 to 6. The
   `InlineTemplate` and `Slot` enumerators are no longer in the core enums (§2).
+- 2026-12-14 (revision 3): §3 corrected against the tree after OAF-2 and OAF-3: the `impure` field
+  and its citations are gone (VAgent's test is `vagentImpure`), nine rows carry `sourceMutatingFrom`
+  and not seven, `Cut` takes exactly one input, and the line numbers for `Return`, `Fail`, `Cut`,
+  `Assert`, and `IsAbsent` are re-checked. The predicate gains two conjuncts that read PR-25's
+  fields. OAF-19 is scheduled and sized (M) in the extensions document.
 - 2026-12-13 (revision 2): the inline-template machinery is its own card, OAF-19, for niche cases
   and unfunded as to timing (owner ruling of that date). OAF-12b keeps the `std:vql` module, the
   four rows, and the `VqlAdd` emission switch, and needs OAF-19. Sections 2 to 10 are updated to
