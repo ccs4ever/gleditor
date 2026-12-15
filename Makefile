@@ -626,10 +626,28 @@ ifdef WINDOWS
 # Winsock, for WSAPoll and shutdown in apps/common/xanadu/socket_compat.hpp.
 XUDU_LIBS += -lws2_32
 endif
+# Boost.JSON, which fediverse_transport.cpp compiles in through
+# boost/json/src.hpp, formats doubles with Boost.Charconv in newer Boosts
+# (MSYS2's 1.93 does). Charconv isn't header-only, so where the installed
+# Boost.JSON calls into it, its library is linked too, under whichever name
+# the platform gives it (MSYS2 adds -mt).
+BOOST_JSON_SERIALIZER := $(shell printf '\043include <boost/version.hpp>\n' | \
+    $(REAL_CXX) $(CXXFLAGS) -M -x c++ - 2>/dev/null | tr ' ' '\n' | \
+    $(SED) -n 's,boost/version\.hpp$$,boost/json/impl/serializer.ipp,p' | head -n 1)
+ifneq ($(BOOST_JSON_SERIALIZER),)
+ifneq ($(shell grep -l 'charconv::to_chars' $(BOOST_JSON_SERIALIZER) 2>/dev/null),)
+BOOST_LIB_DIRS := $(patsubst -L%,%,$(filter -L%,$(LDFLAGS) $(XUDU_LIBS)))
+BOOST_CHARCONV_LIBS := $(firstword $(foreach l,boost_charconv-mt boost_charconv, \
+    $(foreach f,lib$(l).dll.a lib$(l).so lib$(l).dylib lib$(l).a, \
+      $(if $(wildcard $(addsuffix /$(f),$(BOOST_LIB_DIRS))),-l$(l)) \
+      $(if $(findstring /,$(shell $(REAL_CXX) -print-file-name=$(f))),-l$(l)))))
+XUDU_LIBS += $(BOOST_CHARCONV_LIBS)
+endif
+endif
 # Matches XUDU_PKGS because ZIGZAG_SHARED_CORE_OBJS is XUDU_CORE_OBJS: zigzag
 # links the whole xanalogical engine, so it needs whatever that engine needs.
 ZIGZAG_PKGS := $(XUDU_PKGS)
-ZIGZAG_LIBS := $(shell pkg-config $(STATIC) --libs $(ZIGZAG_PKGS)) $(PG_LIBS) $(SYSTEMD_LIBS) $(MAIL_LIBS)
+ZIGZAG_LIBS := $(shell pkg-config $(STATIC) --libs $(ZIGZAG_PKGS)) $(PG_LIBS) $(SYSTEMD_LIBS) $(MAIL_LIBS) $(BOOST_CHARCONV_LIBS)
 
 # glslangValidator is the traditional name and glslang the current one; which
 # of the two a distribution installs varies, so both are tried.
