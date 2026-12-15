@@ -179,18 +179,21 @@ enum class SymbolKind : std::uint8_t {
 };
 inline constexpr std::int64_t kSymbolKindCount = 10;
 
-/// §7.6.
+/// §7.6. InlineTemplate is `ext.inline-templates` (OAF-19): a module that
+/// names it requires the extension, and it has no runtime entry.
 enum class CallConvention : std::uint8_t {
   FrameRoutine,
   WingRoutine,
   Fragment,
   Host,
+  InlineTemplate,
 };
-inline constexpr std::int64_t kCallConventionCount = 4;
+inline constexpr std::int64_t kCallConventionCount = 5;
 
-/// Cell, Stream and Groups are FramePortKind (vortex_vm.hpp).
-enum class ParamClass : std::uint8_t { Cell, Stream, Groups };
-inline constexpr std::int64_t kParamClassCount = 3;
+/// Cell, Stream and Groups are FramePortKind (vortex_vm.hpp). Slot is the
+/// compiler's raw operand slot of an InlineTemplate (`ext.inline-templates`).
+enum class ParamClass : std::uint8_t { Cell, Stream, Groups, Slot };
+inline constexpr std::int64_t kParamClassCount = 4;
 /// At most one Variadic, last.
 enum class Presence : std::uint8_t { Required, Optional, Variadic };
 inline constexpr std::int64_t kPresenceCount = 3;

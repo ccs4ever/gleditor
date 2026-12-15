@@ -1,18 +1,21 @@
 # VQL scalar extraction: inline templates for `VqlAdd` and `VqlCompare`
 
-Version: **revision 3**, 2026-12-14. Revision 2, 2026-12-13, made inline templates their own card;
-revision 3 corrects the evidence of §3 and records that the owner scheduled the card. Revision 1,
-2026-12-12, was split out of [`vortex-module-abi.md`](vortex-module-abi.md) (the core document) in
-that document's revision 8, after round-7 critique. Its history before the split is in the core
+Version: **revision 4**, 2026-12-14. Revision 4 records that OAF-19 landed and corrects §3, §4, and
+§8 against the code. Revision 2, 2026-12-13, made inline templates their own card; revision 3
+corrected the evidence of §3 and recorded that the owner scheduled the card. Revision 1, 2026-12-12,
+was split out of [`vortex-module-abi.md`](vortex-module-abi.md) (the core document) in that
+document's revision 8, after round-7 critique. Its history before the split is in the core
 document's change history and in
 [`projects/vortex-module-abi-review/`](projects/vortex-module-abi-review/).
 
-Status: conditional proposal. This is a design document only. It changes no source, format, fixture,
-build, or test. Everything in it is unfunded under the default outcome of U-Q1: **as designed, the
-`std:vql/add` template fails its gate, so opcodes 58 (`VqlCompare`) and 65 (`VqlAdd`) stay VQL-owned
-until a cheaper design exists.** The core ABI does not depend on anything below. Since revision 2
-the inline-template machinery is a card of its own, OAF-19, for niche cases (owner, 2026-12-13); the
-owner scheduled it with the extension cards on 2026-12-14, and its card definition is in
+Status: the inline-template machinery (§3, §4, OAF-19) **has landed** (`430920bb`) and the text of
+those two sections describes the code. The `std:vql` extraction (§5, OAF-12b and OAF-18) is a
+conditional proposal. It changes no source, format, fixture, build, or test, and everything in it is
+unfunded under the default outcome of U-Q1: **as designed, the `std:vql/add` template fails its
+gate, so opcodes 58 (`VqlCompare`) and 65 (`VqlAdd`) stay VQL-owned until a cheaper design exists.**
+The core ABI does not depend on anything below. Since revision 2 the inline-template machinery is a
+card of its own, OAF-19, for niche cases (owner, 2026-12-13); the owner scheduled it with the
+extension cards on 2026-12-14, and its card definition is in
 [`vortex-module-abi-extensions.md`](vortex-module-abi-extensions.md) §11. The `VqlAdd` extraction,
 OAF-12b, would build on it and stays conditional and unfunded.
 
@@ -42,16 +45,19 @@ funds OAF-19 or OAF-12b. These are the core facts it relies on, and the only hoo
 for it:
 
 1. **Append-only ordinals.** `CallConvention` and `ParamClass` ordinals are append-only within an
-   ABI major (core §6.2). Until OAF-19 lands, `CallConvention` has four enumerators (`FrameRoutine`,
+   ABI major (core §6.2). Before OAF-19, `CallConvention` had four enumerators (`FrameRoutine`,
    `WingRoutine`, `Fragment`, `Host`) and `ParamClass` three (`Cell`, `Stream`, `Groups`). OAF-19
-   appends `CallConvention::InlineTemplate` and `ParamClass::Slot`, and no existing ordinal moves. A
-   descriptor that names either before then is out of range, and `verify` refuses it as `Malformed`
-   with `MalformedDescriptor`.
-1. **One reserved extension id.** `ext.inline-templates` is in the core document's reserved tier
-   (core §17). A module that requires it on a runtime without OAF-19 is `Unsupported` with an
-   `ExtensionDetail`. No core code reads it.
-1. **The producer header is not changed.** `expandTemplate` and its two structs (§4) are added to
-   `module_builder.hpp` only if OAF-19 lands, and no core card depends on them.
+   appended `CallConvention::InlineTemplate` (ordinal 4, `kCallConventionCount` 5) and
+   `ParamClass::Slot` (ordinal 3, `kParamClassCount` 4), and no existing ordinal moved. The ABI
+   minor stays 0: the extension id is the gate, and a module that names either enumerator lists it
+   as required (§3).
+1. **One extension id.** `ext.inline-templates` (`kInlineTemplatesExtension`,
+   `V/module_template.hpp`). A module that requires it on a runtime that has not enabled it
+   (`Runtime::enableExtension`) is `Unsupported` with an `ExtensionDetail`, before any enumerator is
+   decoded (extensions §3.2). No composition root enables it today, because nothing in the tree uses
+   a template.
+1. **The producer header.** `expandTemplate` and its two structs (§4) are in `module_builder.hpp`;
+   the definition is in `V/module_template.cpp`. No core card depends on them.
 1. **The loader and the importer.** `std:vql` is an ordinary module. It is published through the
    core `ModuleBuilder`, and OAF-12b's first step imports it into the compiler's core with the core
    importer `importCells` (core §6.9).
@@ -62,18 +68,27 @@ for it:
 
 ## 3. Inline templates
 
-This section is the design that OAF-19 implements. The only consumer it has been measured against is
-the `std:vql/add` template of §5 (OAF-12b), which fails its gate as written, so under the default
+This section is the design that OAF-19 implemented. The only consumer it has been measured against
+is the `std:vql/add` template of §5 (OAF-12b), which fails its gate as written, so under the default
 outcome of U-Q1 nothing in the core tier needs it. The owner ruled on 2026-12-13 that the machinery
-is its own card, for niche cases; the owner scheduled it on 2026-12-14, and no consumer is named
-yet. Nothing in the core depends on it: `InlineTemplate`, `Slot`, `expandTemplate`, the predicate
-below, and PR-16's change to `V/opcode_table.hpp` are one funded or unfunded unit.
+is its own card, for niche cases; the owner scheduled it on 2026-12-14, and it landed with no
+consumer in the tree. Nothing in the core depends on it: `InlineTemplate`, `Slot`, `expandTemplate`,
+and the predicate below are one unit.
 
 An `InlineTemplate` is a private graph, formal slot bindings, result slot bindings, and
 control-target placeholders. The compiler clones it at each call site through `expandTemplate` (§4),
 remaps control targets, binds actuals to fresh private slots, and emits it inline. Each call site
 has private slots, so inlining is safe without frame isolation, and a sealed mesh artifact contains
 the instantiated primitive graph, not a live frame.
+
+**How the graph is stored.** The export's definition is a `Nop` **head** that does nothing and
+carries the slots, as a wing-bound routine's entry carries its parameters (core §9.1 form B): its
+input wing lists the formal slots in the order of the descriptor's parameters, and its output wing
+lists the result slots in the order of the descriptor's results. The head's `+d.spin` chain is the
+body, in layout order, and its last instruction is the `Nop` join. The head is never cloned. A
+control target is the instruction cell itself, as for any `Jump` or `Branch`, and `readTemplate`
+(`V/module_template.cpp`) is the one reader that `verify` and the expander share, so a template that
+expands is one that verifies.
 
 **Legality is a predicate over the opcode table, not a denylist.** It reads only fields that stay in
 `OpcodeInfo`. PR-2 (OAF-2, landed) removed `impure`, `vagentValidates`, and the VAgent canonical
@@ -99,6 +114,21 @@ The flag is correct, since a sealed form has no reference table, so no template 
 lists this predicate and the exclusion list as the one change it makes to `V/opcode_table.hpp`
 besides the new rows.
 
+**As built.** `templateRefusal(const OpcodeInfo &)` in `V/opcode_table.hpp` answers the first
+conjunct a row fails, as a `TemplateRefusal` with a stable name, or nothing for a legal row;
+`templateLegal` is its negation, and `kTemplateExcluded` is the list. The order asked is: the list
+(`excluded`), `meshRunnable` (`not-mesh-runnable`), `family == Plain` (`not-plain`), `stream`,
+`readsHostState` (`reads-host-state`), `sourceMutatingFrom` (`source-mutating`), `extension`,
+`requiresService` (`requires-service`), and a control target on a row that is neither `Jump` nor
+`Branch` (`control-target`). The golden file `tests/samples/vortex/template_legal.txt` has one line
+per row, `<ordinal> <enumerator> legal|<reason>`, and `ModuleTemplatePredicateTest` compares the
+whole text, so a row appended without a line fails and its author reads why the predicate answers as
+it does. Today 42 rows are legal, 44 are `not-mesh-runnable`, and the rest are refused for the other
+reasons. Two of the nine `sourceMutatingFrom` rows (`MaskLinks`, 76; `ApplyShape`, 102) are refused
+earlier, as `not-mesh-runnable`, so the golden shows seven `source-mutating` rows. `ScalarToText`,
+`VqlAdd`, and `BoxScalar` (64 to 66) are `ScalarLeaf` rows and so `not-plain`, and `VqlCompare` (58)
+is legal.
+
 An explicit exclusion list is kept next to the table, so a new row must opt in:
 `{Call, Return, Halt, Fail, Cut, Choice, ScopedChoice, ChoiceDepth, JumpIndirect}`. Those opcodes
 share the caller's cursor, return chain, and choice stack: `Return` would pop the caller's frame
@@ -118,37 +148,64 @@ instruction on it has no cell to name. It raises a refusal only with `Assert` an
 (`V/vortex_vm.cpp:4247-4266`). A template that fails validation is a build failure, and `verify`
 runs the predicate over every template a module ships.
 
-**What OAF-19 appends to the core enums.** `CallConvention::InlineTemplate` (ordinal 4: compiled
+**What `verify` checks, as built** (`verifyInlineTemplates`, called once from `verifyCode`, so
+`finish` and `verifyAndLink` both run it): the module lists `ext.inline-templates` as **required**
+when any export names `InlineTemplate` or `Slot` (`Malformed{MalformedDescriptor}` naming the id; a
+runtime without the extension is refused earlier, `Unsupported`, by the same name); the descriptor
+has the shape of the next paragraph; the head is a `Nop` whose wings match the descriptor's counts;
+every body instruction passes the predicate, has an operand count its row accepts, and carries no
+pre- or postcondition and no parameter pipeline; the last is a `Nop`; every control target is a
+**later** instruction of the body (forward only, which is what makes the flow static and every path
+finite); and every operand is a formal, a slot the body writes, or a constant, never a formal
+written, and never a constant where the row names a handle, head, or dimension operand or a computed
+operand. A constant is a scalar or non-empty text the body does not write. Result slots are counted
+over the forward flow: each is written exactly once on every path that completes, where an `Assert`
+of a constant `false` ends its path (it always refuses). A refusal names the template, and for an
+illegal instruction its position, mnemonic, and the failing conjunct's name.
+
+**What OAF-19 appended to the core enums.** `CallConvention::InlineTemplate` (ordinal 4: compiled
 into the call site by the compiler) and `ParamClass::Slot` (ordinal 3: the compiler's raw operand
-slot). A `Routine` may then name `InlineTemplate`. Only a descriptor in storage form D (core §9.1)
-can carry it, because forms A to C imply their own convention. `InlineTemplate` has no runtime
-entry: `bind` on one refuses with `Unsupported`, and the compiler reaches it through
-`expandTemplate` (§4). A frontend uses it only for descriptors that pass the predicate above.
+slot). A `Routine` may then name `InlineTemplate`; no other kind may. Only a descriptor in storage
+form D (core §9.1) can carry it, because forms A to C imply their own convention. The shape, asked
+by one function (`templateDescriptorFault`) of the builder's `addExport` and of `verify`: every
+parameter is a `Required` `Slot` with no default, every result an `ExactlyOne` `Slot`, no captures,
+no yield, named actuals refused; and no routine of another convention names `Slot`. `InlineTemplate`
+has no runtime entry: `bind` on one refuses with `Unsupported`, naming the convention, and the
+compiler reaches it through `expandTemplate` (§4). A frontend uses it only for descriptors that pass
+the predicate above.
 
 ## 4. The compiler entry `expandTemplate`
 
-The compiler-side entry for an inline template is declared only if OAF-19 lands. Under the default
-outcome of U-Q1 nothing else in the tree needs it. It was in core §7.1 through revision 7 and is not
-part of the core surface; no core card depends on it:
+The compiler-side entry for an inline template is in `module_builder.hpp` and defined in
+`V/module_template.cpp`. Nothing else in the tree uses it. It was in core §7.1 through revision 7
+and is not part of the core surface; no core card depends on it:
 
 ```cpp
-// module_builder.hpp, present only if OAF-19 lands.
+// module_builder.hpp
 struct TemplateActuals {
-  std::span<const zigzag::CellRef> operands; // one per Slot parameter, in order
-  std::span<const zigzag::CellRef> results;  // one per Slot result, in order
+  std::span<const CellRef> operands; // one per Slot parameter, in order
+  std::span<const CellRef> results;  // one per Slot result, in order
 };
-struct TemplateExpansion { zigzag::CellRef first; zigzag::CellRef last; };
+struct TemplateExpansion { CellRef first; CellRef last; };  // the last is the template's Nop join
 
-// Reads the template from `owner`, clones it into the compiler's own core `into` (never linking the
-// compiler's graph to the template's cells), remaps control targets, binds the actual slots, and
-// returns the first and last instruction cell for the compiler to splice. It runs no code and takes
-// no instance: a template has no runtime entry, and a SymbolHandle already names one generation.
-// Faults: InvalidHandle, Stale, Unsupported (not an InlineTemplate), Refused{ArityMismatch},
-// Refused{WrongValueClass}.
-Result<TemplateExpansion> expandTemplate(Context &owner, SymbolHandle tmpl,
-                                         zigzag::VortexCore &into,
-                                         const TemplateActuals &) noexcept;
+// Reads the template from `owner`, checks it as verify does, clones it into the compiler's own core
+// `into` (never linking the compiler's graph to the template's cells), remaps control targets, binds
+// the actual slots, and returns the first and last instruction cell for the compiler to splice. It
+// runs no code and takes no instance: a template has no runtime entry, and a SymbolHandle already
+// names one generation. Faults: InvalidHandle or Stale (the handle), Unsupported (not an
+// InlineTemplate), Refused{ArityMismatch}, Refused{WrongValueClass} (an actual that is not a cell of
+// `into`), Malformed{MalformedDescriptor} (a template that does not verify). Nothing is written to
+// `into` on a refusal.
+Result<TemplateExpansion> expandTemplate(const Context &owner, SymbolHandle tmpl,
+                                         VortexCore &into, const TemplateActuals &) noexcept;
 ```
+
+The clone mints, in `into`, one cell for each body instruction (labelled as its source, holding the
+opcode ordinal as an `Int64`, which the compiler's VM reads without registering it), one fresh empty
+cell for each private slot, and one copy of each constant, so two expansions of a template share no
+cell. The head is not cloned, the formal and result slots become the actuals, and the clone's spin
+chain and control targets are wired to the clones. The owner `Context` is read through `workerOf`
+and the one accessor `symbolSource` (`V/module_runtime.hpp`); nothing in it is written.
 
 `into` is always the compiler's own core: a `Context` exposes no core, so there is no same-arena
 case. A consumer's first step (OAF-12b's, for `std:vql`) imports the template's module into the
@@ -400,15 +457,18 @@ extraction, and the extraction can be dropped without losing the design in §3 a
 consumer is named; OAF-12b would be its first, and the card's verification path is a hand-built
 template module (`vortex-module-abi-extensions.md` §11).
 
-**Scope.** `CallConvention::InlineTemplate` and `ParamClass::Slot` (§3, appended, no existing
-ordinal moves), `expandTemplate` and its two structs (§4), the legality predicate and exclusion list
-(§3) with `verify` running it over every template a module ships, and the extension id
-`ext.inline-templates`. It depends on OAF-12. **Edge behavior.** Inlining refuses a template with a
-free reference, a capture, a suspension, a nested call, a guard, a choice, `IsAbsent`, or an
-excluded opcode (`Return`, `Halt`, `Fail`, `Cut`, and `IsAbsent` are tests); each call site gets
-private slots; `bind` of an `InlineTemplate` symbol is `Unsupported`. **Existing files.** The
-predicate edits `V/opcode_table.hpp`, which is PR-16's file (§7); `module_builder.hpp` is new code.
-Tests: the new validation tests of §8 and the descriptor rows.
+**Status: landed `430920bb`.** **Scope.** `CallConvention::InlineTemplate` and `ParamClass::Slot`
+(§3, appended, no existing ordinal moves), `expandTemplate` and its two structs (§4), the legality
+predicate and exclusion list (§3) with `verify` running it over every template a module ships, and
+the extension id `ext.inline-templates`. It depends on OAF-12. **Edge behavior.** Inlining refuses a
+template with a free reference, a capture, a suspension, a nested call, a guard, a choice,
+`IsAbsent`, or an excluded opcode (`Return`, `Halt`, `Fail`, `Cut`, and `IsAbsent` are tests); each
+call site gets private slots; `bind` of an `InlineTemplate` symbol is `Unsupported`. **Existing
+files.** The predicate edits `V/opcode_table.hpp`, which is PR-16's file (§7); `module_builder.hpp`
+gains the two structs and the declaration; the rest is `V/module_template.{hpp,cpp}` (new), one
+accessor and two single-call hooks in `V/module_runtime.{hpp,cpp}`, and one call in
+`V/module_descriptor.cpp`. Tests: `tests/xuzz/module_template_test.cpp` (32 cases in five suites)
+and the golden file.
 
 ## 7. Register entry PR-16
 
@@ -425,8 +485,10 @@ default outcome.
 
 ## 8. Conformance rows
 
-These rows apply only if the extraction lands. The core document's conformance matrix (core §16.1)
-has no row for them.
+The sealed-artifact row applies only if the extraction (OAF-12b) lands. The legality and descriptor
+rows are live: `ModuleTemplatePredicateTest`, `ModuleTemplateVerifyTest`,
+`ModuleTemplateDescriptorTest`, `ModuleTemplateGateTest`, and `ModuleTemplateExpansionTest` run
+them. The core document's conformance matrix (core §16.1) has no row for them.
 
 | Area             | Required case                                                                                                                                                                                                                                                                                                                      |
 | ---------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -482,6 +544,12 @@ Blocks: OAF-12b, OAF-18, OAF-8.
   sealed-artifact row of core §16.1, and six rejected alternatives). Numbering and cross references
   rewritten; the content is otherwise as the critics reviewed it in rounds 1 to 6. The
   `InlineTemplate` and `Slot` enumerators are no longer in the core enums (§2).
+- 2026-12-14 (revision 4): OAF-19 landed (`430920bb`). §3 gains the storage of a template (the `Nop`
+  head that carries the slots), the predicate as built with its golden file, what `verify` checks
+  (forward-only control targets, no conditions or pipelines, the operand classes, results written
+  once per completing path), and the descriptor shape rules. §4's signature takes `const Context &`
+  and its fault list gains `Malformed`. §2 and §8 are in the past tense. No ops, format, or fixture
+  changed; the ABI minor stays 0.
 - 2026-12-14 (revision 3): §3 corrected against the tree after OAF-2 and OAF-3: the `impure` field
   and its citations are gone (VAgent's test is `vagentImpure`), nine rows carry `sourceMutatingFrom`
   and not seven, `Cut` takes exactly one input, and the line numbers for `Return`, `Fail`, `Cut`,

@@ -1775,6 +1775,88 @@ opcodeMnemonic(const OpcodeKind kind) noexcept {
   return unnamedOpcodeText;
 }
 
+// -- Inline-template legality (ext.inline-templates, PR-16) -------------------
+
+/// Why a row may not appear in an inline template, in the order the predicate
+/// asks. The first one that fails is the one named.
+enum class TemplateRefusal : std::uint8_t {
+  Excluded,        // shares the caller's cursor, return chain or choice stack
+  NotMeshRunnable, // its effects leave the private arena, or it is not a
+                   // function of the artifact alone
+  NotPlain,        // a frame, closure, guard, scope, probe, contract, ...
+  Stream,          // carries state in registers
+  ReadsHostState,
+  SourceMutating, // writes structure of a cell it reads
+  Extension,      // reachable only through an extension
+  RequiresService,
+  ControlTarget, // has a control target and is neither Jump nor Branch
+};
+
+[[nodiscard]] constexpr std::string_view
+templateRefusalName(const TemplateRefusal why) noexcept {
+  switch (why) {
+  case TemplateRefusal::Excluded:
+    return "excluded";
+  case TemplateRefusal::NotMeshRunnable:
+    return "not-mesh-runnable";
+  case TemplateRefusal::NotPlain:
+    return "not-plain";
+  case TemplateRefusal::Stream:
+    return "stream";
+  case TemplateRefusal::ReadsHostState:
+    return "reads-host-state";
+  case TemplateRefusal::SourceMutating:
+    return "source-mutating";
+  case TemplateRefusal::Extension:
+    return "extension";
+  case TemplateRefusal::RequiresService:
+    return "requires-service";
+  case TemplateRefusal::ControlTarget:
+    return "control-target";
+  }
+  return {};
+}
+
+/// The rows a template may never hold although a predicate over the flags
+/// would admit some of them: they use the caller's cursor, return chain or
+/// choice stack (`Return` would pop the caller's frame, `Halt` end its cursor,
+/// `Fail` backtrack into its choice points, `Cut` discard the choice points
+/// above a barrier that is the caller's). Kept beside the table so that a new
+/// row must opt in to being legal and not opt out of being refused.
+inline constexpr std::array<OpcodeKind, 9> kTemplateExcluded{
+    OpcodeKind::Call,         OpcodeKind::Return,
+    OpcodeKind::Halt,         OpcodeKind::Fail,
+    OpcodeKind::Cut,          OpcodeKind::Choice,
+    OpcodeKind::ScopedChoice, OpcodeKind::ChoiceDepth,
+    OpcodeKind::JumpIndirect};
+
+/// The first reason @p row may not appear in an inline template, or nullopt
+/// when it may: it is mesh-runnable, Plain, none of stream, reads-host-state
+/// or source-mutating, names no extension and needs no service, and its
+/// control target if any is a Jump or a Branch (whose target the expander
+/// then requires to lie inside the template). A function of the row alone, so
+/// a test can run it over a synthetic row.
+[[nodiscard]] constexpr std::optional<TemplateRefusal>
+templateRefusal(const OpcodeInfo &row) noexcept {
+  for (const OpcodeKind excluded : kTemplateExcluded)
+    if (row.kind == excluded) return TemplateRefusal::Excluded;
+  if (!row.meshRunnable) return TemplateRefusal::NotMeshRunnable;
+  if (row.family != Family::Plain) return TemplateRefusal::NotPlain;
+  if (row.stream) return TemplateRefusal::Stream;
+  if (row.readsHostState) return TemplateRefusal::ReadsHostState;
+  if (row.sourceMutatingFrom) return TemplateRefusal::SourceMutating;
+  if (!row.extension.empty()) return TemplateRefusal::Extension;
+  if (!row.requiresService.empty()) return TemplateRefusal::RequiresService;
+  if (row.controlTarget && row.kind != OpcodeKind::Jump &&
+      row.kind != OpcodeKind::Branch)
+    return TemplateRefusal::ControlTarget;
+  return std::nullopt;
+}
+
+[[nodiscard]] constexpr bool templateLegal(const OpcodeInfo &row) noexcept {
+  return !templateRefusal(row).has_value();
+}
+
 } // namespace zigzag::vortex
 
 #endif // COMMON_XANADU_VORTEX_OPCODE_TABLE_HPP

@@ -74,6 +74,35 @@ struct ContextBase {
 [[nodiscard]] Result<CellRef> imageModule(Context &context,
                                           InstanceHandle instance) noexcept;
 
+/// The actual slots of one call site of an inline template (OAF-19,
+/// `ext.inline-templates`), cells of the compiler's own core.
+struct TemplateActuals {
+  std::span<const CellRef> operands; ///< one per Slot parameter, in order
+  std::span<const CellRef> results;  ///< one per Slot result, in order
+};
+/// The first and last instruction cell of one expansion, for the compiler to
+/// splice into its chain; the last is the template's Nop join.
+struct TemplateExpansion {
+  CellRef first{noCell};
+  CellRef last{noCell};
+};
+
+/// Reads the InlineTemplate @p tmpl names from @p owner, checks it as verify
+/// does, and clones it into the compiler's own core @p into: a fresh cell for
+/// every instruction, private slot and constant (so two expansions share no
+/// cell and nothing of the template is linked to the compiler's graph), the
+/// control targets remapped to the clones, and the actual slots bound where the
+/// formal and result slots stood. It runs no code and takes no instance: a
+/// template has no runtime entry, and a SymbolHandle already names one
+/// generation. InvalidHandle or Stale for a bad handle; Unsupported for an
+/// export that is not an InlineTemplate; Refused{ArityMismatch} for a slot
+/// count that is not the descriptor's; Refused{WrongValueClass} for an actual
+/// that is not a cell of @p into; Malformed{MalformedDescriptor} for a template
+/// that does not verify. Nothing is written to @p into on a refusal.
+[[nodiscard]] Result<TemplateExpansion>
+expandTemplate(const Context &owner, SymbolHandle tmpl, VortexCore &into,
+               const TemplateActuals &actuals) noexcept;
+
 /// A frontend payload block (§6.2): a cell subtree plus an optional
 /// scalar-only part.
 struct PayloadBlock {

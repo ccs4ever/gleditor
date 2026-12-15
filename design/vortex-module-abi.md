@@ -15,17 +15,18 @@ keeps its decision record and the hooks it reserves (§12, §17).
 
 Status: implemented, apart from the conditional and deferred cards. OAF-1 to OAF-12 and OAF-14 to
 OAF-17 landed, and OAF-10 closed the workstream with the conformance matrix of §16.4. OAF-29
-(PR-24), OAF-30, OAF-34 (PR-25), and OAF-35 (PR-26) landed after it. OAF-12b and OAF-18 are
-conditional and not funded (U-Q1); OAF-13, OAF-20 to OAF-22, OAF-24, OAF-26 to OAF-28, and OAF-31 to
-OAF-33 are deferred cards, each scheduled on its own (§15). OAF-19, OAF-23, OAF-25, and the new
-OAF-34 to OAF-40 are the extension cards: designed on 2026-12-14; the owner approved PR-25 to PR-30
-the same day, OAF-34 and OAF-35 have landed, and the others are not yet implemented; PR-31 and PR-32
-(OAF-40, OAF-39) are pending (§14, §17). The text below is the design as approved, corrected where
-the code differs; each card's "landed" subsection records the corrections. Every change to an
-existing file is listed in the [Proposal Register](#14-proposal-register) and needed owner approval.
-Register entries are numbered `PR-1` and up. The tree already uses `P16` for VAgent's end-of-turn
-checkpoint ceremony (`V/mesh_actor.hpp:260-273`, `X/vagent/p16.hpp`), so this register is `PR-n` and
-the document never writes a bare `P<k>` for a register entry.
+(PR-24), OAF-30, OAF-34 (PR-25), OAF-35 (PR-26), and OAF-19 (`ext.inline-templates`) landed after
+it. OAF-12b and OAF-18 are conditional and not funded (U-Q1); OAF-13, OAF-20 to OAF-22, OAF-24,
+OAF-26 to OAF-28, and OAF-31 to OAF-33 are deferred cards, each scheduled on its own (§15). OAF-19,
+OAF-23, OAF-25, and the new OAF-34 to OAF-40 are the extension cards: designed on 2026-12-14; the
+owner approved PR-25 to PR-30 the same day, OAF-34, OAF-35, and OAF-19 have landed, and the others
+are not yet implemented; PR-31 and PR-32 (OAF-40, OAF-39) are pending (§14, §17). The text below is
+the design as approved, corrected where the code differs; each card's "landed" subsection records
+the corrections. Every change to an existing file is listed in the
+[Proposal Register](#14-proposal-register) and needed owner approval. Register entries are numbered
+`PR-1` and up. The tree already uses `P16` for VAgent's end-of-turn checkpoint ceremony
+(`V/mesh_actor.hpp:260-273`, `X/vagent/p16.hpp`), so this register is `PR-n` and the document never
+writes a bare `P<k>` for a register entry.
 
 Evidence: the `vql-completion` worktree at the revision date. Every claim about existing code
 carries a `file:line` citation checked against that tree; line numbers drift, so re-check before
@@ -1794,7 +1795,8 @@ enum class CallConvention : std::uint8_t {
   FrameRoutine,   // InvokeFrame / ReturnFrame
   WingRoutine,    // a wing-bound graph entry: input/output parameter cells
   Fragment,       // direct-head RunCall / RunResume
-    Host            // an in-tree native stdlib routine; ordinals are append-only (§6.2)
+    Host,           // an in-tree native stdlib routine; ordinals are append-only (§6.2)
+    InlineTemplate  // ext.inline-templates (OAF-19): a compiler clones it into a call site; no runtime entry
 };
 
 struct NamedArg { std::string_view formal; Value value; };
@@ -2842,8 +2844,9 @@ a language's type theory. The core tier has no value-class masks, contract refer
 requirements; those are extension payloads (§17).
 
 ```cpp
-// Cell, Stream, and Groups are FramePortKind (V/vortex_vm.hpp:110). Ordinals are append-only.
-enum class ParamClass : std::uint8_t { Cell, Stream, Groups };
+// Cell, Stream, and Groups are FramePortKind (V/vortex_vm.hpp:110). Ordinals are append-only. Slot
+// is the compiler's raw operand slot of an InlineTemplate (ext.inline-templates, OAF-19).
+enum class ParamClass : std::uint8_t { Cell, Stream, Groups, Slot };
 enum class Presence : std::uint8_t { Required, Optional, Variadic };   // at most one Variadic, last
 enum class ResultArity : std::uint8_t { ExactlyOne, ZeroOrOne };
 enum class NamedActuals : std::uint8_t { Refuse, Accept };
@@ -2948,14 +2951,15 @@ struct Export {
 
 `verify` rejects a `PredicateKey` on any kind but `PredicateSet` and a name on a `PredicateSet`.
 
-### 9.2 Inline templates (reserved)
+### 9.2 Inline templates (`ext.inline-templates`)
 
-Inline templates, `expandTemplate`, `CallConvention::InlineTemplate`, `ParamClass::Slot`, and the
-template legality predicate are in
+Inline templates, `expandTemplate`, `CallConvention::InlineTemplate` (ordinal 4), `ParamClass::Slot`
+(ordinal 3), and the template legality predicate are in
 [`vortex-vql-scalar-extraction.md`](vortex-vql-scalar-extraction.md) (§3 and §4 there). They are not
-part of the core tier. A module that needs them requires the extension id `ext.inline-templates`
-(§17) and is `Unsupported` without it. The machinery is card OAF-19, for niche cases, and its timing
-is unfunded.
+part of the core tier. A module that names either enumerator requires the extension id
+`ext.inline-templates` (§17) and is `Unsupported` without it, by name; a module that names one
+without requiring it is `Malformed`. The machinery is card OAF-19, for niche cases; it landed with
+no consumer in the tree (OAF-12b, conditional, would be the first).
 
 ### 9.3 Closure creation and calls
 
@@ -3427,12 +3431,12 @@ cap). It fails its gate. The default outcome is that opcodes 58 and 65 stay VQL-
 cheaper design exists. OAF-12 lands the callable machinery without any template, and OAF-12b and
 OAF-18 do not land.
 
-**Hooks the core reserves.** The core adds nothing to §7 until the owner funds OAF-19 or OAF-12b.
-Ordinals of `CallConvention` and `ParamClass` are append-only within an ABI major (§6.2), so the
-extraction can append `InlineTemplate` and `Slot` without a major change, and the core enums carry
-neither today. The reserved extension id `ext.inline-templates` (§17) refuses a module that requires
-it, by name. The inline-template machinery is its own card, OAF-19, unfunded as to timing; OAF-12b
-would need it. PR-16 stays in the register as a conditional entry (§14).
+**Hooks the core reserved.** Ordinals of `CallConvention` and `ParamClass` are append-only within an
+ABI major (§6.2), so OAF-19 appended `InlineTemplate` and `Slot` without a major or minor change:
+the extension id `ext.inline-templates` (§17) is the gate, and a runtime that has not enabled it
+refuses a module that requires it, by name. The inline-template machinery is its own card, OAF-19,
+which landed; OAF-12b would need it and stays conditional. PR-16 stays in the register as a
+conditional entry (§14) for OAF-12b and OAF-18; OAF-19's part of it, the predicate, landed.
 
 ## 13. Migration from `targetLibrary`, `d.stdlib`, `d.symbols`, and frontend extensions
 
@@ -3686,7 +3690,7 @@ that is not yet sized. Every card that touches existing core files names its reg
 |    17 | OAF-18  | OAF-15; OAF-12b if rows land | L    | Conditional (extraction document §6.2): `VqlCompare` extraction if the owner accepts the policy rows (U-Q1).                                                                                                                                                                                                                                                                                                                                                                                                                                                               | None.                                                                                                         |
 |    18 | OAF-10  | all above                    | M    | Conformance matrix (§16.4), boundary checks, docs, full gate; three gap fixes in landed cards. Status: landed 6d8a22cf.                                                                                                                                                                                                                                                                                                                                                                                                                                                    | None.                                                                                                         |
 |    19 | OAF-13  | OAF-34 to OAF-40             | -    | Extension tier (§17). The design round of 2026-12-14 is done ([extensions](vortex-module-abi-extensions.md)): OAF-34 to OAF-40 plus OAF-19, OAF-23, and OAF-25 are its cards, each "designed, pending owner approval of PR-n". Not a dependency of any card above.                                                                                                                                                                                                                                                                                                         | None.                                                                                                         |
-|     - | OAF-19  | OAF-12, OAF-34               | M    | `ext.inline-templates` as its own card, for niche cases (owner, 2026-12-13); scheduled with the extension cards on 2026-12-14: `CallConvention::InlineTemplate`, `ParamClass::Slot`, `expandTemplate`, and the legality predicate, now pinned by a golden file. No consumer is named; OAF-12b would be the first. Status: designed, pending owner approval of PR-25 (PR-16 approved). Detail: `vortex-vql-scalar-extraction.md` §3, §6.3 and [extensions §11](vortex-module-abi-extensions.md#11-extinline-templates-oaf-19).                                              | Append-only enumerators if it lands; ops unchanged.                                                           |
+|     - | OAF-19  | OAF-12, OAF-34               | M    | `ext.inline-templates` as its own card, for niche cases (owner, 2026-12-13); scheduled with the extension cards on 2026-12-14: `CallConvention::InlineTemplate`, `ParamClass::Slot`, `expandTemplate`, and the legality predicate, now pinned by a golden file. No consumer is named; OAF-12b would be the first. Status: landed 430920bb. Detail: `vortex-vql-scalar-extraction.md` §3, §6.3 and [extensions §11](vortex-module-abi-extensions.md#11-extinline-templates-oaf-19).                                                                                         | Two appended enumerators and new files; ops and persisted formats unchanged.                                  |
 |     - | OAF-20  | none (reads OAF-14, OAF-16)  | -    | Actor hot upgrade (U-Q6): its own plan and a spike, separate from this design. No card depends on it.                                                                                                                                                                                                                                                                                                                                                                                                                                                                      | A plan document and a spike report; any format change is the plan's own proposal.                             |
 |    20 | OAF-21  | all above                    | -    | Deferred (U-Q2): non-LIFO streams or a `VortexVM::savepoint()` API, only if the OAF-11 benchmark shows the choice-point scope too slow (§7.5).                                                                                                                                                                                                                                                                                                                                                                                                                             | Decided when scheduled.                                                                                       |
 |    21 | OAF-22  | all above                    | -    | Deferred (U-Q3): wire changes, a module-closure mesh artifact kind (§6.10) and a typed failure field on `ActorDown` (§7.9), each with its own version and proposal.                                                                                                                                                                                                                                                                                                                                                                                                        | Wire versions; decided when scheduled.                                                                        |
@@ -4636,7 +4640,8 @@ none changes a default of this document.
 - **OAF-19, inline templates (`ext.inline-templates`).** Its own card, for niche cases. The owner
   scheduled it with the extension cards on 2026-12-14, and it is designed and sized (M) in
   [`vortex-module-abi-extensions.md`](vortex-module-abi-extensions.md) §11, on the design of
-  `vortex-vql-scalar-extraction.md` §3 and §6.3. OAF-12b needs it; nothing in the core does.
+  `vortex-vql-scalar-extraction.md` §3 and §6.3. OAF-12b needs it; nothing in the core does. It
+  landed as `430920bb`.
 - **OAF-20, actor hot upgrade (U-Q6).** Its own plan and a spike, separate from this design. The
   plan decides what an upgrade of a live actor is (this document specifies none, §7.12), and the
   spike measures it. Its output is a plan document and a spike report; any code change is a register
@@ -4989,7 +4994,7 @@ stay unfunded. A frontend may not use a reserved field, mode, or kind and expect
 | `ext.compile-time`     | A `CompileTimeEntry` symbol kind and a closed compiler environment (a base-less context under the `Isolated` profile; scalar arguments and results only)                                                                                                                                                                                                                                                                                 | Generated artifacts obey the same rules; no compile-arena cell leaks         | none beyond new `module_*` files                                                                                                    | OAF-38; designed, no register entry                                       |
 | `ext.targets`          | A module-level declaration of execution targets, verified with the sandbox profiles; `vortex.vm` and `vortex.mesh-sealed` built in                                                                                                                                                                                                                                                                                                       | Opcode ordinals checked at verify                                            | none beyond new `module_*` files                                                                                                    | OAF-37; designed, no register entry                                       |
 | `ext.linked-calls`     | A `LinkedCall` row whose operand is a reference cell to a dependency binding record (a portable form: the binding is resolved at link time). A link may name only the generation current at its path, never its history, and a host-held, grow-only revoked-id list refuses revoked and superseded ids by name at link time and at each call (`vortex-module-abi-extensions.md` §9). Its first compiler consumer is OAF-23 step 2 (U-Q4) | A module's code holds no cell of another module (§6.4)                       | `V/vortex_vm.{hpp,cpp}`, `V/vortex_frames.cpp`, `V/vortex_closures.cpp`, `V/opcode_*`, `X/system_docs.*`, `U/vortex_host.*` (PR-28) | OAF-23; designed, pending owner approval of PR-25, PR-28 (PR-30 optional) |
-| `ext.inline-templates` | Compiler-instantiated templates: `CallConvention::InlineTemplate`, `ParamClass::Slot`, `expandTemplate`, and the legality predicate (`vortex-vql-scalar-extraction.md`). Its own card, OAF-19, for niche cases; timing unfunded                                                                                                                                                                                                          | Ordinals are append-only, and the core enums carry neither value             | `V/opcode_table.hpp` (PR-16)                                                                                                        | OAF-19; designed, pending owner approval of PR-25 (PR-16 approved)        |
+| `ext.inline-templates` | Compiler-instantiated templates: `CallConvention::InlineTemplate`, `ParamClass::Slot`, `expandTemplate`, and the legality predicate (`vortex-vql-scalar-extraction.md`). Its own card, OAF-19, for niche cases; landed                                                                                                                                                                                                                   | Ordinals are append-only: the enumerators sit at 4 and 3, behind the id      | `V/opcode_table.hpp` (PR-16)                                                                                                        | OAF-19; landed 430920bb                                                   |
 
 **The design round of 2026-12-14.** It covers the seven extensions the owner named,
 `ext.capabilities`, `ext.sandbox`, `ext.tail-call`, `ext.logic-update`, `ext.compile-time`,
@@ -5081,7 +5086,8 @@ does not change: a manifest pins exact ids and a call across modules goes throug
    cap. Each call arms its own, and the frame backing-cell cap is lifted per call (§7.8).
 1. **Inline-template machinery in the core tier (revision 3).** Its one consumer fails its gate, so
    the machinery, its enumerators, and its rejected alternatives are in
-   `vortex-vql-scalar-extraction.md`, and the core enums carry no `InlineTemplate` or `Slot` (§12).
+   `vortex-vql-scalar-extraction.md`, and the core enums carry no `InlineTemplate` or `Slot` (§12);
+   OAF-19 has since appended both, as the extension's enumerators behind its id.
 1. **Raise `pinned` to the cell a refusal names, and retry once (revision 4).** A named cursor links
    to its name cell, a pool links cursor to cursor, and the goal drivers leave named cursors on the
    rank, so each retry names the next link. VQL does not retry (`X/vql/reclaim.cpp:249-256`): it

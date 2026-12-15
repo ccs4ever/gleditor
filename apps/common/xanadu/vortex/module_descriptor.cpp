@@ -18,6 +18,7 @@
 #include "common/xanadu/vortex/module_builder.hpp"
 #include "common/xanadu/vortex/module_identity.hpp"
 #include "common/xanadu/vortex/module_loader.hpp"
+#include "common/xanadu/vortex/module_template.hpp"
 #include "common/xanadu/vortex/opcode_table.hpp"
 #include "common/xanadu/vortex/vortex_stdlib.hpp"
 #include "common/xanadu/vortex/vortex_vm.hpp"
@@ -740,6 +741,9 @@ namespace {
                                      const CallConvention convention) {
   switch (kind) {
   case SymbolKind::Routine:
+    return convention == CallConvention::FrameRoutine ||
+           convention == CallConvention::WingRoutine ||
+           convention == CallConvention::InlineTemplate;
   case SymbolKind::Generator:
     return convention == CallConvention::FrameRoutine ||
            convention == CallConvention::WingRoutine;
@@ -826,6 +830,8 @@ Result<void> ModuleBuilder::addExport(const Export &record) {
     if (!conventionAllowed(record.kind, routine->convention))
       return std::unexpected(descriptorFault(
           "export " + name + " carries a convention its kind does not allow"));
+    if (const auto why = templateDescriptorFault(record.kind, *routine))
+      return std::unexpected(descriptorFault("export " + name + ": " + *why));
     const auto inRange = [&](const DefinitionRef ref) {
       return ref.index < definitions_.size();
     };
