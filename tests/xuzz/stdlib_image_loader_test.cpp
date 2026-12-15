@@ -414,7 +414,7 @@ TEST_F(StdlibImageLoaderTest, LiveMarkRefusesGraftAndLeavesArenaUntouched) {
   const auto refused  = stdlib.graftImage(**image);
   EXPECT_FALSE(refused);
   EXPECT_NE(refused.error().find("live marks"), std::string::npos);
-  arena.release(mark);
+  EXPECT_TRUE(arena.release(mark));
   EXPECT_EQ(arena.cells().size(), cellsBefore);
 
   const auto grafted = stdlib.graftImage(**image);

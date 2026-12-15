@@ -396,7 +396,7 @@ struct Promoted {
  */
 class ArenaManifold {
 public:
-  ArenaManifold() = default;
+  ArenaManifold()                                 = default;
   ArenaManifold(const ArenaManifold &)            = default;
   ArenaManifold &operator=(const ArenaManifold &) = default;
   ArenaManifold(ArenaManifold &&other) noexcept;

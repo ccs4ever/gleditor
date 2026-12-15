@@ -21,6 +21,8 @@
 namespace xanadu::vagent {
 namespace {
 
+// The generated vocabulary's linked ceiling: the last opcode whose ordinal a
+// content-decoded op may carry.
 /// The twelve apparatus dims §6.1's bind set carries, in file order.
 constexpr std::pair<const char *, DimRef MetaDimensions::*> kDimNames[] = {
     {"d.code", &MetaDimensions::code},

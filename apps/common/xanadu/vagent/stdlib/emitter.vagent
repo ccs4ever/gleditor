@@ -20,7 +20,7 @@ agent AstEmitter {
   var emit_product_text: Str := ""
 
   // -------------------------------------------------------------------------
-  // Opcode Taxonomy (68 Vortex Opcodes — OpcodeKind 0–67, vortex_vm.hpp:28)
+  // Opcode taxonomy (the fragment emitter subset of Vortex OpcodeKind)
   // -------------------------------------------------------------------------
 
   // The #NAME vocabulary is the fragment DSL's own — invented, not a C++
@@ -66,36 +66,36 @@ agent AstEmitter {
       "#TRIM" => 35
       "#TOLOWER" => 36
       "#TOUPPER" => 37
-      "#STRLEN" => 38
-      "#BYTEAT" => 39
-      "#STRSLICE" => 40
-      "#INTTOSTR" => 41
-      "#STRTOINT" => 42
-      "#UNIFY" => 43
-      "#ISVAR" => 44
-      "#MAKEVAR" => 45
-      "#MAKETERM" => 46
-      "#DEREF" => 47
-      "#CHOICE" => 48
-      "#FAIL" => 49
-      "#CUT" => 50
-      "#CHOICEDEPTH" => 51
-      "#LINKED" => 52
-      "#FIND" => 53
-      "#FIELDSET" => 54
-      "#RUNCALL" => 55
-      "#RUNRESUME" => 56
-      "#SCAN_PUSH" => 57
-      "#SCAN_POP" => 58
-      "#SCAN_TAB" => 59
-      "#SCAN_MOVE" => 60
-      "#SCAN_MATCH" => 61
-      "#SCAN_MANY" => 62
-      "#SCAN_UPTO" => 63
-      "#SCAN_ANY" => 64
-      "#SCAN_FIND" => 65
-      "#SCAN_POS" => 66
-      "#SCAN_SUBJECT" => 67
+      "#STRLEN" => 93
+      "#BYTEAT" => 94
+      "#STRSLICE" => 95
+      "#INTTOSTR" => 96
+      "#STRTOINT" => 97
+      "#UNIFY" => 38
+      "#ISVAR" => 39
+      "#MAKEVAR" => 40
+      "#MAKETERM" => 41
+      "#DEREF" => 42
+      "#CHOICE" => 43
+      "#FAIL" => 44
+      "#CUT" => 45
+      "#CHOICEDEPTH" => 46
+      "#LINKED" => 81
+      "#FIND" => 82
+      "#FIELDSET" => 83
+      "#RUNCALL" => 84
+      "#RUNRESUME" => 85
+      "#SCAN_PUSH" => 98
+      "#SCAN_POP" => 99
+      "#SCAN_TAB" => 100
+      "#SCAN_MOVE" => 101
+      "#SCAN_MATCH" => 102
+      "#SCAN_MANY" => 103
+      "#SCAN_UPTO" => 104
+      "#SCAN_ANY" => 105
+      "#SCAN_FIND" => 106
+      "#SCAN_POS" => 107
+      "#SCAN_SUBJECT" => 108
       _ => fail
     }
   }
@@ -140,36 +140,36 @@ agent AstEmitter {
       35 => "#TRIM"
       36 => "#TOLOWER"
       37 => "#TOUPPER"
-      38 => "#STRLEN"
-      39 => "#BYTEAT"
-      40 => "#STRSLICE"
-      41 => "#INTTOSTR"
-      42 => "#STRTOINT"
-      43 => "#UNIFY"
-      44 => "#ISVAR"
-      45 => "#MAKEVAR"
-      46 => "#MAKETERM"
-      47 => "#DEREF"
-      48 => "#CHOICE"
-      49 => "#FAIL"
-      50 => "#CUT"
-      51 => "#CHOICEDEPTH"
-      52 => "#LINKED"
-      53 => "#FIND"
-      54 => "#FIELDSET"
-      55 => "#RUNCALL"
-      56 => "#RUNRESUME"
-      57 => "#SCAN_PUSH"
-      58 => "#SCAN_POP"
-      59 => "#SCAN_TAB"
-      60 => "#SCAN_MOVE"
-      61 => "#SCAN_MATCH"
-      62 => "#SCAN_MANY"
-      63 => "#SCAN_UPTO"
-      64 => "#SCAN_ANY"
-      65 => "#SCAN_FIND"
-      66 => "#SCAN_POS"
-      67 => "#SCAN_SUBJECT"
+      93 => "#STRLEN"
+      94 => "#BYTEAT"
+      95 => "#STRSLICE"
+      96 => "#INTTOSTR"
+      97 => "#STRTOINT"
+      38 => "#UNIFY"
+      39 => "#ISVAR"
+      40 => "#MAKEVAR"
+      41 => "#MAKETERM"
+      42 => "#DEREF"
+      43 => "#CHOICE"
+      44 => "#FAIL"
+      45 => "#CUT"
+      46 => "#CHOICEDEPTH"
+      81 => "#LINKED"
+      82 => "#FIND"
+      83 => "#FIELDSET"
+      84 => "#RUNCALL"
+      85 => "#RUNRESUME"
+      98 => "#SCAN_PUSH"
+      99 => "#SCAN_POP"
+      100 => "#SCAN_TAB"
+      101 => "#SCAN_MOVE"
+      102 => "#SCAN_MATCH"
+      103 => "#SCAN_MANY"
+      104 => "#SCAN_UPTO"
+      105 => "#SCAN_ANY"
+      106 => "#SCAN_FIND"
+      107 => "#SCAN_POS"
+      108 => "#SCAN_SUBJECT"
       _ => fail
     }
   }

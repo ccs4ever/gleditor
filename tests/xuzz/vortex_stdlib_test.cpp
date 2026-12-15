@@ -75,7 +75,7 @@ TEST(VortexStdLibTest, ManualBuilderWritesPrivateImageManifest) {
   const auto blockedBegin = arena.mark();
   EXPECT_FALSE(stdlib.beginImageOps());
   EXPECT_EQ(arena.cellCount(), beforeBegin);
-  arena.release(blockedBegin);
+  EXPECT_TRUE(arena.release(blockedBegin));
   ASSERT_TRUE(stdlib.beginImageOps());
   EXPECT_FALSE(stdlib.beginImageOps());
   const auto beforeRefusal = arena.cellCount();
@@ -93,7 +93,7 @@ TEST(VortexStdLibTest, ManualBuilderWritesPrivateImageManifest) {
   EXPECT_FALSE(stdlib.buildModule("std:string"));
   EXPECT_FALSE(stdlib.endImageManifest());
   EXPECT_EQ(arena.cellCount(), beforeBlockedEnd);
-  arena.release(blockedEnd);
+  EXPECT_TRUE(arena.release(blockedEnd));
   ASSERT_TRUE(stdlib.endImageManifest());
   EXPECT_FALSE(stdlib.endImageManifest());
   EXPECT_FALSE(stdlib.buildModule("std:string"));
@@ -191,8 +191,9 @@ TEST(VortexStdLibTest, RebindAllowsHydrationFloorButRefusesRealMarks) {
   ASSERT_TRUE(builder.endImageManifest());
   const auto prefixMark = arena.mark();
   const auto prefix     = arena.exportPrefix(prefixMark);
-  arena.discard(prefixMark);
-  ASSERT_TRUE(arena.hydratePrefix(prefix));
+  ASSERT_TRUE(prefix);
+  EXPECT_TRUE(arena.discard(prefixMark));
+  ASSERT_TRUE(arena.hydratePrefix(*prefix));
   EXPECT_EQ(arena.outstandingMarks(), 1U);
   EXPECT_EQ(arena.liveMarks(), 0U);
 
@@ -204,7 +205,7 @@ TEST(VortexStdLibTest, RebindAllowsHydrationFloorButRefusesRealMarks) {
   const auto mark = arena.mark();
   EXPECT_FALSE(rebound.rebindInstance());
   EXPECT_EQ(arena.cellCount(), before);
-  arena.release(mark);
+  EXPECT_TRUE(arena.release(mark));
   arena.evictOldestMark();
 }
 
@@ -278,7 +279,7 @@ TEST(VortexStdLibTest, RebindRestoresGoalCachesAndRefusesUnsafeMetadata) {
                                  rebound.routineInputs(fromEntry).end()),
             fromInputs);
   EXPECT_EQ(arena.cellCount(), cellsBeforeRefusal);
-  arena.release(mark);
+  EXPECT_TRUE(arena.release(mark));
 }
 
 TEST(VortexStdLibTest, FromAndSeqBothKeepCallableEntriesAfterRebind) {

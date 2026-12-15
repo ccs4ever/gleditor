@@ -427,9 +427,12 @@ UserPermascroll::append(const std::string_view text) {
   return spool_.append(text);
 }
 
-PrimediaSpan UserPermascroll::appendChecked(
+SpoolResult<PrimediaSpan> UserPermascroll::appendChecked(
     const std::string_view text,
     const gleditor::cpp26::function_ref<void(PrimediaSpan)> preflight) {
+  if (config_.readOnly) {
+    return std::unexpected(SpoolRefusal::ReadOnly);
+  }
   std::scoped_lock lock(appendMutex_);
   const PrimediaSpan candidate{
       .scroll = localScroll, .start = spool_.size(), .length = text.size()};

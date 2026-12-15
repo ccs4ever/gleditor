@@ -938,7 +938,7 @@ TEST(VagentMetaTest, RegisterCodeImmediateCommitAndUnderMark) {
   EXPECT_FALSE(h.rt().kindRegistered(frag2));
 
   // Unwinds cleanly on release
-  h.arena.release(m);
+  EXPECT_TRUE(h.arena.release(m));
   EXPECT_EQ(h.rt().registration(frag2), "absent");
 
   // Under mark with discard: commits via drainPendingRegisters
@@ -947,7 +947,7 @@ TEST(VagentMetaTest, RegisterCodeImmediateCommitAndUnderMark) {
   const auto res3  = h.rt().registerCode(frag3);
   ASSERT_TRUE(res3.has_value());
   EXPECT_EQ(h.rt().registration(frag3), "pending");
-  h.arena.discard(m2);
+  EXPECT_TRUE(h.arena.discard(m2));
 
   const auto drained = h.rt().drainPendingRegisters();
   EXPECT_EQ(drained, 1U);

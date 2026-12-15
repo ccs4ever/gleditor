@@ -281,8 +281,8 @@ void Store::putOp(const MicroversionId &produces, const Op &op) {
   const auto node = CompactOpNode::fromOp(
       op, parentIdx, sourceIdx, CompactOpNode::branchOrdinalFor(produces),
       contextIdx);
-  const auto index = requireSpoolWrite(opsSpool.append(node, produces),
-                                       "append operation");
+  const auto index =
+      requireSpoolWrite(opsSpool.append(node, produces), "append operation");
 
   if (index >= editedBirths_.size()) {
     editedBirths_.resize(index + 1, std::nullopt);
@@ -326,8 +326,7 @@ void Store::putOp(const MicroversionId &produces, const Op &op) {
   }
 }
 
-PrimediaSpan
-Store::appendLocalPrimedia(const std::string_view text) const {
+PrimediaSpan Store::appendLocalPrimedia(const std::string_view text) const {
   if (isReadOnly()) {
     throw SpoolWriteRefused(SpoolRefusal::ReadOnly, "append primedia");
   }
@@ -757,8 +756,7 @@ MicroversionId Store::makeSlice(const MicroversionId &parent,
 MicroversionId Store::makeSlice(const MicroversionId &parent,
                                 const std::string_view name,
                                 const MicroversionId &context) {
-  const auto span =
-      name.empty() ? PrimediaSpan{} : appendLocalPrimedia(name);
+  const auto span = name.empty() ? PrimediaSpan{} : appendLocalPrimedia(name);
   return makeSlice(parent, span, context);
 }
 
@@ -777,8 +775,7 @@ MicroversionId Store::makeXanadoc(const MicroversionId &parent,
 MicroversionId Store::makeXanadoc(const MicroversionId &parent,
                                   const std::string_view name,
                                   const MicroversionId &context) {
-  const auto span =
-      name.empty() ? PrimediaSpan{} : appendLocalPrimedia(name);
+  const auto span = name.empty() ? PrimediaSpan{} : appendLocalPrimedia(name);
   return makeXanadoc(parent, span, context);
 }
 
@@ -887,8 +884,7 @@ MicroversionId Store::makeOpHandle(const MicroversionId &parent,
     throw std::invalid_argument("target operation " + std::to_string(target) +
                                 " does not exist in store");
   }
-  const auto span =
-      text.empty() ? PrimediaSpan{} : appendLocalPrimedia(text);
+  const auto span = text.empty() ? PrimediaSpan{} : appendLocalPrimedia(text);
   Op op;
   op.kind = OpKind::Structure;
   op.flags =
@@ -1035,10 +1031,13 @@ MicroversionId Store::spliceCell(const MicroversionId &parent,
     if (isReadOnly()) {
       throw SpoolWriteRefused(SpoolRefusal::ReadOnly, "append primedia");
     }
-    span = userPermascroll_->appendChecked(
-        text, [&](const PrimediaSpan candidate) {
-          requireSpliceContentFits(spans, at, removing, candidate);
-        });
+    span = requireSpoolWrite(
+        userPermascroll_->appendChecked(text,
+                                        [&](const PrimediaSpan candidate) {
+                                          requireSpliceContentFits(
+                                              spans, at, removing, candidate);
+                                        }),
+        "append primedia");
   }
   return spliceCellSpanPrepared(parent, cell, at, removing, span, context,
                                 *current, *previous);

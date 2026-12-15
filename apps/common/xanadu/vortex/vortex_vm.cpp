@@ -300,6 +300,8 @@ VortexVM::registerProgramOps(std::span<const CellRef> enumeration) {
     // asInt64 ≤ Find sweep of the band would register dimConstant
     // operand cells and every other small-int data cell too.
     const auto kind = core_.arena().asInt64(opCell);
+    // The bound is the enum's last ordinal (kLastOpcodeKind); append-only
+    // opcodes move it with the generated-vocabulary bound in meta.cpp.
     if (!kind || !isRegistrableOpcode(*kind)) {
       return std::unexpected("registerProgramOps: recorded cell " +
                              std::to_string(opCell) +
@@ -831,8 +833,8 @@ ExecutionResult VortexVM::executeProbeLink(const CellRef opcode,
 VortexVM *VortexVM::setRelationProvider(std::string relation,
                                         RelationProvider provider) {
   if (provider)
-    relationProviders_.insert_or_assign(std::move(relation),
-                                        std::move(provider));
+    relationProviders_.insert_or_assign(
+        std::move(relation), RegisteredRelation{std::move(provider)});
   else
     relationProviders_.erase(relation);
   return this;
@@ -901,7 +903,7 @@ ExecutionResult VortexVM::executeRelationNext(const CellRef opcode) {
                   *relationName + "'");
     // A copy: the provider may legitimately replace itself, which would
     // destroy the function this call is running inside.
-    const RelationProvider provider = registered->second;
+    const RelationProvider provider = registered->second.provider;
 
     std::vector<CellRef> arguments;
     arguments.reserve(arity);

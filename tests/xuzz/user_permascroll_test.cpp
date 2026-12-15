@@ -69,11 +69,11 @@ TEST(UserPermascrollTest,
   PrimediaSpan acceptedCandidate;
   const auto before = scroll.size();
 
-  const auto accepted =
+  const auto accepted = requireSpoolWrite(
       scroll.appendChecked("checked", [&](const PrimediaSpan candidate) {
         acceptedCandidate = candidate;
         EXPECT_EQ(scroll.size(), before);
-      });
+      }));
 
   EXPECT_EQ(accepted, acceptedCandidate);
   EXPECT_EQ(accepted.start, before);

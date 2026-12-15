@@ -4,10 +4,23 @@ A GPU-rendered text editor library, a plain editor, and `xuzz` — one applicati
 documents and ZigZag spaces — with query and language tools over their shared store. The project
 uses C++23, GNU Make, and pkg-config; there is no CMake build.
 
-[![C/C++ CI][ci-badge]][ci-workflow]
+[![C/C++ CI][ci-badge]][ci-workflow] [![Ubuntu][ubuntu-badge]][ubuntu-workflow]
 
 The project is under active development. The [design notes](design/) explain architectural
 decisions; [AGENTS.md](AGENTS.md) is the contributor runbook.
+
+## Table of contents
+
+- [Programs](#programs)
+- [Quick start](#quick-start)
+- [Library and rendering](#library-and-rendering) ([docs/rendering.md](docs/rendering.md))
+- [Xanadu store and application](#xanadu-store-and-application) ([docs/xanadu.md](docs/xanadu.md))
+- [ZigZag and Xuzz presentation](#zigzag-and-xuzz-presentation)
+- [Accessibility and SDL](#accessibility-and-sdl)
+- [Tests and diagnostics](#tests-and-diagnostics) ([docs/testing.md](docs/testing.md))
+- [Installing and project layout](#installing-and-project-layout)
+- [vagent user guide](docs/vagent-user-guide.md)
+- [License](#license)
 
 ## Programs
 
@@ -52,10 +65,10 @@ MIME parsing, draft serialization) wants LibEtPan and GMime 3 and probes for the
 without them those adapters compile refusing stubs and the rest of the tree builds normally.
 `GLEDITOR_MAIL=1` makes them required, `GLEDITOR_MAIL=0` skips the probes entirely. `gnupg` is
 needed at run time for signed publication. For Ubuntu, the
-[CI build job's apt package list](.github/workflows/c-cpp.yml#L134) is a tested Linux dependency
-set; other distributions use their equivalent library and tool packages. Native external-source
-adapters require libcurl with asynchronous DNS support; an unsupported resolver is refused
-explicitly.
+[CI build job's apt package list](.github/workflows/ubuntu.yml#L110) is a tested Linux dependency
+set for 26.04 (24.04 lacks what the Xanadu apps need); other distributions use their equivalent
+library and tool packages. Native external-source adapters require libcurl with asynchronous DNS
+support; an unsupported resolver is refused explicitly.
 
 ```sh
 make -j$(nproc) lib       # shared library
@@ -179,7 +192,7 @@ for its build scope.
 | `apps/gleditor/`, `apps/xuzz/`                              | The plain editor and the Xanadu/ZigZag application.                      |
 | `apps/common/ui/`                                           | Xanadoc and cell presentation components linked into `xuzz`.             |
 | `apps/vquery*`, `apps/vpl*`, `apps/vprolog/`                | Language and query front ends.                                           |
-| `tests/lib/`, `tests/xudu/`, `tests/xuzz/`, `tests/zigzag/` | GoogleTest suites.                                                       |
+| `tests/lib/`, `tests/xuzz/`, `tests/zigzag/`, `tests/fuzz/` | GoogleTest suites and libFuzzer targets.                                 |
 | `assets/shaders/`, `tools/`                                 | Shader sources and build, fixture, and diagnostic tools.                 |
 | `design/`                                                   | Architecture, decisions, workflows, and interface prototypes.            |
 | `thirdparty/`                                               | Git submodules; do not edit their contents in place.                     |
@@ -197,3 +210,5 @@ The repository includes the GNU General Public License version 3; see [LICENSE](
 
 [ci-badge]: https://github.com/ccs4ever/gleditor/actions/workflows/c-cpp.yml/badge.svg
 [ci-workflow]: https://github.com/ccs4ever/gleditor/actions/workflows/c-cpp.yml
+[ubuntu-badge]: https://github.com/ccs4ever/gleditor/actions/workflows/ubuntu.yml/badge.svg
+[ubuntu-workflow]: https://github.com/ccs4ever/gleditor/actions/workflows/ubuntu.yml

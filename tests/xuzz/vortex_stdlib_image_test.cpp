@@ -299,7 +299,7 @@ TEST(VortexStdLibImageTest, InvalidPreconditionsLeaveDestinationUntouched) {
     EXPECT_FALSE(source.stdlib.exportImageToStore(store));
     EXPECT_TRUE(store.allVersions().empty());
     EXPECT_EQ(permascroll->size(), 0U);
-    source.arena.release(mark);
+    EXPECT_TRUE(source.arena.release(mark));
   }
   {
     ArenaManifold arena;

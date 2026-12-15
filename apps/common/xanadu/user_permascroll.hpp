@@ -142,9 +142,10 @@ public:
    *        append and return the exact span that was checked.
    *
    * A refusal from @p preflight leaves the spool untouched. The callback must
-   * not reenter a lock-taking API on this permascroll.
+   * not reenter a lock-taking API on this permascroll. A read-only
+   * permascroll refuses before the preflight runs.
    */
-  PrimediaSpan
+  SpoolResult<PrimediaSpan>
   appendChecked(std::string_view text,
                 gleditor::cpp26::function_ref<void(PrimediaSpan)> preflight);
 

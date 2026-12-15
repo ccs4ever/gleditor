@@ -110,8 +110,11 @@ inline std::optional<Color3> parseHexColor(const std::string_view text,
 
   std::array<std::optional<int>, 6> digits{};
   std::ranges::transform(hex, digits.begin(), hexDigit);
-  if (!std::ranges::all_of(digits | std::views::take(hex.size()),
-                           &std::optional<int>::has_value)) {
+  // A lambda, not &std::optional<int>::has_value: taking the address of a
+  // standard library member function is unspecified, and libc++ rejects it.
+  if (!std::ranges::all_of(
+          digits | std::views::take(hex.size()),
+          [](const std::optional<int> &digit) { return digit.has_value(); })) {
     return std::nullopt;
   }
   // "#RGB" is "#RRGGBB" with each digit doubled: 0xF is 0xFF, i.e. 15 * 17.
@@ -181,9 +184,11 @@ decodeHex(const std::string_view text) {
   }
   std::string out;
   out.reserve(text.size() / 2);
-  for (const auto pair : text | std::views::chunk(2)) {
-    const auto high = hexDigit(pair[0]);
-    const auto low  = hexDigit(pair[1]);
+  // Two digits at a time. An index loop rather than views::chunk(2), which
+  // Apple's libc++ does not have.
+  for (std::size_t i = 0; i < text.size(); i += 2) {
+    const auto high = hexDigit(text[i]);
+    const auto low  = hexDigit(text[i + 1]);
     if (!high || !low) {
       return std::unexpected{HexError::NonHexDigit};
     }

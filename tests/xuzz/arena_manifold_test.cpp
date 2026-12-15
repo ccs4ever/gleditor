@@ -78,8 +78,9 @@ prefixSnapshot(const std::string_view text = "hydrated") {
   source.makeCell(text);
   const auto mark = source.mark();
   auto snapshot   = source.exportPrefix(mark);
-  source.discard(mark);
-  return snapshot;
+  EXPECT_TRUE(snapshot);
+  EXPECT_TRUE(source.discard(mark));
+  return snapshot.value();
 }
 
 // -- identity ---------------------------------------------------------------
@@ -317,15 +318,15 @@ TEST(ArenaManifoldTest, hydrationFloorIsNotReportedAsALiveMark) {
   EXPECT_EQ(arena.outstandingMarks(), 3U);
   EXPECT_EQ(arena.liveMarks(), 2U);
 
-  arena.release(inner);
+  EXPECT_TRUE(arena.release(inner));
   EXPECT_EQ(arena.outstandingMarks(), 2U);
   EXPECT_EQ(arena.liveMarks(), 1U);
 
   const auto nested = arena.mark();
-  arena.discard(nested);
+  EXPECT_TRUE(arena.discard(nested));
   EXPECT_EQ(arena.outstandingMarks(), 2U);
   EXPECT_EQ(arena.liveMarks(), 1U);
-  arena.discard(outer);
+  EXPECT_TRUE(arena.discard(outer));
   EXPECT_EQ(arena.outstandingMarks(), 1U);
   EXPECT_EQ(arena.liveMarks(), 0U);
 
@@ -341,9 +342,9 @@ TEST(ArenaManifoldTest, ordinaryNestedMarksAreAllLive) {
   EXPECT_EQ(arena.outstandingMarks(), 2U);
   EXPECT_EQ(arena.liveMarks(), 2U);
 
-  arena.release(inner);
+  EXPECT_TRUE(arena.release(inner));
   EXPECT_EQ(arena.liveMarks(), 1U);
-  arena.discard(outer);
+  EXPECT_TRUE(arena.discard(outer));
   EXPECT_EQ(arena.liveMarks(), 0U);
 }
 
@@ -358,10 +359,10 @@ TEST(ArenaManifoldTest, evictingTheOldestHydrationFloorKeepsRealMarksLive) {
   arena.evictOldestMark();
   EXPECT_EQ(arena.outstandingMarks(), 2U);
   EXPECT_EQ(arena.liveMarks(), 2U);
-  arena.release(inner);
+  EXPECT_TRUE(arena.release(inner));
   EXPECT_EQ(arena.outstandingMarks(), 1U);
   EXPECT_EQ(arena.liveMarks(), 1U);
-  arena.discard(outer);
+  EXPECT_TRUE(arena.discard(outer));
   EXPECT_EQ(arena.outstandingMarks(), 0U);
   EXPECT_EQ(arena.liveMarks(), 0U);
 }
@@ -390,7 +391,7 @@ TEST(ArenaManifoldTest, hydrationUnderARealMarkRefusesWithoutMutation) {
   EXPECT_EQ(arena.textOf(fresh), "under mark");
   EXPECT_EQ(arena.linked(cell, dim, DimVector::POS), fresh);
 
-  arena.release(mark);
+  EXPECT_TRUE(arena.release(mark));
   EXPECT_EQ(arena.cellCount(), 3U);
   EXPECT_EQ(arena.textOf(cell), "before");
   EXPECT_EQ(arena.linked(cell, dim, DimVector::POS), originalTarget);
@@ -414,36 +415,16 @@ TEST(ArenaManifoldTest, evictedHydrationFloorCanBeRehydrated) {
   EXPECT_EQ(arena.textOf(hydratedCell), "hydrated");
 }
 
-#ifndef NDEBUG
-TEST(ArenaManifoldTest, releasingOrDiscardingTheSoleHydrationFloorAsserts) {
-  const auto snapshot = prefixSnapshot();
-  EXPECT_DEATH_IF_SUPPORTED(
-      {
-        ArenaManifold arena;
-        zigzag::expectWritten(arena.hydratePrefix(snapshot));
-        arena.release(zigzag::Mark{});
-      },
-      "hasHydrationFloor_");
-  EXPECT_DEATH_IF_SUPPORTED(
-      {
-        ArenaManifold arena;
-        zigzag::expectWritten(arena.hydratePrefix(snapshot));
-        arena.discard(zigzag::Mark{});
-      },
-      "hasHydrationFloor_");
-}
-#else
 TEST(ArenaManifoldTest, staleReleaseOrDiscardCannotConsumeSoleHydrationFloor) {
   ArenaManifold arena;
   ASSERT_TRUE(arena.hydratePrefix(prefixSnapshot()));
-  arena.release(zigzag::Mark{});
+  EXPECT_FALSE(arena.release(zigzag::Mark{}));
   EXPECT_EQ(arena.outstandingMarks(), 1U);
   EXPECT_EQ(arena.liveMarks(), 0U);
-  arena.discard(zigzag::Mark{});
+  EXPECT_FALSE(arena.discard(zigzag::Mark{}));
   EXPECT_EQ(arena.outstandingMarks(), 1U);
   EXPECT_EQ(arena.liveMarks(), 0U);
 }
-#endif
 
 TEST(ArenaManifoldTest, movesTransferHydrationAndRealMarksAndResetSources) {
   ArenaManifold source;
@@ -462,8 +443,8 @@ TEST(ArenaManifoldTest, movesTransferHydrationAndRealMarksAndResetSources) {
   const auto sourceCell = source.makeCell("usable");
   EXPECT_EQ(source.textOf(sourceCell), "usable");
   const auto sourceMark = source.mark();
-  source.release(sourceMark);
-  moved.release(realMark);
+  EXPECT_TRUE(source.release(sourceMark));
+  EXPECT_TRUE(moved.release(realMark));
   EXPECT_EQ(moved.outstandingMarks(), 1U);
   EXPECT_EQ(moved.liveMarks(), 0U);
 
@@ -495,8 +476,8 @@ TEST(ArenaManifoldTest, movesTransferHydrationAndRealMarksAndResetSources) {
   const auto fresh = assigning.makeCell("reused source");
   EXPECT_EQ(assigning.textOf(fresh), "reused source");
 
-  destination.release(inner);
-  destination.discard(outer);
+  EXPECT_TRUE(destination.release(inner));
+  EXPECT_TRUE(destination.discard(outer));
   EXPECT_EQ(destination.outstandingMarks(), 1U);
   EXPECT_EQ(destination.liveMarks(), 0U);
   destination.evictOldestMark();

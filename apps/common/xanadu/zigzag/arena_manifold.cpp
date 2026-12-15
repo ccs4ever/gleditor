@@ -877,7 +877,8 @@ ArenaManifold::snapshotLinks(
   if (!contains(owner)) {
     return std::unexpected{EffectiveLinkRefusal::UnknownOwner};
   }
-  const auto foreignOwner = isProxy(owner) ? foreignOf(owner) : std::nullopt;
+  const auto foreignOwner =
+      isProxy(owner) ? foreignOf(owner) : decltype(foreignOf(owner)){};
 
   std::size_t workRemaining     = limits.maxWork;
   std::size_t candidateAttempts = 0;
@@ -1225,6 +1226,7 @@ ArenaManifold::snapshotLinks(
             return std::unexpected{EffectiveLinkRefusal::LimitExceeded};
           }
           row.pos = EffectiveLinkNeighbor{
+              std::in_place_type<ForeignRef>,
               ForeignRef{.space = foreignOwner->space, .index = edge.pos}};
           linkedCount++;
         }
@@ -1233,6 +1235,7 @@ ArenaManifold::snapshotLinks(
             return std::unexpected{EffectiveLinkRefusal::LimitExceeded};
           }
           row.neg = EffectiveLinkNeighbor{
+              std::in_place_type<ForeignRef>,
               ForeignRef{.space = foreignOwner->space, .index = edge.neg}};
           linkedCount++;
         }
@@ -2551,8 +2554,10 @@ MarkResult ArenaManifold::discard(const Mark &m) noexcept {
   floors_.pop_back();
   // An enclosing choice point still needs this mark's undo records. Once
   // the last mark is gone, no release can use them and committed turns must
-  // not retain an ever-growing trail.
+  // not retain an ever-growing trail. A hydration floor can only be the
+  // oldest floor, so popping the last floor always takes it with it.
   if (0 == outstandingMarks_) {
+    hasHydrationFloor_ = false;
     trail_.clear();
     dimensionOrder_.clear();
   }
@@ -2713,6 +2718,7 @@ MarkResult ArenaManifold::release(const Mark &m) noexcept {
     outstandingMarks_--;
     floors_.pop_back();
     if (outstandingMarks_ == 0) {
+      hasHydrationFloor_ = false;
       dimensionOrder_.clear();
     }
   }

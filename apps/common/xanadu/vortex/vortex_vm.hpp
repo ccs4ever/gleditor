@@ -88,11 +88,6 @@ enum class OpcodeKind : std::uint8_t {
   Trim,
   ToLower,
   ToUpper,
-  StrLen,
-  ByteAt,
-  StrSlice,
-  IntToStr,
-  StrToInt,
 
   // Vlog Logic Programming Extensions
   Unify,
@@ -161,6 +156,21 @@ enum class OpcodeKind : std::uint8_t {
   // Appended last for the same persisted-kind reason.
   FieldSet,
 
+  // §6.2's dynamic `run` callsite: the operand box's int names a
+  // fragment head; the op follows the head's +d.entry chain to the
+  // entry op, descriptor-checks arity, binds the args rank's values by
+  // parameter name on the cursor's +d.vars, pushes the frame, and
+  // jumps. A non-head operand, a missing descriptor, or an arity
+  // mismatch lands on the bound failure target — `run`'s §6.2
+  // refusals, not a halt. Appended to preserve persisted opcode ordinals.
+  RunCall,
+
+  // RunCall's frame successor: reads the run's descriptor produced /
+  // result cells — produced writes result into the bound output and
+  // spins on; unproduced lands on the failure target. Appended to preserve
+  // persisted opcode ordinals.
+  RunResume,
+
   // Read-only accessor over a registered relation provider: given a relation
   // key, a position, a scan bound and the goal's argument cells, returns the
   // first matching tuple at or after the position. Appended to preserve
@@ -190,22 +200,17 @@ enum class OpcodeKind : std::uint8_t {
   // Appended to preserve persisted opcode-kind integers.
   CheckClosureCall,
 
-  // §6.2's dynamic `run` callsite: the operand box's int names a
-  // fragment head; the op follows the head's +d.entry chain to the
-  // entry op, descriptor-checks arity, binds the args rank's values by
-  // parameter name on the cursor's +d.vars, pushes the frame, and
-  // jumps. A non-head operand, a missing descriptor, or an arity
-  // mismatch lands on the bound failure target — `run`'s §6.2
-  // refusals, not a halt. Appended to preserve persisted opcode ordinals.
-  RunCall,
+  // String primitives for the self-hosted compiler (length, byte at, slice,
+  // and the int/string conversions). Appended after CheckClosureCall so the
+  // ordinals above stay where main persisted them.
+  StrLen,
+  ByteAt,
+  StrSlice,
+  IntToStr,
+  StrToInt,
 
-  // RunCall's frame successor: reads the run's descriptor produced /
-  // result cells — produced writes result into the bound output and
-  // spins on; unproduced lands on the failure target. Appended to preserve
-  // persisted opcode ordinals.
-  RunResume,
-
-  // VIcon Goal-Directed String Scanning Extensions (§6.1 / §6.2)
+  // VIcon Goal-Directed String Scanning Extensions (§6.1 / §6.2). Appended
+  // last, after the string primitives.
   ScanPush,
   ScanPop,
   ScanTab,
@@ -219,8 +224,9 @@ enum class OpcodeKind : std::uint8_t {
   ScanSubject,
 };
 
-inline constexpr OpcodeKind kLastContentDecodableOpcode =
-    OpcodeKind::CheckClosureCall;
+// The last kind a content-carried Int64 decodes to; the scan kinds after it
+// are registered from recorded program ops only.
+inline constexpr OpcodeKind kLastContentDecodableOpcode = OpcodeKind::StrToInt;
 inline constexpr OpcodeKind kLastOpcodeKind = OpcodeKind::ScanSubject;
 
 [[nodiscard]] constexpr bool
@@ -946,7 +952,15 @@ private:
   std::uint64_t nextChoiceId_{1};
   FrameLimits frameLimits_;
   bool relationProviderActive_{false};
-  std::unordered_map<std::string, RelationProvider> relationProviders_;
+  // The function behind a struct rather than as the map's value type
+  // itself: libc++ otherwise brings std::expected's comparison operators
+  // into every comparison of the map's iterators, through argument-dependent
+  // lookup on the function's result type, and then rejects the comparison
+  // as depending on itself.
+  struct RegisteredRelation {
+    RelationProvider provider;
+  };
+  std::unordered_map<std::string, RegisteredRelation> relationProviders_;
   LogicalClosureLimits closureLimits_;
   std::size_t closureValuesCreated_{};
   std::size_t closureEnvironmentCellsCreated_{};

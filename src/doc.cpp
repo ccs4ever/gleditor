@@ -1850,8 +1850,11 @@ void Doc::ensurePagesBuiltThrough(RenderState &state,
   if (pages.size() < exclusiveEnd) {
     pages.resize(exclusiveEnd);
   }
-  if (std::ranges::all_of(std::span{pages}.first(exclusiveEnd),
-                          &std::optional<Page>::has_value)) {
+  // A lambda rather than &std::optional<Page>::has_value, which libc++
+  // rejects (a standard member function's address is unspecified).
+  if (std::ranges::all_of(
+          std::span{pages}.first(exclusiveEnd),
+          [](const std::optional<Page> &page) { return page.has_value(); })) {
     return;
   }
 
