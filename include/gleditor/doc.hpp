@@ -33,6 +33,7 @@
 #include <gleditor/glyphcache/types.hpp>
 #include <gleditor/layout_box.hpp>
 #include <gleditor/render/types.hpp>
+#include <gleditor/stdlib_compat.hpp>
 
 class Caret;
 class Doc;
@@ -387,7 +388,7 @@ private:
   /// Every built page with its true index, skipping the gaps -- what each
   /// page-by-page question walks, so none of them re-checks a slot by hand.
   [[nodiscard]] auto builtPages() const {
-    return pages | std::views::enumerate |
+    return pages | gleditor::compat::views::enumerate |
            std::views::filter(
                [](const auto &slot) { return std::get<1>(slot).has_value(); }) |
            std::views::transform([](const auto &slot) {

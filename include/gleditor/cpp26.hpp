@@ -51,4 +51,19 @@ using beman::optional::optional;
 
 } // namespace gleditor::cpp26
 
+#if !GLEDITOR_CPP26_NATIVE_OPTIONAL
+namespace beman::optional {
+/// Lets a fallback optional be compared with std::nullopt, as the native
+/// std::optional it stands in for can be: beman compares only with its own
+/// nullopt, so `EXPECT_EQ(slot(i), std::nullopt)` compiled where the standard
+/// library has optional references and failed everywhere else. Declared in
+/// beman's namespace so argument-dependent lookup finds it; C++20 rewrites
+/// cover the reversed order and !=.
+template <class T>
+constexpr bool operator==(const optional<T> &value, std::nullopt_t) noexcept {
+  return !value.has_value();
+}
+} // namespace beman::optional
+#endif
+
 #endif // GLEDITOR_CPP26_HPP

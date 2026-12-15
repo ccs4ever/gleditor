@@ -4,10 +4,22 @@
  */
 #include "common/xanadu/zigzag/filesystem_lens.hpp"
 
+#ifdef _WIN32
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#else
 #include <sys/stat.h>
+#endif
 
 #include <algorithm>
 #include <cerrno>
+#include <cstdint>
+#include <filesystem>
 #include <format>
 #include <system_error>
 #include <unordered_map>
@@ -18,11 +30,74 @@ namespace zigzag {
 
 namespace {
 
+// What the walk needs to know of one directory entry, without following a
+// symbolic link: lstat's answer on POSIX.
+struct NodeInfo {
+  std::uint64_t device{};
+  std::uint64_t inode{};
+  std::int64_t size{};
+  std::int64_t mtime{};
+  std::uint32_t mode{}; // permission bits
+  bool directory{};
+  bool symlink{};
+};
+
+#ifdef _WIN32
+// Windows has no lstat, and MinGW's stat reports every inode as 0, which
+// would give every entry the same key. The volume serial number and the file
+// index are what Windows offers in their place: together they name one file
+// on one machine, and survive a rename.
+bool statOf(const std::filesystem::path &p, NodeInfo &info) {
+  HANDLE file = ::CreateFileW(
+      p.c_str(), FILE_READ_ATTRIBUTES,
+      FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr,
+      OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT,
+      nullptr);
+  if (file == INVALID_HANDLE_VALUE) return false;
+  BY_HANDLE_FILE_INFORMATION about{};
+  const bool known = ::GetFileInformationByHandle(file, &about) != 0;
+  ::CloseHandle(file);
+  if (!known) return false;
+  info.device = about.dwVolumeSerialNumber;
+  info.inode  = (static_cast<std::uint64_t>(about.nFileIndexHigh) << 32) |
+               about.nFileIndexLow;
+  info.size = static_cast<std::int64_t>(
+      (static_cast<std::uint64_t>(about.nFileSizeHigh) << 32) |
+      about.nFileSizeLow);
+  // FILETIME counts 100 ns ticks from 1601; 11644473600 s separate that from
+  // the Unix epoch the POSIX side reports.
+  const auto ticks =
+      (static_cast<std::uint64_t>(about.ftLastWriteTime.dwHighDateTime) << 32) |
+      about.ftLastWriteTime.dwLowDateTime;
+  info.mtime = static_cast<std::int64_t>(ticks / 10000000ULL) - 11644473600LL;
+  info.directory = (about.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0 &&
+                   (about.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) == 0;
+  info.symlink = (about.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) != 0;
+  // The closest Windows has to permission bits: read-only or not.
+  info.mode =
+      (about.dwFileAttributes & FILE_ATTRIBUTE_READONLY) != 0 ? 0444U : 0666U;
+  if (info.directory) info.mode |= 0111U;
+  return true;
+}
+#else
+bool statOf(const std::filesystem::path &p, NodeInfo &info) {
+  struct stat st{};
+  if (::lstat(p.c_str(), &st) != 0) return false;
+  info.device    = static_cast<std::uint64_t>(st.st_dev);
+  info.inode     = static_cast<std::uint64_t>(st.st_ino);
+  info.size      = static_cast<std::int64_t>(st.st_size);
+  info.mtime     = static_cast<std::int64_t>(st.st_mtime);
+  info.mode      = static_cast<std::uint32_t>(st.st_mode & 07777U);
+  info.directory = S_ISDIR(st.st_mode);
+  info.symlink   = S_ISLNK(st.st_mode);
+  return true;
+}
+#endif
+
 // The stable key for an entry: "fs:<dev>:<ino>" so a rename / intra-device move
 // preserves identity (§5.2).
-ExternalKey keyForStat(const struct stat &st) {
-  return std::format("fs:{}:{}", static_cast<std::uint64_t>(st.st_dev),
-                     static_cast<std::uint64_t>(st.st_ino));
+ExternalKey keyForStat(const NodeInfo &info) {
+  return std::format("fs:{}:{}", info.device, info.inode);
 }
 
 } // namespace
@@ -42,14 +117,10 @@ void FilesystemLens::walk() {
     std::optional<ExternalKey> parentKey;
   };
 
-  auto statOf = [](const std::filesystem::path &p, struct stat &st) -> bool {
-    return ::lstat(p.c_str(), &st) == 0;
-  };
-
   auto makeEntry = [&](const std::filesystem::path &p,
                        std::optional<ExternalKey> parent,
                        std::uint64_t order) -> std::optional<Entry> {
-    struct stat st{};
+    NodeInfo st{};
     if (!statOf(p, st)) return std::nullopt;
     Entry e;
     e.key    = keyForStat(st);
@@ -57,13 +128,13 @@ void FilesystemLens::walk() {
     e.name   = p.filename().empty() ? p.string() : p.filename().string();
     e.parent = std::move(parent);
     e.order  = order;
-    e.size   = static_cast<std::int64_t>(st.st_size);
-    e.mtime  = static_cast<std::int64_t>(st.st_mtime);
-    e.perm   = static_cast<std::int64_t>(st.st_mode & 07777U);
-    if (S_ISDIR(st.st_mode)) {
+    e.size   = st.size;
+    e.mtime  = st.mtime;
+    e.perm   = static_cast<std::int64_t>(st.mode);
+    if (st.directory) {
       e.role = "dir";
       e.mime = "inode/directory";
-    } else if (S_ISLNK(st.st_mode)) {
+    } else if (st.symlink) {
       e.role = "symlink";
       e.mime = "inode/symlink";
       std::error_code ec;
@@ -71,7 +142,7 @@ void FilesystemLens::walk() {
       if (!ec) {
         // Resolve the target's key if it exists and is stat-able.
         auto abs = tgt.is_absolute() ? tgt : (p.parent_path() / tgt);
-        struct stat tst{};
+        NodeInfo tst{};
         if (statOf(abs, tst)) e.symTarget = keyForStat(tst);
       }
     } else {
@@ -98,8 +169,8 @@ void FilesystemLens::walk() {
     Frame f = std::move(stack.back());
     stack.pop_back();
 
-    struct stat st{};
-    if (!statOf(f.path, st) || !S_ISDIR(st.st_mode)) continue;
+    NodeInfo st{};
+    if (!statOf(f.path, st) || !st.directory) continue;
 
     std::vector<std::filesystem::path> children;
     std::error_code ec;
