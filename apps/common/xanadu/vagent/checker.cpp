@@ -744,10 +744,6 @@ bool Checker::compatible(const Type &actual, const Type &expected) const {
     if (actual == absent) return true;
     return compatible(read(actual), expected.arguments.front());
   }
-  if (isOptType(actual.name) && actual.arguments.size() == 1 &&
-      isOptType(expected.name) && expected.arguments.size() == 1) {
-    return compatible(actual.arguments.front(), expected.arguments.front());
-  }
   // Bare Code is the §6.1 parameterized wildcard: it accepts a fragment of
   // any result type, while Code<T> stays invariant in T (§5.2 — a
   // Code<Int> never fits a Str slot or a Code<Str>).
@@ -1012,12 +1008,11 @@ std::optional<Function> Checker::function(const Expr &callee, const Decl *owner,
       return builtin({named("Str")}, named("Str"));
     if (name == "str_len") return builtin({named("Str")}, named("Int"));
     if (name == "byte_at")
-      return builtin({named("Str"), named("Int")}, optional(named("Int")));
+      return builtin({named("Str"), named("Int")}, named("Int"));
     if (name == "str_slice")
       return builtin({named("Str"), named("Int"), named("Int")}, named("Str"));
     if (name == "int_to_str") return builtin({named("Int")}, named("Str"));
-    if (name == "str_to_int")
-      return builtin({named("Str")}, optional(named("Int")));
+    if (name == "str_to_int") return builtin({named("Str")}, named("Int"));
   }
   if ((!qualifier || *qualifier == "Clock") && name == "now")
     return builtin({}, named("Time"));
@@ -1072,8 +1067,7 @@ std::optional<Function> Checker::function(const Expr &callee, const Decl *owner,
     if (name == "path")
       return builtin({named("MicroVersion")}, list(named("MicroVersion")));
     if (name == "is_ancestor_of")
-      return builtin({named("MicroVersion"), named("MicroVersion")},
-                     named("Bool"));
+      return builtin({named("MicroVersion"), named("MicroVersion")}, unit);
     if (name == "depth") return builtin({named("MicroVersion")}, named("Int"));
     if (name == "jump_ancestor")
       return builtin({named("MicroVersion"), named("Int")},
@@ -1092,8 +1086,7 @@ std::optional<Function> Checker::function(const Expr &callee, const Decl *owner,
     if (name == "repoint_head")
       return builtin({named("MicroVersion")}, unit, false);
     if (name == "to_str") return builtin({named("MicroVersion")}, named("Str"));
-    if (name == "parse")
-      return builtin({named("Str")}, optional(named("MicroVersion")));
+    if (name == "parse") return builtin({named("Str")}, named("MicroVersion"));
   }
   // §6.1's read surface: the reflect family plus the value reads, keyed
   // by the std:meta import exactly like std:goal's member rows.
@@ -1134,34 +1127,30 @@ std::optional<Function> Checker::function(const Expr &callee, const Decl *owner,
     if (name == "value_of") return builtin({named("Cell")}, any);
     if (name == "next_rand") return builtin({named("Cell")}, named("Int"));
     if (name == "register")
-      return builtin({named("Cell")}, optional(code(named("Cell"))), false);
+      return builtin({named("Cell")}, code(named("Cell")), false);
     if (name == "register_all")
-      return builtin({list(named("Cell"))}, optional(list(code(named("Cell")))),
-                     false);
+      return builtin({list(named("Cell"))}, list(code(named("Cell"))), false);
     if (name == "registration") return builtin({named("Cell")}, named("Str"));
-    if (name == "dim_named")
-      return builtin({named("Str")}, optional(named("Cell")));
-    if (name == "as_body") return builtin({fragment}, optional(bodyCode));
+    if (name == "dim_named") return builtin({named("Str")}, named("Cell"));
+    if (name == "as_body") return builtin({fragment}, bodyCode);
     if (name == "head_of") return builtin({fragment}, named("Cell"));
     if (name == "var_of")
-      return builtin({named("Cell"), named("Str")}, optional(named("Cell")));
+      return builtin({named("Cell"), named("Str")}, named("Cell"));
     if (name == "make_cell") return builtin({any}, named("Cell"), false);
     if (name == "boot_writer" || name == "boot_linker")
       return builtin({}, code(named("Cell")));
-    if (name == "join_batch")
-      return builtin({named("Cell")}, named("Bool"), false);
+    if (name == "join_batch") return builtin({named("Cell")}, unit, false);
     if (name == "build_fragment")
-      return builtin({named("Cell")}, optional(named("Cell")), false);
+      return builtin({named("Cell")}, named("Cell"), false);
     if (name == "compile_fragment")
       return builtin({named("Str"), any, named("Str"), named("Cell")},
-                     optional(code(named("Cell"))), false);
+                     code(named("Cell")), false);
     if (name == "grab_of" || name == "step_of" || name == "values_of")
-      return builtin({named("Cell")}, optional(named("Cell")));
+      return builtin({named("Cell")}, named("Cell"));
     if (name == "set_values")
-      return builtin({named("Cell"), named("Cell")}, named("Bool"), false);
+      return builtin({named("Cell"), named("Cell")}, unit, false);
     if (name == "set_var")
-      return builtin({named("Cell"), named("Str"), named("Cell")},
-                     named("Bool"), false);
+      return builtin({named("Cell"), named("Str"), named("Cell")}, unit, false);
     // §6.1's mutation half (phase 4): the graft verbs, their durable
     // learn_* twins — the "conditional on P16" flag means transport of
     // the patch records is phase 6's seam, while the session machinery
@@ -1446,7 +1435,8 @@ Type Checker::call(const Expr &expression, Environment &env, Context context) {
           expectType(infer(*expression.children[1], env, operand(context)),
                      baseType.arguments[0], expression.children[1]->loc);
         }
-        return optional(baseType.arguments[1]);
+        // A missing key fails the call, as an index does.
+        return baseType.arguments[1];
       }
       if (calleeExpr->text == "contains" || calleeExpr->text == "has") {
         require(expression.children.size() == 2, DiagnosticCode::TypeMismatch,
@@ -1456,7 +1446,8 @@ Type Checker::call(const Expr &expression, Environment &env, Context context) {
           expectType(infer(*expression.children[1], env, operand(context)),
                      baseType.arguments[0], expression.children[1]->loc);
         }
-        return named("Bool");
+        // A test: succeeds with () when the key is present, else fails.
+        return unit;
       }
       if (calleeExpr->text == "keys") {
         require(expression.children.size() == 1, DiagnosticCode::TypeMismatch,
@@ -1467,58 +1458,6 @@ Type Checker::call(const Expr &expression, Environment &env, Context context) {
         require(expression.children.size() == 1, DiagnosticCode::TypeMismatch,
                 "map.len takes no arguments", expression.loc);
         return named("Int");
-      }
-    }
-    if (isOptType(baseType.name) && baseType.arguments.size() == 1) {
-      if (calleeExpr->text == "unwrap") {
-        require(expression.children.size() == 1, DiagnosticCode::TypeMismatch,
-                "opt.unwrap takes no arguments", expression.loc);
-        return baseType.arguments.front();
-      }
-    }
-  }
-  if (calleeExpr && calleeExpr->kind == ExprKind::SafeNav &&
-      !calleeExpr->children.empty()) {
-    auto rawBase = infer(*calleeExpr->children.front(), env, operand(context));
-    Type inner   = isOptType(rawBase.name) && rawBase.arguments.size() == 1
-                       ? rawBase.arguments.front()
-                       : rawBase;
-    if (inner.name == "Map" && inner.arguments.size() == 2) {
-      if (calleeExpr->text == "get") {
-        require(expression.children.size() == 2, DiagnosticCode::TypeMismatch,
-                "map?.get requires 1 argument", expression.loc);
-        if (expression.children.size() >= 2) {
-          expectType(infer(*expression.children[1], env, operand(context)),
-                     inner.arguments[0], expression.children[1]->loc);
-        }
-        return optional(inner.arguments[1]);
-      }
-      if (calleeExpr->text == "contains" || calleeExpr->text == "has") {
-        require(expression.children.size() == 2, DiagnosticCode::TypeMismatch,
-                "map?." + calleeExpr->text + " requires 1 argument",
-                expression.loc);
-        if (expression.children.size() >= 2) {
-          expectType(infer(*expression.children[1], env, operand(context)),
-                     inner.arguments[0], expression.children[1]->loc);
-        }
-        return optional(named("Bool"));
-      }
-      if (calleeExpr->text == "keys") {
-        require(expression.children.size() == 1, DiagnosticCode::TypeMismatch,
-                "map?.keys takes no arguments", expression.loc);
-        return optional(list(inner.arguments[0]));
-      }
-      if (calleeExpr->text == "len") {
-        require(expression.children.size() == 1, DiagnosticCode::TypeMismatch,
-                "map?.len takes no arguments", expression.loc);
-        return optional(named("Int"));
-      }
-    }
-    if (isOptType(inner.name) && inner.arguments.size() == 1) {
-      if (calleeExpr->text == "unwrap") {
-        require(expression.children.size() == 1, DiagnosticCode::TypeMismatch,
-                "opt?.unwrap takes no arguments", expression.loc);
-        return optional(inner.arguments.front());
       }
     }
   }
@@ -1968,16 +1907,13 @@ void Checker::checkPattern(const Expr &pat, const Type &targetType,
   case ExprKind::String:
     expectType(named("Str"), targetType, pat.loc);
     break;
-  case ExprKind::Boolean:
-    expectType(named("Bool"), targetType, pat.loc);
-    coveredConstructors.push_back(pat.text);
-    break;
   case ExprKind::None:
-    if (isOptType(targetType.name) && targetType.arguments.size() == 1) {
-      coveredConstructors.push_back("none");
-    } else {
-      expectType(absent, targetType, pat.loc);
-    }
+    // A match reads its scrutinee, and a value is never empty: an empty
+    // place fails the read before any arm is tried.
+    report(DiagnosticCode::TypeMismatch,
+           "'none' matches nothing: a value is never empty; test the place "
+           "with 'if' or give a fallback with '|'",
+           pat.loc);
     break;
   case ExprKind::MicroVersionLiteral:
     expectType(named("MicroVersion"), targetType, pat.loc);
@@ -2026,17 +1962,7 @@ void Checker::checkPattern(const Expr &pat, const Type &targetType,
     break;
   }
   case ExprKind::CtorPattern: {
-    if (pat.text == "Some" && isOptType(targetType.name) &&
-        targetType.arguments.size() == 1) {
-      coveredConstructors.push_back("Some");
-      if (pat.children.size() == 1 && pat.children[0]) {
-        checkPattern(*pat.children[0], targetType.arguments.front(), armEnv,
-                     context, coveredConstructors, hasWildcard);
-      } else {
-        report(DiagnosticCode::TypeMismatch,
-               "constructor 'Some' requires exactly 1 argument", pat.loc);
-      }
-    } else if (const auto *decl = global(pat.text)) {
+    if (const auto *decl = global(pat.text)) {
       if (decl->kind == DeclKind::Record || decl->kind == DeclKind::Event) {
         expectType(named(decl->name), targetType, pat.loc);
         coveredConstructors.push_back(decl->name);
@@ -2179,25 +2105,12 @@ Type Checker::infer(const Expr &expression, Environment &env, Context context) {
               "size requires a string, list or map", expression.loc);
       return named("Int");
     }
-    if (expression.text == "?") {
-      if (isOptType(value.name) && value.arguments.size() == 1) {
-        return value.arguments.front();
-      }
-      report(DiagnosticCode::TypeMismatch,
-             "soft unwrap '?' requires an Opt operand, got " + typeName(value),
-             expression.loc);
-      return unknown;
-    }
     if (expression.text == "!") {
-      if (isOptType(value.name) && value.arguments.size() == 1) {
-        return value.arguments.front();
-      }
       if (value.name == "Str") return value;
       if (value.name == "List" && value.arguments.size() == 1)
         return value.arguments.front();
       report(DiagnosticCode::TypeMismatch,
-             "force unwrap or generation requires an Opt, string or list",
-             expression.loc);
+             "generation requires a string or list", expression.loc);
       return unknown;
     }
     report(DiagnosticCode::InvalidDeclaration, "unknown unary operator",
@@ -2255,7 +2168,7 @@ Type Checker::infer(const Expr &expression, Environment &env, Context context) {
     if (comparison(expression.text)) {
       if (left.name == "MicroVersion" || right.name == "MicroVersion") {
         expectType(right, left, rightExpr.loc);
-        return named("Bool");
+        return right;
       }
       expectType(right, left, rightExpr.loc);
       if (expression.text != "==" && expression.text != "!=") {
@@ -2317,7 +2230,8 @@ Type Checker::infer(const Expr &expression, Environment &env, Context context) {
     }
     if (value.name == "Map" && value.arguments.size() == 2) {
       expectType(index, value.arguments.front(), expression.loc);
-      return optional(value.arguments[1]);
+      // A missing key fails the index, as an out-of-range list index does.
+      return read(value.arguments[1]);
     }
     report(DiagnosticCode::TypeMismatch,
            "indexing requires a list, string or map", expression.loc);
@@ -2330,46 +2244,6 @@ Type Checker::infer(const Expr &expression, Environment &env, Context context) {
            "unknown field '" + expression.text + "' on " + typeName(base),
            expression.loc);
     return unknown;
-  }
-  case ExprKind::SafeNav: {
-    auto base  = child(0, operand(context));
-    Type inner = isOptType(base.name) && base.arguments.size() == 1
-                     ? base.arguments.front()
-                     : base;
-    if (auto type = fieldType(inner, expression.text)) {
-      return optional(*type);
-    }
-    if (inner.name == "Map" && inner.arguments.size() == 2) {
-      if (expression.text == "len") return optional(named("Int"));
-      if (expression.text == "keys") return optional(list(inner.arguments[0]));
-    }
-    report(DiagnosticCode::UnknownName,
-           "unknown field '" + expression.text + "' on " + typeName(inner),
-           expression.loc);
-    return unknown;
-  }
-  case ExprKind::Coalesce: {
-    if (expression.children.size() != 2) {
-      report(DiagnosticCode::InvalidDeclaration,
-             "null coalescing needs two operands", expression.loc);
-      return unknown;
-    }
-    auto optType      = infer(*expression.children[0], env, operand(context));
-    auto fallbackType = infer(*expression.children[1], env, operand(context));
-    if (isOptType(optType.name) && optType.arguments.size() == 1) {
-      expectType(fallbackType, optType.arguments.front(),
-                 expression.children[1]->loc);
-      return optType.arguments.front();
-    }
-    if (optType != unknown) {
-      report(DiagnosticCode::TypeMismatch,
-             "null coalescing '?"
-             "?"
-             "' requires an Opt left operand, got " +
-                 typeName(optType),
-             expression.children[0]->loc);
-    }
-    return fallbackType;
   }
   case ExprKind::Block: {
     auto local = copyEnvironment(env, expression.loc);
@@ -2496,10 +2370,10 @@ Type Checker::infer(const Expr &expression, Environment &env, Context context) {
         expectType(v, valType, expression.children[i + 1]->loc);
     }
     if (keyType != any && keyType != unknown) {
-      const bool allowed =
-          keyType.name == "Str" || keyType.name == "Int" ||
-          keyType.name == "Cell" || keyType.name == "CellRef" ||
-          keyType.name == "MicroVersion" || keyType.name == "Bool";
+      const bool allowed = keyType.name == "Str" || keyType.name == "Int" ||
+                           keyType.name == "Cell" ||
+                           keyType.name == "CellRef" ||
+                           keyType.name == "MicroVersion";
       require(allowed, DiagnosticCode::TypeMismatch,
               "map key type must be a primitive scalar or Cell, got " +
                   typeName(keyType),
@@ -2548,46 +2422,7 @@ Type Checker::infer(const Expr &expression, Environment &env, Context context) {
     }
 
     if (!hasUnguardedWildcard) {
-      if (targetType.name == "Bool") {
-        bool hasTrue  = false;
-        bool hasFalse = false;
-        for (const auto &c : coveredConstructors) {
-          if (c == "true") hasTrue = true;
-          if (c == "false") hasFalse = true;
-        }
-        if (!hasTrue || !hasFalse) {
-          std::string missing;
-          if (!hasTrue && !hasFalse)
-            missing = "true, false";
-          else if (!hasTrue)
-            missing = "true";
-          else
-            missing = "false";
-          report(DiagnosticCode::TypeMismatch,
-                 "Non-exhaustive match; missing variants: " + missing,
-                 expression.loc);
-        }
-      } else if (isOptType(targetType.name) &&
-                 targetType.arguments.size() == 1) {
-        bool hasSome = false;
-        bool hasNone = false;
-        for (const auto &c : coveredConstructors) {
-          if (c == "Some") hasSome = true;
-          if (c == "none") hasNone = true;
-        }
-        if (!hasSome || !hasNone) {
-          std::string missing;
-          if (!hasSome && !hasNone)
-            missing = "Some, none";
-          else if (!hasSome)
-            missing = "Some";
-          else
-            missing = "none";
-          report(DiagnosticCode::TypeMismatch,
-                 "Non-exhaustive match; missing variants: " + missing,
-                 expression.loc);
-        }
-      } else if (targetType != unknown && targetType != bottom) {
+      if (targetType != unknown && targetType != bottom) {
         report(DiagnosticCode::TypeMismatch,
                "Non-exhaustive match; missing wildcard or variable arm",
                expression.loc);

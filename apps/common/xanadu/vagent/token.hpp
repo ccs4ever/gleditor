@@ -57,8 +57,6 @@ enum class TokenKind : std::uint8_t {
   KwCase,
   Ellipsis,
   FatArrow,
-  QuestionDot,
-  DoubleQuestion,
   At,
   MicroVersionLiteral,
   LogicVariable,

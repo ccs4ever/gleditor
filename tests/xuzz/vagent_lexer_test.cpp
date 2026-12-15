@@ -268,17 +268,26 @@ TEST(VagentLexerTest, UnterminatedPrefixedStringIsLexicalError) {
 
 TEST(VagentLexerTest, TokenizesHarmonizedOperatorsAndKeywords) {
   auto result =
-      Lexer("... => ?. ?? @ ?target Map match with default case").tokenize();
+      Lexer("... => @ ?target Map match with default case").tokenize();
   ASSERT_TRUE(result) << result.error().detail;
-  EXPECT_EQ(
-      kinds(*result),
-      (std::vector<TokenKind>{
-          TokenKind::Ellipsis, TokenKind::FatArrow, TokenKind::QuestionDot,
-          TokenKind::DoubleQuestion, TokenKind::At, TokenKind::LogicVariable,
-          TokenKind::KwMap, TokenKind::KwMatch, TokenKind::KwWith,
-          TokenKind::KwDefault, TokenKind::KwCase, TokenKind::EndOfFile}));
-  EXPECT_EQ((*result)[5].stringValue, "target");
-  EXPECT_EQ((*result)[5].text, "?target");
+  EXPECT_EQ(kinds(*result),
+            (std::vector<TokenKind>{TokenKind::Ellipsis, TokenKind::FatArrow,
+                                    TokenKind::At, TokenKind::LogicVariable,
+                                    TokenKind::KwMap, TokenKind::KwMatch,
+                                    TokenKind::KwWith, TokenKind::KwDefault,
+                                    TokenKind::KwCase, TokenKind::EndOfFile}));
+  EXPECT_EQ((*result)[3].stringValue, "target");
+  EXPECT_EQ((*result)[3].text, "?target");
+}
+
+TEST(VagentLexerTest, RejectsEmptyValueOperators) {
+  auto coalesce = Lexer("a ?? b").tokenize();
+  ASSERT_FALSE(coalesce);
+  EXPECT_NE(coalesce.error().detail.find("'a | b'"), std::string::npos);
+
+  auto safeNav = Lexer("a?.b").tokenize();
+  ASSERT_FALSE(safeNav);
+  EXPECT_NE(safeNav.error().detail.find("'?.'"), std::string::npos);
 }
 
 TEST(VagentLexerTest, MicroVersionLiteralsValidation) {

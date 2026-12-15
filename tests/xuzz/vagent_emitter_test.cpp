@@ -97,12 +97,19 @@ TEST(VAgentEmitterTest, EmitsComparisonLogicFragmentAndRuns) {
 
   std::ignore = h.rt().drainPendingRegisters();
 
-  // Run fragment: a = 20, b = 10 -> true
+  // a = 20, b = 10: the comparison holds and succeeds with b
   auto outcome =
       h.rt().runFragment(*emitRes.head, {std::int64_t{20}, std::int64_t{10}});
   EXPECT_TRUE(outcome.produced);
   ASSERT_TRUE(outcome.result.has_value());
-  EXPECT_EQ(std::get<bool>(*outcome.result), true);
+  EXPECT_EQ(std::get<std::int64_t>(*outcome.result), 10);
+
+  // a = 10, b = 20: the comparison fails, so the fragment fails
+  auto failed =
+      h.rt().runFragment(*emitRes.head, {std::int64_t{10}, std::int64_t{20}});
+  EXPECT_EQ(failed.refusal, MetaRunOutcome::Refusal::None) << failed.detail;
+  EXPECT_FALSE(failed.produced);
+  EXPECT_FALSE(failed.result.has_value());
 }
 
 TEST(VAgentEmitterTest, EmitsUnaryNegationAndRuns) {

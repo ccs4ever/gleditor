@@ -1,119 +1,75 @@
 module std:compiler:ast
 
+// Each classifier is a test: it succeeds (with the kind) when `kind` is in
+// its class and fails otherwise, so callers write `if is_stmt(k) then …`
+// or combine them with `|` and `&`.
 agent AstClassifier {
-  def is_literal(kind: Str): Bool {
-    if kind == "lit.int" then true
-    else if kind == "lit.bool" then true
-    else if kind == "lit.str" then true
-    else if kind == "lit.cell" then true
-    else if kind == "lit.float" then true
-    else if kind == "lit.record" then true
-    else false
+  def is_literal(kind: Str) {
+    kind == ("lit.int" | "lit.str" | "lit.cell" | "lit.float" | "lit.record")
   }
 
-  def is_expr(kind: Str): Bool {
-    if is_literal(kind) then true
-    else if kind == "ident" then true
-    else if kind == "unary" then true
-    else if kind == "binary" then true
-    else if kind == "call" then true
-    else if kind == "dot" then true
-    else if kind == "index" then true
-    else if kind == "if" then true
-    else if kind == "block" then true
-    else if kind == "assign" then true
-    else if kind == "match" then true
-    else if kind == "scan" then true
-    else if kind == "static" then true
-    else if kind == "splice" then true
-    else if kind == "range" then true
-    else false
+  def is_expr(kind: Str) {
+    is_literal(kind) |
+      kind == ("ident" | "unary" | "binary" | "call" | "dot" | "index" | "if" |
+               "block" | "assign" | "match" | "scan" | "static" | "splice" |
+               "range")
   }
 
-  def is_stmt(kind: Str): Bool {
-    if kind == "let" then true
-    else if kind == "var" then true
-    else if kind == "emit" then true
-    else if kind == "tell" then true
-    else if kind == "untell" then true
-    else if kind == "adopt" then true
-    else if kind == "spawn" then true
-    else if kind == "await" then true
-    else if kind == "return" then true
-    else if kind == "fail" then true
-    else false
+  def is_stmt(kind: Str) {
+    kind == ("let" | "var" | "emit" | "tell" | "untell" | "adopt" | "spawn" |
+             "await" | "return" | "fail")
   }
 
-  def is_decl(kind: Str): Bool {
-    if kind == "decl.agent" then true
-    else if kind == "decl.event" then true
-    else if kind == "decl.plan" then true
-    else if kind == "decl.belief" then true
-    else if kind == "decl.field" then true
-    else if kind == "decl.fn" then true
-    else if kind == "decl.param" then true
-    else if kind == "decl.goal" then true
-    else if kind == "decl.handler" then true
-    else if kind == "decl.method" then true
-    else if kind == "decl.behavior" then true
-    else if kind == "decl.skill" then true
-    else if kind == "decl.record" then true
-    else if kind == "program" then true
-    else if kind == "import" then true
-    else false
+  def is_decl(kind: Str) {
+    kind == ("decl.agent" | "decl.event" | "decl.plan" | "decl.belief" |
+             "decl.field" | "decl.fn" | "decl.param" | "decl.goal" |
+             "decl.handler" | "decl.method" | "decl.behavior" | "decl.skill" |
+             "decl.record" | "program" | "import")
   }
 
-  def is_control_flow(kind: Str): Bool {
-    if kind == "if" then true
-    else if kind == "match" then true
-    else if kind == "scan" then true
-    else if kind == "return" then true
-    else if kind == "fail" then true
-    else false
+  def is_control_flow(kind: Str) {
+    kind == ("if" | "match" | "scan" | "return" | "fail")
   }
 
-  def is_meta_expr(kind: Str): Bool {
-    if kind == "static" then true
-    else if kind == "splice" then true
-    else if kind == "scan" then true
-    else false
+  def is_meta_expr(kind: Str) {
+    kind == ("static" | "splice" | "scan")
   }
 
-  def is_container_node(kind: Str): Bool {
-    if kind == "program" then true
-    else if kind == "decl.agent" then true
-    else if kind == "block" then true
-    else false
+  def is_container_node(kind: Str) {
+    kind == ("program" | "decl.agent" | "block")
   }
 
+  // Fails for a kind with no tag. Tag 1 is retired with the Boolean
+  // literal; the numbering of the others is unchanged.
   def kind_tag_id(kind: Str): Int {
-    if kind == "lit.int" then 0
-    else if kind == "lit.bool" then 1
-    else if kind == "lit.str" then 2
-    else if kind == "lit.cell" then 3
-    else if kind == "ident" then 4
-    else if kind == "unary" then 5
-    else if kind == "binary" then 6
-    else if kind == "call" then 7
-    else if kind == "dot" then 8
-    else if kind == "index" then 9
-    else if kind == "if" then 10
-    else if kind == "block" then 11
-    else if kind == "assign" then 12
-    else if kind == "match" then 13
-    else if kind == "scan" then 14
-    else if kind == "static" then 15
-    else if kind == "splice" then 16
-    else if kind == "range" then 17
-    else if kind == "program" then 18
-    else if kind == "import" then 19
-    else if kind == "decl.agent" then 20
-    else if kind == "decl.event" then 21
-    else if kind == "decl.plan" then 22
-    else if kind == "decl.belief" then 23
-    else if kind == "decl.fn" then 24
-    else if kind == "decl.param" then 25
-    else if kind == "decl.field" then 26
-    else -1
+    match kind with {
+      "lit.int" => { 0 }
+      "lit.str" => { 2 }
+      "lit.cell" => { 3 }
+      "ident" => { 4 }
+      "unary" => { 5 }
+      "binary" => { 6 }
+      "call" => { 7 }
+      "dot" => { 8 }
+      "index" => { 9 }
+      "if" => { 10 }
+      "block" => { 11 }
+      "assign" => { 12 }
+      "match" => { 13 }
+      "scan" => { 14 }
+      "static" => { 15 }
+      "splice" => { 16 }
+      "range" => { 17 }
+      "program" => { 18 }
+      "import" => { 19 }
+      "decl.agent" => { 20 }
+      "decl.event" => { 21 }
+      "decl.plan" => { 22 }
+      "decl.belief" => { 23 }
+      "decl.fn" => { 24 }
+      "decl.param" => { 25 }
+      "decl.field" => { 26 }
+      _ => { fail }
+    }
   }
 }

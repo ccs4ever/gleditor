@@ -189,14 +189,14 @@ separate statements on one line or terminate a statement.
 > [!IMPORTANT] The semicolon (`;`) is strictly and exclusively a procedural statement separator or
 > terminator (Tier 1 procedural sequencing). The semicolon **NEVER** denotes disjunction or
 > alternation anywhere in VAgent! Prolog's overloaded semicolon is banished; disjunction is
-> expressed exclusively with pure boolean `or` (Tier 2) or goal-directed alternation `|` (Tier 3).
+> expressed exclusively with goal-directed alternation `|`.
 
-A leading continuation such as `&`, `|`, `and`, `or`, `??`, `++`, a comparison, `.`, `?.`, `?`,
-`to`, `by`, `then`, `else` or `do` continues the preceding expression. A leading `-`, `!`, `*`, `(`,
-`[` or `{` can start a new expression and does not imply continuation. Use parentheses when a long
-expression would otherwise be hard to read. Newlines inside grouping, lists, and record literals are
-whitespace; nested statement blocks regain significant newlines. Declarations outside blocks need no
-statement separators.
+A leading continuation such as `&`, `|`, `++`, a comparison, `.`, `?`, `to`, `by`, `then`, `else` or
+`do` continues the preceding expression. A leading `-`, `!`, `*`, `(`, `[` or `{` can start a new
+expression and does not imply continuation. Use parentheses when a long expression would otherwise
+be hard to read. Newlines inside grouping, lists, and record literals are whitespace; nested
+statement blocks regain significant newlines. Declarations outside blocks need no statement
+separators.
 
 The token `<-` is reversible assignment. `a<-1` does not mean “a is less than negative one”; write
 `a < -1` for that comparison and add spaces around assignments for clarity.
@@ -320,51 +320,20 @@ Reverse Index:    -N    -(N-1)  -(N-2)          -1
 - **Loop ranges**: Range iteration `for i in start..end do` iterates through inclusive values from
   `start` to `end`.
 
-### Canonical options and unwrapping
+### No empty values, no sentinels
 
-The canonical option type is `Opt<T>` (e.g. `Opt<Int>`, `Opt<Agent>`). Postfix `T?` is rejected in
-type declarations to keep `?` reserved for expression unwrap and pattern variables.
+A value is never empty, so VAgent has no option type, no `Some(...)`, no unwrap operator and no
+`?.` or `??`. Emptiness belongs to a place: a field or a plan's annotated `let` declared `:= none`
+may be empty (see [types](#types)). Reading an empty place fails, and `|` gives the fallback:
 
-- **Constructors**: `Some(v)` constructs an option carrying value $v$; `none` represents absence.
+```vagent-harmonized
+var current_target: Str := none                 // may be empty
+let target := current_target | "base_station"   // falls back when the place is empty
+current_target := none                          // empties it again
+```
 
-- **Subtype promotion**: An expression of type $T$ implicitly promotes to `Opt<T>` where expected:
-
-  ```vagent-harmonized
-  var current_target: Opt<Str> := "base_station"  // Promotes to Some("base_station")
-  current_target := none                          // Resets to none
-  ```
-
-- **Unwrapping semantics**:
-
-  - **Soft goal-directed unwrap (`opt?`)**: If `Some(v)`, yields $v$; if `none`, emits VM `#Fail`,
-    backtracking to an enclosing choice point or triggering an `else` branch without crashing the
-    turn:
-
-    ```vagent-harmonized
-    let target := current_target?
-    let config := load_file("custom.cfg")? | load_file("default.cfg")? | fallback_config
-    ```
-
-  - **Assertive hard force-unwrap (`opt!` or `opt.unwrap()`)**: If `Some(v)`, yields $v$; if `none`,
-    raises `ActorError::ContractViolation`, halting the current turn immediately and discarding
-    uncommitted turn state.
-
-- **Safe navigation (`?.`)**: Traverses members or method calls, propagating `none` if the base is
-  `none`:
-
-  ```vagent-harmonized
-  let zip := user?.address?.zip_code  // Yields Opt<Str>
-  ```
-
-- **Null coalescing (`??`)**: Provides a fallback value if the left operand evaluates to `none`:
-
-  ```vagent-harmonized
-  let display_name := user?.nickname ?? "Anonymous"
-  ```
-
-- **Banishment of sentinels**: Sentinels (such as `-1` for invalid indices, `""` for missing names,
-  or `0` for inactive states) are strictly prohibited. All optional fields and return values use
-  canonical `Opt<T>`.
+Sentinels (such as `-1` for invalid indices, `""` for missing names, or `0` for inactive states)
+are prohibited. A function with no answer fails, and a place with nothing to hold is empty.
 
 ### Tree-backed maps on orthogonal dimensions
 
@@ -409,10 +378,11 @@ Left Child ["closed"]     Right Child ["result"]     ...
 Map syntax and operations:
 
 - **Literals**: `let scores := map { "alice" => 95, "bob" => 88 }`, empty map `map {}`.
-- **Search**: `scores["alice"]` or `scores.get("alice")` performs an $O(\log N)$ descent. Soft
-  lookup `scores["alice"]?` fails (`#Fail`) if the key is absent.
+- **Search**: `scores["alice"]` or `scores.get("alice")` performs an $O(\log N)$ descent and fails
+  (`#Fail`) if the key is absent.
 - **Insertion & update**: `scores["charlie"] := 92` or `scores.set("charlie", 92)` in $O(\log N)$.
-- **Membership**: `scores.has("alice")` returns `Bool` in $O(\log N)$.
+- **Membership**: `scores.has("alice")` succeeds when the key is present and fails otherwise, in
+  $O(\log N)$.
 - **Keys and length**: `scores.keys()` returns `[K]` in $O(N)$ via `+d.step`; `scores.len()` gives
   the element count.
 - **Iteration**: `for (k, v) in scores do { ... }` iterates along `+d.step` in $O(N)$.
@@ -555,7 +525,7 @@ condition without needing search or goal syntax.
 
 ### Algebraic pattern matching and destructuring
 
-Beyond boolean conditionals, VAgent provides algebraic pattern matching via `match ... with` and
+Beyond `if` conditions, VAgent provides algebraic pattern matching via `match ... with` and
 destructuring `let` bindings:
 
 ```ebnf
@@ -571,7 +541,8 @@ The mandatory `with` keyword distinguishes match expressions from record literal
 
 Patterns decompose data structures cleanly:
 
-- **Literals**: Match exact values (`1`, `3.14`, `"ready"`, `true`, `false`, `none`).
+- **Literals**: Match exact values (`1`, `3.14`, `"ready"`). A value is never empty, so `none` is
+  not a pattern.
 - **Wildcard (`_`)**: Matches any value without binding a variable.
 - **Variables (`?var`)**: Binds an unbound logic variable accessible in the arm's guard and body.
 - **Tuples (`(...)`)**: Fixed-arity tuples `(?a, ?b)`. Single-element tuple patterns require a
@@ -579,7 +550,7 @@ Patterns decompose data structures cleanly:
 - **Dynamic lists (`[...]`)**: Lists with head and tail decomposition via the ellipsis spread
   operator: `[?head, ...?tail]`.
 - **Records (`{...}`)**: Named field destructuring: `Point { x: ?x, y: ?y }`.
-- **Variants & constructors**: Tagged variants such as `Some(?v)`, `Ok(?val)`, and `Err(?err)`.
+- **Variants & constructors**: Tagged variants such as `Ok(?val)` and `Err(?err)`.
 
 #### Deterministic lowering without choice points
 
@@ -601,7 +572,7 @@ decision trees** using `#Equal`, `#Branch`, and `#ExtractField` VM opcodes:
   an explicit `else` diverging block:
 
   ```vagent-harmonized
-  let Some(?target) := current_target else {
+  let Ok(?target) := lookup_target() else {
     return Err("No active target")
   }
   ```
@@ -662,20 +633,20 @@ succeeds.
 generates list elements, `!string` generates characters, `*value` obtains a size, and `++`
 concatenates lists or strings.
 
-### The four-tier evaluation hierarchy
+### The evaluation tiers
 
-VAgent partitions computation into four distinct, non-interfering evaluation tiers:
+VAgent partitions computation into three distinct, non-interfering evaluation tiers. There is no
+boolean tier: a condition is whether an expression succeeds.
 
-| Tier       | Category                      | Operators          | Semantics & VM Lowering                                                                                                                                                                                                                                                                                                                                |
-| ---------- | ----------------------------- | ------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| **Tier 1** | **Procedural Sequencing**     | `\n`, `;`          | Sequential execution along `+d.spin`. Semicolon is strictly a statement separator/terminator, NEVER disjunction. Enforces Griswold's Principle of Bounded Expressions: choice points created within a statement are automatically cut at statement boundaries (`#CutChoiceDepth`), ensuring procedural side effects never backtrack across statements. |
-| **Tier 2** | **Pure Boolean Logic**        | `not`, `and`, `or` | Deterministic evaluation over `Bool` values with short-circuiting. Emits zero choice points onto the VM choice stack.                                                                                                                                                                                                                                  |
-| **Tier 3** | **Goal-Directed Execution**   | `&`, `\|`, `!`     | `&` chains successes; `\|` introduces backtracking choice points (`#Choice`); `!` cuts choice points (`#Cut`).                                                                                                                                                                                                                                         |
-| **Tier 4** | **Relational Belief Queries** | `believes (...)`   | Unification queries over Horn clause ranks (`d.clause`). Multi-predicate queries compose via Tier 3 `&` and `\|`. Inside belief terms, commas (`,`) remain strictly argument separators.                                                                                                                                                               |
+| Tier       | Category                      | Operators        | Semantics & VM Lowering                                                                                                                                                                                                                                                                                                                                |
+| ---------- | ----------------------------- | ---------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| **Tier 1** | **Procedural Sequencing**     | `\n`, `;`        | Sequential execution along `+d.spin`. Semicolon is strictly a statement separator/terminator, NEVER disjunction. Enforces Griswold's Principle of Bounded Expressions: choice points created within a statement are automatically cut at statement boundaries (`#CutChoiceDepth`), ensuring procedural side effects never backtrack across statements. |
+| **Tier 2** | **Goal-Directed Execution**   | `&`, `\|`, `not` | `&` chains successes; `\|` introduces backtracking choice points (`#Choice`); `not` succeeds with `()` when its operand fails.                                                                                                                                                                                                                         |
+| **Tier 3** | **Relational Belief Queries** | `believes (...)` | Unification queries over Horn clause ranks (`d.clause`). Multi-predicate queries compose via Tier 2 `&` and `\|`. Inside belief terms, commas (`,`) remain strictly argument separators.                                                                                                                                                               |
 
 #### Multi-predicate belief queries
 
-In BDI plans and conditional guards, belief queries compose using Tier 3 operators:
+In BDI plans and conditional guards, belief queries compose using Tier 2 operators:
 
 ```vagent-harmonized
 if believes (At(self, ?x, ?y) & Clear(?x, ?y)) then {
@@ -688,26 +659,23 @@ remain strictly term argument separators.
 
 ### Operator precedence
 
-The following is ordered from strongest binding (level 13) to weakest (level 1). Under this
+The following is ordered from strongest binding (level 10) to weakest (level 1). Under this
 harmonized hierarchy, infix string scanning `?` sits below goal conjunction `&`, allowing
 `subject ? tab(a) & tab(b)` to parse naturally as `subject ? (tab(a) & tab(b))` without requiring
-extra parentheses. Comparisons do not chain; use `a < b and b < c` or `a < b & b < c`.
+extra parentheses. Comparisons do not chain; use `a < b & b < c`.
 
-| Level        | Category              | Operators                                                          |
-| ------------ | --------------------- | ------------------------------------------------------------------ |
-| 13 (Highest) | Primary               | Member access `.`, Safe navigation `?.`, Subscript `[]`, Call `()` |
-| 12           | Unary                 | Unary `-`, pure `not`, soft unwrap `?`, hard unwrap `!`, size `*`  |
-| 11           | Multiplicative        | `*`, `/`, `%`                                                      |
-| 10           | Additive              | `+`, `-`, concatenation `++`                                       |
-| 9            | Range                 | `..` (and `to` with optional `by`)                                 |
-| 8            | Comparison & Equality | `<`, `<=`, `>`, `>=`, `==`, `!=`                                   |
-| 7            | Pure Conjunction      | `and`                                                              |
-| 6            | Pure Disjunction      | `or`                                                               |
-| 5            | Null Coalescing       | `??`                                                               |
-| 4            | Goal Conjunction      | `&`                                                                |
-| 3            | Alternation / Choice  | `\|`                                                               |
-| 2            | String Scanning       | Infix `?`                                                          |
-| 1 (Lowest)   | Assignment            | `:=`, `<-`                                                         |
+| Level        | Category              | Operators                                    |
+| ------------ | --------------------- | -------------------------------------------- |
+| 10 (Highest) | Primary               | Member access `.`, Subscript `[]`, Call `()` |
+| 9            | Unary                 | Unary `-`, `not`, generation `!`, size `*`   |
+| 8            | Multiplicative        | `*`, `/`, `%`                                |
+| 7            | Additive              | `+`, `-`, concatenation `++`                 |
+| 6            | Range                 | `..` (and `to` with optional `by`)           |
+| 5            | Comparison & Equality | `<`, `<=`, `>`, `>=`, `==`, `!=`             |
+| 4            | Goal Conjunction      | `&`                                          |
+| 3            | Alternation / Choice  | `\|`                                         |
+| 2            | String Scanning       | Infix `?`                                    |
+| 1 (Lowest)   | Assignment            | `:=`, `<-`                                   |
 
 ## Assignment and rollback boundaries
 
@@ -1163,13 +1131,13 @@ goal signature for every plan:
 
 ```vagent-harmonized
 // BEFORE: Redundant goal signature duplication
-plan RouteDrone for DeliverPackage(?pkg, ?dest) where pkg.weight <= 5 and drone_available() {
+plan RouteDrone for DeliverPackage(?pkg, ?dest) where pkg.weight <= 5 & drone_available() {
   achieve FlyTo(dest)
 }
-plan RouteTruck for DeliverPackage(?pkg, ?dest) where pkg.weight > 5 and truck_available() {
+plan RouteTruck for DeliverPackage(?pkg, ?dest) where pkg.weight > 5 & truck_available() {
   achieve DriveTo(dest)
 }
-plan RouteDelay for DeliverPackage(?pkg, ?dest) where true {
+plan RouteDelay for DeliverPackage(?pkg, ?dest) {
   emit DeliveryDelayed(pkg.id)
 }
 ```
@@ -1179,10 +1147,10 @@ arms under a single plan header:
 
 ```vagent-harmonized
 plan RouteCargo for DeliverPackage(?pkg, ?dest) {
-  where pkg.weight <= 5 and drone_available() => {
+  where pkg.weight <= 5 & drone_available() => {
     achieve FlyTo(dest)
   },
-  where pkg.weight > 5 and truck_available() => {
+  where pkg.weight > 5 & truck_available() => {
     achieve DriveTo(dest)
   },
   default => {
@@ -1195,9 +1163,9 @@ plan RouteCargo for DeliverPackage(?pkg, ?dest) {
 
 Plan arms are distinguished by three explicit keywords:
 
-- `where Expr => Block`: Guarded arm selected when boolean expression `Expr` evaluates to `true`.
+- `where Expr => Block`: Guarded arm selected when the guard `Expr` succeeds.
 - `case Pattern where Expr => Block`: Pattern specialization arm matching against the goal's
-  argument payload, with an optional boolean guard.
+  argument payload, with an optional guard.
 - `default => Block`: Unconditional fallback arm executed when prior arms fail or do not apply.
 
 When strategies inspect distinct structural variants of a goal argument, pattern specialization is
@@ -1889,7 +1857,7 @@ module, operating directly over first-class `MicroVersion` literals:
 | Function Signature                                           | Underlying Substrate Method            | Complexity             | Description                                                            |
 | ------------------------------------------------------------ | -------------------------------------- | ---------------------- | ---------------------------------------------------------------------- |
 | `lca(a: MicroVersion, b: MicroVersion) -> MicroVersion`      | `Chronofilade::lowestCommonAncestor()` | $O(\log N)$            | Lowest Common Ancestor state using binary lifting table (`up_`).       |
-| `is_ancestor_of(a: MicroVersion, d: MicroVersion) -> Bool`   | `MicroversionId::isAncestorOf()`       | $O(\text{segments})$   | True if state `a` lies along the replay path of state `d`.             |
+| `is_ancestor_of(a: MicroVersion, d: MicroVersion)`           | `MicroversionId::isAncestorOf()`       | $O(\text{segments})$   | Succeeds when state `a` lies along the replay path of state `d`.       |
 | `depth(v: MicroVersion) -> Int`                              | `Chronofilade::depth()`                | $O(1)$                 | Ancestral distance from genesis `@0`.                                  |
 | `jump_ancestor(v: MicroVersion, steps: Int) -> MicroVersion` | `Chronofilade::jumpAncestor()`         | $O(\log \text{steps})$ | Jumps up `steps` ancestral generations via binary lifting.             |
 | `path(v: MicroVersion) -> [MicroVersion]`                    | `MicroversionId::path()`               | $O(\text{depth})$      | Ordered list of states from `@0` to `@v` required to replay state `v`. |
@@ -2484,17 +2452,17 @@ Implementation is proceeding in iterations. The available user command checks so
 execute agents. You can practice writing accepted units and diagnosing rejected edits today. The
 runtime stories in this guide teach the specified language for the future executor.
 
-| Area                                     | Status and what it means for this guide                                                                                                                                                                                                                                                                                                                                                        |
-| ---------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Syntax, types and static restrictions    | Standalone-source checking is implemented as `build/vagent check FILE...`, running the full parse → resolve → expand → check pipeline. Rejected source produces diagnostics and a nonzero exit; module/template gaps are listed below.                                                                                                                                                         |
-| Metaprogramming                          | `code"…"`, `Code<T>`, `splice`/`static` and the `std:meta` surface check and expand today; the graft/learn/patch/genesis machinery is implemented in the runtime's integration tests, but no `vagent run` command exercises it yet.                                                                                                                                                            |
-| Internal Vortex compiler                 | A scalar-expression lowering kernel passes integration tests, but it does not compile complete agent programs and has no source CLI command.                                                                                                                                                                                                                                                   |
-| Running an agent                         | `vagent run module/Agent(args)` is the specified future invocation, not an enabled command in the frontend-only iteration.                                                                                                                                                                                                                                                                     |
-| REPL, event delivery and observing turns | Require complete language lowering and the actor adapter; no interactive command language is invented here.                                                                                                                                                                                                                                                                                    |
-| Language harmonization (P26–P38)         | The accepted language harmonization proposals (P26–P38) specify universal 1-based indexing, canonical options (`Opt<T>`), 4-tier operators, delimiter orthogonality, algebraic pattern matching, multi-arm plans, tree-backed maps, and first-class hypertime literals. Substrate and engine primitives are implemented in Phase 1; Phase 2 compiler syntax forms are presented in this guide. |
-| Examples                                 | Language examples are complete source units unless marked as prose fragments. Their traces explain specified behavior; frontend acceptance alone does not verify execution.                                                                                                                                                                                                                    |
-| Native effects and scheduling            | Require the future adapter and explicit host bindings. Declaring a native skill does not supply a device driver.                                                                                                                                                                                                                                                                               |
-| Deferred extensions                      | StoreWriter, cross-owner spaces, large-value handles, arbitrary suspension, protocol declarations and shared programs are not initial features.                                                                                                                                                                                                                                                |
+| Area                                     | Status and what it means for this guide                                                                                                                                                                                                                                                                                                                                                                                        |
+| ---------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| Syntax, types and static restrictions    | Standalone-source checking is implemented as `build/vagent check FILE...`, running the full parse → resolve → expand → check pipeline. Rejected source produces diagnostics and a nonzero exit; module/template gaps are listed below.                                                                                                                                                                                         |
+| Metaprogramming                          | `code"…"`, `Code<T>`, `splice`/`static` and the `std:meta` surface check and expand today; the graft/learn/patch/genesis machinery is implemented in the runtime's integration tests, but no `vagent run` command exercises it yet.                                                                                                                                                                                            |
+| Internal Vortex compiler                 | A scalar-expression lowering kernel passes integration tests, but it does not compile complete agent programs and has no source CLI command.                                                                                                                                                                                                                                                                                   |
+| Running an agent                         | `vagent run module/Agent(args)` is the specified future invocation, not an enabled command in the frontend-only iteration.                                                                                                                                                                                                                                                                                                     |
+| REPL, event delivery and observing turns | Require complete language lowering and the actor adapter; no interactive command language is invented here.                                                                                                                                                                                                                                                                                                                    |
+| Language harmonization (P26–P38)         | The accepted language harmonization proposals (P26–P38) specify universal 1-based indexing, places that may be empty instead of option types, goal-directed operator tiers, delimiter orthogonality, algebraic pattern matching, multi-arm plans, tree-backed maps, and first-class hypertime literals. Substrate and engine primitives are implemented in Phase 1; Phase 2 compiler syntax forms are presented in this guide. |
+| Examples                                 | Language examples are complete source units unless marked as prose fragments. Their traces explain specified behavior; frontend acceptance alone does not verify execution.                                                                                                                                                                                                                                                    |
+| Native effects and scheduling            | Require the future adapter and explicit host bindings. Declaring a native skill does not supply a device driver.                                                                                                                                                                                                                                                                                                               |
+| Deferred extensions                      | StoreWriter, cross-owner spaces, large-value handles, arbitrary suspension, protocol declarations and shared programs are not initial features.                                                                                                                                                                                                                                                                                |
 
 Use the implementation's tests and progress record to determine which stage has passed its gates. Do
 not infer that a feature executes because its syntax is accepted. In particular, static checking

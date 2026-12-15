@@ -484,7 +484,7 @@ TEST(VagentCheckerTest, NominalRecordsHaveNoInventedOrdering) {
 TEST(VagentCheckerTest, BuiltinTypeNamesCannotBeShadowed) {
   rejects(R"(record Int { value: Str })", DiagnosticCode::DuplicateName);
   rejects(R"(agent Agent {})", DiagnosticCode::DuplicateName);
-  rejects(R"(record Map { value: Int })", DiagnosticCode::DuplicateName);
+  rejects(R"(record Str { value: Int })", DiagnosticCode::DuplicateName);
 }
 
 TEST(VagentCheckerTest, InheritedCapacitySignaturesMustAgree) {
@@ -1428,7 +1428,7 @@ TEST(VagentCheckerTest, StdMetaNewBuiltinsTypecheckWithImport) {
         let m1: Cell := make_cell(42)
         let w1 := boot_writer()
         let l1 := boot_linker()
-        let j1: Bool := join_batch(c)
+        let j1: () := join_batch(c)
         let f1 := build_fragment(c)
         let cf1 := compile_fragment("mod", ["arg"], "res", c)
         1
@@ -1507,10 +1507,10 @@ TEST(VagentCheckerTest, ScalarStringAndIntegerBuiltinsTypecheckAsPure) {
     agent A {
       answer test_scalars(): Int {
         let len: Int := str_len("hello")
-        let b: Opt<Int> := byte_at("hello", 1)
+        let b: Int := byte_at("hello", 1)
         let sub: Str := str_slice("hello", 1, 3)
         let s: Str := int_to_str(42)
-        let n: Opt<Int> := str_to_int("42")
+        let n: Int := str_to_int("42")
         len
       }
     }
@@ -1571,77 +1571,32 @@ TEST(VagentCheckerTest, UniversalOneBasedIndexingHarmonization) {
   EXPECT_TRUE(valid.empty()) << describe(valid);
 }
 
-TEST(VagentCheckerTest, CanonicalOptionAndUnwrapSemantics) {
-  // Soft and hard unwrap
-  const auto valid = diagnostics(R"(
-    agent A {
-      def f(optVal: Opt<Int>): Int {
-        let soft: Int := optVal?
-        let hard: Int := optVal!
-        hard
-      }
-    }
-  )");
-  EXPECT_TRUE(valid.empty()) << describe(valid);
-
-  // Soft unwrap on non-Opt is rejected
-  rejects(
-      R"(
-    agent A {
-      def f(n: Int): Int {
-        n?
-      }
-    }
-  )",
-      DiagnosticCode::TypeMismatch);
-
-  // Hard unwrap on non-Opt is rejected
-  rejects(
-      R"(
-    agent A {
-      def f(n: Int): Int {
-        n!
-      }
-    }
-  )",
-      DiagnosticCode::TypeMismatch);
-
-  // Legacy Option<T> unifies with Opt<T>
-  const auto unifies = diagnostics(R"(
-    agent A {
-      def f(a: Option<Int>): Opt<Int> {
-        let b: Opt<Int> := a
-        let c: Option<Int> := b
-        c
-      }
-    }
-  )");
-  EXPECT_TRUE(unifies.empty()) << describe(unifies);
+TEST(VagentCheckerTest, NoOptionTypes) {
+  // Values are never empty, so there is no option type to name.
+  rejects(R"(agent A { def f(n: Opt<Int>): Int { 1 } })",
+          DiagnosticCode::UnknownName);
+  rejects(R"(agent A { def f(n: Option<Int>): Int { 1 } })",
+          DiagnosticCode::UnknownName);
 }
 
-TEST(VagentCheckerTest, SafeNavigationAndNullCoalescing) {
+TEST(VagentCheckerTest, EmptyPlacesReadThroughAlternation) {
+  // Reading a field of an empty place fails, and '|' supplies the fallback
+  // that '?.' and '??' used to.
   const auto valid = diagnostics(R"(
     record Item { id: Int, label: Str }
     agent A {
-      def f(optItem: Opt<Item>): Opt<Int> {
-        let idOpt: Opt<Int> := optItem?.id
-        idOpt
-      }
-      def g(optNum: Opt<Int>): Int {
-        let num: Int := optNum ?? 42
-        num
-      }
+      var current: Item := none
+      def f(): Int { current.id | 42 }
     }
   )");
   EXPECT_TRUE(valid.empty()) << describe(valid);
 
-  // Coalescing type mismatch
   rejects(
       R"(
+    record Item { id: Int, label: Str }
     agent A {
-      def f(optNum: Opt<Int>): Int {
-        optNum ?? "fallback"
-      }
+      var current: Item := none
+      def f(): Int { current.id | "fallback" }
     }
   )",
       DiagnosticCode::TypeMismatch);
@@ -1653,10 +1608,10 @@ TEST(VagentCheckerTest, MapTypeSynthesisMethodsAndSubscript) {
       def test_map(): Int {
         let m: Map<Str, Int> := Map { "alpha": 1, "beta": 2 }
         let empty: Map<Str, Int> := Map {}
-        let optVal: Opt<Int> := m["alpha"]
-        let got: Opt<Int> := m.get("beta")
-        let has: Bool := m.contains("alpha")
-        let has2: Bool := m.has("beta")
+        let val: Int := m["alpha"]
+        let got: Int := m.get("beta")
+        let has: () := m.contains("alpha")
+        let has2: () := m.has("beta")
         let keys: List<Str> := m.keys()
         let count: Int := m.len()
         var mutableMap: Map<Str, Int> := Map {}
@@ -1718,22 +1673,22 @@ TEST(VagentCheckerTest, MapTypeSynthesisMethodsAndSubscript) {
 TEST(VagentCheckerTest, MicroVersionTypeCheckingAndIsolation) {
   const auto valid = diagnostics(R"(
     agent A {
-      def test_mv(): Bool {
+      def test_mv(): MicroVersion {
         let v1: MicroVersion := @HEAD
         let v2: MicroVersion := @2a4
-        let eq: Bool := v1 == v2
-        let ne: Bool := v1 != v2
-        let lt: Bool := v1 < v2
-        let lte: Bool := v1 <= v2
-        let gt: Bool := v1 > v2
-        let gte: Bool := v1 >= v2
+        let eq: MicroVersion := v1 == v2
+        let ne: MicroVersion := v1 != v2
+        let lt: MicroVersion := v1 < v2
+        let lte: MicroVersion := v1 <= v2
+        let gt: MicroVersion := v1 > v2
+        let gte: MicroVersion := v1 >= v2
         eq
       }
-      def test_hypertime(v: MicroVersion): Bool {
+      def test_hypertime(v: MicroVersion): Int {
         let p: MicroVersion := parent(v)
-        let anc: Bool := is_ancestor_of(p, v)
+        let anc: () := is_ancestor_of(p, v)
         let d: Int := depth(v)
-        anc
+        d
       }
     }
   )");
@@ -1763,7 +1718,7 @@ TEST(VagentCheckerTest, MicroVersionTypeCheckingAndIsolation) {
   rejects(
       R"(
     agent A {
-      def f(): Bool {
+      def f(): Str {
         @HEAD == "HEAD"
       }
     }
@@ -1772,38 +1727,25 @@ TEST(VagentCheckerTest, MicroVersionTypeCheckingAndIsolation) {
 }
 
 TEST(VagentCheckerTest, PatternMatchingAndExhaustiveness) {
-  // Exhaustive bool match
-  const auto validBool = diagnostics(R"(
-    agent A {
-      def f(b: Bool): Int {
-        match b with {
-          true => { 1 }
-          false => { 0 }
-        }
-      }
-    }
-  )");
-  EXPECT_TRUE(validBool.empty()) << describe(validBool);
-
-  // Non-exhaustive bool match
+  // A literal match needs a wildcard to be exhaustive
   rejects(
       R"(
     agent A {
-      def f(b: Bool): Int {
-        match b with {
-          true => { 1 }
+      def f(n: Int): Int {
+        match n with {
+          0 => { 1 }
+          1 => { 0 }
         }
       }
     }
   )",
       DiagnosticCode::TypeMismatch);
 
-  // Wildcard makes bool match exhaustive
   const auto validWildcard = diagnostics(R"(
     agent A {
-      def f(b: Bool): Int {
-        match b with {
-          true => { 1 }
+      def f(n: Int): Int {
+        match n with {
+          0 => { 1 }
           _ => { 0 }
         }
       }
@@ -1811,26 +1753,14 @@ TEST(VagentCheckerTest, PatternMatchingAndExhaustiveness) {
   )");
   EXPECT_TRUE(validWildcard.empty()) << describe(validWildcard);
 
-  // Exhaustive Opt match
-  const auto validOpt = diagnostics(R"(
-    agent A {
-      def f(o: Opt<Int>): Int {
-        match o with {
-          Some(?x) => { x }
-          none => { 0 }
-        }
-      }
-    }
-  )");
-  EXPECT_TRUE(validOpt.empty()) << describe(validOpt);
-
-  // Non-exhaustive Opt match
+  // A value is never empty, so 'none' is no pattern
   rejects(
       R"(
     agent A {
-      def f(o: Opt<Int>): Int {
-        match o with {
-          Some(?x) => { x }
+      def f(n: Int): Int {
+        match n with {
+          none => { 0 }
+          _ => { 1 }
         }
       }
     }
@@ -1865,9 +1795,9 @@ TEST(VagentCheckerTest, PatternMatchingAndExhaustiveness) {
   // Let refutable pattern with diverging else
   const auto validLet = diagnostics(R"(
     agent A {
-      def f(o: Opt<Int>): Int {
-        let Some(?x) := o else { return 0 }
-        x
+      def f(p: (Int, Str)): Str {
+        let (1, ?s) := p else { return "" }
+        s
       }
     }
   )");
@@ -1877,9 +1807,9 @@ TEST(VagentCheckerTest, PatternMatchingAndExhaustiveness) {
   rejects(
       R"(
     agent A {
-      def f(o: Opt<Int>): Int {
-        let Some(?x) := o
-        x
+      def f(p: (Int, Str)): Str {
+        let (1, ?s) := p
+        s
       }
     }
   )",
@@ -1889,9 +1819,9 @@ TEST(VagentCheckerTest, PatternMatchingAndExhaustiveness) {
   rejects(
       R"(
     agent A {
-      def f(o: Opt<Int>): Int {
-        let Some(?x) := o else { let y := 1 }
-        x
+      def f(p: (Int, Str)): Str {
+        let (1, ?s) := p else { let y := 1 }
+        s
       }
     }
   )",

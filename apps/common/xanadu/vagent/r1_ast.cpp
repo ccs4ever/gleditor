@@ -85,9 +85,6 @@ marshalAstToR1(zigzag::ArenaManifold &arena, zigzag::vortex::VortexCore &core,
   case ExprKind::Float:
     kindTag = "lit.float";
     break;
-  case ExprKind::Boolean:
-    kindTag = "lit.bool";
-    break;
   case ExprKind::String:
     kindTag = "lit.str";
     break;
@@ -225,12 +222,6 @@ marshalAstToR1(zigzag::ArenaManifold &arena, zigzag::vortex::VortexCore &core,
   case ExprKind::MatchArm:
     kindTag = "match.arm";
     break;
-  case ExprKind::SafeNav:
-    kindTag = "safenav";
-    break;
-  case ExprKind::Coalesce:
-    kindTag = "coalesce";
-    break;
   case ExprKind::Map:
     kindTag = "map";
     break;
@@ -334,8 +325,6 @@ unmarshalR1ToAst(const zigzag::ArenaManifold &arena,
     kind = ExprKind::Integer;
   } else if (kindTag == "lit.float") {
     kind = ExprKind::Float;
-  } else if (kindTag == "lit.bool") {
-    kind = ExprKind::Boolean;
   } else if (kindTag == "lit.str") {
     kind = ExprKind::String;
   } else if (kindTag == "lit.unit") {
@@ -428,10 +417,6 @@ unmarshalR1ToAst(const zigzag::ArenaManifold &arena,
     kind = ExprKind::Match;
   } else if (kindTag == "match.arm") {
     kind = ExprKind::MatchArm;
-  } else if (kindTag == "safenav") {
-    kind = ExprKind::SafeNav;
-  } else if (kindTag == "coalesce") {
-    kind = ExprKind::Coalesce;
   } else if (kindTag == "map") {
     kind = ExprKind::Map;
   } else if (kindTag == "tuple") {

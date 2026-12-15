@@ -2,6 +2,7 @@
 
 #include <format>
 #include <map>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -110,7 +111,13 @@ InlangEmitResult runInlangEmitter(zigzag::ArenaManifold &arena,
     }
   }
 
-  // 2. Emit body DAG
+  // 2. Emit body DAG. Truth is success: a comparison that does not hold
+  // branches straight to the closing Return, past the epilogue that sets
+  // `produced`, so the fragment fails instead of yielding a false value. The
+  // Return opcode is minted now and joins the chain after the epilogue.
+  const auto returnOp =
+      s.track(vm.mintOpcode(zigzag::vortex::OpcodeKind::Return));
+  std::string emitError;
   const auto emitNode = [&](auto &self, CellRef node) -> CellRef {
     if (!arena.contains(node)) return noCell;
     const auto kind = arena.textOf(node);
@@ -127,9 +134,6 @@ InlangEmitResult runInlangEmitter(zigzag::ArenaManifold &arena,
       }
       return s.track(arena.makeScalarCell(v));
     }
-    if (kind == "lit.bool") {
-      return s.track(arena.makeScalarCell(tag == "true"));
-    }
     if (kind == "lit.str") {
       return s.track(arena.makeCell(tag));
     }
@@ -144,16 +148,18 @@ InlangEmitResult runInlangEmitter(zigzag::ArenaManifold &arena,
       const auto inSlot = self(self, *operand);
       if (inSlot == noCell) return noCell;
 
-      const auto outSlot = s.track(arena.makeCell());
-      if (tag == "-") {
-        const auto op = s.mintOp(zigzag::vortex::OpcodeKind::Neg);
-        s.bindIn(op, inSlot);
-        s.bindOut(op, outSlot);
-      } else {
-        const auto op = s.mintOp(zigzag::vortex::OpcodeKind::Not);
-        s.bindIn(op, inSlot);
-        s.bindOut(op, outSlot);
+      if (tag != "-") {
+        // `not` and `!` need a choice point; this straight-line emitter has
+        // none yet.
+        emitError = std::format("'{}' is not lowered by the in-language "
+                                "emitter yet",
+                                tag);
+        return noCell;
       }
+      const auto outSlot = s.track(arena.makeCell());
+      const auto op      = s.mintOp(zigzag::vortex::OpcodeKind::Neg);
+      s.bindIn(op, inSlot);
+      s.bindOut(op, outSlot);
       return outSlot;
     }
     if (kind == "binary") {
@@ -162,9 +168,50 @@ InlangEmitResult runInlangEmitter(zigzag::ArenaManifold &arena,
       const auto right = arena.linked(*left, dims.step, Posward);
       if (!right) return noCell;
 
+      if (tag == "|") {
+        emitError = "alternation '|' is not lowered by the in-language "
+                    "emitter yet";
+        return noCell;
+      }
+
       const auto leftSlot  = self(self, *left);
       const auto rightSlot = self(self, *right);
       if (leftSlot == noCell || rightSlot == noCell) return noCell;
+
+      // `a & b`: both must succeed, and the conjunction yields b.
+      if (tag == "&") return rightSlot;
+
+      const auto comparisonKind =
+          [&]() -> std::optional<zigzag::vortex::OpcodeKind> {
+        using zigzag::vortex::OpcodeKind;
+        if (tag == "==") return OpcodeKind::Eq;
+        if (tag == "!=") return OpcodeKind::Neq;
+        if (tag == "<") return OpcodeKind::Lt;
+        if (tag == "<=") return OpcodeKind::Lte;
+        if (tag == ">") return OpcodeKind::Gt;
+        if (tag == ">=") return OpcodeKind::Gte;
+        return std::nullopt;
+      }();
+      if (comparisonKind) {
+        // A comparison that holds succeeds with its right operand.
+        const auto holds = s.track(arena.makeCell());
+        const auto test  = s.mintOp(*comparisonKind);
+        s.bindIn(test, leftSlot);
+        s.bindIn(test, rightSlot);
+        s.bindOut(test, holds);
+        // When it does not hold, branch straight to Return with nothing
+        // produced: the fragment fails.
+        const auto failed = s.track(arena.makeCell());
+        const auto negate = s.mintOp(zigzag::vortex::OpcodeKind::Not);
+        s.bindIn(negate, holds);
+        s.bindOut(negate, failed);
+        const auto exit =
+            s.track(arena.makeScalarCell(static_cast<std::int64_t>(returnOp)));
+        const auto gate = s.mintOp(zigzag::vortex::OpcodeKind::Branch);
+        s.bindIn(gate, failed);
+        s.bindIn(gate, exit);
+        return rightSlot;
+      }
 
       const auto outSlot                = s.track(arena.makeCell());
       zigzag::vortex::OpcodeKind opKind = zigzag::vortex::OpcodeKind::Add;
@@ -178,22 +225,12 @@ InlangEmitResult runInlangEmitter(zigzag::ArenaManifold &arena,
         opKind = zigzag::vortex::OpcodeKind::Div;
       else if (tag == "%")
         opKind = zigzag::vortex::OpcodeKind::Mod;
-      else if (tag == "==")
-        opKind = zigzag::vortex::OpcodeKind::Eq;
-      else if (tag == "!=")
-        opKind = zigzag::vortex::OpcodeKind::Neq;
-      else if (tag == "<")
-        opKind = zigzag::vortex::OpcodeKind::Lt;
-      else if (tag == "<=")
-        opKind = zigzag::vortex::OpcodeKind::Lte;
-      else if (tag == ">")
-        opKind = zigzag::vortex::OpcodeKind::Gt;
-      else if (tag == ">=")
-        opKind = zigzag::vortex::OpcodeKind::Gte;
-      else if (tag == "&" || tag == "&&")
-        opKind = zigzag::vortex::OpcodeKind::And;
-      else if (tag == "|" || tag == "||")
-        opKind = zigzag::vortex::OpcodeKind::Or;
+      else {
+        emitError = std::format("binary '{}' is not lowered by the "
+                                "in-language emitter",
+                                tag);
+        return noCell;
+      }
 
       const auto op = s.mintOp(opKind);
       s.bindIn(op, leftSlot);
@@ -206,7 +243,7 @@ InlangEmitResult runInlangEmitter(zigzag::ArenaManifold &arena,
 
   const auto resultSlot = emitNode(emitNode, r1Root);
   if (resultSlot == noCell) {
-    result.error = "failed to emit body DAG";
+    result.error = emitError.empty() ? "failed to emit body DAG" : emitError;
     return result;
   }
 
@@ -224,7 +261,9 @@ InlangEmitResult runInlangEmitter(zigzag::ArenaManifold &arena,
   s.bindIn(setProd, trueVal);
   s.bindOut(setProd, tmpSuccess);
 
-  std::ignore = s.mintOp(zigzag::vortex::OpcodeKind::Return);
+  zigzag::expectWritten(
+      arena.link(s.opChain.back(), dims.spin, Posward, returnOp));
+  s.opChain.push_back(returnOp);
 
   // 4. Build spec cell
   const auto spec   = arena.makeCell(label);

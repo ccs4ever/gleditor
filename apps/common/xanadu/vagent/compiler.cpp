@@ -683,7 +683,7 @@ private:
     }
     case ExprKind::Match: {
       // Scalar `match`: literal, wildcard and `?name` patterns over an
-      // Int/Float/Str/Bool scrutinee. Lowered to an Eq/Branch decision
+      // Int/Float/Str scrutinee. Lowered to an Eq/Branch decision
       // chain — no Choice or Fail is minted for pattern tests, so an
       // arm's side effects cannot be undone by a later rollback.
       if (expression.children.size() < 2)
@@ -694,7 +694,7 @@ private:
       if (subject == Scalar::Bottom || subject == Scalar::Unit ||
           subject == Scalar::Cell || subject == Scalar::CellList)
         refuse(expression, DiagnosticCode::InvalidDeclaration,
-               "match lowering supports Int, Float, Str and Bool scrutinees");
+               "match lowering supports Int, Float and Str scrutinees");
       Scalar result  = Scalar::Bottom;
       bool sawResult = false;
       for (std::size_t i = 1; i < expression.children.size(); ++i) {
@@ -716,8 +716,7 @@ private:
         }
         case ExprKind::Integer:
         case ExprKind::Float:
-        case ExprKind::String:
-        case ExprKind::Boolean: {
+        case ExprKind::String: {
           const auto patternType = preflight(pattern, false, depth + 1, true);
           requireSame(pattern, subject, patternType);
           break;
@@ -735,13 +734,16 @@ private:
                    "a match guard must be an explicit comparison");
           // The guard is a pure test: the Binary arm's own preflight would
           // refuse its metadata-free node only through its children, so the
-          // operands are checked directly and the node typed as Bool.
+          // operands are checked directly and the node typed as a
+          // comparison is: its right operand's type.
           const auto left =
               preflight(*guard.children[0], false, depth + 1, true);
           const auto right =
               preflight(*guard.children[1], false, depth + 1, true);
           requireSame(guard, left, right);
-          types_[&guard] = Scalar::Bool;
+          types_[&guard] = left == Scalar::Bottom || right == Scalar::Bottom
+                               ? Scalar::Bottom
+                               : right;
         }
         const auto bodyType =
             preflight(*arm.children[1], bounded, depth + 1, pure, false, use);
@@ -1853,8 +1855,7 @@ private:
           entry = copy(resolved(pattern), subject, entry);
         if (pattern.kind == ExprKind::Integer ||
             pattern.kind == ExprKind::Float ||
-            pattern.kind == ExprKind::String ||
-            pattern.kind == ExprKind::Boolean) {
+            pattern.kind == ExprKind::String) {
           const auto matches = temporary();
           entry = arithmetic(OpcodeKind::Eq, subject,
                              literalCell(literals_.at(&pattern)), matches,

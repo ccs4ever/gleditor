@@ -325,14 +325,14 @@ std::expected<Token, Diagnostic> Lexer::punctuation() {
   case '%':
     return token(TokenKind::Percent, start);
   case '?':
-    if (peek() == '?') {
-      advance();
-      return token(TokenKind::DoubleQuestion, start);
-    }
-    if (peek() == '.') {
-      advance();
-      return token(TokenKind::QuestionDot, start);
-    }
+    if (peek() == '?')
+      return std::unexpected(error(
+          "a fallback is spelled '|': 'a | b' tries b when a fails", start));
+    if (peek() == '.')
+      return std::unexpected(error(
+          "use '.': reading a field of an empty place fails, so there is no "
+          "'?.'",
+          start));
     if (identifierStart(peek())) {
       while (identifierPart(peek())) advance();
       Token tok       = token(TokenKind::LogicVariable, start);

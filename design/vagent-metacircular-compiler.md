@@ -279,13 +279,13 @@ Options for the registration gap:
   program. Splitting the acts also leaves the ordering trap ("a `reify` between them forfeits
   kind-registration") as a protocol no type can express. So:
 
-  `register(h: Cell): Opt<Code<Cell>>` — one `MetaRuntime` verb (beside `registerHead`, where
+  `register(h: Cell): Code<Cell>` — one `MetaRuntime` verb (beside `registerHead`, where
   `+d.entry`/`d.code` knowledge lives) that atomically: enumerates the op set, `validate`s,
   kind-registers the enumeration, appends the head to the kind-registered-heads carrier (the durable
   write — drain-time for deferred requests, and the pending marker carries the head *cell*, not a
   label, since the enumeration is re-derived), files the head on `d.code`, and returns the handle
   `code_named` vends — the returned `Code<Cell>` is provably the live one (`reify` twins never carry
-  it). The batch form is a **distinct name** — `register_all(hs: [Cell]): Opt<[Code<Cell>]>` — since
+  it). The batch form is a **distinct name** — `register_all(hs: [Cell]): [Code<Cell>]` — since
   verb signatures resolve name-keyed with no overloading and no union types
   (`checker.cpp:966-1020`); the alternatives are a checker special arm (the `run`/`reify` `metaForm`
   precedent, `checker.cpp:1255-1264`) or an `any` param that silently gives up the compile-time
@@ -299,11 +299,11 @@ Options for the registration gap:
   cause rides a `fault:<label>` `d.vars` record on the agent cell — the `dropPatch` tombstone
   convention verbatim — since the host-step channel drops text and program-observable causes are a
   fixed vocabulary (`executor.cpp:2751`). Refusal splits by phase under universal deferral: the
-  synchronous `Opt`-empty can only fire on request-time-checkable bits (`!isOpCell(head)`, missing
+  synchronous failure can only fire on request-time-checkable bits (`!isOpCell(head)`, missing
   label, the `vagent.max_pending_registers` queue cap); every shape/callee failure discovered at
-  drain is a tombstone, not a refusal. One idiom consequence: `run(register(h))` is a compile-time
-  type error — the operand is `Opt<…>`, and `Opt` unwraps only on a bound read
-  (bound-name/field/index, `checker.cpp:96-100`); the idiom is bind-then-run, *next turn*.
+  drain is a tombstone, not a refusal. One idiom consequence: `register(h)` fails when the request is
+  refused, so the idiom is bind-then-run, *next turn* (4.1 removed `Opt`; there is nothing to
+  unwrap).
 
   `Code<Cell>` does not reach every install verb: `compatible` is **invariant** in `T` — the
   bare-`Code` wildcard arm fires only on unparameterized expected types (`checker.cpp:665-674`), and
@@ -311,7 +311,7 @@ Options for the registration gap:
   `register`/`code_named`/`body_of`-vended handle type-refuses `graft_body`/`learn_body` and the
   `body` slots of plans/handlers — `graft_where`/`graft_method`/`learn_method` and `test` slots
   (bare `Code`) still take it. The fix is parent §11.1's descriptor-checked-upgrade pattern extended
-  one step: `as_body(c: Code<Cell>): Opt<Code<()>>` (pure) — a descriptor-internal check (descriptor
+  one step: `as_body(c: Code<Cell>): Code<()>` (pure) — a descriptor-internal check (descriptor
   records present, `resultType == "()"`, the arity record consistent with the param chain — the
   `meta.cpp:730-732` refusal class); the clause-formal compare can't run here (no clause argument)
   and stays where `matchAttach`/`graft_plan` re-verify it at install (`meta.cpp:1912-1994`), so the
@@ -369,7 +369,7 @@ Options for the registration gap:
   `fault:<label>` on failure (the `genesis.cpp:219-228` `dropPatch` precedent — `m0` is already
   discarded when it runs, so a broken graph is a recorded fault, not a rolled-back turn); `register`
   inside genesis (marks==0) applies synchronously — a third code path, how (d)-installed twins get
-  registered; and a observability is a *status* verb, not a Bool: `registration(h: Cell): Str`
+  registered; and a observability is a *status* verb, not a success test: `registration(h: Cell): Str`
   returns `absent`|`pending`|`committed` (pure, callable in conditions). `committed` is the durable
   fact — carrier-listed **or program-image registered** (`code"…"`/image heads are registered by
   `registerProgramImage`'s `ops` enumeration, a space fact the verb reads, not the map; an
@@ -378,7 +378,7 @@ Options for the registration gap:
   post-fold, pre-(b½)-rebind, the carrier is durable but the per-context index is unbuilt — plus
   session-minted map entries with no space backing (`fail_step`, `mesh_evaluator.cpp:667`), which
   report `absent`; in the pending window map and carrier agree (both absent — `pending` is the third
-  state precisely because a Bool couldn't express it). The durable half needs no verb at all — the
+  state precisely because success or failure couldn't express it). The durable half needs no verb at all — the
   carrier rank is `Linked`-walkable. At drain, E1-iv's callee check consults **pending ∪ committed
   within the same drain unit**, and the drain is two-pass with **per-head isolation**:
   enumerate+validate every pending request against committed ∪ *same-unit heads that themselves
@@ -467,7 +467,7 @@ are spawn/resume/spark latency, stated honestly.
 **The bootstrap pair's surface and cost.** `writer(target, intSource)` and
 `linker(from, dim, dir, to)` are image-side-minted at genesis carrying full head+descriptor
 apparatus. Signatures: `dim` must be the dim *cell* (an int64 position through `run`'s marshaling),
-not a name — `dim_named(name: Str): Opt<Cell>` (pure) is needed for programs to obtain one; `dir` is
+not a name — `dim_named(name: Str): Cell` (pure) is needed for programs to obtain one; `dir` is
 Int-sign. Failure asymmetry: `writer`'s `Value` op on a registered target is a hard
 `kindImmutabilityFault` (`ActorDown`); `linker` fails soft (`noCell`). Their labels mint under a
 reserved prefix `code_named` cannot vend (`patch:`/`reify:`/`unlearn:` precedent) — filed as
@@ -549,8 +549,8 @@ The R1 cells-AST is stage 5's input; R2 is stage 4's builder.
   section names.
 - **P4 — `register` verb + pending-drain machinery** (`meta.cpp`, `executor.cpp`, `decls.cpp`,
   `checker.cpp`): emit arm + `runHostStep` dispatch, trailed pending markers, enumerated two-pass
-  drain sites, `fault:<label>` `d.vars` tombstones, atomic `Opt<Code<Cell>>` return via
-  `registerHead`, the `registration` status verb (pure), `dim_named(name: Str): Opt<Cell>`,
+  drain sites, `fault:<label>` `d.vars` tombstones, atomic `Code<Cell>` return via
+  `registerHead`, the `registration` status verb (pure), `dim_named(name: Str): Cell`,
   `as_body` descriptor-checked narrow, reserved-name arms in the checker for all four new verbs.
 - **P5 — `+d.lineage` edge at `reify`** (`meta.cpp`): twin → source link for provenance-by-link,
   `d.lineage` filed on `d.dims`; `-d.lineage` enumerates all-time twins — dead copies keep edges

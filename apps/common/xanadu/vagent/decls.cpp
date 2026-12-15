@@ -551,8 +551,7 @@ struct Lowerer {
                          dims().step, DimVector::POS, listCell));
         } else if (child.kind == ExprKind::String ||
                    child.kind == ExprKind::Integer ||
-                   child.kind == ExprKind::Float ||
-                   child.kind == ExprKind::Boolean) {
+                   child.kind == ExprKind::Float) {
           auto marshaled = marshalArg(child);
           if (marshaled) {
             zigzag::expectWritten(
@@ -1242,8 +1241,7 @@ struct Lowerer {
           break;
         case ExprKind::Integer:
         case ExprKind::Float:
-        case ExprKind::String:
-        case ExprKind::Boolean: {
+        case ExprKind::String: {
           auto test     = std::make_unique<Expr>();
           test->kind    = ExprKind::Binary;
           test->text    = "==";

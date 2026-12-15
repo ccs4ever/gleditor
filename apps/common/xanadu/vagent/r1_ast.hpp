@@ -13,7 +13,6 @@ namespace xanadu::vagent {
 inline constexpr std::string_view kR1AstKinds[] = {
     "lit.int",
     "lit.float",
-    "lit.bool",
     "lit.str",
     "lit.unit",
     "ident",

@@ -106,8 +106,6 @@ enum class ExprKind : std::uint8_t {
   Static,
   Match,
   MatchArm,
-  SafeNav,
-  Coalesce,
   Map,
   Tuple,
   TuplePattern,

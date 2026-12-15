@@ -74,7 +74,7 @@ agent AstEmitter {
     else if name == "#FIELDSET" then 83
     else if name == "#RUNCALL" then 84
     else if name == "#RUNRESUME" then 85
-    else 0
+    else fail
   }
 
   def opcode_name(kind: Int): Str {
@@ -135,7 +135,7 @@ agent AstEmitter {
     else if kind == 83 then "#FIELDSET"
     else if kind == 84 then "#RUNCALL"
     else if kind == 85 then "#RUNRESUME"
-    else "#ADD"
+    else fail
   }
 
   def emit_binary_opcode(tag: Str): Str {
@@ -154,7 +154,7 @@ agent AstEmitter {
     else if tag == "|" then "#OR"
     else if tag == "&&" then "#AND"
     else if tag == "||" then "#OR"
-    else "#ADD"
+    else fail
   }
 
   def emit_unary_opcode(tag: Str): Str {
@@ -162,17 +162,9 @@ agent AstEmitter {
     else "#NOT"
   }
 
-  def is_jump_opcode(kind: Int): Bool {
-    if kind == 22 then true
-    else if kind == 23 then true
-    else false
-  }
+  def is_jump_opcode(kind: Int) { kind == (22 | 23) }
 
-  def is_terminal_opcode(kind: Int): Bool {
-    if kind == 25 then true
-    else if kind == 26 then true
-    else false
-  }
+  def is_terminal_opcode(kind: Int) { kind == (25 | 26) }
 
   // -------------------------------------------------------------------------
   // Slot / Register Allocation
@@ -233,7 +225,7 @@ agent AstEmitter {
     emit_instruction(50, 0) // 50 = #CUT
   }
 
-  def emit_epilogue_and_return(result_slot: Int, produced_flag: Bool): Int {
+  def emit_epilogue_and_return(result_slot: Int): Int {
     let prod_slot := alloc_slot()
     emit_instruction(19, prod_slot) // 19 = #VALUE sets produced
     emit_instruction(25, result_slot) // 25 = #RETURN
@@ -258,7 +250,7 @@ agent AstEmitter {
     emit_instruction(54, val_slot) // 54 = #FIELDSET
   }
 
-  def build_spec(spec: Cell): Opt<Cell> {
+  def build_spec(spec: Cell): Cell {
     build_fragment(spec)
   }
 }

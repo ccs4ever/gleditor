@@ -186,7 +186,7 @@ public:
   // phase-2 named refusals they were.
   //
   // Run entry on the owner's existing cursor. Only after normal Halt may the
-  // caller inspect produced (Bool); result is meaningful only when it is true.
+  // caller inspect produced; result is meaningful only when it is set.
   // The graph bounds the first result and preserves the caller's choice depth.
   // A core numeric contract fault must be backtracked/resumed by the adapter,
   // as specified in §4.2; run failure is not a completed statement result.

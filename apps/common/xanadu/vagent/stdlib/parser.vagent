@@ -15,20 +15,11 @@ agent AstParser {
   // Lexical & Character Scanners (using std:goal VIcon Scanning)
   // -------------------------------------------------------------------------
 
-  def is_space(c: Str): Bool {
-    let res := c ? any(" \t\n\u{0d}")
-    if res > 0 then true else false
-  }
+  def is_space(c: Str) { c ? any(" \t\n\u{0d}") }
 
-  def is_digit(c: Str): Bool {
-    let res := c ? any("0123456789")
-    if res > 0 then true else false
-  }
+  def is_digit(c: Str) { c ? any("0123456789") }
 
-  def is_alpha(c: Str): Bool {
-    let res := c ? any("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ_")
-    if res > 0 then true else false
-  }
+  def is_alpha(c: Str) { c ? any("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ_") }
 
   def scan_whitespace(src: Str): Str {
     src ? (tab(many(" \t\n\u{0d}")) | "")
@@ -54,33 +45,12 @@ agent AstParser {
   // Keyword & Token Recognition
   // -------------------------------------------------------------------------
 
-  def is_decl_keyword(kw: Str): Bool {
-    if kw == "agent" then true
-    else if kw == "event" then true
-    else if kw == "goal" then true
-    else if kw == "plan" then true
-    else if kw == "belief" then true
-    else if kw == "def" then true
-    else if kw == "on" then true
-    else if kw == "module" then true
-    else if kw == "import" then true
-    else if kw == "behavior" then true
-    else if kw == "skill" then true
-    else false
+  def is_decl_keyword(kw: Str) {
+    kw == ("agent" | "event" | "goal" | "plan" | "belief" | "def" | "on" | "module" | "import" | "behavior" | "skill")
   }
 
-  def is_stmt_keyword(kw: Str): Bool {
-    if kw == "let" then true
-    else if kw == "var" then true
-    else if kw == "emit" then true
-    else if kw == "tell" then true
-    else if kw == "untell" then true
-    else if kw == "adopt" then true
-    else if kw == "spawn" then true
-    else if kw == "await" then true
-    else if kw == "return" then true
-    else if kw == "fail" then true
-    else false
+  def is_stmt_keyword(kw: Str) {
+    kw == ("let" | "var" | "emit" | "tell" | "untell" | "adopt" | "spawn" | "await" | "return" | "fail")
   }
 
   // -------------------------------------------------------------------------
@@ -103,19 +73,12 @@ agent AstParser {
     else if op == "/" then 7
     else if op == "%" then 7
     else if op == "?" then 8
-    else 0
+    else fail
   }
 
-  def is_binary_operator(op: Str): Bool {
-    operator_precedence(op) > 0
-  }
+  def is_binary_operator(op: Str) { operator_precedence(op) }
 
-  def is_unary_operator(op: Str): Bool {
-    if op == "-" then true
-    else if op == "!" then true
-    else if op == "not" then true
-    else false
-  }
+  def is_unary_operator(op: Str) { op == ("-" | "!" | "not") }
 
   // -------------------------------------------------------------------------
   // Grammar Classification Helpers

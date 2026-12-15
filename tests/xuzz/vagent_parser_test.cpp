@@ -930,7 +930,7 @@ TEST(VAgentAstCloneTest, CloneDeclCopiesNestedMembersClausesAndFlags) {
   PlanArm arm;
   arm.loc     = SourceLocation{12, 5, 150};
   arm.pattern = makeExpr(ExprKind::WildcardPattern);
-  arm.guard   = makeExpr(ExprKind::Boolean, "true");
+  arm.guard   = makeExpr(ExprKind::Unit);
   arm.body    = makeExpr(ExprKind::Block);
   original.planArms.push_back(std::move(arm));
   Decl member;
@@ -1130,7 +1130,7 @@ TEST(VAgentParserTest, MapLiteralsAndMapTypes) {
   EXPECT_EQ(rec.parameters[0].type.arguments[1].name, "Int");
 }
 
-TEST(VAgentParserTest, MicroVersionLiteralsAndSafeNavigationAndCoalescing) {
+TEST(VAgentParserTest, MicroVersionLiteralsAndScanExpressions) {
   auto mvHead = Parser("@HEAD").parseExpression();
   ASSERT_TRUE(mvHead);
   EXPECT_EQ((*mvHead)->kind, ExprKind::MicroVersionLiteral);
@@ -1141,27 +1141,11 @@ TEST(VAgentParserTest, MicroVersionLiteralsAndSafeNavigationAndCoalescing) {
   EXPECT_EQ((*mvId)->kind, ExprKind::MicroVersionLiteral);
   EXPECT_EQ((*mvId)->text, "2a4");
 
-  auto safeNav = Parser("target?.state?.name").parseExpression();
-  ASSERT_TRUE(safeNav);
-  EXPECT_EQ((*safeNav)->kind, ExprKind::SafeNav);
-  EXPECT_EQ((*safeNav)->text, "name");
-  ASSERT_EQ((*safeNav)->children.size(), 1U);
-  EXPECT_EQ((*safeNav)->children[0]->kind, ExprKind::SafeNav);
-  EXPECT_EQ((*safeNav)->children[0]->text, "state");
-
-  auto coalesce = Parser("opt ?? fallback").parseExpression();
-  ASSERT_TRUE(coalesce);
-  EXPECT_EQ((*coalesce)->kind, ExprKind::Coalesce);
-  ASSERT_EQ((*coalesce)->children.size(), 2U);
-  EXPECT_EQ((*coalesce)->children[0]->kind, ExprKind::Identifier);
-  EXPECT_EQ((*coalesce)->children[1]->kind, ExprKind::Identifier);
-
-  auto unwrap = Parser("opt?").parseExpression();
-  ASSERT_TRUE(unwrap);
-  EXPECT_EQ((*unwrap)->kind, ExprKind::Unary);
-  EXPECT_EQ((*unwrap)->text, "?");
-  ASSERT_EQ((*unwrap)->children.size(), 1U);
-  EXPECT_EQ((*unwrap)->children[0]->kind, ExprKind::Identifier);
+  // There is no empty value to navigate or coalesce: '?.', '??' and a postfix
+  // '?' unwrap are not part of the language.
+  EXPECT_FALSE(Parser("target?.state?.name").parseExpression());
+  EXPECT_FALSE(Parser("opt ?? fallback").parseExpression());
+  EXPECT_FALSE(Parser("opt?").parseExpression());
 
   auto scanExpr = Parser("scan text with { tab(1) }").parseExpression();
   ASSERT_TRUE(scanExpr);

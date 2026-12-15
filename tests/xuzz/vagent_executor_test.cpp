@@ -4224,7 +4224,7 @@ TEST(VagentExecutorTest, StdMetaHostVerbsExecuteAndDrainPendingRegisters) {
                              "event Probe { h: Cell }\n"
                              "agent A {\n"
                              "  var reg_turn: Str := \"\"\n"
-                             "  var valid_turn: Bool := false\n"
+                             "  var valid_turn: () := none\n"
                              "  on Probe as ev {\n"
                              "    let d := dim_named(\"d.step\")\n"
                              "    valid_turn := validate(ev.h)\n"
@@ -4319,8 +4319,8 @@ TEST(VagentExecutorTest, StdMetaGraftAndLearnWhereExecuteInTurn) {
                              "    let b := as_body(code\"()\")\n"
                              "    let ac := agent_cell()\n"
                              "    let v := var_of(ac, \"$turn\")\n"
-                             "    graft_where(p, code\"true\")\n"
-                             "    learn_where(p, code\"true\")\n"
+                             "    graft_where(p, code\"()\")\n"
+                             "    learn_where(p, code\"()\")\n"
                              "  }\n"
                              "}");
   ASSERT_TRUE(image);

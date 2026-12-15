@@ -127,13 +127,6 @@ runInlangChecker(zigzag::ArenaManifold &arena, zigzag::vortex::VortexCore &core,
       setType("Float");
       return "Float";
     }
-    if (kind == "lit.bool") {
-      // In condition position, bare bool literal is barred per
-      // condition-position rules
-      if (inCond) return "";
-      setType("Bool");
-      return "Bool";
-    }
     if (kind == "lit.str") {
       if (inCond) return "";
       setType("Str");
@@ -150,10 +143,6 @@ runInlangChecker(zigzag::ArenaManifold &arena, zigzag::vortex::VortexCore &core,
       }
       auto it = env.find(tag);
       if (it != env.end()) {
-        if (inCond && it->second == "Bool") {
-          // bare boolean variable in condition position
-          return "";
-        }
         setType(it->second);
         return it->second;
       }
@@ -179,10 +168,17 @@ runInlangChecker(zigzag::ArenaManifold &arena, zigzag::vortex::VortexCore &core,
         setType(tArg);
         return tArg;
       }
-      if (tag == "not" || tag == "!") {
-        if (tArg != "Bool") return "";
-        setType("Bool");
-        return "Bool";
+      if (tag == "not") {
+        // `not e` succeeds with () when e fails; e's value is never read.
+        setType("()");
+        return "()";
+      }
+      if (tag == "!") {
+        // Generation: the characters of a string. A list's elements
+        // carry no element type in this checker's type names.
+        if (tArg != "Str" && tArg != "Cell") return "";
+        setType(tArg);
+        return tArg;
       }
       return "";
     }
@@ -205,16 +201,23 @@ runInlangChecker(zigzag::ArenaManifold &arena, zigzag::vortex::VortexCore &core,
         return resType;
       }
       if (isComparisonOp(tag)) {
+        // A comparison succeeds with its right operand or fails.
         if (tLeft != tRight && tLeft != "Cell" && tRight != "Cell") return "";
-        setType("Bool");
-        return "Bool";
+        const auto resType = (tRight != "Cell") ? tRight : tLeft;
+        setType(resType);
+        return resType;
       }
-      if (tag == "&" || tag == "|" || tag == "&&" || tag == "||") {
-        if ((tLeft != "Bool" && tLeft != "Cell") ||
-            (tRight != "Bool" && tRight != "Cell"))
-          return "";
-        setType("Bool");
-        return "Bool";
+      if (tag == "&") {
+        // Conjunction: the right operand's value once the left succeeds.
+        setType(tRight);
+        return tRight;
+      }
+      if (tag == "|") {
+        // Alternation: either operand's value, so both share a type.
+        if (tLeft != tRight && tLeft != "Cell" && tRight != "Cell") return "";
+        const auto resType = (tLeft != "Cell") ? tLeft : tRight;
+        setType(resType);
+        return resType;
       }
       return "";
     }
@@ -226,8 +229,9 @@ runInlangChecker(zigzag::ArenaManifold &arena, zigzag::vortex::VortexCore &core,
       const auto elseBranch = arena.linked(*thenBranch, dims.step, Posward);
       if (!elseBranch) return "";
 
+      // The condition is tested for success; its value is never read.
       const auto tCond = self(self, *cond, true);
-      if (tCond != "Bool") return "";
+      if (tCond.empty()) return "";
       const auto tThen = self(self, *thenBranch, false);
       const auto tElse = self(self, *elseBranch, false);
       if (tThen.empty() ||
@@ -276,12 +280,12 @@ runInlangChecker(zigzag::ArenaManifold &arena, zigzag::vortex::VortexCore &core,
           return "Code<Cell>";
         }
         if (calleeName == "join_batch") {
-          setType("Bool");
-          return "Bool";
+          setType("()");
+          return "()";
         }
         if (calleeName == "build_fragment") {
-          setType("Opt<Cell>");
-          return "Opt<Cell>";
+          setType("Cell");
+          return "Cell";
         }
       }
       if (calleeName == "str_len") {
@@ -296,13 +300,11 @@ runInlangChecker(zigzag::ArenaManifold &arena, zigzag::vortex::VortexCore &core,
         setType("Str");
         return "Str";
       }
-      if (calleeName == "byte_at") {
-        setType("Opt<Int>");
-        return "Opt<Int>";
-      }
-      if (calleeName == "str_to_int") {
-        setType("Opt<Int>");
-        return "Opt<Int>";
+      // These fail where there is no answer (an index out of range, text
+      // that is not a number) rather than produce an empty value.
+      if (calleeName == "byte_at" || calleeName == "str_to_int") {
+        setType("Int");
+        return "Int";
       }
       return "";
     }

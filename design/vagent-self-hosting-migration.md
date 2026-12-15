@@ -206,8 +206,8 @@ flowchart LR
   - Replaces `splice` AST nodes with macro arguments.
 - **Track 2.2: `stdlib/checker.vagent`**:
   - Port full type checking logic from `checker.cpp`:
-    - Primitive types: `Int`, `Float`, `Str`, `Bool`, `Cell`, `Unit`, `Bottom`.
-    - Compound types: `List<T>`, `Opt<T>`, `Record<...>`, `Code<T>`.
+    - Primitive types: `Int`, `Float`, `Str`, `Cell`, `Unit`, `Bottom`.
+    - Compound types: `List<T>`, `Record<...>`, `Code<T>`.
     - Subtyping rules: `compatible(actual, expected)`.
     - Bounded statement legality checks (disallowing uncaptured generators outside conditions).
     - Arity and type validation of builtin and member function calls.

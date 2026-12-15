@@ -1,5 +1,10 @@
 # VAgent Harmonization & Missing Features Implementation Plan
 
+> **Superseded in part (4.1).** `Bool`, `true`, `false`, `Opt<T>`, `Some(v)`, `opt?`, `opt!`, `?.`
+> and `??` have since been removed from VAgent: success and failure are the only truth, and a place
+> initialised to `none` may be empty. Read the Option and Boolean-tier material below as history;
+> see [the goal-directed truth plan](vagent-goal-directed-truth.md).
+
 **Companion Documents**:
 
 - `design/vagent-metacircular-missing-features.md` (Proposals P26–P30, P36–P38)

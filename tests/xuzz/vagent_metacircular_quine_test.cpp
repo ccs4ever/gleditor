@@ -221,7 +221,7 @@ TEST(VAgentMetacircularQuineTest, TwoGenerationMetacircularFixpointIsomorphic) {
   EXPECT_EQ(h.rt().registration(head3), "committed");
 }
 
-TEST(VAgentMetacircularQuineTest, BooleanLogicQuineFixpointIsomorphic) {
+TEST(VAgentMetacircularQuineTest, ConjunctionQuineFixpointIsomorphic) {
   QuineHarness h;
   auto &arena      = h.arena;
   const auto &dims = h.core.dims();
@@ -289,10 +289,21 @@ TEST(VAgentMetacircularQuineTest, BooleanLogicQuineFixpointIsomorphic) {
   auto out1 = h.rt().runFragment(head1, {std::int64_t{5}, std::int64_t{50}});
   auto out2 = h.rt().runFragment(head2, {std::int64_t{5}, std::int64_t{50}});
   auto out3 = h.rt().runFragment(head3, {std::int64_t{5}, std::int64_t{50}});
+  // Both comparisons hold, so the conjunction succeeds with b < 100's right
+  // operand.
   EXPECT_TRUE(out1.produced && out2.produced && out3.produced);
-  EXPECT_EQ(std::get<bool>(*out1.result), true);
-  EXPECT_EQ(std::get<bool>(*out2.result), true);
-  EXPECT_EQ(std::get<bool>(*out3.result), true);
+  EXPECT_EQ(std::get<std::int64_t>(*out1.result), 100);
+  EXPECT_EQ(std::get<std::int64_t>(*out2.result), 100);
+  EXPECT_EQ(std::get<std::int64_t>(*out3.result), 100);
+
+  // a > 0 fails, so every generation fails without a result.
+  for (const auto head : {head1, head2, head3}) {
+    const auto failed =
+        h.rt().runFragment(head, {std::int64_t{0}, std::int64_t{50}});
+    EXPECT_EQ(failed.refusal, MetaRunOutcome::Refusal::None) << failed.detail;
+    EXPECT_FALSE(failed.produced);
+    EXPECT_FALSE(failed.result.has_value());
+  }
 }
 
 } // namespace

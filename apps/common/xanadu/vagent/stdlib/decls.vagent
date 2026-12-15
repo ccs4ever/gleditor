@@ -41,59 +41,27 @@ agent DeclLowerer {
     else "refuse"
   }
 
-  def should_lower(kind: Str): Bool {
-    let disp := decl_disposition(kind)
-    if disp == "lower" then true
-    else false
-  }
+  def should_lower(kind: Str) { decl_disposition(kind) == "lower" }
 
-  def should_stub(kind: Str): Bool {
-    let disp := decl_disposition(kind)
-    if disp == "stub" then true
-    else false
-  }
+  def should_stub(kind: Str) { decl_disposition(kind) == "stub" }
 
   // -------------------------------------------------------------------------
   // Semantic Classification
   // -------------------------------------------------------------------------
 
-  def is_callable_decl(kind: Str): Bool {
-    if kind == "decl.plan" then true
-    else if kind == "decl.method" then true
-    else if kind == "decl.handler" then true
-    else false
+  def is_callable_decl(kind: Str) { kind == ("decl.plan" | "decl.method" | "decl.handler") }
+
+  def is_structural_decl(kind: Str) {
+    kind == ("decl.agent" | "decl.field" | "decl.record" | "decl.belief")
   }
 
-  def is_structural_decl(kind: Str): Bool {
-    if kind == "decl.agent" then true
-    else if kind == "decl.field" then true
-    else if kind == "decl.record" then true
-    else if kind == "decl.belief" then true
-    else false
+  def is_event_decl(kind: Str) { kind == ("decl.event" | "decl.question" | "decl.answer") }
+
+  def is_modular_decl(kind: Str) {
+    kind == ("decl.behavior" | "decl.skill" | "decl.uses" | "decl.install" | "decl.behavior_use")
   }
 
-  def is_event_decl(kind: Str): Bool {
-    if kind == "decl.event" then true
-    else if kind == "decl.question" then true
-    else if kind == "decl.answer" then true
-    else false
-  }
-
-  def is_modular_decl(kind: Str): Bool {
-    if kind == "decl.behavior" then true
-    else if kind == "decl.skill" then true
-    else if kind == "decl.uses" then true
-    else if kind == "decl.install" then true
-    else if kind == "decl.behavior_use" then true
-    else false
-  }
-
-  def is_state_decl(kind: Str): Bool {
-    if kind == "decl.field" then true
-    else if kind == "decl.belief" then true
-    else if kind == "decl.record" then true
-    else false
-  }
+  def is_state_decl(kind: Str) { kind == ("decl.field" | "decl.belief" | "decl.record") }
 
   // -------------------------------------------------------------------------
   // Lowering Pipeline Accounting

@@ -1031,7 +1031,6 @@ CellValue MetaRuntime::factValue(CellRef cell) const {
     const auto f = std::strtod(text.c_str(), &end);
     if (errno == 0 && end == text.c_str() + text.size()) return CellValue{f};
   }
-  if (text == "true" || text == "false") return CellValue{text == "true"};
   return CellValue{text};
 }
 

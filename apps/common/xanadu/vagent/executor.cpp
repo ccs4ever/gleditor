@@ -1013,26 +1013,31 @@ VagentExecutor::operator()(const ActorExecution &exec, WorkerContext &ctx) {
       } else if (metaVerb == "dim_named") {
         if (metaArgs.empty()) return false;
         auto d = meta.dimNamed(asStr(metaArgs[0]));
-        resVal = CellValue{d ? static_cast<std::int64_t>(*d) : std::int64_t{0}};
+        if (!d) return false;
+        resVal = CellValue{static_cast<std::int64_t>(*d)};
       } else if (metaVerb == "as_body") {
         if (metaArgs.empty()) return false;
         auto b = meta.asBody(asCell(metaArgs[0]));
-        resVal = CellValue{b ? static_cast<std::int64_t>(*b) : std::int64_t{0}};
+        if (!b) return false;
+        resVal = CellValue{static_cast<std::int64_t>(*b)};
       } else if (metaVerb == "head_of") {
         if (metaArgs.empty()) return false;
         resVal = metaArgs[0];
       } else if (metaVerb == "var_of") {
         if (metaArgs.size() < 2) return false;
         auto v = meta.varOf(asCell(metaArgs[0]), asStr(metaArgs[1]));
-        resVal = CellValue{v ? static_cast<std::int64_t>(*v) : std::int64_t{0}};
+        if (!v) return false;
+        resVal = CellValue{static_cast<std::int64_t>(*v)};
       } else if (metaVerb == "module_named") {
         if (metaArgs.empty()) return false;
         auto m = meta.moduleNamed(asStr(metaArgs[0]));
-        resVal = CellValue{m ? static_cast<std::int64_t>(*m) : std::int64_t{0}};
+        if (!m) return false;
+        resVal = CellValue{static_cast<std::int64_t>(*m)};
       } else if (metaVerb == "symbol_named") {
         if (metaArgs.size() < 2) return false;
         auto s = meta.symbolNamed(asStr(metaArgs[0]), asStr(metaArgs[1]));
-        resVal = CellValue{s ? static_cast<std::int64_t>(*s) : std::int64_t{0}};
+        if (!s) return false;
+        resVal = CellValue{static_cast<std::int64_t>(*s)};
       } else if (metaVerb == "clauses_of") {
         if (metaArgs.empty()) return false;
         auto cls        = meta.clausesOf(asCell(metaArgs[0]));
@@ -1047,19 +1052,23 @@ VagentExecutor::operator()(const ActorExecution &exec, WorkerContext &ctx) {
       } else if (metaVerb == "test_of") {
         if (metaArgs.empty()) return false;
         auto t = meta.testOf(asCell(metaArgs[0]));
-        resVal = CellValue{t ? static_cast<std::int64_t>(*t) : std::int64_t{0}};
+        if (!t) return false;
+        resVal = CellValue{static_cast<std::int64_t>(*t)};
       } else if (metaVerb == "body_of") {
         if (metaArgs.empty()) return false;
         auto b = meta.bodyOf(asCell(metaArgs[0]));
-        resVal = CellValue{b ? static_cast<std::int64_t>(*b) : std::int64_t{0}};
+        if (!b) return false;
+        resVal = CellValue{static_cast<std::int64_t>(*b)};
       } else if (metaVerb == "plan_named") {
         if (metaArgs.empty()) return false;
         auto p = meta.planNamed(asStr(metaArgs[0]));
-        resVal = CellValue{p ? static_cast<std::int64_t>(*p) : std::int64_t{0}};
+        if (!p) return false;
+        resVal = CellValue{static_cast<std::int64_t>(*p)};
       } else if (metaVerb == "code_named") {
         if (metaArgs.empty()) return false;
         auto c = meta.codeNamed(asStr(metaArgs[0]));
-        resVal = CellValue{c ? static_cast<std::int64_t>(*c) : std::int64_t{0}};
+        if (!c) return false;
+        resVal = CellValue{static_cast<std::int64_t>(*c)};
       } else if (metaVerb == "label_of") {
         if (metaArgs.empty()) return false;
         auto lb = meta.labelOf(asCell(metaArgs[0]));
@@ -1169,20 +1178,19 @@ VagentExecutor::operator()(const ActorExecution &exec, WorkerContext &ctx) {
         resVal = CellValue{static_cast<std::int64_t>(*r)};
       } else if (metaVerb == "join_batch") {
         if (metaArgs.empty()) return false;
-        bool ok = meta.joinBatch(asCell(metaArgs[0]));
-        resVal  = CellValue{ok};
+        if (!meta.joinBatch(asCell(metaArgs[0]))) return false;
       } else if (metaVerb == "build_fragment") {
         if (metaArgs.empty()) return false;
         auto bf = meta.buildFragmentFromSpec(asCell(metaArgs[0]));
-        resVal =
-            CellValue{bf ? static_cast<std::int64_t>(*bf) : std::int64_t{0}};
+        if (!bf) return false;
+        resVal = CellValue{static_cast<std::int64_t>(*bf)};
       } else if (metaVerb == "compile_fragment") {
         if (metaArgs.size() < 4) return false;
         auto cf = hostCompileFragment(meta, core, vm, asStr(metaArgs[0]),
                                       asCell(metaArgs[1]), asStr(metaArgs[2]),
                                       asCell(metaArgs[3]));
-        resVal =
-            CellValue{cf ? static_cast<std::int64_t>(*cf) : std::int64_t{0}};
+        if (!cf) return false;
+        resVal = CellValue{static_cast<std::int64_t>(*cf)};
       } else if (metaVerb == "boot_writer") {
         auto boot = ensureBootstrapPair(core, vm, programRoot);
         if (!boot) return false;
@@ -1194,24 +1202,27 @@ VagentExecutor::operator()(const ActorExecution &exec, WorkerContext &ctx) {
       } else if (metaVerb == "grab_of") {
         if (metaArgs.empty()) return false;
         auto g = meta.grabOf(asCell(metaArgs[0]));
-        resVal = CellValue{g ? static_cast<std::int64_t>(*g) : std::int64_t{0}};
+        if (!g) return false;
+        resVal = CellValue{static_cast<std::int64_t>(*g)};
       } else if (metaVerb == "step_of") {
         if (metaArgs.empty()) return false;
         auto s = meta.stepOf(asCell(metaArgs[0]));
-        resVal = CellValue{s ? static_cast<std::int64_t>(*s) : std::int64_t{0}};
+        if (!s) return false;
+        resVal = CellValue{static_cast<std::int64_t>(*s)};
       } else if (metaVerb == "values_of") {
         if (metaArgs.empty()) return false;
         auto v = meta.valuesOf(asCell(metaArgs[0]));
-        resVal = CellValue{v ? static_cast<std::int64_t>(*v) : std::int64_t{0}};
+        if (!v) return false;
+        resVal = CellValue{static_cast<std::int64_t>(*v)};
       } else if (metaVerb == "set_values") {
         if (metaArgs.size() < 2) return false;
-        bool ok = meta.setValues(asCell(metaArgs[0]), asCell(metaArgs[1]));
-        resVal  = CellValue{ok};
+        if (!meta.setValues(asCell(metaArgs[0]), asCell(metaArgs[1])))
+          return false;
       } else if (metaVerb == "set_var") {
         if (metaArgs.size() < 3) return false;
-        bool ok = meta.setVar(asCell(metaArgs[0]), asStr(metaArgs[1]),
-                              asCell(metaArgs[2]));
-        resVal  = CellValue{ok};
+        if (!meta.setVar(asCell(metaArgs[0]), asStr(metaArgs[1]),
+                         asCell(metaArgs[2])))
+          return false;
       } else {
         return false;
       }

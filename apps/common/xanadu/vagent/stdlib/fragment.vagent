@@ -12,30 +12,28 @@ agent FragmentAssembler {
   var result_slot_id: Int := 0
   var produced_slot_id: Int := 0
   var result_type_name: Str := "Int"
-  var is_pure: Bool := true
-  var is_closed: Bool := true
+  // Empty while the fragment is pure (closed); `()` once a descriptor says it is not.
+  var impure: () := none
+  var open: () := none
   var parameter_count: Int := 0
   var internal_refs_count: Int := 0
   var recipe_tuples_count: Int := 0
 
-  def is_pure_descriptor(pure_flag: Int): Bool {
-    if pure_flag != 0 then true else false
-  }
+  def is_pure_descriptor(pure_flag: Int) { pure_flag != 0 }
 
-  def is_closed_descriptor(closed_flag: Int): Bool {
-    if closed_flag != 0 then true else false
-  }
+  def is_closed_descriptor(closed_flag: Int) { closed_flag != 0 }
 
-  def configure_descriptor(label: Str, entry: Int, res_slot: Int, prod_slot: Int, res_type: Str, pure_val: Int, closed_val: Int, arity_val: Int): Bool {
+  def configure_descriptor(label: Str, entry: Int, res_slot: Int, prod_slot: Int, res_type: Str, pure_val: Int, closed_val: Int, arity_val: Int) {
     current_fragment_label := label
     entry_opcode_id := entry
     result_slot_id := res_slot
     produced_slot_id := prod_slot
     result_type_name := res_type
-    is_pure := is_pure_descriptor(pure_val)
-    is_closed := is_closed_descriptor(closed_val)
+    impure := none
+    if not is_pure_descriptor(pure_val) then impure := ()
+    open := none
+    if not is_closed_descriptor(closed_val) then open := ()
     parameter_count := arity_val
-    true
   }
 
   def add_internal_ref(ref_id: Int): Int {
@@ -48,35 +46,32 @@ agent FragmentAssembler {
     recipe_tuples_count
   }
 
-  def validate_descriptor_invariants(): Bool {
+  // Succeeds when the descriptor is well formed; fails with error_msg set otherwise.
+  def validate_descriptor_invariants() {
     if current_fragment_label == "" then {
       error_msg := "fragment label cannot be empty"
-      false
+      fail
     } else if entry_opcode_id < 0 then {
       error_msg := "invalid entry opcode id"
-      false
+      fail
     } else if result_slot_id < 0 then {
       error_msg := "invalid result slot id"
-      false
-    } else true
+      fail
+    }
   }
 
-  def build_and_register(spec: Cell): Opt<Cell> {
+  // Succeeds with the registered head, or fails with error_msg set.
+  def build_and_register(spec: Cell): Cell {
+    error_msg := "build_fragment failed"
     let head := build_fragment(spec)
-    if head != none then {
-      let val := validate(head)
-      if val then {
-        register(head)
-        registered_count := registered_count + 1
-        head
-      } else {
-        error_msg := "validation failed"
-        none
-      }
-    } else {
-      error_msg := "build_fragment failed"
-      none
+    error_msg := ""
+    if not validate(head) then {
+      error_msg := "validation failed"
+      fail
     }
+    register(head)
+    registered_count := registered_count + 1
+    head
   }
 
   def status_of(h: Cell): Str {
@@ -90,8 +85,8 @@ agent FragmentAssembler {
     result_slot_id := 0
     produced_slot_id := 0
     result_type_name := "Int"
-    is_pure := true
-    is_closed := true
+    impure := none
+    open := none
     parameter_count := 0
     internal_refs_count := 0
     recipe_tuples_count := 0

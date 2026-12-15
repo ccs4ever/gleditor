@@ -67,49 +67,41 @@ agent ScopeResolver {
     } else 0
   }
 
-  def bind_symbol(name: Str, kind: Str): Bool {
+  def bind_symbol(name: Str, kind: Str) {
     local_bindings_count := local_bindings_count + 1
     if s1_depth == -1 then {
       s1_name := name
       s1_kind := kind
       s1_depth := scope_depth
-      true
     } else if s2_depth == -1 then {
       s2_name := name
       s2_kind := kind
       s2_depth := scope_depth
-      true
     } else if s3_depth == -1 then {
       s3_name := name
       s3_kind := kind
       s3_depth := scope_depth
-      true
     } else if s4_depth == -1 then {
       s4_name := name
       s4_kind := kind
       s4_depth := scope_depth
-      true
     } else if s5_depth == -1 then {
       s5_name := name
       s5_kind := kind
       s5_depth := scope_depth
-      true
     } else if s6_depth == -1 then {
       s6_name := name
       s6_kind := kind
       s6_depth := scope_depth
-      true
     } else if s7_depth == -1 then {
       s7_name := name
       s7_kind := kind
       s7_depth := scope_depth
-      true
     } else if s8_depth == -1 then {
       s8_name := name
       s8_kind := kind
       s8_depth := scope_depth
-      true
-    } else false
+    } else fail
   }
 
   // -------------------------------------------------------------------------
@@ -126,29 +118,17 @@ agent ScopeResolver {
     else if s3_depth >= 0 & s3_name == name then s3_kind
     else if s2_depth >= 0 & s2_name == name then s2_kind
     else if s1_depth >= 0 & s1_name == name then s1_kind
-    else "unresolved"
+    else fail
   }
 
-  def is_local_variable(name: Str): Bool {
-    let k := lookup_kind(name)
-    if k == "local" then true
-    else if k == "param" then true
-    else false
-  }
+  def is_local_variable(name: Str) { lookup_kind(name) == ("local" | "param") }
 
-  def is_agent_field(name: Str): Bool {
-    let k := lookup_kind(name)
-    if k == "field" then true
-    else false
-  }
+  def is_agent_field(name: Str) { lookup_kind(name) == "field" }
 
   def resolve_ident(name: Str): Str {
     resolved_count := resolved_count + 1
-    let k := lookup_kind(name)
-    if k == "unresolved" then {
-      external_refs_count := external_refs_count + 1
-      name
-    } else name
+    if not lookup_kind(name) then external_refs_count := external_refs_count + 1
+    name
   }
 
   def reset(): Int {

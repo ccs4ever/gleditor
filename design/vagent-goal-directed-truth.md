@@ -11,7 +11,9 @@ and event fields stay always present (Q3).
 
 Progress: phases 0 to 4 are done in the front end, so `Bool`, `true`, `false` and `Opt` are gone
 from the C++ checker, lowering, docs and tests. One phase 4 item is left: lowering a place that may
-be empty, so that reading it while empty fails at run time (§6, phase 4 step 4).
+be empty, so that reading it while empty fails at run time (§6, phase 4 step 4). The owner chose to
+leave that for later and move on to the self-hosted compiler, which is done on the branch
+`vagent/goal-directed-truth-selfhost` (§9).
 
 ## Contents
 
@@ -23,7 +25,7 @@ be empty, so that reading it while empty fails at run time (§6, phase 4 step 4)
 - [6. Phases for the C++ compiler](#6-phases-for-the-c-compiler)
 - [7. Migration of existing code and tests](#7-migration-of-existing-code-and-tests)
 - [8. Testing](#8-testing)
-- [9. The self-hosted compiler afterwards](#9-the-self-hosted-compiler-afterwards)
+- [9. The self-hosted compiler](#9-the-self-hosted-compiler)
 
 ## 1. Why
 
@@ -220,9 +222,50 @@ along with the rule they test.
   `c374002` the compiler, fragment and meta, mutation and P15, lineage, genesis, executor, adapter,
   decls, plasticity and P16 suites all pass, built in a Nix shell from `packaging/nix/gleditor.nix`.
 
-## 9. The self-hosted compiler afterwards
+## 9. The self-hosted compiler
 
-`metacircular_compiler_implementation_plan` holds the self-hosted compiler and its stdlib in vagent
-(35 files, about 2,400 lines, roughly 395 of them using `Bool`). Once phases 3 and 4 land here, that
-branch takes main and its stdlib is rewritten in the goal-directed style; its own lexer, parser and
-checker drop `Bool` and `Opt` the same way.
+`vagent/goal-directed-truth-selfhost` starts from `metacircular_compiler_implementation_plan` at
+`8624e82` and merges this branch into it, so the self-hosted compiler and its C++ support carry the
+same language.
+
+What changed there:
+
+The merge resolved the C++ front end, the `std:meta` prelude and the tests in favour of this branch.
+The `std:meta` verbs that answered with `Opt` (`register`, `register_all`, `dim_named`, `as_body`,
+`var_of`, `build_fragment`, `compile_fragment`) and the scalar builtins `byte_at` and `str_to_int`
+now return the value or fail, and `join_batch` succeeds or fails. The R1 AST drops the `lit.bool`
+kind, so it has 17 kinds.
+
+The eleven stdlib files (`ast`, `lexer`, `parser`, `resolve`, `expand`, `checker`, `decls`,
+`emitter`, `fragment`, `arbitration`, `mind`) are rewritten in the goal-directed style. A classifier
+is an alternation of literals (`kind == ("call" | "paren")`, `c ? any("0123456789")`), a lookup ends
+`else fail` instead of returning a sentinel, a yes-or-no state is a place declared `var x: () :=
+none`, set with `x := ()` and tested with `if x`, and a procedure that used to return `true` or
+`false` succeeds or fails. Each file checks with the C++ checker.
+
+The in-language emitter (`inlang_emitter.cpp`) lowers a comparison the goal-directed way: when it
+holds, it yields its right operand; when it does not, a `Not` and a `Branch` jump to the fragment's
+`Return` with nothing produced, so the fragment fails. `&` yields its right operand. It does not
+lower `|` or `not` yet and says so in its error. The emitter, code generation and quine tests run
+fragments both ways.
+
+The design document, the user guide and the metacircular design documents follow: the precedence
+table loses `??`, `or`, `and`, the unwraps and `?.`, the evaluation hierarchy has three tiers, the
+`std:env`, `std:map` and `std:hypertime` signatures fail instead of returning `Opt` or `Bool`, and
+the harmonization proposals carry a note that 4.1 supersedes their Option and Boolean material.
+
+What is left, and what the branch found:
+
+- The self-hosted compiler's in-language emitter still needs `|` (a `Choice` over the two operands)
+  and `not`.
+- Every vagent suite was run on this branch and on the unchanged base at `8624e82`, built the same
+  way. The base has 47 failing tests; this branch has 45, the same ones, less two that tested `Opt`
+  and were removed. They come from the base branch (a stale stdlib image, multi-arm plan names,
+  tuple types that do not parse, hypertime builtins needing an import) and are not part of this
+  work.
+- `apps/common/xanadu/vortex/program_export.cpp` does not compile on the base branch (`append`
+  returns a `SpoolResult` that six calls ignore). The tests here were built with those calls wrapped
+  in `requireSpoolWrite`; the fix is not committed, because it belongs to the base branch.
+- The precedence tables in the design document and the guide put `&` above `|` and `?` below `&`,
+  but the parser binds `&` loosest (`&` 1, `:=` 2, `?` 3, `to` 4, `|` 5, comparisons 7). That
+  mismatch predates this work; the tables were only trimmed, not reordered.

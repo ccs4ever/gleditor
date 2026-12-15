@@ -50,8 +50,6 @@ std::optional<Operator> binaryOperator(const Token &token) {
   case TokenKind::Scan:
   case TokenKind::Question:
     return Operator{3, false, true};
-  case TokenKind::DoubleQuestion:
-    return Operator{5};
   case TokenKind::Alternation:
     return Operator{5};
   case TokenKind::Equal:
@@ -75,46 +73,6 @@ std::optional<Operator> binaryOperator(const Token &token) {
   }
   if (token.text == "to") return Operator{4, false, true};
   return std::nullopt;
-}
-
-bool startsOperand(const Token &tok) {
-  switch (tok.kind) {
-  case TokenKind::IntegerLiteral:
-  case TokenKind::FloatLiteral:
-  case TokenKind::StringLiteral:
-  case TokenKind::PrefixedStringLiteral:
-  case TokenKind::DurationLiteral:
-  case TokenKind::MicroVersionLiteral:
-  case TokenKind::LogicVariable:
-  case TokenKind::Identifier:
-  case TokenKind::OpenBrace:
-  case TokenKind::OpenBracket:
-  case TokenKind::OpenParen:
-  case TokenKind::Minus:
-  case TokenKind::Bang:
-  case TokenKind::Star:
-  case TokenKind::KwMap:
-  case TokenKind::KwMatch:
-    return true;
-  case TokenKind::Keyword:
-    return tok.text == "true" || tok.text == "false" || tok.text == "none" ||
-           tok.text == "if" || tok.text == "while" || tok.text == "for" ||
-           tok.text == "believes" || tok.text == "findall" ||
-           tok.text == "splice" || tok.text == "static" || tok.text == "not" ||
-           tok.text == "scan" || tok.text == "self" ||
-           tok.text == "terminate" || tok.text == "yield" ||
-           tok.text == "consume" || tok.text == "fail" ||
-           tok.text == "return" || tok.text == "emit" || tok.text == "tell" ||
-           tok.text == "untell" || tok.text == "believe" ||
-           tok.text == "forget" || tok.text == "revise" ||
-           tok.text == "spawn" || tok.text == "adopt" ||
-           tok.text == "achieve" || tok.text == "ask" || tok.text == "await" ||
-           tok.text == "drop" || tok.text == "stop" || tok.text == "install" ||
-           tok.text == "uninstall" || tok.text == "mount" ||
-           tok.text == "unmount";
-  default:
-    return false;
-  }
 }
 
 } // namespace
@@ -243,8 +201,6 @@ bool Parser::startsContinuation(std::size_t position) const {
   case TokenKind::Greater:
   case TokenKind::GreaterEqual:
   case TokenKind::Dot:
-  case TokenKind::QuestionDot:
-  case TokenKind::DoubleQuestion:
   case TokenKind::Scan:
   case TokenKind::Question:
     return true;
@@ -947,9 +903,6 @@ ExprPtr Parser::pattern() {
     }
     return finish(std::move(pat));
   }
-  if (acceptWord("true") || acceptWord("false")) {
-    return make(ExprKind::Boolean, token.loc, token.text);
-  }
   if (acceptWord("none")) {
     return make(ExprKind::None, token.loc, "none");
   }
@@ -1090,9 +1043,7 @@ ExprPtr Parser::expression(int minimum) {
     if (!op || op->precedence < minimum) break;
     const auto token = take();
     ExprPtr result;
-    if (token.kind == TokenKind::DoubleQuestion) {
-      result = make(ExprKind::Coalesce, left->loc);
-    } else if (token.text == "to") {
+    if (token.text == "to") {
       result = make(ExprKind::Range, left->loc, token.text);
     } else {
       result = make(ExprKind::Binary, left->loc, token.text);
@@ -1156,18 +1107,6 @@ ExprPtr Parser::postfix(ExprPtr base, TokenKind *lastSuffix) {
       accessed->children.push_back(std::move(base));
       base = finish(std::move(accessed));
       last = TokenKind::Dot;
-    } else if (accept(TokenKind::QuestionDot)) {
-      const auto field = anyWord();
-      auto safenav     = make(ExprKind::SafeNav, base->loc, field.text);
-      safenav->children.push_back(std::move(base));
-      base = finish(std::move(safenav));
-      last = TokenKind::QuestionDot;
-    } else if (at(TokenKind::Question) && !startsOperand(peek(1))) {
-      take();
-      auto unwrap = make(ExprKind::Unary, base->loc, "?");
-      unwrap->children.push_back(std::move(base));
-      base = finish(std::move(unwrap));
-      last = TokenKind::Question;
     } else
       break;
   }

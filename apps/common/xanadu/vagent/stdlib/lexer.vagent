@@ -3,39 +3,35 @@ module std:compiler:lexer
 import std:meta
 import std:goal (tab, move, many, match, upto, any, pos)
 
+// The character classes are tests: each succeeds when `c` is in its class
+// and fails otherwise.
 agent Lexer {
   var error_msg: Str := ""
   var cur_line: Int := 1
   var cur_col: Int := 1
 
-  def is_whitespace(c: Str): Bool {
-    let res := c ? any(" \t\u{0d}")
-    if res > 0 then true else false
+  def is_whitespace(c: Str) {
+    c ? any(" \t\u{0d}")
   }
 
-  def is_newline(c: Str): Bool {
-    let res := c ? any("\n")
-    if res > 0 then true else false
+  def is_newline(c: Str) {
+    c ? any("\n")
   }
 
-  def is_ident_start(c: Str): Bool {
-    let res := c ? any("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ_")
-    if res > 0 then true else false
+  def is_ident_start(c: Str) {
+    c ? any("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ_")
   }
 
-  def is_ident_part(c: Str): Bool {
-    let res := c ? any("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ_0123456789")
-    if res > 0 then true else false
+  def is_ident_part(c: Str) {
+    c ? any("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ_0123456789")
   }
 
-  def is_digit(c: Str): Bool {
-    let res := c ? any("0123456789")
-    if res > 0 then true else false
+  def is_digit(c: Str) {
+    c ? any("0123456789")
   }
 
-  def is_hex_digit(c: Str): Bool {
-    let res := c ? any("0123456789abcdefABCDEF")
-    if res > 0 then true else false
+  def is_hex_digit(c: Str) {
+    c ? any("0123456789abcdefABCDEF")
   }
 
   def scan_ident(src: Str): Str {
@@ -50,16 +46,11 @@ agent Lexer {
     src ? (tab(many("0123456789abcdefABCDEF")) | "")
   }
 
-  def is_keyword(w: Str): Bool {
-    if w == "agent" | w == "on" | w == "plan" | w == "var" | w == "let" |
-       w == "def" | w == "if" | w == "then" | w == "else" | w == "while" |
-       w == "import" | w == "return" | w == "fail" | w == "code" | w == "cells" |
-       w == "static" | w == "splice" | w == "true" | w == "false" | w == "none" |
-       w == "not" | w == "match" | w == "believes" | w == "event" | w == "record" |
-       w == "where" | w == "to" | w == "by" | w == "yield" | w == "consume" then
-      true
-    else
-      false
+  def is_keyword(w: Str) {
+    w == ("agent" | "on" | "plan" | "var" | "let" | "def" | "if" | "then" |
+          "else" | "while" | "import" | "return" | "fail" | "code" | "cells" |
+          "static" | "splice" | "none" | "not" | "match" | "believes" |
+          "event" | "record" | "where" | "to" | "by" | "yield" | "consume")
   }
 
   def next_token_kind(src: Str, p: Int, len: Int): Str {
@@ -182,7 +173,7 @@ agent Lexer {
       if is_whitespace(c) then {
         skip_whitespace_and_comments(src, p + 1, len)
       } else if c == "#" then {
-        let line_rest := rest ? (upto("\n") | "")
+        let line_rest := rest ? (tab(upto("\n")) | "")
         if str_len(line_rest) > 0 then {
           skip_whitespace_and_comments(src, p + str_len(line_rest), len)
         } else {
