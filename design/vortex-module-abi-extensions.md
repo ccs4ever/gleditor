@@ -885,7 +885,7 @@ limits the target does not model.
 
 ### 6.7 Card
 
-**OAF-37 — `ext.targets` (S). Status: landed SHA37.** Depends on OAF-34 and OAF-35. Files, as
+**OAF-37 — `ext.targets` (S). Status: landed e3cb6f06.** Depends on OAF-34 and OAF-35. Files, as
 landed: new `V/module_target.{hpp,cpp}`; `V/module_abi.hpp` (`TargetInfo`, `TargetDetail`,
 `ModuleInfo::targets`, `Runtime::enableTarget` and `hasTarget`), `V/module_runtime.cpp` (the
 registry in `Runtime::Shared`, one call each in `finish` and `verifyAndLink`, and the two `Runtime`
