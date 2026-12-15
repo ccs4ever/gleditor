@@ -1,13 +1,14 @@
 # Vortex module ABI: the extension designs
 
-Version: **revision 1**, 2026-12-14. This is the design round that the owner scheduled on 2026-12-14
-for the reserved extensions of [`vortex-module-abi.md`](vortex-module-abi.md) (the core document,
-revision 10, §17). Inline templates are specified in
-[`vortex-vql-scalar-extraction.md`](vortex-vql-scalar-extraction.md) (the extraction document) and
-are summarized here only where this round changes them.
+Version: **revision 2**, 2026-12-14 (revision 1 plus the consumer card OAF-40 and a revised §10; see
+§17). This is the design round that the owner scheduled on 2026-12-14 for the reserved extensions of
+[`vortex-module-abi.md`](vortex-module-abi.md) (the core document, revision 10, §17). Inline
+templates are specified in [`vortex-vql-scalar-extraction.md`](vortex-vql-scalar-extraction.md) (the
+extraction document) and are summarized here only where this round changes them.
 
 Status: design only. This round changes no source, format, fixture, build, or test. Every register
-entry below (`PR-25` to `PR-30`) is **pending owner approval**; the author of this document cannot
+entry below (`PR-25` to `PR-30`, and `PR-31` and `PR-32` added by revision 2) is **pending owner
+approval**, except where a row says the owner approved it; the author of this document cannot
 approve them. No extension is implemented until the owner approves its entries, and each card keeps
 the status "designed, pending owner approval of PR-n" until then. No claim in this document was
 executed: the round had no build slot. A claim about the code was checked by reading it, with the
@@ -30,29 +31,34 @@ an opcode row that can say which extension or service it needs, and a producer f
 payload block), and because reading the code for this round found defects in those gates that the
 extensions would otherwise hit (§2, E-Q1).
 
-| Extension              | Card   | Size | First consumer                                                                                                 | Register entries      | Depends on                  |
-| ---------------------- | ------ | ---- | -------------------------------------------------------------------------------------------------------------- | --------------------- | --------------------------- |
-| (foundation)           | OAF-34 | S    | Every card below; its own tests run on the existing module suites                                              | PR-25                 | OAF-11 (landed)             |
-| `ext.sandbox`          | OAF-35 | M    | Module-backed actor admission (`apps/vagent/main.cpp:192`); the sealed-artifact allowlist is the reference one | PR-26                 | OAF-34                      |
-| `ext.capabilities`     | OAF-36 | M    | The same admission callback, for `Service` scopes only (§5)                                                    | none                  | OAF-34, OAF-35              |
-| `ext.targets`          | OAF-37 | S    | `vortex.mesh-sealed`: the sealed mesh artifact, which exists today                                             | none                  | OAF-34, OAF-35              |
-| `ext.compile-time`     | OAF-38 | M    | None yet for a module symbol; VAgent's `static` is the parity oracle                                           | none                  | OAF-34, OAF-35              |
-| `ext.tail-call`        | OAF-25 | L    | VLACE (`count`-style recursion, refused at 512 frames today)                                                   | PR-27                 | OAF-12, OAF-34              |
-| `ext.linked-calls`     | OAF-23 | XL   | VQL library exports called from a module; source-level VQL imports (OAF-23 step 2) do not exist yet            | PR-28; PR-30 optional | OAF-15, OAF-34, OAF-35      |
-| `ext.logic-update`     | OAF-39 | L    | None yet; Vprolog has no `assert` or `retract` (§10)                                                           | PR-29                 | OAF-34; gated on a consumer |
-| `ext.inline-templates` | OAF-19 | M    | None yet; OAF-12b (conditional) would be first                                                                 | PR-16 (approved)      | OAF-12, OAF-34              |
+| Extension              | Card   | Size | First consumer                                                                                                 | Register entries        | Depends on             |
+| ---------------------- | ------ | ---- | -------------------------------------------------------------------------------------------------------------- | ----------------------- | ---------------------- |
+| (foundation)           | OAF-34 | S    | Every card below; its own tests run on the existing module suites                                              | PR-25                   | OAF-11 (landed)        |
+| `ext.sandbox`          | OAF-35 | M    | Module-backed actor admission (`apps/vagent/main.cpp:192`); the sealed-artifact allowlist is the reference one | PR-26                   | OAF-34                 |
+| `ext.capabilities`     | OAF-36 | M    | The same admission callback, for `Service` scopes only (§5)                                                    | none                    | OAF-34, OAF-35         |
+| `ext.targets`          | OAF-37 | S    | `vortex.mesh-sealed`: the sealed mesh artifact, which exists today                                             | none                    | OAF-34, OAF-35         |
+| `ext.compile-time`     | OAF-38 | M    | None yet for a module symbol; VAgent's `static` is the parity oracle                                           | none                    | OAF-34, OAF-35         |
+| `ext.tail-call`        | OAF-25 | L    | VLACE (`count`-style recursion, refused at 512 frames today)                                                   | PR-27                   | OAF-12, OAF-34         |
+| `ext.linked-calls`     | OAF-23 | XL   | VQL library exports called from a module; source-level VQL imports (OAF-23 step 2) do not exist yet            | PR-28; PR-30 optional   | OAF-15, OAF-34, OAF-35 |
+| `ext.logic-update`     | OAF-39 | M    | OAF-40 (Vprolog `assertz` and `retract`), which lands first and is the oracle                                  | PR-29 (approved), PR-32 | OAF-34, OAF-35, OAF-40 |
+| (consumer)             | OAF-40 | L    | Vprolog: `dynamic`, `assert`, `asserta`, `assertz`, `retract`, `retractall` (§10)                              | PR-31                   | OAF-34                 |
+| `ext.inline-templates` | OAF-19 | M    | None yet; OAF-12b (conditional) would be first                                                                 | PR-16 (approved)        | OAF-12, OAF-34         |
 
 Reading the table. "Size" is the card's own scope, not counting a consumer that does not exist yet.
-OAF-23 is XL because the owner's ruling puts source-level imports on it (core §15); its extension
-step alone is L (§9.9). "Depends on" lists only the extension cards and the landed cards they need;
-§12 gives the order in which to land them and the pairs that conflict.
+OAF-39's size fell from L to M in revision 2, because the staged commit is withdrawn (§10.3). OAF-23
+is XL because the owner's ruling puts source-level imports on it (core §15); its extension step
+alone is L (§9.9). "Depends on" lists only the extension cards and the landed cards they need; §12
+gives the order in which to land them and the pairs that conflict.
 
-What the round could not do: three of the designs have no consumer in the tree. `ext.compile-time`
-and `ext.logic-update` have none for the new surface, and `ext.inline-templates` has none outside
-the conditional OAF-12b. Each says so under "First consumer" and gives a verification path that does
-not invent one (§12.2). For `ext.logic-update` the design finds that the view the core document
-reserved first, `LogicalUpdate`, cannot be built on the current logic lowering, and it recommends
-that the card not run before a consumer exists (§10, E-Q7).
+What the round could not do: two of the designs have no consumer in the tree. `ext.compile-time` has
+none for the module-symbol form, and `ext.inline-templates` has none outside the conditional
+OAF-12b. Each says so under "First consumer" and gives a verification path that does not invent one
+(§12.2). `ext.logic-update` had none in revision 1, and that revision recommended holding it. The
+owner ruled on 2026-12-14 that `assertz` and `retract` are needed (E-Q7), so revision 2 adds the
+consumer card OAF-40 (designed in [`vprolog-dynamic-predicates.md`](vprolog-dynamic-predicates.md))
+and makes OAF-39 its seam, landing after it. Designing the consumer showed that `LogicalUpdate`
+*can* be built on the current logic lowering, through the relation read, and that revision 1's
+staged `Transactional` view cannot serve Prolog (§10).
 
 ## 2. Findings
 
@@ -1185,122 +1191,153 @@ and its tests. Step 2, source-level VQL and VPL imports, is L: the import syntax
 Edge behavior: with the extension not enabled, nothing changes, the resolver is not installed, and
 `LinkedCall` is refused by name.
 
-## 10. `ext.logic-update` (OAF-39)
+## 10. `ext.logic-update` (OAF-39, OAF-40)
 
-### 10.1 Purpose and first consumer
+**Revision 2 (2026-12-14).** The owner ruled that `assertz` and `retract` are needed (E-Q7), so this
+extension has a consumer. The consumer card, OAF-40, is designed in
+[`vprolog-dynamic-predicates.md`](vprolog-dynamic-predicates.md) (the dynamic declaration, the
+clause store, the logical update view, the tests). The first revision of this section recommended
+that OAF-39 wait for a consumer, and designed `Transactional` updates staged until the outermost
+commit. Designing the consumer showed that view cannot serve Prolog, so this section now describes
+the seam that OAF-39 adds *after* OAF-40, and withdraws the staging.
+
+### 10.1 Purpose and consumers
 
 Let a logic program change its own clause database in a way the module model can hold. Core §9.4
-reserves `LogicalUpdate`, `Transactional`, and a mutable clause database, and says a non-trailed
+reserved `LogicalUpdate`, `Transactional`, and a mutable clause database, and said a non-trailed
 write channel "would have to be designed and priced first".
 
-First consumer: **none yet.** Vprolog has no `assert` or `retract` (a search of `X/vprolog` for
-either finds nothing), VAgent keeps its state in the instance image and not in clauses, and Vicon
-has no database. The only code that adds a clause does it while building a program:
+- **OAF-40** is the first consumer and ships first. It gives Vprolog `dynamic`, `assert`, `asserta`,
+  `assertz`, `retract`, and `retractall`. It stores clauses in a C++ database owned by the root
+  instance, serialized and outside the arena. It reads them through `RelationNext`, whose position
+  and limit slots carry the per-call snapshot, and it writes through four interim relations
+  (`'$assertz'/1`, `'$asserta'/1`, `'$retract'/2`, `'$erase'/1`). It builds `LogicalUpdate` on the
+  current lowering, with no edit to the lowering, the VM, or the arena.
+- **OAF-39** follows. It replaces the interim write relations with two opcode rows and a sink, which
+  lets a host gate writes apart from reads, removes a wrapper, and types the failures
+  ([`vprolog-dynamic-predicates.md`](vprolog-dynamic-predicates.md) §6).
+
+The only code that adds a clause outside OAF-40 does it while building a program:
 `VortexStdLib::addClause` (`V/vortex_stdlib.cpp:2975-2991`) for the stdlib's own predicates, and
-Vprolog's compiler (`X/vprolog/compiler.cpp:186-188`) for a user's. The recommendation is that this
-card not start before a frontend has the source forms that need it (E-Q7).
+Vprolog's compiler (`X/vprolog/compiler.cpp:186-188`).
 
 ### 10.2 What the code allows
 
 - A query reads each predicate's clause rank once, when it lowers: `lowerQuery`
   (`V/module_runtime.cpp:3445-3453`) compiles the reachable predicates, and `clausesOf` walks each
-  predicate's `d.clause` rank at that moment (`V/logic_compile_core.cpp:269-292`, called only from
-  the predicate lowering at `:732`). The running code never re-reads a rank. So a query is already a
-  **snapshot** of the database for the calls it compiled.
+  predicate's `d.clause` rank at that moment (`V/logic_compile_core.cpp:270-292`, called only from
+  the predicate lowering at `:732`). A lowered call is a **snapshot**. For a dynamic predicate the
+  context does not hand the lowering a rank at all, and the call lowers to a relation loop, which
+  reads the database at run time.
 - A clause written under a live choice point is undone by backtracking: Vlog's undo is the arena's
   mark and release (`Z/vlog.hpp:10-20`), and every link write is trailed
   (`ArenaManifold::setOneSide`, `Z/arena_manifold.cpp:1541`; `trail`, `:2474-2535`). An `assert`
-  that must outlive a failure cannot be an ordinary arena write.
-- Published code is never written (core §6.4), so a mutable predicate cannot live in published
-  cells. It must be image-class: its clause rank in the instance image, which is private to the root
-  instance and is not in the store (core §6.7).
+  that must outlive a failure cannot be an arena write, so the database is C++ memory.
+- Published code is never written (core §6.4), so a mutable predicate's published clauses are only
+  its seed. The database is private to the root instance, which is the existing rule for declared
+  state (core §6.7, "two roots that use one module have two images of it").
 
-From these, the two views the core document reserved are not equally buildable:
+| View            | Meaning                                                                                        | Buildable on the current lowering                                                                                                                                                                                             |
+| --------------- | ---------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `LogicalUpdate` | Prolog's: a call sees the database as it was at the call; a later goal sees an earlier assert. | **Yes, by OAF-40.** A generation counter and per-clause birth and death stamps, read through `RelationNext`. Revision 1 said no, because it assumed the next goal must be re-lowered; the relation read needs no re-lowering. |
+| `Transactional` | Updates made during a call apply together when the outermost scope commits.                    | Buildable, but **withdrawn**: no consumer asks for it, and a Prolog program cannot use it, since a goal after an `assertz` would not see it. It stays reserved and unfunded.                                                  |
 
-| View            | Meaning                                                                                                                     | Buildable on the current lowering                                                                                                                                                                                                                                                                                  |
-| --------------- | --------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `Transactional` | Updates made during a call are applied together when the outermost scope commits, and visible to queries opened after that. | Yes (§10.3).                                                                                                                                                                                                                                                                                                       |
-| `LogicalUpdate` | Prolog's: an assert is visible to the next goal of the same query and survives backtracking.                                | **No.** The next goal was compiled before the assert ran. It needs dynamic predicates that iterate their rank at run time, with a generation counter so each call keeps its own view: a new opcode and a new compile path in `V/logic_compile_core.cpp`. That is not designed here. It stays reserved and refused. |
-
-### 10.3 ABI surface (`Transactional`)
+### 10.3 ABI surface
 
 ```cpp
-enum class UpdateView : std::uint8_t { Snapshot, Transactional, LogicalUpdate };  // appended
-// LogicDescriptor::updateView already exists (module_abi.hpp:251). LogicalUpdate is refused:
-// Unsupported with ExtensionDetail{"ext.logic-update.logical-update"}.
+enum class UpdateView : std::uint8_t { Snapshot, LogicalUpdate };  // OAF-40; appended
+// LogicDescriptor::updateView already exists (module_abi.hpp:251).
 ```
 
-- **Storage.** A `PredicateSet` export whose view is not `Snapshot` stores its ordinal on the symbol
-  in one new dimension, `d.module.update-view`. Today the descriptor is not stored: the reader gives
-  every predicate the default (`V/module_descriptor.cpp:538`).
-- **Image-class.** Core §6.4's table of classes gains one row: a `PredicateSet` whose view is not
-  `Snapshot` is image-class. `instantiate` imports its clause cells into the instance image, and the
-  instance's predicate list (`V/module_runtime.cpp:2900-2909` at `instantiate`, `:3411-3414` at
-  `query`) names the image's cells.
-- **Staging.** Two appended rows, `StageClause` (a head and body goals as terms) and `StageRetract`
-  (a head pattern), both with `extension = "ext.logic-update"` and
-  `requiresService = "logic.update"`. Their bodies call a VM seam, `VortexVM::setUpdateSink`, in the
-  pattern of §9.3, and the sink appends a **serialized** clause to a list the context owns in C++
-  memory. It is serialized and not held as cells because arena cells made under the call's marks are
-  undone when the call backtracks, and the point is that a staged update survives backtracking. The
-  staged bytes are charged to the call's scratch budget, so a flood ends as `Budget` naming
-  `ScratchBytes`.
-- **Commit.** When the outermost scope ends with `Commit`, or the outermost stream is closed with
-  `Commit`, and the LIFO stack is therefore empty with no mark outstanding, the context applies the
-  staged updates to the image's clause ranks inside one `arm`, under one arena mark that it discards
-  on success and releases on failure, so the commit is all or nothing. Untrailed, they are durable
-  for the instance's life. `Rollback`, `Abandon`, and any failure discard the staged list. Queries
-  opened after the commit re-lower and see the new clauses; a query already open keeps the clauses
-  it compiled.
-- **Where it lasts.** Until `unload`: the image is not in the store. A durable database needs a new
-  generation (below, rejected alternative 7).
+- **Storage (OAF-40).** A `PredicateSet` export whose view is not `Snapshot` stores its ordinal on
+  the symbol in one new dimension, `d.module.update-view`. Today the descriptor is not stored: the
+  reader gives every predicate the default (`V/module_descriptor.cpp:538`). A module that uses the
+  view requires `ext.logic-update` (`ModuleBuilder::addExtension`, `V/module_builder.hpp:130`).
+- **Not image-class.** Revision 1 made such a predicate image-class, its clause cells imported into
+  the instance image. That cannot hold updates, because the image is arena cells. The published
+  clauses are the seed and are read once at `instantiate` into the instance's database, and the
+  predicate is left out of `InstanceBody::predicates` so the lowering does not see static clauses
+  for it (`V/module_runtime.cpp:2905-2909`). `imageClass` does not change.
+- **Staging rows (OAF-39).** Two appended rows, `StageClause` (one input: the clause term; the
+  position, end or front, is a second input) and `StageRetract` (one input: a clause identity, the
+  one the read returned; one Bool output, true when the clause was alive and is now erased), both
+  with `extension = "ext.logic-update.2"` and `requiresService = "logic.update"`. Their bodies call
+  a VM seam, `VortexVM::setUpdateSink`, which applies the update **at once** to the instance's
+  database and returns its result before the step publishes. There is no staged list and no commit.
+  A host-side failure (a full database, a clause that is not a fact) is the step's failure with a
+  named message. **`StageRetract` names a clause and not a head pattern** because matching is the
+  solver's job: a row that matched a pattern needs a second unifier, against the owner's ruling that
+  `Vlog::unify` is the only one (2026-12-10, V1). These differences from `PR-29` as first written
+  are `PR-32` (§13).
+- **Extension ids.** OAF-40 enables `ext.logic-update` and a module with a `LogicalUpdate` predicate
+  requires it. OAF-39 moves to `ext.logic-update.2` (§3.3: an incompatible revision is a new id), so
+  a module built under OAF-40, which holds the interim `$` goal terms, is refused by name on a
+  runtime with only OAF-39 and is rebuilt, and does not fail quietly. OAF-39 keeps the four `$`
+  names in the refused-goal table for the same reason.
 
 ### 10.4 Interaction with landed code
 
-The update sink is a third one-off VM setter beside `setContractExecutor` and §9's resolver; if
-`ext.host-services` (reserved) is designed first, all three should register through it (E-Q13). The
-write scan allows image writes and still refuses a write to published cells. The staging rows are
-service-gated, so a sandbox profile that does not list `logic.update` refuses them, and a capability
-grant of `ServiceScope{"logic.update"}` enables them (§5.2). Nothing in PR-20's table list changes:
-the staging list is not cell-keyed, and the image's clause cells are already tracked as
-`InstanceBody::imageCells` (`V/module_runtime.cpp:120-141`).
+The update sink is a third one-off VM setter beside `setContractExecutor` and §9's resolver. E-Q13
+asked whether `ext.host-services` (reserved) should be designed first so all three register through
+one seam. The recorded default said yes once OAF-39 was unparked. The design for OAF-40 recommends
+no (`vprolog-dynamic-predicates.md` §6): the three share only "a function the VM calls", what
+`ext.host-services` reserves (independent invocation, posted turns) is a different design with no
+consumer here, and `setRelationProvider` is already a name-keyed table of synchronous host functions
+that a generic seam would generalize. The decision is the owner's (E-Q13, §14).
+
+The write scan allows nothing new and refuses nothing new: the database is not an arena write (a
+test in the OAF-40 card). The staging rows are service-gated, so a sandbox profile that does not
+list `logic.update` refuses them, and a capability grant of `ServiceScope{"logic.update"}` enables
+them (§5.2). OAF-35's golden file lists `StageClause` and `StageRetract` apart from `RelationNext`,
+which every logic query uses; this is the reason the rows exist. Nothing in PR-20's table list
+changes: the database holds no cell.
 
 ### 10.5 Threat model
 
-An integrity question and a resource question. Integrity: an update is visible only to later queries
-of the same root instance, and another instance of the same module has its own image, so one tenant
-cannot change another's database (core §6.7: two roots have two images). Rollback and abandon
-discard staged updates, so a failed call leaves none. Resource: the staging list is memory outside
-the arena's own limits, which is why it is charged to the call's scratch budget and to the instance
-quota, and why a flood ends as `Budget` and not as an allocation failure.
+An integrity question and a resource question. Integrity: an update is visible only to later goals
+of the same root instance, and another instance of the same module has its own database, so one
+tenant cannot change another's (core §6.7: two roots have two images). A published module is not
+changed by any run. Resource: the database is memory outside the arena's own limits, so it carries
+its own byte cap (`vortex.logic.dynamic_max_bytes`, `PR-31`), and a flood ends as a named resource
+error and not as an allocation failure. Under OAF-39 the sink counts the bytes against the instance
+quota (OAF-35). Updates are **not** undone by a failed call, `Rollback`, or `Abandon`; there is no
+transaction.
 
 ### 10.6 Format and version impact
 
-`UpdateView` gains two ordinals (in-memory and one stored Int64 ordinal, append-only); one new
-dimension name, `d.module.update-view`; two opcode ordinals appended; the extension id gates all of
-it. No manifest or ops-format change, and no `ModuleId` change for a module with no dynamic
-predicate.
+`UpdateView` gains one ordinal (`LogicalUpdate`, in memory and as one stored Int64 ordinal,
+append-only); one new dimension name, `d.module.update-view`; the extension ids; and, at OAF-39, two
+opcode ordinals. No manifest or ops-format change, and no `ModuleId` change for a module with no
+dynamic predicate.
 
 ### 10.7 Tests
 
-| Area          | Required case                                                                                                                                                                                          |
-| ------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| Pin (today)   | A clause linked onto a predicate's rank under a mark is gone after `release` (an arena-level test with `addClause`); a query that lowered before the write does not see it.                            |
-| Visibility    | Hand-built module with a dynamic predicate: a clause staged during a query is not seen by it; after the outermost commit a new query sees it; an instance of the same module made separately does not. |
-| Rollback      | `Rollback`, `close(Abandon)`, and a failed call each leave the database as it was.                                                                                                                     |
-| Backtracking  | A staged clause survives a failure inside the call and is applied at commit.                                                                                                                           |
-| Atomic commit | A commit that runs out of cells midway leaves the rank as it was (the mark is released).                                                                                                               |
-| Flood         | A call that stages past its scratch budget ends `Budget` naming `ScratchBytes`; the instance quota counts the bytes.                                                                                   |
-| Refused       | `LogicalUpdate` is `Unsupported` by name; a `StageClause` under `Isolated` without the service is `Refused{OpcodeForbidden}`.                                                                          |
+OAF-40's tests, including the classic programs, are in
+[`vprolog-dynamic-predicates.md`](vprolog-dynamic-predicates.md) §10. OAF-39's own:
 
-### 10.8 Card
+| Area        | Required case                                                                                                                                                                                                         |
+| ----------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Oracle      | The whole OAF-40 suite passes unchanged after the Vprolog rewrite emits the rows instead of the `$` relations.                                                                                                        |
+| Rows        | A hand-built graph with a recording sink: `StageClause` reaches the sink with the term and position, `StageRetract` reaches it with the id and its Bool answer; neither leaves a choice point.                        |
+| Refused     | A `StageClause` under `Isolated` without the service is `Refused{OpcodeForbidden}`. A runtime with no sink fails the row by name. A module requiring `ext.logic-update` is `Unsupported` on a runtime with only `.2`. |
+| Sink result | A full database fails the step before it publishes; the instance quota counts the bytes.                                                                                                                              |
+| Typed fault | A refused update is a typed fault and not a message string, where OAF-40 had a string.                                                                                                                                |
 
-**OAF-39 — `ext.logic-update` (L), gated on a consumer.** Depends on OAF-34, and on OAF-35 for the
-service gate. Files: `V/opcode_kind.hpp`, `V/opcode_table.hpp`, `V/vortex_vm.{hpp,cpp}` (PR-29); new
-`V/module_logic_update.{hpp,cpp}`; `V/module_descriptor.{hpp,cpp}`, `V/module_runtime.cpp` (image
-classification, commit); `tests/xuzz/module_logic_update_test.cpp`. The card is scheduled by the
-owner and designed here; the recommendation is to hold it until a frontend has `assertz` and
-`retract` (E-Q7). Nothing else depends on it.
+### 10.8 Cards
+
+**OAF-40 — Vprolog dynamic predicates (L).** Depends on OAF-34, OAF-11, and OAF-17 (landed). Needs
+`PR-31` for its settings key; no other register entry. Designed in
+[`vprolog-dynamic-predicates.md`](vprolog-dynamic-predicates.md). Files: new
+`V/logic_dynamic.{hpp,cpp}`; the module layer (`V/module_abi.hpp`, `V/module_descriptor.{hpp,cpp}`,
+`V/module_builder.hpp`, `V/module_runtime.cpp`); Vprolog's parser and compiler,
+`apps/vprolog/main.cpp`, `X/frontend_runner.cpp`; `X/system_docs.{hpp,cpp}` (`PR-31`).
+
+**OAF-39 — `ext.logic-update` seam (M).** Depends on OAF-40 (the consumer and the oracle), OAF-34,
+and OAF-35 (the service gate). Files: `V/opcode_kind.hpp`, `V/opcode_table.hpp`,
+`V/vortex_vm.{hpp,cpp}` (`PR-29` as revised by `PR-32`); the Vprolog rewrite and the deletion of the
+interim relations in `V/logic_dynamic.*`; the golden file of OAF-35;
+`tests/xuzz/module_logic_update_test.cpp`. The card runs after OAF-40, as the owner ruled. Nothing
+else depends on it.
 
 ## 11. `ext.inline-templates` (OAF-19)
 
@@ -1356,13 +1393,16 @@ OAF-34 ─┬─► OAF-35 ─┬─► OAF-36   capabilities
         │           ├─► OAF-37   targets
         │           ├─► OAF-38   compile-time   (a caller needs OAF-27 or OAF-23 step 2)
         │           ├─► OAF-23   linked calls   (also needs OAF-15, landed)
-        │           └─► OAF-39   logic update   (gated on a consumer)
+        │           └─► OAF-39   logic update   (after OAF-40, which needs only OAF-34)
+        ├─► OAF-40   Vprolog dynamic predicates (the consumer; before OAF-39)
         ├─► OAF-19   inline templates           (also needs OAF-12, landed)
         └─► OAF-25   tail calls                 (also needs OAF-12, landed)
 ```
 
-Recommended landing order: **OAF-34, OAF-35, OAF-19, OAF-25, OAF-37, OAF-36, OAF-23, OAF-38,
-OAF-39.** The reasons, in order:
+Recommended landing order: **OAF-34, OAF-35, OAF-19, OAF-25, OAF-37, OAF-36, OAF-23, OAF-38, OAF-40,
+OAF-39.** The owner's order (2026-12-14) is the same, with the assertz card and then OAF-39 last.
+OAF-40 depends only on OAF-34 and could land earlier; it must land before OAF-39. The reasons, in
+order:
 
 1. OAF-34 first: every other card enables itself through its registry and reads its fields.
 1. OAF-35 second: the profiles and the golden file are the shared predicate that OAF-36, OAF-37, and
@@ -1374,7 +1414,8 @@ OAF-39.** The reasons, in order:
 1. OAF-23 after OAF-25, because both edit `executeFrameOpcode` and `stepImpl`. It is the largest
    card and the only one that needs owner decisions on revocation (E-Q3, E-Q5, E-Q6) before it
    starts.
-1. OAF-38 and OAF-39 last: neither has a caller today (§7.1, §10.1).
+1. OAF-38, OAF-40, and OAF-39 last. OAF-38 has no caller today (§7.1). OAF-40 is the consumer and
+   OAF-39 its seam, in that order (§10.1, `vprolog-dynamic-predicates.md` §6).
 
 Each card is also independent of the ones it is not joined to above: OAF-19, OAF-25, and OAF-23 do
 not need each other. Nothing in the core tier or in OAF-1 to OAF-33 depends on any of them.
@@ -1392,7 +1433,8 @@ What lets each extension be tested without inventing a consumer, and what stays 
 | OAF-38 | Parity with VAgent's `static` over `vagent_compiler_test.cpp:906-960`                                                                | A compiler that imports a module and calls an entry               |
 | OAF-25 | The VM tests (hand-built frames); VLACE's `vlace_lower_kernel_test.cpp:269` as the step-2 consumer                                   | Nothing, once step 2 lands                                        |
 | OAF-23 | A hand-built caller module and a real VQL library export                                                                             | A compiler that emits the link (step 2); a VLACE import (E-Q10)   |
-| OAF-39 | Arena-level pins and hand-built modules with the staging rows                                                                        | Any frontend source form (`assertz`, `retract`)                   |
+| OAF-40 | Vprolog programs and modules: the classic cases of its §10 (counter, memoization, retract during iteration, backtracking)            | Nothing; it is the consumer                                       |
+| OAF-39 | Hand-built graphs with a recording sink, and the whole OAF-40 suite as the oracle                                                    | A host that gates writes apart from reads (E-Q18)                 |
 | OAF-19 | A hand-built template module expanded by `expandTemplate`                                                                            | A frontend that uses a template (OAF-12b, conditional)            |
 
 ### 12.3 Conflicts
@@ -1414,13 +1456,14 @@ once, or in the wrong order, breaks one of them.
 1. **The opcode-set predicate: OAF-35 and OAF-37.** They define the same thing twice if built apart:
    which rows a profile admits. OAF-37 must name an OAF-35 profile and add none. Built in the given
    order they do not conflict.
-1. **The hook sites in `V/module_runtime.cpp`.** OAF-34, 35, 36, 37, 38, 23, and 39 all add a few
-   lines to `finish`, `verifyAndLink`, `instantiate`, `arm`, and `publish`. They are separate edits,
-   and a parallel build of two cards will conflict textually in those functions. Each card keeps its
-   logic in its own new file and its edit to `module_runtime.cpp` to a call.
+1. **The hook sites in `V/module_runtime.cpp`.** OAF-34, 35, 36, 37, 38, 23, 40, and 39 all add a
+   few lines to `finish`, `verifyAndLink`, `instantiate`, `arm`, and `publish`. They are separate
+   edits, and a parallel build of two cards will conflict textually in those functions. Each card
+   keeps its logic in its own new file and its edit to `module_runtime.cpp` to a call.
 1. **Three one-off VM setters.** `setContractExecutor` exists; OAF-23 adds `setLinkResolver` and
    OAF-39 adds `setUpdateSink`. This does not conflict with the reserved `ext.host-services`, but
-   building the three first and the generic table second means moving them (E-Q13).
+   building the three first and the generic table second means moving them (E-Q13). OAF-40 adds
+   none: it reads and writes through `setRelationProvider`, which already exists.
 1. **Two revocation mechanisms.** OAF-36 revokes grants, which are host-local; OAF-23 revokes module
    ids, which are distributed. They share the idea of a signed record and a trusted key and nothing
    else, and no code. If both land, a shared `module_trust` helper for the signature check is a
@@ -1438,14 +1481,23 @@ OAF-19's predicate. The cards with no entry are OAF-36, OAF-37, and OAF-38: each
 `module_*` files and in the registry hooks of OAF-34, which are new code, and none touches an
 existing engine, core, VM, arena, store, mesh, or runtime file.
 
-| PR (status)                                             | Cards                                                   | Existing files touched                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           | Why it cannot live in the caller or compiler                                                                                                                                                                                                                                                                             | Price                                                                                                                                                                                                                                                                                                                                                                                | Fallback if declined                                                                                                                                                                                 |
-| ------------------------------------------------------- | ------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| PR-25 (pending owner approval)                          | OAF-34 (and the rows of OAF-35, OAF-25, OAF-23, OAF-39) | `V/opcode_table.hpp`: `OpcodeInfo::extension` and `OpcodeInfo::requiresService`, both `std::string_view` and empty by default; one `static_assert` that a row with an `extension` has an ordinal at or past the count at landing                                                                                                                                                                                                                                                                                                 | The table is where opcode facts live (PR-2's argument: a fact kept beside its row cannot drift from it). The module layer can read the fields but cannot add them to a row                                                                                                                                               | Two `string_view` fields per row, 32 bytes on a 64-bit target, about 3.5 KB of constant data for 111 rows. No row sets either at landing. No VM change                                                                                                                                                                                                                               | A side table in new code, `module_extensions.hpp`, keyed by ordinal, with a test that every row past 110 has an entry. It can drift from the row it describes, and the test is the only guard        |
-| PR-26 (pending owner approval)                          | OAF-35                                                  | `V/vortex_vm.hpp` (`setStrictOpcodes`), `V/vortex_vm.cpp` (one test in `stepImpl` where the cursor's opcode is decoded, `:4620`: under strict decoding only a registered op runs), `V/vortex_core.hpp` (`ExecutionResult::unregisteredOpcode`, beside PR-13's `stopped` and `steps`); `V/opcode_table.hpp` (`requiresService` on the two `Family::Contract` rows, `:875,885`, under PR-25's field)                                                                                                                               | The decode is private to the VM: `getOpcodeKind` falls back to reading any in-range Int64 as an opcode when the cell is not registered (`V/vortex_vm.cpp:491-500`), and only the VM can refuse that. A caller can wrap `run` but cannot see which opcode a step executes, and a program can make such a cell at run time | One boolean test per step when strict decoding is off; when on, the map lookup the decode already makes, and nothing more. Not measured: the card measures it on the call benchmark and the owner sets the accepted regression (recommended 2 percent). `ExecutionResult` gains one optional member. A base-resident module's ops are registered at `instantiate`, once per instance | A load-time check only. It is a diagnostic and not a guarantee: a program that forges an op after load runs it. The sandbox then claims only what `verify` can prove, and says so                    |
-| PR-27 (pending owner approval)                          | OAF-25                                                  | `V/opcode_kind.hpp` and `V/opcode_table.hpp` (two rows, `TailInvokeFrame` and `TailApplyClosure`), `V/vortex_frames.cpp` (a tail mode of `invokeFramePrepared`, the new case in `executeFrameOpcode`, one pop helper shared with `ReturnFrame`), `V/vortex_closures.cpp` (the tail path to `invokeFramePrepared`, `:1716`), `V/vortex_vm.{hpp,cpp}` (dispatch and declarations)                                                                                                                                                  | The activation stack and the typed-register tables are VM-private (`activationFrames_`, PR-20). Replacing the top frame needs the pop and the push to be one journalled step with `ReturnFrame`'s rollback; a compiler cannot reuse a frame, because the call opcode owns frame creation                                 | No cost to an existing opcode. Two rows. Depth is constant, cells are linear in iterations (§8.3), so it is not a space guarantee. Ordinals are assigned in landing order                                                                                                                                                                                                            | None needed by anything but VLACE. VLACE keeps its recursion strategy and its 512-frame limit (the U-Q11 default)                                                                                    |
-| PR-28 (pending owner approval)                          | OAF-23                                                  | `V/opcode_kind.hpp` and `V/opcode_table.hpp` (one row, `LinkedCall`), `V/vortex_vm.{hpp,cpp}` (`setLinkResolver` and the dispatch), `V/vortex_frames.cpp` (the new case in `executeFrameOpcode`), `V/vortex_closures.cpp` (the closure-descriptor path), `X/system_docs.{hpp,cpp}` (three keys: `vortex.revocation.trusted_keys`, `vortex.revocation.store`, `vortex.revocation.poll_seconds`), `U/vortex_host.{hpp,cpp}` (the composition root creates the list and the feed; settings are read at `U/vortex_host.cpp:150-165`) | A call that names a dependency's frame is a VM operation on VM-private frames, and its resolution must come from the context that holds the rank, which the VM must reach through a seam as it reaches the contract executor. The settings table is the registry for tunables, and the host is the one composition root  | One row, one function-pointer member, one integer compare per linked call against the cached link epoch. A VM with no resolver refuses the row. Three documented settings. Modules without a linked call are unchanged in id and cost                                                                                                                                                | No linked calls: a cross-module call stays `resolve` and `invoke` (core §6.5), and a VQL or VPL import compiles by copying the dependency's code or is refused, as VLACE's importing module is today |
-| PR-29 (pending owner approval)                          | OAF-39                                                  | `V/opcode_kind.hpp` and `V/opcode_table.hpp` (two rows, `StageClause` and `StageRetract`), `V/vortex_vm.{hpp,cpp}` (`setUpdateSink` and the two executors)                                                                                                                                                                                                                                                                                                                                                                       | The rows need VM dispatch, and the update must reach a list outside the arena, because the arena undoes what a backtracking call wrote. A caller can neither add a row nor hold a list the VM writes to                                                                                                                  | Two rows and one function-pointer member; no cost to other opcodes. Not funded before a consumer exists (E-Q7)                                                                                                                                                                                                                                                                       | Logic programs keep read-only databases, as now                                                                                                                                                      |
-| PR-30 (pending owner approval; a wire change, optional) | OAF-23 (separate commit)                                | `X/identity/identity_layout.hpp` (one `MessageType` value), `X/identity/identity_network_controller.{hpp,cpp}` (the handler and the broadcast), `X/identity/identity_serialization.{hpp,cpp}` (the record codec)                                                                                                                                                                                                                                                                                                                 | A message type is a value in the wire enum, and a peer plugin receives it                                                                                                                                                                                                                                                | One new peer message, verified before it is added and re-sent only when new. Needs the approval U-Q3 withholds for wire changes (OAF-22)                                                                                                                                                                                                                                             | Poll only: the feed of §9.4, with its latency of one poll interval                                                                                                                                   |
+**Revision 2.** The owner approved `PR-25` to `PR-30` on 2026-12-14 (`.logs/w1/owner-rulings.md`).
+The two entries below them, `PR-31` and `PR-32`, were added with the consumer card OAF-40 and are
+pending. OAF-40 itself needs no entry beyond `PR-31`: its edits are new files, the Vprolog compiler
+and its callers, and hooks in the module layer
+([`vprolog-dynamic-predicates.md`](vprolog-dynamic-predicates.md) §9.1). The heading keeps its
+anchor.
+
+| PR (status)                                             | Cards                                                   | Existing files touched                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           | Why it cannot live in the caller or compiler                                                                                                                                                                                                                                                                                                                                             | Price                                                                                                                                                                                                                                                                                                                                                                                | Fallback if declined                                                                                                                                                                                 |
+| ------------------------------------------------------- | ------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| PR-25 (pending owner approval)                          | OAF-34 (and the rows of OAF-35, OAF-25, OAF-23, OAF-39) | `V/opcode_table.hpp`: `OpcodeInfo::extension` and `OpcodeInfo::requiresService`, both `std::string_view` and empty by default; one `static_assert` that a row with an `extension` has an ordinal at or past the count at landing                                                                                                                                                                                                                                                                                                 | The table is where opcode facts live (PR-2's argument: a fact kept beside its row cannot drift from it). The module layer can read the fields but cannot add them to a row                                                                                                                                                                                                               | Two `string_view` fields per row, 32 bytes on a 64-bit target, about 3.5 KB of constant data for 111 rows. No row sets either at landing. No VM change                                                                                                                                                                                                                               | A side table in new code, `module_extensions.hpp`, keyed by ordinal, with a test that every row past 110 has an entry. It can drift from the row it describes, and the test is the only guard        |
+| PR-26 (pending owner approval)                          | OAF-35                                                  | `V/vortex_vm.hpp` (`setStrictOpcodes`), `V/vortex_vm.cpp` (one test in `stepImpl` where the cursor's opcode is decoded, `:4620`: under strict decoding only a registered op runs), `V/vortex_core.hpp` (`ExecutionResult::unregisteredOpcode`, beside PR-13's `stopped` and `steps`); `V/opcode_table.hpp` (`requiresService` on the two `Family::Contract` rows, `:875,885`, under PR-25's field)                                                                                                                               | The decode is private to the VM: `getOpcodeKind` falls back to reading any in-range Int64 as an opcode when the cell is not registered (`V/vortex_vm.cpp:491-500`), and only the VM can refuse that. A caller can wrap `run` but cannot see which opcode a step executes, and a program can make such a cell at run time                                                                 | One boolean test per step when strict decoding is off; when on, the map lookup the decode already makes, and nothing more. Not measured: the card measures it on the call benchmark and the owner sets the accepted regression (recommended 2 percent). `ExecutionResult` gains one optional member. A base-resident module's ops are registered at `instantiate`, once per instance | A load-time check only. It is a diagnostic and not a guarantee: a program that forges an op after load runs it. The sandbox then claims only what `verify` can prove, and says so                    |
+| PR-27 (pending owner approval)                          | OAF-25                                                  | `V/opcode_kind.hpp` and `V/opcode_table.hpp` (two rows, `TailInvokeFrame` and `TailApplyClosure`), `V/vortex_frames.cpp` (a tail mode of `invokeFramePrepared`, the new case in `executeFrameOpcode`, one pop helper shared with `ReturnFrame`), `V/vortex_closures.cpp` (the tail path to `invokeFramePrepared`, `:1716`), `V/vortex_vm.{hpp,cpp}` (dispatch and declarations)                                                                                                                                                  | The activation stack and the typed-register tables are VM-private (`activationFrames_`, PR-20). Replacing the top frame needs the pop and the push to be one journalled step with `ReturnFrame`'s rollback; a compiler cannot reuse a frame, because the call opcode owns frame creation                                                                                                 | No cost to an existing opcode. Two rows. Depth is constant, cells are linear in iterations (§8.3), so it is not a space guarantee. Ordinals are assigned in landing order                                                                                                                                                                                                            | None needed by anything but VLACE. VLACE keeps its recursion strategy and its 512-frame limit (the U-Q11 default)                                                                                    |
+| PR-28 (pending owner approval)                          | OAF-23                                                  | `V/opcode_kind.hpp` and `V/opcode_table.hpp` (one row, `LinkedCall`), `V/vortex_vm.{hpp,cpp}` (`setLinkResolver` and the dispatch), `V/vortex_frames.cpp` (the new case in `executeFrameOpcode`), `V/vortex_closures.cpp` (the closure-descriptor path), `X/system_docs.{hpp,cpp}` (three keys: `vortex.revocation.trusted_keys`, `vortex.revocation.store`, `vortex.revocation.poll_seconds`), `U/vortex_host.{hpp,cpp}` (the composition root creates the list and the feed; settings are read at `U/vortex_host.cpp:150-165`) | A call that names a dependency's frame is a VM operation on VM-private frames, and its resolution must come from the context that holds the rank, which the VM must reach through a seam as it reaches the contract executor. The settings table is the registry for tunables, and the host is the one composition root                                                                  | One row, one function-pointer member, one integer compare per linked call against the cached link epoch. A VM with no resolver refuses the row. Three documented settings. Modules without a linked call are unchanged in id and cost                                                                                                                                                | No linked calls: a cross-module call stays `resolve` and `invoke` (core §6.5), and a VQL or VPL import compiles by copying the dependency's code or is refused, as VLACE's importing module is today |
+| PR-29 (approved 2026-12-14; revised by PR-32)           | OAF-39                                                  | `V/opcode_kind.hpp` and `V/opcode_table.hpp` (two rows, `StageClause` and `StageRetract`), `V/vortex_vm.{hpp,cpp}` (`setUpdateSink` and the two executors)                                                                                                                                                                                                                                                                                                                                                                       | The rows need VM dispatch, and the update must reach a list outside the arena, because the arena undoes what a backtracking call wrote. A caller can neither add a row nor hold a list the VM writes to                                                                                                                                                                                  | Two rows and one function-pointer member; no cost to other opcodes. Runs after OAF-40, the consumer (E-Q7, ruled 2026-12-14)                                                                                                                                                                                                                                                         | OAF-40's interim write relations stay: correct, but not gateable apart from reads                                                                                                                    |
+| PR-30 (pending owner approval; a wire change, optional) | OAF-23 (separate commit)                                | `X/identity/identity_layout.hpp` (one `MessageType` value), `X/identity/identity_network_controller.{hpp,cpp}` (the handler and the broadcast), `X/identity/identity_serialization.{hpp,cpp}` (the record codec)                                                                                                                                                                                                                                                                                                                 | A message type is a value in the wire enum, and a peer plugin receives it                                                                                                                                                                                                                                                                                                                | One new peer message, verified before it is added and re-sent only when new. Needs the approval U-Q3 withholds for wire changes (OAF-22)                                                                                                                                                                                                                                             | Poll only: the feed of §9.4, with its latency of one poll interval                                                                                                                                   |
+| PR-31 (pending owner approval)                          | OAF-40                                                  | `X/system_docs.{hpp,cpp}`: one settings key, `vortex.logic.dynamic_max_bytes`                                                                                                                                                                                                                                                                                                                                                                                                                                                    | The settings table is the registry for tunables, and a host reads it through `getSetting`. The dynamic clause database is memory outside the arena's limits and needs a cap, and a constant in the card would be a number the owner has not chosen                                                                                                                                       | One documented setting; no default is shipped until the owner chooses (recommended 64 MiB, argued, not measured). Not a hot path                                                                                                                                                                                                                                                     | `DynamicLimits` is built by each host from a constant of its own, and the key is absent                                                                                                              |
+| PR-32 (pending owner approval)                          | OAF-39                                                  | Those of PR-29 (`V/opcode_kind.hpp`, `V/opcode_table.hpp`, `V/vortex_vm.{hpp,cpp}`), and added by this entry `V/logic_compile_core.cpp`: four rows in the refused-goal table for OAF-40's `$` names, so a stale module is refused by name and not failed quietly                                                                                                                                                                                                                                                                 | Revises what PR-29 covers: `StageRetract` takes a clause identity and not a head pattern (a pattern match is a second unifier, against the owner's V1 ruling); the sink applies at once and not at the outermost commit; `Transactional` is dropped; the rows' extension id is `ext.logic-update.2`. The rows still need VM dispatch and a sink the VM calls, which a caller cannot hold | As PR-29: two rows and one function-pointer member. A smaller card than approved                                                                                                                                                                                                                                                                                                     | PR-29 stands as approved and OAF-39 builds a deferred commit and a head-pattern match, which cannot serve Prolog; OAF-40's interim relations then stay for good                                      |
 
 Notes on the entries.
 
@@ -1454,6 +1506,10 @@ Notes on the entries.
 - PR-26 sets `requiresService` on two rows. That edit is listed under PR-26, where the field is
   used, and the field itself is PR-25's.
 - PR-27, PR-28, and PR-29 each append rows. They must land one at a time (§12.3).
+- PR-31 is the only existing-file edit of OAF-40, and it is a settings key. If the owner declines it
+  the card still lands, with the cap supplied by each host (the entry's fallback).
+- PR-32 does not add a file or a row to PR-29. It asks the owner to accept a revised meaning for
+  what PR-29 covers, and OAF-39 does not start before the owner decides it.
 - The settings keys of PR-28 add to the table that core §7.8 started. The design invents no number
   for them: the store path follows the XDG data directory the other stores use, the trusted set is
   empty (no revoker is trusted until the host lists one), and the poll interval is the owner's to
@@ -1463,22 +1519,29 @@ Notes on the entries.
 
 Each has a recommended default so work can proceed on it. IDs are this document's.
 
-| ID    | Question                                                                                                                                                                                                                         | Recommended default                                                                                                                                                                                                                                     | Blocks     |
-| ----- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------- |
-| E-Q1  | Is OAF-34, a foundation card that is not on the owner's list, accepted? It fixes two gate defects (§2 findings 1 and 2) and adds the registry and PR-25.                                                                         | Yes. Its size is S, and without it several cards edit the same two sites and a table.                                                                                                                                                                   | All        |
-| E-Q2  | Does the owner accept that the sandbox gives no read confinement for shared code, and that the base a context is made over is the boundary (§4.5)? And who reviews the `Isolated` list, and what if VAgent images do not fit it? | Accept. The owner reviews the admitted set before the profile is exposed. VAgent is expected not to fit `Isolated` because of `RunCall`; it runs under `Full`, and the list changes only by an explicit line, so the agent is not made to fit silently. | OAF-35     |
-| E-Q3  | Which keys may revoke a module id?                                                                                                                                                                                               | The host's trusted set (`vortex.revocation.trusted_keys`), empty by default, not tied to authorship. Publisher self-revocation by listing the publisher's key.                                                                                          | OAF-23     |
-| E-Q4  | Is cross-peer delegation of capabilities wanted, and if so on what token (`DimCap`, a macaroon, or a signed record like §9.4's)?                                                                                                 | Not in OAF-36. Grants are context-local and host-mediated. Decide when a service needs it.                                                                                                                                                              | none       |
-| E-Q5  | Is PR-30, the push message for revocations, approved as a wire change?                                                                                                                                                           | No. Poll only until OAF-22 decides wire changes together. The design works on the poll.                                                                                                                                                                 | PR-30 only |
-| E-Q6  | Should a host refuse linked modules when it has been unable to reach any trusted revoker for longer than a bound (fail closed when blind)?                                                                                       | Offer it as an option, default off: a bound is a new setting and an availability trade the host should choose.                                                                                                                                          | none       |
-| E-Q7  | Should OAF-39 run before a frontend has `assertz` and `retract`? And is `LogicalUpdate` to stay reserved?                                                                                                                        | No to the first: park the card until a consumer card exists. Yes to the second: it needs a dynamic-predicate lowering that this round does not design.                                                                                                  | OAF-39     |
-| E-Q8  | When should OAF-38 run, given it has no caller for the module-symbol form?                                                                                                                                                       | After OAF-27 or OAF-23 step 2, or park it.                                                                                                                                                                                                              | OAF-38     |
-| E-Q9  | The VLACE design (§6.7) calls proper tail calls normative; the lowering has none (finding 8). Edit the design text now?                                                                                                          | No. Leave it until OAF-25 step 2 lands, then it becomes true; the VLACE document is not this workstream's.                                                                                                                                              | none       |
-| E-Q10 | Linked calls in v1 reach `Routine` and `Generator` over `FrameRoutine` only. VLACE's exports are `Data` thunks. Is a `LinkedRead` form (read a dependency's `Data` value into the caller) wanted?                                | No. It needs a value-copy semantics and closure captures that are not designed, and VLACE is the only consumer. VLACE importing modules stay refused.                                                                                                   | none       |
-| E-Q11 | A tail call gives constant stack depth and linear cells (§8.3). Is that enough, or is a mid-call collection of dead frame cells wanted?                                                                                          | Enough. A mid-call collection breaks the empty-stack rule of core §7.14 and is a different design.                                                                                                                                                      | none       |
-| E-Q12 | Should each extension raise the ABI minor?                                                                                                                                                                                       | No. The extension id is the gate and the version; the minor stays 0 (§3.3). A per-extension minor first needs `abi-min` to be derived, or every `ModuleId` changes.                                                                                     | none       |
-| E-Q13 | Design `ext.host-services` before OAF-39, so the contract executor, the link resolver, and the update sink share one seam?                                                                                                       | Before OAF-39, yes if OAF-39 is unparked. OAF-23 proceeds with its own setter and moves later.                                                                                                                                                          | OAF-39     |
-| E-Q14 | The identity layer's device-revocation handler does not verify its record (§2 finding 6). Open a fix card?                                                                                                                       | Yes, as a bug card outside this workstream, not part of any card here.                                                                                                                                                                                  | none       |
+| ID    | Question                                                                                                                                                                                                                         | Recommended default                                                                                                                                                                                                                                                                                                                                       | Blocks                    |
+| ----- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------- |
+| E-Q1  | Is OAF-34, a foundation card that is not on the owner's list, accepted? It fixes two gate defects (§2 findings 1 and 2) and adds the registry and PR-25.                                                                         | Yes. Its size is S, and without it several cards edit the same two sites and a table.                                                                                                                                                                                                                                                                     | All                       |
+| E-Q2  | Does the owner accept that the sandbox gives no read confinement for shared code, and that the base a context is made over is the boundary (§4.5)? And who reviews the `Isolated` list, and what if VAgent images do not fit it? | Accept. The owner reviews the admitted set before the profile is exposed. VAgent is expected not to fit `Isolated` because of `RunCall`; it runs under `Full`, and the list changes only by an explicit line, so the agent is not made to fit silently.                                                                                                   | OAF-35                    |
+| E-Q3  | Which keys may revoke a module id?                                                                                                                                                                                               | The host's trusted set (`vortex.revocation.trusted_keys`), empty by default, not tied to authorship. Publisher self-revocation by listing the publisher's key.                                                                                                                                                                                            | OAF-23                    |
+| E-Q4  | Is cross-peer delegation of capabilities wanted, and if so on what token (`DimCap`, a macaroon, or a signed record like §9.4's)?                                                                                                 | Not in OAF-36. Grants are context-local and host-mediated. Decide when a service needs it.                                                                                                                                                                                                                                                                | none                      |
+| E-Q5  | Is PR-30, the push message for revocations, approved as a wire change?                                                                                                                                                           | No. Poll only until OAF-22 decides wire changes together. The design works on the poll.                                                                                                                                                                                                                                                                   | PR-30 only                |
+| E-Q6  | Should a host refuse linked modules when it has been unable to reach any trusted revoker for longer than a bound (fail closed when blind)?                                                                                       | Offer it as an option, default off: a bound is a new setting and an availability trade the host should choose.                                                                                                                                                                                                                                            | none                      |
+| E-Q7  | Should OAF-39 run before a frontend has `assertz` and `retract`? And is `LogicalUpdate` to stay reserved?                                                                                                                        | **Resolved by the owner, 2026-12-14.** `assertz` and `retract` are needed. A Vprolog consumer card, OAF-40, is added and OAF-39 is unparked, to run after it. `LogicalUpdate` no longer stays reserved: OAF-40 builds it on the current lowering (§10). `Transactional` stays reserved and unfunded.                                                      | Resolved                  |
+| E-Q8  | When should OAF-38 run, given it has no caller for the module-symbol form?                                                                                                                                                       | After OAF-27 or OAF-23 step 2, or park it.                                                                                                                                                                                                                                                                                                                | OAF-38                    |
+| E-Q9  | The VLACE design (§6.7) calls proper tail calls normative; the lowering has none (finding 8). Edit the design text now?                                                                                                          | No. Leave it until OAF-25 step 2 lands, then it becomes true; the VLACE document is not this workstream's.                                                                                                                                                                                                                                                | none                      |
+| E-Q10 | Linked calls in v1 reach `Routine` and `Generator` over `FrameRoutine` only. VLACE's exports are `Data` thunks. Is a `LinkedRead` form (read a dependency's `Data` value into the caller) wanted?                                | No. It needs a value-copy semantics and closure captures that are not designed, and VLACE is the only consumer. VLACE importing modules stay refused.                                                                                                                                                                                                     | none                      |
+| E-Q11 | A tail call gives constant stack depth and linear cells (§8.3). Is that enough, or is a mid-call collection of dead frame cells wanted?                                                                                          | Enough. A mid-call collection breaks the empty-stack rule of core §7.14 and is a different design.                                                                                                                                                                                                                                                        | none                      |
+| E-Q12 | Should each extension raise the ABI minor?                                                                                                                                                                                       | No. The extension id is the gate and the version; the minor stays 0 (§3.3). A per-extension minor first needs `abi-min` to be derived, or every `ModuleId` changes.                                                                                                                                                                                       | none                      |
+| E-Q13 | Design `ext.host-services` before OAF-39, so the contract executor, the link resolver, and the update sink share one seam?                                                                                                       | The ruling of 2026-12-14 did not answer this, and the earlier default (yes if unparked) no longer looks right. Recommendation: **no**. Keep `setUpdateSink` as its own setter, move the three if a generic table is ever built, and generalize `setRelationProvider` if it is (`vprolog-dynamic-predicates.md` §6). OAF-40 does not depend on the answer. | OAF-39                    |
+| E-Q14 | The identity layer's device-revocation handler does not verify its record (§2 finding 6). Open a fix card?                                                                                                                       | Yes, as a bug card outside this workstream, not part of any card here.                                                                                                                                                                                                                                                                                    | none                      |
+| E-Q15 | The default of `vortex.logic.dynamic_max_bytes`, and is `PR-31` wanted?                                                                                                                                                          | 64 MiB, with `PR-31` approved; the card measures the per-clause accounting first.                                                                                                                                                                                                                                                                         | OAF-40 (the setting only) |
+| E-Q16 | A first-argument hash index for dynamic predicates, if the measured call cost over 10,000 clauses is not acceptable?                                                                                                             | Not in OAF-40. A later card adds it behind the same provider.                                                                                                                                                                                                                                                                                             | none                      |
+| E-Q17 | Asserted rule bodies need `call/N`, which the logic lowering does not have. A card for `call/N`, then for dynamic rules (OAF-41)?                                                                                                | Yes, after OAF-40. `call/N` also serves `findall/3`, `forall/2`, and `->`.                                                                                                                                                                                                                                                                                | none                      |
+| E-Q18 | After OAF-40, is OAF-39 still wanted if no host needs to gate writes apart from reads?                                                                                                                                           | Yes, as the owner scheduled it. It is the typed, gateable, wrapper-free path, and the owner may defer it with no loss of function.                                                                                                                                                                                                                        | OAF-39                    |
+| E-Q19 | A dependent module reaching a dependency's dynamic predicate.                                                                                                                                                                    | Unsupported in v1; each root has one database scope.                                                                                                                                                                                                                                                                                                      | none                      |
+| E-Q20 | The mesh source route: refuse a program with dynamic predicates, or give each job its own database?                                                                                                                              | Refuse. A remote job's determinism is the mesh's and nothing needs it.                                                                                                                                                                                                                                                                                    | none                      |
+| E-Q21 | OAF-39's extension id: `ext.logic-update.2` (refuse stale modules by name) or one id and a rebuild?                                                                                                                              | `.2`.                                                                                                                                                                                                                                                                                                                                                     | OAF-39                    |
 
 ## 15. Rejected alternatives
 
@@ -1495,9 +1558,12 @@ Each has a recommended default so work can proceed on it. IDs are this document'
 1. **Reserved opcode ordinals for each extension.** The table asserts a row's ordinal is its
    position (`V/opcode_table.hpp:1509-1517`), so a hole cannot be declared, and a reserved ordinal
    for a card that never lands would be a permanent hole in persisted integers.
-1. **`LogicalUpdate` by re-lowering a query mid-flight.** The solver's frames, choice points, and
-   bindings are compiled code and arena cells; re-lowering would need a mapping from old state to
-   new, which is the dynamic-predicate lowering the design declines to invent.
+1. **`LogicalUpdate` by re-lowering a query mid-flight** (revision 1 concluded that nothing else
+   could build it; OAF-40 builds it with the relation read,
+   [`vprolog-dynamic-predicates.md`](vprolog-dynamic-predicates.md) §3). The solver's frames, choice
+   points, and bindings are compiled code and arena cells; re-lowering would need a mapping from old
+   state to new. The relation read needs none: the call stays compiled and reads the database as it
+   runs.
 1. **Revocation as a flag, a rank, or a cell of the module.** A flag on a published cell is a write
    to published code, which the write scan exists to refuse (core §6.4). A second rank breaks
    retirement's one-plain-unlink rule (core §6.7). And a module that carries its own revocation can
@@ -1603,3 +1669,11 @@ as a design that has had one reader, not as a reviewed one.
   definitions of OAF-19, OAF-23, and OAF-25, register entries PR-25 to PR-30 (pending owner
   approval), the order, consumer paths, and conflicts. The core document's §14, §15, and §17 and the
   extraction document's §3 were corrected and linked to this document in the same change.
+- 2026-12-14 (revision 2): the consumer card OAF-40 (Vprolog `dynamic`, `assert`, `retract`,
+  designed in [`vprolog-dynamic-predicates.md`](vprolog-dynamic-predicates.md)) after the owner's
+  ruling on E-Q7. §10 is rewritten: `LogicalUpdate` is buildable and is built by OAF-40,
+  `Transactional` is withdrawn, OAF-39 shrinks from L to M and lands after OAF-40, its rows apply at
+  once and `StageRetract` names a clause (`PR-32`). New entries `PR-31` and `PR-32` (pending), new
+  open questions E-Q15 to E-Q21, E-Q7 resolved, and E-Q13 answered with a recommendation. The §12
+  order and consumer paths and the §13 register are updated. This revision has had one reader, its
+  author.
