@@ -29,6 +29,7 @@
 #include "common/xanadu/scalar.hpp"
 #include "common/xanadu/vortex/logic_compile.hpp"
 #include "common/xanadu/vortex/module_descriptor.hpp"
+#include "common/xanadu/vortex/module_extensions.hpp"
 #include "common/xanadu/vortex/module_identity.hpp"
 #include "common/xanadu/vortex/module_loader.hpp"
 #include "common/xanadu/vortex/module_package.hpp"
@@ -329,7 +330,8 @@ struct BaseRanges {
 } // namespace
 
 /// What the contexts of one Runtime share: the per-base ranges, each built
-/// once by whichever context needs it first, and the payload schemas.
+/// once by whichever context needs it first, the payload schemas, and the
+/// enabled extensions.
 struct Runtime::Shared {
   struct BaseEntry {
     std::once_flag once;
@@ -338,6 +340,25 @@ struct Runtime::Shared {
   std::mutex mutex;
   std::unordered_map<const ContextBase *, std::unique_ptr<BaseEntry>> bases;
   std::unordered_map<std::string, std::uint32_t> schemas;
+  ExtensionRegistry extensions;
+
+  /// Unsupported, naming the namespace, for the first required block of
+  /// @p blocks that has no schema here or a lower version than it asks for.
+  template <class Blocks>
+  [[nodiscard]] std::optional<Fault>
+  unknownRequiredPayload(const Blocks &blocks) {
+    const std::scoped_lock lock{mutex};
+    for (const auto &payload : blocks) {
+      if (!payload.required) continue;
+      const auto schema = schemas.find(payload.namespaceId);
+      if (schema == schemas.end() || schema->second < payload.version)
+        return unsupportedExtension(payload.namespaceId,
+                                    "no schema for required payload " +
+                                        payload.namespaceId + " " +
+                                        std::to_string(payload.version));
+    }
+    return std::nullopt;
+  }
 
   [[nodiscard]] BaseEntry &entryFor(const ContextBase *base) {
     const std::scoped_lock lock{mutex};
@@ -2833,6 +2854,21 @@ namespace {
   return out;
 }
 
+/// The ABI range and the extension records of @p module, checked before any
+/// other record of it is decoded (§3.2 of the extensions design): a module that
+/// uses an extension's enumerators cannot be read by readModuleInfo, and is
+/// refused here by the extension's name. Every route a module takes into a
+/// context reaches this: verifyAndLink and instantiate (finish builds its own
+/// rows from this runtime's constants, so it checks only the extension list).
+[[nodiscard]] std::optional<Fault> checkModuleGate(Context::Impl &impl,
+                                                   const CellRef module,
+                                                   const std::string &path) {
+  auto gate = readModuleGate(impl.vm(), *impl.dims, module);
+  if (!gate) return std::move(gate.error());
+  if (auto refusal = checkAbiRange(gate->abi, path)) return refusal;
+  return checkExtensions(gate->extensions, path, impl.shared->extensions);
+}
+
 } // namespace
 
 Result<std::shared_ptr<InstanceBody>> Context::Impl::instantiateBody(
@@ -2884,6 +2920,8 @@ Result<std::shared_ptr<InstanceBody>> Context::Impl::instantiateBody(
                     ", not its recorded id: they were written after it was "
                     "computed"));
   }
+  if (auto refusal = checkModuleGate(*this, entry.module, entry.path))
+    return std::unexpected(std::move(*refusal));
   auto info = readModuleInfo(vm(), *dims, entry.module);
   if (!info) return std::unexpected(std::move(info.error()));
   for (const auto &service : info->services) {
@@ -3730,12 +3768,9 @@ Result<ModuleHandle> ModuleBuilder::finish(Context &context,
                     path_ + " has more export records than "
                             "vortex.module.max_descriptor_records"));
     // Verify what the module needs before any cell is written (§6.7).
-    for (const auto &extension : extensions_)
-      if (extension.required)
-        return std::unexpected(Fault{.kind    = FaultKind::Unsupported,
-                                     .detail  = ExtensionDetail{extension.id},
-                                     .message = path_ + " requires extension " +
-                                                extension.id}); // core has none
+    if (auto refusal =
+            checkExtensions(extensions_, path_, impl.shared->extensions))
+      return std::unexpected(std::move(*refusal));
     for (const auto &service : services_) {
       if (!service.required) continue;
       const auto have = std::ranges::find(impl.services, service.service,
@@ -3747,29 +3782,18 @@ Result<ModuleHandle> ModuleBuilder::finish(Context &context,
                       std::to_string(service.minVersion) +
                       ", which the context's setup did not install"));
     }
+    if (auto refusal = impl.shared->unknownRequiredPayload(payloads_))
+      return std::unexpected(std::move(*refusal));
+    for (const auto &record : exports_)
+      if (auto refusal = impl.shared->unknownRequiredPayload(record.payloads))
+        return std::unexpected(std::move(*refusal));
     {
-      const std::scoped_lock lock{impl.shared->mutex};
-      for (const auto &record : exports_)
-        for (const auto &payload : record.payloads) {
-          if (!payload.required) continue;
-          const auto schema = impl.shared->schemas.find(payload.namespaceId);
-          if (schema == impl.shared->schemas.end() ||
-              schema->second < payload.version)
-            return std::unexpected(
-                Fault{.kind    = FaultKind::Unsupported,
-                      .detail  = ExtensionDetail{payload.namespaceId},
-                      .message = "no schema for required payload " +
-                                 payload.namespaceId + " " +
-                                 std::to_string(payload.version)});
-        }
-    }
-    for (const CellRef op : ops_) {
-      const auto value = source_->arena().asInt64(op);
-      if (!value || !opcodeKindAt(*value))
-        return std::unexpected(
-            malformed(RefusalReason::MalformedDescriptor,
-                      "op " + std::to_string(op) + " of " + path_ +
-                          " holds no opcode ordinal of the runtime's table"));
+      std::vector<OpRow> rows;
+      rows.reserve(ops_.size());
+      for (const CellRef op : ops_)
+        rows.push_back({.op = op, .ordinal = source_->arena().asInt64(op)});
+      if (auto refusal = checkOpcodeRows(rows, path_, extensions_, services_))
+        return std::unexpected(std::move(*refusal));
     }
     SetRef against;
     if (options.against) {
@@ -3935,6 +3959,11 @@ Context::verifyAndLink(const PackageView &package,
                                    path + " hashes to " + here->id.hex() +
                                        " in the context, not " +
                                        closure.id.hex()));
+    // The ABI range and the extension records come before the decode of
+    // anything else, so a module that uses an extension's enumerators is
+    // refused by the extension's name and not as a malformed descriptor.
+    if (auto refusal = checkModuleGate(impl, module, path))
+      return std::unexpected(std::move(*refusal));
     // What finish checks of its builder, read from the records here.
     auto info = readModuleInfo(impl.vm(), *impl.dims, module);
     if (!info) return std::unexpected(std::move(info.error()));
@@ -3943,12 +3972,6 @@ Context::verifyAndLink(const PackageView &package,
           RefusalReason::MalformedDescriptor,
           path +
               " names more dependencies than vortex.module.max_dependencies"));
-    for (const auto &extension : info->extensions)
-      if (extension.required)
-        return std::unexpected(
-            Fault{.kind    = FaultKind::Unsupported,
-                  .detail  = ExtensionDetail{extension.id},
-                  .message = path + " requires extension " + extension.id});
     for (const auto &service : info->services) {
       if (!service.required) continue;
       const auto have = std::ranges::find(impl.services, service.service,
@@ -3974,14 +3997,17 @@ Context::verifyAndLink(const PackageView &package,
             fault(FaultKind::MissingModule, path + " depends on " +
                                                 dependency.id.hex() +
                                                 ", which is not in the set"));
+    if (auto refusal = impl.shared->unknownRequiredPayload(info->payloads))
+      return std::unexpected(std::move(*refusal));
     const auto ops = opEnumeration(impl.core(), *impl.dims, module);
-    for (const CellRef op : ops) {
-      const auto value = impl.arena().asInt64(op);
-      if (!value || !opcodeKindAt(*value))
-        return std::unexpected(
-            malformed(RefusalReason::MalformedDescriptor,
-                      "op " + std::to_string(op) + " of " + path +
-                          " holds no opcode ordinal of the runtime's table"));
+    {
+      std::vector<OpRow> rows;
+      rows.reserve(ops.size());
+      for (const CellRef op : ops)
+        rows.push_back({.op = op, .ordinal = impl.arena().asInt64(op)});
+      if (auto refusal =
+              checkOpcodeRows(rows, path, info->extensions, info->services))
+        return std::unexpected(std::move(*refusal));
     }
     if (auto registered = impl.vm().registerProgramOps(ops); !registered)
       return std::unexpected(
@@ -4116,6 +4142,15 @@ Runtime::Runtime(const RuntimeLimits &limits)
     : limits_(limits), shared_(std::make_unique<Shared>()) {}
 
 Runtime::~Runtime() = default;
+
+Runtime *Runtime::enableExtension(std::string id) {
+  shared_->extensions.enable(std::move(id));
+  return this;
+}
+
+bool Runtime::hasExtension(const std::string_view id) const noexcept {
+  return shared_->extensions.has(id);
+}
 
 Runtime *Runtime::registerPayloadSchema(std::string namespaceId,
                                         const std::uint32_t version) {

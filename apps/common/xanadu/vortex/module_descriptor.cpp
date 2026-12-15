@@ -6,6 +6,7 @@
 #include "common/xanadu/vortex/module_descriptor.hpp"
 
 #include <algorithm>
+#include <limits>
 #include <map>
 #include <ranges>
 #include <stdexcept>
@@ -301,15 +302,12 @@ public:
       info.origin = ModuleOrigin{.scroll   = target->scroll,
                                  .produces = target->produces.str()};
     }
-    auto format   = intField(module, ModuleDim::Format);
-    auto abiMin   = intField(module, ModuleDim::AbiMin);
-    auto abiMajor = intField(module, ModuleDim::AbiMajor);
+    auto format = intField(module, ModuleDim::Format);
+    auto abi    = readAbi(module);
     if (!format) return std::unexpected(format.error());
-    if (!abiMin) return std::unexpected(abiMin.error());
-    if (!abiMajor) return std::unexpected(abiMajor.error());
+    if (!abi) return std::unexpected(abi.error());
     info.format = *format;
-    info.abi    = {static_cast<std::uint32_t>(*abiMajor),
-                   static_cast<std::uint32_t>(*abiMin)};
+    info.abi    = *abi;
 
     definitions_ = chain(module, ModuleDim::Definition);
 
@@ -341,12 +339,12 @@ public:
            .minVersion = static_cast<std::uint32_t>(*minVersion),
            .required   = *required});
     }
-    for (const CellRef record : chain(module, ModuleDim::Extension)) {
-      auto required = boolField(record, ModuleDim::Required);
-      if (!required) return std::unexpected(required.error());
-      info.extensions.push_back(
-          {.id = arena_.textOf(record), .required = *required});
-    }
+    auto extensions = readExtensions(module);
+    if (!extensions) return std::unexpected(extensions.error());
+    info.extensions = std::move(*extensions);
+    auto payloads   = readPayloads(module, "module " + info.path);
+    if (!payloads) return std::unexpected(payloads.error());
+    info.payloads = std::move(*payloads);
     for (const CellRef symbol :
          zigzag::rankAfter(arena_, module, core_.dims().symbols)) {
       auto exported = readExport(symbol);
@@ -356,7 +354,67 @@ public:
     return info;
   }
 
+  /// The two records a runtime must check before it decodes the rest.
+  Result<ModuleGate> readGate(const CellRef module) {
+    auto abi = readAbi(module);
+    if (!abi) return std::unexpected(abi.error());
+    auto extensions = readExtensions(module);
+    if (!extensions) return std::unexpected(extensions.error());
+    return ModuleGate{.abi = *abi, .extensions = std::move(*extensions)};
+  }
+
 private:
+  /// `abi-major` and `abi-min`, each an Int64 that fits the unsigned member: a
+  /// negative or oversized one is a malformed row and not a range to compare.
+  Result<AbiVersion> readAbi(const CellRef module) {
+    auto abiMin   = intField(module, ModuleDim::AbiMin);
+    auto abiMajor = intField(module, ModuleDim::AbiMajor);
+    if (!abiMin) return std::unexpected(abiMin.error());
+    if (!abiMajor) return std::unexpected(abiMajor.error());
+    constexpr std::int64_t kMax = std::numeric_limits<std::uint32_t>::max();
+    if (*abiMin < 0 || *abiMin > kMax || *abiMajor < 0 || *abiMajor > kMax)
+      return std::unexpected(
+          descriptorFault("the abi rows of " + arena_.textOf(module) +
+                          " are outside 0.." + std::to_string(kMax)));
+    return AbiVersion{static_cast<std::uint32_t>(*abiMajor),
+                      static_cast<std::uint32_t>(*abiMin)};
+  }
+
+  Result<std::vector<ExtensionRequirement>>
+  readExtensions(const CellRef module) {
+    std::vector<ExtensionRequirement> out;
+    for (const CellRef record : chain(module, ModuleDim::Extension)) {
+      auto required = boolField(record, ModuleDim::Required);
+      if (!required) return std::unexpected(required.error());
+      out.push_back({.id = arena_.textOf(record), .required = *required});
+    }
+    return out;
+  }
+
+  /// The payload blocks chained on @p owner (a module or an export symbol);
+  /// @p what names the owner in a refusal.
+  Result<std::vector<PayloadInfo>> readPayloads(const CellRef owner,
+                                                const std::string &what) {
+    std::vector<PayloadInfo> out;
+    for (const CellRef block : chain(owner, ModuleDim::Payload)) {
+      auto version  = intField(block, ModuleDim::PayloadVersion);
+      auto required = boolField(block, ModuleDim::Required);
+      if (!version) return std::unexpected(version.error());
+      if (!required) return std::unexpected(required.error());
+      if (const auto opaque = field(block, ModuleDim::Opaque);
+          opaque &&
+          (arena_.valueKindOf(*opaque) == xanadu::ValueKind::OpHandle ||
+           arena_.valueKindOf(*opaque) == xanadu::ValueKind::ForeignOpHandle))
+        return std::unexpected(
+            descriptorFault("the opaque part of a payload block of " + what +
+                            " holds a reference"));
+      out.push_back({.namespaceId = arena_.textOf(block),
+                     .version     = static_cast<std::uint32_t>(*version),
+                     .required    = *required});
+    }
+    return out;
+  }
+
   [[nodiscard]] std::optional<CellRef> field(const CellRef owner,
                                              const ModuleDim dim) const {
     return arena_.linked(owner, dims_[dim], DimVector::POS);
@@ -536,22 +594,9 @@ private:
       info.routine->yield = point;
     }
     if (info.kind == SymbolKind::PredicateSet) info.logic = LogicDescriptor{};
-    for (const CellRef block : chain(symbol, ModuleDim::Payload)) {
-      auto version  = intField(block, ModuleDim::PayloadVersion);
-      auto required = boolField(block, ModuleDim::Required);
-      if (!version) return std::unexpected(version.error());
-      if (!required) return std::unexpected(required.error());
-      if (const auto opaque = field(block, ModuleDim::Opaque);
-          opaque &&
-          (arena_.valueKindOf(*opaque) == xanadu::ValueKind::OpHandle ||
-           arena_.valueKindOf(*opaque) == xanadu::ValueKind::ForeignOpHandle))
-        return std::unexpected(
-            descriptorFault("the opaque part of a payload block of " +
-                            keyName(info.key) + " holds a reference"));
-      info.payloads.push_back({.namespaceId = arena_.textOf(block),
-                               .version  = static_cast<std::uint32_t>(*version),
-                               .required = *required});
-    }
+    auto payloads = readPayloads(symbol, keyName(info.key));
+    if (!payloads) return std::unexpected(payloads.error());
+    info.payloads = std::move(*payloads);
     return info;
   }
 
@@ -572,6 +617,16 @@ Result<ModuleInfo> readModuleInfo(const VortexVM &vm,
         fault(FaultKind::MissingModule, "cell " + std::to_string(module) +
                                             " is not a cell of the arena"));
   return ModuleReader(vm, dims).read(module);
+}
+
+Result<ModuleGate> readModuleGate(const VortexVM &vm,
+                                  const ModuleDimensions &dims,
+                                  const CellRef module) {
+  if (!vm.core().arena().contains(module))
+    return std::unexpected(
+        fault(FaultKind::MissingModule, "cell " + std::to_string(module) +
+                                            " is not a cell of the arena"));
+  return ModuleReader(vm, dims).readGate(module);
 }
 
 // -- writer: ModuleBuilder ---------------------------------------------------
@@ -641,6 +696,29 @@ Result<void> ModuleBuilder::addService(const ServiceRequirement &service) {
     return std::unexpected(descriptorFault("service " + service.service +
                                            " is empty or already required"));
   services_.push_back(service);
+  return {};
+}
+
+std::optional<Fault>
+ModuleBuilder::checkPayload(const PayloadBlock &block,
+                            const std::string &owner) const {
+  if (block.namespaceId.empty() || !source_->arena().contains(block.root))
+    return descriptorFault("a payload block of " + owner +
+                           " has no namespace or a root outside the source "
+                           "arena");
+  return std::nullopt;
+}
+
+Result<void> ModuleBuilder::addPayload(const PayloadBlock &block) {
+  if (auto refusal = checkPayload(block, "module " + path_))
+    return std::unexpected(std::move(*refusal));
+  if (std::ranges::any_of(payloads_, [&](const PayloadBlock &known) {
+        return known.namespaceId == block.namespaceId;
+      }))
+    return std::unexpected(descriptorFault("module " + path_ +
+                                           " already has a payload block of " +
+                                           block.namespaceId));
+  payloads_.push_back(block);
   return {};
 }
 
@@ -795,10 +873,8 @@ Result<void> ModuleBuilder::addExport(const Export &record) {
           " has parameters, captures, or other than one result"));
   }
   for (const auto &block : record.payloads)
-    if (block.namespaceId.empty() || !source_->arena().contains(block.root))
-      return std::unexpected(descriptorFault(
-          "a payload block of " + name +
-          " has no namespace or a root outside the source arena"));
+    if (auto refusal = checkPayload(block, name))
+      return std::unexpected(std::move(*refusal));
   exports_.push_back(record);
   return {};
 }
@@ -989,6 +1065,10 @@ Result<BuiltModule> ModuleBuilder::build() {
     records.push_back(record);
   }
   write.chain(module, ModuleDim::Extension, records);
+
+  auto payloads = payloads_;
+  std::ranges::sort(payloads, {}, &PayloadBlock::namespaceId);
+  write.payloads(module, payloads);
 
   records.clear();
   for (const CellRef entry : definitions_)

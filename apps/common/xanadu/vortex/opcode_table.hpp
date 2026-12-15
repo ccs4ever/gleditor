@@ -33,6 +33,7 @@
 #include <cstdint>
 #include <initializer_list>
 #include <optional>
+#include <span>
 #include <string_view>
 
 #include <gleditor/cpp26.hpp>
@@ -333,6 +334,15 @@ struct OpcodeInfo {
   /// that did are captured with the shape or path their handle operand is
   /// (section 24 of vortex-export-relocation.md).
   std::optional<std::string_view> captureRefusal;
+  /// The extension id a module holding this row must list as required (PR-25),
+  /// "ext.tail-call" for example. Empty for a core row. Only a row appended
+  /// after kFirstExtensionOrdinal may set it, so an extension never changes
+  /// what a core ordinal means.
+  std::string_view extension;
+  /// The service a module holding this row must list as required, because the
+  /// row reaches it when it runs ("vql.contract-executor"). Empty when the row
+  /// reaches none.
+  std::string_view requiresService;
 
   /// False only when export refuses every use of the row. A row refused only
   /// for a constant `computedOperand` is exportable in the form its computed
@@ -1533,6 +1543,29 @@ static_assert(
 static_assert(!OpcodeInfo{}.publishesReference &&
                   OpcodeInfo{}.outputPublication == OutputPublication::Value,
               "publication defaults must be scalar and non-reference");
+
+/// The ordinal of the first row an extension may add (PR-25): the count when
+/// OAF-34 landed. Rows below it are the core's, and none of them names an
+/// extension.
+inline constexpr std::size_t kFirstExtensionOrdinal = 111;
+
+static_assert(opcodeCount >= kFirstExtensionOrdinal,
+              "the table is append-only: a core row was removed");
+
+/// Whether no row of @p rows below @p first names an extension. A function so a
+/// test can run it over a table that breaks the rule.
+[[nodiscard]] constexpr bool
+extensionRowsAreAppended(const std::span<const OpcodeInfo> rows,
+                         const std::size_t first) noexcept {
+  for (std::size_t ordinal = 0; ordinal < rows.size() && ordinal < first;
+       ++ordinal)
+    if (!rows[ordinal].extension.empty()) return false;
+  return true;
+}
+
+static_assert(extensionRowsAreAppended(opcodeTable, kFirstExtensionOrdinal),
+              "an opcode row below kFirstExtensionOrdinal names an extension: "
+              "extension rows are appended, never inserted");
 
 /// The highest ordinal: the decode ceiling every layer shares.
 inline constexpr OpcodeKind lastOpcode =
