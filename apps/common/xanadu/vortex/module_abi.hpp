@@ -330,6 +330,10 @@ struct ModuleInfo {
   /// (§6.2), in canonical order (by namespace). An export's blocks are on
   /// ExportInfo.
   std::vector<PayloadInfo> payloads;
+  /// The execution targets the module declares (`ext.targets`, module-level
+  /// payload block of that namespace), in the order declared; empty for a
+  /// module with no declaration, which is written for `vortex.vm`.
+  std::vector<std::string> targets;
 };
 
 // -- Faults (§7.7) -----------------------------------------------------------
@@ -372,6 +376,13 @@ struct AbiDetail {
   friend constexpr bool operator==(const AbiDetail &,
                                    const AbiDetail &) = default;
 };
+/// Unsupported: a module declares only execution targets this runtime does not
+/// implement (ext.targets). Both lists are sorted.
+struct TargetDetail {
+  std::vector<std::string> declared;
+  std::vector<std::string> available;
+  friend bool operator==(const TargetDetail &, const TargetDetail &) = default;
+};
 /// DependentsLive: one live dependent.
 struct DependentDetail {
   ModuleId dependent;
@@ -400,7 +411,8 @@ struct WriteDetail {
 
 using FaultDetail =
     std::variant<std::monostate, BudgetDetail, ContractDetail, RefusalDetail,
-                 ExtensionDetail, DependentDetail, WriteDetail, AbiDetail>;
+                 ExtensionDetail, DependentDetail, WriteDetail, AbiDetail,
+                 TargetDetail>;
 
 /// Supplied by the frontend, never inferred.
 struct SourceSpan {
@@ -602,6 +614,14 @@ struct SandboxProfile {
   /// also keeps (§7.8). A dimension left empty is unbounded; the activation
   /// depth is a cap on each call and is not spent.
   BudgetLimit lifetime;
+};
+/// An execution target a runtime implements (ext.targets, extensions §6): the
+/// rows its code may hold, by the same profile predicate the sandbox uses, and
+/// the export kinds it can hold. Append-only.
+struct TargetInfo {
+  std::string id; ///< "vortex.vm", "vortex.mesh-sealed"
+  OpcodeProfile opcodes{OpcodeProfile::Full};
+  std::vector<SymbolKind> kinds; ///< empty: any kind
 };
 struct InstanceOptions {
   BudgetLimit budget; ///< bounds the image imports and initializers (§6.7)
@@ -951,6 +971,16 @@ public:
   /// before any context is created. std::invalid_argument for an empty id.
   Runtime *enableExtension(std::string id);
   [[nodiscard]] bool hasExtension(std::string_view id) const noexcept;
+  /// Implements an execution target (ext.targets, extensions §6): a module that
+  /// declares it is verified against its profile and kinds at finish and
+  /// verifyAndLink. It turns the extension `ext.targets` on and registers the
+  /// declaration's payload schema, since one id is the gate, but it does not
+  /// add the two built-in targets: a host that names one target gets that one.
+  /// enableExtension("ext.targets") is the call that adds `vortex.vm` and
+  /// `vortex.mesh-sealed`. A second target of one id replaces the first.
+  /// std::invalid_argument for an empty id. Call before creating contexts.
+  Runtime *enableTarget(TargetInfo target);
+  [[nodiscard]] bool hasTarget(std::string_view id) const noexcept;
   ~Runtime();
   Runtime(const Runtime &)            = delete;
   Runtime &operator=(const Runtime &) = delete;

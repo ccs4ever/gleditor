@@ -34,6 +34,7 @@
 #include "common/xanadu/vortex/module_loader.hpp"
 #include "common/xanadu/vortex/module_package.hpp"
 #include "common/xanadu/vortex/module_sandbox.hpp"
+#include "common/xanadu/vortex/module_target.hpp"
 #include "common/xanadu/vortex/module_template.hpp"
 #include "common/xanadu/vortex/module_verify.hpp"
 #include "common/xanadu/vortex/opcode_table.hpp"
@@ -341,8 +342,8 @@ struct BaseRanges {
 } // namespace
 
 /// What the contexts of one Runtime share: the per-base ranges, each built
-/// once by whichever context needs it first, the payload schemas, and the
-/// enabled extensions.
+/// once by whichever context needs it first, the payload schemas, the enabled
+/// extensions, and the implemented targets.
 struct Runtime::Shared {
   struct BaseEntry {
     std::once_flag once;
@@ -352,6 +353,7 @@ struct Runtime::Shared {
   std::unordered_map<const ContextBase *, std::unique_ptr<BaseEntry>> bases;
   std::unordered_map<std::string, std::uint32_t> schemas;
   ExtensionRegistry extensions;
+  TargetRegistry targets;
 
   /// Unsupported, naming the namespace, for the first required block of
   /// @p blocks that has no schema here or a lower version than it asks for.
@@ -3950,6 +3952,22 @@ Result<ModuleHandle> ModuleBuilder::finish(Context &context,
         rows.push_back({.op = op, .ordinal = source_->arena().asInt64(op)});
       if (auto refusal = checkOpcodeRows(rows, path_, extensions_, services_))
         return std::unexpected(std::move(*refusal));
+      // ext.targets: the declaration is read from the builder's own cells.
+      auto declared = declaredTargets(source_->arena(), source_->dims().step,
+                                      payloads_, path_);
+      if (!declared) return std::unexpected(std::move(declared.error()));
+      std::vector<TargetExport> exported;
+      exported.reserve(exports_.size());
+      for (const auto &record : exports_)
+        exported.push_back({.name = keyName(record.key), .kind = record.kind});
+      if (auto refusal =
+              checkTargets(impl.shared->targets, impl.shared->extensions,
+                           {.path     = path_,
+                            .declared = *declared,
+                            .ops      = rows,
+                            .exports  = exported,
+                            .services = services_}))
+        return std::unexpected(std::move(*refusal));
     }
     SetRef against;
     if (options.against) {
@@ -4164,6 +4182,18 @@ Context::verifyAndLink(const PackageView &package,
       if (auto refusal =
               checkOpcodeRows(rows, path, info->extensions, info->services))
         return std::unexpected(std::move(*refusal));
+      std::vector<TargetExport> exported;
+      exported.reserve(info->exports.size());
+      for (const auto &record : info->exports)
+        exported.push_back({.name = keyName(record.key), .kind = record.kind});
+      if (auto refusal =
+              checkTargets(impl.shared->targets, impl.shared->extensions,
+                           {.path     = path,
+                            .declared = info->targets,
+                            .ops      = rows,
+                            .exports  = exported,
+                            .services = info->services}))
+        return std::unexpected(std::move(*refusal));
     }
     if (auto registered = impl.vm().registerProgramOps(ops); !registered)
       return std::unexpected(
@@ -4300,12 +4330,34 @@ Runtime::Runtime(const RuntimeLimits &limits)
 Runtime::~Runtime() = default;
 
 Runtime *Runtime::enableExtension(std::string id) {
+  // ext.targets names the two built-in targets, so enabling it is enough to
+  // accept a declaration of either; enableTarget implements others.
+  const bool targets = id == kTargetsExtension;
   shared_->extensions.enable(std::move(id));
+  if (targets) {
+    installBuiltInTargets(shared_->targets);
+    registerPayloadSchema(std::string{kTargetsExtension},
+                          kTargetsPayloadVersion);
+  }
   return this;
 }
 
 bool Runtime::hasExtension(const std::string_view id) const noexcept {
   return shared_->extensions.has(id);
+}
+
+Runtime *Runtime::enableTarget(TargetInfo target) {
+  shared_->targets.enable(std::move(target));
+  // The id is the gate: a runtime that implements a target understands the
+  // declaration, so the extension is on and its payload namespace has a schema.
+  // The built-ins are not added: a host that names one target gets that one.
+  shared_->extensions.enable(std::string{kTargetsExtension});
+  return registerPayloadSchema(std::string{kTargetsExtension},
+                               kTargetsPayloadVersion);
+}
+
+bool Runtime::hasTarget(const std::string_view id) const noexcept {
+  return shared_->targets.has(id);
 }
 
 Runtime *Runtime::registerPayloadSchema(std::string namespaceId,

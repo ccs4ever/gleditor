@@ -11,10 +11,10 @@ design text was executed: the round had no build slot. A claim about the code wa
 it, with the file and line given; a claim about behavior that only a run can settle is marked
 "argued, not run" and has a test in the card that settles it. On 2026-12-14 the owner approved every
 register entry below (`PR-25` to `PR-30`, PR-30 being the optional wire change) and accepted E-Q1,
-the foundation card. **OAF-34, OAF-35, and OAF-19 have landed** (§3.7, §4.8, §11), and §3, §4, and
-§11 now describe the code and not the design; the other cards stay "designed" until each lands, in
-the order of §12.1, one opcode-row card at a time. Revision 2 (the consumer card OAF-40) adds
-`PR-31` and `PR-32`, which are pending the owner.
+the foundation card. **OAF-34, OAF-35, OAF-19, and OAF-37 have landed** (§3.7, §4.8, §6.7, §11), and
+§3, §4, §6, and §11 now describe the code and not the design; the other cards stay "designed" until
+each lands, in the order of §12.1, one opcode-row card at a time. Revision 2 (the consumer card
+OAF-40) adds `PR-31` and `PR-32`, which are pending the owner.
 
 A section number written `§n` names this document. A section of the core document is written
 `core §n`, and of the extraction document `extraction §n`. Register entries (`PR-n`), cards
@@ -754,7 +754,7 @@ touches no existing core file, so it has no register entry.
 Let a module say which execution targets it is written for, and let `verify` check the claim with
 the same opcode-set machinery as the sandbox. Core §17 describes it as "heterogeneous targets beyond
 the opcode set check"; what exists today is that single check, that each op is an ordinal of the
-runtime's table (`V/module_runtime.cpp:3766-3773`, `:3978-3985`).
+runtime's table (`V/module_extensions.cpp`, `checkOpcodeRows`).
 
 First consumer: `vortex.mesh-sealed`, which is a real second target already in the tree: a sealed
 artifact holds only `meshRunnable` rows and one entry program (`V/mesh_evaluator.cpp:119-160`;
@@ -765,31 +765,76 @@ neither exists, and the design only leaves room (below).
 
 ### 6.2 ABI surface
 
+As landed. The types are in `module_abi.hpp`; the registry, the declaration's writer and reader, and
+the check are in the new `V/module_target.{hpp,cpp}` (producer-internal, because they name
+`CellRef`).
+
 ```cpp
+// module_abi.hpp
 struct TargetInfo {                  // what a runtime implements; append-only members
   std::string id;                    // "vortex.vm", "vortex.mesh-sealed"
-  OpcodeProfile opcodes;             // the same predicate as the sandbox (§4.3)
+  OpcodeProfile opcodes{OpcodeProfile::Full};   // the same predicate as the sandbox (§4.3)
   std::vector<SymbolKind> kinds;     // export kinds the target can hold; empty: any
 };
-class Runtime { Runtime *enableTarget(TargetInfo); };            // appended
-struct ModuleInfo { /* ... */ std::vector<std::string> targets; };   // appended; from the payload
-struct TargetDetail { std::vector<std::string> declared, available; };  // FaultDetail, appended
+class Runtime {                                                  // appended
+  Runtime *enableTarget(TargetInfo);        // one target; also turns ext.targets on
+  bool hasTarget(std::string_view id) const noexcept;
+  // enableExtension("ext.targets") adds the two built-in targets and the payload schema.
+};
+struct ModuleInfo { /* ... */ std::vector<std::string> targets; };    // appended; read by inspect
+struct TargetDetail { std::vector<std::string> declared, available; };  // FaultDetail, appended; sorted
+
+// module_target.hpp
+inline constexpr std::string_view kTargetsExtension = "ext.targets";   // id and payload namespace
+Result<void> declareTargets(ModuleBuilder &, VortexCore &source, std::span<const std::string> ids);
+Result<std::vector<std::string>> readTargetIds(const ArenaManifold &, DimRef step, CellRef root,
+                                               std::uint32_t version, bool required,
+                                               const std::string &path);   // the one reader
+struct TargetSubject { const std::string &path; std::span<const std::string> declared;
+                       std::span<const OpRow> ops; std::span<const TargetExport> exports;
+                       std::span<const ServiceRequirement> services; };
+std::optional<Fault> checkTargets(const TargetRegistry &, const ExtensionRegistry &,
+                                  const TargetSubject &, const RowLookup & = tableRow);
 ```
 
 The declaration is a module-level payload block, namespace `ext.targets`, version 1, `required`
-true: a chain on `+d.step` of records whose text is a target id. A module with no declaration is
-written for `vortex.vm`, as every module is today. The runtime registers `vortex.vm` (profile
-`Full`, any kind) and `vortex.mesh-sealed` (profile `Sealed`, kinds `{GraphEntry}`) itself.
+true. The block's root is the first record, and each next record follows on `+d.step`; a record's
+text is a target id. `declareTargets` writes the cells and adds the block with `addPayload`. The one
+reader refuses, as `Malformed{MalformedDescriptor}`: a block that is not marked required (a runtime
+that does not know the namespace would drop it and load the module as if it declared nothing), a
+version other than 1, an empty list, an empty id, and an id named twice. A block of a version above
+1 is not decoded by `readModuleInfo`; the required-schema check refuses it as `Unsupported` with
+`ExtensionDetail{"ext.targets"}`. A module with no declaration is written for `vortex.vm`, as every
+module is today, and is not checked against any target.
 
-- **At `finish` and `verifyAndLink`**, for each declared target the runtime implements, every op of
-  the enumeration must be allowed by the target's profile and every export's kind must be in
-  `kinds`; otherwise `Malformed{MalformedDescriptor}` naming the target, the op or export, and the
-  row. A module that declares only targets the runtime does not implement is `Unsupported` with a
-  `TargetDetail`. A module that declares several is checked against each target the runtime has, and
-  may run on any.
+- **What a runtime implements.** `Runtime::enableExtension("ext.targets")` turns the extension on,
+  registers the payload schema, and adds `vortex.vm` (profile `Full`, any kind) and
+  `vortex.mesh-sealed` (profile `Sealed`, kinds `{GraphEntry}`), each only if the host has not
+  defined that id itself. `enableTarget(info)` adds or replaces one target, turns the extension on
+  and registers the schema, but adds no built-in beside it, so a host can implement `vortex.vm`
+  alone. A runtime that has not enabled the extension refuses a declaration by name: `Unsupported`
+  with `ExtensionDetail{"ext.targets"}`, from the required-payload check, at `finish` and at
+  `verifyAndLink`. The extension id is the gate and the ABI minor stays 0.
+- **At `finish` and `verifyAndLink`**, after the OAF-34 row check and before anything else of the
+  module is built or run, `checkTargets` runs over the same `OpRow` list `checkOpcodeRows` took. For
+  each declared target the runtime implements, in the order declared, every export kind must be in
+  `kinds`, and every op must pass `checkOpcodeProfile` with the target's profile and the module's
+  required services; otherwise `Malformed{MalformedDescriptor}` naming the target, the export or the
+  op's position, cell and row, with the sandbox's own refusal kept as the fault's `cause`. A module
+  that declares only targets the runtime does not implement is `Unsupported` with a `TargetDetail`
+  that lists both sets, sorted. A module that declares several is checked against every target the
+  runtime has and must pass all of them: a claim that fails on one is a false claim. A declared
+  target the runtime lacks, beside one it has, is not checked. At `finish` the check precedes
+  `build()`, so a refused module writes no cell. `instantiate` does not run it: the module was
+  verified when it entered, and a base-resident module's ops are the host's own (the sandbox's
+  profile check covers that site).
 - **The two predicates are one.** `Sealed`, `Isolated`, and `Full` are defined once, in OAF-35's
-  `module_sandbox`, and a `TargetInfo` names one. This is why §12 puts OAF-35 first and why the pair
-  would conflict if built apart.
+  `module_sandbox`: `checkTargets` calls `checkOpcodeProfile`, which calls `rowDenial`, and adds no
+  predicate of its own. The services of the profile are the module's own required services, so a row
+  that reaches a service the module requires is admitted by `Full` and never by `Sealed` (`Sealed`
+  also refuses a row that names an extension). That is why `vortex.mesh-sealed` refuses
+  `MatchContract` and `RequireContract` while the mesh evaluator would load them: a sealed artifact
+  is decoded where no service is installed.
 
 ### 6.3 Interaction with landed code
 
@@ -799,6 +844,13 @@ not replace it. `sealVortexProgram`'s other limits (512 cells and instructions, 
 target property and stay at the seal. The `ModuleId` covers the payload, so a module that changes
 its target list has a new id.
 
+There is no module to sealed-artifact lowering in the tree: `sealVortexProgram` takes a hand-built
+`VortexProgram`, and the VQL mesh route builds its artifact in the frontend runner, not from a
+module. The target therefore answers "would the sealer refuse an opcode of this module", and nothing
+here seals a module. A VQL query exported as a `GraphEntry` yields through a stream, and
+`StreamBegin` is not on the allowlist, so a VQL query module does not verify on
+`vortex.mesh-sealed`; the first design's "VQL mesh-eligible samples" had no module to start from.
+
 ### 6.4 Threat model
 
 None added. A target declaration is a claim by the module's author that the host verifies, and a
@@ -807,18 +859,25 @@ runtime, and a module cannot widen what the runtime implements.
 
 ### 6.5 Format and version impact
 
-Payload namespace `ext.targets` version 1; no manifest, ops, or `ModuleId` change for a module that
-does not declare. `TargetInfo` is append-only, and a later lowering function is an appended member.
+None persisted. Payload namespace `ext.targets` version 1; no manifest, ops, or `ModuleId` change
+for a module that does not declare, and `kModuleManifestFormat` (1), the ops format (8),
+`kAbiVersion` (`{1, 0}`) and every fixture are unchanged. `TargetInfo` is append-only, and a later
+lowering function is an appended member.
 
 ### 6.6 Tests
 
-| Area        | Required case                                                                                                                                                                                                                               |
-| ----------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Mesh-sealed | For each `GraphEntry` fixture that the existing export path seals (`module_mesh_admission_test.cpp`'s adder and the VQL mesh-eligible samples), a module declaring `vortex.mesh-sealed` verifies and its sealed form has no opcode refusal. |
-| Refusal     | A module declaring `vortex.mesh-sealed` that holds `InvokeFrame` is refused at `finish`, naming the target and the row, before any cell is imported.                                                                                        |
-| Kind        | A module declaring `vortex.mesh-sealed` that exports a `Routine` is refused naming the kind.                                                                                                                                                |
-| No target   | A runtime with only `vortex.vm` refuses a module declaring only `vortex.mesh-sealed`, with a `TargetDetail` that lists both sets.                                                                                                           |
-| Default     | A module with no declaration loads on a runtime that registered nothing, as today.                                                                                                                                                          |
+As landed: `tests/xuzz/module_target_test.cpp` (new, 31 cases in six suites).
+
+| Area           | Case (suite `.` name)                                                                                                                                                                                                                                                                                                                                                                                                                                                              |
+| -------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Registry       | `ModuleTargetRegistryTest`: nothing is implemented by default; `enableExtension("ext.targets")` adds the two built-ins; `enableTarget` turns the extension on and adds no built-in beside it; an empty id throws; a second target of one id replaces the first, and a host's own definition of a built-in survives the install.                                                                                                                                                    |
+| Declaration    | `ModuleTargetDeclarationTest`: the builder refuses an empty list, an empty id and a repeated id and records nothing; a declaration round-trips through `finish` and `inspect` in order, and the id differs from the module without one and from one with another list; a block not marked required, of version 0, with an empty or repeated id is `Malformed` at `finish`; version 2 is `Unsupported` with `ExtensionDetail{"ext.targets"}`.                                       |
+| Refusals       | `ModuleTargetCheckTest`: `InvokeFrame` under `vortex.mesh-sealed` is refused at `finish` naming target, module and row, with the cell count unchanged; a reached `CurrentTimestamp` is refused on the sealed target and accepted on `vortex.vm`; a `Routine` export is refused naming the export and kind; a module declaring both targets is refused naming the sealed one; a declared target the runtime lacks beside one it has is not checked.                                 |
+| No target      | A runtime with only `vortex.vm` refuses a module declaring only `vortex.mesh-sealed` and an unknown id: `Unsupported` with a `TargetDetail` of both sorted sets, nothing written. A runtime without the extension refuses by name at `finish` and loads once enabled. A module with no declaration loads on a runtime that registered nothing and on one that has targets.                                                                                                         |
+| Predicate      | `ModuleTargetPredicateTest`, over rows no fixture reaches: the contract rows are refused by `Sealed` with the service listed or not, and admitted by `Full` only when the module requires the service; a row that names an extension is refused by `Sealed` and by `Full` until the extension is enabled; an op with no ordinal of the table is refused with the sandbox's refusal as its `cause`; nothing declared checks nothing.                                                |
+| Package        | `ModuleTargetPackageTest`: a declaration round-trips through a `.xuzzpkg` package, `verifyAndLink` and `inspect` with the same id and list; `verifyAndLink` refuses a frame row, a kind, and a missing target as `finish` does; a runtime without the extension is `Unsupported` by name and links a module that declares nothing; version 2 is `Unsupported`; a block not marked required is `Malformed`; a runtime with only `vortex.vm` links a module naming both targets.     |
+| Mesh allowlist | `ModuleTargetMeshTest.TheSealedTargetAdmitsEveryRowTheSealerDoesNotRefuse`: for every row of the table, `vortex.mesh-sealed` admits it exactly when `sealVortexProgram` raises no opcode refusal for a one-instruction artifact of that row and the row names no service or extension (62 rows, the mesh allowlist less the two contract rows). The adder `GraphEntry` verifies and its artifact seals. `TheFullVmTargetAdmitsEveryRowWithNothingListed` does the same for `Full`. |
+| VQL            | `AVqlQueryModuleIsRefusedOnTheSealedTargetByItsStream`: a VQL query module is refused on the sealed target naming `StreamBegin`, and verifies on `vortex.vm` (§6.3).                                                                                                                                                                                                                                                                                                               |
 
 The mesh-sealed case is one-directional on purpose: target verification passing means the sealer
 raises no opcode refusal for the module, not that the sealer accepts it, because the sealer has size
@@ -826,9 +885,16 @@ limits the target does not model.
 
 ### 6.7 Card
 
-**OAF-37 — `ext.targets` (S).** Depends on OAF-34 and OAF-35. Files: new
-`V/module_target.{hpp,cpp}`; `V/module_abi.hpp`, `V/module_runtime.cpp`;
-`tests/xuzz/module_target_test.cpp`. No existing core file, no register entry.
+**OAF-37 — `ext.targets` (S). Status: landed e3cb6f06.** Depends on OAF-34 and OAF-35. Files, as
+landed: new `V/module_target.{hpp,cpp}`; `V/module_abi.hpp` (`TargetInfo`, `TargetDetail`,
+`ModuleInfo::targets`, `Runtime::enableTarget` and `hasTarget`), `V/module_runtime.cpp` (the
+registry in `Runtime::Shared`, one call each in `finish` and `verifyAndLink`, and the two `Runtime`
+members), `V/module_descriptor.cpp` (one reader call for `ModuleInfo::targets`);
+`tests/xuzz/module_target_test.cpp`. No existing engine, VM, store, or mesh file, no register entry,
+and no opcode row, so nothing is added to the sandbox's golden file. Edge behavior: nothing that
+loads today stops loading, and nothing persisted changed: `kModuleManifestFormat` is 1, the ops
+format is 8, `kAbiVersion` is `{1, 0}`, no `ModuleId` or fixture moved, and no fixture was
+regenerated.
 
 ## 7. `ext.compile-time` (OAF-38)
 
@@ -1610,7 +1676,7 @@ What lets each extension be tested without inventing a consumer, and what stays 
 | OAF-34 | The landed module suites: the extension and ABI refusals, installer and fixture ids unchanged                                        | A real opcode row that sets `extension` (the first is OAF-25's)   |
 | OAF-35 | `pureOpcode` (`V/mesh_evaluator.cpp:121`) as the reference for `Sealed`; the VQL contract fixtures for services; the attack fixtures | Whether VAgent images fit `Isolated` (measured by the card, E-Q2) |
 | OAF-36 | The authorizer pattern of `module_mesh_admission_test.cpp`; the VQL contract service as the one enforceable scope                    | Any scope kind other than `Service` and `Target`                  |
-| OAF-37 | `vortex.mesh-sealed` against the existing sealed-artifact path and the mesh-eligible fixtures                                        | A target other than the two built in                              |
+| OAF-37 | `vortex.mesh-sealed` against the existing sealed-artifact path, row by row (`sealVortexProgram`), and the adder `GraphEntry`         | A target other than the two built in                              |
 | OAF-38 | Parity with VAgent's `static` over `vagent_compiler_test.cpp:906-960`                                                                | A compiler that imports a module and calls an entry               |
 | OAF-25 | The VM tests (hand-built frames); VLACE's `vlace_lower_kernel_test.cpp:269` as the step-2 consumer                                   | Nothing, once step 2 lands                                        |
 | OAF-23 | A hand-built caller module and a real VQL library export                                                                             | A compiler that emits the link (step 2); a VLACE import (E-Q10)   |
@@ -1867,6 +1933,16 @@ as a design that has had one reader, not as a reviewed one.
   open questions E-Q15 to E-Q21, E-Q7 resolved, and E-Q13 answered with a recommendation. The §12
   order and consumer paths and the §13 register are updated. This revision has had one reader, its
   author.
+- 2026-12-14 (OAF-37): `ext.targets` landed, with no register entry. §6 now describes the code: the
+  declaration is a required module-level payload whose first record is the root and whose next
+  records follow on `+d.step`; `enableExtension("ext.targets")` adds the two built-in targets and
+  `enableTarget` one; `checkTargets` runs `checkOpcodeProfile` over the `OpRow` list of
+  `checkOpcodeRows`, so the one predicate is OAF-35's, and a refusal is `Malformed` with the
+  sandbox's fault as its cause; every declared target the runtime has must pass. Corrections to the
+  first design: `vortex.mesh-sealed` also refuses the two contract rows (the sealer's allowlist less
+  those rows, 62 of 64); the "VQL mesh-eligible samples" cannot be tested, since no module becomes a
+  sealed artifact and a VQL query module yields through `StreamBegin`, which is off the allowlist;
+  `Runtime::enableTarget` also turns the extension on. Nothing persisted changed.
 - 2026-12-14 (OAF-35): `ext.sandbox` landed with PR-26. §4.2 to §4.4 and §4.7 now describe the code:
   the profile predicate is `rowDenial` in the new `V/module_sandbox.{hpp,cpp}`, the `Isolated` list
   is the golden file and a mirrored constexpr table that a test compares line by line, `instantiate`
