@@ -349,7 +349,7 @@ VortexVM::executeStreamOpcode(const OpcodeKind kind, const CellRef opcode,
     const auto found = iterators_.find(source);
     if (found == iterators_.end() || !found->second)
       return invalidStreamOperation("IteratorNext iterator is not initialized");
-    if (!found->second.unique())
+    if (found->second.use_count() != 1) // unique() is gone in C++20
       found->second = std::make_shared<IteratorState>(*found->second);
 
     std::optional<CellRef> item;

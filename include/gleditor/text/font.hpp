@@ -118,9 +118,19 @@ private:
   FontManager();
   ~FontManager();
 
+  /// A FontResult held in a plain struct rather than used as the maps'
+  /// mapped type directly. With std::expected there, comparing the maps'
+  /// iterators finds expected's own operator== by argument-dependent lookup,
+  /// and Apple's libc++ rejects that comparison as a constraint that depends
+  /// on itself. A struct with no operators of its own keeps expected out of
+  /// that lookup.
+  struct CachedFont {
+    FontResult result;
+  };
+
   FontLibraryPtr ftLib_;
-  std::unordered_map<std::string, FontResult> cache_;
-  std::unordered_map<std::string, FontResult> fallbackCache_;
+  std::unordered_map<std::string, CachedFont> cache_;
+  std::unordered_map<std::string, CachedFont> fallbackCache_;
 };
 
 } // namespace gleditor::text

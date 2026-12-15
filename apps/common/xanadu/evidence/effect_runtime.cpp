@@ -8,11 +8,13 @@
 #include <mutex>
 #include <set>
 #include <stdexcept>
-#include <sys/stat.h>
 #include <thread>
+
+#include "common/xanadu/owner_only.hpp"
 
 namespace xanadu::evidence {
 namespace {
+
 using Attributes = std::map<std::string, std::string>;
 std::string now() {
   return std::to_string(std::chrono::duration_cast<std::chrono::milliseconds>(
@@ -935,8 +937,7 @@ bool EffectRuntime::poll() {
     } catch (const std::exception &) {
       const auto root = impl_->receiptRoot();
       std::filesystem::create_directories(root);
-      if (!impl_->scroll->config().storageDir.empty() &&
-          ::chmod(root.c_str(), S_IRWXU) != 0)
+      if (!impl_->scroll->config().storageDir.empty() && !makeOwnerOnly(root))
         throw std::runtime_error("cannot make receipt inbox private");
       const auto inboxPath =
           root / (impl_->receiptPrefix() + std::to_string(*impl_->attempt) +
@@ -986,8 +987,7 @@ void EffectRuntime::recover() {
   const auto prefix = impl_->receiptPrefix();
   const auto parent = impl_->receiptRoot();
   std::filesystem::create_directories(parent);
-  if (!impl_->scroll->config().storageDir.empty() &&
-      ::chmod(parent.c_str(), S_IRWXU) != 0)
+  if (!impl_->scroll->config().storageDir.empty() && !makeOwnerOnly(parent))
     throw std::runtime_error("cannot make receipt inbox private");
   auto known = impl_->active.records();
   std::set<std::string> completions;

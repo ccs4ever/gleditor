@@ -8,6 +8,9 @@
 #include <string>
 #include <vector>
 
+// Before any spdlog header: see fmt_compat.hpp for why.
+#include <gleditor/fmt_compat.hpp>
+
 #include <spdlog/sinks/ostream_sink.h>
 
 #include <gleditor/canvas.hpp>

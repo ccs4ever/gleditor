@@ -814,7 +814,8 @@ ArenaManifold::snapshotLinks(
   if (!contains(owner)) {
     return std::unexpected{EffectiveLinkRefusal::UnknownOwner};
   }
-  const auto foreignOwner = isProxy(owner) ? foreignOf(owner) : std::nullopt;
+  const auto foreignOwner =
+      isProxy(owner) ? foreignOf(owner) : decltype(foreignOf(owner)){};
 
   std::size_t workRemaining     = limits.maxWork;
   std::size_t candidateAttempts = 0;
@@ -1162,6 +1163,7 @@ ArenaManifold::snapshotLinks(
             return std::unexpected{EffectiveLinkRefusal::LimitExceeded};
           }
           row.pos = EffectiveLinkNeighbor{
+              std::in_place_type<ForeignRef>,
               ForeignRef{.space = foreignOwner->space, .index = edge.pos}};
           linkedCount++;
         }
@@ -1170,6 +1172,7 @@ ArenaManifold::snapshotLinks(
             return std::unexpected{EffectiveLinkRefusal::LimitExceeded};
           }
           row.neg = EffectiveLinkNeighbor{
+              std::in_place_type<ForeignRef>,
               ForeignRef{.space = foreignOwner->space, .index = edge.neg}};
           linkedCount++;
         }

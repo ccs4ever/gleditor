@@ -4,6 +4,24 @@
 #include <memory>
 #include <mutex>
 
+// Before any spdlog header: see fmt_compat.hpp for why.
+#include <gleditor/fmt_compat.hpp>
+
+// spdlog's stdout sinks include windows.h on Windows. Ask it to leave out the
+// same macros gl_api.hpp keeps out (DeviceCapabilities, min, max), for the
+// same reason: they rename or break this project's own C++.
+#ifdef _WIN32
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#ifndef NOGDI
+#define NOGDI
+#endif
+#endif
+
 #include <spdlog/cfg/env.h>
 #include <spdlog/sinks/stdout_sinks.h>
 #include <spdlog/spdlog.h>
