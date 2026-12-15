@@ -11,6 +11,7 @@
 #include "common/xanadu/scalar.hpp"
 #include "common/xanadu/truthiness.hpp"
 #include "common/xanadu/zigzag/cell_views.hpp"
+#include "common/xanadu/zigzag/query_scalar.hpp"
 
 namespace zigzag::vortex {
 
@@ -70,22 +71,22 @@ void VortexCore::initGenesis() {
   dims_.scan   = mintNamedDimension("d.scan", lastDim);
   dims_.stores = mintNamedDimension("d.stores", lastDim);
   dims_.role   = mintNamedDimension("d.role", lastDim);
-  dims_.left   = mintNamedDimension("d.left", lastDim);
-  dims_.right  = mintNamedDimension("d.right", lastDim);
+  dims_.runtimeObjectClaim =
+      mintNamedDimension(zigzag::runtimeObjectClaimDimensionName, lastDim);
+  dims_.left  = mintNamedDimension("d.left", lastDim);
+  dims_.right = mintNamedDimension("d.right", lastDim);
 }
 
 CellRef VortexCore::mintDimension(std::string_view name) {
   if (const auto existing = baseDimensionNamed(name)) {
     return *existing;
   }
-  auto named = zigzag::rankAfter(arena_, home_, dims_.dims) |
-               std::views::filter([&](const DimRef dim) {
-                 return arena_.textOf(dim) == name;
-               });
-  if (const auto found = zigzag::firstOf(named)) {
+  if (const auto found = findDimension(name)) {
     return *found;
   }
-  CellRef tail = zigzag::rankTail(arena_, home_, dims_.dims);
+  // Projection can detach home's connector without deleting the directory.
+  // Mint through the same stable rank root that name lookup uses.
+  CellRef tail = zigzag::rankTail(arena_, dims_.dims, dims_.dims);
   return mintNamedDimension(name, tail);
 }
 

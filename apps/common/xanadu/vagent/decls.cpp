@@ -151,7 +151,7 @@ struct Lowerer {
     const FragmentKey key{decl.loc, ordinal++};
     fragments.emplace(
         key, FragmentRecord{.body   = CodeBody{std::string{label}, effective,
-                                               cloneExpr(body)},
+                                             cloneExpr(body)},
                             .closed = true});
     infos.emplace(key, FragmentInfo{.result      = std::move(result),
                                     .pure        = false,

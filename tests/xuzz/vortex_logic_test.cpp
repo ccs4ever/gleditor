@@ -173,7 +173,7 @@ TEST(VortexLogicTest, InvalidSerializedOpcodeKindsAreNotDecoded) {
   LogicHarness h;
   const auto negative = h.arena.makeScalarCell(std::int64_t{-1});
   const auto tooLarge = h.arena.makeScalarCell(
-      static_cast<std::int64_t>(OpcodeKind::FieldSet) + 1);
+      static_cast<std::int64_t>(OpcodeKind::CheckClosureCall) + 1);
 
   EXPECT_FALSE(h.vm.getOpcodeKind(negative));
   EXPECT_FALSE(h.vm.getOpcodeKind(tooLarge));
@@ -619,7 +619,7 @@ TEST(VortexLogicTest, HighThroughputResolutionBenchmark) {
     EXPECT_TRUE(ok);
 
     // Rollback instantly
-    h.core.arena().release(mark);
+    EXPECT_TRUE(h.core.arena().release(mark));
   }
 
   auto elapsed = std::chrono::duration_cast<std::chrono::microseconds>(

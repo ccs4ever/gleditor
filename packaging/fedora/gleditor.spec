@@ -17,7 +17,11 @@ BuildRequires:  pkgconfig(libunibreak)
 BuildRequires:  pkgconfig(fontconfig)
 BuildRequires:  pkgconfig(spdlog)
 BuildRequires:  pkgconfig(poppler-cpp)
+# poppler core as well as its C++ wrapper: text_source.cpp includes
+# OutputDev.h, PDFDoc.h and GfxState.h, and links -lpoppler for them.
+BuildRequires:  pkgconfig(poppler)
 BuildRequires:  file-devel
+BuildRequires:  pkgconfig(libvlc)
 BuildRequires:  SDL3-devel
 BuildRequires:  SDL3_image-devel
 BuildRequires:  pkgconfig(gl)
@@ -29,13 +33,21 @@ BuildRequires:  pkgconfig(sqlite3)
 BuildRequires:  pkgconfig(gmime-3.0)
 BuildRequires:  pkgconfig(libetpan)
 BuildRequires:  lmdb-devel
-BuildRequires:  rnp-devel
+BuildRequires:  pkgconfig(libzstd)
+BuildRequires:  pkgconfig(libblake3)
+BuildRequires:  pkgconfig(libzmq)
+BuildRequires:  pkgconfig(libngtcp2)
+BuildRequires:  pkgconfig(libngtcp2_crypto_ossl)
 BuildRequires:  pkgconfig(libtorrent-rasterbar)
 # libtorrent-rasterbar's own headers use boost/predef at compile time, and its
 # -devel package's dependency on it is weak rather than hard -- so it is named
 # outright rather than left to be pulled in.
 BuildRequires:  boost-devel
 BuildRequires:  glslang
+# Headers only: the Makefile writes a .dep file for every source it knows,
+# tests included, before building any target.
+BuildRequires:  gtest-devel
+BuildRequires:  gmock-devel
 BuildRequires:  desktop-file-utils
 BuildRequires:  libappstream-glib
 

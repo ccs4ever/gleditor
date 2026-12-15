@@ -2,9 +2,8 @@
  * @file main.cpp
  * @brief VPL Query Runner and Interactive REPL (vpl).
  *
- * Executes VPL array expressions using either a direct fast-path evaluator
- * (VPLEngine) or ahead-of-time bytecode compilation into VortexVM
- * (VPLCompiler). Supports dual APL/J syntax, 2D/3D lattice grid visualization
+ * Compiles VPL array expressions into VortexVM bytecode. Supports dual APL/J
+ * syntax, 2D/3D lattice grid visualization
  * (:grid), and persistent store modification.
  */
 #include <argparse/argparse.hpp>
@@ -30,9 +29,9 @@
 #include "common/xanadu/vortex/vortex_core.hpp"
 #include "common/xanadu/vortex/vortex_vm.hpp"
 #include "common/xanadu/vpl/compiler.hpp"
+#include "common/xanadu/vpl/execution.hpp"
 #include "common/xanadu/vpl/parser.hpp"
 #include "common/xanadu/vpl/view.hpp"
-#include "common/xanadu/vpl/vpl_engine.hpp"
 #include "common/xanadu/vql/ascii_visualizer.hpp"
 #include "common/xanadu/zigzag/arena_manifold.hpp"
 #include "common/xanadu/zigzag/lens_repl.hpp"
@@ -134,7 +133,8 @@ std::string formatView(const VplView &view, const ArenaManifold &arena) {
 std::vector<xanadu::ResultRow>
 resultRows(const VplView &view, const ArenaManifold &arena,
            const xanadu::MultiStoreCoordinator &coordinator,
-           const VPLEngine &engine, const std::string_view transientPath = {}) {
+           const Executor &executor,
+           const std::string_view transientPath = {}) {
   const auto sourceOf = [&](const std::span<const CellRef> dependencies) {
     std::string source;
     for (const auto dependency : dependencies) {
@@ -167,7 +167,7 @@ resultRows(const VplView &view, const ArenaManifold &arena,
                                   .spans = std::move(quoted->spans)};
     }
     rows.push_back({.text   = persistedCellText(arena, cell),
-                    .source = sourceOf(engine.dependenciesOf(cell)),
+                    .source = sourceOf(executor.dependenciesOf(cell)),
                     .quote  = std::move(quote)});
   }
   return rows;
@@ -214,10 +214,9 @@ void printREPLHelp() {
          "data\n"
       << "  :rank <dimension>     Bind a rank from the open slice as data\n"
       << "  :save <new-store>     Save the current result as a slice\n"
-      << "  ,                     Ravel or join values (direct engine): data , "
+      << "  ,                     Ravel or join values: data , "
          "+/data\n"
-      << "  :engine <dir|vortex>  Switch execution engine ('direct' or "
-         "'vortex')\n"
+      << "  :engine vortex        Show or select the Vortex VM\n"
       << "  :ast <expr>           Dump abstract syntax tree for expression\n"
       << "  :asm <expr>           Dump compiled Vortex bytecode disassembly\n"
       << "  :time                 Inspect current hypertime microversion\n"
@@ -303,9 +302,8 @@ int main(int argc, char *argv[]) {
       .default_value(std::string(""));
 
   program.add_argument("--engine")
-      .help("Execution engine: 'direct' (fast-path C++) or 'vortex' (bytecode "
-            "VM)")
-      .default_value(std::string("direct"));
+      .help("Execution engine ('vortex' only)")
+      .default_value(std::string("vortex"));
 
   program.add_argument("-o", "--output-store")
       .help("Path to result store to create or update")
@@ -383,7 +381,12 @@ int main(int argc, char *argv[]) {
   }
 
   auto engineMode = program.get<std::string>("--engine");
-  auto format     = program.get<std::string>("--format");
+  if (engineMode != "vortex") {
+    std::cerr << "Unsupported VPL execution engine '" << engineMode
+              << "'; only 'vortex' is available.\n";
+    return 2;
+  }
+  auto format = program.get<std::string>("--format");
   if (program.get<bool>("--grid") || program.get<bool>("--view")) {
     format = "grid";
   }
@@ -395,7 +398,7 @@ int main(int argc, char *argv[]) {
   ArenaManifold arena;
   vortex::VortexCore core(arena);
   vortex::VortexVM vm(core);
-  VPLEngine directEngine(core);
+  Executor executor(core, vm);
   VPLCompiler compiler(core, vm);
   xanadu::MultiStoreCoordinator coordinator(core);
 
@@ -420,7 +423,6 @@ int main(int argc, char *argv[]) {
         std::filesystem::path(inputStore).filename().string(), "primary",
         inputStore, permascroll);
     currentStore = coordinator.stores().back();
-    directEngine.setStore(currentStore->store.get());
     if (const auto dim = currentStore->manifold->dimensionNamed(
             "d.result", *currentStore->store);
         dim && currentStore->manifold->home()) {
@@ -434,10 +436,10 @@ int main(int argc, char *argv[]) {
                  currentStore->manifold->linked(*cell, *dim, DimVector::POS)) {
           arena.proxyFor(currentStore->spaceId, *cell);
         }
-        const auto axis = directEngine.resolveDimension("d.result");
+        const auto axis = executor.resolveDimension("d.result");
         arena.bindDimension(axis, currentStore->spaceId, *dim,
                             DimensionBindingMode::NameMatch);
-        directEngine.setVariable(
+        executor.setVariable(
             "data", VplView(arena.proxyFor(currentStore->spaceId, *first),
                             {DirectedDim{axis, DimVector::POS}}));
       }
@@ -459,8 +461,7 @@ int main(int argc, char *argv[]) {
     return std::pair{store->rebuildManifold(store->primaryCurrentVersion()),
                      store.get()};
   };
-  // The engine's own arena core: lens cells land where bindRank and
-  // directEngine already look -- a projected rank is a native VPL rank.
+  // Lens cells land in the shared core and bindRank can reach them as a rank.
   zigzag::LensRepl lensRepl(core);
 
   // --lens is the programmatic surface: print the projection and exit.
@@ -502,60 +503,20 @@ int main(int argc, char *argv[]) {
     }
 
     if (dumpAsm || engineMode == "vortex") {
-      CompilationOptions cOpts;
-      cOpts.optimize = optimize;
-      auto cRes      = compiler.compile(*ast, cOpts);
-      if (dumpAsm) {
-        std::cout << cRes.disassembly << "\n";
-      }
-      if (engineMode == "vortex") {
-        if (!cRes.success) {
-          std::cerr << "Compilation failed: " << cRes.errorMessage << "\n";
-          return 1;
-        }
-        auto cursors = vm.activeCursors();
-        if (!cursors.empty()) {
-          auto execRes = vm.run(cursors.front(), 100000);
-          if (!execRes.success && execRes.errorMessage != "Halted") {
-            std::cerr << "Execution error: " << execRes.errorMessage << "\n";
-            return 1;
-          }
-        }
-        // Output result of vortex execution
-        if (!cRes.generatedOpcodes.empty()) {
-          CellRef lastOp = cRes.generatedOpcodes.back();
-          auto inCells   = core.inputsOf(lastOp);
-          if (!inCells.empty()) {
-            const auto cell = inCells.front();
-            std::cout << formatCell(arena, cell) << "\n";
-            if (const auto value = arena.asInt64(cell)) {
-              batchResult = VplView::makeScalar(*value, std::optional{cell});
-            } else if (const auto value = arena.asDouble(cell)) {
-              batchResult = VplView::makeScalar(*value, true, cell);
-            } else if (const auto value = arena.asBool(cell)) {
-              batchResult =
-                  VplView::makeScalar(xanadu::scalarValue(*value).text, cell);
-            } else {
-              batchResult = VplView::makeScalar(arena.textOf(cell), cell);
-            }
-          }
-        }
-      }
-    }
-
-    if (engineMode == "direct") {
-      try {
-        VplView result = directEngine.evaluate(*ast);
-        batchResult    = result;
-        if (format == "grid") {
-          std::cout << renderGrid(result, arena, core) << "\n";
-        } else {
-          std::cout << formatView(result, arena) << "\n";
-        }
-      } catch (const std::exception &err) {
-        std::cerr << "Evaluation error: " << err.what() << "\n";
+      const auto execution =
+          executor.execute(*ast, kDefaultCycleBudget, optimize);
+      if (!execution) {
+        std::cerr << (execution.error().stage == ExecutionError::Stage::Compile
+                          ? "Compilation failed: "
+                          : "Execution error: ")
+                  << execution.error().message << "\n";
         return 1;
       }
+      if (dumpAsm) std::cout << execution->disassembly << "\n";
+      batchResult = execution->view;
+      std::cout << (format == "grid" ? renderGrid(*batchResult, arena, core)
+                                     : formatView(*batchResult, arena))
+                << "\n";
     }
 
     if (!outStore.empty()) {
@@ -573,7 +534,7 @@ int main(int argc, char *argv[]) {
       const auto destination =
           streamOutput ? streamStore->path() : std::filesystem::path(outStore);
       xanadu::writeResultSlice(
-          store, resultRows(*batchResult, arena, coordinator, directEngine,
+          store, resultRows(*batchResult, arena, coordinator, executor,
                             stdinStore ? stdinStore->path().string() : ""));
       store.save(destination.string());
       if (streamOutput) {
@@ -611,12 +572,12 @@ int main(int argc, char *argv[]) {
       // walking d.seq between the siblings that dim's links reach.
       std::optional<CellRef> first;
       if (const auto lroot = lensRepl.root()) {
-        const auto ldim = directEngine.core().findDimension(name);
+        const auto ldim = core.findDimension(name);
         if (ldim) {
           first = arena.linked(*lroot, *ldim, DimVector::POS);
         }
         if (!first) {
-          const auto cont = directEngine.core().findDimension("d.contains");
+          const auto cont = core.findDimension("d.contains");
           if (cont) {
             first = arena.linked(*lroot, *cont, DimVector::POS);
           }
@@ -627,13 +588,13 @@ int main(int argc, char *argv[]) {
                   << " in the open store or lens.\n";
         return false;
       }
-      const auto axis = directEngine.core().findDimension("d.seq");
+      const auto axis = core.findDimension("d.seq");
       if (!axis) {
         std::cerr << "The lens has no d.seq dimension.\n";
         return false;
       }
       lastView = VplView(*first, {DirectedDim{*axis, DimVector::POS}});
-      directEngine.setVariable("data", lastView);
+      executor.setVariable("data", lastView);
       hasView = true;
       std::cout << "data: " << formatView(lastView, arena) << "\n";
       return true;
@@ -656,11 +617,11 @@ int main(int argc, char *argv[]) {
       arena.proxyFor(currentStore->spaceId, *cell);
     }
     const auto origin = arena.proxyFor(currentStore->spaceId, *first);
-    const auto axis   = directEngine.resolveDimension(name);
+    const auto axis   = executor.resolveDimension(name);
     arena.bindDimension(axis, currentStore->spaceId, *dim,
                         DimensionBindingMode::NameMatch);
     lastView = VplView(origin, {DirectedDim{axis, DimVector::POS}});
-    directEngine.setVariable("data", lastView);
+    executor.setVariable("data", lastView);
     hasView = true;
     std::cout << "data: " << formatView(lastView, arena) << "\n";
     return true;
@@ -706,12 +667,11 @@ int main(int argc, char *argv[]) {
             std::filesystem::path(path).filename().string(), "library", path,
             permascroll);
         currentStore = coordinator.stores().back();
-        directEngine.setStore(currentStore->store.get());
         std::cout << "Opened " << path << " with "
                   << currentStore->manifold->cellCount() << " cells.\n";
         hasView  = false;
         lastView = {};
-        directEngine.setVariable("data", {});
+        executor.setVariable("data", {});
         if (!currentStore->manifold->dimensionNamed("d.result",
                                                     *currentStore->store) ||
             !bindRank("d.result")) {
@@ -739,7 +699,7 @@ int main(int argc, char *argv[]) {
             throw std::invalid_argument("result path already exists: " + path);
           }
           const auto rows =
-              resultRows(lastView, arena, coordinator, directEngine,
+              resultRows(lastView, arena, coordinator, executor,
                          stdinStore ? stdinStore->path().string() : "");
           xanadu::Store output(permascroll);
           xanadu::writeResultSlice(output, rows);
@@ -786,12 +746,12 @@ int main(int argc, char *argv[]) {
       std::size_t aStart = arg.find_first_not_of(" \t");
       if (aStart != std::string::npos) {
         std::string mode = arg.substr(aStart);
-        if (mode == "direct" || mode == "vortex") {
+        if (mode == "vortex") {
           engineMode = mode;
           std::cout << "Execution engine switched to: " << engineMode << "\n";
         } else {
           std::cout << "Unknown engine '" << mode
-                    << "'. Use 'direct' or 'vortex'.\n";
+                    << "'. VPL supports only the Vortex VM.\n";
         }
       } else {
         std::cout << "Current execution engine: " << engineMode << "\n";
@@ -818,8 +778,9 @@ int main(int argc, char *argv[]) {
         auto pAst = p.parseProgram();
         if (pAst) {
           CompilationOptions cOpts;
-          cOpts.optimize = optimize;
-          auto cRes      = compiler.compile(*pAst, cOpts);
+          cOpts.optimize        = optimize;
+          cOpts.initialBindings = executor.variables();
+          auto cRes             = compiler.compile(*pAst, cOpts);
           std::cout << cRes.disassembly << "\n";
         }
       } catch (const std::exception &err) {
@@ -838,47 +799,19 @@ int main(int argc, char *argv[]) {
       auto pAst = p.parseProgram();
       if (!pAst) continue;
 
-      if (engineMode == "direct") {
-        lastView = directEngine.evaluate(*pAst);
-        hasView  = true;
-        if (format == "grid") {
-          std::cout << renderGrid(lastView, arena, core) << "\n";
-        } else {
-          std::cout << formatView(lastView, arena) << "\n";
-        }
-      } else {
-        hasView = false;
-        CompilationOptions cOpts;
-        cOpts.optimize = optimize;
-        auto cRes      = compiler.compile(*pAst, cOpts);
-        if (!cRes.success) {
-          std::cerr << "Compilation error: " << cRes.errorMessage << "\n";
-          continue;
-        }
-        auto cursors = vm.activeCursors();
-        if (!cursors.empty()) {
-          vm.run(cursors.front(), 100000);
-        }
-        if (!cRes.generatedOpcodes.empty()) {
-          CellRef lastOp = cRes.generatedOpcodes.back();
-          auto inCells   = core.inputsOf(lastOp);
-          if (!inCells.empty()) {
-            const auto cell = inCells.front();
-            if (const auto value = arena.asInt64(cell)) {
-              lastView = VplView::makeScalar(*value, std::optional{cell});
-            } else if (const auto value = arena.asDouble(cell)) {
-              lastView = VplView::makeScalar(*value, true, cell);
-            } else if (const auto value = arena.asBool(cell)) {
-              lastView =
-                  VplView::makeScalar(xanadu::scalarValue(*value).text, cell);
-            } else {
-              lastView = VplView::makeScalar(arena.textOf(cell), cell);
-            }
-            hasView = true;
-            std::cout << formatCell(arena, cell) << "\n";
-          }
-        }
+      hasView = false;
+      const auto execution =
+          executor.execute(*pAst, kDefaultCycleBudget, optimize);
+      if (!execution) {
+        std::cerr << (execution.error().stage == ExecutionError::Stage::Compile
+                          ? "Compilation error: "
+                          : "Execution error: ")
+                  << execution.error().message << "\n";
+        continue;
       }
+      lastView = execution->view;
+      hasView  = true;
+      std::cout << formatView(lastView, arena) << "\n";
     } catch (const std::exception &err) {
       hasView = false;
       std::cerr << "Error: " << err.what() << "\n";

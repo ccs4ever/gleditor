@@ -20,6 +20,11 @@
 namespace xanadu::vagent {
 namespace {
 
+// The generated vocabulary's linked ceiling: the last opcode whose ordinal a
+// content-decoded op may carry.
+constexpr std::int64_t kLinkedCeilingDefault =
+    static_cast<std::int64_t>(zigzag::vortex::kLastContentDecodableOpcode);
+
 /// The twelve apparatus dims §6.1's bind set carries, in file order.
 constexpr std::pair<const char *, DimRef MetaDimensions::*> kDimNames[] = {
     {"d.code", &MetaDimensions::code},
@@ -95,10 +100,9 @@ mintMetaBindSet(zigzag::ArenaManifold &arena, VortexCore &core,
   const auto mintInt = [&](std::int64_t value) {
     return arena.makeScalarCell(value);
   };
-  binds.validate.linkedCeiling =
-      mintInt(static_cast<std::int64_t>(OpcodeKind::RunResume));
-  binds.validate.arityTable  = arena.makeCell();
-  binds.validate.impureKinds = arena.makeCell();
+  binds.validate.linkedCeiling = mintInt(kLinkedCeilingDefault);
+  binds.validate.arityTable    = arena.makeCell();
+  binds.validate.impureKinds   = arena.makeCell();
 
   // Canonical wing arities, one (op, in, out) triple per kind on the
   // table cell's `+d.step` rank — the shapes the scalar compiler emits
@@ -158,9 +162,9 @@ mintMetaBindSet(zigzag::ArenaManifold &arena, VortexCore &core,
       {static_cast<std::int64_t>(OpcodeKind::ChoiceDepth), 0, 1},
       {static_cast<std::int64_t>(OpcodeKind::Halt), 0, 0},
       {static_cast<std::int64_t>(OpcodeKind::Nop), 0, 0},
-      // Appended traversal/run kinds — kept off the head of the table
-      // so persisted records written before their introduction stay
-      // readable; the ceiling scalar above is the enum's last ordinal.
+      // The ceiling scalar above is kLastContentDecodableOpcode (StrToInt).
+      // Host-state operations and closure operations remain absent from this
+      // table; a kind absent here makes validation refuse it by name.
       {static_cast<std::int64_t>(OpcodeKind::Find), 2, 1},
       {static_cast<std::int64_t>(OpcodeKind::FieldSet), 3, 1},
       {static_cast<std::int64_t>(OpcodeKind::RunCall), 4, 0},
@@ -329,10 +333,9 @@ std::optional<CellRef> MetaRuntime::codeNamed(std::string_view label) const {
 bool MetaRuntime::isOpCell(CellRef cell) const {
   const auto ordinal = arena().asInt64(cell);
   if (!ordinal) return false;
-  const auto ceiling =
-      arena()
-          .asInt64(binds_.validate.linkedCeiling)
-          .value_or(static_cast<std::int64_t>(OpcodeKind::Linked));
+  const auto ceiling = arena()
+                           .asInt64(binds_.validate.linkedCeiling)
+                           .value_or(kLinkedCeilingDefault);
   return *ordinal >= 0 && *ordinal <= ceiling;
 }
 
@@ -525,9 +528,8 @@ MetaValidateReport MetaRuntime::validate(CellRef graphRootCell,
   const auto resolved = graphRoot(graphRootCell);
   const CellRef root  = resolved.value_or(graphRootCell);
 
-  const auto ceiling =
-      arena.asInt64(binds_.validate.linkedCeiling)
-          .value_or(static_cast<std::int64_t>(OpcodeKind::Linked));
+  const auto ceiling = arena.asInt64(binds_.validate.linkedCeiling)
+                           .value_or(kLinkedCeilingDefault);
   if (!isOpCell(root)) return bad("validate: root is not an op cell");
 
   // Decode the bound arity table: `(op, in, out)` triples on `+d.step`.
@@ -1250,7 +1252,7 @@ void MetaRuntime::stageBeliefTriggers(std::string_view predicate,
     const auto ref  = [&](std::string_view name, CellRef cell) {
       if (const auto rec = varsRecord(pend, name, /*mint=*/true))
         zigzag::expectWritten(arena.link(*rec, core_.dims().values, Posward,
-                                         refCell(arena, core_, cell)));
+                                          refCell(arena, core_, cell)));
     };
     ref("beliefClause", m.clause);
     ref("grab", factClause);
@@ -2081,7 +2083,7 @@ MetaRuntime::graftPlan(std::string_view goal, std::string_view name,
   // clauses share one formal list.
   const auto canonical = clauseFormals(*host);
   const auto matchSig  = [&](CellRef head, std::string_view role,
-                             bool testArm) -> MetaMutation {
+                            bool testArm) -> MetaMutation {
     const auto sig = signatureOf(head);
     if (!sig.descriptor)
       return std::unexpected(std::format(
@@ -2089,13 +2091,13 @@ MetaRuntime::graftPlan(std::string_view goal, std::string_view name,
     if (!testArm && sig.resultType != "()")
       return std::unexpected(
           std::format("graft_plan: {} must be Code<()>-shaped (result '{}')",
-                      role, sig.resultType));
+                       role, sig.resultType));
     if (!canonical.descriptor) return {};
     if (sig.params != canonical.params ||
         (testArm && sig.resultType != canonical.resultType))
       return std::unexpected(std::format(
           "graft_plan: {} signature does not match the goal's clause "
-          "formals",
+           "formals",
           role));
     return {};
   };

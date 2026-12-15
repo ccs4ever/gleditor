@@ -7,14 +7,13 @@
 #include <memory>
 #include <mutex>
 #include <optional>
-#include <pthread.h>
-#include <signal.h>
 #include <string>
 #include <string_view>
 
 #include <curl/curl.h>
 
 #include "common/xanadu/evidence/mail_transport.hpp"
+#include "common/xanadu/sigpipe_block.hpp"
 
 namespace xanadu::evidence {
 
@@ -88,19 +87,9 @@ private:
   std::function<bool()> preflight_;
 };
 
-class MailSigpipeBlock {
-public:
-  MailSigpipeBlock();
-  ~MailSigpipeBlock();
-  MailSigpipeBlock(const MailSigpipeBlock &)            = delete;
-  MailSigpipeBlock &operator=(const MailSigpipeBlock &) = delete;
-
-private:
-  sigset_t set_{};
-  sigset_t previous_{};
-  bool active_{};
-  bool wasPending_{};
-};
+// The mail transports' name for the shared SIGPIPE guard, kept so that the
+// IMAP and SMTP halves and their tests read as they did.
+using MailSigpipeBlock = xanadu::SigpipeBlock;
 
 } // namespace xanadu::evidence
 

@@ -267,7 +267,7 @@ VagentExecutor::operator()(const ActorExecution &exec, WorkerContext &ctx) {
     // Failure: per-statement CPs drop above the base barrier, release(m0)
     // rolls the turn back, backtrack lands on the base CP's fail op.
     vm.cut(1);
-    arena.release(m0);
+    zigzag::expectMarkOrder(arena.release(m0));
     vm.backtrack(exec.cursor);
     return std::unexpected(ActorError::ExecutionFailed);
   };
@@ -367,7 +367,7 @@ VagentExecutor::operator()(const ActorExecution &exec, WorkerContext &ctx) {
     const auto position = std::ranges::to<std::vector>(
                               zigzag::rankAfter(arena, agent, dims.outbox))
                               .size();
-    const auto entry    = arena.makeCell();
+    const auto entry = arena.makeCell();
     zigzag::expectWritten(
         arena.link(zigzag::rankTail(arena, agent, dims.outbox), dims.outbox,
                    DimVector::POS, entry));
@@ -613,7 +613,12 @@ VagentExecutor::operator()(const ActorExecution &exec, WorkerContext &ctx) {
                              CellRef i) -> std::vector<CellValue> {
     if (const auto owner = meta.intentionField(i, "owner");
         owner && *owner != 0)
-      args.push_back(CellValue{static_cast<std::int64_t>(*owner)});
+      // Integer arguments are built in place throughout this file: moving a
+      // temporary CellValue into the vector makes GCC 16 warn
+      // (-Wmaybe-uninitialized, an error under -Werror) about the string
+      // alternative the value never holds.
+      args.emplace_back(std::in_place_type<std::int64_t>,
+                        static_cast<std::int64_t>(*owner));
     return args;
   };
 
@@ -1803,7 +1808,8 @@ VagentExecutor::operator()(const ActorExecution &exec, WorkerContext &ctx) {
       // `on install { speed := … }` writes the frame's own field.
       const auto runLifecycle = [&](CellRef clause, std::vector<CellValue> args,
                                     CellRef owner) {
-        args.push_back(CellValue{static_cast<std::int64_t>(owner)});
+        args.emplace_back(std::in_place_type<std::int64_t>,
+                          static_cast<std::int64_t>(owner));
         if (!zigzag::rankAfter(arena, clause, core.dims().step).empty()) {
           (void)runSpine(clause, args);
           return;
@@ -1881,7 +1887,8 @@ VagentExecutor::operator()(const ActorExecution &exec, WorkerContext &ctx) {
           // §5.8: the method head's trailing `$owner` binds the frame —
           // `speed` inside `Walker.goto` resolves on it, not the agent.
           auto callArgs = argValuesOf(payload);
-          callArgs.push_back(CellValue{static_cast<std::int64_t>(frame)});
+          callArgs.emplace_back(std::in_place_type<std::int64_t>,
+                                static_cast<std::int64_t>(frame));
           const auto outcome =
               meta.runFragment(*head, callArgs, exec.cursor, maxCycles);
           if (outcome.refusal != MetaRunOutcome::Refusal::None ||
@@ -1914,7 +1921,8 @@ VagentExecutor::operator()(const ActorExecution &exec, WorkerContext &ctx) {
       // an earlier one), so the args gain the owner ref.
       const auto seedFields = [&](CellRef owner, CellRef descriptor,
                                   std::vector<CellValue> args) {
-        args.push_back(CellValue{static_cast<std::int64_t>(owner)});
+        args.emplace_back(std::in_place_type<std::int64_t>,
+                          static_cast<std::int64_t>(owner));
         if (const auto rec =
                 varsRecord(arena, core, descriptor, "fields", false))
           if (const auto list =
@@ -2101,7 +2109,8 @@ VagentExecutor::operator()(const ActorExecution &exec, WorkerContext &ctx) {
         if (!pname) break;
         if (arena.textOf(*pname) == "$owner") {
           if (owner == noCell) return args;
-          args.push_back(CellValue{static_cast<std::int64_t>(owner)});
+          args.emplace_back(std::in_place_type<std::int64_t>,
+                            static_cast<std::int64_t>(owner));
           continue;
         }
         CellRef field{noCell};
@@ -2121,7 +2130,8 @@ VagentExecutor::operator()(const ActorExecution &exec, WorkerContext &ctx) {
         // occurrence/`as` binding — the whole term, not a field.
         const auto ptype = arena.linked(*p, core.dims().values, DimVector::POS);
         if (ptype && arena.textOf(*ptype) == "Cell") {
-          args.push_back(CellValue{static_cast<std::int64_t>(payload)});
+          args.emplace_back(std::in_place_type<std::int64_t>,
+                            static_cast<std::int64_t>(payload));
           continue;
         }
         return args;
@@ -2307,7 +2317,8 @@ VagentExecutor::operator()(const ActorExecution &exec, WorkerContext &ctx) {
       if (const auto rec = varsRecord(arena, core, *head, "owner", false))
         if (const auto v =
                 arena.linked(*rec, core.dims().values, DimVector::POS))
-          if (const auto r = arena.asInt64(*v)) args.push_back(CellValue{*r});
+          if (const auto r = arena.asInt64(*v))
+            args.emplace_back(std::in_place_type<std::int64_t>, *r);
       if (const auto guard =
               arena.linked(beliefClause, core.dims().grab, DimVector::POS)) {
         auto outcome = meta.runFragment(*guard, args, exec.cursor, maxCycles);
@@ -2830,7 +2841,8 @@ VagentExecutor::operator()(const ActorExecution &exec, WorkerContext &ctx) {
           if (awaitGuard == noCell) return true;
           auto gArgs = intentionArgs(intention);
           if (awaitHasBinding)
-            gArgs.push_back(CellValue{static_cast<std::int64_t>(delivered)});
+            gArgs.emplace_back(std::in_place_type<std::int64_t>,
+                               static_cast<std::int64_t>(delivered));
           const auto go =
               meta.runFragment(awaitGuard, gArgs, exec.cursor, maxCycles);
           condFault(intention, go);
@@ -3238,8 +3250,8 @@ VagentExecutor::operator()(const ActorExecution &exec, WorkerContext &ctx) {
       continue;
     }
 
-    const auto spine   = zigzag::rankAfter(arena, planCell, core.dims().step) |
-                         std::ranges::to<std::vector>();
+    const auto spine = zigzag::rankAfter(arena, planCell, core.dims().step) |
+                       std::ranges::to<std::vector>();
     const auto stepIdx = static_cast<std::size_t>(
         meta.intentionField(intention, "step").value_or(0));
     bool ok = true;
@@ -3346,9 +3358,11 @@ VagentExecutor::operator()(const ActorExecution &exec, WorkerContext &ctx) {
     }
   }
 
-  // Success: cut(0) drops the base CP too, discard(m0) keeps the turn.
+  // Success: discard(m0) keeps the turn, then cut(0) drops the base CP too.
+  // m0 was taken after the base CP's mark, so it is the innermost one and
+  // must be settled first; marks are a stack.
+  zigzag::expectMarkOrder(arena.discard(m0));
   vm.cut(0);
-  arena.discard(m0);
   // The §3.2 residual assertion — marks and choice points must both be
   // empty before the post-commit section can run consumeWork-free.
   if (arena.outstandingMarks() != 0)

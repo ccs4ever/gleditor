@@ -50,8 +50,18 @@ class Store;
 
 namespace zigzag::vortex {
 
+/// VM cycles one logic solve may spend when no session supplies the
+/// `vortex.logic_max_cycles` setting. system_docs seeds the setting with the
+/// same number (vortex_host.cpp asserts they agree); the 100000 the VM runs
+/// with by default is too small for a recursive search over a few thousand
+/// facts.
+inline constexpr std::size_t kDefaultLogicCycleBudget = 10'000'000;
+
 class VortexWorkerPool;
 struct StdlibImage;
+namespace logic {
+struct CompileContext;
+}
 
 struct LogicSolution {
   std::vector<std::pair<CellRef, CellRef>> bindings;
@@ -290,22 +300,58 @@ public:
     return predBridgeEdge_;
   }
 
+  /// The predicate cells bootstrap() seeded, in the order the old solver tried
+  /// them (equal, =, member, append, length, then the extensional builtins).
+  /// Cells that bootstrap() has not made are omitted.
+  [[nodiscard]] std::vector<CellRef> stdlibPredicates() const;
+  /// VM cycles one solve may spend; the real budget the logic driver passes to
+  /// VortexVM::run, not its 100000 default.
+  VortexStdLib *setLogicCycleBudget(std::size_t maxCycles) noexcept {
+    logicMaxCycles_ = maxCycles;
+    return this;
+  }
+  [[nodiscard]] std::size_t logicCycleBudget() const noexcept {
+    return logicMaxCycles_;
+  }
+  /// A compile context over this library's core, VM and bound store, for the
+  /// logic lowering (logic_compile.hpp).
+  [[nodiscard]] logic::CompileContext
+  makeLogicContext(std::span<const CellRef> customPredicates);
+
+  /// Compiles the goals to a Vortex graph and runs it on this VM; a spent cycle
+  /// budget or any VM failure throws std::runtime_error, and a builtin or
+  /// relation not yet lowered refuses by name (std::logic_error).
   bool solveOnce(CellRef goal, std::span<const CellRef> customPredicates = {});
+  /// Compiles the goals to a Vortex graph and runs it on this VM; a spent cycle
+  /// budget or any VM failure throws std::runtime_error, and a builtin or
+  /// relation not yet lowered refuses by name (std::logic_error).
   bool solveOnce(std::span<const CellRef> goals,
                  std::span<const CellRef> customPredicates = {});
 
+  /// Compiles the goals to a Vortex graph and runs it on this VM; a spent cycle
+  /// budget or any VM failure throws std::runtime_error, and a builtin or
+  /// relation not yet lowered refuses by name (std::logic_error).
   std::vector<LogicSolution>
   solveQuery(CellRef goal, std::span<const CellRef> customPredicates = {},
              std::size_t maxSolutions = 100);
+  /// Compiles the goals to a Vortex graph and runs it on this VM; a spent cycle
+  /// budget or any VM failure throws std::runtime_error, and a builtin or
+  /// relation not yet lowered refuses by name (std::logic_error).
   std::vector<LogicSolution>
   solveQuery(std::span<const CellRef> goals,
              std::span<const CellRef> customPredicates = {},
              std::size_t maxSolutions                  = 100);
 
+  /// Compiles the goals to a Vortex graph and runs it on this VM; a spent cycle
+  /// budget or any VM failure throws std::runtime_error, and a builtin or
+  /// relation not yet lowered refuses by name (std::logic_error).
   bool solve(CellRef goal,
              std::function<bool(const LogicSolution &)> onSolution,
              std::span<const CellRef> customPredicates = {},
              std::size_t maxSolutions                  = 100);
+  /// Compiles the goals to a Vortex graph and runs it on this VM; a spent cycle
+  /// budget or any VM failure throws std::runtime_error, and a builtin or
+  /// relation not yet lowered refuses by name (std::logic_error).
   bool solve(std::span<const CellRef> goals,
              std::function<bool(const LogicSolution &)> onSolution,
              std::span<const CellRef> customPredicates = {},
@@ -644,6 +690,9 @@ private:
   std::unordered_set<std::string> builtModules_;
   xanadu::Store *boundStore_{nullptr};
   std::vector<std::string> cliArgs_;
+  /// Matches VortexVM::run's default so behaviour is unchanged until a caller
+  /// (the mesh evaluator's budget.maxCycles) sets it.
+  std::size_t logicMaxCycles_{kDefaultLogicCycleBudget};
 
   // Stage 2 data-parallel hook: borrowed, not owned. Null => serial.
   VortexWorkerPool *workerPool_{nullptr};
@@ -665,6 +714,7 @@ private:
   CellRef predMember_{noCell};
   CellRef predAppend_{noCell};
   CellRef predLength_{noCell};
+  CellRef predEval_{noCell}; ///< '$eval'/2, internal; never exported
   CellRef predVortexFunction_{noCell};
   CellRef predVortexModule_{noCell};
   CellRef predVortexInstruction_{noCell};

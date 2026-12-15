@@ -74,7 +74,7 @@ TEST(VortexStdLibTest, ManualBuilderWritesPrivateImageManifest) {
   const auto blockedBegin = arena.mark();
   EXPECT_FALSE(stdlib.beginImageOps());
   EXPECT_EQ(arena.cellCount(), beforeBegin);
-  arena.release(blockedBegin);
+  EXPECT_TRUE(arena.release(blockedBegin));
   ASSERT_TRUE(stdlib.beginImageOps());
   EXPECT_FALSE(stdlib.beginImageOps());
   const auto beforeRefusal = arena.cellCount();
@@ -92,7 +92,7 @@ TEST(VortexStdLibTest, ManualBuilderWritesPrivateImageManifest) {
   EXPECT_FALSE(stdlib.buildModule("std:string"));
   EXPECT_FALSE(stdlib.endImageManifest());
   EXPECT_EQ(arena.cellCount(), beforeBlockedEnd);
-  arena.release(blockedEnd);
+  EXPECT_TRUE(arena.release(blockedEnd));
   ASSERT_TRUE(stdlib.endImageManifest());
   EXPECT_FALSE(stdlib.endImageManifest());
   EXPECT_FALSE(stdlib.buildModule("std:string"));
@@ -190,8 +190,9 @@ TEST(VortexStdLibTest, RebindAllowsHydrationFloorButRefusesRealMarks) {
   ASSERT_TRUE(builder.endImageManifest());
   const auto prefixMark = arena.mark();
   const auto prefix     = arena.exportPrefix(prefixMark);
-  arena.discard(prefixMark);
-  ASSERT_TRUE(arena.hydratePrefix(prefix));
+  ASSERT_TRUE(prefix);
+  EXPECT_TRUE(arena.discard(prefixMark));
+  ASSERT_TRUE(arena.hydratePrefix(*prefix));
   EXPECT_EQ(arena.outstandingMarks(), 1U);
   EXPECT_EQ(arena.liveMarks(), 0U);
 
@@ -203,7 +204,7 @@ TEST(VortexStdLibTest, RebindAllowsHydrationFloorButRefusesRealMarks) {
   const auto mark = arena.mark();
   EXPECT_FALSE(rebound.rebindInstance());
   EXPECT_EQ(arena.cellCount(), before);
-  arena.release(mark);
+  EXPECT_TRUE(arena.release(mark));
   arena.evictOldestMark();
 }
 
@@ -277,7 +278,7 @@ TEST(VortexStdLibTest, RebindRestoresGoalCachesAndRefusesUnsafeMetadata) {
                                  rebound.routineInputs(fromEntry).end()),
             fromInputs);
   EXPECT_EQ(arena.cellCount(), cellsBeforeRefusal);
-  arena.release(mark);
+  EXPECT_TRUE(arena.release(mark));
 }
 
 TEST(VortexStdLibTest, FromAndSeqBothKeepCallableEntriesAfterRebind) {
@@ -363,6 +364,53 @@ TEST(VortexStdLibTest, GoalOutputAbsenceIsUnitAndValuesStayPresent) {
       std::optional<CellValue>{unit});
   EXPECT_EQ(h.stdlib.goalResults(entry, std::nullopt, h.stdlib.goalHaltOp()),
             (std::vector<CellValue>{unit}));
+}
+
+TEST(VortexStdLibTest, GoalHelpersReleasePrivateResumeStateOnClose) {
+  TestHarness h;
+  const auto one   = h.arena.makeScalarCell(std::int64_t{1});
+  const auto zero  = h.arena.makeScalarCell(std::int64_t{0});
+  const auto token = h.arena.makeCell();
+  const auto out   = h.arena.makeCell();
+  const auto init  = h.vm.mintOpcode(OpcodeKind::ResumeInit);
+  const auto read  = h.vm.mintOpcode(OpcodeKind::Add);
+  const auto jump  = h.vm.mintOpcode(OpcodeKind::Jump);
+  const auto target =
+      h.arena.makeScalarCell(static_cast<std::int64_t>(h.stdlib.goalHaltOp()));
+  ASSERT_TRUE(
+      h.arena.link(init, h.core.dims().spin, zigzag::DimVector::POS, read));
+  ASSERT_TRUE(
+      h.arena.link(read, h.core.dims().spin, zigzag::DimVector::POS, jump));
+  h.core.bindInput(init, one);
+  h.core.bindOutput(init, token);
+  h.core.bindInput(read, token);
+  h.core.bindInput(read, zero);
+  h.core.bindOutput(read, out);
+  h.core.bindInput(jump, target);
+
+  const auto outerAlternative = h.vm.mintOpcode(OpcodeKind::Halt);
+  h.vm.pushChoicePoint(std::nullopt, outerAlternative);
+
+  EXPECT_EQ(h.stdlib.goalBoundedFirst(init, out, h.stdlib.goalHaltOp()),
+            std::optional<CellValue>{std::int64_t{1}});
+  EXPECT_FALSE(h.vm.hasResumeState());
+  EXPECT_EQ(h.vm.choiceDepth(), 1U);
+
+  EXPECT_EQ(h.stdlib.goalResults(init, out, h.stdlib.goalHaltOp()),
+            (std::vector<CellValue>{std::int64_t{1}}));
+  EXPECT_FALSE(h.vm.hasResumeState());
+  EXPECT_EQ(h.vm.choiceDepth(), 1U);
+
+  const auto cursor =
+      h.stdlib.goalProduce(init, h.stdlib.goalHaltOp(), "goal-close-test");
+  ASSERT_TRUE(cursor);
+  EXPECT_TRUE(h.vm.hasResumeState(*cursor));
+  EXPECT_FALSE(h.stdlib.goalResume(*cursor, h.stdlib.goalFailOp(),
+                                   h.stdlib.goalHaltOp()));
+  EXPECT_FALSE(h.vm.hasResumeState(*cursor));
+  EXPECT_EQ(h.vm.choiceDepth(), 1U);
+
+  h.vm.clearChoicePoints();
 }
 
 TEST(VortexStdLibTest, SpatialSymbolResolutionAndInvocation) {

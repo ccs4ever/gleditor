@@ -207,8 +207,13 @@ Manifold::contentOf(const CellRef ref) const noexcept {
                                                cell.spanCount};
 }
 
-void Manifold::setContent(const std::uint32_t dense,
-                          const std::span<const xanadu::PrimediaSpan> spans) {
+FoldResult
+Manifold::setContent(const std::uint32_t dense,
+                     const std::span<const xanadu::PrimediaSpan> spans) {
+  if (spans.size() > maxCellContentSpanCount) {
+    return std::unexpected{FoldRefusal::ContentRunTooLong};
+  }
+
   auto &cell = slots[dense];
   liveContent -= cell.spanCount;
 
@@ -234,16 +239,17 @@ void Manifold::setContent(const std::uint32_t dense,
   if (content.size() > 2 * liveContent + compactionSlack) {
     compact();
   }
+  return {};
 }
 
-void Manifold::spliceContent(const std::uint32_t dense, const std::uint64_t at,
-                             const std::uint64_t removing,
-                             const xanadu::PrimediaSpan &inserted) {
+std::vector<xanadu::PrimediaSpan>
+Manifold::splicedContent(const std::span<const xanadu::PrimediaSpan> existing,
+                         const std::uint64_t at, const std::uint64_t removing,
+                         const xanadu::PrimediaSpan &inserted) {
   // Version's algorithm, over the arena rather than over a vector per cell.
   // splitAt() cuts a piece so that a boundary exists where the edit lands, and
   // the pieces on either side keep the addresses they had -- which is the whole
   // point: an edit must not move the text it did not touch.
-  const auto existing = contentOf(slots[dense].birthOp);
   std::vector<xanadu::PrimediaSpan> rebuilt;
   rebuilt.reserve(existing.size() + 2);
 
@@ -284,18 +290,31 @@ void Manifold::spliceContent(const std::uint32_t dense, const std::uint64_t at,
   // keeps distinct however identical their content; it says nothing about the
   // pieces within one. Merging also gives a canonical form, so a cell edited
   // and edited back matches one that was never touched.
-  std::erase_if(rebuilt, [](const auto &piece) { return piece.empty(); });
-  for (std::size_t i = 0; i + 1 < rebuilt.size();) {
-    if (rebuilt[i].scroll == rebuilt[i + 1].scroll &&
-        rebuilt[i].end() == rebuilt[i + 1].start) {
-      rebuilt[i].length += rebuilt[i + 1].length;
-      rebuilt.erase(rebuilt.begin() + static_cast<std::ptrdiff_t>(i) + 1);
+  std::size_t coalesced = 0;
+  for (std::size_t i = 0; i < rebuilt.size(); i++) {
+    const auto piece = rebuilt[i];
+    if (piece.empty()) {
       continue;
     }
-    i++;
+    if (coalesced > 0 && rebuilt[coalesced - 1].scroll == piece.scroll &&
+        rebuilt[coalesced - 1].end() == piece.start) {
+      rebuilt[coalesced - 1].length += piece.length;
+    } else {
+      rebuilt[coalesced++] = piece;
+    }
   }
+  rebuilt.resize(coalesced);
 
-  setContent(dense, rebuilt);
+  return rebuilt;
+}
+
+FoldResult Manifold::spliceContent(const std::uint32_t dense,
+                                   const std::uint64_t at,
+                                   const std::uint64_t removing,
+                                   const xanadu::PrimediaSpan &inserted) {
+  const auto existing = contentOf(slots[dense].birthOp);
+  const auto rebuilt  = splicedContent(existing, at, removing, inserted);
+  return setContent(dense, rebuilt);
 }
 
 FoldResult
@@ -315,29 +334,50 @@ Manifold::applyStructure(const std::uint32_t opIndex,
         return refuse(FoldRefusal::ScratchAddress);
       }
       if (xanadu::OpKind::Insert == node.kind) {
-        spliceContent(d, node.at, 0, node.span());
+        if (const auto result = spliceContent(d, node.at, 0, node.span());
+            !result) {
+          return refuse(result.error());
+        }
         slots[d].lastOp = opIndex;
         byRef.emplace(opIndex, d);
         return {};
       }
       if (xanadu::OpKind::Delete == node.kind) {
-        spliceContent(d, node.at, node.length, xanadu::PrimediaSpan{});
+        if (const auto result =
+                spliceContent(d, node.at, node.length, xanadu::PrimediaSpan{});
+            !result) {
+          return refuse(result.error());
+        }
         slots[d].lastOp = opIndex;
         byRef.emplace(opIndex, d);
         return {};
       }
       if (xanadu::OpKind::Transclude == node.kind) {
         if (!node.span().empty()) {
-          spliceContent(d, node.at, 0, node.span());
+          if (const auto result = spliceContent(d, node.at, 0, node.span());
+              !result) {
+            return refuse(result.error());
+          }
         } else if (store_ && node.sourceOpIndex > 0) {
           const auto srcBirth = store_->editedBirthOf(node.sourceOpIndex);
           const auto srcDoc =
               store_->rebuildFromIndex(node.sourceOpIndex, srcBirth);
           const auto spans = srcDoc.spansFor(node.sourceAt, node.sourceLength);
-          auto currentAt   = node.at;
+          const auto current = contentOf(slots[d].birthOp);
+          std::vector<xanadu::PrimediaSpan> rebuilt(current.begin(),
+                                                    current.end());
+          auto currentAt = node.at;
           for (const auto &sp : spans) {
-            spliceContent(d, currentAt, 0, sp);
+            rebuilt = splicedContent(rebuilt, currentAt, 0, sp);
             currentAt += sp.length;
+          }
+          if (!spans.empty()) {
+            if (rebuilt.size() > maxCellContentSpanCount) {
+              return refuse(FoldRefusal::ContentRunTooLong);
+            }
+            if (const auto result = setContent(d, rebuilt); !result) {
+              return refuse(result.error());
+            }
           }
         }
         slots[d].lastOp = opIndex;
@@ -351,7 +391,9 @@ Manifold::applyStructure(const std::uint32_t opIndex,
           tmpVer.insert(tmpVer.length(), sp);
         }
         tmpVer.rearrange(node.at, node.length, node.to);
-        setContent(d, tmpVer.pieces());
+        if (const auto result = setContent(d, tmpVer.pieces()); !result) {
+          return refuse(result.error());
+        }
         slots[d].lastOp = opIndex;
         byRef.emplace(opIndex, d);
         return {};
@@ -381,7 +423,7 @@ Manifold::applyStructure(const std::uint32_t opIndex,
     if (xanadu::StructureKind::Reserved == kind) {
       return refuse(FoldRefusal::InvalidMakeKind);
     }
-    if (byRef.contains(opIndex) || structureBirths_.contains(opIndex)) {
+    if (byRef.contains(opIndex)) {
       return refuse(FoldRefusal::DuplicateCell);
     }
 
@@ -401,12 +443,16 @@ Manifold::applyStructure(const std::uint32_t opIndex,
           return refuse(FoldRefusal::UnknownSubject);
         }
       }
-      structureBirths_.emplace(opIndex, StructureBirthInfo{
-                                            .opIndex     = opIndex,
-                                            .kind        = kind,
-                                            .containerOp = node.sourceOpIndex,
-                                            .nameSpan    = node.span(),
-                                        });
+      const auto [_, inserted] = structureBirths_.try_emplace(
+          opIndex, StructureBirthInfo{
+                       .opIndex     = opIndex,
+                       .kind        = kind,
+                       .containerOp = node.sourceOpIndex,
+                       .nameSpan    = node.span(),
+                   });
+      if (!inserted) {
+        return refuse(FoldRefusal::DuplicateCell);
+      }
       return {};
     }
 
@@ -417,12 +463,16 @@ Manifold::applyStructure(const std::uint32_t opIndex,
         return refuse(FoldRefusal::UnknownSubject);
       }
     }
-    structureBirths_.emplace(opIndex, StructureBirthInfo{
-                                          .opIndex = opIndex,
-                                          .kind = xanadu::StructureKind::Cell,
-                                          .containerOp = node.sourceOpIndex,
-                                          .nameSpan    = node.span(),
-                                      });
+    const auto [_, inserted] = structureBirths_.try_emplace(
+        opIndex, StructureBirthInfo{
+                     .opIndex     = opIndex,
+                     .kind        = xanadu::StructureKind::Cell,
+                     .containerOp = node.sourceOpIndex,
+                     .nameSpan    = node.span(),
+                 });
+    if (!inserted) {
+      return refuse(FoldRefusal::DuplicateCell);
+    }
 
     const auto dense = static_cast<std::uint32_t>(slots.size());
     // The empty runs start at the arenas' tails, so this cell's first link and
@@ -442,7 +492,11 @@ Manifold::applyStructure(const std::uint32_t opIndex,
     byRef.emplace(opIndex, dense);
     if (!node.span().empty()) {
       const auto only = node.span();
-      setContent(dense, std::span<const xanadu::PrimediaSpan>{&only, 1});
+      if (const auto result = setContent(
+              dense, std::span<const xanadu::PrimediaSpan>{&only, 1});
+          !result) {
+        return refuse(result.error());
+      }
     }
     // Genesis mints home first and d.dims second, by fiat, because linking the
     // first dimension onto the d.dims rank needs d.dims to be nameable
@@ -533,7 +587,10 @@ Manifold::applyStructure(const std::uint32_t opIndex,
       return refuse(FoldRefusal::UnknownSubject);
     }
     const auto d = *dense;
-    spliceContent(d, node.at, node.length, node.span());
+    if (const auto result = spliceContent(d, node.at, node.length, node.span());
+        !result) {
+      return refuse(result.error());
+    }
     auto &cell     = slots[d];
     cell.valueKind = static_cast<std::uint8_t>(xanadu::valueKindOf(node.flags));
     cell.valueBits = node.value;
@@ -552,9 +609,13 @@ Manifold::applyStructure(const std::uint32_t opIndex,
     // make the fold depend on the order two branches were folded in.
     const auto restated = node.span();
     const auto d        = *dense;
-    setContent(d, restated.empty()
-                      ? std::span<const xanadu::PrimediaSpan>{}
-                      : std::span<const xanadu::PrimediaSpan>{&restated, 1});
+    if (const auto result = setContent(
+            d, restated.empty()
+                   ? std::span<const xanadu::PrimediaSpan>{}
+                   : std::span<const xanadu::PrimediaSpan>{&restated, 1});
+        !result) {
+      return refuse(result.error());
+    }
     auto &cell     = slots[d];
     cell.valueKind = static_cast<std::uint8_t>(xanadu::valueKindOf(node.flags));
     cell.valueBits = node.value;
@@ -778,9 +839,155 @@ std::span<const DimRef> Manifold::dimensions() const {
   return dimsCache;
 }
 
+std::expected<std::string, DimensionLookupRefusal> readDimensionTextBounded(
+    const std::span<const xanadu::PrimediaSpan> spans,
+    DimensionLookupBudget &budget,
+    const gleditor::cpp26::function_ref<
+        std::string(const xanadu::PrimediaSpan &)>
+        readSpan,
+    const std::optional<gleditor::cpp26::function_ref<bool(std::size_t)>>
+        charge) {
+  if (spans.size() > budget.contentSpansRemaining) {
+    return std::unexpected{DimensionLookupRefusal::ContentSpanLimitExceeded};
+  }
+  std::size_t totalBytes = 0;
+  for (const auto &span : spans) {
+    if (budget.workRemaining == 0) {
+      return std::unexpected{DimensionLookupRefusal::WorkLimitExceeded};
+    }
+    if (charge) {
+      try {
+        if (!(*charge)(1)) {
+          return std::unexpected{DimensionLookupRefusal::FuelLimitExceeded};
+        }
+      } catch (...) {
+        return std::unexpected{DimensionLookupRefusal::FuelLimitExceeded};
+      }
+    }
+    --budget.workRemaining;
+    if (span.length > std::numeric_limits<std::size_t>::max() - totalBytes) {
+      return std::unexpected{DimensionLookupRefusal::ByteLimitExceeded};
+    }
+    totalBytes += static_cast<std::size_t>(span.length);
+  }
+  if (totalBytes > budget.workRemaining) {
+    return std::unexpected{DimensionLookupRefusal::WorkLimitExceeded};
+  }
+  if (charge) {
+    try {
+      if (!(*charge)(totalBytes)) {
+        return std::unexpected{DimensionLookupRefusal::FuelLimitExceeded};
+      }
+    } catch (...) {
+      return std::unexpected{DimensionLookupRefusal::FuelLimitExceeded};
+    }
+  }
+  budget.workRemaining -= totalBytes;
+  if (totalBytes > budget.bytesRemaining) {
+    return std::unexpected{DimensionLookupRefusal::ByteLimitExceeded};
+  }
+
+  budget.contentSpansRemaining -= spans.size();
+  budget.bytesRemaining -= totalBytes;
+  std::string text;
+  text.reserve(totalBytes);
+  for (const auto &span : spans) {
+    auto piece = readSpan(span);
+    if (piece.size() > span.length || piece.size() > totalBytes - text.size()) {
+      return std::unexpected{DimensionLookupRefusal::ByteLimitExceeded};
+    }
+    text += piece;
+  }
+  return text;
+}
+
 std::optional<DimRef>
 Manifold::dimensionNamed(const std::string_view name,
                          const xanadu::SpanReader &reader) const {
+  const DimensionLookupLimits unlimited{
+      .directoryCells = std::numeric_limits<std::size_t>::max(),
+      .contentSpans   = std::numeric_limits<std::size_t>::max(),
+      .bytes          = std::numeric_limits<std::size_t>::max(),
+      .work           = std::numeric_limits<std::size_t>::max()};
+  DimensionLookupBudget budget{unlimited};
+  const auto result =
+      dimensionNamedImpl(name, reader, budget, std::nullopt, true);
+  if (!result) {
+    if (result.error() == DimensionLookupRefusal::DirectoryLimitExceeded) {
+      return std::nullopt;
+    }
+    throw std::runtime_error("unbounded dimension-name lookup refused");
+  }
+  return *result;
+}
+
+std::expected<std::optional<DimRef>, DimensionLookupRefusal>
+Manifold::dimensionNamedBounded(
+    const std::string_view name, const xanadu::SpanReader &reader,
+    const DimensionLookupLimits &limits,
+    const std::optional<gleditor::cpp26::function_ref<bool(std::size_t)>>
+        charge) const {
+  DimensionLookupBudget budget{limits};
+  return dimensionNamedBounded(name, reader, budget, charge);
+}
+
+std::expected<std::optional<DimRef>, DimensionLookupRefusal>
+Manifold::dimensionNamedBounded(
+    const std::string_view name, const xanadu::SpanReader &reader,
+    DimensionLookupBudget &budget,
+    const std::optional<gleditor::cpp26::function_ref<bool(std::size_t)>>
+        charge) const {
+  return dimensionNamedImpl(name, reader, budget, charge, false);
+}
+
+std::expected<std::optional<DimRef>, DimensionLookupRefusal>
+Manifold::dimensionNamedImpl(
+    const std::string_view name, const xanadu::SpanReader &reader,
+    DimensionLookupBudget &budget,
+    const std::optional<gleditor::cpp26::function_ref<bool(std::size_t)>>
+        charge,
+    const bool legacyMode) const {
+  auto &workRemaining      = budget.workRemaining;
+  auto &directoryRemaining = budget.directoryCellsRemaining;
+  auto &byteRemaining      = budget.bytesRemaining;
+  std::optional<DimensionLookupRefusal> spendFailure;
+  const auto spendWork = [&](const std::size_t amount = 1) {
+    if (amount > workRemaining) {
+      spendFailure = DimensionLookupRefusal::WorkLimitExceeded;
+      return false;
+    }
+    if (charge) {
+      try {
+        if (!(*charge)(amount)) {
+          spendFailure = DimensionLookupRefusal::FuelLimitExceeded;
+          return false;
+        }
+      } catch (...) {
+        spendFailure = DimensionLookupRefusal::FuelLimitExceeded;
+        return false;
+      }
+    }
+    workRemaining -= amount;
+    return true;
+  };
+  const auto workError = [&]() {
+    return spendFailure.value_or(DimensionLookupRefusal::WorkLimitExceeded);
+  };
+  const auto spendBytes = [&](const std::size_t amount) {
+    if (amount > byteRemaining) {
+      return false;
+    }
+    byteRemaining -= amount;
+    return true;
+  };
+
+  // Charge and bound the caller's bytes before the registry hashes the key.
+  if (!spendBytes(name.size())) {
+    return std::unexpected{DimensionLookupRefusal::ByteLimitExceeded};
+  }
+  if (!spendWork(std::max<std::size_t>(1, name.size()))) {
+    return std::unexpected{workError()};
+  }
   const auto held = [this](const DimRef dim) {
     return contains(dim) ? std::optional{dim} : std::nullopt;
   };
@@ -790,34 +997,117 @@ Manifold::dimensionNamed(const std::string_view name,
       return fast;
     }
   }
+
+  const auto readText = [&](const DimRef dim)
+      -> std::expected<std::string, DimensionLookupRefusal> {
+    if (legacyMode) {
+      return textOf(dim, reader);
+    }
+    const auto spans = contentOf(dim);
+    return readDimensionTextBounded(
+        spans, budget,
+        [&](const xanadu::PrimediaSpan &span) { return reader.read(span); },
+        charge);
+  };
+  const auto visitDirectory =
+      [&](auto &&visitor) -> std::expected<void, DimensionLookupRefusal> {
+    if (!home_ || !dimsDim_) {
+      return {};
+    }
+    if (!spendWork(1 + dimensionsOf(*home_).size())) {
+      return std::unexpected{workError()};
+    }
+    const auto first = linked(*home_, *dimsDim_, DimVector::POS);
+    if (!first || *first == *home_) {
+      return {};
+    }
+    auto current     = *first;
+    const auto bound = traversalBound();
+    for (std::size_t step = 0; step < bound; ++step) {
+      if (directoryRemaining == 0) {
+        return std::unexpected{DimensionLookupRefusal::DirectoryLimitExceeded};
+      }
+      if (!spendWork()) {
+        return std::unexpected{
+            spendFailure.value_or(DimensionLookupRefusal::WorkLimitExceeded)};
+      }
+      --directoryRemaining;
+      const auto visit = visitor(current);
+      if (!visit) {
+        return std::unexpected{visit.error()};
+      }
+      if (!*visit) {
+        return {};
+      }
+      if (!spendWork(1 + dimensionsOf(current).size())) {
+        return std::unexpected{workError()};
+      }
+      const auto next = linked(current, *dimsDim_, DimVector::POS);
+      if (!next || *next == current || *next == *home_) {
+        return {};
+      }
+      current = *next;
+    }
+    return std::unexpected{DimensionLookupRefusal::DirectoryLimitExceeded};
+  };
+
   std::optional<DimRef> dimAlias;
   if (name != "d.alias") {
-    for (const auto dim : dimensions()) {
-      if (textOf(dim, reader) == "d.alias") {
-        dimAlias = dim;
-        break;
+    auto scanned = visitDirectory([&](const DimRef dim) {
+      const auto text = readText(dim);
+      if (!text) {
+        return std::expected<bool, DimensionLookupRefusal>{
+            std::unexpected{text.error()}};
       }
+      if (*text == "d.alias") {
+        dimAlias = dim;
+        return std::expected<bool, DimensionLookupRefusal>{false};
+      }
+      return std::expected<bool, DimensionLookupRefusal>{true};
+    });
+    if (!scanned) {
+      return std::unexpected{scanned.error()};
     }
   }
-  auto named = dimensions() | std::views::filter([&](const DimRef dim) {
-                 if (textOf(dim, reader) == name) {
-                   return true;
-                 }
-                 if (dimAlias.has_value() && *dimAlias != dim) {
-                   const auto aliasCell =
-                       linked(dim, *dimAlias, DimVector::POS);
-                   if (aliasCell && textOf(*aliasCell, reader) == name) {
-                     return true;
-                   }
-                 }
-                 return false;
-               });
-  return firstOf(named).transform([&](const DimRef dim) {
-    if (nullptr != store_) {
-      DimensionRegistry::instance().registerDim(*store_, name, dim);
+
+  std::optional<DimRef> found;
+  auto scanned = visitDirectory([&](const DimRef dim) {
+    const auto text = readText(dim);
+    if (!text) {
+      return std::expected<bool, DimensionLookupRefusal>{
+          std::unexpected{text.error()}};
     }
-    return dim;
+    if (*text == name) {
+      found = dim;
+      return std::expected<bool, DimensionLookupRefusal>{false};
+    }
+    if (dimAlias && *dimAlias != dim) {
+      if (!spendWork(1 + dimensionsOf(dim).size())) {
+        return std::expected<bool, DimensionLookupRefusal>{
+            std::unexpected{workError()}};
+      }
+      const auto aliasCell = linked(dim, *dimAlias, DimVector::POS);
+      if (aliasCell) {
+        const auto aliasText = readText(*aliasCell);
+        if (!aliasText) {
+          return std::expected<bool, DimensionLookupRefusal>{
+              std::unexpected{aliasText.error()}};
+        }
+        if (*aliasText == name) {
+          found = dim;
+          return std::expected<bool, DimensionLookupRefusal>{false};
+        }
+      }
+    }
+    return std::expected<bool, DimensionLookupRefusal>{true};
   });
+  if (!scanned) {
+    return std::unexpected{scanned.error()};
+  }
+  if (found && legacyMode && store_ != nullptr) {
+    DimensionRegistry::instance().registerDim(*store_, name, *found);
+  }
+  return found;
 }
 
 std::optional<DimRef>

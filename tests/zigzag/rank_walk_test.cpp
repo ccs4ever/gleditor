@@ -18,6 +18,7 @@
 #include "common/xanadu/zigzag/cell_views.hpp"
 #include "common/xanadu/zigzag/manifold.hpp"
 #include "common/xanadu/zigzag/vlog.hpp"
+#include <gleditor/stdlib_compat.hpp>
 
 namespace {
 
@@ -45,7 +46,7 @@ TEST(RankWalkTest, ArenaManifoldLinearForwardWalk) {
 
   // The step index the old callback walk handed out is views::enumerate.
   const auto steps = rank(line.arena, line.c1, line.d1) |
-                     std::views::enumerate |
+                     gleditor::compat::views::enumerate |
                      std::views::transform([](const auto indexed) {
                        return static_cast<std::size_t>(std::get<0>(indexed));
                      }) |
@@ -322,7 +323,7 @@ TEST(ArenaResultTest, WritesNameTheRefUsedWrongly) {
 
   const auto mark = line.arena.mark();
   EXPECT_EQ(line.arena.compact().error(), ArenaRefusal::MarksOutstanding);
-  line.arena.discard(mark);
+  EXPECT_TRUE(line.arena.discard(mark));
   EXPECT_TRUE(line.arena.compact());
 }
 

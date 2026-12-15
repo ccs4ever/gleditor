@@ -5,8 +5,10 @@
  * the pk:/rid:/h: key ladder.
  */
 #include "common/xanadu/zigzag/sql_lens.hpp"
+#include "gleditor/stdlib_compat.hpp"
 
 #include <algorithm>
+#include <charconv>
 #include <cstdio>
 #include <filesystem>
 #include <ranges>
@@ -1133,7 +1135,7 @@ SqlLens::applyContentChange(const ExternalKey &node,
              declType.find("FLOA") != std::string::npos ||
              declType.find("DOUB") != std::string::npos) {
     double v           = 0;
-    const auto [p, ec] = std::from_chars(
+    const auto [p, ec] = gleditor::compat::from_chars(
         newContent.data(), newContent.data() + newContent.size(), v);
     if (ec == std::errc{} && p == newContent.data() + newContent.size()) {
       val = v;

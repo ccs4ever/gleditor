@@ -24,9 +24,10 @@
 #include "common/xanadu/vortex/vortex_vm.hpp"
 #include "common/xanadu/vortex/vortex_worker_pool.hpp"
 #include "common/xanadu/vortex/worker_context.hpp"
-#include "common/xanadu/vpl/vpl_engine.hpp"
+#include "common/xanadu/vpl/execution.hpp"
 #include "common/xanadu/vprolog/compiler.hpp"
 #include "common/xanadu/vql/compiler.hpp"
+#include "common/xanadu/vql/execution.hpp"
 #include "common/xanadu/vql/vql_engine.hpp"
 #include "common/xanadu/zigzag/arena_manifold.hpp"
 #include "common/xanadu/zigzag/manifold.hpp"
@@ -55,6 +56,9 @@ struct VortexHostConfig {
   /// Default false; serial search is unchanged (vortex-multithreading-study.md
   /// §6.4 / design/vicon-andor-parallelism.md).
   bool orParallelSearch{false};
+
+  /// VM cycles one logic solve may spend (`vortex.logic_max_cycles`).
+  std::size_t logicMaxCycles{kDefaultLogicCycleBudget};
 
   [[nodiscard]] static VortexHostConfig fromStore(const xanadu::Store &store);
 };
@@ -127,11 +131,11 @@ public:
   [[nodiscard]] xanadu::vql::VQLCompiler &vqlCompiler() noexcept {
     return vqlCompiler_;
   }
-  [[nodiscard]] const xanadu::vpl::VPLEngine &vplEngine() const noexcept {
-    return vplEngine_;
+  [[nodiscard]] const xanadu::vpl::Executor &vplExecutor() const noexcept {
+    return *vplExecutor_;
   }
-  [[nodiscard]] xanadu::vpl::VPLEngine &vplEngine() noexcept {
-    return vplEngine_;
+  [[nodiscard]] xanadu::vpl::Executor &vplExecutor() noexcept {
+    return *vplExecutor_;
   }
 
   VortexHost *setAppActionDelegate(AppActionDelegate delegate) {
@@ -250,6 +254,12 @@ public:
   std::vector<CellRef>
   executeVQL(std::string_view queryOrWeave,
              const std::vector<CellRef> &contextCells = {});
+  VortexHost *
+  setVQLExecutionOptions(xanadu::vql::QueryExecutionOptions options);
+  [[nodiscard]] std::expected<std::vector<CellRef>,
+                              xanadu::vql::QueryExecutionError>
+  executeVQLChecked(std::string_view query,
+                    const std::vector<CellRef> &contextCells = {});
 
   /// Stage 4 (vortex-multithreading-study.md §6.3): run a batch of independent
   /// VQL queries in parallel, one per worker context over the shared frozen
@@ -351,7 +361,8 @@ private:
 
   xanadu::vql::VQLEngine vqlEngine_;
   xanadu::vql::VQLCompiler vqlCompiler_;
-  xanadu::vpl::VPLEngine vplEngine_;
+  xanadu::vql::QueryExecutionOptions vqlOptions_;
+  std::unique_ptr<xanadu::vpl::Executor> vplExecutor_;
 
   AppActionDelegate appActionDelegate_;
   xanadu::Store *boundStore_{nullptr};

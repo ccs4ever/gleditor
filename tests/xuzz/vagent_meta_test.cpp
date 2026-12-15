@@ -337,7 +337,7 @@ TEST(VagentMetaTest, BindMintRefusesUnderLiveMarks) {
   const auto mark    = h.arena.mark();
   const auto refused = mintMetaBindSet(h.arena, h.core, h.programRoot, extra);
   EXPECT_FALSE(refused.has_value());
-  h.arena.release(mark);
+  EXPECT_TRUE(h.arena.release(mark));
 }
 
 TEST(VagentMetaTest, ModuleSymbolAndPlanNamed) {
@@ -804,7 +804,7 @@ TEST(VagentMetaTest, ReifyRefusesDimensionMintUnderMarks) {
   const auto copy = h.rt().reify(head);
   EXPECT_FALSE(copy.has_value());
   if (!copy) EXPECT_NE(copy.error().find("live marks"), std::string::npos);
-  h.arena.release(mark);
+  EXPECT_TRUE(h.arena.release(mark));
 
   // Outside marks the same dim mints and the replay proceeds.
   const auto after = h.rt().reify(head);
@@ -895,7 +895,7 @@ TEST(VagentMetaTest, RegisterCodeImmediateCommitAndUnderMark) {
   EXPECT_FALSE(h.rt().kindRegistered(frag2));
 
   // Unwinds cleanly on release
-  h.arena.release(m);
+  EXPECT_TRUE(h.arena.release(m));
   EXPECT_EQ(h.rt().registration(frag2), "absent");
 
   // Under mark with discard: commits via drainPendingRegisters
@@ -904,7 +904,7 @@ TEST(VagentMetaTest, RegisterCodeImmediateCommitAndUnderMark) {
   const auto res3  = h.rt().registerCode(frag3);
   ASSERT_TRUE(res3.has_value());
   EXPECT_EQ(h.rt().registration(frag3), "pending");
-  h.arena.discard(m2);
+  EXPECT_TRUE(h.arena.discard(m2));
 
   const auto drained = h.rt().drainPendingRegisters();
   EXPECT_EQ(drained, 1U);

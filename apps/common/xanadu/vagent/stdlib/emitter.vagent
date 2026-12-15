@@ -12,7 +12,8 @@ agent AstEmitter {
   var last_instruction: Int := 0
 
   // -------------------------------------------------------------------------
-  // Opcode Taxonomy (57 Vortex Opcodes)
+  // Opcode Taxonomy (the 57 Vortex opcodes this emitter uses, numbered as
+  // OpcodeKind in vortex_vm.hpp)
   // -------------------------------------------------------------------------
 
   def opcode_kind(name: Str): Int {
@@ -54,25 +55,25 @@ agent AstEmitter {
     else if name == "#TRIM" then 35
     else if name == "#TOLOWER" then 36
     else if name == "#TOUPPER" then 37
-    else if name == "#STRLEN" then 38
-    else if name == "#BYTEAT" then 39
-    else if name == "#STRSLICE" then 40
-    else if name == "#INTTOSTR" then 41
-    else if name == "#STRTOINT" then 42
-    else if name == "#UNIFY" then 43
-    else if name == "#ISVAR" then 44
-    else if name == "#MAKEVAR" then 45
-    else if name == "#MAKETERM" then 46
-    else if name == "#DEREF" then 47
-    else if name == "#CHOICE" then 48
-    else if name == "#FAIL" then 49
-    else if name == "#CUT" then 50
-    else if name == "#CHOICEDEPTH" then 51
-    else if name == "#LINKED" then 52
-    else if name == "#FIND" then 53
-    else if name == "#FIELDSET" then 54
-    else if name == "#RUNCALL" then 55
-    else if name == "#RUNRESUME" then 56
+    else if name == "#STRLEN" then 93
+    else if name == "#BYTEAT" then 94
+    else if name == "#STRSLICE" then 95
+    else if name == "#INTTOSTR" then 96
+    else if name == "#STRTOINT" then 97
+    else if name == "#UNIFY" then 38
+    else if name == "#ISVAR" then 39
+    else if name == "#MAKEVAR" then 40
+    else if name == "#MAKETERM" then 41
+    else if name == "#DEREF" then 42
+    else if name == "#CHOICE" then 43
+    else if name == "#FAIL" then 44
+    else if name == "#CUT" then 45
+    else if name == "#CHOICEDEPTH" then 46
+    else if name == "#LINKED" then 81
+    else if name == "#FIND" then 82
+    else if name == "#FIELDSET" then 83
+    else if name == "#RUNCALL" then 84
+    else if name == "#RUNRESUME" then 85
     else 0
   }
 
@@ -115,25 +116,25 @@ agent AstEmitter {
     else if kind == 35 then "#TRIM"
     else if kind == 36 then "#TOLOWER"
     else if kind == 37 then "#TOUPPER"
-    else if kind == 38 then "#STRLEN"
-    else if kind == 39 then "#BYTEAT"
-    else if kind == 40 then "#STRSLICE"
-    else if kind == 41 then "#INTTOSTR"
-    else if kind == 42 then "#STRTOINT"
-    else if kind == 43 then "#UNIFY"
-    else if kind == 44 then "#ISVAR"
-    else if kind == 45 then "#MAKEVAR"
-    else if kind == 46 then "#MAKETERM"
-    else if kind == 47 then "#DEREF"
-    else if kind == 48 then "#CHOICE"
-    else if kind == 49 then "#FAIL"
-    else if kind == 50 then "#CUT"
-    else if kind == 51 then "#CHOICEDEPTH"
-    else if kind == 52 then "#LINKED"
-    else if kind == 53 then "#FIND"
-    else if kind == 54 then "#FIELDSET"
-    else if kind == 55 then "#RUNCALL"
-    else if kind == 56 then "#RUNRESUME"
+    else if kind == 93 then "#STRLEN"
+    else if kind == 94 then "#BYTEAT"
+    else if kind == 95 then "#STRSLICE"
+    else if kind == 96 then "#INTTOSTR"
+    else if kind == 97 then "#STRTOINT"
+    else if kind == 38 then "#UNIFY"
+    else if kind == 39 then "#ISVAR"
+    else if kind == 40 then "#MAKEVAR"
+    else if kind == 41 then "#MAKETERM"
+    else if kind == 42 then "#DEREF"
+    else if kind == 43 then "#CHOICE"
+    else if kind == 44 then "#FAIL"
+    else if kind == 45 then "#CUT"
+    else if kind == 46 then "#CHOICEDEPTH"
+    else if kind == 81 then "#LINKED"
+    else if kind == 82 then "#FIND"
+    else if kind == 83 then "#FIELDSET"
+    else if kind == 84 then "#RUNCALL"
+    else if kind == 85 then "#RUNRESUME"
     else "#ADD"
   }
 

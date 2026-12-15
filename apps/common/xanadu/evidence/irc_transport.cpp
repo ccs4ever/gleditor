@@ -14,16 +14,12 @@
 #include <map>
 #include <memory>
 #include <mutex>
-#include <pthread.h>
-#include <signal.h>
 #include <stdexcept>
 #include <string_view>
 #include <utility>
 
-#include <arpa/inet.h>
-
-#include <poll.h>
-#include <sys/socket.h>
+#include "common/xanadu/sigpipe_block.hpp"
+#include "common/xanadu/socket_compat.hpp"
 
 namespace xanadu::evidence {
 namespace {
@@ -31,7 +27,7 @@ struct Socket {
   std::atomic_int fd{-1};
   void shutdown() const {
     const auto active = fd.load(std::memory_order_relaxed);
-    if (active >= 0) static_cast<void>(::shutdown(active, SHUT_RDWR));
+    if (active >= 0) net::shutdownSocket(active);
   }
 };
 
@@ -49,11 +45,11 @@ bool ready(int fd, short events, auto deadline,
     auto left = std::chrono::duration_cast<std::chrono::milliseconds>(
         deadline - std::chrono::steady_clock::now());
     if (left <= std::chrono::milliseconds::zero()) return false;
-    pollfd p{fd, events, 0};
-    int r = ::poll(&p, 1,
-                   static_cast<int>(std::min<std::int64_t>(left.count(), 100)));
-    if (r > 0) return (p.revents & (events | POLLERR | POLLHUP)) != 0;
-    if (r < 0 && errno != EINTR) return false;
+    const auto [r, revents] = net::pollSocket(
+        fd, events,
+        static_cast<int>(std::min<std::int64_t>(left.count(), 100)));
+    if (r > 0) return (revents & (events | POLLERR | POLLHUP)) != 0;
+    if (r < 0 && !net::pollInterrupted()) return false;
   }
   return false;
 }
@@ -205,35 +201,6 @@ connectionProblem(const IrcConnectionConfig &config) {
     return "IRC server authority must name the configured endpoint";
   return {};
 }
-
-class SigpipeBlock {
-public:
-  SigpipeBlock() {
-    sigemptyset(&set_);
-    sigaddset(&set_, SIGPIPE);
-    if (pthread_sigmask(SIG_BLOCK, &set_, &previous_) == 0) {
-      active_ = true;
-      sigset_t pending{};
-      if (sigpending(&pending) == 0)
-        wasPending_ = sigismember(&pending, SIGPIPE) == 1;
-    }
-  }
-  ~SigpipeBlock() {
-    if (!active_) return;
-    if (!wasPending_) {
-      timespec noWait{};
-      while (sigtimedwait(&set_, nullptr, &noWait) == SIGPIPE) {
-      }
-    }
-    static_cast<void>(pthread_sigmask(SIG_SETMASK, &previous_, nullptr));
-  }
-
-private:
-  sigset_t set_{};
-  sigset_t previous_{};
-  bool active_{};
-  bool wasPending_{};
-};
 
 std::string connectionNonce() {
   std::array<unsigned char, 16> bytes{};
@@ -1224,8 +1191,9 @@ IrcTransportResult IrcSession::pendingLive(std::string_view target,
            selected.size() < maxMessages) {
       const auto &message = impl_->observation.messages[scanCursor++];
       const bool matches =
-          target.empty() ||
-          messageMatchesTarget(message, target, impl_->config.nick);
+          target.empty()
+              ? (message.command == "PRIVMSG" || message.command == "NOTICE")
+              : messageMatchesTarget(message, target, impl_->config.nick);
       if (matches) selected.push_back(message);
     }
   };
