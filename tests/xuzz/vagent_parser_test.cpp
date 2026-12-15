@@ -41,8 +41,8 @@ TEST(VAgentParserTest, ParsesModuleImportsTypesAndKeywordFieldNames) {
     module demo:inventory
     import std:agent
     import demo:types as types (Item, Report)
-    event Notice extends Report { goal: Str, to: Opt<Agent> }
-    record State { values: Map<Str, [Opt<Int>]> }
+    event Notice extends Report { goal: Str, to: [Agent] }
+    record State { values: Map<Str, [Code<Int>]> }
     predicate reading(key sensor: Str, value: Float)
     question stock(item: Str): Int
   )")
@@ -60,9 +60,9 @@ TEST(VAgentParserTest, ParsesModuleImportsTypesAndKeywordFieldNames) {
   EXPECT_EQ(notice.names, (std::vector<std::string>{"Report"}));
   ASSERT_EQ(notice.parameters.size(), 2U);
   EXPECT_EQ(notice.parameters[0].name, "goal");
-  EXPECT_EQ(notice.parameters[1].type, (Type{"Opt", {Type{"Agent", {}}}}));
+  EXPECT_EQ(notice.parameters[1].type, (Type{"List", {Type{"Agent", {}}}}));
   EXPECT_EQ(typeName(parsed->declarations[1].parameters[0].type),
-            "Map<Str, [Opt<Int>]>");
+            "Map<Str, [Code<Int>]>");
   EXPECT_TRUE(parsed->declarations[2].parameters[0].key);
   EXPECT_EQ(parsed->declarations[3].result, (Type{"Int", {}}));
 }
@@ -916,7 +916,7 @@ TEST(VAgentAstCloneTest, CloneDeclCopiesNestedMembersClausesAndFlags) {
   Decl member;
   member.kind        = DeclKind::Field;
   member.name        = "watch";
-  member.result      = Type{"Opt", {Type{"Int", {}}}};
+  member.result      = Type{"Int", {}};
   member.initializer = makeExpr(ExprKind::None);
   original.members.push_back(std::move(member));
   original.body     = makeExpr(ExprKind::Block);

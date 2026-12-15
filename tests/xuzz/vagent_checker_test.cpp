@@ -54,12 +54,12 @@ TEST(VagentCheckerTest, AllTwentyThreeDesignExamplesCheck) {
   }
 }
 
-TEST(VagentCheckerTest, AllowsOptionalAssignmentsAndReads) {
+TEST(VagentCheckerTest, AllowsEmptiableFieldAssignmentsAndReads) {
   const auto errors = diagnostics(R"(
     event Tick
     goal Work() perform
     agent Worker {
-      var task: Opt<Intention> := none
+      var task: Intention := none
       on Tick {
         task := adopt Work()
         if task then drop task
@@ -352,8 +352,44 @@ TEST(VagentCheckerTest, TypeNamesAndNameConventionsAreChecked) {
           DiagnosticCode::InvalidIdentifier);
   rejects(R"(agent A { var value: Missing := 0 })",
           DiagnosticCode::UnknownName);
-  rejects(R"(agent A { var value: Opt<Int, Str> := none })",
+  rejects(R"(agent A { var value: Map<Int> := none })",
           DiagnosticCode::TypeMismatch);
+}
+
+TEST(VagentCheckerTest, HasNoOptTypeOnlyEmptiablePlaces) {
+  // Emptiness belongs to a place declared `:= none`, never to a type or a
+  // value: `Opt` is an ordinary unknown name, a place that starts full
+  // can't be emptied, and results, fields and arguments are always
+  // present.
+  rejects(R"(agent A { var value: Opt<Int> := none })",
+          DiagnosticCode::UnknownName);
+  rejects(R"(event Tick agent A { var count: Int := 0
+                                  on Tick { count := none } })",
+          DiagnosticCode::TypeMismatch);
+  rejects(R"(agent A { def f(): Int { none } })", DiagnosticCode::TypeMismatch);
+  rejects(R"(event Note { text: Str } event Tick
+             agent A { on Tick { emit Note{text: none} } })",
+          DiagnosticCode::TypeMismatch);
+  rejects(R"(event Tick agent A { on Tick { let x := none } })",
+          DiagnosticCode::TypeMismatch);
+  // An emptiable place reads as its value type, and a plan local may be
+  // declared emptiable too.
+  const auto errors = diagnostics(R"(
+    event Tick
+    event Seen { who: Agent }
+    goal Work() perform
+    agent A {
+      var last: Agent := none
+      on Tick { emit Seen{who: last} }
+      on Seen as s { last := s.who }
+      plan work for Work {
+        let next: Int := none
+        next := 2
+        next > 1
+      }
+    }
+  )");
+  EXPECT_TRUE(errors.empty()) << describe(errors);
 }
 
 TEST(VagentCheckerTest, RejectsDuplicateNamesAndNonLeadingPredicateKeys) {
@@ -448,7 +484,7 @@ TEST(VagentCheckerTest, NominalRecordsHaveNoInventedOrdering) {
 TEST(VagentCheckerTest, BuiltinTypeNamesCannotBeShadowed) {
   rejects(R"(record Int { value: Str })", DiagnosticCode::DuplicateName);
   rejects(R"(agent Agent {})", DiagnosticCode::DuplicateName);
-  rejects(R"(record Opt { value: Int })", DiagnosticCode::DuplicateName);
+  rejects(R"(record Map { value: Int })", DiagnosticCode::DuplicateName);
 }
 
 TEST(VagentCheckerTest, InheritedCapacitySignaturesMustAgree) {
@@ -853,7 +889,7 @@ TEST(VagentCheckerTest, PublicAstDeclarationAndTypeNestingHaveLimits) {
   ASSERT_TRUE(typed.has_value());
   Type *type = &*typed->declarations.front().members.front().result;
   for (int i = 0; i < 300; ++i) {
-    type->name = "Opt";
+    type->name = "List";
     type->arguments.emplace_back();
     type = &type->arguments.back();
   }
@@ -940,7 +976,7 @@ TEST(VagentCheckerTest, RepeatedInheritedSignatureComparisonsDebitTypeWeight) {
   std::string parameters;
   for (int i = 0; i < 80; ++i) {
     if (i != 0) parameters += ", ";
-    parameters += "p" + std::to_string(i) + ": Opt<[Int]>";
+    parameters += "p" + std::to_string(i) + ": [[Int]]";
   }
   std::string source = "capacity C0 { def value(" + parameters +
                        "): Int } capacity Other { def value(" + parameters +

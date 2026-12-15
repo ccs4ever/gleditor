@@ -917,7 +917,7 @@ struct Lowerer {
     OwnerFields fields;
     for (const auto &member : owner.members)
       if (member.kind == DeclKind::Field && member.result)
-        fields.emplace(member.name, *member.result);
+        fields.emplace(member.name, *placeType(member));
     return fields;
   }
   // V6's effect surface: a capacity's `effect` methods keyed
@@ -1988,9 +1988,9 @@ void Lowerer::lowerDecl(const Decl &decl, bool insideAgent) {
         break;
       }
     }
-    bindings.emplace(name, CompilerBinding{holder,
-                                           decl.result.value_or(Type{"<any>"}),
-                                           /*stateSide=*/true});
+    bindings.emplace(
+        name, CompilerBinding{holder, placeType(decl).value_or(Type{"<any>"}),
+                              /*stateSide=*/true});
     return;
   }
   default:

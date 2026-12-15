@@ -434,9 +434,9 @@ field, preserving the resolve pass's scope stamps so substitution does not re-re
 residual `splice` that reaches lowering is a compile error. A `def` that merely *takes* `Code<…>`
 and composes it at run time (`def apply(c: Code<Int>, x: Int): Int { run(c, [x]) }`) is an ordinary
 runtime `def` — it is expanded nowhere and keeps every runtime capability. The trigger scope is the
-*direct* `Code<…>` parameter: `Opt<Code<…>>`, `[Code<…>]` and `Code`-bearing record parameters are
-ordinary opaque parameters throughout. The rule applies uniformly to `def`s and `method`s wherever
-members can appear — agents, behaviors, skills, modules — and carries these edges:
+*direct* `Code<…>` parameter: `[Code<…>]` and `Code`-bearing record parameters are ordinary opaque
+parameters throughout. The rule applies uniformly to `def`s and `method`s wherever members can
+appear — agents, behaviors, skills, modules — and carries these edges:
 
 - **Recursion is banned**, directly or transitively:
   `def f(c: Code<Int>): Code<Int> { splice f(code"x") }` would expand forever, so a template cycle
@@ -1112,16 +1112,16 @@ sits in the top half — `reflect` names the program-structure subset of it (`pr
 | ---------------------------------------------------------------------------------- | ------------- | -------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `program(): Cell`                                                                  | pure          | `Cell`                                                               | the program root cell the adapter bound                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               |
 | `agent_cell(): Cell`                                                               | pure          | `Cell`                                                               | this agent's own cell — the `cells"…"` anchor for state ranks                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         |
-| `module_named(path: Str): Opt<Cell>`                                               | pure          | `Opt<Cell>`                                                          | module cell under the program/stdlib ranks                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
-| `symbol_named(owner: Str, name: Str): Opt<Cell>`                                   | pure          | `Opt<Cell>`                                                          | a `d.vars` symbol cell on the named module — all symbols live on a module's `d.vars` (spec §5.7): goals/events as bare names, members as `Agent.member`; `owner` is the module only                                                                                                                                                                                                                                                                                                                                                                                                                                                                   |
+| `module_named(path: Str): Cell`                                                    | pure          | `Cell`                                                               | module cell under the program/stdlib ranks                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
+| `symbol_named(owner: Str, name: Str): Cell`                                        | pure          | `Cell`                                                               | a `d.vars` symbol cell on the named module — all symbols live on a module's `d.vars` (spec §5.7): goals/events as bare names, members as `Agent.member`; `owner` is the module only                                                                                                                                                                                                                                                                                                                                                                                                                                                                   |
 | `clauses_of(cell: Cell): [Cell]`                                                   | pure          | `[Cell]`                                                             | the `+d.clause` rank — plans of a goal, handlers of an event type                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     |
-| `test_of(clause: Cell): Opt<Code<Cell>>`                                           | pure          | `Opt<Code<Cell>>`                                                    | wraps the clause's `+d.grab` graph as a `Code` handle — wrapper memoized clause-side, keyed by the current attach cell (§6.1)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         |
-| `body_of(clause: Cell): Opt<Code<Cell>>`                                           | pure          | `Opt<Code<Cell>>`                                                    | wraps the clause's `+d.spin` graph (same session-side memoization)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    |
-| `plan_named(qualified: Str): Opt<Cell>`                                            | pure          | `Opt<Cell>`                                                          | a clause cell by its qualified `module:Agent.plan` name — matches every clause `+d.name` label verbatim — learned clauses included, by their minted `patch:<n>` spelling, never by the user alias; declared handlers carry no `+d.name` to match (§6.6, spec V15)                                                                                                                                                                                                                                                                                                                                                                                     |
-| `code_named(label: Str): Opt<Code<Cell>>`                                          | pure          | `Opt<Code<Cell>>`                                                    | `d.code` rank lookup by `d.name` label, falling through on a miss to the program-image label walk — so literal heads re-resolve by the same call (§6.7); the space is *head labels only* — qualified names are `symbol_named`/`plan_named`'s space, clause labels `plan_named`'s                                                                                                                                                                                                                                                                                                                                                                      |
-| `label_of(c: Cell): Opt<Str>`                                                      | pure          | `Opt<Str>`                                                           | reads a `+d.name`-bearing cell's label — a head's `+d.name` or a learned clause's `patch:<n>` (the rediscovery read the `clauses_of` idiom ends in) — the cell reaching the `Cell` parameter through `cells"…"` (`cells"$a/+d.code"` over the registered rank, `a := agent_cell()` — `d.code` hangs on the agent cell, not arena `home`, so `##` reads an empty rank; `cells"$clause/+d.spin"` for an installed copy; a clause cell from `clauses_of` directly — all three paths yield `[Cell]`, so the caller indexes/`for`s down to the single `Cell`), since the head-producing reads yield `Code<Cell>` and no `Code`→`Cell` coercion exists (M3) |
+| `test_of(clause: Cell): Code<Cell>`                                                | pure          | `Code<Cell>`                                                         | wraps the clause's `+d.grab` graph as a `Code` handle — wrapper memoized clause-side, keyed by the current attach cell (§6.1)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         |
+| `body_of(clause: Cell): Code<Cell>`                                                | pure          | `Code<Cell>`                                                         | wraps the clause's `+d.spin` graph (same session-side memoization)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    |
+| `plan_named(qualified: Str): Cell`                                                 | pure          | `Cell`                                                               | a clause cell by its qualified `module:Agent.plan` name — matches every clause `+d.name` label verbatim — learned clauses included, by their minted `patch:<n>` spelling, never by the user alias; declared handlers carry no `+d.name` to match (§6.6, spec V15)                                                                                                                                                                                                                                                                                                                                                                                     |
+| `code_named(label: Str): Code<Cell>`                                               | pure          | `Code<Cell>`                                                         | `d.code` rank lookup by `d.name` label, falling through on a miss to the program-image label walk — so literal heads re-resolve by the same call (§6.7); the space is *head labels only* — qualified names are `symbol_named`/`plan_named`'s space, clause labels `plan_named`'s                                                                                                                                                                                                                                                                                                                                                                      |
+| `label_of(c: Cell): Str`                                                           | pure          | `Str`                                                                | reads a `+d.name`-bearing cell's label — a head's `+d.name` or a learned clause's `patch:<n>` (the rediscovery read the `clauses_of` idiom ends in) — the cell reaching the `Cell` parameter through `cells"…"` (`cells"$a/+d.code"` over the registered rank, `a := agent_cell()` — `d.code` hangs on the agent cell, not arena `home`, so `##` reads an empty rank; `cells"$clause/+d.spin"` for an installed copy; a clause cell from `clauses_of` directly — all three paths yield `[Cell]`, so the caller indexes/`for`s down to the single `Cell`), since the head-producing reads yield `Code<Cell>` and no `Code`→`Cell` coercion exists (M3) |
 | `validate(c: Cell)`                                                                | pure          | `()`                                                                 | the well-formedness walk of §7.2 — per-op `maxCycles`-bounded, seen-set on `d.validate`; succeeds when the graph is well formed and fails otherwise                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   |
-| `weight_of(cell: Cell): Opt<Float>`                                                | pure          | `Opt<Float>`                                                         | a `d.weight`/`d.vars` scalar read (§8)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                |
+| `weight_of(cell: Cell): Float`                                                     | pure          | `Float`                                                              | a `d.weight`/`d.vars` scalar read (§8)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                |
 | `value_of(c: Cell): any`                                                           | pure          | `any`                                                                | reads a `Cell`'s content — the `Code<Cell>` companion: `run` yields the produced cell, `value_of` reads its bits (§6.2)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               |
 | `next_rand(seed: Cell): Int`                                                       | pure          | `Int`                                                                | wrapping-safe mix over `Int` ops (32-bit halves via `DivMod`); the seed lives in a state cell (§8.6)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  |
 | `run(c: Code<T>, args): T`                                                         | opaque-impure | `T`; checker special form — `args` a list literal, per-element `any` | §6.2 — frame-per-activation call, `Return` tails only; a bare-`Code` actual yields `unknown`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          |
@@ -1141,10 +1141,9 @@ Three notational points in that table. A bare `Code` parameter — `test`, `guar
 *parameterized wildcard*: `Code<T>` for any `T`, a new form (not the existing `any`, which would
 accept a `Cell` or `Str` too — the wildcard binds `T`, not the argument's kind); `Code<Cell>`
 specifically is `run`-yielding-`Cell`, the honest type for a reflect-wrapped graph whose produced
-value's type is not statically known. `Opt<…>` results play by vagent's rule: read in an expression
-they yield the value or fail the statement, so
-`learn_where(plan_named("demo:Guard.cautious"), test)` fails harmlessly when the name does not
-resolve. And every `Cell`-parameterized verb — `graft_where`, `prune`, `set_weight`, `test_of` —
+value's type is not statically known. A lookup with no answer fails rather than returning an empty
+value, so `learn_where(plan_named("demo:Guard.cautious"), test)` fails harmlessly when the name does
+not resolve. And every `Cell`-parameterized verb — `graft_where`, `prune`, `set_weight`, `test_of` —
 names its target through the **focus-slot idiom**: `Value`-read the ref-box's `int64` referent,
 `Value`-write it into a fresh wing slot cell bound to the structural op — because
 `Link`/`Break`/`Value`/`New` resolve their subject through `resolveCell`, which returns the *operand
@@ -1339,11 +1338,11 @@ that needs `Halt` semantics (a program `def` tail) is reflected, not `run`. The 
 names an entry op, never a fragment head — cannot satisfy the head-valued slot convention at all, so
 the call is refused at the descriptor lookup, not bound and then failed (§6.6's rebind arm hits the
 same class). A `plan_named`/`symbol_named` result belongs to this class only by analogy — it can
-never reach `run` at all: both builtins return `Opt<Cell>` where `run` demands `Code<T>`, and M3
-bars the `Cell`→`Code` upgrade — so the session-side surface for it is the type error, and the
-durable-side one the record refusal of §6.6. `value_of(c: Cell): any` is the companion for
-`Code<Cell>` results — `run` on a reflected graph yields a `Cell` handle to the produced cell, and
-`value_of` reads its bits (the focus-slot read, §6.1).
+never reach `run` at all: both builtins return `Cell` where `run` demands `Code<T>`, and M3 bars the
+`Cell`→`Code` upgrade — so the session-side surface for it is the type error, and the durable-side
+one the record refusal of §6.6. `value_of(c: Cell): any` is the companion for `Code<Cell>` results —
+`run` on a reflected graph yields a `Cell` handle to the produced cell, and `value_of` reads its
+bits (the focus-slot read, §6.1).
 
 Recursion through `run` is safe the way method recursion is: frames stack on `+d.stack`, each
 activation gets fresh frame cells, and fragment `let` locals ride the same §5.8 frame discipline as
@@ -1862,7 +1861,7 @@ un-learnable** — those cells are frame-bound (§5.3), orphaned per activation,
 them by binding class ahead of the sideness test: a live frame cell is not name-recordable, and one
 sitting behind a program-side anchor is not state-side under the transit clause either — so the
 `learn` refusal names them (§5.6's diagnostics). A capture whose declared type is or *contains*
-`Cell`/`Code` (`any`, `Opt`, lists, records) — or whose cell's content is a ref-box int naming a
+`Cell`/`Code` (`any`, lists, records) — or whose cell's content is a ref-box int naming a
 program-side cell — is likewise non-`closed`: a session handle cannot be durable, so a fragment
 closed over one is refused unless it is name-resolved (`d.name`/`code_named`) at emission. The
 closed walk is bounded by the *enumerable frontier* — `+d.refs` records (the one inventory, covering
@@ -1902,9 +1901,9 @@ documented headless-`run` refusal, the patch dropping like an unresolved name. T
 who can succeed: the only qualified `run`-role record that *ever* binds is one naming a
 `learn_method`-installed — head-valued — symbol, so `code_named("demo:Forager.f")` spelled at a
 declared `def` is a guaranteed patch-drop, never a durable spelling. There is **no
-`plan_named`/`symbol_named` arm** — both builtins return `Opt<Cell>` where `run` demands `Code<T>`
-and M3 bars the silent `Cell`→`Code` upgrade, so such a `run` never typechecks and nothing is
-recorded — the head-less `def` symbol it would name is the headless-`run` refusal class (§6.2); a
+`plan_named`/`symbol_named` arm** — both builtins return `Cell` where `run` demands `Code<T>` and M3
+bars the silent `Cell`→`Code` upgrade, so such a `run` never typechecks and nothing is recorded —
+the head-less `def` symbol it would name is the headless-`run` refusal class (§6.2); a
 `reflect`-born operand is a session-side wrapper with no durable referent, and any operand reached
 through a non-syntactic path — a `let` alias, a computed argument — is opaque, so an opaque or
 `reflect`-born `run` target in a learnable fragment is a closedness refusal at emission). A
@@ -2525,9 +2524,8 @@ on PerceptPair as p {
   let lr := 0.1
   let a := agent_cell()                       // this agent's cell, for the $ anchor
   for s in cells"$a/+d.synapse" do {
-    // reinforce associations whose pattern matched this percept
-    let w := weight_of(s)
-    if [w] then set_weight(s, w + lr)          // [w] is the Opt presence test
+    // reinforce associations that already carry a weight; the rest are skipped
+    set_weight(s, weight_of(s) + lr) | ()
   }
 }
 ```
@@ -2639,16 +2637,15 @@ agent Guard {
 }
 ```
 
-`plan_named` resolves the clause by its qualified name — `Opt<Cell>` in expression position yields
-the cell or fails the statement — and `learn_where` validates the fragment, re-points the clause's
-`+d.grab` at the new test's *head* (not the entry op — M14), and records the patch. Because the
-replaced test is program-original, the patch records **no** prior head: genesis restores the
-skeleton's own attachment for free (§6.6), and `unlearn` simply detaches. The change affects the
-*next* plan selection, since `where` is evaluated per selection (§6.3). (`?t` binds *inside* the
-test fragment only: a grafted test cannot export `?`-variables for the clause body — the body's own
-`?` names resolve in its own evaluation — grafted tests never export `?`-bindings: a body cannot
-receive them and cannot even name the test's `?t`, so the situation is unparseable rather than
-refused.)
+`plan_named` resolves the clause by its qualified name — it yields the cell or fails the statement —
+and `learn_where` validates the fragment, re-points the clause's `+d.grab` at the new test's *head*
+(not the entry op — M14), and records the patch. Because the replaced test is program-original, the
+patch records **no** prior head: genesis restores the skeleton's own attachment for free (§6.6), and
+`unlearn` simply detaches. The change affects the *next* plan selection, since `where` is evaluated
+per selection (§6.3). (`?t` binds *inside* the test fragment only: a grafted test cannot export
+`?`-variables for the clause body — the body's own `?` names resolve in its own evaluation — grafted
+tests never export `?`-bindings: a body cannot receive them and cannot even name the test's `?t`, so
+the situation is unparseable rather than refused.)
 
 ### 9.3 Hebbian growth of a rule rank
 
@@ -2675,10 +2672,8 @@ agent Forager {
   }
 
   on Meal as m {   // it worked — strengthen
-    for c in clauses_of(symbol_named("demo", "Feed")) do {
-      let w := weight_of(c)
-      if [w] then set_weight(c, w + 0.1) else set_weight(c, 0.1)   // else seeds the first record
-    }
+    for c in clauses_of(symbol_named("demo", "Feed")) do
+      set_weight(c, weight_of(c) + 0.1 | 0.1)   // the alternative seeds the first record
   }
 }
 ```
@@ -3084,7 +3079,7 @@ ______________________________________________________________________
 
 ## 14. Reconciliation with the convergence
 
-- **R5 (`noCell == 0`).** `std:meta` returns `Opt<Cell>`/`Opt<Code<…>>`, never a sentinel; `run`
+- **R5 (`noCell == 0`).** `std:meta` returns a `Cell` or `Code<…>` or fails, never a sentinel; `run`
   failure is expression failure (no value), not a magic result.
 - **R6 (scalars).** Opcode kinds, weights, ordinals, `produced` flags and ref-box ints are scalar
   cells — the same R6 contract `mintOpcode` and `makeScalarCell` already satisfy; P16 exists

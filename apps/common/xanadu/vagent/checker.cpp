@@ -23,12 +23,11 @@ namespace {
 
 Type named(std::string name) { return {std::move(name), {}}; }
 Type list(Type element) { return {"List", {std::move(element)}}; }
-Type optional(Type element) { return {"Opt", {std::move(element)}}; }
 const Type unit    = named("()");
 const Type bottom  = named("<bottom>");
 const Type unknown = named("<unknown>");
 const Type any     = named("<any>");
-const Type absent  = named("<none>");
+const Type absent  = named("none");
 
 bool snake(std::string_view name) {
   return !name.empty() &&
@@ -95,9 +94,10 @@ bool directWaitPosition(const Expr &expression) {
          expression.kind == ExprKind::AwaitEvent;
 }
 
+// Reading an emptiable place yields its value's type; an empty place
+// fails the read.
 Type read(Type type) {
-  if (type.name == "Opt" && type.arguments.size() == 1)
-    return type.arguments.front();
+  if (isEmptiable(type)) return type.arguments.front();
   return type;
 }
 
@@ -676,11 +676,11 @@ bool Checker::compatible(const Type &actual, const Type &expected) const {
   if (actual == bottom || actual == unknown || expected == unknown ||
       actual == any || expected == any)
     return true;
-  if (expected.name == "Opt" && expected.arguments.size() == 1) {
+  // An emptiable place accepts `none` and its value type; a value is
+  // never emptiable, so only a place-to-place copy sees one on the left.
+  if (isEmptiable(expected)) {
     if (actual == absent) return true;
-    if (actual.name == "Opt" && actual.arguments.size() == 1)
-      return compatible(actual.arguments.front(), expected.arguments.front());
-    return compatible(actual, expected.arguments.front());
+    return compatible(read(actual), expected.arguments.front());
   }
   // Bare Code is the §6.1 parameterized wildcard: it accepts a fragment of
   // any result type, while Code<T> stays invariant in T (§5.2 — a
@@ -709,9 +709,7 @@ void Checker::validateType(const Type &type, SourceLocation loc) {
   const auto *decl = global(type.name);
   const bool user =
       decl && (decl->kind == DeclKind::Record || decl->kind == DeclKind::Event);
-  std::size_t arity = type.name == "List" || type.name == "Opt" ? 1U
-                      : type.name == "Map"                      ? 2U
-                                                                : 0U;
+  std::size_t arity = type.name == "List" ? 1U : type.name == "Map" ? 2U : 0U;
   // §5.2's arity chain: Code maps to 0-or-1 — Code<T> the typed fragment,
   // bare Code the §6.1 wildcard.
   const bool codeArity = type.name == "Code" && type.arguments.size() <= 1;
@@ -733,7 +731,7 @@ Environment Checker::environment(const Decl *owner) const {
   auto cached = ownerEnvironments_.find(owner);
   if (cached == ownerEnvironments_.end()) {
     Environment env{{"self", {named("Agent"), false, 0}},
-                    {"parent", {optional(named("Agent")), false, 0}},
+                    {"parent", {emptiable(named("Agent")), false, 0}},
                     {"inner", {named("Space"), false, 0}},
                     {"outer", {named("Space"), false, 0}}};
     if (owner) {
@@ -744,7 +742,7 @@ Environment Checker::environment(const Decl *owner) const {
       for (const auto &item : owner->members) {
         resolutionWork(item.loc);
         if (item.kind == DeclKind::Field && item.result)
-          env[item.name] = {*item.result, true, 0};
+          env[item.name] = {*placeType(item), true, 0};
       }
     }
     cached = ownerEnvironments_.emplace(owner, std::move(env)).first;
@@ -796,8 +794,8 @@ void Checker::capacityMethods(const Decl &capacity,
 std::optional<Type> Checker::fieldType(const Type &type,
                                        std::string_view name) const {
   if (event(type.name)) {
-    if (name == "source") return optional(named("Agent"));
-    if (name == "space") return optional(named("Space"));
+    if (name == "source") return emptiable(named("Agent"));
+    if (name == "space") return emptiable(named("Space"));
     if (name == "time") return named("Time");
     if (name == "ordinal") return named("Int");
     if (type.name == "GoalAchieved" || type.name == "GoalFailed" ||
@@ -989,23 +987,19 @@ std::optional<Function> Checker::function(const Expr &callee, const Decl *owner,
     };
     if (name == "program" || name == "agent_cell")
       return builtin({}, named("Cell"));
-    if (name == "module_named")
-      return builtin({named("Str")}, optional(named("Cell")));
+    if (name == "module_named") return builtin({named("Str")}, named("Cell"));
     if (name == "symbol_named")
-      return builtin({named("Str"), named("Str")}, optional(named("Cell")));
+      return builtin({named("Str"), named("Str")}, named("Cell"));
     if (name == "clauses_of")
       return builtin({named("Cell")}, list(named("Cell")));
     if (name == "test_of" || name == "body_of")
-      return builtin({named("Cell")}, optional(code(named("Cell"))));
-    if (name == "plan_named")
-      return builtin({named("Str")}, optional(named("Cell")));
+      return builtin({named("Cell")}, code(named("Cell")));
+    if (name == "plan_named") return builtin({named("Str")}, named("Cell"));
     if (name == "code_named")
-      return builtin({named("Str")}, optional(code(named("Cell"))));
-    if (name == "label_of")
-      return builtin({named("Cell")}, optional(named("Str")));
+      return builtin({named("Str")}, code(named("Cell")));
+    if (name == "label_of") return builtin({named("Cell")}, named("Str"));
     if (name == "validate") return builtin({named("Cell")}, unit);
-    if (name == "weight_of")
-      return builtin({named("Cell")}, optional(named("Float")));
+    if (name == "weight_of") return builtin({named("Cell")}, named("Float"));
     if (name == "value_of") return builtin({named("Cell")}, any);
     if (name == "next_rand") return builtin({named("Cell")}, named("Int"));
     // §6.1's mutation half (phase 4): the graft verbs, their durable
@@ -1935,8 +1929,13 @@ Type Checker::infer(const Expr &expression, Environment &env, Context context) {
     auto value  = child(0, rhs);
     if (expression.annotation) {
       validateType(*expression.annotation, expression.loc);
-      expectType(value, *expression.annotation, expression.loc);
-      value = *expression.annotation;
+      if (value == absent) {
+        // `let x: T := none` declares an emptiable local.
+        value = emptiable(*expression.annotation);
+      } else {
+        expectType(value, *expression.annotation, expression.loc);
+        value = *expression.annotation;
+      }
     } else if (value == absent || (value.name == "List" &&
                                    value.arguments == std::vector<Type>{any})) {
       report(DiagnosticCode::TypeMismatch,
@@ -2634,7 +2633,7 @@ void Checker::declaration(const Decl &decl, const Decl *owner) {
     context.pure = true;
     if (decl.initializer)
       expectType(infer(*decl.initializer, env, context),
-                 decl.result.value_or(unknown), decl.loc);
+                 placeType(decl).value_or(unknown), decl.loc);
     break;
   case DeclKind::Uses:
     for (const auto &name : decl.names) {
@@ -2869,7 +2868,7 @@ std::expected<void, std::vector<Diagnostic>> Checker::run() try {
   }
   static const std::set<std::string_view> builtinTypes{
       "Int",       "Float", "Str",   "Duration", "Time", "Agent", "Space",
-      "Intention", "Timer", "Event", "List",     "Map",  "Opt",   "Code"};
+      "Intention", "Timer", "Event", "List",     "Map",  "Code"};
   for (const auto &decl : program_.declarations) {
     require(!builtinTypes.contains(decl.name), DiagnosticCode::DuplicateName,
             "declaration shadows built-in type '" + decl.name + "'", decl.loc);

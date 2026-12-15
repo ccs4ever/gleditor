@@ -6,11 +6,12 @@ compiler on `metacircular_compiler_implementation_plan` follows once the C++ sid
 
 The language owner answered §5's questions on 2026-12-15: take every recommendation, and remove
 `Bool`, `true`, `false` and `Opt` outright. Nothing has reached production, so there is no
-compatibility window, no reserved words kept for old spellings and no migration diagnostics. The one
-sub-question still open is noted in Q3.
+compatibility window, no reserved words kept for old spellings and no migration diagnostics. Record
+and event fields stay always present (Q3).
 
-Progress: phases 0 to 3 are done, so `Bool`, `true` and `false` are gone from the C++ front end,
-lowering, docs and tests. Phase 4, `Opt`, is next.
+Progress: phases 0 to 4 are done in the front end, so `Bool`, `true`, `false` and `Opt` are gone
+from the C++ checker, lowering, docs and tests. One phase 4 item is left: lowering a place that may
+be empty, so that reading it while empty fails at run time (§6, phase 4 step 4).
 
 ## Contents
 
@@ -86,18 +87,18 @@ field; `available >= count` as a plan statement in place of `if available < coun
 
 ## 4. The goal-directed replacements
 
-| Imperative habit                                      | Goal-directed form                                                                    | Today            |
-| ----------------------------------------------------- | ------------------------------------------------------------------------------------- | ---------------- |
-| `if value > 5 then return 5` then `value`             | `value > 5 \| value`                                                                  | checks           |
-| `if available < count then fail`                      | `available >= count` as a statement                                                   | checks           |
-| `where true == false`, `drop when true == true`       | `where fail`, `drop when ()`                                                          | checks           |
-| `var enabled: Bool`, `if enabled == true then …`      | `predicate enabled()`, `believe`/`forget enabled()`, `if believes enabled() then …`   | checks           |
-| `if value == (1 \| 2) then accepted := true`          | `matched := value == (1 \| 2)`: keep the value that matched                           | checks (phase 3) |
-| `finished := true` as a plan's last statement         | nothing: the plan's success is the goal's outcome (`GoalAchieved`)                    | checks           |
-| `def big(x: Int): Bool { if x > 5 then true else … }` | `def big(x: Int) { x > 5 }`, called as a condition                                    | checks (phase 2) |
-| `if validate(c) == true then …`                       | `if validate(c) then …`, with `validate` succeeding with `()` or failing              | checks (phase 3) |
-| `var task: Opt<Intention> := none`                    | a field that may be empty without an `Opt` type (Q3); reading it still tests presence | phase 4          |
-| `module_named(name)` returning `Opt<Cell>`            | `module_named(name)` returning `Cell` or failing                                      | phase 4          |
+| Imperative habit                                      | Goal-directed form                                                                  | Today            |
+| ----------------------------------------------------- | ----------------------------------------------------------------------------------- | ---------------- |
+| `if value > 5 then return 5` then `value`             | `value > 5 \| value`                                                                | checks           |
+| `if available < count then fail`                      | `available >= count` as a statement                                                 | checks           |
+| `where true == false`, `drop when true == true`       | `where fail`, `drop when ()`                                                        | checks           |
+| `var enabled: Bool`, `if enabled == true then …`      | `predicate enabled()`, `believe`/`forget enabled()`, `if believes enabled() then …` | checks           |
+| `if value == (1 \| 2) then accepted := true`          | `matched := value == (1 \| 2)`: keep the value that matched                         | checks (phase 3) |
+| `finished := true` as a plan's last statement         | nothing: the plan's success is the goal's outcome (`GoalAchieved`)                  | checks           |
+| `def big(x: Int): Bool { if x > 5 then true else … }` | `def big(x: Int) { x > 5 }`, called as a condition                                  | checks (phase 2) |
+| `if validate(c) == true then …`                       | `if validate(c) then …`, with `validate` succeeding with `()` or failing            | checks (phase 3) |
+| `var task: Opt<Intention> := none`                    | `var task: Intention := none`; reading it still tests whether it holds a value      | checks (phase 4) |
+| `module_named(name)` returning `Opt<Cell>`            | `module_named(name)` returning `Cell` or failing                                    | checks (phase 4) |
 
 ## 5. Decisions
 
@@ -120,9 +121,9 @@ empty; reading it when empty fails; `task := none` empties it. Values never carr
 parameters, results, list elements, map values, record and event fields are always present, and a
 function that has no answer fails (`module_named` fails instead of returning `none`). The implicit
 event fields `source` and `space`, and `parent`, become may-be-empty places whose reads fail when
-absent. Still open: should a record or event field be declarable as may-be-empty
-(`note: Str := none`), or must the sender use a different event type? The narrower alternative keeps
-`Opt<T>` but only for field and plan-local types.
+absent. Record and event fields are always present: a sender with nothing to say uses a different
+event type (decided 2026-12-15). The narrower alternative keeps `Opt<T>` but only for field and
+plan-local types.
 
 **Q4. A `def` with no result type.** It used to mean a `()` result, so
 `def capped(value: Int) { value > 5 | value }` was rejected ("expected (), got Int"). Decided: infer
@@ -171,7 +172,9 @@ its `: Int`.
    around success tests and predicates, and so are §8.1, §8.2, §8.7, §12 and the change history of
    the design and the `Bool` mentions in the metaprogramming design.
 
-**Phase 4, after Q3: Opt becomes place emptiness.**
+**Phase 4, after Q3: Opt becomes place emptiness.** Done in the front end: the checker wraps a place
+initialised to `none` in an internal marker type that no source spelling names, and reads unwrap it.
+Step 4 is still open.
 
 1. Parser: `var x: T := none` and plan `let x: T := none`; `Opt` is no longer a type name.
 1. Checker: a place records "may be empty" instead of an `Opt` type; `read()` and the `Opt` rules in
@@ -180,7 +183,9 @@ its `: Int`.
    `space` and `parent` become may-be-empty places.
 1. Lowering and executor: make sure an empty value holder reads as an ordinary failure, not a fault
    (`decls.cpp` currently leaves a non-literal initializer's holder empty and calls its read a
-   fault); drop the `Opt<` stripping.
+   fault); drop the `Opt<` stripping. The stripping is gone. The scalar kernel still has no case for
+   `none`, so a body that assigns or reads an empty place is refused as before; this needs the
+   runtime tests, which need the full dependency set.
 1. Docs: §8.3, the guide's values table and `std:meta` table, the keyword table, §16 R5.
 
 ## 7. Migration of existing code and tests

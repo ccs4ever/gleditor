@@ -188,7 +188,6 @@ questions declare types; locals can infer their type from an initializer.
 | `Duration`, `Time`    | A duration such as `2s`, and a turn time or absolute deadline.                                                                                                            |
 | `Agent`, `Space`      | Names of living agents or spaces, not pointers to their private state.                                                                                                    |
 | `Intention`, `Timer`  | Scalar ids used to refer to work within an agent.                                                                                                                         |
-| `Opt<T>`              | A value that may be absent. Absence is `none`; reading it produces its value or fails.                                                                                    |
 | `[T]`                 | A homogeneous list. Values are copied when stored.                                                                                                                        |
 | `Map<K, V>`           | Specified typed key/value collection. Source operations need the future linked prelude/runtime; no implemented map API is advertised here.                                |
 | `Cell`                | A reference to an existing arena cell — the one value not copied on store; `==`/`!=` compare identity. See [metaprogramming](#metaprogramming-and-self-modifying-agents). |
@@ -196,9 +195,12 @@ questions declare types; locals can infer their type from an initializer.
 | Declared record/event | Named fields with static types. An event also has message meaning.                                                                                                        |
 
 Use `var name: Type := value` for a field and `let name := value` for a local. Fields require an
-initial value. A field that cannot yet have a value usually starts as an optional initialized to
-`none`. A plan's locals are saved when that plan suspends; a handler's locals last only for its
-activation in the turn.
+initial value. A field that cannot yet have a value starts as `none`: `var courier: Agent := none`
+declares a place that may be empty. Reading an empty place fails, so `if courier then …` tests
+whether it holds a value, and assigning `none` empties it again. Only a `var` or a plan's annotated
+`let` may be empty; record and event fields are always present, and there is no optional type. A
+plan's locals are saved when that plan suspends; a handler's locals last only for its activation in
+the turn.
 
 Stored lists, maps, records and events copy their values. Assigning the same list to two fields does
 not create a shared mutable list. Agent names and intention ids still name the same entity when
@@ -241,12 +243,12 @@ handlers for the subtype and its supertypes can match it.
 
 Every delivered event also exposes these implicit fields, which a declaration cannot redefine:
 
-| Field                | Meaning                                            |
-| -------------------- | -------------------------------------------------- |
-| `source: Opt<Agent>` | Emitter's stable name; absent for a host delivery. |
-| `space: Opt<Space>`  | Space through which it arrived, or absence.        |
-| `time: Time`         | The turn's time.                                   |
-| `ordinal: Int`       | Emitter's emission counter.                        |
+| Field           | Meaning                                                      |
+| --------------- | ------------------------------------------------------------ |
+| `source: Agent` | Emitter's stable name; reading it fails for a host delivery. |
+| `space: Space`  | Space it arrived through; reading it fails if there is none. |
+| `time: Time`    | The turn's time.                                             |
+| `ordinal: Int`  | Emitter's emission counter.                                  |
 
 A handler's bracketed guard is a test before the body. It must be **pure**: it cannot change state
 or stage actions, including through helpers it calls. Numeric comparisons such as `a.severity > 5`
@@ -717,17 +719,17 @@ otherwise retry forever. Use the application state, a timer, and an explicit ret
 
 ### Saving an intention id
 
-This unit demonstrates optional presence without a magic “no intention” number:
+This unit keeps an intention id in a place that may be empty, without a magic “no intention” number:
 
-**Checkable source; runtime predicted.** Save as `optionalwork.vagent`.
+**Checkable source; runtime predicted.** Save as `savedwork.vagent`.
 
 ```vagent
 event Start
 event Cancel
 goal Work() perform
 
-agent OptionalWork {
-  var task: Opt<Intention> := none
+agent SavedWork {
+  var task: Intention := none
   on Start { task := adopt Work() }
   on Cancel {
     if task then {
@@ -739,9 +741,9 @@ agent OptionalWork {
 }
 ```
 
-`if task` tests whether the optional read succeeds with an intention id. `not task` would test
-absence. A saved id can outlive the intention it once named; `drop` on an ended id is a successful
-no-op, and storing an id does not keep an intention alive.
+`if task` tests whether reading the place succeeds with an intention id. `not task` would test that
+it is empty. A saved id can outlive the intention it once named; `drop` on an ended id is a
+successful no-op, and storing an id does not keep an intention alive.
 
 ### Achievement and maintenance conditions
 
@@ -782,7 +784,7 @@ goal Enough(minimum: Int) maintain {
 }
 
 agent Watcher {
-  var watch: Opt<Intention> := none
+  var watch: Intention := none
   on Level as l {
     revise level(l.value)
     if not watch then watch := adopt Enough(3)
@@ -941,7 +943,7 @@ agent Child {
   on Ping { emit Pong{} in outer for parent }
 }
 agent Parent {
-  var child: Opt<Agent> := none
+  var child: Agent := none
   var replies: Int := 0
   on Initialize {
     child := spawn Child() in inner
@@ -995,7 +997,7 @@ agent Courier {
 }
 predicate finished()
 agent Dispatch {
-  var courier: Opt<Agent> := none
+  var courier: Agent := none
   on Initialize { courier := spawn Courier() in inner }
   on Start { adopt Send() }
   goal Send() perform
@@ -1168,7 +1170,7 @@ each expression.
 event Tick
 event StopTicks
 agent Heartbeat(period: Duration) {
-  var timer: Opt<Timer> := none
+  var timer: Timer := none
   var count: Int := 0
   on Initialize { timer := Schedules.periodic(period, Tick{}) }
   on Tick { count := count + 1 }
@@ -1243,8 +1245,8 @@ agent Courier {
 }
 
 agent Dispatcher(units: Int, deadline: Duration) {
-  var warehouse: Opt<Agent> := none
-  var courier: Opt<Agent> := none
+  var warehouse: Agent := none
+  var courier: Agent := none
   var completed: Int := 0
 
   on Initialize {
@@ -1541,28 +1543,28 @@ The mutations and the read surface live behind `import std:meta`; until then `ru
 verbs are unknown names, so a unit that only uses `code"…"`/`splice`/`static` needs no import. Once
 imported, the following are available — the reads are `pure`, the rest impure:
 
-| Form                                  | Result            | Meaning                                                               |
-| ------------------------------------- | ----------------- | --------------------------------------------------------------------- |
-| `program()`                           | `Cell`            | this agent's program-image root                                       |
-| `agent_cell()`                        | `Cell`            | this agent's own cell                                                 |
-| `module_named(name)`                  | `Opt<Cell>`       | a module cell by name                                                 |
-| `symbol_named(owner, name)`           | `Opt<Cell>`       | a goal/event/symbol cell on the named module                          |
-| `clauses_of(cell)`                    | `[Cell]`          | the `d.clause` rank — plans of a goal, handlers of an event type      |
-| `plan_named(qualified)`               | `Opt<Cell>`       | a clause cell by its qualified `module:Agent.plan` name               |
-| `code_named(label)`                   | `Opt<Code<Cell>>` | a fragment head by its `#label`                                       |
-| `test_of(clause)` / `body_of(clause)` | `Opt<Code<Cell>>` | the clause's `where` test / `spin` body wrapped as a `Code` handle    |
-| `label_of(cell)`                      | `Opt<Str>`        | a head's `#label` or a learned clause's minted `patch:<n>`            |
-| `validate(cell)`                      | `()`              | succeeds when a fragment head's graph is well formed, fails otherwise |
-| `weight_of(cell)`                     | `Opt<Float>`      | the `d.weight`/`d.vars` scalar of a junction or named clause          |
-| `value_of(cell)`                      | `any`             | a `Cell`'s bits — the companion to `run` on a `Code<Cell>`            |
-| `next_rand(seed)`                     | `Int`             | deterministic pseudo-random mix from a state cell's seed              |
-| `run(c)` / `run(c, [args])`           | `T`               | run a fragment in its own frame; `args` a list literal                |
-| `reify(c)`                            | `Code<T>`         | mint a fresh closed copy of a fragment                                |
+| Form                                  | Result       | Meaning                                                               |
+| ------------------------------------- | ------------ | --------------------------------------------------------------------- |
+| `program()`                           | `Cell`       | this agent's program-image root                                       |
+| `agent_cell()`                        | `Cell`       | this agent's own cell                                                 |
+| `module_named(name)`                  | `Cell`       | a module cell by name                                                 |
+| `symbol_named(owner, name)`           | `Cell`       | a goal/event/symbol cell on the named module                          |
+| `clauses_of(cell)`                    | `[Cell]`     | the `d.clause` rank — plans of a goal, handlers of an event type      |
+| `plan_named(qualified)`               | `Cell`       | a clause cell by its qualified `module:Agent.plan` name               |
+| `code_named(label)`                   | `Code<Cell>` | a fragment head by its `#label`                                       |
+| `test_of(clause)` / `body_of(clause)` | `Code<Cell>` | the clause's `where` test / `spin` body wrapped as a `Code` handle    |
+| `label_of(cell)`                      | `Str`        | a head's `#label` or a learned clause's minted `patch:<n>`            |
+| `validate(cell)`                      | `()`         | succeeds when a fragment head's graph is well formed, fails otherwise |
+| `weight_of(cell)`                     | `Float`      | the `d.weight`/`d.vars` scalar of a junction or named clause          |
+| `value_of(cell)`                      | `any`        | a `Cell`'s bits — the companion to `run` on a `Code<Cell>`            |
+| `next_rand(seed)`                     | `Int`        | deterministic pseudo-random mix from a state cell's seed              |
+| `run(c)` / `run(c, [args])`           | `T`          | run a fragment in its own frame; `args` a list literal                |
+| `reify(c)`                            | `Code<T>`    | mint a fresh closed copy of a fragment                                |
 
-Two honest types recur here. `Opt<…>` is a *presence guard*, not an auto-unwrapping argument —
+A lookup with no answer fails rather than returning an empty value:
 `module_named`/`symbol_named`/`plan_named`/`code_named`/`weight_of`/`test_of`/`body_of`/`label_of`
-all return one, so read them with `if [x] then … else …`, which tests presence and binds the
-unwrapped value for the `then` body. And `Code<Cell>` is the type the reflect-wrapped graphs carry
+each produce their result or fail, so a fallback is an alternative, as in
+`weight_of(c) + 0.1 | 0.1`. And `Code<Cell>` is the type the reflect-wrapped graphs carry
 (`test_of`, `body_of`, `code_named`): their produced value's type is not statically known, so `run`
 on one yields a `Cell` whose bits `value_of` reads — not a statically-typed `Int`.
 
@@ -1605,8 +1607,7 @@ agent Copier {
   }
 
   def lookup(): Cell {
-    let named := code_named("inc")
-    if [named] then run(named, [1]) else cells"##"[0]
+    run(code_named("inc"), [1]) | cells"##"[0]
   }
 }
 ```
@@ -1663,8 +1664,7 @@ agent Guard {
   }
 
   on Attack as a {
-    let c := plan_named("demo:Guard.cautious")
-    if [c] then learn_where(c, code"believes threat(?t) & t > 0.9")
+    learn_where(plan_named("demo:Guard.cautious"), code"believes threat(?t) & t > 0.9")
   }
 }
 ```
@@ -1717,12 +1717,8 @@ agent Forager {
   }
 
   on Meal as m {   // it worked — strengthen the whole rank
-    let feed := symbol_named("demo", "Feed")
-    if [feed] then
-      for c in clauses_of(feed) do {
-        let w := weight_of(c)
-        if [w] then set_weight(c, w + 0.1) else set_weight(c, 0.1)
-      }
+    for c in clauses_of(symbol_named("demo", "Feed")) do
+      set_weight(c, weight_of(c) + 0.1 | 0.1)
   }
 }
 ```
@@ -1862,7 +1858,7 @@ rules in §8.1 of the design when choosing identifiers.
 | `install`, `uninstall`                              | Add/remove a skill; replacing a conflict removes its whole implementation.                                |
 | `def`, `return`, `requires`, `ensures`              | Ordinary methods and pure call contracts; return exits a method, not an intention.                        |
 | `effect`, `preempts`, `within`                      | Asynchronous native work, explicit preemption contract and deadlines.                                     |
-| `var`, `let`, `none`                                | Persistent field, local declaration, optional absence.                                                    |
+| `var`, `let`, `none`                                | Persistent field, local declaration, empty place.                                                         |
 | `if`, `then`, `else`, `not`                         | Success/failure control flow and local recovery; else associates with the nearest eligible construct.     |
 | `for`, `in`, `while`, `do`, `to`, `by`              | Deterministic traversal/loops and inclusive ranges; in/by also occur in message/delegation forms.         |
 | `predicate`, `key`, `believe`, `revise`, `forget`   | Typed fact declaration, replacement key and self-source updates.                                          |

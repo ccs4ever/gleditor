@@ -2,7 +2,7 @@
 
 | field         | value                                                                                                                                                                                                                       |
 | ------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| version       | 3.10 (see [Appendix](#appendix-versioning-and-change-history))                                                                                                                                                              |
+| version       | 3.11 (see [Appendix](#appendix-versioning-and-change-history))                                                                                                                                                              |
 | status        | Implementation in progress: source frontend and P1/P12/P13 are present; Vortex lowering and actor execution are not yet built. See [progress](vagent-implementation.md).                                                    |
 | compiles to   | Vortex opcode streams over an `ArenaManifold`, run one turn at a time by a Spool-Mesh actor executor                                                                                                                        |
 | rests on      | Vortex ([runtime](vortex-hyperstructural-runtime.md)), Vlog ([logic](vlog-logic-extension.md)), vicon ([goals](vicon-goal-directed-language.md)), the Spool-Mesh actor runtime (`apps/common/xanadu/vortex/mesh_actor.hpp`) |
@@ -569,8 +569,9 @@ produces no evidence the runtime accepts ("missing evidence is never interpreted
 ### 5.5 Events and request ids
 
 An event cell's content is the event type's name. Its fields hang on `d.vars`/`d.values` (§5.9).
-Four implicit fields are always present and may not be declared: `source: Opt<Agent>` (the emitter's
-name, `none` for a host delivery), `space: Opt<Space>` (the space it arrived through, or `none`),
+Four implicit fields may not be declared: `source: Agent` (the emitter's name; empty for a host
+delivery, so reading it fails), `space: Space` (the space it arrived through; empty when there is
+none),
 `time: Time` (the turn time) and `ordinal: Int` (the emitter's emission counter).
 
 On the wire the event is the `value` of an `ActorSend`: a bencoded dictionary of kind, type name,
@@ -666,7 +667,7 @@ the position rules of §8.3 are what make `:=` stand.
 | record, event fields       | a value cell with a `d.vars` rank of name cells, each with its value on `+d.values`                                                                                                                               | O(fields)                        |
 | list `[T]`                 | a value cell with its first element on `+d.grab` and the rest chained on `+d.step`; from the first element this is `std:collections`' list (a rank on `d.step`), and from the value cell it is Vlog's term layout | index and size O(n); `++` copies |
 | `Map<K, V>`                | `std:collections`' map: a root cell with key cells on `d.vars`, each with its value on `+d.values`                                                                                                                | lookup O(n)                      |
-| `Opt<T>`                   | a value cell with or without its one value on `+d.grab`                                                                                                                                                           | O(1) plus the value              |
+| place that may be empty    | the place's own value cell, holding no value while empty                                                                                                                                                          | O(1) plus the value              |
 | `Cell`                     | a ref-box: a scalar cell whose `Int` content names a live arena cell                                                                                                                                              | O(1)                             |
 | names and ids              | one scalar or text cell (V11)                                                                                                                                                                                     | O(1)                             |
 
@@ -1101,9 +1102,10 @@ An expression succeeds with a value or fails (vicon §4.1).
 - `a to b` includes `b`. `for x in e do body` evaluates `e` once, bounded, to a list or a range, and
   runs `body` for each element with no choice point between iterations. `body` is bounded each time.
   The loop fails if `body` fails. There is no `break`; an early exit is a `while`.
-- A value of type `Opt<T>` read in an expression succeeds with its value or fails when it is `none`.
-  So `[timer]` is a presence test and `not charging` succeeds when there is none. Assigning a `T` to
-  an `Opt<T>` place stores the value.
+- A place that may be empty (§8.3) read in an expression succeeds with its value or fails when it
+  is empty. So `if timer then …` tests whether it holds a value and `not charging` succeeds when it
+  is empty. Assigning a `T` stores the value, and assigning `none` empties it. There is no optional
+  type: a value is never empty, only a place.
 - `fail` and `return` have no value; they may stand wherever any type is expected.
 - `x := e` and `x <- e` succeed with `()`, so chained assignment is a type error. `for` and `while`
   succeed with `()`. The arms of `if c then a else b` have a common type, with `fail` and `return`
@@ -1118,8 +1120,10 @@ its first result is retained and its alternatives are cut. It does not bypass an
 boundary. A failed enclosing statement, handler or turn still restores a `:=` write (§§4.2, 6.7);
 both assignment forms use the trailed field write of §5.8. `let x := e` declares a local.
 `var x: T := e` declares a field and requires an initial value, evaluated pure after the agent's
-parameters are set and before member forms run; a field that may be empty is `Opt<T>` initialised to
-`none`. Targets are places: a local, a field, or a field or index of one.
+parameters are set and before member forms run. A field initialised to `none`, as in
+`var courier: Agent := none`, is a place that may be empty, and so is a plan's `let` annotated with a
+type and initialised to `none`. No other place may be empty: record and event fields are always
+present, a `def` cannot produce `none`, and an unannotated `let x := none` is rejected. Targets are places: a local, a field, or a field or index of one.
 
 A position is **bounded** if it is a statement, or the `then`, `else` or `do` body of an `if`,
 `while` or `for`, or the recovery `else` of an `achieve`, `ask`, `await` or permitted effect
@@ -1248,7 +1252,7 @@ staged to that name.
 
 `Int`, `Float`, `Str`, `()`, `Duration`, `Time`, `Agent` (an agent name), `Space` (a host name and a
 space name), `Intention` and `Timer` (scalar ids), `Cell` (a cell reference, §5.9), `Event` (the
-supertype of all events), `Opt<T>`, `[T]` (a list), `Map<K, V>` (from `std:agent`, §5.9), and
+supertype of all events), `[T]` (a list), `Map<K, V>` (from `std:agent`, §5.9), and
 declared events and records. `record Name { fields }` declares a record with no wire kind; geometry
 such as a `Point` is a record the program declares. `predicate p(args)` declares a belief predicate
 and `question q(args): T` an askable query. Values are copied when stored (V11) — except `Cell`,
@@ -1284,7 +1288,7 @@ arena-owned and the result is rebuilt on re-execution.
 | Name         | Type           | Meaning                                                                      |
 | ------------ | -------------- | ---------------------------------------------------------------------------- |
 | `self`       | `Agent`        | this agent's name (`$name`)                                                  |
-| `parent`     | `Opt<Agent>`   | the name of the agent that spawned this one; `none` for a top-level agent    |
+| `parent`     | `Agent`        | the name of the agent that spawned this one; empty for a top-level agent     |
 | `inner`      | `Space`        | the space this agent hosts                                                   |
 | `outer`      | `Space`        | the space this agent was spawned into; for a top-level agent, the launcher's |
 | `occurrence` | the event type | in a handler, the event being handled                                        |
@@ -1894,8 +1898,8 @@ agent MarsSurveyor(hazard_limit: Int, reserve_floor: Float, leg_cost: Float, set
   install TerrainPlanner(leg_cost)
   var budget: Float := 0.0
   var samples: Int := 0
-  var charging: Opt<Intention> := none
-  var beat: Opt<Timer> := none
+  var charging: Intention := none
+  var beat: Timer := none
 
   on Initialize { beat := Schedules.periodic(heartbeat, Heartbeat{}) }
   on Heartbeat { emit Alive{samples: samples} }
@@ -2009,8 +2013,8 @@ agent Courier {
 }
 
 agent Dispatcher(units: Int, deadline: Duration) {
-  var warehouse: Opt<Agent> := none
-  var courier: Opt<Agent> := none
+  var warehouse: Agent := none
+  var courier: Agent := none
 
   on Initialize {
     warehouse := spawn Warehouse(units) in inner
@@ -2044,7 +2048,7 @@ the final `await` finds the fact already believed, or waits for it. The fact nam
 delivery for an earlier order cannot satisfy a later one. The courier's name is known as soon as the
 spawn is staged, so `courier` holds it from `Initialize` on; if the spawn is refused, `SpawnFailed`
 is raised and every delivery to that name fails, so the `achieve` fails with that cause. `warehouse`
-and `courier` are `Opt<Agent>` because a field needs an initial value and no name exists before
+and `courier` start as `none` because a field needs an initial value and no name exists before
 `Initialize` runs, which is always before the first `Order` is dispatched (§4.1).
 
 ### 12.5 Bounded Contract-Net library conversation (U-A13)
@@ -2418,7 +2422,7 @@ an empty plan would not succeed while `ready()` is absent: that would be a faile
 reselection or goal failure. If the fact is already present when the intention is considered, the
 achievement goal can finish without executing a plan. `succeed when` is pure (§6.2).
 
-#### A maintained condition creates restorers: `maintain`, `holds`, `Opt`
+#### A maintained condition creates restorers: `maintain`, `holds`, an empty place
 
 ```vagent
 predicate level(value: Int)
@@ -2428,7 +2432,7 @@ goal Enough(minimum: Int) maintain {
 }
 
 agent Maintain {
-  var watch: Opt<Intention> := none
+  var watch: Intention := none
   on Level as l {
     revise level(l.value)
     if not watch then watch := adopt Enough(3)
@@ -2485,7 +2489,7 @@ agent Seller(units: Int) {
   answer stock(): Int { units }
 }
 agent Buyer {
-  var seller: Opt<Agent> := none
+  var seller: Agent := none
   var available: Int := -1
   on Initialize { seller := spawn Seller(7) in inner }
   on Inspect { adopt InspectStock() }
@@ -2512,7 +2516,7 @@ agent Child {
   on Ping { emit Pong{} in outer for parent }
 }
 agent Parent {
-  var child: Opt<Agent> := none
+  var child: Agent := none
   var replies: Int := 0
   on Initialize {
     child := spawn Child() in inner
@@ -2542,7 +2546,7 @@ agent Reporter {
   on Withdraw { untell parent available("bolt") }
 }
 agent Receiver {
-  var reporter: Opt<Agent> := none
+  var reporter: Agent := none
   on Initialize { reporter := spawn Reporter() in inner }
   on RemoveOwn { forget available("bolt") }
 }
@@ -2668,7 +2672,7 @@ event Start
 event Cancel
 goal Count() perform
 agent Pauses {
-  var job: Opt<Intention> := none
+  var job: Intention := none
   var progress: Int := 0
   on Start { job := adopt Count() }
   on Cancel {
@@ -2689,7 +2693,8 @@ For a single Start, the first plan segment writes 1 and yields. `yield` makes th
 for another turn; it does not promise a particular external message will run first. If the harness
 delivers Cancel at that suspension before the intention resumes, `drop` ends it and progress stays
 at `1`. Without cancellation it eventually resumes and writes 2 under the required service contract.
-The `if job` tests presence: the optional read succeeds with an intention id, or fails when absent.
+The `if job` tests whether the place holds a value: the read succeeds with an intention id, or fails
+when it is empty.
 Dropping an already-ended id is a no-op, but leaving an old id in a field does not make that
 intention live. Dropping a parent intention also drops its subgoals and stages cancellation of
 delegated/in-flight work (§6.4).
@@ -2704,7 +2709,7 @@ agent Child {
   on Destroy { Logging.info("child stopping") }
 }
 agent Parent {
-  var child: Opt<Agent> := none
+  var child: Agent := none
   on Initialize { child := spawn Child() in inner }
   on Shutdown { if child then stop child }
 }
@@ -2838,8 +2843,8 @@ ______________________________________________________________________
 ## 16. Reconciliation with the convergence
 
 - **R5 (`noCell == 0`).** The C++ adapter and compiler use `std::optional<CellRef>`, as
-  `ArenaManifold::link` returns. A vagent failure is the absence of a result, and `Opt<T>` is the
-  language's absence, not a reserved value.
+  `ArenaManifold::link` returns. A vagent failure is the absence of a result, and an empty place
+  is one with no value, not a reserved value.
 - **R6 (scalars).** Fields, event fields, priorities, ids, readiness stamps and deadlines are scalar
   cells.
 - **R7 (a `SetLink`'s subject is its chain).** vagent writes no Structure operations into a user's
@@ -3207,6 +3212,12 @@ others continue, and checkpoint/resume across cache eviction without changing pr
 ______________________________________________________________________
 
 ## Appendix: Versioning and Change History
+
+**3.11 — Places that may be empty, not an optional type.** `Opt<T>` is gone. A `var` or an
+annotated plan `let` initialised to `none` is a place that may be empty; reading it fails while it is
+empty. Record and event fields are always present. The `std:meta` lookups fail when there is no
+answer, and the implicit `source`, `space` and `parent` are places that may be empty (§§5.5, 8.2,
+8.3).
 
 **3.10 — Conditions without Booleans.** `Bool`, `true` and `false` are gone, and with them the
 syntactic `Bool` rule: a condition tests only whether an expression succeeds. A yes-or-no fact is a

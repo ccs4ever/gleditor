@@ -669,11 +669,10 @@ VagentExecutor::operator()(const ActorExecution &exec, WorkerContext &ctx) {
 
   // A produced Int64 is a position when the fragment's declared result
   // type carries refs — Cell/Intention/Agent handles, containers and
-  // user terms all mint cells. Opt<X> inherits X's answer (`none` is
-  // the bare 0 storeVarRef routes to the scalar path); the plain
-  // scalars never mint. The CellValue alone cannot say which side an
-  // Int64 sits on — `some(5)` and a ref are the same bits — so the
-  // descriptor's `+d.name` spelling is the only honest channel.
+  // user terms all mint cells; the plain scalars never mint. The CellValue
+  // alone cannot say which side an Int64 sits on — an `Int` 5 and a ref are the
+  // same bits — so the descriptor's `+d.name` spelling is the only honest
+  // channel.
   const auto refTypedResult = [&](CellRef head, const CellValue &val) {
     if (!std::holds_alternative<std::int64_t>(val)) return false;
     const auto type = meta.resultTypeOf(head);
@@ -683,8 +682,6 @@ VagentExecutor::operator()(const ActorExecution &exec, WorkerContext &ctx) {
     // checker did not thread through — unclassifiable Int64s take the
     // scalar path, the same default as a descriptor-less head.
     if (inner.empty() || inner == "<any>") return false;
-    if (inner.starts_with("Opt<") && inner.ends_with('>'))
-      inner = inner.substr(4, inner.size() - 5);
     return inner != "Int" && inner != "Float" && inner != "Str" &&
            inner != "()" && inner != "Duration" && inner != "Time";
   };
