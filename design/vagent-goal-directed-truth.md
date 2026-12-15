@@ -184,8 +184,12 @@ Step 4 is still open.
 1. Lowering and executor: make sure an empty value holder reads as an ordinary failure, not a fault
    (`decls.cpp` currently leaves a non-literal initializer's holder empty and calls its read a
    fault); drop the `Opt<` stripping. The stripping is gone. The scalar kernel still has no case for
-   `none`, so a body that assigns or reads an empty place is refused as before; this needs the
-   runtime tests, which need the full dependency set.
+   `none`, so a body that assigns or reads an empty place is refused and stubbed, as it was with
+   `Opt`. Two things stand in the way. An empty holder renders as `""`, so a `Str` place holding
+   `""` and an empty one look the same; telling them apart needs a VM-level marker or opcode. And
+   most places that may be empty hold `Agent`, `Intention` or `Timer`, which the scalar kernel does
+   not lower yet, so their bodies are stubbed whether or not the place is empty. This step waits on
+   that choice.
 1. Docs: §8.3, the guide's values table and `std:meta` table, the keyword table, §16 R5.
 
 ## 7. Migration of existing code and tests
@@ -209,7 +213,9 @@ along with the rule they test.
   checks guide examples in a workspace without the full dependency set.
 - Lowering and runtime: `vagent_compiler_test`, `vagent_fragment_test`, `vagent_runtime_test`, meta,
   mutation and plasticity tests. These link the Xanadu core and need the full dependency set, so
-  they run in CI on a pull request or on a machine with the build dependencies installed.
+  they run in CI on a pull request or on a machine with the build dependencies installed. At
+  `c374002` the compiler, fragment and meta, mutation and P15, lineage, genesis, executor, adapter,
+  decls, plasticity and P16 suites all pass, built in a Nix shell from `packaging/nix/gleditor.nix`.
 
 ## 9. The self-hosted compiler afterwards
 
