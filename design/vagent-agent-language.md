@@ -2250,10 +2250,7 @@ example. Suspending in a list/range loop is permitted only at §6.6's statement 
 event Set { value: Int }
 agent Limits {
   var stored: Int := 0
-  def capped(value: Int): Int {
-    if value > 5 then return 5
-    value
-  }
+  def capped(value: Int): Int { value > 5 | value }
   def store(value: Int) requires value >= 0 ensures stored >= 0 {
     stored := value
   }
@@ -2261,15 +2258,17 @@ agent Limits {
 }
 ```
 
-For `Set{value: 9}`, `capped` returns 5 early; otherwise its last expression supplies its return
-value. An ordinary call returns inside the same turn: it does not create an intention or suspend.
-The method's precondition checks the argument before its body; the postcondition checks the field
-when the method completes. Both are pure conditions. Here a nonnegative input satisfies both and
-leaves a nonnegative `stored`. For `Set{value: -2}`, the helper returns -2, `requires` fails, and
-the call fails with cause `contract`; the handler leaves its previous field value unchanged.
-`return` exits only its method and is accepted in a bounded position. It does not fail that method,
-finish an agent, or replace `yield`. The `store` method writes a field and therefore cannot be
-called from a guard, goal condition or read-only `answer`, even though `capped` is pure.
+For `Set{value: 9}`, `value > 5` succeeds with its right operand, 5, which is `capped`'s value;
+otherwise the comparison fails and `|` tries `value`. A method's last expression supplies its
+result, so the goal-directed form needs no `if` or early `return`. An ordinary call returns inside
+the same turn: it does not create an intention or suspend. The method's precondition checks the
+argument before its body; the postcondition checks the field when the method completes. Both are
+pure conditions. Here a nonnegative input satisfies both and leaves a nonnegative `stored`. For
+`Set{value: -2}`, the helper returns -2, `requires` fails, and the call fails with cause `contract`;
+the handler leaves its previous field value unchanged. `return` exits only its method and is
+accepted in a bounded position. It does not fail that method, finish an agent, or replace `yield`.
+The `store` method writes a field and therefore cannot be called from a guard, goal condition or
+read-only `answer`, even though `capped` is pure.
 
 #### String scanning versus query bindings: the two uses of `?`
 

@@ -514,10 +514,7 @@ explicit bounded `return` can exit early. Preconditions and postconditions are p
 event Set { value: Int }
 agent Limits {
   var stored: Int := 0
-  def capped(value: Int): Int {
-    if value > 5 then return 5
-    value
-  }
+  def capped(value: Int): Int { value > 5 | value }
   def store(value: Int) requires value >= 0 ensures stored >= 0 {
     stored := value
   }
@@ -525,10 +522,12 @@ agent Limits {
 }
 ```
 
-Set with value 9 stores 5. Set with value -2 fails the precondition and leaves the previous field
-unchanged. A contract violation is ordinary call/statement failure with cause `contract`, not a
-language exception that stops the actor. Since `store` writes a field, it is not callable from a
-pure condition or an answer. The purity restriction follows calls transitively.
+`capped` needs no `if` or `return`: `value > 5` succeeds with its right operand, 5, and when the
+comparison fails, `|` tries `value` instead. Set with value 9 stores 5. Set with value -2 fails the
+precondition and leaves the previous field unchanged. A contract violation is ordinary
+call/statement failure with cause `contract`, not a language exception that stops the actor. Since
+`store` writes a field, it is not callable from a pure condition or an answer. The purity
+restriction follows calls transitively.
 
 ### String scanning
 
@@ -1250,7 +1249,7 @@ agent Dispatcher(units: Int, deadline: Duration) {
 
   plan handle for Handle {
     let available := ask warehouse.stock(item) within deadline else 0
-    if available < count then fail
+    available >= count
     achieve Fetch(order_id, item, count) by courier within deadline
     await delivered(order_id) within deadline
     completed := completed + 1
@@ -1290,14 +1289,14 @@ top level, add this event declaration:
 event Shortage { order_id: Str }
 ```
 
-Replace the original `if available < count then fail` statement with two separate statements:
+Replace the original `available >= count` statement with two separate statements:
 
 ```text
 if available < count then emit Shortage{order_id: order_id}
-if available < count then fail
+available >= count
 ```
 
-The first if succeeds and retains its staged Shortage. The second if fails only its own statement;
+The if succeeds and retains its staged Shortage. The comparison then fails only its own statement;
 earlier staged output remains, so no Fetch follows and completed stays 0. PlanFailed records that
 attempt. At the next selection wake, no untried plan remains, so Handle ends with GoalFailed.
 Putting both actions in `if available < count then { emit Shortage{order_id: order_id}; fail }`
@@ -1316,8 +1315,8 @@ then delivers one `Order{order_id: "o-1", item: "bolt", count: 3}`:
 1. Initialize stages the warehouse and courier spawns. Their names are available to later turns.
 1. The Order handler adopts Handle and returns; it does not query or deliver synchronously.
 1. Handle asks stock and suspends. Warehouse answers 40 in its own turn; Handle resumes.
-1. `available < count` does not match (40 is not less than 3), so the `if` skips its body. Handle
-   delegates Fetch and waits.
+1. The statement `available >= count` succeeds (40 is at least 3), so Handle delegates Fetch and
+   waits.
 1. Courier accepts its parent's delegation, tells its parent `delivered("o-1")`, and ends Fetch.
 1. The outcome and tell can arrive in either order. After the outcome, the belief await either finds
    the fact already present or waits for it.
@@ -1331,7 +1330,7 @@ outcome. A delayed delivered fact from another order cannot satisfy this order's
 predicate includes the order id.
 
 For an insufficient-stock case, use a fresh Dispatcher with units 2 and the same order count 3. Now
-`available < count` succeeds, its `fail` body fails the current plan, and no Fetch is delegated.
+the statement `available >= count` fails, which fails the current plan, and no Fetch is delegated.
 With its only plan tried, Handle ends failed at the next plan-selection wake. The same branch is
 chosen if the question times out and its fallback supplies 0. There is no application Shortage event
 in this unit: failure is reported through the goal lifecycle.
