@@ -1,10 +1,9 @@
-// ApplyLens (opcode 104): apply a held lens to a subject at run time. The
-// lens is a held closure (its get callback) that carries a lens record, and the
-// record reaches the put callback; see held_closure.hpp. This file resolves
-// which callback runs and checks the witnesses; running it is
-// applyClosureValue, the code ApplyClosure runs, so the callback's cycles,
+// ApplyLens (opcode 104): apply a lens to a subject at run time. The lens is
+// a closure (its get callback) that carries a lens record, and the record
+// reaches the put callback. This file resolves which callback runs; running it
+// is applyClosureValue, the code ApplyClosure runs, so the callback's cycles,
 // arity and capture rules are the same as the closure applied by hand.
-#include "common/xanadu/vortex/held_closure.hpp"
+#include "common/xanadu/vortex/lens_record.hpp"
 #include "common/xanadu/vortex/vortex_vm.hpp"
 
 #include <array>
@@ -46,8 +45,6 @@ VortexVM::executeApplyLens(const CellRef opcode, const CellRef cursor,
   const CellRef get = lensCells.front();
   if (!arena.contains(get))
     return fail("ApplyLens lens does not resolve to a cell");
-  if (const auto stale = heldClosureStaleReason(core_, get))
-    return fail("ApplyLens: " + *stale);
   // One cycle per link read to find the callback, so the run's budget bounds
   // the lookup as it bounds every other opcode.
   if (!chargeCycle()) return exhausted();
@@ -65,8 +62,6 @@ VortexVM::executeApplyLens(const CellRef opcode, const CellRef cursor,
       return fail(std::format("ApplyLens: lens {} has no put: callback, so it "
                               "cannot be written through",
                               get));
-    if (const auto stale = heldClosureStaleReason(core_, *lens->put))
-      return fail("ApplyLens: " + *stale);
     callback = *lens->put;
   }
   // get reads the subject as its context; put takes the source cell and the

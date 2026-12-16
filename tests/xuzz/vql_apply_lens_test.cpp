@@ -17,7 +17,7 @@
 #include <vector>
 
 #include "common/xanadu/multi_store.hpp"
-#include "common/xanadu/vortex/held_closure.hpp"
+#include "common/xanadu/vortex/lens_record.hpp"
 #include "common/xanadu/vortex/mesh_evaluator.hpp"
 #include "common/xanadu/vortex/opcode_table.hpp"
 #include "common/xanadu/vortex/vortex_vm.hpp"
@@ -108,7 +108,7 @@ struct LensHarness {
   }
 
   CellRef makeLens(const CellRef get, const std::optional<CellRef> put) {
-    const auto dimension = core.findOrMintDimension(heldLensDimensionName);
+    const auto dimension = core.findOrMintDimension(lensDimensionName);
     const auto record    = arena.makeCell();
     EXPECT_TRUE(arena.link(get, dimension, DimVector::POS, record));
     if (put) EXPECT_TRUE(arena.link(record, dimension, DimVector::POS, *put));
@@ -238,42 +238,6 @@ TEST(ApplyLensRefusalTest, AWrongOperandCountRefusesByName) {
   ASSERT_FALSE(run.success);
   EXPECT_THAT(run.errorMessage,
               testing::HasSubstr("ApplyLens requires a lens"));
-}
-
-TEST(ApplyLensHeldTest, ALensIsCapturedAndAssembledWithItsPutCallback) {
-  LensHarness h;
-  const auto lens  = h.makeLens(h.echoClosure(), h.echoClosure());
-  auto program     = h.arena.mark();
-  const auto image = captureClosure(h.vm, lens);
-  ASSERT_TRUE(image) << image.error().message;
-  ASSERT_TRUE(
-      std::get<HeldClosureNode>(image->nodes[image->roots.front()]).lens);
-  ASSERT_TRUE(
-      std::get<HeldClosureNode>(image->nodes[image->roots.front()]).lens->put);
-  ASSERT_TRUE(h.arena.release(program));
-  const auto held = assembleClosure(h.vm, *image);
-  ASSERT_TRUE(held) << held.error().message;
-  const auto parts = lensOf(h.core, *held);
-  ASSERT_TRUE(parts);
-  ASSERT_TRUE(parts->put);
-  // Each callback has its own witness.
-  EXPECT_FALSE(heldClosureStaleReason(h.core, *held));
-  EXPECT_FALSE(heldClosureStaleReason(h.core, *parts->put));
-  const auto dimension = heldClosureDimension(h.core);
-  ASSERT_TRUE(dimension);
-  EXPECT_TRUE(heldClosureIsCurrent(h.arena, *dimension, *held));
-  EXPECT_TRUE(heldClosureIsCurrent(h.arena, *dimension, *parts->put));
-  const auto run = h.viaLens(*held, "again");
-  ASSERT_TRUE(run.result.success) << run.result.errorMessage;
-  EXPECT_EQ(run.answer, "again");
-}
-
-TEST(ApplyLensHeldTest, AClosureThatIsNotALensCapturesWithNoLensPart) {
-  LensHarness h;
-  const auto image = captureClosure(h.vm, h.echoClosure());
-  ASSERT_TRUE(image);
-  EXPECT_FALSE(
-      std::get<HeldClosureNode>(image->nodes[image->roots.front()]).lens);
 }
 
 } // namespace

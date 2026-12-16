@@ -17,7 +17,6 @@
 
 #include <cstddef>
 
-
 namespace zigzag::vortex {
 
 /// Largest expanded shape, in rules. Chosen as the size the compiled

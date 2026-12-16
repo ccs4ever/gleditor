@@ -1,5 +1,6 @@
 // Q5: dynamic shape projection, lens put/get. Shape values are in
 // compile_shape_value.cpp.
+#include "common/xanadu/vortex/lens_record.hpp"
 #include "common/xanadu/vql/compiler.hpp"
 #include "common/xanadu/vql/contracts.hpp"
 
@@ -9,7 +10,6 @@
 
 #include <gleditor/logging.hpp>
 
-#include "common/xanadu/vortex/held_closure.hpp"
 #include "common/xanadu/vql/frame_eligibility.hpp"
 #include "common/xanadu/vql/path_syntax.hpp"
 #include "common/xanadu/vql/projection_syntax.hpp"
@@ -825,7 +825,7 @@ VQLCompiler::compileRuntimeLens(const LensPair &pair,
   // Named at compile time like the view and path dimensions: the cells that
   // link on it are made when the program runs.
   const DimRef dimension =
-      core_.findOrMintDimension(zigzag::vortex::heldLensDimensionName);
+      core_.findOrMintDimension(zigzag::vortex::lensDimensionName);
   const auto link = [&](const CellRef from, const CellRef to) {
     const CellRef op = emitOp(OpcodeKind::Link, "#LENS_LINK");
     emitInput(op, from);

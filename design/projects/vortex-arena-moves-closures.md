@@ -305,7 +305,27 @@ the two table members, a new dimension, or a format change beyond the bump.
 
 ## 11. Results
 
-(Appended after the stages are built.)
+Built as two commits after the design: S1 and S2 together (the topology copy shares
+`runtimeObjectOf` with copy-out, and `carriesRuntimeObjectClaim` went with its last caller), then S3.
+
+- **Measured.** `let $k := 10; let $f := \($x) $x + $k; return $f` leaves 114 cells above the
+  mark when the query returns and 54 once a collection has run; a second collection finds nothing
+  more (`HeldClosureVqlTest.NoCellOfTheProgramIsLeftBehindByTheClosureResult`). The program was
+  retained whole at 148 cells before the by-value image. The same query again adds the same cells:
+  no per-closure dimension is named any more.
+- **Behaviour that changed (the owner should see these).** A closure's captured cell is shared by
+  reference, not copied by value (section 6.1). A captured cell that gains a link no longer makes
+  a collection decline: it moves with the closure. A stale closure number is no longer detected
+  by a witness; it is a cell number like any other, so the three stale-witness tests and the
+  image unit tests were deleted with the image.
+- **Copy by topology.** `copyTopology` carries a claimed root and a reference cell; an `ExternRef`
+  or foreign handle, and a reference that names no cell, still refuse as `HandleValue`.
+- **Kept for the lens.** `d.vortex.lens`, `LensParts` and `lensOf` lived in `held_closure.hpp` and
+  are the lens record, not the image, so they moved to `vortex/lens_record.hpp` (renamed
+  `lensDimensionName`).
+- **Also deleted.** `OpcodeInfo::captureRefusal`, which no row set and only the image read.
+- **Format.** Ops segment 8 to 9; 18 fixtures regenerated with both scripts; a version 8 segment is
+  refused naming both versions.
 
 ## 12. Files, for conflict planning with the recursion cards
 

@@ -863,8 +863,8 @@ public:
   /// maxEnvironmentCellsCreated). The caps bound one program, not a VM:
   /// beginProgram() starts a program's count at nothing, so a host that keeps
   /// one VM across programs never accumulates, and the engine's own bookkeeping
-  /// after a program (assembleClosure with WorkCharge::Uncharged: settle and
-  /// reclaim) spends no program's budget.
+  /// after a program (settle and reclaim move closures without running them)
+  /// spends no program's budget.
   struct ClosureSpend {
     std::size_t values{};
     std::size_t environmentCells{};

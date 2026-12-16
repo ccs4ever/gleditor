@@ -330,15 +330,14 @@ enum class OpcodeKind : std::uint8_t {
   // root, the get: callback, carrying the lens record on d.vortex.lens), the
   // subject, and for a write the replacement; one output, what the callback
   // answers. Two inputs read through get; three write through put (a lens with
-  // no put refuses by name). The callback is the held closure, run as
+  // no put refuses by name). The callback is a closure, run as
   // ApplyClosure runs one: the subject is its context for get and, with the
   // replacement, its two actuals for put, and the callback's own cycles are the
-  // caller's. The lens root and the put root are each checked against their
-  // d.vortex.held witness before any work, and a lens that is stale, is not a
-  // lens, or has no put is refused by name with nothing minted. ApplyLens
+  // caller's. A lens that is not a lens, or has no put, is refused by name with
+  // nothing minted. ApplyLens
   // itself charges one cycle for the dispatch and one per link read it makes
   // to find the callback. Not mesh-pure: the lens is a cell number of the
-  // evaluating session's arena. Exportable: the lens is a held closure, cells
+  // evaluating session's arena. Exportable: the lens is a closure, cells
   // of the arena, and export writes it with the program.
   // Appended to preserve persisted opcode-kind integers.
   ApplyLens,

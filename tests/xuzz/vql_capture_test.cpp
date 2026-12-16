@@ -28,7 +28,6 @@
 #include "common/xanadu/ops.hpp"
 #include "common/xanadu/store.hpp"
 #include "common/xanadu/user_permascroll.hpp"
-#include "common/xanadu/zigzag/arena_copy_out.hpp"
 #include "common/xanadu/vortex/opcode_table.hpp"
 #include "common/xanadu/vortex/path_cells.hpp"
 #include "common/xanadu/vortex/program_export.hpp"
@@ -39,6 +38,7 @@
 #include "common/xanadu/vql/parser.hpp"
 #include "common/xanadu/vql/path_syntax.hpp"
 #include "common/xanadu/vql/vql_engine.hpp"
+#include "common/xanadu/zigzag/arena_copy_out.hpp"
 #include "common/xanadu/zigzag/arena_manifold.hpp"
 
 namespace {
@@ -227,8 +227,8 @@ std::vector<std::string> held(const Case &c) {
     return {"no closure: " + (made ? std::to_string(made->size()) + " results"
                                    : made.error().message)};
   EXPECT_FALSE(s.retained) << c.name << ": " << s.retained.value_or("");
-  const auto object = zigzag::runtimeObjectOf(
-      s.arena, made->front(), s.core.dims().runtimeObjectClaim);
+  const auto object = zigzag::runtimeObjectOf(s.arena, made->front(),
+                                              s.core.dims().runtimeObjectClaim);
   EXPECT_TRUE(object && *object == made->front())
       << c.name << ": settle did not carry the closure";
   s.engine.setVariable("g", made->front());

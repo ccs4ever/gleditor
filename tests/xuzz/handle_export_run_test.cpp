@@ -31,7 +31,6 @@
 #include "common/ui/vortex_host.hpp"
 #include "common/xanadu/store.hpp"
 #include "common/xanadu/user_permascroll.hpp"
-#include "common/xanadu/vortex/held_closure.hpp"
 #include "common/xanadu/vortex/opcode_table.hpp"
 #include "common/xanadu/vortex/path_cells.hpp"
 #include "common/xanadu/vortex/program_export.hpp"
@@ -194,8 +193,7 @@ CellRef closureOverOpcode(const Env &env, const OpcodeKind kind,
 Built buildHeld(const Env &env, const OpcodeKind kind, const Form form) {
   const auto direct = build(env, kind, form);
   const auto value = closureOverOpcode(env, kind, env.core.inputsOf(direct.op));
-  const auto held  = holdClosure(env.vm, value);
-  EXPECT_TRUE(held.has_value()) << (held ? "" : held.error().message);
+  const auto held  = std::optional<CellRef>{value};
 
   Built built;
   built.subject = direct.subject;
@@ -388,32 +386,6 @@ TEST_P(HandleExportRunTest, ACapturedHandleRunsAsBareLiveAndAfterBothRoads) {
     EXPECT_EQ(runExported(kind, form, inClosure), held);
     EXPECT_EQ(runPromoted(kind, form, inClosure), held);
   }
-}
-
-// A shape or path whose witness names another epoch than its cell's own (its
-// number was released and reused) is not copied: capture asks the arena's
-// freshness() and refuses by name, so a closure never keeps a handle that no
-// longer names what it was made with.
-TEST_P(HandleExportRunTest, ACapturedHandleThatIsStaleRefusesByName) {
-  const auto kind = GetParam();
-  ArenaManifold arena;
-  VortexCore core{arena};
-  VortexVM vm{core};
-  const Env env{arena, core, vm};
-  const auto built  = build(env, kind, Form::Plain);
-  const auto inputs = core.inputsOf(built.op);
-  const auto source = closureOverOpcode(env, kind, inputs);
-  ASSERT_TRUE(holdClosure(vm, source).has_value())
-      << "control: a fresh handle is held";
-  const auto dimension = core.findDimension(zigzag::vortex::viewEpochDimension);
-  ASSERT_TRUE(dimension);
-  const auto witness = arena.linked(inputs[1], *dimension, DimVector::POS);
-  ASSERT_TRUE(witness);
-  ASSERT_TRUE(arena.setValueBits(*witness, xanadu::ValueKind::Int64, 12345));
-  const auto refused = holdClosure(vm, source);
-  ASSERT_FALSE(refused.has_value());
-  EXPECT_THAT(refused.error().message, HasSubstr("is stale"));
-  EXPECT_THAT(refused.error().message, HasSubstr("Released"));
 }
 
 // The base is fresh by definition, a cell this arena made is not: a handle

@@ -1,4 +1,4 @@
-#include "common/xanadu/vortex/held_closure.hpp"
+#include "common/xanadu/vortex/lens_record.hpp"
 #include "common/xanadu/vortex/table_undo.hpp"
 #include "common/xanadu/vortex/vortex_vm.hpp"
 
@@ -1347,8 +1347,6 @@ ExecutionResult VortexVM::executeClosureOpcodeBody(const OpcodeKind kind,
     if (*handle >
         static_cast<CellRef>(std::numeric_limits<std::int64_t>::max()))
       return fail("CheckClosureCall handle reference is not representable");
-    if (const auto stale = heldClosureStaleReason(core_, *handle))
-      return fail("CheckClosureCall: " + *stale);
     const auto value = closureValue(*handle);
     if (!value) return fail(value.error().message);
     if (!value->descriptor)
@@ -1474,8 +1472,6 @@ ExecutionResult VortexVM::executeClosureOpcodeBody(const OpcodeKind kind,
   }
   if (!handle)
     return fail(who + " requires exactly one closure handle; input is empty");
-  if (const auto stale = heldClosureStaleReason(core_, *handle))
-    return fail(who + ": " + *stale);
   std::vector<CellRef> nameSlots;
   std::vector<CellRef> applicationArguments;
   nameSlots.reserve(rawArgumentCount);

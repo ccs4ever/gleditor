@@ -107,9 +107,9 @@ TEST(ArenaClosureMoveTest, ATopologyCopyOfAClosureNamesTheSameDescriptor) {
   EdgeSelection everything;
   everything.everything = true;
   const std::vector<CellRef> subjects{made.closure};
-  const auto copied = copyTopology(h.arena, subjects, everything,
-                                   h.core.dims().clone,
-                                   h.core.dims().runtimeObjectClaim);
+  const auto copied =
+      copyTopology(h.arena, subjects, everything, h.core.dims().clone,
+                   h.core.dims().runtimeObjectClaim);
   ASSERT_TRUE(copied) << toString(copied.error());
   const CellRef copy = copied->front();
   EXPECT_NE(copy, made.closure);
