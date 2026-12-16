@@ -100,9 +100,19 @@ checkCrossStoreBaseIdentity(const xanadu::Store &destination,
 
   std::vector<CellRef> frontier;
   std::unordered_set<CellRef> seen;
-  const auto enqueue = [&](const CellRef ref) {
+  // A base dimension that a link runs along names the edge, not a cell of the
+  // answer: promote() carries it into a destination of another store by its
+  // name. Only a base cell the walk reaches as a cell has an identity to lose.
+  std::unordered_set<CellRef> namedDimensions;
+  const auto enqueue = [&](const CellRef ref, const bool asDimension = false) {
     if (ref == zigzag::noCell || !arena.contains(ref) ||
         arena.isProvenanceCell(ref) || seen.contains(ref)) {
+      return true;
+    }
+    if (asDimension && !zigzag::isEphemeral(ref) && !arena.isProxy(ref)) {
+      if (namedDimensions.size() >= limits.operations) return false;
+      arena.consumeWork();
+      namedDimensions.insert(ref);
       return true;
     }
     if (seen.size() >= limits.operations) return false;
@@ -160,7 +170,8 @@ checkCrossStoreBaseIdentity(const xanadu::Store &destination,
       arena.consumeWork();
       // Match promote()'s exclusion without materializing an unbounded label.
       if (hasDdimsLabel(edge.dim)) continue;
-      if (!enqueue(edge.dim) || !enqueue(edge.pos) || !enqueue(edge.neg)) {
+      if (!enqueue(edge.dim, true) || !enqueue(edge.pos) ||
+          !enqueue(edge.neg)) {
         return std::unexpected(
             "mesh value: cross-store base identity preflight budget exceeded");
       }

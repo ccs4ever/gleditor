@@ -3463,6 +3463,18 @@ promote(xanadu::Store &store, const xanadu::MicroversionId &parent,
         seen.insert(dim).second)
       order.push_back(dim);
   }
+  // A base dimension of another store that the answer's links run along. Its
+  // CellRef is an operation of the base's store, which names some other cell
+  // (or nothing) in the destination, so it is carried as a minted dimension is:
+  // re-found by name on the destination's rank, else minted under its name.
+  // A base cell the walk also reached as a cell keeps its own identity.
+  std::unordered_set<CellRef> foreignDimensions;
+  if (nullptr != from.base() && nullptr != from.base()->store() &&
+      from.base()->store() != &store) {
+    for (const CellRef cell : order)
+      if (!isEphemeral(cell) && !from.isProxy(cell) && !queued.contains(cell))
+        foreignDimensions.insert(cell);
+  }
 
   // An arena cell has no operation yet. Explicit cell relocations may name
   // its eventual birth. Cycles acquire births before their values are set,
@@ -3609,6 +3621,8 @@ promote(xanadu::Store &store, const xanadu::MicroversionId &parent,
       if (isEphemeral(dim) && seen.contains(dim) &&
           std::ranges::find(carried, dim) == carried.end())
         carried.push_back(dim);
+    for (const CellRef dim : order)
+      if (foreignDimensions.contains(dim)) carried.push_back(dim);
     for (const CellRef arena : order) {
       if (from.isProxy(arena) || !from.holdsOwn(arena)) continue;
       for (const auto &edge : from.dimensionsOf(arena))
@@ -3685,6 +3699,11 @@ promote(xanadu::Store &store, const xanadu::MicroversionId &parent,
     // document, so promotion maps it to itself and mints nothing. Only what
     // the evaluation invented is new.
     if (refiled.contains(arena)) continue;
+    if (foreignDimensions.contains(arena)) {
+      out.version = store.makeCell(out.version, from.textOf(arena));
+      real.emplace(arena, store.cellRefOf(out.version).value());
+      continue;
+    }
     if (!isEphemeral(arena)) {
       real.emplace(arena, arena);
       continue;
@@ -3769,8 +3788,10 @@ promote(xanadu::Store &store, const xanadu::MicroversionId &parent,
         return std::nullopt;
       }
     }();
+    // An empty span is no role, and minting it as text would leave the cell
+    // with no content for the value to sit beside.
     const bool labelledScalar =
-        scalarBits && spans.size() == 1 &&
+        scalarBits && spans.size() == 1 && spans.front().length > 0 &&
         from.textOf(arena) !=
             (xanadu::ValueKind::Double == kind
                  ? xanadu::scalarValue(from.asDouble(arena).value_or(0.0)).text
@@ -3920,7 +3941,8 @@ promote(xanadu::Store &store, const xanadu::MicroversionId &parent,
     std::optional<CellRef> marker;
     if (const auto own = from.absentDimension(); own && real.contains(*own)) {
       marker = real.at(*own);
-      if (isEphemeral(*own)) usedDimensions.insert(*own);
+      if (isEphemeral(*own) || foreignDimensions.contains(*own))
+        usedDimensions.insert(*own);
     }
     if (!marker && store.dimsDimension() && store.homeCell() &&
         known.contains(*store.homeCell())) {
@@ -3979,7 +4001,8 @@ promote(xanadu::Store &store, const xanadu::MicroversionId &parent,
     for (const auto &edge : from.dimensionsOf(arena)) {
       // A carried dimension's place on the arena's own rank is not copied: the
       // destination's rank files it below, after whatever is already there.
-      if (carriedHere.contains(arena) && from.textOf(edge.dim) == "d.dims")
+      if ((carriedHere.contains(arena) || foreignDimensions.contains(arena)) &&
+          from.textOf(edge.dim) == "d.dims")
         continue;
       // Net-state diff against the base: emit only edges whose posward target
       // changed. A shadow is a whole-cell copy, so shadow-vs-base is complete.
@@ -4004,7 +4027,8 @@ promote(xanadu::Store &store, const xanadu::MicroversionId &parent,
       if (dim == real.end()) {
         continue;
       }
-      if (isEphemeral(edge.dim)) usedDimensions.insert(edge.dim);
+      if (isEphemeral(edge.dim) || foreignDimensions.contains(edge.dim))
+        usedDimensions.insert(edge.dim);
       if (isClear) {
         out.version = store.setLink(out.version, real.at(arena), dim->second,
                                     false, std::nullopt);
@@ -4053,8 +4077,9 @@ promote(xanadu::Store &store, const xanadu::MicroversionId &parent,
       !mintedHere(*homeCell) && known.contains(*homeCell) &&
       known.contains(*dimsRank)) {
     for (const CellRef arena : order) {
-      if (!isEphemeral(arena) || from.isProxy(arena) ||
-          !usedDimensions.contains(arena) || refiled.contains(arena)) {
+      if ((!isEphemeral(arena) && !foreignDimensions.contains(arena)) ||
+          from.isProxy(arena) || !usedDimensions.contains(arena) ||
+          refiled.contains(arena)) {
         continue;
       }
       const auto dimCell = real.at(arena);
