@@ -40,7 +40,10 @@ void VQLCompiler::emitIteratorLoop(
       emitOp(OpcodeKind::BranchFalseCell, "#ITERATOR_EXHAUSTED");
   emitInput(branch, present);
   emitInput(branch, end);
-  body(item);
+  {
+    const LoopScope inLoop{*this};
+    body(item);
+  }
   const auto repeat = emitOp(OpcodeKind::BranchFalseCell, "#ITERATOR_REPEAT");
   emitInputConstant(repeat, false);
   emitInput(repeat, next);
@@ -66,7 +69,7 @@ CellRef VQLCompiler::emitDereference(CellRef candidate) {
       emitExtreme(candidate, core_.dims().clone, DimVector::NEG);
   const auto terminal = emitOp(OpcodeKind::Link, "#MASTER_TERMINAL");
   emitInput(terminal, master);
-  emitInputConstant(terminal, static_cast<std::int64_t>(core_.dims().clone));
+  emitInput(terminal, core_.dims().clone);
   emitInputConstant(terminal, std::int64_t{-1});
   const auto neighbor = core_.arena().makeCell();
   emitOutput(terminal, neighbor);
@@ -82,7 +85,19 @@ CellRef VQLCompiler::emitDereference(CellRef candidate) {
   return master;
 }
 
+void VQLCompiler::bindDimension(const CellRef op, const DimOperand &dimension) {
+  if (dimension.fixed)
+    emitInput(op, *dimension.fixed);
+  else
+    emitInput(op, dimension.slot);
+}
+
 CellRef VQLCompiler::emitExtreme(CellRef anchor, DimRef dimension,
+                                 DimVector direction) {
+  return emitExtreme(anchor, DimOperand::constant(dimension), direction);
+}
+
+CellRef VQLCompiler::emitExtreme(CellRef anchor, const DimOperand &dimension,
                                  DimVector direction) {
   const auto extreme = core_.arena().makeCell();
   const auto initial = emitOp(OpcodeKind::CopyCellRefs, "#EXTREME_START");
@@ -90,7 +105,7 @@ CellRef VQLCompiler::emitExtreme(CellRef anchor, DimRef dimension,
   emitOutput(initial, extreme);
   const auto begin = emitOp(OpcodeKind::RankBegin, "#EXTREME_BEGIN");
   emitInput(begin, anchor);
-  emitInputConstant(begin, static_cast<std::int64_t>(dimension));
+  bindDimension(begin, dimension);
   emitInputConstant(begin, static_cast<std::int64_t>(toSign(direction)));
   const auto iterator = core_.arena().makeCell();
   emitOutput(begin, iterator);
@@ -102,12 +117,38 @@ CellRef VQLCompiler::emitExtreme(CellRef anchor, DimRef dimension,
   return extreme;
 }
 
+void VQLCompiler::emitRefuseCycle(const CellRef extreme, const DimRef dimension,
+                                  const DimVector direction,
+                                  const std::string_view what) {
+  emitRefuseCycle(extreme, DimOperand::constant(dimension), direction, what);
+}
+
+void VQLCompiler::emitRefuseCycle(const CellRef extreme,
+                                  const DimOperand &dimension,
+                                  const DimVector direction,
+                                  const std::string_view what) {
+  const auto onward = emitOp(OpcodeKind::Link, "#CYCLE_PROBE");
+  emitInput(onward, extreme);
+  bindDimension(onward, dimension);
+  emitInputConstant(onward, static_cast<std::int64_t>(toSign(direction)));
+  const auto neighbor = core_.arena().makeCell();
+  emitOutput(onward, neighbor);
+  const auto looped = emitCellPresence(neighbor);
+  const auto open   = core_.arena().makeCell();
+  const auto negate = emitOp(OpcodeKind::Not, "#CYCLE_OPEN");
+  emitInput(negate, looped);
+  emitOutput(negate, open);
+  const auto require = emitOp(OpcodeKind::Assert, "#CYCLE_REFUSE");
+  emitInput(require, open);
+  emitInputConstant(require, std::string{what});
+}
+
 CellRef VQLCompiler::emitRank(CellRef anchor, DimRef dimension,
                               DimVector direction) {
   const auto result = emitStreamClear();
   const auto begin  = emitOp(OpcodeKind::RankBegin, "#RANK_BEGIN");
   emitInput(begin, anchor);
-  emitInputConstant(begin, static_cast<std::int64_t>(dimension));
+  emitInput(begin, dimension);
   emitInputConstant(begin, static_cast<std::int64_t>(toSign(direction)));
   const auto iterator = core_.arena().makeCell();
   emitOutput(begin, iterator);

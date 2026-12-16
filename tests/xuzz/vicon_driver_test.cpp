@@ -131,4 +131,16 @@ TEST(ViconDriverTest, UntilLoop) {
   EXPECT_EQ(*res, want);
 }
 
+// until cuts to the depth it read at loop entry. A literal barrier 0 popped
+// the enclosing every's choice point too, so the outer loop stopped after
+// its first value.
+TEST(ViconDriverTest, UntilInsideEveryKeepsTheOuterGenerator) {
+  Driver driver;
+  auto res = driver.runAll(
+      "every x := 1 to 3 do { i := 0; until i >= 1 do i := i + 1; write(x) }");
+  ASSERT_TRUE(res.has_value()) << res.error().detail;
+  const std::vector<std::string> want = {"1", "2", "3", ""};
+  EXPECT_EQ(*res, want);
+}
+
 } // namespace

@@ -17,6 +17,7 @@
 #include "common/xanadu/identity/identity_serialization.hpp"
 #include "common/xanadu/store.hpp"
 
+#include "../support/scratch_dir.hpp"
 #include "common/xanadu/user_permascroll.hpp"
 #include "common/xanadu/vortex/mesh_host.hpp"
 #include "common/xanadu/vortex/mesh_swarm.hpp"
@@ -24,6 +25,7 @@
 #include "common/xanadu/vortex/or_parallel.hpp"
 #include "common/xanadu/vortex/vortex_core.hpp"
 #include "common/xanadu/vortex/vortex_vm.hpp"
+#include "common/xanadu/vql/contract_executor.hpp"
 #include "common/xanadu/zigzag/arena_manifold.hpp"
 #include "common/xanadu/zigzag/vlog.hpp"
 #include "identity_fixture.hpp"
@@ -57,7 +59,7 @@ fixturePrimedia(xanadu::Store &, std::string_view bytes, std::uint64_t start,
 TEST(TransportAndOrParallelTest,
      SpoolSliceBundleRoundTripAndZeroTorrentHydration) {
   const auto tempRoot =
-      std::filesystem::temp_directory_path() / "xanadu-spool-slice-bundle-test";
+      test_support::scratchRoot() / "xanadu-spool-slice-bundle-test";
   std::filesystem::remove_all(tempRoot);
 
   auto authorPermascroll = std::make_shared<xanadu::UserPermascroll>();
@@ -195,7 +197,7 @@ TEST(TransportAndOrParallelTest,
                                          xanadu::testing::kAuthorPublicKey));
 
   const auto directory =
-      std::filesystem::temp_directory_path() /
+      test_support::scratchRoot() /
       ("xanadu-direct-channel-" + xanadu::createMutableKeys().publicKey.hex());
   std::filesystem::remove_all(directory);
 
@@ -333,8 +335,7 @@ private:
 
 TEST(TransportAndOrParallelTest,
      SqsVisibilityLeaseHeartbeatAndDeadLetterQuarantine) {
-  const auto tempRoot =
-      std::filesystem::temp_directory_path() / "xanadu-sqs-lease-test";
+  const auto tempRoot = test_support::scratchRoot() / "xanadu-sqs-lease-test";
   std::filesystem::remove_all(tempRoot);
 
   auto requesterKeys = xanadu::createMutableKeys();
@@ -453,8 +454,8 @@ TEST(TransportAndOrParallelTest,
     std::ignore = arena.link(bind0, core.dims().spin, DimVector::POS, halt0);
     const CellRef k0 = arena.makeCell("ans");
     const CellRef v0 = arena.makeCell("primary_0");
-    std::ignore      = arena.link(bind0, core.dims().grab, DimVector::POS, k0);
-    std::ignore      = arena.link(k0, core.dims().step, DimVector::POS, v0);
+    core.bindInput(bind0, k0);
+    core.bindInput(bind0, v0);
 
     // Alt branch: Bind("ans", "alt_1") -> Halt
     const CellRef bind1 = vm.mintOpcode(OpcodeKind::Bind, "bind1");
@@ -462,14 +463,12 @@ TEST(TransportAndOrParallelTest,
     std::ignore = arena.link(bind1, core.dims().spin, DimVector::POS, halt1);
     const CellRef k1 = arena.makeCell("ans");
     const CellRef v1 = arena.makeCell("alt_1");
-    std::ignore      = arena.link(bind1, core.dims().grab, DimVector::POS, k1);
-    std::ignore      = arena.link(k1, core.dims().step, DimVector::POS, v1);
+    core.bindInput(bind1, k1);
+    core.bindInput(bind1, v1);
 
     // Entry: Choice(bind1) -> bind0
     const CellRef choiceOp = vm.mintOpcode(OpcodeKind::Choice, "choice_root");
-    const CellRef altTarget =
-        arena.makeScalarCell(static_cast<std::int64_t>(bind1));
-    core.bindInput(choiceOp, altTarget);
+    core.bindInput(choiceOp, bind1);
     std::ignore = arena.link(choiceOp, core.dims().spin, DimVector::POS, bind0);
     return choiceOp;
   };
@@ -513,9 +512,13 @@ TEST(TransportAndOrParallelTest,
   // Execute stolen Model 1 spark on an isolated worker
   auto acquired = coordinator.acquireNextSpark();
   ASSERT_TRUE(acquired.has_value());
-  auto workerRes = OrParallelCoordinator::executeSparkOnWorker(
+  // The VmSetup runs on the worker VM before its opcodes are bound.
+  std::size_t setups = 0;
+  auto workerRes     = OrParallelCoordinator::executeSparkOnWorker(
       acquired->first, nullptr,
       [&](VortexCore &wCore, VortexVM &wVm) {
+        EXPECT_EQ(setups, 1U);
+        EXPECT_TRUE(wVm.hasContractExecutor());
         std::ignore = buildBranchProgram(wCore, wVm);
       },
       [](VortexCore &wCore, VortexVM &wVm) -> std::optional<std::string> {
@@ -529,7 +532,11 @@ TEST(TransportAndOrParallelTest,
         if (!val) return std::nullopt;
         return wCore.arena().textOf(*val);
       },
-      coordinator, acquired->second);
+      coordinator, acquired->second, 100000,
+      [&](VortexVM &wVm) {
+        ++setups;
+        return xanadu::vql::installContractExecutor(wVm);
+      });
   ASSERT_TRUE(workerRes.success) << workerRes.errorMessage;
 
   const auto solutions = coordinator.orderedSolutions();
@@ -605,13 +612,14 @@ TEST(TransportAndOrParallelTest,
 
   // Depth 1: Parent creates a Vlog logic variable X and binds X =
   // "ancestor_bound"
-  zigzag::Vlog parentVlog{
-      .m     = parentArena,
-      .clone = parentCore.dims().clone,
-      .grab  = parentCore.dims().grab,
-      .step  = parentCore.dims().step,
-      .vars  = parentCore.dims().vars,
-  };
+  zigzag::Vlog parentVlog{parentArena,
+                          parentCore.dims().clone,
+                          parentCore.dims().grab,
+                          parentCore.dims().step,
+                          parentCore.dims().vars,
+                          std::nullopt,
+                          std::nullopt,
+                          std::nullopt};
   const CellRef logicVarX      = parentVlog.makeVar();
   const CellRef ancestorAtom   = parentArena.makeCell("ancestor_bound");
   const CellRef firstChoiceAlt = parentVm.mintOpcode(OpcodeKind::Halt, "alt1");
@@ -630,12 +638,8 @@ TEST(TransportAndOrParallelTest,
   const CellRef derefOp = parentVm.mintOpcode(OpcodeKind::Deref, "deref_x");
   const CellRef haltOp  = parentVm.mintOpcode(OpcodeKind::Halt, "halt_alt2");
   const CellRef outCell = parentArena.makeCell("unassigned");
-  const CellRef inVarCell =
-      parentArena.makeScalarCell(static_cast<std::int64_t>(logicVarX));
-  std::ignore = parentArena.link(derefOp, parentCore.dims().grab,
-                                 DimVector::POS, inVarCell);
-  std::ignore = parentArena.link(outCell, parentCore.dims().grab,
-                                 DimVector::POS, derefOp);
+  parentCore.bindInput(derefOp, logicVarX);
+  parentCore.bindOutput(derefOp, outCell);
   std::ignore =
       parentArena.link(derefOp, parentCore.dims().spin, DimVector::POS, haltOp);
 

@@ -17,6 +17,9 @@
 
 set -euo pipefail
 
+# shellcheck source=tools/xdg-redirect.sh
+. "$(dirname "$0")/xdg-redirect.sh"
+
 XUZZ="./build/xuzz"
 OUT="tests/samples/xudu/multimedia/11_floating_image"
 PERMA="${OUT}.permascroll"

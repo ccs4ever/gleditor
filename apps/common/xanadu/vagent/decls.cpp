@@ -1,5 +1,6 @@
 #include "common/xanadu/vagent/decls.hpp"
 
+#include <cctype>
 #include <bit>
 #include <deque>
 #include <format>
@@ -18,6 +19,7 @@
 #include "common/xanadu/vagent/meta.hpp"
 #include "common/xanadu/vagent/r1_ast.hpp"
 #include "common/xanadu/vagent/records.hpp"
+#include "common/xanadu/vagent/step_marks.hpp"
 #include "common/xanadu/zigzag/zzcore.hpp"
 
 namespace xanadu::vagent {
@@ -106,9 +108,9 @@ struct Lowerer {
   // Name-keyed indexes gathered during the walk: module symbols (so a
   // plan/on host lookup is a find, not a rank scan) and the declared
   // parameter lists plans/handlers inherit their head signatures from.
-  // `methods` is the member-`def` callsite table — symbols mint in the
-  // member pre-pass so a caller lowered before its callee resolves
-  // through `sym +d.values → head` at run.
+  // `methods` is the member-`def` callsite table — heads mint in the
+  // member pre-pass so a caller lowered before its callee binds the
+  // callee's head directly.
   std::map<std::string, CellRef, std::less<>> symbols;
   std::map<std::string, std::vector<Parameter>, std::less<>> signatures;
   // Record/event parameter lists for positional constructor patterns
@@ -195,13 +197,15 @@ struct Lowerer {
                                 std::string{what}, decl.loc});
   }
 
-  // A symbol cell on the module's +d.vars rank — the exportSymbol
-  // shape minus the entry edge, which only callable heads carry.
+  // A symbol cell on the declaration table's +d.decl rank. The module's
+  // export table is the builder's (module.hpp); this rank is VAgent's own
+  // vocabulary, which graft and learn rewrite in the instance image.
   CellRef mintSymbol(std::string_view name) {
-    const auto sym = arena.makeCell(std::string{name});
+    const auto sym  = arena.makeCell(std::string{name});
+    const auto decl = declarationDim(core);
     zigzag::expectWritten(
-        arena.link(zigzag::rankTail(arena, image.ownModule, dims().vars),
-                   dims().vars, DimVector::POS, sym));
+        arena.link(zigzag::rankTail(arena, image.declarations, decl), decl,
+                   DimVector::POS, sym));
     symbols.emplace(name, sym);
     image.symbols.push_back(sym);
     return sym;
@@ -213,7 +217,8 @@ struct Lowerer {
   std::expected<CellRef, Diagnostic>
   emitHead(const Decl &decl, const Expr &body,
            const std::vector<Parameter> &params, std::string_view label,
-           Type result, bool condition = false) {
+           Type result, bool condition = false,
+           std::optional<CellRef> presetHead = std::nullopt) {
     Expr literal;
     literal.kind  = ExprKind::Unit;
     literal.loc   = decl.loc;
@@ -221,7 +226,7 @@ struct Lowerer {
     // §5.8's owner convention: inside a skill or behavior's member
     // walk every emitted head declares a trailing `$owner` Cell
     // parameter — the dispatcher binds the runtime owner cell there,
-    // and bare field names lower to #FIND/#SET hops on it instead of
+    // and bare field names lower to #FIND/#FIELD_SET hops on it instead of
     // compile-time cells. The slot is unconditional so dispatch stays
     // uniform when the owner declares no fields.
     std::vector<Parameter> effective = params;
@@ -238,7 +243,8 @@ struct Lowerer {
                                     .arity       = effective.size(),
                                     .condition   = condition,
                                     .ownerFields = memberFields_});
-    const auto object = compileFragment(literal, context, compiler);
+    const auto object = compileFragment(literal, context, compiler, nullptr,
+                                        nullptr, presetHead);
     if (!object) return std::unexpected(object.error());
     image.heads.push_back(object->head);
     return object->head;
@@ -250,8 +256,10 @@ struct Lowerer {
   std::expected<CellRef, Diagnostic>
   emitDeclHead(const Decl &decl, const Expr &body,
                const std::vector<Parameter> &params, std::string_view label,
-               Type result, bool stubIsBoolean) {
-    if (auto head = emitHead(decl, body, params, label, Type{result}))
+               Type result, bool stubIsBoolean,
+               std::optional<CellRef> presetHead = std::nullopt) {
+    if (auto head =
+            emitHead(decl, body, params, label, Type{result}, false, presetHead))
       return head;
     // A pure body that refused emission is a gap, not the designed
     // spine-shadow — host-verb bodies stub by design (+d.step carries
@@ -261,7 +269,8 @@ struct Lowerer {
     stub.kind = stubIsBoolean ? ExprKind::Boolean : ExprKind::Unit;
     stub.text = stubIsBoolean ? "true" : "";
     stub.loc  = decl.loc;
-    return emitHead(decl, stub, params, label, std::move(result));
+    return emitHead(decl, stub, params, label, std::move(result), false,
+                    presetHead);
   }
 
   // The clause record graftPlan/graftHandler mint: +d.name → label,
@@ -283,14 +292,16 @@ struct Lowerer {
             *rec, dims().values, DimVector::POS,
             arena.makeScalarCell(static_cast<std::int64_t>(*priority))));
     }
-    // +d.holder marks the clause's owning agent — the same scalar-int64
-    // channel mintHolder uses on symbols, but stamped per-clause: the
+    // +d.holder marks the clause's owning agent — the same reference
+    // cell mintHolder uses on symbols, but stamped per-clause: the
     // symbol's mark is first-writer-wins, so two agents' `on Relay` in
     // one module (or two modules' same-named events) need the owner on
     // the clause itself for dispatch to isolate each declarer.
-    zigzag::expectWritten(arena.link(
-        clause, holderDim(), DimVector::POS,
-        arena.makeScalarCell(static_cast<std::int64_t>(memberAgent()))));
+    // A clause lowered outside any agent (a behavior body, say) has no
+    // owner and carries no mark; readers then fall back to the host's.
+    if (const auto owner = optionalRefCell(arena, memberAgent()))
+      zigzag::expectWritten(
+          arena.link(clause, holderDim(), DimVector::POS, *owner));
     zigzag::expectWritten(
         arena.link(zigzag::rankTail(arena, host, dims().clause), dims().clause,
                    DimVector::POS, clause));
@@ -552,13 +563,13 @@ struct Lowerer {
     };
   }
 
-  // marshalTerm's pattern form: LogicVariable arguments marshal as
-  // '?'-prefixed text cells — MetaRuntime::termUnifies reads them as
-  // wildcards. Used for `believes`-shaped goal conditions, which the
-  // scalar emitter cannot lower and emitDeclHead would otherwise stub
-  // to a vacuous `true`.
-  std::expected<CellRef, Diagnostic> marshalPattern(const Expr &expr) {
-    return marshalPatternExpr(arena, core, expr);
+  // marshalTerm's pattern form: LogicVariable arguments marshal as Vlog
+  // variable cells — MetaRuntime::match unifies them. Used for
+  // `believes`-shaped goal conditions, which the scalar emitter cannot lower
+  // and emitDeclHead would otherwise stub to a vacuous `true`.
+  std::expected<CellRef, Diagnostic>
+  marshalPattern(const Expr &expr, const TermIdentResolver &resolveIdent = {}) {
+    return marshalPatternExpr(arena, core, expr, resolveIdent);
   }
 
   // A goal-call argument: literals keep their type (marshalTerm's
@@ -592,15 +603,13 @@ struct Lowerer {
         return std::unexpected(
             Diagnostic{DiagnosticCode::InvalidPosition,
                        "goal-call argument is not a named call", expr.loc});
-      const auto cell = arena.makeCell(expr.children.front()->text);
+      std::vector<CellRef> args;
       for (std::size_t i = 1; i < expr.children.size(); ++i) {
         auto arg = marshalArg(*expr.children[i], resolveIdent);
         if (!arg) return arg;
-        zigzag::expectWritten(
-            arena.link(zigzag::rankTail(arena, cell, dims().step), dims().step,
-                       DimVector::POS, *arg));
+        args.push_back(*arg);
       }
-      return cell;
+      return core.vlog().makeTerm(expr.children.front()->text, args);
     }
     default:
       return std::unexpected(
@@ -633,15 +642,13 @@ struct Lowerer {
           std::format("goal '{}' takes {} argument(s), call carries {}", name,
                       it->second.size(), arity),
           call.loc});
-    const auto cell = arena.makeCell(name);
+    std::vector<CellRef> args;
     for (std::size_t i = 1; i < call.children.size(); ++i) {
       auto arg = marshalArg(*call.children[i], resolveIdent);
       if (!arg) return std::unexpected(arg.error());
-      zigzag::expectWritten(
-          arena.link(zigzag::rankTail(arena, cell, dims().step), dims().step,
-                     DimVector::POS, *arg));
+      args.push_back(*arg);
     }
-    return cell;
+    return core.vlog().makeTerm(name, args);
   }
 
   // The host-step cell: +d.verb names the MetaRuntime entry point, the
@@ -663,8 +670,8 @@ struct Lowerer {
                     std::format("{}:else", label(clauseName)), Type{"<any>"});
   }
 
-  // A named call `F(a1, a2)` → a term cell named F whose +d.step
-  // children are the marshaled args — the payload shape the
+  // A named call `F(a1, a2)` → a term cell named F whose Vlog
+  // arguments are the marshaled args — the payload shape the
   // install/mount verbs and creation members all marshal to.
   std::expected<CellRef, Diagnostic>
   marshalCallPayload(const Expr &call,
@@ -674,15 +681,13 @@ struct Lowerer {
       return std::unexpected(Diagnostic{DiagnosticCode::InvalidPosition,
                                         "operand is not a named call",
                                         call.loc});
-    auto payload = arena.makeCell(call.children.front()->text);
+    std::vector<CellRef> args;
     for (std::size_t i = 1; i < call.children.size(); ++i) {
       auto arg = marshalArg(*call.children[i], resolveIdent);
       if (!arg) return std::unexpected(arg.error());
-      zigzag::expectWritten(
-          arena.link(zigzag::rankTail(arena, payload, dims().step), dims().step,
-                     DimVector::POS, *arg));
+      args.push_back(*arg);
     }
-    return payload;
+    return core.vlog().makeTerm(call.children.front()->text, args);
   }
 
   std::expected<CellRef, Diagnostic>
@@ -691,9 +696,7 @@ struct Lowerer {
                std::string_view clauseName) {
     if (const auto metaVerb = metaVerbNameOf(expr)) {
       const auto step = arena.makeCell();
-      zigzag::expectWritten(
-          arena.link(step, verbDim(), DimVector::POS,
-                     arena.makeCell("meta:" + std::string{*metaVerb})));
+      marks().markVerb(arena, step, HostVerb::Meta);
       const auto field = [&](std::string_view name, CellRef value) {
         if (const auto rec = varsRecord(arena, core, step, name, true))
           zigzag::expectWritten(
@@ -843,9 +846,9 @@ struct Lowerer {
       const auto fx =
           effectSigs_.find(callee.children.front()->text + "." + callee.text);
       const auto step = arena.makeCell();
-      zigzag::expectWritten(arena.link(
-          step, verbDim(), DimVector::POS,
-          arena.makeCell(fx != effectSigs_.end() ? "effectcall" : "capcall")));
+      marks().markVerb(arena, step,
+                       fx != effectSigs_.end() ? HostVerb::EffectCall
+                                               : HostVerb::CapCall);
       const auto field = [&](std::string_view name, CellRef value) {
         if (const auto rec = varsRecord(arena, core, step, name, true))
           zigzag::expectWritten(
@@ -856,15 +859,13 @@ struct Lowerer {
       // Args marshal on a term cell named by the method — the
       // executor's argValuesOf reads its +d.step children like every
       // other staged payload.
-      const auto payload = arena.makeCell(callee.text);
+      std::vector<CellRef> payloadArgs;
       for (std::size_t i = 1; i < expr.children.size(); ++i) {
         auto arg = marshalArg(*expr.children[i]);
         if (!arg) return std::unexpected(arg.error());
-        zigzag::expectWritten(
-            arena.link(zigzag::rankTail(arena, payload, dims().step),
-                       dims().step, DimVector::POS, *arg));
+        payloadArgs.push_back(*arg);
       }
-      field("payload", payload);
+      field("payload", core.vlog().makeTerm(callee.text, payloadArgs));
       if (fx != effectSigs_.end()) {
         // V6: the signature's `within` is the park's deadline — the
         // binding's turn-clock is turns, like every other wait. `else`
@@ -875,67 +876,67 @@ struct Lowerer {
         if (expr.recovery) {
           auto head = marshalElse(decl, params, *expr.recovery, clauseName);
           if (!head) return std::unexpected(head.error());
-          field("else", arena.makeScalarCell(static_cast<std::int64_t>(*head)));
+          field("else", refCell(arena, core, *head));
         }
       }
       return step;
     }
-    std::string_view verb;
+    HostVerb verb{};
     switch (expr.kind) {
     case ExprKind::Believe:
-      verb = "believe";
+      verb = HostVerb::Believe;
       break;
     case ExprKind::Forget:
-      verb = "forget";
+      verb = HostVerb::Forget;
       break;
     case ExprKind::Revise:
-      verb = "revise";
+      verb = HostVerb::Revise;
       break;
     case ExprKind::Adopt:
-      verb = "adopt";
+      verb = HostVerb::Adopt;
       break;
     case ExprKind::Install:
-      verb = "install";
+      verb = HostVerb::Install;
       break;
     case ExprKind::Uninstall:
-      verb = "uninstall";
+      verb = HostVerb::Uninstall;
       break;
     case ExprKind::Mount:
-      verb = "mount";
+      verb = HostVerb::Mount;
       break;
     case ExprKind::Unmount:
-      verb = "unmount";
+      verb = HostVerb::Unmount;
       break;
     case ExprKind::Emit:
-      verb = "emit";
+      verb = HostVerb::Emit;
       break;
     case ExprKind::AwaitEvent:
     case ExprKind::AwaitTerm:
-      verb = "await";
+      verb = HostVerb::Await;
       break;
     case ExprKind::Achieve:
-      verb = "achieve";
+      verb = HostVerb::Achieve;
       break;
     case ExprKind::Tell:
-      verb = "tell";
+      verb = HostVerb::Tell;
       break;
     case ExprKind::Untell:
-      verb = "untell";
+      verb = HostVerb::Untell;
       break;
     case ExprKind::Stop:
-      verb = "stop";
+      verb = HostVerb::Stop;
       break;
     case ExprKind::Ask:
-      verb = "ask";
+      verb = HostVerb::Ask;
       break;
     case ExprKind::Drop:
-      verb = "drop";
+      verb = HostVerb::Drop;
       break;
     case ExprKind::Spawn:
-      verb = "spawn";
+      verb = HostVerb::Spawn;
       break;
     case ExprKind::Consume:
-      verb = "consume";
+      verb = HostVerb::Consume;
       break;
     default:
       return std::unexpected(Diagnostic{DiagnosticCode::InvalidPosition,
@@ -947,8 +948,7 @@ struct Lowerer {
     // clause rank" once the handler that ran it completes.
     if (expr.kind == ExprKind::Consume) {
       const auto step = arena.makeCell();
-      zigzag::expectWritten(arena.link(step, verbDim(), DimVector::POS,
-                                       arena.makeCell(std::string{verb})));
+      marks().markVerb(arena, step, verb);
       return step;
     }
     // tell/untell stage cross-agent assertions through the outbox:
@@ -965,14 +965,13 @@ struct Lowerer {
                                           "peer operand is not a name",
                                           expr.loc});
       const auto step = arena.makeCell();
-      zigzag::expectWritten(arena.link(step, verbDim(), DimVector::POS,
-                                       arena.makeCell(std::string{verb})));
+      marks().markVerb(arena, step, verb);
       const auto field = [&](std::string_view name, CellRef value) {
         if (const auto rec = varsRecord(arena, core, step, name, true))
           zigzag::expectWritten(
               arena.link(*rec, dims().values, DimVector::POS, value));
       };
-      field("peer", arena.makeCell(expr.children[0]->text));
+      field("peer", peerCell(expr.children[0]->text));
       if (!stops) {
         // tell's payload resolves spine-frame idents (incl. `_emit<N>`
         // temps); untell's args are retraction patterns — names, not
@@ -1010,31 +1009,27 @@ struct Lowerer {
         return std::unexpected(Diagnostic{DiagnosticCode::InvalidPosition,
                                           "ask's peer is not a name",
                                           expr.loc});
-      auto payload = arena.makeCell(callee.text);
+      std::vector<CellRef> payloadArgs;
       for (std::size_t i = 1; i < call.children.size(); ++i) {
         // Question args are ground values — spine-frame idents (incl.
         // `_emit<N>` temps the hoist minted) resolve to their cells.
         auto arg = marshalTerm(*call.children[i], spineIdentResolver());
         if (!arg) return std::unexpected(arg.error());
-        zigzag::expectWritten(
-            arena.link(zigzag::rankTail(arena, payload, dims().step),
-                       dims().step, DimVector::POS, *arg));
+        payloadArgs.push_back(*arg);
       }
-      const auto step = arena.makeCell();
-      zigzag::expectWritten(arena.link(step, verbDim(), DimVector::POS,
-                                       arena.makeCell(std::string{verb})));
+      const auto payload = core.vlog().makeTerm(callee.text, payloadArgs);
+      const auto step    = arena.makeCell();
+      marks().markVerb(arena, step, verb);
       const auto field = [&](std::string_view name, CellRef value) {
         if (const auto rec = varsRecord(arena, core, step, name, true))
           zigzag::expectWritten(
               arena.link(*rec, dims().values, DimVector::POS, value));
       };
-      field("peer", arena.makeCell(callee.children.front()->text));
+      field("peer", peerCell(callee.children.front()->text));
       field("payload", payload);
       field("deadline", arena.makeScalarCell(static_cast<std::int64_t>(
                             std::stoll(expr.deadline->text))));
-      if (elseHead != noCell)
-        field("else",
-              arena.makeScalarCell(static_cast<std::int64_t>(elseHead)));
+      if (elseHead != noCell) field("else", refCell(arena, core, elseHead));
       return step;
     }
 
@@ -1049,8 +1044,7 @@ struct Lowerer {
                                           "drop's operand is not a handle name",
                                           expr.loc});
       const auto step = arena.makeCell();
-      zigzag::expectWritten(arena.link(step, verbDim(), DimVector::POS,
-                                       arena.makeCell(std::string{verb})));
+      marks().markVerb(arena, step, verb);
       if (const auto rec = varsRecord(arena, core, step, "handle", true))
         zigzag::expectWritten(
             arena.link(*rec, dims().values, DimVector::POS,
@@ -1073,8 +1067,7 @@ struct Lowerer {
                                           "spawn's in-scope is not a name",
                                           expr.loc});
       const auto step = arena.makeCell();
-      zigzag::expectWritten(arena.link(step, verbDim(), DimVector::POS,
-                                       arena.makeCell(std::string{verb})));
+      marks().markVerb(arena, step, verb);
       const auto field = [&](std::string_view name, CellRef value) {
         if (const auto rec = varsRecord(arena, core, step, name, true))
           zigzag::expectWritten(
@@ -1100,8 +1093,7 @@ struct Lowerer {
           marshalCallPayload(*expr.children.front(), spineIdentResolver());
       if (!payload) return std::unexpected(payload.error());
       const auto step = arena.makeCell();
-      zigzag::expectWritten(arena.link(step, verbDim(), DimVector::POS,
-                                       arena.makeCell(std::string{verb})));
+      marks().markVerb(arena, step, verb);
       if (const auto rec = varsRecord(arena, core, step, "payload", true))
         zigzag::expectWritten(
             arena.link(*rec, dims().values, DimVector::POS, *payload));
@@ -1112,8 +1104,7 @@ struct Lowerer {
     // the runtime finds the frame or instance by it.
     if (expr.kind == ExprKind::Uninstall || expr.kind == ExprKind::Unmount) {
       const auto step = arena.makeCell();
-      zigzag::expectWritten(arena.link(step, verbDim(), DimVector::POS,
-                                       arena.makeCell(std::string{verb})));
+      marks().markVerb(arena, step, verb);
       if (const auto rec = varsRecord(arena, core, step, "name", true))
         zigzag::expectWritten(arena.link(*rec, dims().values, DimVector::POS,
                                          arena.makeCell(expr.text)));
@@ -1146,8 +1137,7 @@ struct Lowerer {
             Diagnostic{DiagnosticCode::InvalidPosition,
                        "achieve's operand is not a goal name", expr.loc});
       const auto step = arena.makeCell();
-      zigzag::expectWritten(arena.link(step, verbDim(), DimVector::POS,
-                                       arena.makeCell(std::string{verb})));
+      marks().markVerb(arena, step, verb);
       const auto field = [&](std::string_view name, CellRef value) {
         if (const auto rec = varsRecord(arena, core, step, name, true))
           zigzag::expectWritten(
@@ -1157,13 +1147,11 @@ struct Lowerer {
           marshalGoalCall(*expr.children.front(), spineIdentResolver());
       if (!goalTerm) return std::unexpected(goalTerm.error());
       field("goal", *goalTerm);
-      if (expr.recipients) field("peer", arena.makeCell(expr.recipients->text));
+      if (expr.recipients) field("peer", peerCell(expr.recipients->text));
       if (expr.deadline)
         field("deadline", arena.makeScalarCell(static_cast<std::int64_t>(
                               std::stoll(expr.deadline->text))));
-      if (elseHead != noCell)
-        field("else",
-              arena.makeScalarCell(static_cast<std::int64_t>(elseHead)));
+      if (elseHead != noCell) field("else", refCell(arena, core, elseHead));
       return step;
     }
 
@@ -1206,8 +1194,7 @@ struct Lowerer {
             Diagnostic{DiagnosticCode::InvalidPosition,
                        "await's within deadline must be a duration", expr.loc});
       const auto step = arena.makeCell();
-      zigzag::expectWritten(arena.link(step, verbDim(), DimVector::POS,
-                                       arena.makeCell(std::string{verb})));
+      marks().markVerb(arena, step, verb);
       const auto field = [&](std::string_view name, CellRef value) {
         if (const auto rec = varsRecord(arena, core, step, name, true))
           zigzag::expectWritten(
@@ -1217,33 +1204,29 @@ struct Lowerer {
         field("event", arena.makeCell(expr.text));
         if (expr.binding) field("binding", arena.makeCell(*expr.binding));
       } else {
-        // The awaited term is ground — spine-frame idents (incl. the
-        // `_emit<N>` temps the hoist minted) resolve to their cells.
-        // `?x` LogicVariables are a different kind and stay literal for
-        // the pattern marshaler the ground form refuses downstream.
-        auto term = marshalTerm(*expr.children.front(), spineIdentResolver());
+        // A pattern, so a record inside the await term is open: it names the
+        // fields it waits on, and the fact or percept may carry more. The
+        // spine-frame idents (incl. the `_emit<N>` temps the hoist minted)
+        // resolve to their cells.
+        auto term =
+            marshalPattern(*expr.children.front(), spineIdentResolver());
         if (!term) return std::unexpected(term.error());
         field("event", *term);
       }
       field("deadline", arena.makeScalarCell(static_cast<std::int64_t>(
                             std::stoll(expr.deadline->text))));
-      if (guardHead != noCell)
-        field("guard",
-              arena.makeScalarCell(static_cast<std::int64_t>(guardHead)));
-      if (elseHead != noCell)
-        field("else",
-              arena.makeScalarCell(static_cast<std::int64_t>(elseHead)));
+      if (guardHead != noCell) field("guard", refCell(arena, core, guardHead));
+      if (elseHead != noCell) field("else", refCell(arena, core, elseHead));
       return step;
     }
 
     if (expr.children.empty())
-      return std::unexpected(Diagnostic{DiagnosticCode::InvalidPosition,
-                                        std::format("{} carries no term", verb),
-                                        expr.loc});
+      return std::unexpected(Diagnostic{
+          DiagnosticCode::InvalidPosition,
+          std::format("{} carries no term", hostVerbName(verb)), expr.loc});
 
     const auto step = arena.makeCell();
-    zigzag::expectWritten(arena.link(step, verbDim(), DimVector::POS,
-                                     arena.makeCell(std::string{verb})));
+    marks().markVerb(arena, step, verb);
 
     if (expr.kind == ExprKind::Adopt) {
       // adopt's operand is a Call — the goal marshals as a term cell:
@@ -1295,7 +1278,7 @@ struct Lowerer {
                                           "emit's operand is not an event "
                                           "value",
                                           expr.loc});
-      // Field-carrying payload: values marshal as +d.step children
+      // Field-carrying payload: values marshal as Vlog arguments
       // (the term-cell convention), each labeled +d.name with its
       // record field name — textOf(payload) still reads the event
       // name for drain and await matching.
@@ -1317,7 +1300,7 @@ struct Lowerer {
       if (target)
         if (const auto rec = varsRecord(arena, core, step, "target", true))
           zigzag::expectWritten(arena.link(*rec, dims().values, DimVector::POS,
-                                           arena.makeCell(*target)));
+                                           peerCell(*target)));
       return step;
     }
 
@@ -1337,13 +1320,21 @@ struct Lowerer {
     return step;
   }
 
-  DimRef verbDim() {
-    if (verbDim_ == zigzag::noCell)
-      verbDim_ = core.findOrMintDimension("d.verb");
-    return verbDim_;
+  // The peer operand as the source spelled it, plus a d.parent-peer mark
+  // when it is the reserved word `parent`. The keyword is read here, off the
+  // AST, once; the executor then asks the mark and never compares the name.
+  CellRef peerCell(std::string_view spelled) {
+    const auto cell = arena.makeCell(std::string{spelled});
+    if (spelled == "parent") marks().markParentPeer(arena, cell);
+    return cell;
   }
-  DimRef verbDim_{zigzag::noCell};
   std::size_t metaArgSeq_{0};
+
+  const StepMarks &marks() {
+    if (!marks_) marks_ = StepMarks::resolve(core);
+    return *marks_;
+  }
+  std::optional<StepMarks> marks_;
 
   // The owner prefix method/answer members qualify under — "S" while
   // a `skill S` or `behavior B` lowers its members, empty elsewhere.
@@ -1714,8 +1705,7 @@ struct Lowerer {
                                         "spine method",
                                         call.loc});
     const auto step = arena.makeCell();
-    zigzag::expectWritten(arena.link(step, verbDim(), DimVector::POS,
-                                     arena.makeCell("member:call")));
+    marks().markVerb(arena, step, HostVerb::MemberCall);
     const auto field = [&](std::string_view name, CellRef value) {
       if (const auto rec = varsRecord(arena, core, step, name, true))
         zigzag::expectWritten(
@@ -1726,7 +1716,8 @@ struct Lowerer {
     // steps targeting the same method would displace and clear each other's
     // forward edge. The argument heads below marshal CellRefs the same way.
     const auto symRef =
-        arena.makeScalarCell(static_cast<std::int64_t>(it->second.sym));
+        arena.makeScalarCell(
+            static_cast<std::int64_t>(symbols.at(callee.text)));
     field("target", symRef);
     if (behaviorDesc_ != noCell)
       zigzag::expectWritten(arena.link(step,
@@ -2258,7 +2249,7 @@ struct Lowerer {
                   const auto holder = arena.makeCell();
                   zigzag::expectWritten(
                       arena.link(*rec, dims().values, DimVector::POS, holder));
-                  markVarSlot(arena, core, holder);
+                  marks().markVarSlot(arena, holder);
                   const auto mt = methods.find(
                       stmt.children.front()->children.front()->text);
                   spineBindings[bound] = CompilerBinding{
@@ -2306,7 +2297,7 @@ struct Lowerer {
                     const auto holder = arena.makeCell();
                     zigzag::expectWritten(arena.link(*rec, dims().values,
                                                      DimVector::POS, holder));
-                    markVarSlot(arena, core, holder);
+                    marks().markVarSlot(arena, holder);
                     spineBindings[bound] =
                         CompilerBinding{holder, *type,
                                         /*stateSide=*/true,
@@ -2680,14 +2671,13 @@ struct Lowerer {
   // live edge: one link per cell per dimension is the pairing the
   // arena maintains, so N symbols pointing +d.holder at one agent
   // would evict each other off the agent's single -d.holder slot. The
-  // edge lands on a fresh scalar cell whose int64 is the agent ref;
-  // dispatch reads linked(sym, d.holder) → asInt64 → CellRef, which
-  // keeps ownership symbol-side and single-edge-safe.
+  // edge lands on a fresh reference cell naming the agent, which keeps
+  // ownership symbol-side and single-edge-safe.
   void mintHolder(CellRef sym) {
     if (arena.linked(sym, holderDim(), Posward)) return;
-    zigzag::expectWritten(arena.link(
-        sym, holderDim(), DimVector::POS,
-        arena.makeScalarCell(static_cast<std::int64_t>(memberAgent()))));
+    if (const auto owner = optionalRefCell(arena, memberAgent()))
+      zigzag::expectWritten(
+          arena.link(sym, holderDim(), DimVector::POS, *owner));
   }
   DimRef holderDim() {
     if (holderDim_ == zigzag::noCell)
@@ -2832,36 +2822,35 @@ void Lowerer::lowerDecl(const Decl &decl, bool insideAgent) {
 
   switch (decl.kind) {
   case DeclKind::Agent: {
-    // Multi-agent: every `agent` decl mints its own member cell on the
-    // program's shared directory. The first declared agent is primary —
-    // image.agentCell stays it for genesis/self and the external
-    // image.agentCell consumers; later agents file their member walk
-    // under their own cell via currentAgent_. The directory mints once:
-    // agentCellOf indexes members[spawnSequence-1] within a single
-    // directory, so a second directory would break spawn resolution.
-    if (image.directory == noCell) {
-      image.directory = arena.makeCell();
-      const auto dirs = core.findOrMintDimension("d.dirs");
-      // Mint the holder dim up front so it files even for an
-      // agent whose members declare no owned symbols.
-      (void)holderDim();
-      zigzag::expectWritten(
-          arena.link(zigzag::rankTail(arena, core.home(), dirs), dirs,
-                     DimVector::POS, image.directory));
-    }
+    // Multi-agent: every `agent` decl mints its own member cell. The first
+    // declared agent is primary — image.agentCell stays it for
+    // genesis/self and the external image.agentCell consumers; later
+    // agents file their member walk under their own cell via
+    // currentAgent_. The agents chain on +d.agents from the primary, so
+    // when the runner links its directory to the primary (module.hpp's
+    // registerAgentImage) the directory's rank is the whole declared set
+    // in declaration order: agentCellOf indexes members[spawnSequence-1]
+    // within that one directory. The directory itself is the runner's to
+    // register, on an image of this module: a link from home here would
+    // put home inside the module's closure. The declaration table names
+    // the primary agent the way an owned symbol does.
+    (void)core.findOrMintDimension("d.dirs");
     const auto agents = core.findOrMintDimension("d.agents");
-    CellRef agentCell = image.agentCell;
-    if (agentCell == noCell) {
-      image.agentCell = agentCell = arena.makeCell();
+    // Mint the holder dim up front so it files even for an agent whose
+    // members declare no owned symbols.
+    (void)holderDim();
+    const auto agentCell = arena.makeCell();
+    if (image.agentCell == noCell) {
+      image.agentCell = agentCell;
+      mintHolder(image.declarations);
     } else {
-      agentCell = arena.makeCell();
+      zigzag::expectWritten(arena.link(image.agents.back(), agents,
+                                       DimVector::POS, agentCell));
     }
     image.agents.push_back(agentCell);
     zigzag::expectWritten(arena.link(agentCell, dims().name, DimVector::POS,
                                      arena.makeCell(name)));
-    zigzag::expectWritten(
-        arena.link(zigzag::rankTail(arena, image.directory, agents), agents,
-                   DimVector::POS, agentCell));
+    writeLineageShape(arena, core, agentCell);
     // $-reserved seeds — the names the turn runtime binds
     // ($turn/$step/$stats) are claimed in the image so user minting
     // collides at reservedName instead of at runtime.
@@ -2873,13 +2862,13 @@ void Lowerer::lowerDecl(const Decl &decl, bool insideAgent) {
     }
     const auto prevAgent = currentAgent_;
     currentAgent_        = agentCell;
-    // `def` symbols mint before any body emits — a member fragment's
-    // `probe()` callsite names the module symbol, and the symbol's
-    // `+d.values → head` edge lands only when the method's own walk
-    // finishes, so the callsite's emit time needs just the symbol's
-    // position, whatever order the declarations list them in. The
-    // table is scoped to the agent's own member walk — a `probe()`
-    // anywhere else resolves to nothing.
+    // `def` symbols and heads mint before any body emits — a member
+    // fragment's `probe()` callsite binds the method's head itself as
+    // RunCall's operand, so the head cell must exist whatever order the
+    // declarations list them in; the method's own walk later hangs its
+    // entry and descriptor on that same cell. The table is scoped to the
+    // agent's own member walk — a `probe()` anywhere else resolves to
+    // nothing.
     const auto *const prevMethods = context.methods;
     context.methods               = &methods;
     // The flat-name table is scoped to this agent's own member walk —
@@ -2893,14 +2882,13 @@ void Lowerer::lowerDecl(const Decl &decl, bool insideAgent) {
     fields.clear();
     bindings.clear();
     for (const auto &member : decl.members) {
-      if (member.kind == DeclKind::Method)
-        methods.emplace(member.name,
-                        MethodTarget{symbols.contains(member.name)
-                                         ? symbols[member.name]
-                                         : mintSymbol(member.name),
-                                     member.result.value_or(Type{"()"}),
-                                     false});
-      else if (member.kind == DeclKind::Field)
+      if (member.kind == DeclKind::Method) {
+        if (!symbols.contains(member.name)) mintSymbol(member.name);
+        methods.emplace(
+            member.name,
+            MethodTarget{.head   = arena.makeCell(),
+                         .result = member.result.value_or(Type{"()"})});
+      } else if (member.kind == DeclKind::Field)
         fields.insert(member.name);
     }
     // §5.2 spine flags: a method is spine-bodied when its body holds a
@@ -2998,10 +2986,7 @@ void Lowerer::lowerDecl(const Decl &decl, bool insideAgent) {
     // `await ready(x)` on a predicate is the belief form — it tests
     // the bank rather than the journal. The grammar can't tell it
     // from an event term, so the marker rides the symbol.
-    if (decl.kind == DeclKind::Predicate)
-      if (const auto rec = varsRecord(arena, core, sym, "symKind", true))
-        zigzag::expectWritten(arena.link(*rec, dims().values, DimVector::POS,
-                                         arena.makeCell("predicate")));
+    if (decl.kind == DeclKind::Predicate) marks().markPredicate(arena, sym);
     // The goal's clauses lower to named Bool heads keyed off its vars
     // record — dropTest is §3.5's reconsideration boundary, succeedTest
     // the achieve-goal completion check, holdsTest the maintain
@@ -3029,7 +3014,7 @@ void Lowerer::lowerDecl(const Decl &decl, bool insideAgent) {
         // scalar condition — emitHead cannot lower it and the stub
         // fallback would mint a vacuous `true`. Top-level `&`
         // conjuncts split: belief conjuncts marshal as unification
-        // patterns on a holdsBelief container's +d.grab, the scalar
+        // patterns on a holdsBelief container's +d.step, the scalar
         // remainder lowers as holdsTest, and the monitor rung ANDs
         // the two under one substitution env. A `?name` the patterns
         // capture becomes a holdsTest parameter, so the remainder
@@ -3082,12 +3067,12 @@ void Lowerer::lowerDecl(const Decl &decl, bool insideAgent) {
                 errors.push_back(pattern.error());
                 return;
               }
-              // +d.grab is the membership dim — the patterns'
-              // +d.step args share its chain, so +d.step itself
-              // cannot separate sibling patterns.
+              // +d.step is the membership dim. A pattern's own arguments
+              // hang off its +d.grab, so +d.grab would splice them into
+              // the container's rank as apparent sibling patterns.
               zigzag::expectWritten(
-                  arena.link(zigzag::rankTail(arena, container, dims().grab),
-                             dims().grab, DimVector::POS, *pattern));
+                  arena.link(zigzag::rankTail(arena, container, dims().step),
+                             dims().step, DimVector::POS, *pattern));
             }
             if (const auto rec =
                     varsRecord(arena, core, sym, "holdsBelief", true))
@@ -3247,9 +3232,15 @@ void Lowerer::lowerDecl(const Decl &decl, bool insideAgent) {
           arena.link(sym, dims().values, DimVector::POS, methodCell));
       return;
     }
+    // An agent `def`'s head was minted by the member pre-pass, which
+    // callsites already bind; its walk fills that cell in.
+    std::optional<CellRef> presetHead;
+    if (decl.kind == DeclKind::Method && context.methods == &methods)
+      if (const auto target = methods.find(name); target != methods.end())
+        presetHead = target->second.head;
     const auto head =
         emitDeclHead(decl, *decl.body, decl.parameters, label(symName),
-                     decl.result.value_or(Type{"()"}), false);
+                     decl.result.value_or(Type{"()"}), false, presetHead);
     if (!head) {
       errors.push_back(head.error());
       return;
@@ -3308,9 +3299,9 @@ void Lowerer::lowerDecl(const Decl &decl, bool insideAgent) {
       return;
     }
     const auto step = arena.makeCell();
-    zigzag::expectWritten(arena.link(
-        step, verbDim(), DimVector::POS,
-        arena.makeCell(decl.kind == DeclKind::Install ? "install" : "mount")));
+    marks().markVerb(arena, step,
+                     decl.kind == DeclKind::Install ? HostVerb::Install
+                                                    : HostVerb::Mount);
     if (const auto rec = varsRecord(arena, core, step, "payload", true))
       zigzag::expectWritten(
           arena.link(*rec, dims().values, DimVector::POS, *payload));
@@ -3533,6 +3524,17 @@ void Lowerer::lowerDecl(const Decl &decl, bool insideAgent) {
         case ExprKind::LogicVariable:
           headerRenames.emplace_back(arg.text, params[i].name);
           break;
+        // The parser reads a bare name in a goal pattern as a constructor
+        // head. A lowercase one with no fields binds positionally, as `?v`
+        // does: `plan p for Work(a, b, c)` names the goal's parameters.
+        case ExprKind::CtorPattern:
+          if (arg.children.empty() && !arg.text.empty() &&
+              std::islower(static_cast<unsigned char>(arg.text.front()))) {
+            headerRenames.emplace_back(arg.text, params[i].name);
+            break;
+          }
+          badPattern = true;
+          break;
         case ExprKind::WildcardPattern:
           break;
         case ExprKind::Integer:
@@ -3659,7 +3661,7 @@ void Lowerer::lowerDecl(const Decl &decl, bool insideAgent) {
           behaviorDesc_ != noCell
               ? clauseTableChild(behaviorDesc_, "beliefHandlers", key)
               : clauseTableChild(memberAgent(), "beliefHandlers", key);
-      // The `?` names are the handler's parameters in first-appearance
+      // The variable names are the handler's parameters in first-appearance
       // order — the stage walk's bindings append in the same walk, and
       // `?_` stays a wildcard, never a binding. Each parameter takes
       // the type the predicate (or a record field inside the pattern)
@@ -3677,7 +3679,6 @@ void Lowerer::lowerDecl(const Decl &decl, bool insideAgent) {
           [&](const Expr &expr, const Type &expected) {
             if (expr.kind == ExprKind::LogicVariable) {
               std::string var{expr.text};
-              if (!var.empty() && var.front() == '?') var.erase(0, 1);
               if (var != "_" && captured.insert(var).second)
                 params.push_back(
                     Parameter{.name = std::move(var), .type = expected});
@@ -3716,9 +3717,8 @@ void Lowerer::lowerDecl(const Decl &decl, bool insideAgent) {
         return;
       }
       if (const auto rec = varsRecord(arena, core, clause, "pattern", true))
-        zigzag::expectWritten(arena.link(
-            *rec, dims().values, DimVector::POS,
-            arena.makeScalarCell(static_cast<std::int64_t>(*pattern))));
+        zigzag::expectWritten(arena.link(*rec, dims().values, DimVector::POS,
+                                         refCell(arena, core, *pattern)));
       return;
     }
     if (!decl.body) {
@@ -3778,11 +3778,11 @@ void Lowerer::lowerDecl(const Decl &decl, bool insideAgent) {
     const auto holder = arena.makeCell();
     zigzag::expectWritten(
         arena.link(*rec, dims().values, DimVector::POS, holder));
-    // The var.slot mark tells the `x := verb` hoists this is a declared
-    // slot rather than a repointable value cell: they write through the
-    // holder instead of swapping the record's +d.values edge — a
-    // repoint would orphan the cell the fragment bindings resolved.
-    markVarSlot(arena, core, holder);
+    // The d.var-slot mark says this is a declared slot rather than a
+    // repointable value cell: the `x := verb` hoists write through a
+    // marked holder instead of swapping the record's +d.values edge —
+    // a repoint would orphan the cell the fragment bindings resolved.
+    marks().markVarSlot(arena, holder);
     if (decl.initializer) {
       const auto &init = *decl.initializer;
       switch (init.kind) {
@@ -3856,7 +3856,12 @@ lowerProgram(const Program &program, zigzag::vortex::VortexCore &core,
   if (fragmentInfo)
     lowerer.infos.insert(fragmentInfo->begin(), fragmentInfo->end());
   lowerer.image.programRoot = core.home();
-  lowerer.image.ownModule = core.getOrCreateModule(program.module.value_or(""));
+  lowerer.image.path = program.module.value_or(std::string{kUnnamedModulePath});
+  lowerer.image.declarations = core.arena().makeCell(lowerer.image.path);
+  lowerer.image.ownModule    = lowerer.image.declarations;
+  (void)declarationDim(core);
+  for (const auto &imported : program.imports)
+    lowerer.image.imports.push_back(imported.path);
   ensureR1AstVocabulary(core.arena(), core, lowerer.image.programRoot);
   if (auto boot = ensureBootstrapPair(core, vm, lowerer.image.programRoot);
       boot) {
@@ -3865,46 +3870,47 @@ lowerProgram(const Program &program, zigzag::vortex::VortexCore &core,
   }
   for (const auto &decl : program.declarations) lowerer.lowerDecl(decl, false);
   // §5.5's deferred evals run once the walk ends: every member `def`
-  // head's `sym +d.values` edge exists by then, so `static` calls and
+  // head carries its body by then, so `static` calls and
   // `var` seeds evaluate order-independently against the full image.
   if (lowerer.errors.empty())
     if (auto drained = lowerer.compiler.drainStatics(lowerer.context); !drained)
       lowerer.errors = std::move(drained.error());
   if (!lowerer.errors.empty())
     return std::unexpected(std::move(lowerer.errors));
-  // The directory→module back-pointer: a member's own module resolves
-  // through its directory's +d.name edge (records.hpp's
-  // agentModuleCellOf), which is what per-agent binds.ownModule and
-  // spawn placement read in a shared multi-module arena.
-  if (lowerer.image.directory != noCell && lowerer.image.ownModule != noCell)
-    zigzag::expectWritten(core.arena().link(lowerer.image.directory,
-                                            core.dims().name, DimVector::POS,
-                                            lowerer.image.ownModule));
-  if (const auto image = finalizeProgramImage(lowerer.compiler))
-    lowerer.image.imageRecord = *image;
-  // The durable half of the image roots: LoweredImage is in-memory
-  // only — a rebuilt context's (a)–(e) ceremony and every turn's
-  // lineage bind recover the band through these program-side
-  // records. imageRecord files as a cell edge, not an Int64 — an
-  // arena-position scalar would go stale under promote, and without
-  // the edge the image record is unreachable from the program band
-  // and never enters the lineage at all. The extent is a genuine
-  // integer: its scalar mints inside the band, and the filed value
-  // counts that slot.
-  if (lowerer.image.imageRecord != noCell) {
-    auto &arena = core.arena();
-    if (const auto rec = varsRecord(arena, core, lowerer.image.programRoot,
-                                    "imageRecord", true))
-      zigzag::expectWritten(arena.link(*rec, core.dims().values, DimVector::POS,
-                                       lowerer.image.imageRecord));
-    if (const auto rec = varsRecord(arena, core, lowerer.image.programRoot,
-                                    "imageExtent", true))
-      zigzag::expectWritten(
-          arena.link(*rec, core.dims().values, DimVector::POS,
-                     arena.makeScalarCell(
-                         static_cast<std::int64_t>(arena.cellCount() + 1))));
+  auto &image = lowerer.image;
+  image.ops   = lowerer.compiler.programOps();
+  for (const auto &[name, target] : lowerer.methods)
+    image.methods.emplace_back(name, target.head);
+  // The Initializer's graph (module.hpp): one status op and its Halt. An
+  // agent's creation runs in its first turn, where the executor interprets
+  // the $create steps the VM cannot run, so the ABI initializer only
+  // reports that the image is whole.
+  {
+    auto &arena       = core.arena();
+    const auto truth  = arena.makeScalarCell(true);
+    const auto status = arena.makeScalarCell(false);
+    image.initializer = vm.mintOpcode(OpcodeKind::Eq, "vagent:init");
+    core.bindInput(image.initializer, truth);
+    core.bindInput(image.initializer, truth);
+    core.bindOutput(image.initializer, status);
+    const auto halt = vm.mintOpcode(OpcodeKind::Halt, "vagent:init-halt");
+    zigzag::expectWritten(
+        arena.link(image.initializer, core.dims().spin, DimVector::POS, halt));
+    image.ops.push_back(image.initializer);
+    image.ops.push_back(halt);
   }
-  lowerer.image.imageExtent = static_cast<CellRef>(core.arena().cellCount());
+  // The op record genesis (b) re-registers from rides the declaration
+  // table, so it is a module cell: an instance image carries its own
+  // record, naming the image's ops (module.hpp). By reference: the
+  // registration's home record links the image record directly, and a
+  // cell has one -d.values end.
+  image.imageRecord =
+      writeProgramImage(core, image.ops, lowerer.compiler.imageFloor());
+  if (const auto rec = varsRecord(core.arena(), core, image.declarations,
+                                  "imageRecord", true))
+    zigzag::expectWritten(
+        core.arena().link(*rec, core.dims().values, DimVector::POS,
+                          refCell(core.arena(), core, image.imageRecord)));
   return std::move(lowerer.image);
 }
 

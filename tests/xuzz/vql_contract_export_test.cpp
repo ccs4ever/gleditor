@@ -17,6 +17,9 @@
 
 #include <gtest/gtest.h>
 
+#include "../support/contract_executor.hpp"
+#include "../support/scratch_dir.hpp"
+#include "../support/vortex_result_probe.hpp"
 #include "common/xanadu/multi_store.hpp"
 #include "common/xanadu/store.hpp"
 #include "common/xanadu/user_permascroll.hpp"
@@ -38,7 +41,7 @@ public:
   TemporaryDirectory() {
     const auto stamp =
         std::chrono::steady_clock::now().time_since_epoch().count();
-    path_ = fs::temp_directory_path() /
+    path_ = test_support::scratchRoot() /
             ("vql_contract_export_" + std::to_string(stamp));
     fs::create_directories(path_);
   }
@@ -78,6 +81,10 @@ void compileExportReloadAndRun(const Case &testCase, const fs::path &root) {
   const auto compilation = sourceCompiler.compile(testCase.query);
   ASSERT_TRUE(compilation.success) << compilation.errorMessage;
   ASSERT_TRUE(compilation.entryOpcode);
+  ASSERT_TRUE(compilation.terminalOpcode);
+  test_support::attachResultProbe(sourceCore, sourceVm,
+                                  *compilation.terminalOpcode,
+                                  compilation.resultSlots);
 
   xanadu::Store sourceStore(permascroll);
   const auto firstExport     = sourceCompiler.exportToStore(sourceStore);
@@ -97,6 +104,7 @@ void compileExportReloadAndRun(const Case &testCase, const fs::path &root) {
   zigzag::vortex::VortexCore reopenedCore(reopenedArena);
   xanadu::MultiStoreCoordinator reopenedCoordinator(reopenedCore);
   zigzag::vortex::VortexVM reopenedVm(reopenedCore);
+  test_support::withContractExecutor(reopenedVm);
   reopenedVm.setContractCoordinator(reopenedCoordinator);
 
   const auto entry = reopenedArena.linked(
@@ -168,8 +176,10 @@ void compileExportReloadAndRun(const Case &testCase, const fs::path &root) {
     halt = *next;
     next = reopenedArena.linked(halt, reopenedCore.dims().spin, DimVector::POS);
   }
-  ASSERT_EQ(reopenedVm.getOpcodeKind(halt), OpcodeKind::Halt);
-  const auto resultSlots = reopenedCore.inputsOf(halt);
+  const auto probe =
+      test_support::resultProbeAtEnd(reopenedCore, reopenedVm, *entry);
+  ASSERT_TRUE(probe);
+  const auto resultSlots = reopenedCore.inputsOf(*probe);
   std::vector<CellRef> actualCells;
   std::vector<std::string> actual;
   for (const auto slot : resultSlots) {
@@ -184,6 +194,11 @@ void compileExportReloadAndRun(const Case &testCase, const fs::path &root) {
               return value;
             else if constexpr (std::same_as<Value, bool>)
               return value ? "true" : "false";
+            else if constexpr (std::same_as<Value,
+                                            zigzag::vortex::CellReference>)
+              return "#" + std::to_string(value.cell);
+            else if constexpr (std::same_as<Value, zigzag::vortex::Absent>)
+              return std::string{zigzag::vortex::absentText};
             else
               return std::to_string(value);
           },

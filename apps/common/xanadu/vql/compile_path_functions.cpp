@@ -21,12 +21,15 @@
 // count() as a path step needs the whole incoming walk, so compileSteps hands
 // it to compilePathFunctionWalk ahead of the per-cell emitMap.
 #include "common/xanadu/vql/compiler.hpp"
+#include "common/xanadu/vql/prose_hits.hpp"
 
 #include <algorithm>
 #include <cstddef>
 #include <string>
 #include <string_view>
 #include <utility>
+
+#include "common/xanadu/vql/invocation.hpp"
 
 namespace xanadu::vql {
 using zigzag::CellRef;
@@ -62,6 +65,14 @@ void requirePositional(const FunctionInvocation &fn) {
                        QueryErrorCategory::Malformed);
 }
 
+// A step runs once per current cell, and find ignores the cell it is applied
+// to, so lowering it there would repeat every hit once per cell in the walk:
+// a wrong answer that looks right. It refuses instead.
+[[noreturn]] void refuseFindStep(const FunctionInvocation &fn) {
+  refusePathFunction(fn, "find is only supported as an anchor, not as a path "
+                         "step");
+}
+
 } // namespace
 
 std::vector<CellRef> VQLCompiler::compilePathFunctionStep(
@@ -71,6 +82,7 @@ std::vector<CellRef> VQLCompiler::compilePathFunctionStep(
     refusePathFunction(fn, "without an argument counts the whole walk, and "
                            "step lowering runs once per cell; not compiled "
                            "yet");
+  if (fn.name == "find" && hasContext) refuseFindStep(fn);
   // A top-level call parses as a step, so the argument form is evaluated per
   // current cell, as the string builtin and user calls are.
   return compilePathFunctionCall(fn, hasContext ? std::optional{current}
@@ -81,8 +93,7 @@ std::vector<CellRef>
 VQLCompiler::compilePathFunctionWalk(const FunctionInvocation &fn,
                                      const std::span<const CellRef> stream) {
   if (fn.name != "count" || !fn.args.empty())
-    throw QueryRefusal(QueryErrorCategory::Unsupported,
-                       "unknown compiled function: " + fn.name);
+    throwUnresolvedFunction(fn, QueryErrorCategory::Unsupported);
   // The counting loop of count(path) over the incoming walk. The counter is
   // minted by an Add so an empty walk leaves a present zero, which boxes to a
   // present 0 rather than an absent result.
@@ -102,7 +113,7 @@ VQLCompiler::compilePathFunctionWalk(const FunctionInvocation &fn,
   const auto iterator = fresh();
   emitOutput(begin, iterator);
   emitIteratorLoop(iterator, [&](CellRef) { add(count, one, count); });
-  const auto box = emitOp(OpcodeKind::VqlBoxScalar, "#COUNT_WALK_BOX");
+  const auto box = emitOp(OpcodeKind::BoxScalar, "#COUNT_WALK_BOX");
   emitInput(box, count);
   const auto boxed = fresh();
   emitOutput(box, boxed);
@@ -110,12 +121,85 @@ VQLCompiler::compilePathFunctionWalk(const FunctionInvocation &fn,
 }
 
 std::vector<CellRef>
+VQLCompiler::compileFind(const FunctionInvocation &fn,
+                         const std::optional<CellRef> context) {
+  requireArity(fn, 1, "one needle");
+  requirePositional(fn);
+  const auto fresh = [&] { return core_.arena().makeCell(); };
+  const auto add   = [&](CellRef left, CellRef right, CellRef destination) {
+    const auto opcode = emitOp(OpcodeKind::Add, "#FIND_ADD");
+    emitInput(opcode, left);
+    emitInput(opcode, right);
+    emitOutput(opcode, destination);
+  };
+  const auto jump = [&](CellRef target) {
+    const auto opcode = emitOp(OpcodeKind::BranchFalseCell, "#FIND_JUMP");
+    emitInputConstant(opcode, false);
+    emitInput(opcode, target);
+  };
+
+  const auto needleCells = compileArgument(fn.args.front(), context);
+  const auto result      = emitStreamClear();
+  // An absent needle finds nothing, as the direct evaluator answered.
+  const auto present = emitStreamPresence(needleCells);
+  const auto done    = mintOpcode(OpcodeKind::Nop, "#FIND_END");
+  const auto skip    = emitOp(OpcodeKind::BranchFalseCell, "#FIND_NO_NEEDLE");
+  emitInput(skip, present);
+  emitInput(skip, done);
+
+  const auto begin = emitOp(OpcodeKind::StreamBegin, "#FIND_NEEDLE_BEGIN");
+  for (const auto cell : needleCells) emitInput(begin, cell);
+  const auto iterator = fresh();
+  emitOutput(begin, iterator);
+  const auto first = emitOp(OpcodeKind::IteratorNext, "#FIND_NEEDLE");
+  emitInput(first, iterator);
+  const auto needle = fresh();
+  const auto isLast = fresh();
+  emitOutput(first, needle);
+  emitOutput(first, isLast);
+
+  // The scan of emitRelationGoal without the logic layer: position and limit
+  // start at zero, the provider answers one hit per call, and a miss ends it.
+  // Outputs may not alias inputs, so the next position and limit are copied
+  // back through an Add.
+  const auto zero     = emitConstant(std::int64_t{0});
+  const auto position = fresh();
+  const auto limit    = fresh();
+  add(zero, zero, position);
+  add(zero, zero, limit);
+  const auto top  = emitOp(OpcodeKind::Nop, "#FIND_NEXT");
+  const auto next = emitOp(OpcodeKind::RelationNext, "#FIND_RELATION_NEXT");
+  emitInputConstant(next, std::string{findRelationName});
+  emitInput(next, position);
+  emitInput(next, limit);
+  emitInput(next, needle);
+  const auto found        = fresh();
+  const auto nextPosition = fresh();
+  const auto nextLimit    = fresh();
+  const auto hit          = fresh();
+  emitOutput(next, found);
+  emitOutput(next, nextPosition);
+  emitOutput(next, nextLimit);
+  emitOutput(next, hit);
+  const auto exhausted = emitOp(OpcodeKind::BranchFalseCell, "#FIND_EXHAUSTED");
+  emitInput(exhausted, found);
+  emitInput(exhausted, done);
+  const auto append = emitOp(OpcodeKind::StreamAppend, "#FIND_YIELD");
+  emitInput(append, hit);
+  emitOutput(append, result);
+  add(nextPosition, zero, position);
+  add(nextLimit, zero, limit);
+  jump(top);
+  appendOpcode(done);
+  return {result};
+}
+
+std::vector<CellRef>
 VQLCompiler::compilePathFunctionCall(const FunctionInvocation &fn,
                                      const std::optional<CellRef> context) {
-  if (fn.name != "count" && fn.name != "sort_into" && fn.name != "contains" &&
-      fn.name != "find")
-    throw QueryRefusal(QueryErrorCategory::Unsupported,
-                       "unknown compiled function: " + fn.name);
+  if (fn.name == "find") return compileFind(fn, context);
+  if (fn.name != "count" && fn.name != "sort_into" && fn.name != "contains")
+    throwUnresolvedFunction(fn, QueryErrorCategory::Unsupported);
 
   // Validate every contract before the first argument is compiled.
   // The only path shape the lowered sort can order: one plain +dimension step
@@ -123,10 +207,7 @@ VQLCompiler::compilePathFunctionCall(const FunctionInvocation &fn,
   // or a non-contiguous section, which the insertion sort cannot detect at run
   // time (the oracle refuses those), so it refuses here, before any effect.
   std::optional<DimRef> sortDimension;
-  if (fn.name == "find") {
-    requireArity(fn, 1, "one needle argument");
-    requirePositional(fn);
-  } else if (fn.name == "count") {
+  if (fn.name == "count") {
     requireArity(fn, 1, "exactly one path argument");
     requirePositional(fn);
   } else if (fn.name == "contains") {
@@ -231,7 +312,7 @@ VQLCompiler::compilePathFunctionCall(const FunctionInvocation &fn,
                                  std::int64_t sign) {
     const auto opcode = emitOp(OpcodeKind::Link, "#PATHFN_NEIGHBOUR");
     emitInput(opcode, cell);
-    emitInputConstant(opcode, static_cast<std::int64_t>(dimension));
+    emitInput(opcode, dimension);
     emitInputConstant(opcode, sign);
     const auto output = fresh();
     emitOutput(opcode, output);
@@ -241,7 +322,7 @@ VQLCompiler::compilePathFunctionCall(const FunctionInvocation &fn,
                                   std::int64_t sign, CellRef target) {
     const auto opcode = emitOp(OpcodeKind::Link, "#PATHFN_RELINK");
     emitInput(opcode, cell);
-    emitInputConstant(opcode, static_cast<std::int64_t>(dimension));
+    emitInput(opcode, dimension);
     emitInputConstant(opcode, sign);
     emitInput(opcode, target);
   };
@@ -296,52 +377,12 @@ VQLCompiler::compilePathFunctionCall(const FunctionInvocation &fn,
     return item;
   };
   const auto box = [&](CellRef scalar) {
-    const auto opcode = emitOp(OpcodeKind::VqlBoxScalar, "#PATHFN_BOX");
+    const auto opcode = emitOp(OpcodeKind::BoxScalar, "#PATHFN_BOX");
     emitInput(opcode, scalar);
     const auto boxed = fresh();
     emitOutput(opcode, boxed);
     return std::vector<CellRef>{boxed};
   };
-
-  if (fn.name == "find") {
-    const auto needleCells = compileArgument(fn.args.front(), context);
-    if (needleCells.empty()) {
-      refusePathFunction(fn, "needle argument evaluated to empty");
-    }
-    const auto needle       = emitFirstCell(needleCells.front());
-    const auto relationCell = emitConstant(std::string("prose_hits"));
-    const auto pos          = fresh();
-    const auto limit        = fresh();
-    const auto zero         = emitConstant(std::int64_t{0});
-    arithmetic(OpcodeKind::Add, zero, zero, pos);
-    arithmetic(OpcodeKind::Add, zero, zero, limit);
-    const auto resultStream = emitStreamClear();
-    const auto loopTop      = label("#FIND_LOOP_TOP");
-    const auto loopEnd      = label("#FIND_LOOP_END");
-    appendOpcode(loopTop);
-    const auto relOp = emitOp(OpcodeKind::RelationNext, "#FIND_RELATION_NEXT");
-    emitInput(relOp, relationCell);
-    emitInput(relOp, pos);
-    emitInput(relOp, limit);
-    emitInput(relOp, needle);
-    const auto found     = fresh();
-    const auto nextPos   = fresh();
-    const auto nextLimit = fresh();
-    const auto answer    = fresh();
-    emitOutput(relOp, found);
-    emitOutput(relOp, nextPos);
-    emitOutput(relOp, nextLimit);
-    emitOutput(relOp, answer);
-    branchFalse(found, loopEnd);
-    const auto append = emitOp(OpcodeKind::StreamAppend, "#FIND_STREAM_APPEND");
-    emitInput(append, answer);
-    emitOutput(append, resultStream);
-    arithmetic(OpcodeKind::Add, nextPos, zero, pos);
-    arithmetic(OpcodeKind::Add, nextLimit, zero, limit);
-    jump(loopTop);
-    appendOpcode(loopEnd);
-    return {resultStream};
-  }
 
   if (fn.name == "count") {
     const auto inputs = compileArgument(fn.args.front(), context);
@@ -378,11 +419,11 @@ VQLCompiler::compilePathFunctionCall(const FunctionInvocation &fn,
     const auto haystackCell = firstOf(haystackCells);
     const auto needleCell   = firstOf(needleCells);
     // Slices read a cell's spooled text, which a scalar minted at run time
-    // (a count, a sum) does not have. VqlString states any scalar as its
+    // (a count, a sum) does not have. ScalarToText states any scalar as its
     // canonical text first, so both sides are searched as the text the direct
     // evaluator compared.
     const auto asText = [&](CellRef scalar) {
-      const auto opcode = emitOp(OpcodeKind::VqlString, "#CONTAINS_TEXT");
+      const auto opcode = emitOp(OpcodeKind::ScalarToText, "#CONTAINS_TEXT");
       emitInput(opcode, scalar);
       const auto text = fresh();
       emitOutput(opcode, text);
@@ -529,7 +570,7 @@ VQLCompiler::compilePathFunctionCall(const FunctionInvocation &fn,
   const auto identityBeside = [&](CellRef anchor, std::int64_t sign) {
     const auto opcode = emitOp(OpcodeKind::ProbeLink, "#SORT_IDENTITY");
     emitInput(opcode, anchor);
-    emitInputConstant(opcode, static_cast<std::int64_t>(dimension));
+    emitInput(opcode, dimension);
     emitInputConstant(opcode, sign);
     const auto identity = fresh();
     emitOutput(opcode, identity);
@@ -605,7 +646,7 @@ VQLCompiler::compilePathFunctionCall(const FunctionInvocation &fn,
     appendOpcode(noSuccessor);
     const auto cut = emitOp(OpcodeKind::Break, "#SORT_CUT");
     emitInput(cut, previous);
-    emitInputConstant(cut, static_cast<std::int64_t>(dimension));
+    emitInput(cut, dimension);
     emitInputConstant(cut, towardPositive);
     appendOpcode(detached);
     // Insert it before `follower`, then after `walk` unless the walk ran off
@@ -641,7 +682,7 @@ VQLCompiler::compilePathFunctionCall(const FunctionInvocation &fn,
   const auto taken    = arithmetic(OpcodeKind::Add, zero, one);
   const auto walkRank = emitOp(OpcodeKind::RankBegin, "#SORT_RANK");
   emitInput(walkRank, head);
-  emitInputConstant(walkRank, static_cast<std::int64_t>(dimension));
+  emitInput(walkRank, dimension);
   emitInputConstant(walkRank, towardPositive);
   const auto rankIterator = fresh();
   emitOutput(walkRank, rankIterator);

@@ -3,6 +3,7 @@
 #include <chrono>
 #include <thread>
 
+#include "../support/scratch_dir.hpp"
 #include "common/xanadu/vortex/mesh_swarm.hpp"
 #include "identity_fixture.hpp"
 
@@ -31,7 +32,7 @@ TEST(MeshSwarmTest, AuthenticatedControlSharesTheVerifiedContentListener) {
   ASSERT_TRUE(bIdentity->trustDelegation(delegation,
                                          xanadu::testing::kAuthorPublicKey));
   const auto directory =
-      std::filesystem::temp_directory_path() /
+      test_support::scratchRoot() /
       ("xanadu-mesh-network-" + xanadu::createMutableKeys().publicKey.hex());
   struct Cleanup {
     std::filesystem::path path;

@@ -1,3 +1,4 @@
+#include <gmock/gmock.h>
 #include <gtest/gtest.h>
 
 #include <chrono>
@@ -11,6 +12,7 @@
 #include <utility>
 #include <vector>
 
+#include "../support/scratch_dir.hpp"
 #include "common/xanadu/store.hpp"
 #include "common/xanadu/user_permascroll.hpp"
 #include "common/xanadu/vortex/program_export.hpp"
@@ -29,7 +31,7 @@ using zigzag::vortex::OpcodeKind;
 
 struct TempDir {
   std::filesystem::path path =
-      std::filesystem::temp_directory_path() /
+      test_support::scratchRoot() /
       ("vortex_closures_" +
        std::to_string(
            std::chrono::steady_clock::now().time_since_epoch().count()));
@@ -95,6 +97,7 @@ TEST(VortexClosureExportTest,
             .maxFormalCount     = 1,
             .frameInputs        = {{ClosureInputSource::Capture, 0},
                                    {ClosureInputSource::Applied, 0}},
+            .formalNames = std::vector<std::optional<std::string>>{"payload"},
         });
     ASSERT_TRUE(closureDescriptor);
 
@@ -139,6 +142,8 @@ TEST(VortexClosureExportTest,
     h.core.bindInput(apply, closureHandle);
     h.core.bindInput(apply, h.explicitMode());
     h.core.bindInput(apply, contextStream);
+    h.core.bindInput(apply, h.arena.makeScalarCell(std::int64_t{1}));
+    h.core.bindInput(apply, h.arena.makeCell(""));
     h.core.bindInput(apply, appliedStream);
     h.core.bindOutput(apply, outputCapture);
     h.core.bindOutput(apply, outputApplied);
@@ -208,6 +213,9 @@ TEST(VortexClosureExportTest,
   ASSERT_TRUE(closure->descriptor);
   const auto parsedDescriptor = vm.closureDescriptor(*closure->descriptor);
   ASSERT_TRUE(parsedDescriptor);
+  ASSERT_TRUE(parsedDescriptor->formalNames);
+  ASSERT_EQ(parsedDescriptor->formalNames->size(), 1u);
+  EXPECT_EQ((*parsedDescriptor->formalNames)[0], "payload");
   ASSERT_TRUE(parsedDescriptor->presenceTrue);
   ASSERT_TRUE(parsedDescriptor->presenceFalse);
   EXPECT_EQ(arena.asBool(*parsedDescriptor->presenceTrue), true);
@@ -249,7 +257,7 @@ TEST(VortexClosureExportTest,
     const auto frameInput   = h.arena.makeCell("value boxed inside frame");
     const auto localData    = h.arena.makeCell("frame local data");
     const auto closureLocal = h.arena.makeCell("frame local closure");
-    const auto box          = h.op(OpcodeKind::VqlBoxScalar);
+    const auto box          = h.op(OpcodeKind::BoxScalar);
     h.core.bindInput(box, frameInput);
     h.core.bindOutput(box, localData);
     const auto create = h.op(OpcodeKind::CreateClosure);
@@ -278,6 +286,7 @@ TEST(VortexClosureExportTest,
     h.core.bindInput(apply, returnedHandle);
     h.core.bindInput(apply, h.explicitMode());
     h.core.bindInput(apply, contextStream);
+    h.core.bindInput(apply, h.arena.makeScalarCell(std::int64_t{0}));
     h.core.bindOutput(apply, applyOutput);
     const auto halt = h.op(OpcodeKind::Halt);
     h.next(invoke, clearContext);
@@ -312,6 +321,7 @@ TEST(VortexClosureExportTest,
     h.core.bindInput(portableApply, *originalClosure);
     h.core.bindInput(portableApply, h.explicitMode());
     h.core.bindInput(portableApply, portableContext);
+    h.core.bindInput(portableApply, h.arena.makeScalarCell(std::int64_t{0}));
     h.core.bindOutput(portableApply, portableOutput);
     const auto portableHalt = h.op(OpcodeKind::Halt);
     h.next(clearPortableContext, portableApply);
@@ -409,15 +419,21 @@ TEST(VortexClosureExportTest,
   h.core.bindInput(apply, *value);
   h.core.bindInput(apply, h.explicitMode());
   h.core.bindInput(apply, contextStream);
+  h.core.bindInput(apply, h.arena.makeScalarCell(std::int64_t{0}));
   h.next(clearContext, apply);
   h.next(h.core.home(), clearContext);
   const std::vector<CellRef> program{clearContext, apply};
   auto scroll = std::make_shared<xanadu::UserPermascroll>();
   xanadu::Store store(scroll);
   const auto before = store.latest();
-  EXPECT_THROW(
-      (void)zigzag::vortex::exportProgram(h.core, h.vm, program, store),
-      std::runtime_error);
+  try {
+    (void)zigzag::vortex::exportProgram(h.core, h.vm, program, store);
+    ADD_FAILURE() << "a numeric Choice target must refuse export";
+  } catch (const std::runtime_error &error) {
+    EXPECT_THAT(std::string{error.what()},
+                testing::HasSubstr("cannot export Choice: its control target "
+                                   "is a computed value"));
+  }
   EXPECT_EQ(store.latest(), before);
 }
 
@@ -445,6 +461,7 @@ TEST(VortexClosureExportTest,
   h.core.bindInput(apply, handleStream);
   h.core.bindInput(apply, h.explicitMode());
   h.core.bindInput(apply, contextStream);
+  h.core.bindInput(apply, h.arena.makeScalarCell(std::int64_t{0}));
   const auto halt = h.op(OpcodeKind::Halt);
   h.next(append, clearContext);
   h.next(clearContext, apply);

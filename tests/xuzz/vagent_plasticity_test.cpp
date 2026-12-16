@@ -26,6 +26,7 @@
 #include <utility>
 #include <vector>
 
+#include "../support/vagent_image.hpp"
 #include "common/xanadu/store.hpp"
 #include "common/xanadu/vagent/decls.hpp"
 #include "common/xanadu/vagent/executor.hpp"
@@ -100,12 +101,12 @@ struct PlasticityHarness {
         arena.link(programRoot, core.dims().stdlib, Posward, module));
     return module;
   }
-  /// A symbol cell (content = name) on a module's +d.vars tail.
+  /// A symbol cell (content = name) on a module's declaration tail.
   CellRef mintSymbol(CellRef module, std::string_view name) {
     const auto symbol = arena.makeCell(name);
-    zigzag::expectWritten(
-        arena.link(zigzag::rankTail(arena, module, core.dims().vars),
-                   core.dims().vars, Posward, symbol));
+    const auto decl   = declarationDim(core);
+    zigzag::expectWritten(arena.link(zigzag::rankTail(arena, module, decl),
+                                     decl, Posward, symbol));
     return symbol;
   }
 };
@@ -132,21 +133,21 @@ mintFragmentHead(PlasticityHarness &h, OpcodeKind op, std::string_view label,
   const auto &dims      = h.core.dims();
   const auto descriptor = h.arena.makeCell();
   zigzag::expectWritten(h.arena.link(head, dims.values, Posward, descriptor));
-  const auto field = [&](std::string_view key, CellRef value) {
-    const auto rec = h.arena.makeCell(key);
+  const auto field = [&](DimRef fieldDim, CellRef value) {
+    const auto rec = h.arena.makeCell();
     zigzag::expectWritten(h.arena.link(rec, dims.values, Posward, value));
     zigzag::expectWritten(
-        h.arena.link(zigzag::rankTail(h.arena, descriptor, dims.vars),
-                     dims.vars, Posward, rec));
+        h.arena.link(zigzag::rankTail(h.arena, descriptor, fieldDim), fieldDim,
+                     Posward, rec));
     return rec;
   };
-  const auto resultRecord = field("result", h.arena.makeCell());
+  const auto resultRecord = field(dims.fragmentResult, h.arena.makeCell());
   zigzag::expectWritten(h.arena.link(resultRecord, dims.name, Posward,
                                      h.arena.makeCell(resultType)));
-  field("produced", h.arena.makeCell());
-  field("pure", h.arena.makeScalarCell(pure));
-  field("closed", h.arena.makeScalarCell(true));
-  field("arity",
+  field(dims.fragmentProduced, h.arena.makeCell());
+  field(fragmentRecordDims(h.core).pure, h.arena.makeScalarCell(pure));
+  field(fragmentRecordDims(h.core).closed, h.arena.makeScalarCell(true));
+  field(fragmentRecordDims(h.core).arity,
         h.arena.makeScalarCell(static_cast<std::int64_t>(params.size())));
   CellRef tail = noCell;
   for (const auto &[pname, ptype] : params) {
@@ -159,6 +160,11 @@ mintFragmentHead(PlasticityHarness &h, OpcodeKind op, std::string_view label,
       zigzag::expectWritten(h.arena.link(descriptor, dims.grab, Posward, cell));
     else
       zigzag::expectWritten(h.arena.link(tail, dims.step, Posward, cell));
+    // The same cell is the full signature's d.fragment-param record: these
+    // fixtures declare no `$owner`, so both chains name every parameter.
+    zigzag::expectWritten(h.arena.link(tail == noCell ? descriptor : tail,
+                                       fragmentRecordDims(h.core).param,
+                                       Posward, cell));
     tail = cell;
   }
 
@@ -202,25 +208,35 @@ FixtureHead mintSelfDescribingHead(
 
   const auto descriptor = h.arena.makeCell();
   zigzag::expectWritten(h.arena.link(head, dims.values, Posward, descriptor));
-  std::vector<std::pair<CellRef, CellRef>> records; // {record, value}
-  const auto field = [&](std::string_view key, CellRef value) {
-    const auto rec = h.arena.makeCell(key);
+  struct FieldRec {
+    CellRef rec;
+    CellRef value;
+    DimRef dim;
+    std::string name;
+  };
+  std::vector<FieldRec> records;
+  const auto field = [&](DimRef fieldDim, std::string_view dimName,
+                         CellRef value) {
+    const auto rec = h.arena.makeCell();
     zigzag::expectWritten(h.arena.link(rec, dims.values, Posward, value));
     zigzag::expectWritten(
-        h.arena.link(zigzag::rankTail(h.arena, descriptor, dims.vars),
-                     dims.vars, Posward, rec));
-    records.emplace_back(rec, value);
+        h.arena.link(zigzag::rankTail(h.arena, descriptor, fieldDim), fieldDim,
+                     Posward, rec));
+    records.push_back({rec, value, fieldDim, std::string{dimName}});
     return rec;
   };
   const auto resultVal   = h.arena.makeCell();
   const auto resultType_ = h.arena.makeCell(resultType);
-  const auto resultRec   = field("result", resultVal);
+  const auto resultRec =
+      field(dims.fragmentResult, "d.fragment-result", resultVal);
   zigzag::expectWritten(
       h.arena.link(resultRec, dims.name, Posward, resultType_));
-  field("produced", h.arena.makeCell());
-  field("pure", h.arena.makeScalarCell(pure));
-  field("closed", h.arena.makeScalarCell(true));
-  field("arity",
+  field(dims.fragmentProduced, "d.fragment-produced", h.arena.makeCell());
+  field(fragmentRecordDims(h.core).pure, "d.fragment-pure",
+        h.arena.makeScalarCell(pure));
+  field(fragmentRecordDims(h.core).closed, "d.fragment-closed",
+        h.arena.makeScalarCell(true));
+  field(fragmentRecordDims(h.core).arity, "d.fragment-arity",
         h.arena.makeScalarCell(static_cast<std::int64_t>(params.size())));
 
   struct ParamCells {
@@ -240,6 +256,9 @@ FixtureHead mintSelfDescribingHead(
     else
       zigzag::expectWritten(
           h.arena.link(paramTail, dims.step, Posward, pc.cell));
+    zigzag::expectWritten(
+        h.arena.link(paramTail == noCell ? descriptor : paramTail,
+                     fragmentRecordDims(h.core).param, Posward, pc.cell));
     paramTail = pc.cell;
     paramCells.push_back(pc);
   }
@@ -268,9 +287,9 @@ FixtureHead mintSelfDescribingHead(
   member(labelCell);
   member(entry);
   member(descriptor);
-  for (const auto &[rec, val] : records) {
-    member(rec);
-    member(val);
+  for (const auto &f : records) {
+    member(f.rec);
+    member(f.value);
   }
   member(resultType_);
   for (const auto &pc : paramCells) {
@@ -281,18 +300,19 @@ FixtureHead mintSelfDescribingHead(
   edge(head, dims.name, "d.name", labelCell);
   edge(head, h.binds.dims.entry, "d.entry", entry);
   edge(head, dims.values, "d.values", descriptor);
-  // The d.vars chain links record-tail to record-tail: descriptor's one
-  // posward edge names the first record only.
-  CellRef recPrev = descriptor;
-  for (const auto &[rec, val] : records) {
-    edge(recPrev, dims.vars, "d.vars", rec);
-    edge(rec, dims.values, "d.values", val);
-    if (rec == resultRec) edge(rec, dims.name, "d.name", resultType_);
-    recPrev = rec;
+  // Each field hangs off the descriptor along its own dimension, so the
+  // recipe records one (descriptor, dim, record) tuple per field; the
+  // record's +d.values edge carries the value.
+  for (const auto &f : records) {
+    edge(descriptor, f.dim, f.name, f.rec);
+    edge(f.rec, dims.values, "d.values", f.value);
+    if (f.rec == resultRec) edge(f.rec, dims.name, "d.name", resultType_);
   }
   for (std::size_t i = 0; i < paramCells.size(); ++i) {
     const auto &pc = paramCells[i];
     if (i == 0) edge(descriptor, dims.grab, "d.grab", pc.cell);
+    edge(i == 0 ? descriptor : paramCells[i - 1].cell,
+         fragmentRecordDims(h.core).param, "d.fragment-param", pc.cell);
     edge(pc.cell, dims.name, "d.name", pc.name);
     edge(pc.cell, dims.values, "d.values", pc.type);
     if (i + 1 < paramCells.size())
@@ -327,13 +347,12 @@ CellRef mintClause(PlasticityHarness &h, CellRef host, std::string_view label,
   return clause;
 }
 
-/// The agent's `d.vars` record whose content is `key` verbatim — §8.1's
+/// The agent's keyed record whose content is `key` verbatim — §8.1's
 /// `cell +d.vars → [key] +d.values → scalar` record convention.
-std::optional<CellRef>
-varsRecordOf(ArenaManifold &arena, CellRef owner,
-             const zigzag::vortex::SystemDimensions &dims,
-             std::string_view key) {
-  for (const auto rec : zigzag::rankAfter(arena, owner, dims.vars))
+std::optional<CellRef> varsRecordOf(ArenaManifold &arena, CellRef owner,
+                                    zigzag::vortex::VortexCore &core,
+                                    std::string_view key) {
+  for (const auto rec : zigzag::rankAfter(arena, owner, recordKeyDim(core)))
     if (arena.textOf(rec) == key) return rec;
   return std::nullopt;
 }
@@ -341,13 +360,12 @@ varsRecordOf(ArenaManifold &arena, CellRef owner,
 /// A junction's `from`/`to` descriptor field — endpoint labels are
 /// qualified-name *strings* (content on a d.vars record's +d.values),
 /// never links (§8.1: the eviction problem stays off the endpoints).
-std::optional<std::string>
-junctionField(ArenaManifold &arena, CellRef junction,
-              const zigzag::vortex::SystemDimensions &dims,
-              std::string_view key) {
-  const auto record = varsRecordOf(arena, junction, dims, key);
+std::optional<std::string> junctionField(ArenaManifold &arena, CellRef junction,
+                                         zigzag::vortex::VortexCore &core,
+                                         std::string_view key) {
+  const auto record = varsRecordOf(arena, junction, core, key);
   if (!record) return std::nullopt;
-  const auto value = arena.linked(*record, dims.values, Posward);
+  const auto value = arena.linked(*record, core.dims().values, Posward);
   if (!value) return std::nullopt;
   return std::string{arena.textOf(*value)};
 }
@@ -403,23 +421,26 @@ FixtureHead mintFitnessHead(PlasticityHarness &h, double score,
       h.arena.link(head, dims.name, Posward, h.arena.makeCell(label)));
   const auto descriptor = h.arena.makeCell();
   zigzag::expectWritten(h.arena.link(head, dims.values, Posward, descriptor));
-  const auto field = [&](std::string_view key, CellRef value) {
-    const auto rec = h.arena.makeCell(key);
+  const auto field = [&](DimRef fieldDim, CellRef value) {
+    const auto rec = h.arena.makeCell();
     zigzag::expectWritten(h.arena.link(rec, dims.values, Posward, value));
     zigzag::expectWritten(
-        h.arena.link(zigzag::rankTail(h.arena, descriptor, dims.vars),
-                     dims.vars, Posward, rec));
+        h.arena.link(zigzag::rankTail(h.arena, descriptor, fieldDim), fieldDim,
+                     Posward, rec));
     return rec;
   };
-  field("result", result);
-  field("produced", produced);
-  field("arity", h.arena.makeScalarCell(std::int64_t{1}));
+  field(dims.fragmentResult, result);
+  field(dims.fragmentProduced, produced);
+  field(fragmentRecordDims(h.core).arity,
+        h.arena.makeScalarCell(std::int64_t{1}));
   const auto param = h.arena.makeCell();
   zigzag::expectWritten(
       h.arena.link(param, dims.name, Posward, h.arena.makeCell("c")));
   zigzag::expectWritten(
       h.arena.link(param, dims.values, Posward, h.arena.makeCell("Cell")));
   zigzag::expectWritten(h.arena.link(descriptor, dims.grab, Posward, param));
+  zigzag::expectWritten(h.arena.link(
+      descriptor, fragmentRecordDims(h.core).param, Posward, param));
   return {head, writeResult};
 }
 
@@ -469,10 +490,9 @@ TEST(VagentPlasticityTest, SynapseJunctionsOwnDistinctFloatCells) {
   // never itself an endpoint name.
   const auto j = h.rt().sproutSynapse("demo:Feed.a", "demo:Feed.b", 0.25);
   ASSERT_TRUE(j.has_value()) << j.error();
-  const auto &dims = h.core.dims();
   EXPECT_EQ(junctions(h.arena, h.agentCell, h.binds.dims.synapse).size(), 1U);
-  EXPECT_EQ(junctionField(h.arena, *j, dims, "from"), "demo:Feed.a");
-  EXPECT_EQ(junctionField(h.arena, *j, dims, "to"), "demo:Feed.b");
+  EXPECT_EQ(junctionField(h.arena, *j, h.core, "from"), "demo:Feed.a");
+  EXPECT_EQ(junctionField(h.arena, *j, h.core, "to"), "demo:Feed.b");
   EXPECT_FALSE(h.rt().labelOf(*j).has_value())
       << "a junction carries no +d.name — it is never an endpoint name";
 
@@ -518,10 +538,9 @@ TEST(VagentPlasticityTest, SynapseRankCarriesFanInAndFanOut) {
     ASSERT_TRUE(h.rt().sproutSynapse(from, to, 0.1).has_value());
   const auto rank = junctions(h.arena, h.agentCell, h.binds.dims.synapse);
   ASSERT_EQ(rank.size(), 3U);
-  const auto &dims = h.core.dims();
-  EXPECT_EQ(junctionField(h.arena, rank[0], dims, "to"), "demo:shared");
-  EXPECT_EQ(junctionField(h.arena, rank[1], dims, "to"), "demo:shared");
-  EXPECT_EQ(junctionField(h.arena, rank[2], dims, "from"), "demo:shared");
+  EXPECT_EQ(junctionField(h.arena, rank[0], h.core, "to"), "demo:shared");
+  EXPECT_EQ(junctionField(h.arena, rank[1], h.core, "to"), "demo:shared");
+  EXPECT_EQ(junctionField(h.arena, rank[2], h.core, "from"), "demo:shared");
 }
 
 TEST(VagentPlasticityTest, ClauseWeightsKeyTheAgentsVarsRecords) {
@@ -534,12 +553,12 @@ TEST(VagentPlasticityTest, ClauseWeightsKeyTheAgentsVarsRecords) {
   // else arm reads exactly this.
   EXPECT_FALSE(h.rt().weightOf(clause).has_value());
   EXPECT_FALSE(
-      varsRecordOf(h.arena, h.agentCell, dims, "demo:Feed.a").has_value());
+      varsRecordOf(h.arena, h.agentCell, h.core, "demo:Feed.a").has_value());
 
   // First write *seeds*: the agent's d.vars record keyed by the clause's
   // qualified +d.name is minted, then its value slot written.
   ASSERT_TRUE(h.rt().setWeight(clause, 0.7).has_value());
-  const auto record = varsRecordOf(h.arena, h.agentCell, dims, "demo:Feed.a");
+  const auto record = varsRecordOf(h.arena, h.agentCell, h.core, "demo:Feed.a");
   ASSERT_TRUE(record.has_value())
       << "the clause arm keys a d.vars record on the agent, never an "
          "edge on the clause";
@@ -550,7 +569,7 @@ TEST(VagentPlasticityTest, ClauseWeightsKeyTheAgentsVarsRecords) {
 
   // A second write re-points the same record — never a second record.
   ASSERT_TRUE(h.rt().setWeight(clause, 0.2).has_value());
-  EXPECT_EQ(varsRecordOf(h.arena, h.agentCell, dims, "demo:Feed.a"), record);
+  EXPECT_EQ(varsRecordOf(h.arena, h.agentCell, h.core, "demo:Feed.a"), record);
   EXPECT_EQ(h.rt().weightOf(clause), 0.2);
 
   // A +d.name-bearing target that is neither junction nor clause — a
@@ -559,7 +578,7 @@ TEST(VagentPlasticityTest, ClauseWeightsKeyTheAgentsVarsRecords) {
                                      /*pure=*/true);
   ASSERT_TRUE(h.rt().setWeight(head.head, 0.3).has_value());
   EXPECT_TRUE(
-      varsRecordOf(h.arena, h.agentCell, dims, "frag-head").has_value());
+      varsRecordOf(h.arena, h.agentCell, h.core, "frag-head").has_value());
   EXPECT_EQ(h.rt().weightOf(head.head), 0.3);
 
   // The refusals: a +d.name-less clause resolves no key; a bare cell
@@ -614,15 +633,15 @@ TEST(VagentPlasticityTest, PlanLibraryIsTheSynapticStructure) {
   ASSERT_TRUE(h.rt().setWeight(beta, 0.6).has_value());
   EXPECT_EQ(h.rt().weightOf(alpha), 0.4);
   EXPECT_EQ(h.rt().weightOf(beta), 0.6);
-  EXPECT_TRUE(
-      varsRecordOf(h.arena, h.agentCell, dims, "demo:Feed.alpha").has_value());
+  EXPECT_TRUE(varsRecordOf(h.arena, h.agentCell, h.core, "demo:Feed.alpha")
+                  .has_value());
 
   // Growing a rule is learn_plan — appended at the tail of the bank.
   const auto test =
       mintFragmentHead(h, OpcodeKind::Return, "src:near", true, "Bool");
   const auto body = mintFragmentHead(h, OpcodeKind::Return, "src:go", false);
   const auto learned =
-      h.rt().learnPlan("demo:Feed", "near_water", test.head, body.head);
+      h.rt().learnPlan({"demo", "Feed"}, "near_water", test.head, body.head);
   ASSERT_TRUE(learned.has_value()) << learned.error();
   ASSERT_EQ(h.rt().clausesOf(feed).size(), 3U);
   EXPECT_EQ(h.rt().clausesOf(feed).back(), *learned)
@@ -660,8 +679,9 @@ TEST(VagentPlasticityTest, HebbianGrowthOfARuleRank) {
   const auto grow = [&](std::string_view alias) {
     const auto test =
         mintFragmentHead(h, OpcodeKind::Return, "src:t", true, "Bool");
-    const auto body   = mintFragmentHead(h, OpcodeKind::Return, "src:b", false);
-    const auto clause = h.rt().learnPlan("Feed", alias, test.head, body.head);
+    const auto body = mintFragmentHead(h, OpcodeKind::Return, "src:b", false);
+    const auto clause =
+        h.rt().learnPlan({std::nullopt, "Feed"}, alias, test.head, body.head);
     EXPECT_TRUE(clause.has_value()) << clause.error();
     return clause;
   };
@@ -698,7 +718,7 @@ TEST(VagentPlasticityTest, HebbianGrowthOfARuleRank) {
   const auto clause = h.rt().clausesOf(*goal).front();
   const auto label  = h.rt().labelOf(clause);
   ASSERT_TRUE(label.has_value());
-  const auto record = varsRecordOf(h.arena, h.agentCell, dims, *label);
+  const auto record = varsRecordOf(h.arena, h.agentCell, h.core, *label);
   ASSERT_TRUE(record.has_value());
   const auto value = h.arena.linked(*record, dims.values, Posward);
   ASSERT_TRUE(value.has_value());
@@ -736,8 +756,7 @@ TEST(VagentPlasticityTest, HebbianCycleOverTheSynapseRank) {
 
 TEST(VagentPlasticityTest, ProgramSearchIsCellSearch) {
   PlasticityHarness h;
-  const auto feed  = h.mintSymbol(h.ownModule, "Feed");
-  const auto &dims = h.core.dims();
+  const auto feed = h.mintSymbol(h.ownModule, "Feed");
 
   // The incumbent rule on the bank, weighted — the bar candidates score
   // against.
@@ -769,9 +788,9 @@ TEST(VagentPlasticityTest, ProgramSearchIsCellSearch) {
       << h.rt().verifyClosed(*candidate).detail;
 
   // -- Attempt A: score < incumbent → fail, backtrack drains ----------
-  const auto mark = h.arena.mark();
-  const auto clauseA =
-      h.rt().graftPlan("Feed", "candidate", *candidate, candBody.head);
+  const auto mark    = h.arena.mark();
+  const auto clauseA = h.rt().graftPlan({std::nullopt, "Feed"}, "candidate",
+                                        *candidate, candBody.head);
   ASSERT_TRUE(clauseA.has_value()) << clauseA.error();
   // Mutate acts on the INSTALLED clause cell, not the Code.
   ASSERT_TRUE(h.rt().graftWhere(*clauseA, perturbed.head).has_value());
@@ -787,12 +806,12 @@ TEST(VagentPlasticityTest, ProgramSearchIsCellSearch) {
   EXPECT_EQ(h.rt().clausesOf(feed).size(), 1U)
       << "the rejected candidate's clause is gone, incumbent stands";
   EXPECT_FALSE(
-      varsRecordOf(h.arena, h.agentCell, dims, "candidate").has_value())
+      varsRecordOf(h.arena, h.agentCell, h.core, "candidate").has_value())
       << "the in-mark weight record drained with the branch";
   // Free undo: the install consumption links trailed away — the same
   // candidate and perturbation graft cleanly on the retry.
-  const auto retry =
-      h.rt().graftPlan("Feed", "candidate", *candidate, candBody.head);
+  const auto retry = h.rt().graftPlan({std::nullopt, "Feed"}, "candidate",
+                                      *candidate, candBody.head);
   ASSERT_TRUE(retry.has_value()) << retry.error();
   ASSERT_TRUE(h.rt().graftWhere(*retry, perturbed.head).has_value());
 
@@ -901,6 +920,8 @@ std::vector<std::string_view> filedNames() {
   std::vector<std::string_view> out;
   for (const auto name : kGenesisDimensionNames) out.push_back(name);
   for (const auto name : kMetaDimensionNames) out.push_back(name);
+  for (const auto name : kFragmentRecordDimensionNames) out.push_back(name);
+  out.push_back(zigzag::vortex::scanDimensionName);
   for (const auto name : kAgentDimensionNames) out.push_back(name);
   return out;
 }
@@ -919,6 +940,12 @@ struct Author {
     at             = store.makeScalarCell(at, value);
     const auto ref = store.cellRefOf(at);
     EXPECT_TRUE(ref.has_value()) << "makeScalarCell produced no cell";
+    return ref.value_or(noCell);
+  }
+  CellRef opHandle(std::uint32_t target, MicroversionId &at) {
+    at             = store.makeOpHandle(at, target, "");
+    const auto ref = store.cellRefOf(at);
+    EXPECT_TRUE(ref.has_value()) << "makeOpHandle produced no cell";
     return ref.value_or(noCell);
   }
   void link(CellRef from, DimRef dim, CellRef to, MicroversionId &at) {
@@ -967,9 +994,9 @@ void buildImage(Image &f) {
   a.link(f.sysModule, dimAt(f, "d.stdlib"), f.libModule, f.at);
   a.link(f.libModule, dimAt(f, "d.stdlib"), f.demoModule, f.at);
   f.hostSym = a.cell("boot", f.at);
-  a.link(f.sysModule, dimAt(f, "d.vars"), f.hostSym, f.at);
+  a.link(f.sysModule, dimAt(f, "d.decl"), f.hostSym, f.at);
   f.goalSym = a.cell("Feed", f.at);
-  a.link(f.demoModule, dimAt(f, "d.vars"), f.goalSym, f.at);
+  a.link(f.demoModule, dimAt(f, "d.decl"), f.goalSym, f.at);
 
   f.opA = a.scalar(static_cast<std::int64_t>(OpcodeKind::Nop), f.at);
   f.opB = a.scalar(static_cast<std::int64_t>(OpcodeKind::Return), f.at);
@@ -981,14 +1008,12 @@ void buildImage(Image &f) {
     a.link(head, dimAt(f, "d.name"), a.cell(label, f.at), f.at);
     const auto desc = a.cell("", f.at);
     a.link(head, dimAt(f, "d.values"), desc, f.at);
-    CellRef tail    = desc;
     const auto pure = a.cell("pure", f.at);
     a.link(pure, dimAt(f, "d.values"), a.scalar(1, f.at), f.at);
-    a.link(tail, dimAt(f, "d.vars"), pure, f.at);
-    tail              = pure;
+    a.link(desc, dimAt(f, "d.fragment-pure"), pure, f.at);
     const auto result = a.cell("result", f.at);
     a.link(result, dimAt(f, "d.name"), a.cell("()", f.at), f.at);
-    a.link(tail, dimAt(f, "d.vars"), result, f.at);
+    a.link(desc, dimAt(f, "d.fragment-result"), result, f.at);
     const auto mH = a.scalar(static_cast<std::int64_t>(head), f.at);
     const auto mO = a.scalar(static_cast<std::int64_t>(op), f.at);
     const auto mF = a.scalar(static_cast<std::int64_t>(head), f.at);
@@ -1008,14 +1033,13 @@ void buildImage(Image &f) {
   f.progHeadB = progHead("frag-b", f.opB);
 
   f.imageRecord      = a.cell("image-record", f.at);
-  CellRef imgVars    = f.imageRecord;
   const auto opsRec  = a.cell("ops", f.at);
   const auto opsHead = a.cell("", f.at);
   a.link(opsRec, dimAt(f, "d.values"), opsHead, f.at);
-  a.link(imgVars, dimAt(f, "d.vars"), opsRec, f.at);
+  a.link(f.imageRecord, dimAt(f, "d.image-ops"), opsRec, f.at);
   CellRef tail = opsHead;
   for (const auto op : {f.opA, f.opB}) {
-    const auto m = a.scalar(static_cast<std::int64_t>(op), f.at);
+    const auto m = a.opHandle(op, f.at);
     a.link(tail, dimAt(f, "d.step"), m, f.at);
     tail = m;
   }
@@ -1040,6 +1064,7 @@ Session makeSession(Image &f) {
       f.store.rebuildManifold(f.store.latest()));
   s.ctx       = std::make_unique<WorkerContext>(s.fold.get(), &f.store);
   s.agentCell = s.ctx->arena.makeCell("agent");
+  writeLineageShape(s.ctx->arena, s.ctx->core, s.agentCell);
   auto binds =
       mintMetaBindSet(s.ctx->arena, s.ctx->core, f.programRoot, s.agentCell);
   EXPECT_TRUE(binds.has_value()) << (binds ? "" : binds.error());
@@ -1052,23 +1077,6 @@ Session makeSession(Image &f) {
   return s;
 }
 
-/// Every marked cell the ceremony's sweep enumerates on `head` — the
-/// p16 test's inventory walk, verbatim.
-std::vector<CellRef> markedOnHead(ArenaManifold &arena,
-                                  const MetaBindSet &binds,
-                                  zigzag::vortex::VortexCore &core,
-                                  CellRef head) {
-  std::vector<CellRef> out;
-  for (auto rec = arena.linked(head, binds.dims.refs, Posward);
-       rec && arena.contains(*rec);
-       rec = arena.linked(*rec, core.dims().step, Posward)) {
-    const auto marked = arena.linked(*rec, binds.dims.ref, Posward);
-    if (!marked || arena.linked(*rec, core.dims().name, Posward)) continue;
-    out.push_back(*marked);
-  }
-  return out;
-}
-
 TEST(VagentPlasticityTest, LearnedWeightScheduleSurvivesCheckpointResume) {
   Image f;
   buildImage(f);
@@ -1078,8 +1086,8 @@ TEST(VagentPlasticityTest, LearnedWeightScheduleSurvivesCheckpointResume) {
   auto &a0  = s0.arena();
   auto &co0 = s0.core();
   MetaRuntime meta0(co0, s0.ctx->vm, s0.binds);
-  const auto clause =
-      meta0.learnPlan("Feed", "near_water", f.progHeadA, f.progHeadB);
+  const auto clause = meta0.learnPlan({std::nullopt, "Feed"}, "near_water",
+                                      f.progHeadA, f.progHeadB);
   ASSERT_TRUE(clause.has_value()) << clause.error();
   const auto clauseLabel = meta0.labelOf(*clause);
   ASSERT_TRUE(clauseLabel.has_value());
@@ -1097,36 +1105,18 @@ TEST(VagentPlasticityTest, LearnedWeightScheduleSurvivesCheckpointResume) {
   ASSERT_TRUE(junction.has_value());
   ASSERT_TRUE(meta0.setWeight(*junction, 0.62).has_value());
 
-  // The session's registered heads carry ephemeral positions — prove
-  // this checkpoint exercises the real re-kind, not an empty sweep.
-  auto heads0       = zigzag::rankAfter(a0, s0.agentCell, s0.binds.dims.code);
-  bool sawEphemeral = false;
-  for (const auto head : heads0)
-    for (const auto marked : markedOnHead(a0, s0.binds, co0, head))
-      if (const auto v = a0.asInt64(marked);
-          v && zigzag::isEphemeral(static_cast<CellRef>(*v)))
-        sawEphemeral = true;
-  ASSERT_TRUE(sawEphemeral)
-      << "fixture drift: no ephemeral positions to checkpoint";
-
   // The P16 ceremony with regenesisCycle bound as publish — the p16
-  // test's driver: flag → re-kind → publish inside the window →
-  // restore.
+  // test's driver: flag → publish inside the window.
   std::optional<RegenesisResult> cycle;
-  auto c1 = makeP16Ceremony(
-      a0, co0, s0.binds, [&](void) -> std::expected<void, std::string> {
-        auto c = regenesisCycle(f.store, a0, s0.agentCell, f.imageExtent);
-        if (!c) return std::unexpected(c.error());
-        cycle = std::move(*c);
-        return {};
-      });
-  ASSERT_TRUE(c1->onFlagged()) << "the flag-time re-kind refused";
+  auto c1 = makeP16Ceremony([&](void) -> std::expected<void, std::string> {
+    auto c = regenesisCycle(f.store, a0, s0.agentCell, f.imageExtent);
+    if (!c) return std::unexpected(c.error());
+    cycle = std::move(*c);
+    return {};
+  });
+  ASSERT_TRUE(c1->onFlagged()) << "the flag-time window refused";
   ASSERT_TRUE(c1->onFlaggedTurnEnd().has_value());
   ASSERT_TRUE(cycle.has_value()) << "no publish command ran";
-  for (const auto head : heads0)
-    for (const auto marked : markedOnHead(a0, s0.binds, co0, head))
-      EXPECT_EQ(a0.valueKindOf(marked), xanadu::ValueKind::Int64)
-          << "a marked cell stayed re-kinded past the window";
 
   // -- Resume: genesis over the checkpoint's fold ---------------------
   const GenesisRoots roots{
@@ -1157,7 +1147,8 @@ TEST(VagentPlasticityTest, LearnedWeightScheduleSurvivesCheckpointResume) {
       << "the replayed clause carries the patch label verbatim";
   EXPECT_DOUBLE_EQ(meta1.weightOf(resumed).value_or(0.0), 0.8)
       << "the learned weight resolved post-genesis";
-  const auto record = varsRecordOf(a1, cycle->agentCell, dims1, *clauseLabel);
+  const auto record =
+      varsRecordOf(a1, cycle->agentCell, cycle->context->core, *clauseLabel);
   ASSERT_TRUE(record.has_value());
   const auto recordValue = a1.linked(*record, dims1.values, Posward);
   ASSERT_TRUE(recordValue.has_value());
@@ -1167,8 +1158,10 @@ TEST(VagentPlasticityTest, LearnedWeightScheduleSurvivesCheckpointResume) {
   // strings, own +d.weight scalar.
   const auto juncs = junctions(a1, cycle->agentCell, out1->binds.dims.synapse);
   ASSERT_EQ(juncs.size(), 1U);
-  EXPECT_EQ(junctionField(a1, juncs.front(), dims1, "from"), "demo:Feed");
-  EXPECT_EQ(junctionField(a1, juncs.front(), dims1, "to"), *clauseLabel);
+  EXPECT_EQ(junctionField(a1, juncs.front(), cycle->context->core, "from"),
+            "demo:Feed");
+  EXPECT_EQ(junctionField(a1, juncs.front(), cycle->context->core, "to"),
+            *clauseLabel);
   EXPECT_DOUBLE_EQ(meta1.weightOf(juncs.front()).value_or(0.0), 0.62);
 
   // -- Session 2 on the resumed context: the schedule continues -------
@@ -1178,23 +1171,20 @@ TEST(VagentPlasticityTest, LearnedWeightScheduleSurvivesCheckpointResume) {
   // writes on already-persistent base cells promote": everything the
   // verbs now touch lives in the checkpoint fold.
   ASSERT_TRUE(meta1.setWeight(resumed, 0.95).has_value());
-  const auto clause2 =
-      meta1.learnPlan("Feed", "deep_water", f.progHeadA, f.progHeadB);
+  const auto clause2 = meta1.learnPlan({std::nullopt, "Feed"}, "deep_water",
+                                       f.progHeadA, f.progHeadB);
   ASSERT_TRUE(clause2.has_value()) << clause2.error();
   const auto label2 = meta1.labelOf(*clause2);
   ASSERT_TRUE(label2.has_value() && label2->starts_with("patch:"));
   ASSERT_TRUE(meta1.setWeight(*clause2, 0.3).has_value());
 
   std::optional<RegenesisResult> cycle2;
-  auto c2 = makeP16Ceremony(
-      a1, cycle->context->core, out1->binds,
-      [&](void) -> std::expected<void, std::string> {
-        auto c = regenesisCycle(f.store, a1, cycle->agentCell, f.imageExtent);
-        if (!c) return std::unexpected(c.error());
-        cycle2 = std::move(*c);
-        return {};
-      },
-      out1->installedCopies);
+  auto c2 = makeP16Ceremony([&](void) -> std::expected<void, std::string> {
+    auto c = regenesisCycle(f.store, a1, cycle->agentCell, f.imageExtent);
+    if (!c) return std::unexpected(c.error());
+    cycle2 = std::move(*c);
+    return {};
+  });
   ASSERT_TRUE(c2->onFlagged());
   ASSERT_TRUE(c2->onFlaggedTurnEnd().has_value());
   ASSERT_TRUE(cycle2.has_value());
@@ -1268,7 +1258,8 @@ TEST(VagentPlasticityTest, ActorExecutorRunsTheWorkedExamples) {
     }
   )");
   ASSERT_TRUE(artifacts) << artifacts.error().front().detail;
-  auto image = lowerProgram(artifacts->program, ctx.core, ctx.vm, {},
+  auto image =
+      test::lowerRegistered(artifacts->program, ctx.core, ctx.vm, {},
                             &artifacts->expansion, &artifacts->fragmentInfo);
   ASSERT_TRUE(image) << image.error().front().detail;
 
@@ -1296,9 +1287,8 @@ TEST(VagentPlasticityTest, ActorExecutorRunsTheWorkedExamples) {
   MetaRuntime meta(ctx.core, ctx.vm, *binds);
 
   // The handler's believe landed with the turn's provenance.
-  const auto berry = arena.makeCell("sees");
-  zigzag::expectWritten(arena.link(berry, ctx.core.dims().step, zigzag::Posward,
-                                   arena.makeCell("berry")));
+  const auto berry =
+      ctx.core.vlog().makeTerm("sees", {arena.makeCell("berry")});
   EXPECT_TRUE(meta.believes("sees", berry));
 
   // Selection consumed the bank: scout's where refused, so the outbox
@@ -1315,9 +1305,9 @@ TEST(VagentPlasticityTest, ActorExecutorRunsTheWorkedExamples) {
   ASSERT_TRUE(payloadScalar.has_value());
   // The payload is a scalar ref — outbox records never edge-link the
   // shared program-image term (one inbound edge per -d dim).
-  const auto payload = arena.asInt64(*payloadScalar);
+  const auto payload = referentOf(arena, *payloadScalar);
   ASSERT_TRUE(payload.has_value());
-  EXPECT_EQ(arena.textOf(static_cast<CellRef>(*payload)), "Meal");
+  EXPECT_EQ(arena.textOf(*payload), "Meal");
 
   // The intention retired; the turn left no residual marks.
   const auto intentDim = ctx.core.findOrMintDimension("d.intention");

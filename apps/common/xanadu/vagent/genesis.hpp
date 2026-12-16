@@ -22,7 +22,7 @@
  *  - `(b)` the `ensureDimension` find-or-mint sweep over the dim *name*
  *    surface (filed name → canonical cell, unfiled → one arena mint)
  *    plus P15's opcode re-registration off the recorded instruction
- *    enumeration (`VortexVM::registerProgramImage`), never a value
+ *    enumeration (`registerProgramImage`, below), never a value
  *    scan. Filing onto the kept store's `d.dims` rank is the plumbing's
  *    pre-fold job — by the time this runs the base is already pinned.
  *  - `(c)` the bind set — `mintMetaBindSet` over the bound roots plus
@@ -31,19 +31,24 @@
  *    `learn_plan`/`learn_handler`/`learn_where`/`learn_body`/
  *    `learn_method`, minting no patch records and drawing no `patch:<n>`
  *    serials (each install copy's own `reify:<src>:<serial>` still
- *    draws). `patch:<n>` labels are verbatim *re-mints*, never re-links
- *    of the record's label cell. A patch whose target or heads no
- *    longer resolve drops with a `fault:<label>` `d.vars` record —
- *    the tombstone that keeps a resurrected tail-record from re-running.
+ *    draws). `patch:<n>` is display text, re-minted verbatim on the
+ *    clause and never read back as identity: a carried clause is the cell
+ *    the patch's `d.patch-clause` reference names, a `where`/`body`
+ *    patch's target is its `d.patch-over` patch or `d.patch-target`
+ *    clause cell, a method patch's symbol is its `d.patch-symbol`. A patch
+ *    whose target or heads no longer resolve drops with a tombstone on the
+ *    agent's `d.patch-fault` rank (an unlearn lands on `d.patch-unlearn`);
+ *    each tombstone cell's `+d.ref` names the patch cell, the one identity
+ *    that survives the clause and symbol being re-minted, so a resurrected
+ *    tail-record never re-runs.
  *  - `(e)` `+d.refs` rehydration last: name-records rebind by role
- *    (`call` → module `d.vars` → `+d.values` → op-or-head hop →
- *    `Int64(entryOp)`; `run`/other → the image/d.code label walk →
- *    `Int64(head)`); `+d.name`-bearing `+d.recipe` members write
- *    `Int64(ensureDimension(name))` into the `+d.refFor`-paired slot or
- *    the member itself; ordinary ref-records stay kind-guarded —
- *    `OpHandle` slots take `Int64(*handleTarget)`, `Int64` slots are
- *    emission-fixed and stay verbatim (the P16 checkpoint re-kind that
- *    makes donors arrive handle-kind is phase 6).
+ *    (`call` → module `d.symbols` → `+d.values` → op-or-head hop → a reference
+ *    to the entry op; `run`/other → the image/d.code label walk → a
+ *    reference to the head); `+d.name`-bearing `+d.recipe` members rebind
+ *    their dimension by name into the `+d.refFor`-paired slot (a
+ *    reference) or the member itself (a number, the anchor). No marked
+ *    position survives to rehydrate: every other recipe member and slot is
+ *    a reference cell that promote relocates by what it names.
  *
  * Ordering is the contract: (b) precedes (c) because the bind set's
  * dims resolve through the sweep; (e) follows (d) because name-records
@@ -78,7 +83,7 @@ using zigzag::vortex::VortexVM;
 /// lineage record's `programRef` (≤ `imageExtent`), `agentCell` the
 /// durable-state root whose ranks carry `d.code`/`d.patch`/`d.vars`,
 /// `ownModule` the agent's own module, `imageRecord` the phase-3
-/// `finalizeProgramImage` cell whose `"ops"` record enumerates the
+/// `finalizeProgramImage` cell whose `d.image-ops` record enumerates the
 /// program's instruction positions for (b).
 struct GenesisRoots {
   CellRef programRoot{noCell};
@@ -109,10 +114,9 @@ struct GenesisOutcome {
   std::size_t patchesReplayed{0};
   std::size_t patchesDropped{0};
   std::vector<CellRef> installedCopies;
-  // (e): the three sweep arms.
+  // (e): the two sweep arms.
   std::size_t nameRecordsRebound{0};
   std::size_t dimRecordsRebound{0};
-  std::size_t refRecordsRebound{0};
   /// Fault strings: (d) drops and (e) unwritten slots. A genesis that
   /// replays cleanly leaves this empty; faults here are records of
   /// compaction, never refusals.
@@ -127,6 +131,16 @@ struct GenesisOutcome {
 [[nodiscard]] std::expected<void, std::string>
 verifyLineageBand(const xanadu::Store &lineage, const xanadu::Store &received,
                   std::uint32_t extent);
+
+/// P15's programRef bind-record half: walks @p imageRecord's +d.image-ops
+/// record (fragment.cpp's finalizeProgramImage shape) for its +d.step-chained
+/// rank of reference cells naming the ops in mint order, then registers them
+/// through VortexVM::registerProgramOps. The image format is VAgent's, so the
+/// walk is too; the VM keeps only the generic registration. It reads and
+/// never mints: an arena with no d.image-ops holds no image record.
+[[nodiscard]] std::expected<std::size_t, std::string>
+registerProgramImage(const VortexCore &core, VortexVM &vm,
+                     zigzag::CellRef imageRecord);
 
 /// The full `(a)`–`(e)` ceremony over a fresh context. `arena` must
 /// overlay the fold of `received`'s current head (the plumbing's

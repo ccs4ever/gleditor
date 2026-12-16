@@ -1447,6 +1447,19 @@ private:
   /// otherwise kept up to date -- never runs.
   void indexGenesisCells();
 
+  /// The Xanadoc birth active at operation @p index, whose parent is
+  /// @p parentIdx: its own edited birth when that is a Xanadoc, else the one
+  /// recorded for the parent. Needs editedBirths_[index] and the parent's
+  /// activeXanadocBirths_ entry to be set.
+  [[nodiscard]] std::optional<std::uint32_t>
+  activeXanadocAt(std::uint32_t index, std::uint32_t parentIdx) const;
+
+  /// Whether operation @p contextIdx is @p parentIdx or one of its ancestors.
+  /// O(log depth) from the Chronofilade's depth and lifting tables; the walk
+  /// along parent links answers only where either index has no recorded depth.
+  [[nodiscard]] bool contextOnPath(std::uint32_t contextIdx,
+                                   std::uint32_t parentIdx) const;
+
   /// Ensure pending author annotations and currentVersions_ are sealed as
   /// structure hyperop cells in ops.nodes before saving (§5.4).
   void sealPendingMetadataAsCells() const;
@@ -1485,6 +1498,11 @@ private:
   /// Ephemeral indices for structure birth and container lookups:
   mutable std::vector<std::optional<std::uint32_t>> editedBirths_;
   mutable std::vector<std::optional<std::uint32_t>> containerBirths_;
+  /// For each operation, the nearest Xanadoc birth on its own ancestral path
+  /// (itself included): what activeXanadocOnBranch() answers, kept per
+  /// operation so it is one read instead of a walk to the root. Derived like
+  /// editedBirths_, so a load rebuilds it and nothing is persisted.
+  mutable std::vector<std::optional<std::uint32_t>> activeXanadocBirths_;
 
   void syncCurrentVersionsFromRank(const zigzag::Manifold &manifold);
   void syncAliasesFromRank(const zigzag::Manifold &manifold);

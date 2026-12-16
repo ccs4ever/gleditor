@@ -27,6 +27,7 @@
 #include "common/xanadu/store.hpp"
 #include "common/xanadu/user_permascroll.hpp"
 
+#include "../support/scratch_dir.hpp"
 #include "identity_fixture.hpp"
 
 namespace {
@@ -140,7 +141,7 @@ TEST(UserPermascrollTest, CrossDocumentSelfTransclusion) {
 
 TEST(UserPermascrollTest, IncrementalSealing) {
   const auto tempDir =
-      std::filesystem::temp_directory_path() / "xudu_permascroll_test_seal";
+      test_support::scratchRoot() / "xudu_permascroll_test_seal";
   std::filesystem::remove_all(tempDir);
   std::filesystem::create_directories(tempDir);
 
@@ -180,7 +181,7 @@ TEST(UserPermascrollTest, IncrementalSealing) {
 
 class PersistentPermascrollTest : public testing::Test {
 protected:
-  std::filesystem::path root = std::filesystem::temp_directory_path() /
+  std::filesystem::path root = test_support::scratchRoot() /
                                ("xudu-permascroll-restart-" +
                                 xanadu::createMutableKeys().publicKey.hex());
   ~PersistentPermascrollTest() override { std::filesystem::remove_all(root); }
@@ -517,8 +518,7 @@ TEST(UserPermascrollTest, MainDeviceIdIsProtectedAndBlockedInConfig) {
 }
 
 TEST(UserPermascrollTest, DeviceActivePrimediaPathHierarchy) {
-  const auto tempDir =
-      std::filesystem::temp_directory_path() / "xudu_dev_path_test";
+  const auto tempDir = test_support::scratchRoot() / "xudu_dev_path_test";
   std::error_code ec;
   std::filesystem::remove_all(tempDir, ec);
   std::filesystem::create_directories(tempDir, ec);
@@ -551,7 +551,7 @@ TEST(UserPermascrollTest, DeviceActivePrimediaPathHierarchy) {
 
 TEST(UserPermascrollTest, IngestSubscrollWritesBytesAndCreatesHierarchy) {
   const auto tempDir =
-      std::filesystem::temp_directory_path() / "xudu_ingest_subscroll_test";
+      test_support::scratchRoot() / "xudu_ingest_subscroll_test";
   std::error_code ec;
   std::filesystem::remove_all(tempDir, ec);
   std::filesystem::create_directories(tempDir, ec);
@@ -595,7 +595,7 @@ TEST(UserPermascrollTest, IngestSubscrollWritesBytesAndCreatesHierarchy) {
 TEST(UserPermascrollTest,
      RegisterSubscrollCopiesExistingPrimediaAndCreatesHierarchy) {
   const auto tempDir =
-      std::filesystem::temp_directory_path() / "xudu_register_subscroll_test";
+      test_support::scratchRoot() / "xudu_register_subscroll_test";
   std::error_code ec;
   std::filesystem::remove_all(tempDir, ec);
   std::filesystem::create_directories(tempDir / "external", ec);

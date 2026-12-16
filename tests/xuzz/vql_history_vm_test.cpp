@@ -7,6 +7,7 @@
 #include <gmock/gmock.h>
 #include <gtest/gtest.h>
 
+#include "../support/scratch_dir.hpp"
 #include "common/xanadu/multi_store.hpp"
 #include "common/xanadu/vql/compiler.hpp"
 #include "common/xanadu/vql/parser.hpp"
@@ -23,7 +24,7 @@ using zigzag::DimVector;
 
 struct PinnedStore {
   std::filesystem::path path =
-      std::filesystem::temp_directory_path() /
+      test_support::scratchRoot() /
       ("vql_history_vm_" + UserPermascroll::generateUniqueDeviceId());
   UserPermascroll::Config config = [] {
     UserPermascroll::Config cfg;
@@ -36,8 +37,11 @@ struct PinnedStore {
   MicroversionId genesis;
   MicroversionId cellVersion;
   MicroversionId linkedVersion;
+  MicroversionId removedVersion;
 
-  PinnedStore() {
+  /// @p unlink breaks the link after the linked version and opens the store at
+  /// that later state, so the live fold and the pinned one disagree.
+  explicit PinnedStore(const bool unlink = false) {
     config.storageDir = path / "permascroll";
     scroll            = std::make_shared<UserPermascroll>(config);
     store             = std::make_shared<Store>(scroll);
@@ -47,7 +51,12 @@ struct PinnedStore {
     const auto cell   = store->cellRefOf(cellVersion);
     linkedVersion     = store->setLink(cellVersion, store->homeCell().value(),
                                        dim.dim, DimVector::POS, cell.value());
-    coordinator.addStore("pin", "primary", store, linkedVersion);
+    removedVersion    = linkedVersion;
+    if (unlink) {
+      removedVersion = store->setLink(linkedVersion, store->homeCell().value(),
+                                      dim.dim, DimVector::POS, std::nullopt);
+    }
+    coordinator.addStore("pin", "primary", store, removedVersion);
   }
 
   ~PinnedStore() {
@@ -109,6 +118,35 @@ TEST(VQLHistoryVmTest, PinOnAPathStepSucceedsThroughVM) {
       "##/d.pin-test@(" + fixture.linkedVersion.str() + ")");
   ASSERT_EQ(results.size(), 1U);
   EXPECT_EQ(fixture.coordinator.arena().textOf(results.front()), "born");
+}
+
+// A step pin asks "reachable at that version": the walk happens in the pinned
+// fold, so a link born later is invisible and a link removed since is found.
+TEST(VQLHistoryVmTest, StepPinDoesNotSeeALinkBornAfterThePinnedVersion) {
+  PinnedStore fixture;
+  EXPECT_TRUE(fixture.engine
+                  .execute("##/d.pin-test@(" + fixture.cellVersion.str() + ")")
+                  .empty());
+}
+
+TEST(VQLHistoryVmTest, StepPinAtGenesisFindsNothing) {
+  PinnedStore fixture;
+  EXPECT_TRUE(
+      fixture.engine.execute("##/d.pin-test@(" + fixture.genesis.str() + ")")
+          .empty());
+}
+
+TEST(VQLHistoryVmTest, StepPinFindsALinkTheLiveStoreNoLongerHas) {
+  PinnedStore fixture(true);
+  EXPECT_TRUE(fixture.engine.execute("##/d.pin-test").empty());
+  const auto pinned = fixture.engine.execute("##/d.pin-test@(" +
+                                             fixture.linkedVersion.str() + ")");
+  ASSERT_EQ(pinned.size(), 1U);
+  EXPECT_EQ(fixture.coordinator.arena().textOf(pinned.front()), "born");
+  EXPECT_TRUE(
+      fixture.engine
+          .execute("##/d.pin-test@(" + fixture.removedVersion.str() + ")")
+          .empty());
 }
 
 TEST(VQLHistoryVmTest, PinWithoutStoreRefusesInsteadOfAnsweringEmpty) {
@@ -173,6 +211,36 @@ TEST(VQLHistoryVmTest, FailedCompileAfterAPinLeavesNoSpaceBehind) {
             1U);
 }
 
+// The step-pin path folds as it compiles, so a refusal that comes after its
+// first fold must give that space back too.
+TEST(VQLHistoryVmTest, FailedCompileAfterAStepPinLeavesNoSpaceBehind) {
+  PinnedStore fixture;
+  const auto attached = fixture.coordinator.arena().spaceCount();
+  EXPECT_THROW(fixture.engine.execute("##/d.pin-test@(" +
+                                      fixture.linkedVersion.str() +
+                                      ")/d.pin-test@($unbound)"),
+               std::runtime_error);
+  EXPECT_EQ(fixture.coordinator.arena().spaceCount(), attached);
+  EXPECT_EQ(fixture.engine
+                .execute("##/d.pin-test@(" + fixture.linkedVersion.str() + ")")
+                .size(),
+            1U);
+}
+
+TEST(VQLHistoryVmTest,
+     ReusedSpaceIdAfterAFailedStepPinDoesNotAliasAnotherFold) {
+  PinnedStore fixture;
+  const auto earlier = "##/d.pin-test@(" + fixture.cellVersion.str() + ")";
+  const auto later   = "##/d.pin-test@(" + fixture.linkedVersion.str() + ")";
+  EXPECT_THROW(fixture.engine.execute("##/d.pin-test@(" +
+                                      fixture.cellVersion.str() +
+                                      ")/d.pin-test@($unbound)"),
+               std::runtime_error);
+  EXPECT_EQ(fixture.engine.execute(later).size(), 1U);
+  EXPECT_TRUE(fixture.engine.execute(earlier).empty());
+  EXPECT_EQ(fixture.engine.execute(later).size(), 1U);
+}
+
 TEST(VQLHistoryVmTest,
      ReusedSpaceIdAfterAFailedCompileDoesNotAliasAnotherFold) {
   PinnedStore fixture;
@@ -204,13 +272,11 @@ TEST(VQLHistoryVmTest, InterpreterPinCacheDropsAnIdAReleaseFreed) {
                            : std::vector<zigzag::CellRef>{};
   };
   auto &arena = fixture.coordinator.arena();
-  // Rolled back, as a failed compile's transaction would: the cache entry the
-  // pin made names a space that is gone.
-  const auto mark = arena.mark();
-  (void)pinned(fixture.cellVersion);
+  // A query run releases its program's cells, pinned history spaces included,
+  // so the cache entry the pin made names a space that is already gone.
   const auto attached = arena.spaceCount();
-  EXPECT_TRUE(arena.release(mark));
-  ASSERT_LT(arena.spaceCount(), attached);
+  (void)pinned(fixture.cellVersion);
+  ASSERT_EQ(arena.spaceCount(), attached);
   // The freed id is reused by the other fold ...
   EXPECT_EQ(pinned(fixture.linkedVersion).size(), 1U);
   // ... and the first fold, asked again, is folded afresh rather than

@@ -35,8 +35,8 @@
 #include <utility>
 #include <vector>
 
-#include "common/xanadu/microversion.hpp"
-#include "common/xanadu/vortex/stdlib_image_format.hpp"
+#include "common/xanadu/vortex/module_promotion.hpp"
+#include "common/xanadu/vortex/runtime_limits.hpp"
 #include "common/xanadu/vortex/vortex_core.hpp"
 #include "common/xanadu/vortex/vortex_vm.hpp"
 #include "common/xanadu/zigzag/presentation_surface.hpp"
@@ -52,16 +52,43 @@ namespace zigzag::vortex {
 
 /// VM cycles one logic solve may spend when no session supplies the
 /// `vortex.logic_max_cycles` setting. system_docs seeds the setting with the
-/// same number (vortex_host.cpp asserts they agree); the 100000 the VM runs
+/// same number (ui/vortex_host.cpp asserts they agree); the 100000 the VM runs
 /// with by default is too small for a recursive search over a few thousand
 /// facts.
 inline constexpr std::size_t kDefaultLogicCycleBudget = 10'000'000;
 
+/// std:goal's string-scanning cursor rank off home: a cursor's content is
+/// &pos and its +d.grab &subject. The stdlib mints it, not core genesis,
+/// because no VM opcode reads it.
+inline constexpr std::string_view scanDimensionName = "d.scan";
+
 class VortexWorkerPool;
-struct StdlibImage;
 namespace logic {
 struct CompileContext;
 }
+namespace abi {
+class ModuleInstaller;
+}
+
+/// One module of an installer generation: its path and the ModuleId its
+/// cells hash to (vortex-module-abi.md §7.10), as 64 lowercase hex. The
+/// installer writes the id as a constant; a test recomputes it on a context
+/// that has run nothing and prints the value to put here when the module's
+/// code changes.
+struct InstallerModuleRow {
+  std::string_view path;
+  std::string_view id;
+};
+
+/// The version label every installer module carries: presentation only,
+/// never identity (§6.1).
+inline constexpr std::string_view kInstallerVersion = "installer/1";
+
+/// Why VortexStdLib::runHostRoutine gave no results.
+enum class HostRoutineRefusal : std::uint8_t {
+  NotAHostRoutine, ///< the cell is no native routine's entry
+  NoResult,        ///< the routine ran and produced nothing
+};
 
 struct LogicSolution {
   std::vector<std::pair<CellRef, CellRef>> bindings;
@@ -77,43 +104,143 @@ struct GridResult {
   std::size_t cols{};
 };
 
+/// Why a library could not be imported. Typed rather than a bare false so the
+/// caller can say which reference was the trouble; holder and target are cell
+/// or operation numbers of the exporting store, for the message only.
+struct LibraryImportRefusal {
+  enum class Reason : std::uint8_t {
+    NoModule,          ///< The store holds no module cell.
+    UnmappedReference, ///< A reference names something the import does not
+                       ///< carry.
+    Malformed, ///< The store has no d.dims rank, or a link runs along a cell
+               ///< that is not on it.
+  };
+  Reason reason{Reason::NoModule};
+  std::string message;
+  std::optional<CellRef> holder;
+  std::optional<CellRef> target;
+};
+
+/// The routines runHostRoutine runs natively instead of through their
+/// bindings. The routine's identity is its cell, registered when the cell is
+/// minted (the shape of VortexVM::opcodeMap_); the name below is the label
+/// written on the cell for display and for people who read the arena, never
+/// read back.
+enum class RoutineKind : std::uint8_t {
+  ArrayIota,
+  ArrayTally,
+  ArrayTake,
+  ArrayDrop,
+  ArrayReverse,
+  ZzStep,
+  ZzInsert,
+  ZzUnlink,
+  ZzLink,
+  ZzDelete,
+  ZzCloneChain,
+  ZzDuplicate,
+  NavHopHead,
+  NavHopTail,
+  NavJumpHome,
+  GcSweep,
+  GoalBang,
+  GoalEvery,
+  GoalIf,
+  GoalWhile,
+  GoalUntil,
+  /// A host's routines (std:ui, std:bridge, installed by VortexHost): the
+  /// host owns the effect, so running the routine only acknowledges. Each
+  /// carries its own label.
+  Acknowledge,
+};
+
+/// The one table of routine kinds and their labels. Acknowledge has none: its
+/// label is the caller's.
+struct RoutineRow {
+  RoutineKind kind;
+  std::string_view label;
+};
+inline constexpr std::array<RoutineRow, 21> kRoutineTable{{
+    {RoutineKind::ArrayIota, "#ARRAY_IOTA"},
+    {RoutineKind::ArrayTally, "#ARRAY_TALLY"},
+    {RoutineKind::ArrayTake, "#ARRAY_TAKE"},
+    {RoutineKind::ArrayDrop, "#ARRAY_DROP"},
+    {RoutineKind::ArrayReverse, "#ARRAY_REVERSE"},
+    {RoutineKind::ZzStep, "#ZZ_STEP"},
+    {RoutineKind::ZzInsert, "#ZZ_INSERT"},
+    {RoutineKind::ZzUnlink, "#ZZ_UNLINK"},
+    {RoutineKind::ZzLink, "#ZZ_LINK"},
+    {RoutineKind::ZzDelete, "#ZZ_DELETE"},
+    {RoutineKind::ZzCloneChain, "#ZZ_CLONE_CHAIN"},
+    {RoutineKind::ZzDuplicate, "#ZZ_DUPLICATE"},
+    {RoutineKind::NavHopHead, "#NAV_HOP_HEAD"},
+    {RoutineKind::NavHopTail, "#NAV_HOP_TAIL"},
+    {RoutineKind::NavJumpHome, "#NAV_JUMP_HOME"},
+    {RoutineKind::GcSweep, "#GC_SWEEP"},
+    {RoutineKind::GoalBang, "#GOAL_BANG"},
+    {RoutineKind::GoalEvery, "#GOAL_EVERY"},
+    {RoutineKind::GoalIf, "#GOAL_IF"},
+    {RoutineKind::GoalWhile, "#GOAL_WHILE"},
+    {RoutineKind::GoalUntil, "#GOAL_UNTIL"},
+}};
+
+/// The label a routine kind's cell is minted with; empty for Acknowledge.
+[[nodiscard]] constexpr std::string_view
+routineLabel(const RoutineKind kind) noexcept {
+  for (const auto &row : kRoutineTable)
+    if (row.kind == kind) return row.label;
+  return {};
+}
+
 class VortexStdLib {
 public:
-  enum class Bootstrap : std::uint8_t { Automatic, Manual };
-
-  VortexStdLib(VortexCore &core, VortexVM &vm,
-               Bootstrap bootstrapMode = Bootstrap::Automatic);
+  VortexStdLib(VortexCore &core, VortexVM &vm);
 
   // -- System Bootstrap -------------------------------------------------------
-  /// Weaves the canonical standard modules along +d.stdlib off home.
+  /// Installs the core modules (installerCatalog()) on the core's d.stdlib
+  /// rank through the installer. The constructor calls it; a second call
+  /// finds every module by path and id and builds nothing (PR-11).
   void bootstrap();
 
-  /// The deterministic order used by bootstrap and future module generators.
-  [[nodiscard]] static std::span<const std::string_view>
-  canonicalModuleOrder() noexcept;
-  /// Start an image-construction session and create its sole ops rank head.
-  [[nodiscard]] std::expected<VortexStdLib *, std::string> beginImageOps();
-  /// Build one canonical module by name, refusing unknown or repeated names.
-  [[nodiscard]] std::expected<CellRef, std::string>
-  buildModule(std::string_view moduleName);
-  /// Finish the private image manifest and the single ops enumeration.
-  [[nodiscard]] std::expected<VortexStdLib *, std::string> endImageManifest();
-  /// Rebuild this instance's bindings and goal refs from existing image data.
-  [[nodiscard]] std::expected<VortexStdLib *, std::string> rebindInstance();
-  /// Grafts a validated stdlib image into this arena inside one mark, then
-  /// rebinds this instance. The arena is left untouched on refusal.
-  [[nodiscard]] std::expected<VortexStdLib *, std::string>
-  graftImage(const StdlibImage &image);
+  /// The core modules the constructor installs, in rank order.
+  [[nodiscard]] static std::span<const InstallerModuleRow> installerCatalog();
 
-  // -- Spatial Symbol Resolution (import) -------------------------------------
-  /// Resolves "std:<module>/<symbol>" to its entry opcode or "std:<module>" to
-  /// module cell.
-  /// The cell @p path names -- a module ("std:list") or the entry op of one of
-  /// its symbols ("std:list/map") -- or nullopt.
-  [[nodiscard]] std::optional<CellRef> resolve(std::string_view path) const;
+  [[nodiscard]] VortexCore &core() const noexcept { return core_; }
+  [[nodiscard]] VortexVM &vm() const noexcept { return vm_; }
 
-  /// Checks whether a module or symbol path exists in the manifold.
-  [[nodiscard]] bool has(std::string_view path) const;
+  // -- The installer seam (module ABI §7.10) ----------------------------------
+  /// Mints an Acknowledge routine's cell under @p label and registers it: a
+  /// host routine whose effect the host owns, so running it only
+  /// acknowledges. For a host's installer (std:ui, std:bridge, ...).
+  CellRef mintAcknowledgement(std::string_view label);
+  /// Registers @p entry as a wing routine whose actuals are written to
+  /// @p inputs and whose results are read from @p outputs.
+  VortexStdLib *registerWingRoutine(CellRef entry, std::vector<CellRef> inputs,
+                                    std::vector<CellRef> outputs) {
+    routineBindings_[entry] = {.inputParams  = std::move(inputs),
+                               .outputParams = std::move(outputs)};
+    return this;
+  }
+  /// Registers the routine this library minted at @p own on @p mirror, a
+  /// cell of the same shape (an installer generation a base already
+  /// carries): its native kind, and its wing parameters mapped through a
+  /// lockstep walk of the two routines. False when the shapes differ.
+  bool mirrorRoutine(CellRef own, CellRef mirror);
+  /// Records @p module as one the installer wrote on this core.
+  VortexStdLib *noteInstallerModule(const CellRef module) {
+    installerModules_.insert(module);
+    return this;
+  }
+  [[nodiscard]] bool isInstallerModule(const CellRef module) const {
+    return installerModules_.contains(module);
+  }
+  /// Records that an installer routine ran in place, writing its wing cells,
+  /// so the installer generation's ids can no longer be recomputed here.
+  VortexStdLib *noteRanInPlace() noexcept {
+    ranInPlace_ = true;
+    return this;
+  }
+  [[nodiscard]] bool ranRoutineInPlace() const noexcept { return ranInPlace_; }
 
   /// Lists all registered module paths (e.g., "std:math", "std:string", ...).
   [[nodiscard]] std::vector<std::string> modules() const;
@@ -122,17 +249,29 @@ public:
   [[nodiscard]] std::vector<std::string>
   symbolsInModule(std::string_view modulePath) const;
 
-  // -- Function Invocation Helpers --------------------------------------------
-  /// Calls a standard library routine by path with arguments.
-  std::vector<CellValue> call(std::string_view path,
-                              const std::vector<CellValue> &args);
+  // -- Host routines ----------------------------------------------------------
+  /// Runs the native routine @p entry, the entry of a HostRoutine export
+  /// (§6.6), over @p args: its results, NotAHostRoutine for a cell that is
+  /// no native routine, NoResult when it produced nothing (a failed goal, an
+  /// absent operand). Context::invoke is the caller: a host or a test calls
+  /// a routine through a module Context, which owns budgets and faults.
+  /// Throws ReentrancyRefused (FaultKind::Reentrancy through faultOf) while
+  /// the VM is executing a step.
+  [[nodiscard]] std::expected<std::vector<CellValue>, HostRoutineRefusal>
+  runHostRoutine(CellRef entry, std::span<const CellValue> args);
 
-  /// Calls an opcode or subroutine with arguments.
+  /// Services a `#`-labelled host operation the vagent compiler emits inline
+  /// (maps, ranks, ranges, hypertime, zigzag cell access, env, io), a native
+  /// routine, or a wing routine, over @p args: its results, empty when it
+  /// produced none. The VM's host-op handler is the caller (host_ops.cpp).
   std::vector<CellValue> call(CellRef fnOp, const std::vector<CellValue> &args);
 
   // -- Module 1: std:memoize --------------------------------------------------
-  CellRef memoize(CellRef op, std::string_view cacheKey,
-                  std::size_t capacity = 100);
+  /// Opt @p op into memoization under @p cacheKey and answer its memo pin.
+  /// An opcode whose row is not memoizable is refused by name before any pin
+  /// is minted or arena state changes.
+  [[nodiscard]] std::expected<CellRef, std::string>
+  memoize(CellRef op, std::string_view cacheKey, std::size_t capacity = 100);
   bool flushMemo(std::string_view cacheKey);
   bool retireMemo(std::string_view cacheKey);
   [[nodiscard]] std::size_t memoEntryCount(std::string_view cacheKey) const;
@@ -156,20 +295,15 @@ public:
   std::optional<CellRef>
   map(CellRef head, DimRef inDim, DimRef outDim,
       gleditor::cpp26::function_ref<CellValue(const CellValue &)> fn);
-  std::optional<CellRef> map(CellRef head, DimRef inDim, DimRef outDim,
-                             CellRef fnOp);
 
   std::optional<CellRef>
   filter(CellRef head, DimRef inDim, DimRef outDim,
          gleditor::cpp26::function_ref<bool(const CellValue &)> pred);
-  std::optional<CellRef> filter(CellRef head, DimRef inDim, DimRef outDim,
-                                CellRef predOp);
 
   CellValue fold(CellRef head, DimRef inDim, CellValue initial,
                  gleditor::cpp26::function_ref<CellValue(const CellValue &,
                                                          const CellValue &)>
                      fn);
-  CellValue fold(CellRef head, DimRef inDim, CellValue initial, CellRef fnOp);
 
   std::optional<CellRef> zip(CellRef headA, CellRef headB, DimRef dimA,
                              DimRef dimB, DimRef outDim);
@@ -317,6 +451,53 @@ public:
   }
   [[nodiscard]] std::size_t logicCycleBudget() const noexcept {
     return logicMaxCycles_;
+  }
+  /// Condition re-entries one std:goal `while` or `until` loop may make
+  /// (`vortex.goal.max_iterations`).
+  VortexStdLib *setGoalIterationBound(std::uint64_t maxIterations) noexcept {
+    goalMaxIterations_ = maxIterations;
+    return this;
+  }
+  [[nodiscard]] std::uint64_t goalIterationBound() const noexcept {
+    return goalMaxIterations_;
+  }
+  /// Cells one module's closure walk, and so its promotion, may copy when a
+  /// module is exported (`vortex.module.max_closure_cells`).
+  VortexStdLib *setModuleClosureBound(std::uint32_t maxCells) noexcept {
+    moduleMaxClosureCells_ = maxCells;
+    return this;
+  }
+  [[nodiscard]] std::uint32_t moduleClosureBound() const noexcept {
+    return moduleMaxClosureCells_;
+  }
+  /// The native routine a cell is, if it was minted as one. Only
+  /// registration makes a cell a routine: a cell whose label merely spells a
+  /// routine's name is not.
+  [[nodiscard]] std::optional<RoutineKind> routineOf(CellRef cell) const {
+    const auto found = routineKinds_.find(cell);
+    if (found == routineKinds_.end()) return std::nullopt;
+    return found->second;
+  }
+  /// The input and output parameter cells of the wing routine @p entry, as
+  /// registration recorded them: the execution cache a WingRoutine call
+  /// writes its actuals to and reads its results from (§13.1). Absent for a
+  /// cell that was not registered with parameters.
+  struct WingParameters {
+    std::span<const CellRef> inputs;
+    std::span<const CellRef> outputs;
+  };
+  [[nodiscard]] std::optional<WingParameters>
+  wingParameters(const CellRef entry) const {
+    const auto found = routineBindings_.find(entry);
+    if (found == routineBindings_.end()) return std::nullopt;
+    return WingParameters{.inputs  = found->second.inputParams,
+                          .outputs = found->second.outputParams};
+  }
+  /// Arena cells that existed when construction finished: the dimensions, the
+  /// std modules and the seeded clauses. The relations over cells never
+  /// enumerate below this, since those are the engine's own machinery.
+  [[nodiscard]] std::size_t bootstrapCellCount() const noexcept {
+    return bootstrapCells_;
   }
   /// A compile context over this library's core, VM and bound store, for the
   /// logic lowering (logic_compile.hpp).
@@ -484,7 +665,7 @@ public:
   // -- Module 11: std:gc ------------------------------------------------------
   std::size_t gcSweep();
 
-  // -- Module 12: std:ui ------------------------------------------------------
+  // -- View-axis helpers (the std:ui module is the host's, common/ui) --------
   static void swapAxes(ViewAxisBinding &axes);
   static void cycleDims(ViewAxisBinding &axes, bool forward = true);
   static void applyBundle(ViewAxisBinding &axes, DimensionBundle bundle);
@@ -496,7 +677,7 @@ public:
   std::optional<CellRef> hopTail(CellRef cursor, DimRef dim);
   [[nodiscard]] CellRef jumpHome() const noexcept;
 
-  // -- Module 14: std:bridge --------------------------------------------------
+  // -- Bridge helpers (the std:bridge module is the host's, common/ui) -------
   /// Returns primary document text from the store as an ephemeral cell.
   CellRef bridgeDocText(const xanadu::Store &store);
   /// Returns primary version string of the store as an ephemeral cell.
@@ -569,9 +750,9 @@ public:
   goalResults(CellRef entryOp, std::optional<CellRef> outCell, CellRef haltOp);
 
   /// The operand cells bound for routine @p entryOp: the argument cells
-  /// call() writes, in contract order. Empty for an unregistered op.
+  /// Context::invoke writes, in contract order. Empty for an unregistered op.
   [[nodiscard]] std::span<const CellRef> routineInputs(CellRef entryOp) const;
-  /// Its result cells (what call() and goal drivers read back).
+  /// Its result cells (what Context::invoke and goal drivers read back).
   [[nodiscard]] std::span<const CellRef> routineOutputs(CellRef entryOp) const;
 
   // -- d.scan: the &subject/&pos scanning environment (spec section 6.1) ------
@@ -608,18 +789,30 @@ public:
   std::optional<std::string> goalSubjectText();
 
   // -- Sovereign Store Library Packaging (Zero YAML) --------------------------
-  bool exportModuleToStore(std::string_view modulePath,
-                           xanadu::Store &destStore) const;
-  [[nodiscard]] std::expected<xanadu::MicroversionId, std::string>
-  exportImageToStore(xanadu::Store &destStore,
-                     std::int64_t contentVersion = kStdlibContentVersion) const;
-  bool exportStandardLibraryToStore(xanadu::Store &destStore) const;
-  std::optional<CellRef> importModuleFromStore(const xanadu::Store &srcStore);
+  /// Exports one module with abi::exportModule, bounded by
+  /// moduleClosureBound(), building an installer module's definition table
+  /// and op enumeration first (module ABI §6.9, §7.10). @p sealedAs names the
+  /// scroll the store is published under, for the origin row.
+  [[nodiscard]] abi::Result<abi::ExportedModule>
+  exportModuleToStore(std::string_view modulePath, xanadu::Store &destStore,
+                      const xanadu::Scroll *sealedAs = nullptr);
+  /// Exports every module on the d.stdlib rank, one bounded promote and one
+  /// publication link each, in rank order.
+  [[nodiscard]] abi::Result<std::vector<abi::ExportedModule>>
+  exportStandardLibraryToStore(xanadu::Store &destStore);
+  /// Imports the modules of @p srcStore and what they reach through
+  /// importCells, and answers the module cells in the store's rank order.
+  /// Publishes nothing: the caller links each module onto the d.stdlib rank
+  /// (abi::publishModule). Refused, by name, when a reference names something
+  /// that is not part of that set.
+  [[nodiscard]] std::expected<std::vector<CellRef>, LibraryImportRefusal>
+  importModuleFromStore(const xanadu::Store &srcStore);
 
 private:
-  /// Policy-driven ensure: image graft when the resolved source allows it,
-  /// C++ bootstrap otherwise. Runs once per instance.
-  void ensureStdlib();
+  /// The body of runHostRoutine: what @p routine answers for @p args, empty
+  /// when it produced nothing.
+  [[nodiscard]] std::vector<CellValue>
+  dispatchRoutine(RoutineKind routine, std::span<const CellValue> args);
   /// The texts of the cells on @p from's rank along @p dim, after @p from.
   [[nodiscard]] std::vector<std::string> namesAfter(CellRef from,
                                                     DimRef dim) const;
@@ -635,106 +828,59 @@ private:
                                                 std::size_t c, DimRef dRow,
                                                 DimRef dCol) const;
 
+  /// Adds @p entry as export @p name of @p mod; a refusal is a defect of
+  /// the installer's own tables, so it throws.
+  static void exportTo(abi::ModuleInstaller &mod, std::string_view name,
+                       CellRef entry);
+
+  void buildMathModule(abi::ModuleInstaller &mod);
+  void buildStringModule(abi::ModuleInstaller &mod);
+  void buildContractModule(abi::ModuleInstaller &mod);
+  void buildPipelineModule(abi::ModuleInstaller &mod);
+  void buildMemoizeModule(abi::ModuleInstaller &mod);
+  void buildFunctionalModule(abi::ModuleInstaller &mod);
+  void buildCollectionsModule(abi::ModuleInstaller &mod);
+  void buildLogicModule(abi::ModuleInstaller &mod);
+  void buildGoalModule(abi::ModuleInstaller &mod);
+  void buildArrayModule(abi::ModuleInstaller &mod);
+  void buildZigzagModule(abi::ModuleInstaller &mod);
+  void buildGCModule(abi::ModuleInstaller &mod);
+  void buildNavModule(abi::ModuleInstaller &mod);
+  void buildShapeModule(abi::ModuleInstaller &mod);
+
+  VortexCore &core_;
+  VortexVM &vm_;
+  DimRef scanDim_;
+  /// std:map's binary-tree branch dims, minted beside d.scan.
+  DimRef mapLeftDim_;
+  DimRef mapRightDim_;
+  std::optional<DimRef> mapHeightDim_;
+
   // -- std:map AVL balancing (Track 1C) ---------------------------------------
-  /// The dim map nodes record subtree heights on; resolved on demand so folds
-  /// of pre-AVL stores gain "d.height" without a genesis rewrite.
+  /// The dim map nodes record subtree heights on, minted on first use.
   [[nodiscard]] DimRef mapHeightDim();
   /// @p node's recorded +d.height payload, or nullopt when absent/corrupt.
   [[nodiscard]] std::optional<std::int64_t> mapStoredHeight(CellRef node) const;
-  /// @p node's subtree height, deriving and caching it on first touch so a
-  /// pre-AVL map pays one walk per untouched subtree, not one per lookup.
+  /// @p node's subtree height, deriving and caching it on first touch.
   [[nodiscard]] std::int64_t mapNodeHeight(CellRef node);
   /// Rewrite @p node's +d.height payload in place.
   void mapSetNodeHeight(CellRef node, std::int64_t height);
   /// Refresh @p node's +d.height from its children's recorded heights.
   void mapUpdateHeight(CellRef node);
-  /// @p node's child on d.left (left=true) or d.right (POSward step).
+  /// @p node's child on d.left (left=true) or d.right.
   [[nodiscard]] std::optional<CellRef> mapChild(CellRef node, bool left) const;
-  /// Left/right rotation of the subtree rooted at @p x. @p parent/@p parentDim
-  /// name the edge @p x hangs from — @p parent == noCell means the map root's
-  /// +d.grab — and the rotated-in child takes it. @p mapRoot is only read for
-  /// that grab reattach. Heights of touched nodes refresh inside; d.step
-  /// needs nothing because AVL preserves in-order.
-  /// @return the subtree's new root.
+  /// Rotations of the subtree rooted at @p x; @return its new root.
   CellRef mapRotateLeft(CellRef mapRoot, CellRef x, CellRef parent,
                         DimRef parentDim);
   CellRef mapRotateRight(CellRef mapRoot, CellRef x, CellRef parent,
                          DimRef parentDim);
-
-  CellRef getOrCreateModule(std::string_view modulePath);
-  void exportSymbol(CellRef moduleCell, std::string_view symbolName,
-                    CellRef entryOp);
-
-  void buildMathModule(CellRef mod);
-  void buildStringModule(CellRef mod);
-  void buildContractModule(CellRef mod);
-  void buildPipelineModule(CellRef mod);
-  void buildMemoizeModule(CellRef mod);
-  void buildFunctionalModule(CellRef mod);
-  void buildCollectionsModule(CellRef mod);
-  void buildLogicModule(CellRef mod);
-  void buildGoalModule(CellRef mod);
-  void buildArrayModule(CellRef mod);
-  void buildZigzagModule(CellRef mod);
-  void buildGCModule(CellRef mod);
-  void buildUiModule(CellRef mod);
-  void buildNavModule(CellRef mod);
-  void buildBridgeModule(CellRef mod);
-  void buildXuzzModule(CellRef mod);
-  void buildXuduModule(CellRef mod);
-  void buildEnvModule(CellRef mod);
-  void buildIoModule(CellRef mod);
-  void buildMapModule(CellRef mod);
-  void buildHypertimeModule(CellRef mod);
-  struct ModuleBuilder {
-    std::string_view name;
-    void (VortexStdLib::*build)(CellRef);
-  };
-  inline static constexpr std::array moduleBuilders_{
-      ModuleBuilder{"std:math", &VortexStdLib::buildMathModule},
-      ModuleBuilder{"std:string", &VortexStdLib::buildStringModule},
-      ModuleBuilder{"std:contract", &VortexStdLib::buildContractModule},
-      ModuleBuilder{"std:pipeline", &VortexStdLib::buildPipelineModule},
-      ModuleBuilder{"std:memoize", &VortexStdLib::buildMemoizeModule},
-      ModuleBuilder{"std:functional", &VortexStdLib::buildFunctionalModule},
-      ModuleBuilder{"std:collections", &VortexStdLib::buildCollectionsModule},
-      ModuleBuilder{"std:logic", &VortexStdLib::buildLogicModule},
-      ModuleBuilder{"std:goal", &VortexStdLib::buildGoalModule},
-      ModuleBuilder{"sys:array", &VortexStdLib::buildArrayModule},
-      ModuleBuilder{"std:zigzag", &VortexStdLib::buildZigzagModule},
-      ModuleBuilder{"std:gc", &VortexStdLib::buildGCModule},
-      ModuleBuilder{"std:ui", &VortexStdLib::buildUiModule},
-      ModuleBuilder{"std:nav", &VortexStdLib::buildNavModule},
-      ModuleBuilder{"std:bridge", &VortexStdLib::buildBridgeModule},
-      ModuleBuilder{"std:xuzz", &VortexStdLib::buildXuzzModule},
-      ModuleBuilder{"std:xudu", &VortexStdLib::buildXuduModule},
-      ModuleBuilder{"std:env", &VortexStdLib::buildEnvModule},
-      ModuleBuilder{"std:io", &VortexStdLib::buildIoModule},
-      ModuleBuilder{"std:map", &VortexStdLib::buildMapModule},
-      ModuleBuilder{"std:hypertime", &VortexStdLib::buildHypertimeModule},
-  };
-  [[nodiscard]] std::expected<CellRef, std::string>
-  keyRecord(CellRef owner, std::string_view key, CellRef value);
-  [[nodiscard]] std::expected<void, std::string>
-  persistModuleBindings(CellRef moduleCell);
-  [[nodiscard]] std::expected<void, std::string>
-  appendModuleOpcodes(std::size_t firstCell);
-  [[nodiscard]] std::expected<void, std::string>
-  persistRoutineBinding(CellRef symbol, CellRef entryOp);
-  VortexCore &core_;
-  VortexVM &vm_;
-  Bootstrap bootstrapMode_{Bootstrap::Automatic};
-  bool imageOpsBegun_{false};
-  bool imageManifestEnded_{false};
-  bool bootstrapComplete_{false};
-  CellRef imageOpsHead_{noCell};
-  CellRef imageOpsTail_{noCell};
-  std::unordered_set<std::string> builtModules_;
   xanadu::Store *boundStore_{nullptr};
   std::vector<std::string> cliArgs_;
   /// Matches VortexVM::run's default so behaviour is unchanged until a caller
   /// (the mesh evaluator's budget.maxCycles) sets it.
   std::size_t logicMaxCycles_{kDefaultLogicCycleBudget};
+  std::uint64_t goalMaxIterations_{RuntimeLimits{}.goalMaxIterations};
+  std::uint32_t moduleMaxClosureCells_{RuntimeLimits{}.moduleMaxClosureCells};
 
   // Stage 2 data-parallel hook: borrowed, not owned. Null => serial.
   VortexWorkerPool *workerPool_{nullptr};
@@ -745,6 +891,18 @@ private:
     std::vector<CellRef> outputParams;
   };
   std::unordered_map<CellRef, RoutineBinding> routineBindings_;
+  /// Native routines by cell, filled by mintRoutine/mintAcknowledgement.
+  std::unordered_map<CellRef, RoutineKind> routineKinds_;
+  /// The lockstep pairing of this library's cells with a base generation's,
+  /// held across one bootstrap's mirrorRoutine calls (mirrorRoutine).
+  std::unordered_map<CellRef, CellRef> mirrored_;
+
+  /// Mints the opcode cell of a native routine, labelled from the table, and
+  /// registers it.
+  CellRef mintRoutine(RoutineKind kind);
+  /// The module cells the installer wrote on this core.
+  std::unordered_set<CellRef> installerModules_;
+  bool ranInPlace_{false};
 
   // Routine entries that are `#`-labelled Nops re-enter call() through the
   // VM host-op bridge when their spawnCursor'd run steps the entry opcode.
@@ -771,7 +929,9 @@ private:
   CellRef predMember_{noCell};
   CellRef predAppend_{noCell};
   CellRef predLength_{noCell};
-  CellRef predEval_{noCell}; ///< '$eval'/2, internal; never exported
+  std::size_t bootstrapCells_{0}; ///< cell count when the constructor ended
+  bool bootstrapped_{false};      ///< bootstrap() has built the modules
+  CellRef predEval_{noCell};      ///< '$eval'/2, internal; never exported
   CellRef predVortexFunction_{noCell};
   CellRef predVortexModule_{noCell};
   CellRef predVortexInstruction_{noCell};

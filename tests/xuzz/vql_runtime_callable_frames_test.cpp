@@ -12,11 +12,15 @@
 #include <utility>
 #include <vector>
 
+#include "../support/scratch_dir.hpp"
+#include "../support/vortex_result_probe.hpp"
+#include "common/ui/vortex_host.hpp"
+#include "common/xanadu/frontend_runner.hpp"
 #include "common/xanadu/multi_store.hpp"
 #include "common/xanadu/store.hpp"
 #include "common/xanadu/user_permascroll.hpp"
 #include "common/xanadu/vortex/mesh_evaluator.hpp"
-#include "common/xanadu/vortex/vortex_host.hpp"
+#include "common/xanadu/vortex/mesh_result.hpp"
 #include "common/xanadu/vql/compiler.hpp"
 #include "common/xanadu/vql/execution.hpp"
 #include "common/xanadu/zigzag/arena_manifold.hpp"
@@ -68,7 +72,7 @@ struct Harness {
 
 struct TemporaryDirectory {
   std::filesystem::path path =
-      std::filesystem::temp_directory_path() /
+      test_support::scratchRoot() /
       ("vql_runtime_callable_" +
        std::to_string(
            std::chrono::steady_clock::now().time_since_epoch().count()));
@@ -343,6 +347,9 @@ TEST(VQLRuntimeCallableFramesTest,
     VQLCompiler compiler(h.coordinator, h.vm);
     const auto compiled = compiler.compile(source);
     ASSERT_TRUE(compiled.success) << compiled.errorMessage;
+    ASSERT_TRUE(compiled.terminalOpcode);
+    test_support::attachResultProbe(h.core, h.vm, *compiled.terminalOpcode,
+                                    compiled.resultSlots);
     xanadu::Store store(scroll);
     compiler.exportToStore(store);
     store.save((temporary.path / "program").string());
@@ -371,7 +378,9 @@ TEST(VQLRuntimeCallableFramesTest,
     opcode = arena.linked(*opcode, core.dims().spin, DimVector::POS);
   }
   ASSERT_TRUE(halt);
-  const auto resultPorts = core.inputsOf(*halt);
+  const auto probe = test_support::resultProbeAtEnd(core, vm, *entry);
+  ASSERT_TRUE(probe);
+  const auto resultPorts = core.inputsOf(*probe);
   ASSERT_EQ(resultPorts.size(), 1u);
   EXPECT_EQ(vm.resultCells(resultPorts.front()),
             (std::vector<CellRef>{core.home()}));
@@ -411,39 +420,30 @@ TEST(VQLRuntimeCallableFramesTest,
   EXPECT_EQ(host.core().arena().asInt64(hosted->front()),
             std::optional<std::int64_t>{INT64_C(9007199254740994)});
 
-  namespace mesh    = zigzag::vortex::mesh;
-  const auto meshed = mesh::evaluate(mesh::Frontend::Vquery, source,
-                                     {.maxCycles      = 100'000,
-                                      .maxCells       = 100'000,
-                                      .maxSolutions   = 16,
-                                      .maxOutputBytes = 1024 * 1024});
+  namespace mesh = zigzag::vortex::mesh;
+  const auto meshed =
+      xanadu::frontend_runner::evaluate(mesh::Frontend::Vquery, source,
+                                        {.maxCycles      = 100'000,
+                                         .maxCells       = 100'000,
+                                         .maxSolutions   = 16,
+                                         .maxOutputBytes = 1024 * 1024});
   ASSERT_TRUE(meshed) << meshed.error();
-  auto &arena = meshed->context->arena;
-  std::optional<CellRef> items;
-  std::optional<CellRef> value;
-  for (const auto &cell : arena.cells()) {
-    if (arena.textOf(cell.birthOp) == "d.mesh.items") items = cell.birthOp;
-    if (arena.textOf(cell.birthOp) == "d.mesh.value") value = cell.birthOp;
-  }
-  ASSERT_TRUE(items);
-  ASSERT_TRUE(value);
-  const auto record = arena.linked(meshed->root, *items, DimVector::POS);
-  ASSERT_TRUE(record);
-  const auto output = arena.linked(*record, *value, DimVector::POS);
-  ASSERT_TRUE(output);
-  EXPECT_EQ(arena.asInt64(*output),
+  auto &arena        = meshed->context->arena;
+  const auto outputs = zigzag::vortex::mesh::readResultCells(*meshed);
+  ASSERT_TRUE(outputs) << outputs.error();
+  ASSERT_EQ(outputs->size(), 1U);
+  EXPECT_EQ(arena.asInt64(outputs->front()),
             std::optional<std::int64_t>{INT64_C(9007199254740994)});
 }
 
-TEST(VQLRuntimeCallableFramesTest,
-     VariadicValueLambdaSignaturesStillRefuseBeforeWriting) {
-  for (const auto source : {R"(return (\(...$xs) $xs))"}) {
-    Harness h;
-    const auto before   = h.arena.cellCount();
-    const auto compiled = h.compile(source);
-    EXPECT_FALSE(compiled.success) << source;
-    EXPECT_EQ(h.arena.cellCount(), before) << source;
-  }
+TEST(VQLRuntimeCallableFramesTest, VariadicValueLambdasExecuteOnVm) {
+  Harness h;
+  const auto result =
+      h.run(R"(let $f := \(...$xs: Int) $xs; return $f(1000, 2000))");
+  ASSERT_TRUE(result) << result.error().message;
+  ASSERT_EQ(result->size(), 2U);
+  EXPECT_EQ(h.arena.asInt64(result->at(0)), 1000);
+  EXPECT_EQ(h.arena.asInt64(result->at(1)), 2000);
 }
 
 TEST(VQLRuntimeCallableFramesTest, FixedAndDefaultedValueLambdasExecuteOnVm) {

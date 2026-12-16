@@ -1,3 +1,4 @@
+#include "common/xanadu/vortex/vortex_comparison.hpp"
 #include "common/xanadu/vortex/vortex_vm.hpp"
 
 #include <bit>
@@ -38,7 +39,7 @@ comparisonOperand(VortexCore &core, const CellReferenceMap &references,
   }
   auto scalar = zigzag::readQueryScalar(core.arena(), cell, core.dims().clone,
                                         core.dims().runtimeObjectClaim.value());
-  if (scalar) return std::move(*scalar);
+  if (scalar) return cellValueOf(std::move(*scalar));
   switch (scalar.error()) {
   case zigzag::QueryScalarReadError::Missing:
     return std::nullopt;
@@ -74,6 +75,15 @@ ComparisonValue classify(CellValue value) {
         using T = std::remove_cvref_t<decltype(held)>;
         if constexpr (std::same_as<T, std::string>) {
           return classifyText(std::move(held));
+        } else if constexpr (std::same_as<T, CellReference>) {
+          // Same refusal readComparisonScalar gives a handle cell: a reference
+          // is an identity, ordered by no scalar comparison.
+          throw std::invalid_argument(
+              "VQL comparison does not support structural handles");
+        } else if constexpr (std::same_as<T, Absent>) {
+          // Absent is no scalar and has no order, as a handle has none.
+          throw std::invalid_argument(
+              "VQL comparison does not order an absent value");
         } else {
           return std::forward<decltype(held)>(held);
         }
@@ -177,6 +187,24 @@ bool compareSameOrTextFallback(const ComparisonValue &left,
 
 } // namespace
 
+bool equalByValue(const CellValue &left, const CellValue &right) {
+  // References are identities: equal when they name one cell, never equal to a
+  // scalar.
+  if (std::holds_alternative<CellReference>(left) ||
+      std::holds_alternative<CellReference>(right))
+    return left == right;
+  // Absent equals nothing, itself included: "no cell" met "no cell" is not a
+  // fact the two share, and it is how unify treats it.
+  if (std::holds_alternative<Absent>(left) ||
+      std::holds_alternative<Absent>(right))
+    return false;
+  if (std::holds_alternative<std::string>(left) &&
+      std::holds_alternative<std::string>(right))
+    return std::get<std::string>(left) == std::get<std::string>(right);
+  return compareSameOrTextFallback(classify(left), classify(right),
+                                   VqlComparisonKind::Equal);
+}
+
 ExecutionResult VortexVM::executeVqlCompare(const CellRef opcode,
                                             std::vector<CellValue> &outputs) {
   const auto fail = [opcode](std::string message) {
@@ -186,7 +214,8 @@ ExecutionResult VortexVM::executeVqlCompare(const CellRef opcode,
   };
   try {
     const auto inputs = inputsOf(opcode);
-    if (inputs.size() != 3) return fail("invalid VQL comparison operands");
+    if (!acceptsInputs(OpcodeKind::VqlCompare, inputs.size()))
+      return fail("invalid VQL comparison operands");
     const auto selector = inputValue(inputs[0]);
     const auto *code    = std::get_if<std::int64_t>(&selector);
     if (!code || *code < static_cast<std::int64_t>(VqlComparisonKind::Equal) ||
@@ -203,11 +232,21 @@ ExecutionResult VortexVM::executeVqlCompare(const CellRef opcode,
       return {};
     }
 
+    // A plain text cell keeps its text origin: two of them compare as text, so
+    // a string is never unequal to itself and "1" differs from "1.0". Only a
+    // text-versus-number pair infers a number from the text. Typed scalar
+    // cells arrive already numeric and never take this branch.
+    if (const auto *l = std::get_if<std::string>(&*left)) {
+      if (const auto *r = std::get_if<std::string>(&*right)) {
+        outputs.emplace_back(applyComparison(*l <=> *r, kind));
+        return {};
+      }
+    }
     outputs.emplace_back(
         compareSameOrTextFallback(classify(*left), classify(*right), kind));
     return {};
   } catch (const std::exception &error) {
-    return fail(error.what());
+    return fail(error.what()).causedBy(error);
   }
 }
 

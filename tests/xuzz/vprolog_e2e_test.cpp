@@ -4,6 +4,7 @@
  */
 #include <gtest/gtest.h>
 
+#include "../support/scratch_dir.hpp"
 #include <cstdio>
 #include <cstdlib>
 #include <filesystem>
@@ -84,7 +85,7 @@ TEST(VPrologE2ETest, AppendConcatenationAndSplitting) {
 TEST(VPrologE2ETest, ConsultSourceFileAndRecursion) {
   std::string bin = vprologBin();
 
-  fs::path tempPl = fs::temp_directory_path() / "vprolog_family_test.pl";
+  fs::path tempPl = test_support::scratchRoot() / "vprolog_family_test.pl";
   {
     std::ofstream ofs(tempPl);
     ofs << "parent(pam, bob).\n"
@@ -114,7 +115,7 @@ TEST(VPrologE2ETest, QueryFailureExitsFalse) {
 TEST(VPrologE2ETest, GridVisualizer) {
   std::string bin = vprologBin();
 
-  fs::path tempPl = fs::temp_directory_path() / "vprolog_grid_test.pl";
+  fs::path tempPl = test_support::scratchRoot() / "vprolog_grid_test.pl";
   {
     std::ofstream ofs(tempPl);
     ofs << "edge(a, b).\n"
@@ -135,7 +136,7 @@ TEST(VPrologE2ETest, GridVisualizer) {
 TEST(VPrologE2ETest, ListingFlag) {
   std::string bin = vprologBin();
 
-  fs::path tempPl = fs::temp_directory_path() / "vprolog_listing_test.pl";
+  fs::path tempPl = test_support::scratchRoot() / "vprolog_listing_test.pl";
   {
     std::ofstream ofs(tempPl);
     ofs << "likes(john, pizza).\n"
@@ -165,31 +166,33 @@ TEST(VPrologE2ETest, IntrospectVortexHyperstructureE2E) {
 
   // Instructions along +d.spin
   auto resInst = runProcess(
-      bin + " --headless -e \"vortex_instruction('std:math/clamp', S, L).\"");
+      bin + " --headless -e \"vortex_instruction('std:math', clamp, S, L).\"");
   EXPECT_EQ(resInst.exitCode, 0);
   EXPECT_NE(resInst.output.find("S = 0, L = #CLAMP_MAX"), std::string::npos);
   EXPECT_NE(resInst.output.find("S = 1, L = #CLAMP_MIN"), std::string::npos);
 
   // Contracts along +/-d.contract
-  auto resCont = runProcess(
-      bin + " --headless -e \"vortex_contract('std:math/div', T, L).\"");
+  auto resCont =
+      runProcess(bin + " --headless -e \"vortex_contract('std:math', div, T, "
+                       "L), cell_value(T, N).\"");
   EXPECT_EQ(resCont.exitCode, 0);
-  EXPECT_NE(resCont.output.find("T = precondition, L = #REQUIRE_NON_ZERO"),
+  EXPECT_NE(resCont.output.find("L = #REQUIRE_NON_ZERO, N = precondition"),
             std::string::npos);
 
   // Parameter wings
-  auto resParam = runProcess(
-      bin + " --headless -e \"vortex_param('std:math/max', W, S, T).\"");
+  auto resParam = runProcess(bin + " --headless -e \"vortex_param('std:math', "
+                                   "max, V, S, T), cell_value(V, W).\"");
   EXPECT_EQ(resParam.exitCode, 0);
-  EXPECT_NE(resParam.output.find("W = input, S = 0"), std::string::npos);
-  EXPECT_NE(resParam.output.find("W = input, S = 1"), std::string::npos);
-  EXPECT_NE(resParam.output.find("W = output, S = 0"), std::string::npos);
+  EXPECT_NE(resParam.output.find("W = input"), std::string::npos);
+  EXPECT_NE(resParam.output.find("S = 0"), std::string::npos);
+  EXPECT_NE(resParam.output.find("S = 1"), std::string::npos);
+  EXPECT_NE(resParam.output.find("W = output"), std::string::npos);
 }
 
 TEST(VPrologE2ETest, CutPruningAlternatives) {
   std::string bin = vprologBin();
 
-  fs::path tempPl = fs::temp_directory_path() / "vprolog_cut_test.pl";
+  fs::path tempPl = test_support::scratchRoot() / "vprolog_cut_test.pl";
   {
     std::ofstream ofs(tempPl);
     ofs << "max(X, Y, X) :- X >= Y, !.\n"

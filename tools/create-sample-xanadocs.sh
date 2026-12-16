@@ -12,6 +12,9 @@
 
 set -euo pipefail
 
+# shellcheck source=tools/xdg-redirect.sh
+. "$(dirname "$0")/xdg-redirect.sh"
+
 XUZZ="./build/xuzz"
 BASE_DIR="tests/samples/xudu"
 SOURCES_DIR="${BASE_DIR}/sources"

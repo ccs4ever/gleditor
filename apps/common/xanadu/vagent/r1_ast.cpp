@@ -527,7 +527,10 @@ unmarshalR1ToAst(const zigzag::ArenaManifold &arena,
     }
   }
 
-  for (const auto rec : zigzag::rankAfter(arena, root, core.dims().vars)) {
+  // The records ride vagent's record-key rank (varsRecord), not d.vars.
+  const auto recordDim = core.findDimension(kRecordKeyDimName);
+  if (recordDim)
+  for (const auto rec : zigzag::rankAfter(arena, root, *recordDim)) {
     const auto k = arena.textOf(rec);
     if (k == "line") {
       if (const auto v = arena.linked(rec, core.dims().values, Posward)) {
@@ -923,7 +926,10 @@ unmarshalR1ToDecl(const zigzag::ArenaManifold &arena,
   // marshalDeclToR1 writes. "name.N"/"planBinding.N" restore in rank order.
   std::vector<std::string> planBindings;
   bool planBindingsSeen = false;
-  for (const auto rec : zigzag::rankAfter(arena, root, core.dims().vars)) {
+  // The records ride vagent's record-key rank (varsRecord), not d.vars.
+  const auto recordDim = core.findDimension(kRecordKeyDimName);
+  if (recordDim)
+  for (const auto rec : zigzag::rankAfter(arena, root, *recordDim)) {
     const auto k = arena.textOf(rec);
     const auto v = arena.linked(rec, core.dims().values, Posward);
     if (k == "goalPattern") {

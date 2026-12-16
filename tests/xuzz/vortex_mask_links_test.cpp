@@ -13,6 +13,7 @@
 #include <variant>
 #include <vector>
 
+#include "../support/scratch_dir.hpp"
 #include "common/xanadu/microversion.hpp"
 #include "common/xanadu/store.hpp"
 #include "common/xanadu/user_permascroll.hpp"
@@ -34,7 +35,7 @@ struct ForeignSource {
 
 ForeignSource makeForeignSource(const std::string_view name) {
   const auto directory =
-      std::filesystem::temp_directory_path() /
+      test_support::scratchRoot() /
       ("vortex_mask_foreign_" + std::string{name} + "_" +
        std::to_string(
            std::chrono::steady_clock::now().time_since_epoch().count()));
@@ -106,7 +107,7 @@ struct ForeignMaskHarness {
   }
 
   CellRef mask(const bool defaultKeep) {
-    const CellRef opcode = vm.mintOpcode(OpcodeKind::VqlMaskLinks);
+    const CellRef opcode = vm.mintOpcode(OpcodeKind::MaskLinks);
     core.bindInput(opcode, owner);
     core.bindInput(opcode, arena.makeScalarCell(defaultKeep));
     return opcode;
@@ -114,8 +115,7 @@ struct ForeignMaskHarness {
 
   void pair(const CellRef opcode, const DimRef dimension,
             const std::int64_t bits) {
-    core.bindInput(opcode,
-                   arena.makeScalarCell(static_cast<std::int64_t>(dimension)));
+    core.bindInput(opcode, dimension);
     core.bindInput(opcode, arena.makeScalarCell(bits));
   }
 
@@ -137,15 +137,15 @@ struct MaskHarness {
   }
 
   CellRef mask() {
-    const auto opcode = vm.mintOpcode(OpcodeKind::VqlMaskLinks);
+    const auto opcode = vm.mintOpcode(OpcodeKind::MaskLinks);
     core.bindInput(opcode, owner);
     core.bindInput(opcode, arena.makeScalarCell(false));
     return opcode;
   }
 
-  void pair(const CellRef opcode, const std::int64_t dimension,
+  void pair(const CellRef opcode, const DimRef dimension,
             const std::int64_t bits) {
-    core.bindInput(opcode, arena.makeScalarCell(dimension));
+    core.bindInput(opcode, dimension);
     core.bindInput(opcode, arena.makeScalarCell(bits));
   }
 
@@ -169,21 +169,14 @@ TEST(VortexMaskLinksTest, MalformedLateOperandsRefuseBeforeRemovingAnyEdge) {
   }
 }
 
-TEST(VortexMaskLinksTest, DuplicateAndOutOfRangeDimensionsRefuseAtomically) {
-  for (const bool duplicate : {false, true}) {
-    MaskHarness h;
-    const auto opcode = h.mask();
-    h.pair(opcode, h.core.dims().role, 0);
-    h.pair(opcode,
-           duplicate
-               ? static_cast<std::int64_t>(h.core.dims().role)
-               : static_cast<std::int64_t>(std::numeric_limits<DimRef>::max()) +
-                     1,
-           3);
-    const auto result = h.vm.step(h.vm.spawnCursor(opcode));
-    EXPECT_FALSE(result.success);
-    h.expectUnchanged();
-  }
+TEST(VortexMaskLinksTest, DuplicateDimensionsRefuseAtomically) {
+  MaskHarness h;
+  const auto opcode = h.mask();
+  h.pair(opcode, h.core.dims().role, 0);
+  h.pair(opcode, h.core.dims().role, 3);
+  const auto result = h.vm.step(h.vm.spawnCursor(opcode));
+  EXPECT_FALSE(result.success);
+  h.expectUnchanged();
 }
 
 TEST(VortexMaskLinksTest, DeclaredOutputIsRejectedBeforeMutation) {
@@ -214,7 +207,7 @@ TEST(VortexMaskLinksTest, CellReferenceOwnerResolvesBeforeMasking) {
   const auto copy = h.vm.mintOpcode(OpcodeKind::CopyCellRefs);
   h.core.bindInput(copy, h.owner);
   h.core.bindOutput(copy, slot);
-  const auto mask = h.vm.mintOpcode(OpcodeKind::VqlMaskLinks);
+  const auto mask = h.vm.mintOpcode(OpcodeKind::MaskLinks);
   h.core.bindInput(mask, slot);
   h.core.bindInput(mask, h.arena.makeScalarCell(false));
   zigzag::expectWritten(
@@ -287,10 +280,10 @@ TEST(VortexMaskLinksTest,
   const DimRef secondAxis    = arena.ensureDimension("d.foreign-axis-second");
   const CellRef owner        = arena.proxyFor(space, foreign.owner);
   const auto sourceOpsBefore = foreign.store->opCount();
-  const CellRef opcode       = vm.mintOpcode(OpcodeKind::VqlMaskLinks);
+  const CellRef opcode       = vm.mintOpcode(OpcodeKind::MaskLinks);
   core.bindInput(opcode, owner);
   core.bindInput(opcode, arena.makeScalarCell(true));
-  core.bindInput(opcode, arena.makeScalarCell(static_cast<std::int64_t>(axis)));
+  core.bindInput(opcode, axis);
   core.bindInput(opcode, arena.makeScalarCell(std::int64_t{0}));
   const CellRef cursor     = vm.spawnCursor(opcode);
   const auto cellsBefore   = arena.cellCount();
@@ -438,7 +431,7 @@ TEST(VortexMaskLinksTest, ForeignMaskPreservesAnEmptyDirectionalOverride) {
 TEST(VortexMaskLinksTest, QuoteOccurrenceRefusesBeforeMutation) {
   ForeignMaskHarness h;
   const CellRef occurrence = h.arena.quoteOccurrence(1, h.owner);
-  const CellRef opcode     = h.vm.mintOpcode(OpcodeKind::VqlMaskLinks);
+  const CellRef opcode     = h.vm.mintOpcode(OpcodeKind::MaskLinks);
   h.core.bindInput(opcode, occurrence);
   h.core.bindInput(opcode, h.arena.makeScalarCell(false));
   const CellRef cursor   = h.vm.spawnCursor(opcode);

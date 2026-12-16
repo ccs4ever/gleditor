@@ -11,6 +11,7 @@
 
 #include <cstdint>
 #include <optional>
+#include <span>
 #include <string>
 #include <unordered_set>
 #include <utility>
@@ -33,18 +34,18 @@ using zigzag::vortex::VortexCore;
   throw Diagnostic{code, std::move(detail), literal.loc};
 }
 
-// The +d.vars record shape the descriptor and the program-image
-// record share: a cell whose content is the key verbatim, one
-// +d.values edge to the value, appended to the owner's +d.vars rank.
-CellRef varsRecord(zigzag::ArenaManifold &arena, CellRef owner,
-                   zigzag::DimRef varsDim, zigzag::DimRef valuesDim,
-                   std::string_view key, CellRef value) {
-  const auto record = arena.makeCell(key);
+// A descriptor/image field record: an empty cell whose +d.values edge is
+// the value, appended to the owner's rank along the field's own dimension.
+// The dimension is the field's identity, so nothing reads a key back and
+// the record is not on the d.vars variable rank.
+CellRef recordOn(zigzag::ArenaManifold &arena, CellRef owner, DimRef fieldDim,
+                 zigzag::DimRef valuesDim, CellRef value) {
+  const auto record = arena.makeCell();
   zigzag::expectWritten(
       arena.link(record, valuesDim, zigzag::DimVector::POS, value));
-  const auto tail = zigzag::rankTail(arena, owner, varsDim);
+  const auto tail = zigzag::rankTail(arena, owner, fieldDim);
   zigzag::expectWritten(
-      arena.link(tail, varsDim, zigzag::DimVector::POS, record));
+      arena.link(tail, fieldDim, zigzag::DimVector::POS, record));
   return record;
 }
 
@@ -80,53 +81,52 @@ struct RecordEmitter {
   Chain recipe;
   CellRef head{zigzag::noCell};
 
-  // A +d.refs record marking `marked`; `name` present makes it a
-  // NAME-record (+d.name→name cell, +d.grab→role cell), absent a
-  // REF-record whose marked cell also takes the relocation marker.
-  void refsRecord(CellRef marked, const std::optional<std::string> &name,
-                  const std::optional<std::string> &role) {
+  // A NAME-record in +d.refs: +d.name→name, +d.grab→role. A nameless ref is
+  // a reference cell, which promote relocates by what it names, so it takes
+  // no record and no marker.
+  void refsRecord(CellRef marked, const std::string &name,
+                  const std::string &role) {
     const auto record = arena.makeCell();
     zigzag::expectWritten(
         arena.link(record, fdims.ref, DimVector::POS, marked));
-    if (name) {
-      zigzag::expectWritten(
-          arena.link(record, core.name, DimVector::POS, arena.makeCell(*name)));
-      if (role)
-        zigzag::expectWritten(arena.link(record, core.grab, DimVector::POS,
-                                         arena.makeCell(*role)));
-    } else {
-      zigzag::expectWritten(arena.link(marked, fdims.meshRelocation,
-                                       DimVector::POS, arena.makeCell("cell")));
-    }
+    zigzag::expectWritten(
+        arena.link(record, core.name, DimVector::POS, arena.makeCell(name)));
+    zigzag::expectWritten(
+        arena.link(record, core.grab, DimVector::POS, arena.makeCell(role)));
     refs.push(head, fdims.refs, core.step, record);
   }
   void recipeMember(CellRef member) {
     recipe.push(head, fdims.recipe, core.step, member);
   }
-  // An int64 member cell — the position convention every recipe
-  // member shares.
-  CellRef member(std::int64_t position) {
-    return arena.makeScalarCell(position);
+  // A recipe member naming a cell is a reference cell, so promote relocates it
+  // by what it names and it needs no marker or inventory record.
+  CellRef member(CellRef target) {
+    return zigzag::vortex::makeSlot(arena, target);
   }
+  // A member that is a number, not a reference: a link tuple's direction. A
+  // tuple's dimension anchor is a reference cell naming the dimension, with its
+  // name beside it; reify still re-resolves the dimension by that name.
+  CellRef number(std::int64_t value) { return arena.makeScalarCell(value); }
 };
 
 } // namespace
 
 FragmentDims mintFragmentDims(VortexCore &core) {
   FragmentDims dims;
-  dims.entry          = core.findOrMintDimension("d.entry");
-  dims.refs           = core.findOrMintDimension("d.refs");
-  dims.ref            = core.findOrMintDimension("d.ref");
-  dims.recipe         = core.findOrMintDimension("d.recipe");
-  dims.refFor         = core.findOrMintDimension("d.refFor");
-  dims.meshRelocation = core.findOrMintDimension("d.mesh.relocation");
+  dims.entry   = core.findOrMintDimension("d.entry");
+  dims.refs    = core.findOrMintDimension("d.refs");
+  dims.ref     = core.findOrMintDimension("d.ref");
+  dims.recipe  = core.findOrMintDimension("d.recipe");
+  dims.refFor  = core.findOrMintDimension("d.refFor");
+  dims.records = fragmentRecordDims(core);
   return dims;
 }
 
 std::expected<FragmentObject, Diagnostic>
 compileFragment(const Expr &literal, const FragmentContext &context,
                 Compiler &compiler, const CompilerBindings *frameLocals,
-                const OwnerFields *memberFields) {
+                const OwnerFields *memberFields,
+                const std::optional<CellRef> presetHead) {
   try {
     auto &arena    = compiler.core().arena();
     const auto key = fragmentKeyOf(literal);
@@ -219,6 +219,10 @@ compileFragment(const Expr &literal, const FragmentContext &context,
       for (const auto &[alias, captured] : record->second.env)
         if (fields->contains(captured)) capFieldNames[alias] = captured;
     }
+    // A member head's trailing `$owner` (emitHead in decls.cpp or the
+    // literal's own, above) is the §5.8 owner slot.
+    const bool ownerSlot =
+        !effectiveParams.empty() && effectiveParams.back().name == "$owner";
 
     // §5.2's spine-let frame: a +d.step scalar segment resolves the
     // body's accumulated top-level `let` bindings through the same
@@ -255,7 +259,7 @@ compileFragment(const Expr &literal, const FragmentContext &context,
     const auto &dims = compiler.core().dims();
 
     // ---- Head ------------------------------------------------------------
-    const auto head = arena.makeCell();
+    const auto head = presetHead ? *presetHead : arena.makeCell();
     const auto label =
         fragmentLabelOf(key, record->second.body.label, context.module);
     zigzag::expectWritten(
@@ -264,14 +268,14 @@ compileFragment(const Expr &literal, const FragmentContext &context,
         arena.link(head, dims.name, DimVector::POS, arena.makeCell(label)));
 
     // ---- Descriptor --------------------------------------------------------
-    // head +d.values → descriptor; fields as +d.vars records whose
-    // content is the key and whose +d.values edge is the value — the
-    // shape the sibling's descriptorField reads. The result record's
-    // own +d.name carries the result type name (§6.1's head layout).
-    // Every apparatus cell and link lands in `apparatusCells`/
-    // `apparatusLinks` so the recipe below twins the descriptor on
-    // reified copies — a copy must be runnable, so its head needs its
-    // own +d.values descriptor, not a delegation.
+    // head +d.values → descriptor. Each field hangs off the descriptor
+    // along its own dimension as an empty record cell with a +d.values
+    // value (the result record also carries +d.name → result type). The
+    // dimension says what the field is; no key is read back. Every
+    // apparatus cell and link lands in `apparatusCells`/`apparatusLinks`
+    // so the recipe below twins the descriptor on reified copies — a
+    // copy must be runnable, so its head needs its own +d.values
+    // descriptor, not a delegation.
     std::vector<CellRef> apparatusCells;
     struct ApparatusLink {
       CellRef from;
@@ -293,32 +297,51 @@ compileFragment(const Expr &literal, const FragmentContext &context,
 
     const auto descriptor = aCell(arena.makeCell());
     aLink(head, dims.values, descriptor, "d.values");
-    const auto field = [&](std::string_view key, CellRef value) {
-      const auto rec = aCell(arena.makeCell(key));
+    const auto field = [&](DimRef fieldDim, CellRef value,
+                           std::string_view dimName) {
+      const auto rec = aCell(arena.makeCell());
       aLink(rec, dims.values, value, "d.values");
-      // +d.vars records chain tail-to-tail — a cell's one posward edge
-      // per dim makes descriptor +d.vars → the first record only.
-      aLink(zigzag::rankTail(arena, descriptor, dims.vars), dims.vars, rec,
-            "d.vars");
+      // One posward edge per dim, so a field's records chain
+      // tail-to-tail on that dim; rankTail appends at the end.
+      aLink(zigzag::rankTail(arena, descriptor, fieldDim), fieldDim, rec,
+            dimName);
       return rec;
     };
-    const auto resultRecord = field("result", body->result);
+    const auto resultRecord =
+        field(dims.fragmentResult, body->result, "d.fragment-result");
     const auto resultType =
         aCell(arena.makeCell(typeName(info->second.result)));
     aLink(resultRecord, dims.name, resultType, "d.name");
-    field("produced", body->produced);
-    field("pure", aCell(arena.makeScalarCell(info->second.pure)));
-    field("closed", aCell(arena.makeScalarCell(info->second.closed)));
-    field("arity", aCell(arena.makeScalarCell(
-                       static_cast<std::int64_t>(effectiveParams.size()))));
-    for (const auto &parameter : effectiveParams)
-      field(parameter.name, aCell(arena.makeCell(typeName(parameter.type))));
-
-    // Ordered parameter signature on the descriptor's +d.grab →
-    // +d.step chain, each +d.name→name and +d.values→type — the shape
-    // the sibling's parameterCells and §7.2 signature comparison read.
-    CellRef paramTail = zigzag::noCell;
+    field(dims.fragmentProduced, body->produced, "d.fragment-produced");
+    field(fdims.records.pure, aCell(arena.makeScalarCell(info->second.pure)),
+          fragmentPureDimensionName);
+    field(fdims.records.closed,
+          aCell(arena.makeScalarCell(info->second.closed)),
+          fragmentClosedDimensionName);
+    field(fdims.records.arity,
+          aCell(arena.makeScalarCell(
+              static_cast<std::int64_t>(effectiveParams.size()))),
+          fragmentArityDimensionName);
     for (const auto &parameter : effectiveParams) {
+      // The parameter's name is a cell on the record's +d.name; the
+      // record's +d.values is the type name. The dim says "parameter
+      // type", the name cell says which one.
+      const auto rec = field(fdims.records.param,
+                             aCell(arena.makeCell(typeName(parameter.type))),
+                             fragmentParamDimensionName);
+      aLink(rec, dims.name, aCell(arena.makeCell(parameter.name)), "d.name");
+    }
+
+    // The caller-bindable signature on the descriptor's +d.grab →
+    // +d.step chain, each +d.name→name and +d.values→type, which RunCall
+    // binds in full. §5.8's trailing `$owner` is not the caller's: the
+    // callee's #RESOLVE prologue finds the caller's own binding on the
+    // shared vars rank, so it stays off this chain and only the
+    // d.fragment-param records above (VAgent's full signature) carry it.
+    const auto callerBindable = std::span{effectiveParams}.first(
+        effectiveParams.size() - (ownerSlot ? 1 : 0));
+    CellRef paramTail = zigzag::noCell;
+    for (const auto &parameter : callerBindable) {
       const auto cell = aCell(arena.makeCell());
       aLink(cell, dims.name, aCell(arena.makeCell(parameter.name)), "d.name");
       aLink(cell, dims.values, aCell(arena.makeCell(typeName(parameter.type))),
@@ -353,17 +376,13 @@ compileFragment(const Expr &literal, const FragmentContext &context,
     // ---- Recipe members, replay order -------------------------------------
     // Literals and link tuples first — the ref-capture arm's
     // mapped() rebind needs every internal referent already twinned
-    // when its member replays. Every member cell is collected for the
-    // refs sweep below.
-    std::vector<CellRef> memberCells;
+    // when its member replays.
     const auto pushMember = [&](CellRef member) {
       records.recipeMember(member);
-      memberCells.push_back(member);
     };
     for (const auto &entry : body->literals)
-      pushMember(records.member(static_cast<std::int64_t>(entry.cell)));
-    for (const auto cell : apparatusCells)
-      pushMember(records.member(static_cast<std::int64_t>(cell)));
+      pushMember(records.member(entry.cell));
+    for (const auto cell : apparatusCells) pushMember(records.member(cell));
     const auto linkTuple = [&](CellRef from, DimRef dim, bool neg, CellRef to,
                                std::string_view dimName) {
       // Reify resolves tuple dims by name only — a name-less link
@@ -373,13 +392,13 @@ compileFragment(const Expr &literal, const FragmentContext &context,
         refuse(literal, DiagnosticCode::InvalidDeclaration,
                "fragment emission linked on an unnamed dimension — the "
                "+d.recipe tuple records dims by name");
-      pushMember(records.member(static_cast<std::int64_t>(from)));
-      const auto anchor = records.member(static_cast<std::int64_t>(dim));
+      pushMember(records.member(from));
+      const auto anchor = records.member(dim);
       zigzag::expectWritten(arena.link(anchor, dims.name, DimVector::POS,
                                        arena.makeCell(dimName)));
       pushMember(anchor);
-      pushMember(records.member(neg ? std::int64_t{-1} : std::int64_t{1}));
-      pushMember(records.member(static_cast<std::int64_t>(to)));
+      pushMember(records.number(neg ? std::int64_t{-1} : std::int64_t{1}));
+      pushMember(records.member(to));
     };
     for (const auto &link : body->links) {
       // An uncovered endpoint is an external/state-side cell — the
@@ -406,16 +425,15 @@ compileFragment(const Expr &literal, const FragmentContext &context,
     // joins the refs inventory (name-records carrying +d.name and the
     // callsite role under +d.grab).
     for (const auto &entry : body->refs) {
-      const auto m = records.member(static_cast<std::int64_t>(entry.cell));
+      const auto m = records.member(entry.cell);
       zigzag::expectWritten(
           arena.link(m, fdims.refFor, DimVector::POS, entry.cell));
       if (!entry.dimName.empty())
         zigzag::expectWritten(arena.link(m, dims.name, DimVector::POS,
                                          arena.makeCell(entry.dimName)));
       pushMember(m);
-      records.refsRecord(entry.cell, entry.name,
-                         entry.name ? std::optional<std::string>{entry.role}
-                                    : std::nullopt);
+      if (!entry.slot && entry.name)
+        records.refsRecord(entry.cell, *entry.name, entry.role);
     }
     // cap$N capture slots — the +d.values edge marks the member as a
     // capture (reify re-appends the slot twin onto the binding's
@@ -424,21 +442,13 @@ compileFragment(const Expr &literal, const FragmentContext &context,
     // names the binding position, while a live edge onto a state-side
     // holder would evict its only -d.values — the var record's own.
     for (const auto &entry : body->captures) {
-      const auto m = records.member(static_cast<std::int64_t>(entry.slot));
+      const auto m = records.member(entry.slot);
       zigzag::expectWritten(
           arena.link(m, fdims.refFor, DimVector::POS, entry.slot));
       zigzag::expectWritten(
           arena.link(m, dims.values, DimVector::POS, entry.slot));
       pushMember(m);
-      records.refsRecord(entry.slot, std::nullopt, std::nullopt);
     }
-
-    // ---- Recipe-member refs records ---------------------------------------
-    // The refs inventory covers +d.recipe field cells beside the
-    // slots — every member cell gets a REF-record, its relocation
-    // marker on the member cell itself.
-    for (const auto memberCell : memberCells)
-      records.refsRecord(memberCell, std::nullopt, std::nullopt);
 
     const FragmentObject object{head, body->entry, body->result,
                                 body->produced};
@@ -449,18 +459,19 @@ compileFragment(const Expr &literal, const FragmentContext &context,
   }
 }
 
-std::optional<CellRef> finalizeProgramImage(const Compiler &compiler) {
-  if (compiler.programOps().empty()) return std::nullopt;
-  auto &arena      = compiler.core().arena();
-  const auto &dims = compiler.core().dims();
-  const auto image = arena.makeCell();
-  varsRecord(
-      arena, image, dims.vars, dims.values, "floor",
-      arena.makeScalarCell(static_cast<std::int64_t>(compiler.imageFloor())));
+CellRef writeProgramImage(VortexCore &core, std::span<const CellRef> ops,
+                          const std::size_t floor) {
+  auto &arena       = core.arena();
+  const auto &dims  = core.dims();
+  const auto fields = fragmentRecordDims(core);
+  const auto image  = arena.makeCell();
+  recordOn(arena, image, fields.imageFloor, dims.values,
+           arena.makeScalarCell(static_cast<std::int64_t>(floor)));
   const auto opsHead = arena.makeCell();
   CellRef tail       = zigzag::noCell;
-  for (const auto op : compiler.programOps()) {
-    const auto cell = arena.makeScalarCell(static_cast<std::int64_t>(op));
+  for (const auto op : ops) {
+    const auto cell = zigzag::vortex::makeReferenceCell(
+        arena, zigzag::vortex::CellReference{op});
     if (tail == zigzag::noCell)
       zigzag::expectWritten(
           arena.link(opsHead, dims.step, DimVector::POS, cell));
@@ -468,8 +479,14 @@ std::optional<CellRef> finalizeProgramImage(const Compiler &compiler) {
       zigzag::expectWritten(arena.link(tail, dims.step, DimVector::POS, cell));
     tail = cell;
   }
-  varsRecord(arena, image, dims.vars, dims.values, "ops", opsHead);
+  recordOn(arena, image, fields.imageOps, dims.values, opsHead);
   return image;
+}
+
+std::optional<CellRef> finalizeProgramImage(const Compiler &compiler) {
+  if (compiler.programOps().empty()) return std::nullopt;
+  return writeProgramImage(compiler.core(), compiler.programOps(),
+                           compiler.imageFloor());
 }
 
 } // namespace xanadu::vagent

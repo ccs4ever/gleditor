@@ -13,6 +13,9 @@
 #include <unordered_map>
 #include <vector>
 
+#include "../support/contract_executor.hpp"
+#include "../support/scratch_dir.hpp"
+#include "../support/vortex_result_probe.hpp"
 #include "common/xanadu/multi_store.hpp"
 #include "common/xanadu/store.hpp"
 #include "common/xanadu/user_permascroll.hpp"
@@ -30,7 +33,7 @@ using zigzag::DimVector;
 
 struct TempDir {
   std::filesystem::path path =
-      std::filesystem::temp_directory_path() /
+      test_support::scratchRoot() /
       ("vql_contract_scalars_" +
        std::to_string(
            std::chrono::steady_clock::now().time_since_epoch().count()));
@@ -277,6 +280,9 @@ TEST(VQLContractScalarVMTest, TypedContractCallsSurviveFreshVMExport) {
       "def accepts($x: Int): Bool := true; "
       "if accepts(95) return %\"accepted\" else return %\"rejected\"");
   ASSERT_TRUE(compiled.success) << compiled.errorMessage;
+  ASSERT_TRUE(compiled.terminalOpcode);
+  test_support::attachResultProbe(
+      sourceCore, sourceVm, *compiled.terminalOpcode, compiled.resultSlots);
   Store artifact(scroll);
   const auto version = compiler.exportToStore(artifact);
   artifact.save((temporary.path / "artifact").string());
@@ -288,6 +294,7 @@ TEST(VQLContractScalarVMTest, TypedContractCallsSurviveFreshVMExport) {
   zigzag::vortex::VortexCore core(arena);
   MultiStoreCoordinator coordinator(core);
   zigzag::vortex::VortexVM vm(core);
+  test_support::withContractExecutor(vm);
   vm.setContractCoordinator(coordinator);
   const auto entry =
       arena.linked(core.home(), core.dims().spin, DimVector::POS);
@@ -297,17 +304,11 @@ TEST(VQLContractScalarVMTest, TypedContractCallsSurviveFreshVMExport) {
   ASSERT_TRUE(execution.success) << execution.errorMessage;
   (void)version;
 
-  std::vector<CellRef> results;
-  for (auto instruction = entry; instruction;
-       instruction =
-           arena.linked(*instruction, core.dims().spin, DimVector::POS)) {
-    if (vm.getOpcodeKind(*instruction) != zigzag::vortex::OpcodeKind::Halt)
-      continue;
-    for (const auto slot : core.inputsOf(*instruction)) {
-      const auto values = vm.resultCells(slot);
-      results.insert(results.end(), values.begin(), values.end());
-    }
-  }
+  const auto probe = test_support::resultProbeAtEnd(core, vm, *entry);
+  ASSERT_TRUE(probe);
+  const auto resultSlots = core.inputsOf(*probe);
+  ASSERT_EQ(resultSlots.size(), 1u);
+  const auto results = vm.resultCells(resultSlots.front());
   ASSERT_EQ(results.size(), 1u);
   EXPECT_EQ(core.render(results.front()),
             std::optional<zigzag::vortex::CellValue>{std::string{"accepted"}});

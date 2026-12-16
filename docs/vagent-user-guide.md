@@ -137,8 +137,15 @@ build/vagent run 'demo:counter/Counter(0)'
 
 `demo:counter` is the logical module name from the first line, `/Counter` selects the agent, and `0`
 supplies its start parameter. Quote the argument so the shell passes the parentheses literally. The
-current executable supports `check`; `run` is not available yet, as noted in
-[Appendix A](#appendix-a-implementation-status).
+current executable's `run` takes a source file instead and passes no start parameters, so Counter,
+whose `start` has no default, does not run yet. An agent without parameters does:
+
+```sh
+build/vagent run tests/samples/vagent/mini_01.vagent \
+  --send 'Add{amount: 3}' --send 'Add{amount: 2}'
+```
+
+[Appendix A](#appendix-a-implementation-status) says what `run` does and does not do.
 
 With the runtime available, deliver `Add{amount: 3}`, then `Add{amount: 2}` in separate turns. The
 count becomes 3, then 5. A peer asking the declared total question receives the count when Counter
@@ -1678,9 +1685,11 @@ capacities and goals. A capacity method can be qualified when used capacities ha
 name. Native skill bindings use qualified names too, so host and source must agree on the artifact's
 module identity.
 
-The current standalone checker does not provide module publishing, artifact loading or native
-binding services. Resolve imports only through the functionality actually implemented by that stage;
-loading and validating a sealed Vortex artifact belongs to later compiler/adapter work.
+`vagent run` builds the program's module and loads it in process: it finishes, publishes and
+instantiates the module in a module-ABI context, then registers the instance's agent. It does not
+publish the module to a store or a package, and it provides no artifact loading or native binding
+services. Resolve imports only through the functionality actually implemented by that stage; loading
+and validating a sealed Vortex artifact belongs to later compiler/adapter work.
 
 ## A complete workshop project
 
@@ -2508,21 +2517,21 @@ guide's operational scenarios as runnable deployment instructions.
 
 ## Appendix A: Implementation status
 
-Implementation is proceeding in iterations. The available user command checks source; it does not
-execute agents. You can practice writing accepted units and diagnosing rejected edits today. The
-runtime stories in this guide teach the specified language for the future executor.
+Implementation is proceeding in iterations. `check` checks source, and `run` drives one source
+file's agent on a single node. You can practice writing accepted units and diagnosing rejected edits
+today. Most runtime stories in this guide teach the specified language for the future executor.
 
-| Area                                     | Status and what it means for this guide                                                                                                                                                                                                                                                                                                                                                                                        |
-| ---------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| Syntax, types and static restrictions    | Standalone-source checking is implemented as `build/vagent check FILE...`, running the full parse → resolve → expand → check pipeline. Rejected source produces diagnostics and a nonzero exit; module/template gaps are listed below.                                                                                                                                                                                         |
-| Metaprogramming                          | `code"…"`, `Code<T>`, `splice`/`static` and the `std:meta` surface check and expand today; the graft/learn/patch/genesis machinery is implemented in the runtime's integration tests, but no `vagent run` command exercises it yet.                                                                                                                                                                                            |
-| Internal Vortex compiler                 | A scalar-expression lowering kernel passes integration tests, but it does not compile complete agent programs and has no source CLI command.                                                                                                                                                                                                                                                                                   |
-| Running an agent                         | `vagent run module/Agent(args)` is the specified future invocation, not an enabled command in the frontend-only iteration.                                                                                                                                                                                                                                                                                                     |
-| REPL, event delivery and observing turns | Require complete language lowering and the actor adapter; no interactive command language is invented here.                                                                                                                                                                                                                                                                                                                    |
+| Area                                     | Status and what it means for this guide                                                                                                                                                                                                                                                                          |
+| ---------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Syntax, types and static restrictions    | Standalone-source checking is implemented as `build/vagent check FILE...`, running the full parse → resolve → expand → check pipeline. Rejected source produces diagnostics and a nonzero exit; module/template gaps are listed below.                                                                           |
+| Metaprogramming                          | `code"…"`, `Code<T>`, `splice`/`static` and the `std:meta` surface check and expand today; the graft/learn/patch/genesis machinery is implemented in the runtime's integration tests, but `vagent run` does not lower `graft_*` and `learn_*` calls yet.                                                         |
+| Internal Vortex compiler                 | A scalar-expression lowering kernel passes integration tests, but it does not compile complete agent programs and has no source CLI command.                                                                                                                                                                     |
+| Running an agent                         | `vagent run FILE [--send 'EVENT{f: v}']...` lowers the program into a module, instantiates it in a module-ABI context, registers the instance's agent and drives it on a single-node runtime until it is quiescent. It passes no start parameters; `vagent run module/Agent(args)` is the specified future form. |
+| REPL, event delivery and observing turns | `run --send` delivers events to one run; a REPL and a way to observe turns require complete language lowering and the actor adapter, and no interactive command language is invented here.                                                                                                                       |
 | Language harmonization (P26–P38)         | The accepted language harmonization proposals (P26–P38) specify universal 1-based indexing, places that may be empty instead of option types, goal-directed operator tiers, delimiter orthogonality, algebraic pattern matching, multi-arm plans, tree-backed maps, and first-class hypertime literals. Substrate and engine primitives are implemented in Phase 1; Phase 2 compiler syntax forms are presented in this guide. |
-| Examples                                 | Language examples are complete source units unless marked as prose fragments. Their traces explain specified behavior; frontend acceptance alone does not verify execution.                                                                                                                                                                                                                                                    |
-| Native effects and scheduling            | Require the future adapter and explicit host bindings. Declaring a native skill does not supply a device driver.                                                                                                                                                                                                                                                                                                               |
-| Deferred extensions                      | StoreWriter, cross-owner spaces, large-value handles, arbitrary suspension, protocol declarations and shared programs are not initial features.                                                                                                                                                                                                                                                                                |
+| Examples                                 | Language examples are complete source units unless marked as prose fragments. Their traces explain specified behavior; frontend acceptance alone does not verify execution.                                                                                                                                      |
+| Native effects and scheduling            | Require the future adapter and explicit host bindings. Declaring a native skill does not supply a device driver.                                                                                                                                                                                                 |
+| Deferred extensions                      | StoreWriter, cross-owner spaces, large-value handles, arbitrary suspension, protocol declarations and shared programs are not initial features.                                                                                                                                                                  |
 
 Use the implementation's tests and progress record to determine which stage has passed its gates. Do
 not infer that a feature executes because its syntax is accepted. In particular, static checking
@@ -2540,6 +2549,7 @@ verified test results.
 build/vagent --help
 build/vagent check FILE...
 build/vagent check -
+build/vagent run FILE [--send 'EVENT{f: v, ...}']...
 ```
 
 `-` reads one standalone unit from standard input. Success prints `FILENAME: checked`; rejected

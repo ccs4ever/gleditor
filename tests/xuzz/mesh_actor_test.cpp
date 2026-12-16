@@ -1,8 +1,9 @@
 #include <gtest/gtest.h>
 
 #include "common/xanadu/store.hpp"
-#include "common/xanadu/vagent/p16.hpp"
+#include "common/xanadu/vortex/checkpoint_ceremony.hpp"
 #include "common/xanadu/vortex/mesh_actor.hpp"
+#include "common/xanadu/vql/contract_executor.hpp"
 
 #include <algorithm>
 #include <set>
@@ -88,6 +89,28 @@ TEST(MeshActorTest,
   EXPECT_EQ(runtime.spawn(identity, request, wall).error(),
             ActorError::NotAuthorized);
   EXPECT_EQ(runtime.actorCount(), 0);
+}
+
+TEST(MeshActorTest, TheVmSetupRunsOnASpawnedActorBeforeItsGenesis) {
+  std::size_t calls = 0;
+  ActorOptions options;
+  options.vmSetup = [&](VortexVM &vm) {
+    ++calls;
+    return xanadu::vql::installContractExecutor(vm);
+  };
+  MeshActorRuntime runtime("worker", 1, options);
+  Fingerprint identity;
+  authorize(runtime, identity);
+  std::optional<bool> installedAtGenesis;
+  runtime.setGenesisHook(
+      [&](const ActorGenesis &,
+          WorkerContext &context) -> std::expected<void, ActorError> {
+        installedAtGenesis = context.vm.hasContractExecutor();
+        return {};
+      });
+  ASSERT_TRUE(runtime.spawn(identity, spawnRequest(), wall));
+  EXPECT_EQ(calls, 1U);
+  EXPECT_EQ(installedAtGenesis, true);
 }
 
 TEST(MeshActorTest,
@@ -298,7 +321,7 @@ TEST(MeshActorTest, WakeRunsExecutorWithAbsentMessageAndSendsNoReply) {
 }
 
 namespace {
-class FakeP16Ceremony : public xanadu::vagent::P16Ceremony {
+class FakeCheckpointCeremony : public zigzag::vortex::CheckpointCeremony {
 public:
   bool onFlagged() override {
     ++flagged;
@@ -318,32 +341,36 @@ public:
 };
 } // namespace
 
-TEST(MeshActorTest, P16CeremonyWindowsFireOnTheSoleQueuedFlaggedTurn) {
+TEST(MeshActorTest, CheckpointCeremonyWindowsFireOnTheSoleQueuedFlaggedTurn) {
   MeshActorRuntime runtime("worker", 1);
   Fingerprint identity;
   authorize(runtime, identity);
   const auto pid = runtime.spawn(identity, spawnRequest(), wall);
   ASSERT_TRUE(pid);
-  FakeP16Ceremony ceremony;
-  ASSERT_TRUE(runtime.setP16Ceremony(*pid, &ceremony));
-  EXPECT_EQ(runtime.p16Ceremony(*pid), &ceremony);
+  FakeCheckpointCeremony ceremony;
+  ASSERT_TRUE(runtime.setCheckpointCeremony(*pid, &ceremony));
+  EXPECT_EQ(runtime.checkpointCeremony(*pid), &ceremony);
   EXPECT_EQ(
-      runtime.setP16Ceremony(ActorPid{"worker", "nobody", 1, 1}, &ceremony)
+      runtime
+          .setCheckpointCeremony(ActorPid{"worker", "nobody", 1, 1}, &ceremony)
           .error(),
       ActorError::UnknownProcess);
-  EXPECT_EQ(runtime.raiseP16Flag(ActorPid{"worker", "nobody", 1, 1}).error(),
-            ActorError::UnknownProcess);
-  ASSERT_TRUE(runtime.raiseP16Flag(*pid));
-  EXPECT_EQ(runtime.p16Flag(*pid), xanadu::vagent::P16Flag::Raised);
+  EXPECT_EQ(
+      runtime.raiseCheckpointFlag(ActorPid{"worker", "nobody", 1, 1}).error(),
+      ActorError::UnknownProcess);
+  ASSERT_TRUE(runtime.raiseCheckpointFlag(*pid));
+  EXPECT_EQ(runtime.checkpointFlag(*pid),
+            zigzag::vortex::CheckpointFlag::Raised);
   ASSERT_TRUE(runtime.receive(identity, sendTo(*pid), ActorTime{}, wall));
   ASSERT_EQ(runtime.pumpOne(wall), true);
   EXPECT_EQ(ceremony.flagged, 1);
   EXPECT_EQ(ceremony.turnEnds, 1);
   EXPECT_EQ(ceremony.restores, 0);
-  EXPECT_EQ(runtime.p16Flag(*pid), xanadu::vagent::P16Flag::Clear);
+  EXPECT_EQ(runtime.checkpointFlag(*pid),
+            zigzag::vortex::CheckpointFlag::Clear);
 }
 
-TEST(MeshActorTest, P16FlaggedWakeTurnRunsTheCeremonyOnAnEmptyMailbox) {
+TEST(MeshActorTest, CheckpointFlaggedWakeTurnRunsTheCeremonyOnAnEmptyMailbox) {
   MeshActorRuntime runtime("worker", 1);
   Fingerprint identity;
   authorize(runtime, identity);
@@ -354,33 +381,35 @@ TEST(MeshActorTest, P16FlaggedWakeTurnRunsTheCeremonyOnAnEmptyMailbox) {
          WorkerContext &) -> std::expected<std::string, ActorError> {
         return execution.message ? "had-message" : "wake-turn";
       });
-  FakeP16Ceremony ceremony;
-  ASSERT_TRUE(runtime.setP16Ceremony(*pid, &ceremony));
+  FakeCheckpointCeremony ceremony;
+  ASSERT_TRUE(runtime.setCheckpointCeremony(*pid, &ceremony));
   // The empty-mailbox checkpoint decision: arm the flag, mint the wake.
-  ASSERT_TRUE(runtime.raiseP16Flag(*pid));
+  ASSERT_TRUE(runtime.raiseCheckpointFlag(*pid));
   ASSERT_TRUE(runtime.wake(*pid));
   ASSERT_EQ(runtime.pumpOne(wall), true);
   EXPECT_EQ(ceremony.flagged, 1);
   EXPECT_EQ(ceremony.turnEnds, 1);
-  EXPECT_EQ(runtime.p16Flag(*pid), xanadu::vagent::P16Flag::Clear);
+  EXPECT_EQ(runtime.checkpointFlag(*pid),
+            zigzag::vortex::CheckpointFlag::Clear);
 }
 
-TEST(MeshActorTest, P16VetoAndNonSoleQueuedTurnsLeaveTheFlagArmed) {
+TEST(MeshActorTest, CheckpointVetoAndNonSoleQueuedTurnsLeaveTheFlagArmed) {
   MeshActorRuntime runtime("worker", 1);
   Fingerprint identity;
   authorize(runtime, identity);
   const auto pid = runtime.spawn(identity, spawnRequest(), wall);
   ASSERT_TRUE(pid);
-  FakeP16Ceremony ceremony;
-  ASSERT_TRUE(runtime.setP16Ceremony(*pid, &ceremony));
+  FakeCheckpointCeremony ceremony;
+  ASSERT_TRUE(runtime.setCheckpointCeremony(*pid, &ceremony));
   // Two queued messages: neither turn is sole-queued, so the flag waits.
-  ASSERT_TRUE(runtime.raiseP16Flag(*pid));
+  ASSERT_TRUE(runtime.raiseCheckpointFlag(*pid));
   ASSERT_TRUE(runtime.receive(identity, sendTo(*pid), ActorTime{}, wall));
   ASSERT_TRUE(
       runtime.receive(identity, sendTo(*pid, "second"), ActorTime{}, wall));
   ASSERT_EQ(runtime.pumpOne(wall), true);
   EXPECT_EQ(ceremony.flagged, 0);
-  EXPECT_EQ(runtime.p16Flag(*pid), xanadu::vagent::P16Flag::Raised);
+  EXPECT_EQ(runtime.checkpointFlag(*pid),
+            zigzag::vortex::CheckpointFlag::Raised);
   // The second turn ends with an empty mailbox — sole-queued — and the
   // ceremony's veto keeps the flag armed for a later turn.
   ceremony.flaggedOutcome = false;
@@ -388,7 +417,8 @@ TEST(MeshActorTest, P16VetoAndNonSoleQueuedTurnsLeaveTheFlagArmed) {
   EXPECT_EQ(ceremony.flagged, 1);
   EXPECT_EQ(ceremony.turnEnds, 0);
   EXPECT_EQ(ceremony.restores, 1);
-  EXPECT_EQ(runtime.p16Flag(*pid), xanadu::vagent::P16Flag::Raised);
+  EXPECT_EQ(runtime.checkpointFlag(*pid),
+            zigzag::vortex::CheckpointFlag::Raised);
   // A publish refusal restores and re-arms rather than draining.
   ceremony.flaggedOutcome = true;
   ceremony.publishOutcome = false;
@@ -397,7 +427,8 @@ TEST(MeshActorTest, P16VetoAndNonSoleQueuedTurnsLeaveTheFlagArmed) {
   ASSERT_EQ(runtime.pumpOne(wall), true);
   EXPECT_EQ(ceremony.turnEnds, 1);
   EXPECT_EQ(ceremony.restores, 2);
-  EXPECT_EQ(runtime.p16Flag(*pid), xanadu::vagent::P16Flag::Raised);
+  EXPECT_EQ(runtime.checkpointFlag(*pid),
+            zigzag::vortex::CheckpointFlag::Raised);
   // Executor failure is ActorDown: the flag clears outright, no restore.
   runtime.setExecutor(
       [](const ActorExecution &,
@@ -408,17 +439,18 @@ TEST(MeshActorTest, P16VetoAndNonSoleQueuedTurnsLeaveTheFlagArmed) {
       runtime.receive(identity, sendTo(*pid, "fatal"), ActorTime{}, wall));
   ASSERT_EQ(runtime.pumpOne(wall), true);
   EXPECT_EQ(ceremony.restores, 2);
-  EXPECT_EQ(runtime.p16Flag(*pid), xanadu::vagent::P16Flag::Clear);
+  EXPECT_EQ(runtime.checkpointFlag(*pid),
+            zigzag::vortex::CheckpointFlag::Clear);
 }
 
-TEST(MeshActorTest, P16SelfSendInsideTheFlaggedTurnVetoesTheWindow) {
+TEST(MeshActorTest, CheckpointSelfSendInsideTheFlaggedTurnVetoesTheWindow) {
   MeshActorRuntime runtime("worker", 1);
   Fingerprint identity;
   authorize(runtime, identity);
   const auto pid = runtime.spawn(identity, spawnRequest(), wall);
   ASSERT_TRUE(pid);
-  FakeP16Ceremony ceremony;
-  ASSERT_TRUE(runtime.setP16Ceremony(*pid, &ceremony));
+  FakeCheckpointCeremony ceremony;
+  ASSERT_TRUE(runtime.setCheckpointCeremony(*pid, &ceremony));
   auto *runtimePointer = &runtime;
   runtime.setExecutor([&, runtimePointer](const ActorExecution &execution,
                                           WorkerContext &)
@@ -429,13 +461,14 @@ TEST(MeshActorTest, P16SelfSendInsideTheFlaggedTurnVetoesTheWindow) {
                                         ActorTime{}, wall));
     return "ok";
   });
-  ASSERT_TRUE(runtime.raiseP16Flag(*pid));
+  ASSERT_TRUE(runtime.raiseCheckpointFlag(*pid));
   ASSERT_TRUE(runtime.receive(identity, sendTo(*pid), ActorTime{}, wall));
   ASSERT_EQ(runtime.pumpOne(wall), true);
   EXPECT_EQ(ceremony.flagged, 1);
   EXPECT_EQ(ceremony.turnEnds, 0);
   EXPECT_EQ(ceremony.restores, 1);
-  EXPECT_EQ(runtime.p16Flag(*pid), xanadu::vagent::P16Flag::Raised);
+  EXPECT_EQ(runtime.checkpointFlag(*pid),
+            zigzag::vortex::CheckpointFlag::Raised);
   EXPECT_EQ(runtime.pending(*pid), 1);
 }
 
@@ -522,17 +555,20 @@ TEST(MeshActorTest,
             ActorError::NotImmutable);
 }
 
+TEST(MeshActorTest, AZeroReadyPerMessageIsRefused) {
+  // The bound is scheduler policy in ActorOptions, not a language setting
+  // the runtime reads; zero would starve every message behind a wake.
+  EXPECT_THROW(MeshActorRuntime("worker", 1, {.readyPerMessage = 0}),
+               std::invalid_argument);
+  EXPECT_EQ(ActorOptions{}.readyPerMessage, kDefaultReadyPerMessage);
+}
+
 TEST(MeshActorTest, WakeStarvationBoundedByReadyPerMessage) {
-  // §4.1: ready_per_message consecutive mailbox services force one wake
-  // service even while the mailbox stays full.
-  MeshActorRuntime runtime("worker", 1);
+  // readyPerMessage consecutive mailbox services force one wake service
+  // even while the mailbox stays full.
+  MeshActorRuntime runtime("worker", 1, {.readyPerMessage = 2});
   Fingerprint identity;
   authorize(runtime, identity);
-  runtime.setSettingReader(
-      [](std::string_view key) -> std::optional<std::int64_t> {
-        if (key == "vagent.ready_per_message") return 2;
-        return std::nullopt;
-      });
   const auto pid = runtime.spawn(identity, spawnRequest(), wall);
   ASSERT_TRUE(pid);
   std::vector<std::string> order;

@@ -30,6 +30,7 @@
 
 #include <gtest/gtest.h>
 
+#include "../support/scratch_dir.hpp"
 #include "common/xanadu/vortex/vortex_core.hpp"
 #include "common/xanadu/vortex/vortex_stdlib.hpp"
 #include "common/xanadu/vortex/vortex_vm.hpp"
@@ -53,7 +54,7 @@ using namespace zigzag::vortex;
 //     sub/
 //       c.txt       "gamma"
 std::filesystem::path makeFixture() {
-  auto base = std::filesystem::temp_directory_path() /
+  auto base = test_support::scratchRoot() /
               ("vlens_vprolog_" + std::to_string(::getpid()));
   std::filesystem::remove_all(base);
   std::filesystem::create_directories(base / "sub");
@@ -85,11 +86,11 @@ std::unique_ptr<ProjectedLogic> project(const std::filesystem::path &dir) {
   return p;
 }
 
-// The root cell as an arena scalar id, ready to bind as a cell_link/cell_value
-// argument (the fact builtins deref an int64 id back to the CellRef).
+// The root cell as a reference, ready to bind as a cell_link/cell_value
+// argument: the fact builtins take a cell as a reference, never an integer.
 CellRef rootIdCell(ProjectedLogic &p) {
   const CellRef root = p.session->roots().front();
-  return p.core.arena().makeScalarCell(static_cast<std::int64_t>(root));
+  return p.core.arena().makeReference(root).value();
 }
 
 } // namespace
@@ -112,7 +113,7 @@ TEST(LensVprologGate, RootLinksAreEnumerableAsLogicFacts) {
   ASSERT_FALSE(sols.empty())
       << "the real Vlog solver found no links out of the projected root";
 
-  // Collect the dimensions the solver reported on the root.
+  // Collect the dimensions the solver reported on the root: cells, not names.
   std::vector<std::string> dims;
   for (const auto &s : sols) {
     auto it = s.formatted.find("Dim");
@@ -120,12 +121,17 @@ TEST(LensVprologGate, RootLinksAreEnumerableAsLogicFacts) {
     // Every reported edge is posward in this projection.
     auto dit = s.formatted.find("Dir");
     ASSERT_NE(dit, s.formatted.end());
-    EXPECT_EQ(dit->second, "pos");
+    EXPECT_EQ(dit->second, "1");
   }
   // The containment edge and the role attribute edge are both present.
-  EXPECT_NE(std::find(dims.begin(), dims.end(), "d.contains"), dims.end())
+  const auto spelled = [&](const std::string_view name) {
+    const auto dim = p->core.findDimension(name);
+    return dim ? "#" + std::to_string(*dim) : std::string{};
+  };
+  EXPECT_NE(std::find(dims.begin(), dims.end(), spelled("d.contains")),
+            dims.end())
       << "projected root exposes no d.contains child as a logic fact";
-  EXPECT_NE(std::find(dims.begin(), dims.end(), "d.role"), dims.end())
+  EXPECT_NE(std::find(dims.begin(), dims.end(), spelled("d.role")), dims.end())
       << "projected root exposes no d.role attribute as a logic fact";
 
   std::filesystem::remove_all(dir);
@@ -141,7 +147,7 @@ TEST(LensVprologGate, ContainmentChildIsSelectableByBoundDimension) {
 
   CellRef dContains = p->core.arena().makeCell(
       std::string(zigzag::genericDimName(GenericDim::Containment)));
-  CellRef posDir = p->core.arena().makeCell("pos");
+  CellRef posDir = p->core.arena().makeScalarCell(std::int64_t{1});
   CellRef toVar  = p->stdlib.makeVar("To");
 
   // Conjunction: cell_link(root,'d.contains','pos',To), cell_value(To,Text).
@@ -168,7 +174,7 @@ TEST(LensVprologGate, RoleAttributeIsAnswerableAsAFact) {
   auto p   = project(dir);
 
   CellRef dRole       = p->core.arena().makeCell("d.role");
-  CellRef posDir      = p->core.arena().makeCell("pos");
+  CellRef posDir      = p->core.arena().makeScalarCell(std::int64_t{1});
   CellRef roleCellVar = p->stdlib.makeVar("R");
   CellRef roleVar     = p->stdlib.makeVar("Role");
 
@@ -196,7 +202,7 @@ TEST(LensVprologGate, FileChildRoleFactReadsFile) {
   CellRef dContains = p->core.arena().makeCell(
       std::string(zigzag::genericDimName(GenericDim::Containment)));
   CellRef dRole  = p->core.arena().makeCell("d.role");
-  CellRef posDir = p->core.arena().makeCell("pos");
+  CellRef posDir = p->core.arena().makeScalarCell(std::int64_t{1});
 
   CellRef childVar    = p->stdlib.makeVar("Child");
   CellRef roleCellVar = p->stdlib.makeVar("R");

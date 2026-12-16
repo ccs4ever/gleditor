@@ -1529,6 +1529,14 @@ Compiler failure handling now includes terminal Halt/library Return emission, li
 construction. Resource refusal returns a failed compilation and the assembly transaction rolls back
 without publishing an entry or results; a later compile resets its counters.
 
+OA-H (2026-12-11) corrected the terminal's shape: an executable VQL/VPL program's `Halt` is a
+0-in/0-out terminal marker, and its results are carried only by `CompilationResult::resultSlots`.
+The VM refuses a `Halt` with either wing (`VortexVM::haltOperandRefusal`, used by both `step` and
+`run`), and the opcode descriptor's canonical `exactly(0)`/`exactly(0)` is the acceptance contract.
+Tests that need a result after export/promote/reload attach those result slots to a test-only Nop
+probe linked after the terminal; Nop's accepted execution forms allow arbitrary wings, and the
+probe is never executed because the VM stops at the `Halt`.
+
 Validation: full `make -j$(nproc)` passed, as did all 909 affected tests from 83 suites and all 42
 focused variadic/recursion/context/eligibility tests from six suites. Ten new enabled cases cover
 per-actual Int versus Stream cardinality, explicit empty groups, descriptor reuse across control
@@ -2186,3 +2194,34 @@ Logs: `/tmp/vql-static-functor-build.log`, `/tmp/vql-static-functor-focused.log`
 `/tmp/vql-static-functor-tests.log`, `/tmp/vql-static-functor-cli.log`,
 `/tmp/vql-static-functor-callables.log`, `/tmp/vql-static-functor-overlay.log`,
 `/tmp/vql-static-functor-format.log`.
+
+## Runtime callable parity consolidation after iteration 55
+
+The [integrity restoration](vql-vm-integrity-restoration.md),
+[explicit calls/defaults](vql-closure-calls-defaults-plan.md),
+[stream-call semantics](vql-stream-call-semantics-plan.md), and
+[runtime closure signatures](vql-closure-signatures-plan.md) packages continue the implementation in
+larger combined deliverables. The signature package adds named actuals and final variadic
+value-lambda formals, native Groups ports and constant-size contract loops, strict preflight and
+portable descriptor/frame versions. No AST evaluator or per-runtime-arity expansion is introduced.
+
+All 82 signature-focused cases pass. The complete engine run has 4,394 passes, the 32 unchanged
+baseline failures, one additional UI selection failure that passed in isolation, and 28 skips; 12
+probes are disabled. All 28 added tests pass, and the 1,641-active affected subset retains only its
+21 baseline failures plus one opt-in skip. Full build, formatting, exact-integer CLI, AST-free
+reload, host and distinct-result SOURCE mesh routes pass. Library/slice/lint retain their documented
+baseline failures. Independent Luna architecture, senior and resource gates accepted the stage.
+
+This does not close §4.12. Static callable defaults/captures, decorated forms and lifecycle, route
+and measurement gates remain. Route checks expose an existing duplicate mesh-result reciprocal-link
+defect; the signature plan records it explicitly for the next route package.
+
+## Portable mesh result identity and ownership
+
+The [mesh identity package](vql-mesh-result-identity-plan.md) replaces reciprocal many-to-one value
+links with unique typed occurrence references and an explicit item count. It covers nested shared
+values, a bounded common decoder, signed publication/import/reload, and no-write ownership checks
+for ambiguous cross-Store base references. Fifty focused tests pass; the final engine run retains
+exactly the 32 baseline failures, with 4,408 passes and 28 skips (12 disabled). The broad language
+and mesh matrix retains 21 baseline failures, with 1,884 passes and two skips. No failing name is
+new. Architecture, senior and resource gates accept this bounded C8 slice; §4.12 remains incomplete.

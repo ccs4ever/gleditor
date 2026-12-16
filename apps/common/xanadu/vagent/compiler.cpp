@@ -247,7 +247,7 @@ public:
   // it in the compile arena under staticFuel with no mark outstanding,
   // and answer the type-matched result. `bindings` is the caller's
   // table plus the closed-`let` overlay; `methods` the callsite table
-  // the eval's RunCall hops resolve through. The eval residue — dead
+  // whose heads the eval's RunCalls bind. The eval residue — dead
   // graph, cursor cell, temporaries — stays in the compile arena,
   // which is discarded; recordOps=false keeps it out of the program
   // image's op sequence. Public for Compiler::drainStatics, which hosts
@@ -560,7 +560,7 @@ private:
     // §5.8's owner-relative fields: a member body's bare `var` name
     // resolves on the runtime owner (installed frame / mounted
     // instance), not any compile-time cell — recorded per-expression
-    // so emit can pick the #FIND/#SET hop instead of a slot read.
+    // so emit can pick the #FIND/#FIELD_SET hop instead of a slot read.
     // Locals and parameters still shadow the owner's names.
     if (ownerFields_) {
       if (const auto field = ownerFields_->find(expression.text);
@@ -1519,9 +1519,9 @@ private:
     case ExprKind::Call: {
       // §6.2's `run` special form and member `def` calls — the latter
       // resolve through the methods table the member pre-pass minted:
-      // the callsite names the module symbol and RunCall hops
-      // `sym +d.values → head` at run, so the emit needs only the
-      // declared signature here. Every other callee stays unsupported.
+      // the callsite binds the method's pre-minted head, so the emit
+      // needs only the declared signature here. Every other callee
+      // stays unsupported.
       const auto &callee = *expression.children.front();
       if (callee.kind == ExprKind::Identifier && callee.text != "run") {
         if (isBuiltinCall(callee.text)) {
@@ -2328,10 +2328,10 @@ private:
     if (body_) body_->literals.push_back({cell, value});
   }
   void recRef(CellRef cell, EmissionRef::Referent referent, std::int64_t target,
-              std::string dimName = {}) {
+              std::string dimName = {}, bool slot = false) {
     if (body_)
       body_->refs.push_back(
-          {cell, std::nullopt, {}, referent, target, std::move(dimName)});
+          {cell, std::nullopt, {}, referent, target, std::move(dimName), slot});
   }
   void recRefNamed(CellRef cell, std::string name, std::string role,
                    std::int64_t target) {
@@ -2358,25 +2358,29 @@ private:
   // recorded — bindInput mints an int64 slot naming the operand, links
   // it +d.grab-first then +d.step-chained on the wing.
   CellRef bindIn(CellRef op, CellRef operand) {
-    const auto slot =
-        own(core_.arena().makeScalarCell(static_cast<std::int64_t>(operand)));
+    const auto slot = own(zigzag::vortex::makeSlot(core_.arena(), operand));
     wing(op, slot, false);
-    recRef(slot, classify(operand), static_cast<std::int64_t>(operand));
-    if (valueOps_.contains(op) && !opWrites_.contains(op))
-      opWrites_[op].push_back(operand);
-    else
-      opReads_[op].push_back(operand);
+    recRef(slot, classify(operand), static_cast<std::int64_t>(operand),
+           dimNameOf(operand), true);
+    // The slot names its operand directly (a reference cell): an op
+    // operand is a control edge, anything else a value read or write.
     if (const auto target = refTargets_.find(operand);
         target != refTargets_.end() && ops_.contains(target->second))
       opEdges_[op].push_back(target->second);
+    else if (ops_.contains(operand))
+      opEdges_[op].push_back(operand);
+    else if (valueOps_.contains(op) && !opWrites_.contains(op))
+      opWrites_[op].push_back(operand);
+    else
+      opReads_[op].push_back(operand);
     return slot;
   }
   CellRef bindOut(CellRef op, CellRef operand) {
-    const auto slot =
-        own(core_.arena().makeScalarCell(static_cast<std::int64_t>(operand)));
+    const auto slot = own(zigzag::vortex::makeSlot(core_.arena(), operand));
     opWrites_[op].push_back(operand);
     wing(op, slot, true);
-    recRef(slot, classify(operand), static_cast<std::int64_t>(operand));
+    recRef(slot, classify(operand), static_cast<std::int64_t>(operand), {},
+           true);
     return slot;
   }
   // §5.3's capture slot: an int64(binding) slot appended to the
@@ -2387,8 +2391,7 @@ private:
   // cell is shared, never copied). The clone-rank append itself is
   // bookkeeping, not a recipe link tuple.
   CellRef bindInCapture(CellRef op, CellRef binding) {
-    const auto slot =
-        own(core_.arena().makeScalarCell(static_cast<std::int64_t>(binding)));
+    const auto slot = own(zigzag::vortex::makeSlot(core_.arena(), binding));
     const auto tail =
         zigzag::rankTail(core_.arena(), binding, core_.dims().clone);
     zigzag::expectWritten(core_.arena().link(tail, core_.dims().clone,
@@ -2411,6 +2414,10 @@ private:
     recLink(tail, dims.step, false, slot);
     zigzag::expectWritten(
         core_.arena().link(tail, dims.step, zigzag::DimVector::POS, slot));
+  }
+  std::string dimNameOf(CellRef operand) const {
+    const auto found = dimNames_.find(operand);
+    return found != dimNames_.end() ? found->second : std::string{};
   }
   EmissionRef::Referent classify(CellRef operand) const {
     if (const auto dim = dimNames_.find(operand); dim != dimNames_.end())
@@ -2469,9 +2476,9 @@ private:
     return cell;
   }
   CellRef reference(CellRef target) {
-    const auto cell =
-        own(core_.arena().makeScalarCell(static_cast<std::int64_t>(target)));
-    recRef(cell, classify(target), static_cast<std::int64_t>(target));
+    const auto cell = own(zigzag::vortex::makeReferenceCell(
+        core_.arena(), zigzag::vortex::CellReference{target}));
+    recRef(cell, classify(target), static_cast<std::int64_t>(target), {}, true);
     refTargets_[cell] = target;
     return cell;
   }
@@ -2480,21 +2487,18 @@ private:
   // name-record's +d.grab label: "run" (head-valued) or "call"
   // (entryOp-valued writeback).
   CellRef namedRef(CellRef target, std::string name, std::string role) {
-    const auto cell =
-        own(core_.arena().makeScalarCell(static_cast<std::int64_t>(target)));
+    const auto cell = own(zigzag::vortex::makeReferenceCell(
+        core_.arena(), zigzag::vortex::CellReference{target}));
     recRefNamed(cell, std::move(name), std::move(role),
                 static_cast<std::int64_t>(target));
     return cell;
   }
-  // An int64(dim) constant — a dim referent: its ref-capture record
-  // carries +d.name→the dim name so genesis re-resolves by name.
-  CellRef dimRef(zigzag::DimRef dim, std::string_view name) {
-    const auto cell =
-        own(core_.arena().makeScalarCell(static_cast<std::int64_t>(dim)));
-    dimNames_[cell] = std::string(name);
-    recRef(cell, EmissionRef::Referent::Dim, static_cast<std::int64_t>(dim),
-           std::string(name));
-    return cell;
+  // A dimension operand is the dimension cell itself, bound like any other
+  // operand; the name registered here rides the slot's ref-capture record so
+  // genesis re-resolves the dimension by name.
+  CellRef dimOperand(zigzag::DimRef dim, std::string_view name) {
+    dimNames_[dim] = std::string(name);
+    return dim;
   }
   void spin(CellRef from, CellRef to) {
     opSucc_[from] = to;
@@ -2509,7 +2513,7 @@ private:
   }
   CellRef jump(CellRef target) {
     const auto op = mint(OpcodeKind::Jump);
-    bindIn(op, reference(target));
+    bindIn(op, target);
     return op;
   }
   CellRef copy(CellRef target, CellRef source, CellRef continuation) {
@@ -2561,7 +2565,7 @@ private:
   CellRef gate(CellRef condition, CellRef onTrue, CellRef onFalse) {
     const auto branch = mint(OpcodeKind::Branch);
     bindIn(branch, condition);
-    bindIn(branch, reference(onTrue));
+    bindIn(branch, onTrue);
     spin(branch, jump(onFalse));
     return branch;
   }
@@ -2687,7 +2691,7 @@ private:
                    CellRef continuation) {
     const auto op = mint(OpcodeKind::Linked);
     bindIn(op, subject);
-    bindIn(op, dimRef(dim, dimName));
+    bindIn(op, dimOperand(dim, dimName));
     bindIn(op, cells_->zero);
     bindIn(op, scalar(true));
     bindOut(op, output);
@@ -2799,15 +2803,7 @@ private:
     return entry;
   }
   CellRef literal(const CellValue &value) {
-    return std::visit(
-        [&](const auto &item) -> CellRef {
-          if constexpr (std::is_same_v<std::decay_t<decltype(item)>,
-                                       std::string>)
-            return own(core_.arena().makeCell(item));
-          else
-            return own(core_.arena().makeScalarCell(item));
-        },
-        value);
+    return own(zigzag::vortex::makeValueCell(core_.arena(), value));
   }
   // `literal` without the recipe literal record — for cells whose
   // content is an int64 reference (slots, ref cells) or recipe-internal
@@ -2867,7 +2863,7 @@ private:
                   CellRef continuation) {
     const auto depth  = scalar(std::int64_t{0});
     const auto choice = mint(OpcodeKind::Choice);
-    bindIn(choice, reference(cells_->fail));
+    bindIn(choice, cells_->fail);
     spin(choice, emit(expression, output, cut(depth, continuation)));
     const auto readDepth = mint(OpcodeKind::ChoiceDepth);
     bindOut(readDepth, depth);
@@ -3102,7 +3098,7 @@ private:
       bindOut(readDepth, depth);
       const auto choice  = mint(OpcodeKind::Choice);
       const auto success = copy(output, cells_->unit, continuation);
-      bindIn(choice, reference(success));
+      bindIn(choice, success);
       spin(readDepth, choice);
       // `not flag` ≡ `not (flag == true)`: a bare Bool operand is gated on
       // truthiness first — falsy reads as operand failure, so `not`
@@ -3163,7 +3159,7 @@ private:
         } else {
           rightEntry = emit(right, output, continuation);
         }
-        bindIn(choice, reference(rightEntry));
+        bindIn(choice, rightEntry);
         CellRef leftEntry;
         if (boolGate(left)) {
           const auto leftVal = temporary();
@@ -3196,7 +3192,7 @@ private:
         spin(popFail, jump(cells_->fail));
 
         const auto choice = mint(OpcodeKind::Choice);
-        bindIn(choice, reference(popFail));
+        bindIn(choice, popFail);
 
         const auto rightEntry = emit(right, output, popSuccess);
         spin(choice, rightEntry);
@@ -3225,7 +3221,7 @@ private:
       }
       const auto rightValue = temporary();
       if (op == ":=" || op == "<-") {
-        // An owner-relative field write: #SET walks the runtime owner's
+        // An owner-relative field write: #FIELD_SET walks the runtime owner's
         // +d.step rank for the +d.name-matched holder and writes the
         // produced value into it — resolved(left) names no cell here,
         // so this branch must precede every resolved() use below. The
@@ -3369,9 +3365,7 @@ private:
       // The value is the ref to the term cell preflight marshaled —
       // one image-side cell the whole run shares, like a string
       // literal; writes through it are not a construct yet.
-      return copy(output,
-                  literalCell(CellValue{
-                      static_cast<std::int64_t>(recordCells_.at(&expression))}),
+      return copy(output, reference(recordCells_.at(&expression)),
                   continuation);
     case ExprKind::Cells:
       return emitCells(expression, output, continuation);
@@ -3409,7 +3403,7 @@ private:
           expression.children.size() == 3
               ? emit(*expression.children[2], output, continuation)
               : copy(output, cells_->unit, continuation);
-      bindIn(choice, reference(onFalse));
+      bindIn(choice, onFalse);
       const auto onTrue = emit(*expression.children[1], output, continuation);
       // A bare Bool test gates on truthiness (§10.1): falsy fails into
       // the Choice's else arm — identical to `test == true`.
@@ -3439,7 +3433,7 @@ private:
       bindOut(readDepth, depth);
       const auto choice = mint(OpcodeKind::Choice);
       const auto onExit = copy(output, cells_->unit, continuation);
-      bindIn(choice, reference(onExit));
+      bindIn(choice, onExit);
       const auto bodyEntry = emit(body, temporary(), readDepth);
       if (boolGate(cond)) {
         const auto testVal = temporary();
@@ -3494,7 +3488,7 @@ private:
         const auto readDepth = mint(OpcodeKind::ChoiceDepth);
         const auto choice    = mint(OpcodeKind::Choice);
         const auto onExit    = copy(output, cells_->unit, continuation);
-        bindIn(choice, reference(onExit));
+        bindIn(choice, onExit);
         const auto curTail = copy(curCell, curNext, readDepth);
         const auto curInc =
             arithmetic(OpcodeKind::Add, curCell, stepCell, curNext, curTail);
@@ -3533,7 +3527,7 @@ private:
       const auto readDepth = mint(OpcodeKind::ChoiceDepth);
       const auto choice    = mint(OpcodeKind::Choice);
       const auto onExit    = copy(output, cells_->unit, continuation);
-      bindIn(choice, reference(onExit));
+      bindIn(choice, onExit);
       const auto incTail = copy(iCell, iNext, readDepth);
       const auto incEntry =
           arithmetic(OpcodeKind::Add, iCell, oneCell, iNext, incTail);
@@ -3758,8 +3752,8 @@ private:
 
   // The `static` emit seam: with a deferred-eval sink (the program
   // walker's context) the operand's eval runs after the member walk —
-  // every `def` head's `sym +d.values` edge exists by then, so member
-  // calls resolve order-independently — and this emits a placeholder
+  // every `def` head carries its body by then, so member calls run
+  // order-independently — and this emits a placeholder
   // cell the drain restates. Without a sink (statement compiles), the
   // eval is positional: it runs against the compile arena as it stands.
   CellRef emitStaticCell(const Expr &expression) {
@@ -3854,7 +3848,7 @@ private:
 
     const auto dimConstant = [this](std::string_view name) -> CellRef {
       const auto dim = core_.findOrMintDimension(name);
-      return dimRef(dim, name);
+      return dimOperand(dim, name);
     };
 
     // A cells path subject that is a capture binding reads through a
@@ -3965,7 +3959,7 @@ private:
     const auto onFailure  = copy(produced, falseValue, tail);
     const auto onSuccess  = cut(depth, copy(produced, trueValue, tail));
     const auto choice     = mint(OpcodeKind::Choice);
-    bindIn(choice, reference(onFailure));
+    bindIn(choice, onFailure);
     CellRef bodyEntry;
     if (condition && boolGate(expression)) {
       // A condition fragment whose body is a bare Bool gates on
@@ -4120,17 +4114,21 @@ private:
     const auto site = saveSite_++;
     const auto live = spillSet(output, continuation);
 
+    // RunCall and RunResume take the head itself, as the member arm does:
+    // a reference cell in the slot would name the box, not the head. The
+    // RunCall slot carries the "run"-role name record genesis re-resolves.
+    const auto head      = object->head;
+    const auto label     = fragmentLabel(operandExpr);
     const auto runResume = mint(OpcodeKind::RunResume);
-    const auto box = namedRef(object->head, fragmentLabel(operandExpr), "run");
-    bindIn(runResume, box);
-    bindIn(runResume, reference(cells_->fail));
+    bindIn(runResume, head);
+    bindIn(runResume, cells_->fail);
     bindOut(runResume, output);
     spin(runResume, spillRestores(live, site, jump(continuation)));
 
     const auto runCall = mint(OpcodeKind::RunCall);
-    bindIn(runCall, box);
-    bindIn(runCall, dimRef(core_.findOrMintDimension("d.entry"), "d.entry"));
-    bindIn(runCall, reference(cells_->fail));
+    bindInNamed(runCall, head, label, "run", head);
+    bindIn(runCall, dimOperand(core_.findOrMintDimension("d.entry"), "d.entry"));
+    bindIn(runCall, cells_->fail);
     spin(runCall, runResume);
 
     // Caller-staged arguments on +d.grab/+d.step — parameterCells'
@@ -4146,7 +4144,7 @@ private:
       for (std::size_t i = 1; i < argTemps.size(); ++i)
         link(argTemps[i - 1], core_.dims().step, false, argTemps[i]);
     }
-    bindIn(runCall, reference(argsRank));
+    bindIn(runCall, argsRank);
 
     CellRef tail = spillSaves(live, site, runCall);
     if (expression.children.size() == 3)
@@ -4157,10 +4155,12 @@ private:
 
   // §6.2's dynamic arm — the operand is a Code value, a ref-box whose
   // int64 names a head, not a literal the emitter could pre-resolve.
-  // RunCall derefs the head's +d.entry at run, descriptor-checks the
-  // staged rank's arity, binds each value by the parameter's +d.name
-  // label, pushes the frame whose successor is RunResume, and jumps;
-  // RunResume is the produced/result gate — §6.2's post-Return half.
+  // CellOfInt turns that number into a reference to the head, the one
+  // place the number is read; RunCall derefs the head's +d.entry at run,
+  // descriptor-checks the staged rank's arity, binds each value by the
+  // parameter's +d.name label, pushes the frame whose successor is
+  // RunResume, and jumps; RunResume is the produced/result gate — §6.2's
+  // post-Return half. Fail target and args rank are the cells themselves.
   CellRef emitRunDynamic(const Expr &expression, const Expr &operandExpr,
                          CellRef output, CellRef continuation) {
     // Same §5.2 caller-save as emitMemberCall — a `run` operand can name
@@ -4168,18 +4168,20 @@ private:
     // spills onto the per-invocation vars chain around RunCall.
     const auto site = saveSite_++;
     const auto live = spillSet(output, continuation);
+    const auto box  = temporary();
+    const auto head = temporary();
 
     const auto runResume = mint(OpcodeKind::RunResume);
-    const auto box       = temporary();
-    bindIn(runResume, box);
-    bindIn(runResume, reference(cells_->fail));
+    bindIn(runResume, head);
+    bindIn(runResume, cells_->fail);
     bindOut(runResume, output);
     spin(runResume, spillRestores(live, site, jump(continuation)));
 
     const auto runCall = mint(OpcodeKind::RunCall);
-    bindIn(runCall, box);
-    bindIn(runCall, dimRef(core_.findOrMintDimension("d.entry"), "d.entry"));
-    bindIn(runCall, reference(cells_->fail));
+    bindIn(runCall, head);
+    bindIn(runCall,
+           dimOperand(core_.findOrMintDimension("d.entry"), "d.entry"));
+    bindIn(runCall, cells_->fail);
     spin(runCall, runResume);
 
     // Caller-staged arguments: evaluated left-to-right into temps and
@@ -4195,21 +4197,25 @@ private:
       for (std::size_t i = 1; i < argTemps.size(); ++i)
         link(argTemps[i - 1], core_.dims().step, false, argTemps[i]);
     }
-    bindIn(runCall, reference(argsRank));
+    bindIn(runCall, argsRank);
 
     CellRef tail = spillSaves(live, site, runCall);
     if (expression.children.size() == 3)
       for (std::size_t i = argTemps.size(); i-- > 0;)
         tail = emit(*expression.children[2]->children[i], argTemps[i], tail);
-    return emit(operandExpr, box, tail);
+    const auto toHead = mint(OpcodeKind::CellOfInt);
+    bindIn(toHead, box);
+    bindOut(toHead, head);
+    spin(toHead, tail);
+    return emit(operandExpr, box, toHead);
   }
 
   // A member `def` callsite — the emit side of §6.2's RunCall/
-  // RunResume machinery with a *compile-time* operand: the module
-  // symbol the member pre-pass minted. RunCall resolves
-  // `sym +d.values → head` at run, so a caller lowered before its
-  // callee still binds; positional args stage left-to-right on the
-  // same +d.grab/+d.step rank the dynamic arm uses.
+  // RunResume machinery with a *compile-time* operand: the method's
+  // head, which the member pre-pass minted before any body lowered, so
+  // a caller lowered before its callee binds it all the same. RunCall
+  // takes the head itself and follows no symbol; positional args stage
+  // left-to-right on the same +d.grab/+d.step rank the dynamic arm uses.
   CellRef emitMemberCall(const Expr &expression, CellRef output,
                          CellRef continuation) {
     const auto &callee = *expression.children.front();
@@ -4224,16 +4230,16 @@ private:
     const auto live = spillSet(output, continuation);
 
     const auto runResume = mint(OpcodeKind::RunResume);
-    const auto box       = reference(target.sym);
-    bindIn(runResume, box);
-    bindIn(runResume, reference(cells_->fail));
+    bindIn(runResume, target.head);
+    bindIn(runResume, cells_->fail);
     bindOut(runResume, output);
     spin(runResume, spillRestores(live, site, jump(continuation)));
 
     const auto runCall = mint(OpcodeKind::RunCall);
-    bindIn(runCall, box);
-    bindIn(runCall, dimRef(core_.findOrMintDimension("d.entry"), "d.entry"));
-    bindIn(runCall, reference(cells_->fail));
+    bindIn(runCall, target.head);
+    bindIn(runCall,
+           dimOperand(core_.findOrMintDimension("d.entry"), "d.entry"));
+    bindIn(runCall, cells_->fail);
     spin(runCall, runResume);
 
     std::vector<CellRef> argTemps;
@@ -4245,7 +4251,7 @@ private:
       for (std::size_t i = 1; i < argTemps.size(); ++i)
         link(argTemps[i - 1], core_.dims().step, false, argTemps[i]);
     }
-    bindIn(runCall, reference(argsRank));
+    bindIn(runCall, argsRank);
 
     CellRef tail = spillSaves(live, site, runCall);
     for (std::size_t i = argTemps.size(); i-- > 0;)
@@ -4310,8 +4316,8 @@ private:
       const auto valSlot = temporary();
       const auto fresh   = temporary();
       const auto newOp   = mint(OpcodeKind::New);
-      bindIn(newOp, reference(core_.home()));
-      bindIn(newOp, dimRef(core_.dims().step, "d.step"));
+      bindIn(newOp, core_.home());
+      bindIn(newOp, dimOperand(core_.dims().step, "d.step"));
       bindIn(newOp, cells_->zero);
       bindIn(newOp, literalCell(true));
       bindOut(newOp, fresh);
@@ -4436,7 +4442,7 @@ private:
       const auto op =
           mint(name == "tab" ? OpcodeKind::ScanTab : OpcodeKind::ScanMove);
       bindIn(op, arg0);
-      bindIn(op, reference(cells_->fail));
+      bindIn(op, cells_->fail);
       bindOut(op, output);
       spin(op, jump(continuation));
       return emit(*expression.children[1], arg0, op);
@@ -4459,7 +4465,7 @@ private:
       const auto arg0 = temporary();
       const auto op   = mint(kind);
       bindIn(op, arg0);
-      bindIn(op, reference(cells_->fail));
+      bindIn(op, cells_->fail);
       bindOut(op, output);
       spin(op, jump(continuation));
       return emit(*expression.children[1], arg0, op);
@@ -4470,12 +4476,12 @@ private:
       if (expression.children.size() > 1) {
         const auto arg0 = temporary();
         bindIn(op, arg0);
-        bindIn(op, reference(cells_->fail));
+        bindIn(op, cells_->fail);
         bindOut(op, output);
         spin(op, jump(continuation));
         return emit(*expression.children[1], arg0, op);
       }
-      bindIn(op, reference(cells_->fail));
+      bindIn(op, cells_->fail);
       bindOut(op, output);
       spin(op, jump(continuation));
       return op;
@@ -4483,7 +4489,7 @@ private:
 
     if (name == "subject") {
       const auto op = mint(OpcodeKind::ScanSubject);
-      bindIn(op, reference(cells_->fail));
+      bindIn(op, cells_->fail);
       bindOut(op, output);
       spin(op, jump(continuation));
       return op;
@@ -4492,23 +4498,24 @@ private:
     return jump(cells_->fail);
   }
 
-  // The canonical `none` Opt payload — the same `int64(noneCell())` ref
-  // the runtime's `#`-host empty arm and `#OPT_*` ops compare against.
+  // The canonical `none` Opt payload — the same noneCell reference the
+  // runtime's `#`-host empty arm and `#OPT_*` ops compare against.
   // Cached per emitter so every `none` literal shares the one cell.
   CellRef optNoneCell() {
     if (!optNone_)
       optNone_ =
-          literalCell(CellValue{static_cast<std::int64_t>(core_.noneCell())});
+          literalCell(
+          CellValue{zigzag::vortex::CellReference{core_.noneCell()}});
     return *optNone_;
   }
 
-  // The canonical empty-list payload — the same `int64(emptyListCell())`
-  // ref `createList({})` and the rank ops' empty arm share. Cached per
+  // The canonical empty-list payload — the same emptyListCell reference
+  // `createList({})` and the rank ops' empty arm share. Cached per
   // emitter like optNoneCell.
   CellRef emptyListRef() {
     if (!emptyList_)
       emptyList_ = literalCell(
-          CellValue{static_cast<std::int64_t>(core_.emptyListCell())});
+          CellValue{zigzag::vortex::CellReference{core_.emptyListCell()}});
     return *emptyList_;
   }
 
@@ -4697,6 +4704,25 @@ private:
         fragments_ ? fragments_->module : std::optional<std::string>{});
   }
 
+  // bindIn with a name-record on the slot: used for the `run` Call
+  // operand so genesis can re-resolve the callsite's entry referent.
+  // `operand` is the cell the slot names (the ref-box); `referent` is
+  // what the name-record's re-resolution stands for — the callee's
+  // entry op.
+  CellRef bindInNamed(CellRef op, CellRef operand, std::string name,
+                      std::string role, CellRef referent) {
+    const auto slot = own(zigzag::vortex::makeSlot(core_.arena(), operand));
+    wing(op, slot, false);
+    if (body_)
+      body_->refs.push_back({slot,
+                             std::move(name),
+                             std::move(role),
+                             classify(referent),
+                             static_cast<std::int64_t>(referent),
+                             {}});
+    return slot;
+  }
+
   VortexCore &core_;
   VortexVM &vm_;
   const CompilerBindings &bindings_;
@@ -4814,7 +4840,7 @@ private:
   // lower to capture slots (clone-rank members + ref-capture records),
   // never plain ref reads.
   std::unordered_set<CellRef> captureCells_;
-  // int64(dim) cells minted by dimRef — the dim-name channel for the
+  // dimension cells bound by dimOperand — the dim-name channel for the
   // ref-capture record's +d.name edge.
   std::unordered_map<CellRef, std::string> dimNames_;
   // Semantic (rich) result types for `run` and code"…" nodes — the
@@ -4875,15 +4901,7 @@ Compiler::drainStatics(FragmentContext &context) {
   std::vector<std::optional<CellValue>> folded(pending.size());
   std::vector<bool> draining(pending.size(), false);
   const auto manifest = [&](const CellValue &value) {
-    return std::visit(
-        [&](const auto &item) -> CellRef {
-          if constexpr (std::is_same_v<std::decay_t<decltype(item)>,
-                                       std::string>)
-            return core_.arena().makeCell(item);
-          else
-            return core_.arena().makeScalarCell(item);
-        },
-        value);
+    return zigzag::vortex::makeValueCell(core_.arena(), value);
   };
   // Recursion through a self parameter rather than C++23's `this auto`:
   // GCC 15 rejects `this` inside an explicit-object lambda, and crashes

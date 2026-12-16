@@ -49,7 +49,53 @@ inline constexpr std::array<std::uint8_t, 12> opsSegmentSignature{
 /// is host-ordered by construction; the signature is a byte array and would
 /// pass, but a version of 1 read the wrong way round is 16,777,216, which is
 /// not a version this reader knows.
-inline constexpr std::uint32_t opsSegmentFormatVersion = 2;
+///
+/// Version 3: a Jump, Branch, Call or Choice operand that names its target is
+/// the target opcode cell itself, not an Int64 scalar holding its number. The
+/// node layout did not change, but a segment written as version 2 holds
+/// programs whose control operands now mean something else, and replaying one
+/// would jump to a number read as a cell (R11: refuse, do not carry a reader
+/// for the old shape).
+///
+/// Version 4: a shape or path handle operand is the handle's own cell, and the
+/// boxes that held a cell number (a rule's or step's d.vql.dim edge, a shared
+/// handle's d.vql.nested edge) are reference cells (OpHandle) naming it. The
+/// node layout did not change, but a version 3 segment holds those as Int64
+/// numbers, and reading one as a reference would follow a number that names
+/// whatever cell now sits there (R11: refuse, do not carry a reader for the
+/// old shape).
+///
+/// Version 5: an operand slot (a cell on an opcode's +d.grab wing) is a
+/// reference cell (OpHandle) naming the operand, not an Int64 holding its cell
+/// number, and the operands that held a term's cell or an edge's dimension by
+/// number are described in the opcode table so export relocates them. The node
+/// layout did not change, but a version 4 segment holds every slot as an Int64
+/// number, and reading one as a reference would find no slot at all (R11:
+/// refuse, do not carry a reader for the old shape).
+///
+/// Version 6: a constant dimension operand (a Link's, a RankBegin's, a mask's
+/// or a ProjectTopology edge's) is the dimension cell itself, not an Int64
+/// holding its number. The node layout did not change, but a version 5 segment
+/// holds every such operand as a number the relocation map rewrote, and
+/// reading one as a cell would name whatever cell now sits there (R11: refuse,
+/// do not carry a reader for the old shape).
+///
+/// Version 7: a cursor's program counter, a frame, closure or bindings
+/// descriptor record that names a cell, and a closure value's captured cells
+/// are reference cells (OpHandle), not Int64 numbers the relocation map
+/// rewrote. The node layout did not change, but a version 6 segment holds each
+/// of them as a number, and reading one as a reference would find no
+/// reference at all (R11: refuse, do not carry a reader for the old shape).
+///
+/// Version 8: a type contract is a tree of cells on d.vql.contract, a frame
+/// descriptor is a cell on d.vortex.frame with its port kinds as edges, and a
+/// closure descriptor's kind and a formal's name are cells, where version 7
+/// held a contract as VQL source text and the other two as text-tagged records
+/// (VQL_CONTRACT/4, VORTEX_FRAME/2, VORTEX_CLOSURE_DESCRIPTOR/3, and a role
+/// "name.formal:<name>"). The node layout did not change, but a version 7
+/// segment holds them as text that the new readers do not parse, so it is
+/// refused by number (R11: refuse, do not carry a reader for the old shape).
+inline constexpr std::uint32_t opsSegmentFormatVersion = 8;
 
 /**
  * @brief Bytes from the start of the file to the first node. 65,536.

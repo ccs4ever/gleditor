@@ -3,6 +3,8 @@
 #include <stdexcept>
 #include <tuple>
 
+#include "common/xanadu/vql/compiler.hpp"
+#include "common/xanadu/vql/contracts.hpp"
 #include "common/xanadu/vql/parser.hpp"
 #include "common/xanadu/vql/query_error.hpp"
 #include "common/xanadu/vql/vql_engine.hpp"
@@ -63,6 +65,38 @@ TEST(VQLQueryErrorTest, ExecuteThrowsRefusalsAsRuntimeError) {
   } catch (const QueryRefusal &refusal) {
     EXPECT_EQ(refusal.category(), QueryErrorCategory::Unknown);
   }
+}
+
+TEST(VQLQueryErrorTest, CompilerFailureCategoryComesFromTheExceptionType) {
+  using xanadu::vql::classifyCompilerFailure;
+  for (const auto category :
+       {QueryErrorCategory::Parse, QueryErrorCategory::Malformed,
+        QueryErrorCategory::Unsupported, QueryErrorCategory::Unknown,
+        QueryErrorCategory::TypeContract, QueryErrorCategory::Runtime,
+        QueryErrorCategory::Budget}) {
+    EXPECT_EQ(classifyCompilerFailure(QueryRefusal(category, "x")), category);
+  }
+  EXPECT_EQ(classifyCompilerFailure(ParseError("x", {})),
+            QueryErrorCategory::Parse);
+  EXPECT_EQ(classifyCompilerFailure(TypeContractError("x")),
+            QueryErrorCategory::TypeContract);
+  EXPECT_EQ(classifyCompilerFailure(std::invalid_argument("x")),
+            QueryErrorCategory::Unsupported);
+}
+
+TEST(VQLQueryErrorTest, OldMarkerWordsInAMessageDoNotReclassify) {
+  using xanadu::vql::classifyCompilerFailure;
+  // An untyped refusal that merely echoes the old marker phrases is
+  // Unsupported; a typed one keeps its own category whatever it says.
+  EXPECT_EQ(classifyCompilerFailure(
+                std::runtime_error("unknown compiled function 'f'")),
+            QueryErrorCategory::Unsupported);
+  EXPECT_EQ(
+      classifyCompilerFailure(std::invalid_argument("unknown VQL function")),
+      QueryErrorCategory::Unsupported);
+  EXPECT_EQ(classifyCompilerFailure(QueryRefusal(QueryErrorCategory::Runtime,
+                                                 "unknown VQL function")),
+            QueryErrorCategory::Runtime);
 }
 
 TEST(VQLQueryErrorTest, ExecuteKeepsParseAndTypeContractExceptionTypes) {

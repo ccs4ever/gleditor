@@ -941,14 +941,14 @@ TEST(VAgentCompilerTest,
 
 struct CellsHarness : ScalarHarness {
   // A [Cell] result is a head cell whose +d.grab/+d.step rank holds
-  // ref-boxes: scalar cells whose int content names each member.
+  // ref-boxes: reference cells naming each member.
   std::vector<CellRef> members(CellRef head) {
     std::vector<CellRef> result;
     for (auto box = arena.linked(head, core.dims().grab, false); box;
          box      = arena.linked(*box, core.dims().step, false)) {
       const auto value = core.render(*box).value();
-      EXPECT_TRUE(std::holds_alternative<std::int64_t>(value));
-      result.push_back(static_cast<CellRef>(std::get<std::int64_t>(value)));
+      EXPECT_TRUE(std::holds_alternative<zigzag::vortex::CellReference>(value));
+      result.push_back(std::get<zigzag::vortex::CellReference>(value).cell);
     }
     return result;
   }
@@ -979,7 +979,7 @@ TEST(VAgentCompilerTest, CellsLiteralAnchorResolvesAPlainCellId) {
 TEST(VAgentCompilerTest, CellsVariableAnchorReadsThroughTheBindingBox) {
   CellsHarness h;
   const auto member = h.arena.makeCell("payload");
-  const auto box    = h.arena.makeScalarCell(static_cast<std::int64_t>(member));
+  const auto box    = h.arena.makeReference(member).value();
   const CompilerBindings bindings{{"target", {box, Type{"Cell", {}}}}};
   auto statement = h.compile(R"(cells"$target")", bindings);
   ASSERT_TRUE(statement);
@@ -1199,7 +1199,7 @@ TEST(VAgentCompilerTest, CellsVariableAnchorTraversesTheReferredCell) {
   const auto member = h.arena.makeCell("payload");
   const auto child  = h.arena.makeCell("child");
   ASSERT_TRUE(h.arena.link(member, items, zigzag::DimVector::POS, child));
-  const auto box = h.arena.makeScalarCell(static_cast<std::int64_t>(member));
+  const auto box = h.arena.makeReference(member).value();
   const CompilerBindings bindings{{"target", {box, Type{"Cell", {}}}}};
   auto statement = h.compile(R"(cells"$target/d.items")", bindings);
   ASSERT_TRUE(statement);
@@ -1371,7 +1371,7 @@ TEST(VAgentCompilerTest, CapAnchorsResolveOnlyOnStateSideCaptures) {
   const auto member = h.arena.makeCell("payload");
   const auto child  = h.arena.makeCell("child");
   ASSERT_TRUE(h.arena.link(member, items, zigzag::DimVector::POS, child));
-  const auto box = h.arena.makeScalarCell(static_cast<std::int64_t>(member));
+  const auto box = h.arena.makeReference(member).value();
   // A frame-bound capture has no emission-time cell to name — the
   // state-side bit is what an anchor requires. `$cap_0` is the anchor
   // spelling of the `cap$0` env alias (vql's $var charset is [alnum_]).
@@ -1739,7 +1739,7 @@ TEST(VAgentCompilerTest, MatchSomeBindsTheOptPayload) {
   ASSERT_TRUE(produced(map));
   const auto root = ctx.core.render(map.result);
   ASSERT_TRUE(root.has_value());
-  ASSERT_TRUE(std::holds_alternative<std::int64_t>(*root));
+  ASSERT_TRUE(std::holds_alternative<zigzag::vortex::CellReference>(*root));
   const CompilerBindings bindings{
       {"m", {map.result, Type{"Map", {Type{"Int", {}}, Type{"Int", {}}}}}}};
 
@@ -1804,7 +1804,7 @@ TEST(VAgentCompilerTest, LetPatternBindsAndElseDiverges) {
   ASSERT_TRUE(ctx.vm.run(mapCursor).success);
   const auto root = ctx.core.render(map.result);
   ASSERT_TRUE(root.has_value());
-  ASSERT_TRUE(std::holds_alternative<std::int64_t>(*root));
+  ASSERT_TRUE(std::holds_alternative<zigzag::vortex::CellReference>(*root));
   const CompilerBindings bindings{
       {"m", {map.result, Type{"Map", {Type{"Int", {}}, Type{"Int", {}}}}}}};
 
@@ -1856,7 +1856,7 @@ TEST(VAgentCompilerTest, MapAndStdlibHostOpsExecuteThroughTheVm) {
   ASSERT_TRUE(produced(map));
   const auto root = ctx.core.render(map.result);
   ASSERT_TRUE(root.has_value());
-  ASSERT_TRUE(std::holds_alternative<std::int64_t>(*root));
+  ASSERT_TRUE(std::holds_alternative<zigzag::vortex::CellReference>(*root));
 
   const CompilerBindings bindings{{"m", {map.result, mapType}}};
 
@@ -1869,7 +1869,7 @@ TEST(VAgentCompilerTest, MapAndStdlibHostOpsExecuteThroughTheVm) {
   auto miss = compileRun("m[\"missing\"]", bindings);
   ASSERT_TRUE(produced(miss));
   EXPECT_EQ(ctx.core.render(miss.result),
-            CellValue(static_cast<std::int64_t>(ctx.core.noneCell())));
+            CellValue(zigzag::vortex::CellReference{ctx.core.noneCell()}));
 
   // `m["missing"] ?? 99` coalesces the none arm to the default.
   auto coal = compileRun("m[\"missing\"] ?? 99", bindings);
@@ -1891,7 +1891,7 @@ TEST(VAgentCompilerTest, MapAndStdlibHostOpsExecuteThroughTheVm) {
   auto none = compileRun("none");
   ASSERT_TRUE(produced(none));
   EXPECT_EQ(ctx.core.render(none.result),
-            CellValue(static_cast<std::int64_t>(ctx.core.noneCell())));
+            CellValue(zigzag::vortex::CellReference{ctx.core.noneCell()}));
 }
 
 TEST(VAgentCompilerTest, BoolNotExecutesThroughTheVm) {
@@ -2052,11 +2052,11 @@ TEST(VAgentCompilerTest, MapSetMarksReflectPayloadCellChannels) {
         last = slot;
       EXPECT_NE(last, zigzag::noCell);
       if (last == zigzag::noCell) continue;
-      const auto ref = h.core.render(last);
-      EXPECT_TRUE(ref.has_value() &&
-                  std::holds_alternative<std::int64_t>(*ref));
-      if (!ref || !std::holds_alternative<std::int64_t>(*ref)) continue;
-      const auto marksCell = static_cast<CellRef>(std::get<std::int64_t>(*ref));
+      // The slot is a reference cell naming the marks literal.
+      const auto named = h.arena.handleTarget(last);
+      EXPECT_TRUE(named.has_value());
+      if (!named) continue;
+      const auto marksCell = *named;
       const auto value     = h.core.render(marksCell);
       EXPECT_TRUE(value.has_value() &&
                   std::holds_alternative<std::int64_t>(*value));

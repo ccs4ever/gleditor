@@ -56,7 +56,7 @@ TreeAudit auditNode(StdHarness &h, CellRef node) {
   if (node == noCell) return {};
   const auto child = [&](const bool left) -> CellRef {
     return h.arena
-        .linked(node, left ? h.core.dims().left : h.core.dims().right,
+        .linked(node, left ? h.core.findOrMintDimension("d.left") : h.core.findOrMintDimension("d.right"),
                 DimVector::POS)
         .value_or(noCell);
   };
@@ -65,7 +65,7 @@ TreeAudit auditNode(StdHarness &h, CellRef node) {
   const std::int64_t bf =
       static_cast<std::int64_t>(r.height) - static_cast<std::int64_t>(l.height);
   const auto storedCell =
-      h.arena.linked(node, h.core.dims().height, DimVector::POS);
+      h.arena.linked(node, h.core.findOrMintDimension("d.height"), DimVector::POS);
   TreeAudit out;
   out.height        = 1 + std::max(l.height, r.height);
   out.nodes         = 1 + l.nodes + r.nodes;
@@ -219,7 +219,7 @@ TEST(VagentMapAvlTest, LegacyNodesDeriveAndCacheHeights) {
 
   // Simulate a pre-AVL fold: strip every node's +d.height payload so the
   // next insert must derive heights from structure alone.
-  const auto hdim = h.core.dims().height;
+  const auto hdim = h.core.findOrMintDimension("d.height");
   ASSERT_NE(hdim, noCell);
   for (auto node = h.arena.linked(map, h.core.dims().step, DimVector::POS);
        node && h.arena.contains(*node);

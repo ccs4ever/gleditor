@@ -6,11 +6,11 @@
 #define ZIGZAG_VISUALIZER_HPP
 
 #include "common/ui/slice/unified_transclusion_engine.hpp"
+#include "common/ui/vortex_host.hpp"
 #include "common/xanadu/link_layout.hpp"
 #include "common/xanadu/quoted_structure.hpp"
 #include "common/xanadu/store.hpp"
 #include "common/xanadu/system_docs.hpp"
-#include "common/xanadu/vortex/vortex_host.hpp"
 #include "common/xanadu/zigzag/manifold.hpp"
 #include "common/xanadu/zigzag/presentation_surface.hpp"
 #include "common/xanadu/zigzag/xanadu_projector.hpp"
@@ -247,6 +247,10 @@ public:
   [[nodiscard]] std::shared_ptr<vortex::VortexHost> vortexHost() noexcept;
   ZigzagVisualizer *ensureVortexHost();
   bool dispatchAction(std::string_view actionName);
+  /// A routine with its arguments as separate values, as a keymap binding
+  /// stores them; `view` takes the three axis names.
+  bool dispatchCall(std::string_view routine,
+                    std::span<const std::string> args);
 
   // -- Opcode & Library Palette HUD -----------------------------------------
   ZigzagVisualizer *togglePalette();
@@ -646,6 +650,8 @@ public:
 
 private:
   void rebuildActiveViewTopology();
+  void applyView(const std::string &dimX, const std::string &dimY,
+                 const std::string &dimZ);
   void updateCellPositions(float deltaTime);
   void invalidateAccessibility() {
     ++revision_;

@@ -7,6 +7,7 @@
 #include <optional>
 #include <string>
 
+#include "../support/scratch_dir.hpp"
 #include "common/ui/xanadoc/session.hpp"
 #include "common/xanadu/system_docs.hpp"
 
@@ -14,7 +15,7 @@ namespace {
 class TemporaryConfig {
 public:
   std::filesystem::path root =
-      std::filesystem::temp_directory_path() /
+      test_support::scratchRoot() /
       ("xuzz_ui_upgrade_" +
        std::to_string(
            std::chrono::steady_clock::now().time_since_epoch().count()));
@@ -109,5 +110,58 @@ TEST(SystemUiConfigTest, UnresolvedPermascrollLeavesExistingStoreUntouched) {
   preserved.load(directory.string());
   EXPECT_EQ(preserved.opCount(), count);
   EXPECT_EQ(preserved.textOf(head), existing.textOf(head));
+}
+
+// A keymap written before call arguments were cells has no d.args. It is
+// refused by name, moved aside whole (the user's bindings are kept, not
+// deleted), and a default one is written in its place.
+TEST(SystemKeymapShapeTest, AnOldKeymapIsMovedAsideAndADefaultIsWritten) {
+  TemporaryConfig config;
+  const auto scroll = std::make_shared<xanadu::UserPermascroll>();
+  const auto directory =
+      xanadu::systemDocDirectory(xanadu::SystemDocKind::Keymap);
+  {
+    xanadu::Store old(scroll);
+    old.setSystem(true);
+    auto version = old.sliceGenesis({});
+    for (const auto name :
+         {xanadu::kDimVars, xanadu::kDimValues, xanadu::kDimGroups,
+          xanadu::kDimSubgroups, xanadu::kDimClone}) {
+      version = old.makeDimension(version, name).version;
+    }
+    old.repointCurrentVersion(version);
+    std::filesystem::create_directories(directory);
+    old.save(directory.string());
+  }
+  xanadu::Session session{"", scroll};
+  auto &store = session.systemStore(xanadu::SystemDocKind::Keymap);
+  EXPECT_NO_THROW(xanadu::requireKeymapShape(store));
+  auto aside = directory;
+  aside += ".unreadable";
+  EXPECT_TRUE(std::filesystem::exists(aside / "ops.nodes"));
+  const auto keymap = xanadu::KeymapConfig::fromStore(store);
+  EXPECT_FALSE(keymap.bindings.empty()) << "the default keymap is back";
+}
+
+// Every shipped binding is still a binding after the shape change: the
+// defaults carry no arguments and no macros, so reading them back through the
+// group-aware loader yields the same action-to-chord pairs they were written
+// from.
+TEST(SystemKeymapShapeTest, EveryDefaultBindingStillReadsBack) {
+  xanadu::Store store;
+  xanadu::initializeSystemStore(store, xanadu::SystemDocKind::Keymap);
+  store.repointCurrentVersion(xanadu::ensureAllSettings(
+      store, store.primaryCurrentVersion(), xanadu::SystemDocKind::Keymap));
+  const auto keymap = xanadu::KeymapConfig::fromStore(store);
+  for (const auto &spec :
+       xanadu::defaultSettingSpecs(xanadu::SystemDocKind::Keymap)) {
+    if (spec.name == xanadu::settings::kModalGlobalCommands) continue;
+    const auto bound = keymap.bindingFor(spec.name);
+    ASSERT_TRUE(bound.has_value()) << spec.name;
+    EXPECT_EQ(*bound,
+              std::get<std::string>(spec.schemas.front().defaultValues.front()))
+        << spec.name;
+  }
+  EXPECT_TRUE(keymap.arguments.empty());
 }
 } // namespace

@@ -9,13 +9,17 @@
 #include <memory>
 #include <optional>
 #include <string>
+#include <unordered_map>
 #include <utility>
 #include <variant>
 #include <vector>
 
+#include "common/xanadu/vortex/range_clamp.hpp"
 #include "common/xanadu/zigzag/dim_vector.hpp"
 
 namespace xanadu::vql {
+
+using RangeClamp = zigzag::vortex::RangeClamp;
 
 // -- Enums -------------------------------------------------------------------
 
@@ -247,11 +251,6 @@ struct AnchorNode {
   std::string microversionId;
 };
 
-struct RangeClamp {
-  std::int64_t start{1};
-  std::optional<std::int64_t> end{std::nullopt};
-};
-
 struct SignedDimensionStep {
   std::string dimName;
   zigzag::DimVector direction{zigzag::DimVector::POS};
@@ -278,7 +277,8 @@ struct PathMorphism {
   enum class Op : std::uint8_t { Arrow, Transclude };
   Op op{Op::Arrow};
   std::string perspective; ///< optional "@persp:"
-  ValueExpr subject;       ///< StringLiteral, SignedDimension, VariableRef
+  /// The `+d.x` / `-d.x` step written before `=>`; absent means d.content.
+  std::optional<SignedDimensionStep> dimension;
   std::vector<ValueExpr> targets; ///< Sprout list or single ValueExpr
   bool isSproutList{false};
 };
@@ -356,6 +356,9 @@ struct PathExpression {
   /// in place it reads from the context, as it always did; bound by `let` or
   /// passed as an argument it is kept as steps and applied later.
   bool isFunctor{false};
+  /// A bare named or runtime-closure invocation at the path root. This keeps
+  /// its one-shot call control distinct from an explicitly rooted context walk.
+  bool isInvocationRoot{false};
   /// `#[...]`: predicates on the anchor's own cells, before any step.
   std::vector<BooleanExpr> anchorPredicates;
   std::optional<ShapeLiteral>
@@ -545,6 +548,34 @@ struct PathLambda {
   std::vector<LambdaParam> params;
   std::variant<std::shared_ptr<ValueExpr>, std::shared_ptr<ScriptBody>> body;
 };
+
+/// The two callbacks of `lens(get:, put:)`. They are syntax kept by the
+/// compiler, never data the VM reads: each is compiled at the step that
+/// applies the lens, so binding one runs neither (put is absent for a
+/// get-only lens).
+struct LensPair {
+  std::shared_ptr<const PathLambda> get;
+  std::shared_ptr<const PathLambda> put;
+};
+
+/// What a cell stands for in the compile-time table (decision D4 of the VM
+/// restoration): an expanded shape, a lens pair, or the computed rules of a
+/// dynamic view. All are syntax the compiler resolves while lowering, so one
+/// table, one lifetime rule and one session persistence serve them. This is a
+/// deliberate exception to "cells and dimensions, not side tables"; moving
+/// shapes and lenses into cells is a later card.
+///
+/// A dynamic view is not in the table: it is cells (view_cells.hpp), and a
+/// handle names its view and its source in its own boxes. The one thing a view
+/// holds that cannot be a cell is the expression of a computed rule, which is
+/// compiled where the view is stepped, so that entry is keyed by the view cell
+/// and holds only those rules.
+struct ComputedViewRules {
+  std::vector<VirtualDimensionDefRule> rules;
+};
+
+using CompiledHandle = std::variant<ShapeLiteral, LensPair, ComputedViewRules>;
+using CompiledHandleTable = std::unordered_map<zigzag::CellRef, CompiledHandle>;
 
 struct DefDeclaration {
   enum class Effect : std::uint8_t { Inferred, Pure, Weave };

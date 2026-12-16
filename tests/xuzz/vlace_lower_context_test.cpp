@@ -1,8 +1,8 @@
 /**
  * @file vlace_lower_context_test.cpp
  * @brief The shared lowering helpers (card L0): scopes, the constructor and
- *        record-field table, the run-time failure encoding, and budget
- *        rewording. Card-specific lowering is tested by its own card.
+ *        record-field table, the typed run-time failure, and typed budget
+ *        faults. Card-specific lowering is tested by its own card.
  */
 #include <gtest/gtest.h>
 
@@ -25,35 +25,50 @@ struct Rig {
   Compiler compiler{core, vm};
 };
 
-TEST(VlaceLowerContextTest, FailureEncodingRoundTrips) {
-  const auto text = encodeRuntimeFailure(CompileError::NonExhaustiveMatch,
-                                         SourceLocation{.line = 3, .column = 7},
-                                         "no case | alternative matched");
-  const auto err  = decodeRuntimeFailure(text);
-  ASSERT_TRUE(err.has_value());
-  EXPECT_EQ(err->code, CompileError::NonExhaustiveMatch);
-  EXPECT_EQ(err->detail, "no case | alternative matched");
-  EXPECT_EQ(err->loc.line, 3U);
-  EXPECT_EQ(err->loc.column, 7U);
-}
-
-TEST(VlaceLowerContextTest, ForeignMessagesAreNotDecoded) {
-  EXPECT_FALSE(decodeRuntimeFailure("Assertion failed").has_value());
-  EXPECT_FALSE(decodeRuntimeFailure("VLACE|Nonsense|1:1|x").has_value());
-  EXPECT_FALSE(decodeRuntimeFailure("VLACE|TypeMismatch|x:y|x").has_value());
-}
-
-TEST(VlaceLowerContextTest, BudgetTextsBecomeBudgetExhausted) {
-  for (const char *vmText :
-       {"activation frame depth limit exceeded", "Exceeded max cycles",
-        "Vortex evaluation work budget exhausted"}) {
-    const auto err = rewordBudgetFailure(vmText);
-    ASSERT_TRUE(err.has_value()) << vmText;
-    EXPECT_EQ(err->code, CompileError::BudgetExhausted);
-    EXPECT_NE(err->detail.find("budget"), std::string::npos);
-  }
-  EXPECT_FALSE(rewordBudgetFailure("Assertion failed").has_value());
+TEST(VlaceLowerContextTest, TypedBudgetFaultBecomesBudgetExhausted) {
+  // The message deliberately names no budget: the fault kind alone decides.
+  Rig rig;
+  zigzag::vortex::ExecutionResult r;
+  r.success      = false;
+  r.errorMessage = "ran out of something";
+  r.fault        = zigzag::vortex::FaultKind::Budget;
+  const auto err = failureToEval(r, rig.core, rig.compiler.lowerState());
+  EXPECT_EQ(err.code, CompileError::BudgetExhausted);
+  EXPECT_NE(err.detail.find("ran out of something"), std::string::npos);
   EXPECT_EQ(compileErrorName(CompileError::BudgetExhausted), "BudgetExhausted");
+}
+
+TEST(VlaceLowerContextTest, BudgetWordsWithoutAFaultAreNotABudget) {
+  Rig rig;
+  zigzag::vortex::ExecutionResult r;
+  r.success      = false;
+  r.errorMessage = "Exceeded max cycles";
+  const auto err = failureToEval(r, rig.core, rig.compiler.lowerState());
+  EXPECT_EQ(err.code, CompileError::UnexpectedToken);
+}
+
+TEST(VlaceLowerContextTest, ThrownBudgetExhaustedIsTypedNotSniffed) {
+  EXPECT_TRUE(budgetErrorOf(zigzag::BudgetExhausted("anything")).has_value());
+  EXPECT_FALSE(
+      budgetErrorOf(std::runtime_error("Exceeded max cycles")).has_value());
+}
+
+TEST(VlaceLowerContextTest, DetailWithOldSeparatorsStaysDetail) {
+  // The detail used to share a string with the code and position, so a
+  // separator in it mattered; now it is only text.
+  Rig rig;
+  LowerContext ctx(rig.compiler);
+  ctx.emitRuntimeFailure(CompileError::TypeMismatch,
+                         SourceLocation{.line = 9, .column = 4},
+                         "VLACE|Nonsense|1:1|x");
+  const auto cursor = rig.vm.spawnCursor(*ctx.block().entry, "vlace_test");
+  const auto result = rig.vm.run(cursor);
+  ASSERT_FALSE(result.success);
+  const auto err = failureToEval(result, rig.core, rig.compiler.lowerState());
+  EXPECT_EQ(err.code, CompileError::TypeMismatch);
+  EXPECT_EQ(err.detail, "VLACE|Nonsense|1:1|x");
+  EXPECT_EQ(err.loc.line, 9U);
+  EXPECT_EQ(err.loc.column, 4U);
 }
 
 TEST(VlaceLowerContextTest, EmittedFailureRunsOnTheVmAndDecodes) {
@@ -65,17 +80,19 @@ TEST(VlaceLowerContextTest, EmittedFailureRunsOnTheVmAndDecodes) {
   const auto cursor = rig.vm.spawnCursor(*ctx.block().entry, "vlace_test");
   const auto result = rig.vm.run(cursor);
   ASSERT_FALSE(result.success);
-  const auto err = failureToEval(result);
+  const auto err = failureToEval(result, rig.core, rig.compiler.lowerState());
   EXPECT_EQ(err.code, CompileError::NonExhaustiveMatch);
   EXPECT_EQ(err.detail, "boom");
   EXPECT_EQ(err.loc.line, 2U);
+  EXPECT_EQ(err.loc.column, 5U);
 }
 
 TEST(VlaceLowerContextTest, UnknownVmFailureIsNamedAsSuch) {
   zigzag::vortex::ExecutionResult r;
   r.success      = false;
   r.errorMessage = "something else";
-  const auto err = failureToEval(r);
+  Rig rig;
+  const auto err = failureToEval(r, rig.core, rig.compiler.lowerState());
   EXPECT_EQ(err.code, CompileError::UnexpectedToken);
   EXPECT_EQ(err.detail, "vlace: VM failure: something else");
 }
@@ -163,7 +180,8 @@ TEST(VlaceLowerContextTest, BranchIfFalseTakesTheBranchOnlyWhenFalse) {
   const auto cursor = rig.vm.spawnCursor(*ctx.block().entry, "vlace_test");
   const auto result = rig.vm.run(cursor);
   ASSERT_FALSE(result.success);
-  EXPECT_EQ(failureToEval(result).detail, "fell through");
+  EXPECT_EQ(failureToEval(result, rig.core, rig.compiler.lowerState()).detail,
+            "fell through");
 }
 
 TEST(VlaceLowerContextTest, BlockRecordsRegistersAndOutputsAsLocals) {

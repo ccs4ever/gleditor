@@ -17,6 +17,7 @@
 #include <thread>
 #include <utility>
 
+#include "../support/scratch_dir.hpp"
 #include "common/xanadu/evidence/evidence_case.hpp"
 #include "common/xanadu/evidence/query_composition.hpp"
 #include "common/xanadu/user_permascroll.hpp"
@@ -27,7 +28,7 @@ namespace {
 class QueryCompositionTest : public ::testing::Test {
 protected:
   std::filesystem::path directory =
-      std::filesystem::temp_directory_path() /
+      test_support::scratchRoot() /
       ("evidence-query-join-" + UserPermascroll::generateUniqueDeviceId());
   std::shared_ptr<UserPermascroll> scroll = std::make_shared<UserPermascroll>();
   EvidenceCase evidence{scroll};

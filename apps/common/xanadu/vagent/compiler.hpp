@@ -52,7 +52,7 @@ struct SpineFrame {
 // instance) rather than any compile-time cell. A member head declares
 // a trailing `$owner` Cell parameter the dispatcher binds to the
 // instance ref; reads lower to #FIND over the owner's +d.step rank and
-// writes to #SET, the op pair `term.field`/term-member assignment
+// writes to #FIELD_SET, the op pair `term.field`/term-member assignment
 // already use for name-keyed children.
 using OwnerFields = std::map<std::string, Type, std::less<>>;
 
@@ -103,6 +103,10 @@ struct EmissionRef {
   // carries +d.name→dimName as the re-resolution channel).
   std::int64_t target{0};
   std::string dimName;
+  // A nameless wing slot is an OpHandle reference cell, which promote follows
+  // and relocates by what it names, so it takes no marker or inventory record.
+  // A name-record slot keeps its record: the name is how genesis re-aims it.
+  bool slot{false};
 };
 
 // One arena link the fragment emission wrote — a +d.recipe link-tuple's

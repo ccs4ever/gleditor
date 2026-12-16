@@ -68,7 +68,7 @@ struct Harness {
     const auto link   = vm.mintOpcode(OpcodeKind::Link);
     const auto slot   = arena.makeCell("absent");
     core.bindInput(link, anchor);
-    core.bindInput(link, arena.makeScalarCell(static_cast<std::int64_t>(dim)));
+    core.bindInput(link, dim);
     core.bindInput(link, arena.makeScalarCell(std::int64_t{1}));
     core.bindOutput(link, slot);
     const auto result = vm.step(vm.spawnCursor(link));
@@ -227,7 +227,7 @@ TEST(VortexSameCellTest, RefusesAnyArityButTwoInputsAndOneOutput) {
       << missing.errorMessage;
 }
 
-TEST(VortexSameCellTest, IsPureAndNeverMemoisedByContent) {
+TEST(VortexSameCellTest, MemoizationIsRefusedAndIdentityIsNeverShared) {
   ArenaHarness h;
   // Four cells of equal content: identity must not share a memo entry between
   // two ops asking about different pairs.
@@ -240,7 +240,13 @@ TEST(VortexSameCellTest, IsPureAndNeverMemoisedByContent) {
     h.core.bindInput(op, left);
     h.core.bindInput(op, right);
     h.core.bindOutput(op, output);
-    h.vm.enableMemoization(op, "same-cell-shared-key");
+    const auto refusal = h.vm.enableMemoization(op, "same-cell-shared-key");
+    EXPECT_FALSE(refusal);
+    if (!refusal)
+      EXPECT_NE(refusal.error().find("SameCell cannot be memoized"),
+                std::string::npos)
+          << refusal.error();
+    EXPECT_FALSE(h.vm.isMemoized(op));
     const auto result = h.vm.step(h.vm.spawnCursor(op));
     EXPECT_TRUE(result.success) << result.errorMessage;
     return h.core.render(output).value_or(CellValue{std::string{"unset"}});
@@ -249,6 +255,7 @@ TEST(VortexSameCellTest, IsPureAndNeverMemoisedByContent) {
   EXPECT_EQ(asked(b, c), CellValue{false});
   EXPECT_EQ(asked(c, c), CellValue{true});
   EXPECT_EQ(asked(a, b), CellValue{false});
+  EXPECT_FALSE(h.core.findPin("same-cell-shared-key"));
 }
 
 TEST(VortexSameCellTest, RunsAsAParameterPipelineStage) {
@@ -396,8 +403,7 @@ struct RankWalk {
       zigzag::expectWritten(h.arena.link(code[i - 1], h.core.dims().spin,
                                          DimVector::POS, code[i]));
     h.core.bindInput(begin, anchor);
-    h.core.bindInput(begin,
-                     h.arena.makeScalarCell(static_cast<std::int64_t>(dim)));
+    h.core.bindInput(begin, dim);
     h.core.bindInput(begin, h.arena.makeScalarCell(std::int64_t{1}));
     h.core.bindOutput(begin, iterator);
     h.core.bindInput(next, iterator);

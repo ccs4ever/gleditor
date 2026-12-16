@@ -3,10 +3,7 @@
 // fuel is charged, no write primitive is registered, CLI arguments
 // forward through setArgs into std:env/args, fuel is consumed via
 // consumeWork, and make_cell/text_of/promote return real cells and
-// std::optionals — never sentinels. StdlibMode image parity for the
-// same ops surface is pinned by vagent_stdlib_image_test.cpp, which
-// runs its full mint/fold/pin/inject/rebind cycle under Image,
-// ImageThenCpp and Cpp.
+// std::optionals — never sentinels.
 
 #include <cstdint>
 #include <filesystem>
@@ -117,12 +114,6 @@ TEST(VagentIngestionTest, CliArgsForwardThroughSetArgsIntoEnvArgs) {
   EXPECT_EQ(vals[1], CellValue(std::string("--port")));
   EXPECT_EQ(vals[2], CellValue(std::string("8080")));
 
-  // The module path agrees with the accessor.
-  const auto viaCall = h.stdlib.call("std:env/args", {});
-  ASSERT_EQ(viaCall.size(), 1U);
-  const auto viaHead =
-      static_cast<CellRef>(std::get<std::int64_t>(viaCall.front()));
-  EXPECT_NE(viaHead, noCell);
 }
 
 TEST(VagentIngestionTest, ZigzagPrimitivesYieldRealCellsNotSentinels) {

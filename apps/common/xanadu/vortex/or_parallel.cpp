@@ -366,7 +366,7 @@ ExecutionResult OrParallelCoordinator::executeSparkOnWorker(
     const std::function<std::optional<std::string>(VortexCore &, VortexVM &)>
         &extractSolution,
     OrParallelCoordinator &coordinator, std::stop_token stopToken,
-    const std::size_t maxCycles) {
+    const std::size_t maxCycles, const abi::VmSetup &setup) {
   if (stopToken.stop_requested() || coordinator.isPruned(spark.deweyKey)) {
     return ExecutionResult{.success           = false,
                            .contractViolation = ContractViolationKind::None,
@@ -410,17 +410,12 @@ ExecutionResult OrParallelCoordinator::executeSparkOnWorker(
     }
   }
   VortexVM workerVm{workerCore};
+  if (setup) (void)setup(workerVm);
   if (bindProgramOpcodes) {
     // Fresh-context binds happen here by contract: a worker VM's empty
-    // opcode map is what the caller's callback re-fills — vagent program
-    // images register through vm.registerProgramImage(imageRecord)
-    // (genesis (b) does the same inside runGenesis), never by scanning
-    // arbitrary values.
-    //
-    // Safety guard (P6 / ARCHITECT-5): Any opcode registration on workerVm over
-    // workerArena must check workerArena.contains(op) &&
-    // !zigzag::isEphemeral(op) so session-ephemeral runtime-registered ops are
-    // never bound on a worker whose base manifold lacks them.
+    // opcode map is what the caller's callback re-fills, from the op
+    // enumeration its frontend recorded (vm.registerProgramOps), never by
+    // scanning arbitrary values.
     bindProgramOpcodes(workerCore, workerVm);
   }
   // Safety guard (P6 / ARCHITECT-5): When backed by a base manifold, ensure any

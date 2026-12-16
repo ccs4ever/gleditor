@@ -151,11 +151,9 @@ struct EmitterState {
     zigzag::expectWritten(arena.link(from, core.dims().spin, Posward, to));
   }
 
-  // int64(target) scalar naming an op cell — Branch/Jump/Choice read
-  // their control targets through this reference shape.
-  CellRef refCell(CellRef target) {
-    return track(arena.makeScalarCell(static_cast<std::int64_t>(target)));
-  }
+  // A control target binds the instruction itself: bindInput's slot is the
+  // reference cell that names it, so Branch/Jump/Choice need no number.
+  CellRef refCell(CellRef target) { return target; }
 
   // The host-call form compiler.cpp's hostCall emits: a Nop whose
   // content is the `#`-dispatch label, argument cells on the input
@@ -1109,7 +1107,7 @@ CellRef emitCellsPath(EmitterState &s, const ManifestExpr &e,
     err = std::format("cells path: {}", path.error().detail);
     return noCell;
   }
-  CellRef subject;
+  CellRef subject = noCell;
   bool follow = false;
   switch (path->anchor.kind) {
   case CellsPath::Anchor::Kind::Home:
@@ -2112,11 +2110,14 @@ materializeFragment(zigzag::ArenaManifold &arena,
   };
 
   const auto entryOp = s.opChain.front();
-  addVar("entry", arena.makeScalarCell(static_cast<std::int64_t>(entryOp)));
-  addVar("result_slot",
-         arena.makeScalarCell(static_cast<std::int64_t>(resultSlot)));
-  addVar("produced_slot",
-         arena.makeScalarCell(static_cast<std::int64_t>(prodCell)));
+  // Cell fields are reference cells: an integer is never a cell.
+  const auto refTo = [&](CellRef target) {
+    return zigzag::vortex::makeReferenceCell(
+        arena, zigzag::vortex::CellReference{target});
+  };
+  addVar("entry", refTo(entryOp));
+  addVar("result_slot", refTo(resultSlot));
+  addVar("produced_slot", refTo(prodCell));
 
   std::string resType = "Int";
   for (const auto &sig : manifest.sigs) {
@@ -2147,7 +2148,10 @@ materializeFragment(zigzag::ArenaManifold &arena,
   const auto refsDim = core.findOrMintDimension("d.refs");
   CellRef rTail      = noCell;
   for (const auto c : s.bodyCells) {
-    const auto r = arena.makeScalarCell(static_cast<std::int64_t>(c));
+    // A spec member names its cell by reference, as buildFragmentFromSpec
+    // reads it.
+    const auto r = zigzag::vortex::makeReferenceCell(
+        arena, zigzag::vortex::CellReference{c});
     if (rTail == noCell) {
       zigzag::expectWritten(arena.link(spec, refsDim, Posward, r));
     } else {

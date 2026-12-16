@@ -22,6 +22,7 @@
 #include <vector>
 
 #include "common/xanadu/evidence/evidence_controller.hpp"
+#include "common/xanadu/frontend_runner.hpp"
 #include "common/xanadu/multi_store.hpp"
 #include "common/xanadu/result_slice.hpp"
 #include "common/xanadu/scalar.hpp"
@@ -29,12 +30,14 @@
 #include "common/xanadu/store_stream.hpp"
 #include "common/xanadu/user_permascroll.hpp"
 #include "common/xanadu/vortex/mesh_cli.hpp"
+#include "common/xanadu/vortex/result_text.hpp"
 #include "common/xanadu/vortex/vortex_core.hpp"
 #include "common/xanadu/vortex/vortex_vm.hpp"
 #include "common/xanadu/vql/ascii_visualizer.hpp"
 #include "common/xanadu/vql/compiler.hpp"
 #include "common/xanadu/vql/execution.hpp"
 #include "common/xanadu/vql/parser.hpp"
+#include "common/xanadu/vql/result_rows.hpp"
 #include "common/xanadu/vql/vql_engine.hpp"
 #include "common/xanadu/zigzag/lens_repl.hpp"
 #include "protected_credential_prompt.hpp"
@@ -48,64 +51,6 @@ std::string extractStoreLabel(const std::string &path) {
     name = p.parent_path().filename().string();
   }
   return name.empty() ? "store" : name;
-}
-
-std::vector<xanadu::ResultRow>
-resultRows(const xanadu::MultiStoreCoordinator &coordinator,
-           const std::vector<zigzag::CellRef> &results,
-           const std::string_view transientPath = {}) {
-  std::vector<xanadu::ResultRow> rows;
-  rows.reserve(results.size());
-  for (const auto cell : results) {
-    const auto value = coordinator.core().render(cell);
-    if (!value) continue;
-    std::string rendered;
-    if (const auto *number = std::get_if<double>(&*value)) {
-      rendered = xanadu::scalarValue(*number).text;
-    } else if (const auto *integer = std::get_if<std::int64_t>(&*value)) {
-      rendered = xanadu::scalarValue(*integer).text;
-    } else if (const auto *truth = std::get_if<bool>(&*value)) {
-      rendered = xanadu::scalarValue(*truth).text;
-    } else {
-      rendered = std::get<std::string>(*value);
-    }
-    std::string source;
-    if (const auto foreign = coordinator.arena().resolveSourceCell(
-            coordinator.derefCloneMaster(cell).value_or(cell))) {
-      for (const auto &info : coordinator.stores()) {
-        if (info.store.get() == foreign->first) {
-          const auto identity = info.path == transientPath
-                                    ? "store:" + info.store->documentId().str()
-                                    : info.path;
-          source = identity + "#cell=" + std::to_string(foreign->second);
-          break;
-        }
-      }
-    }
-    if (source.empty()) {
-      // A cell the query minted -- a line find() read out of a document --
-      // says where it came from along d.source.
-      if (const auto sourceDim = coordinator.core().findDimension("d.source")) {
-        const auto &arena = coordinator.arena();
-        if (const auto origin = arena.linked(cell, *sourceDim)) {
-          source = arena.textOf(*origin);
-        }
-      }
-    }
-    // The bytes where they already are: a cell of a loaded store, or a line a
-    // search quoted out of a document. A constructed value has none.
-    std::optional<xanadu::QuotedSpans> quote;
-    if (const auto master = coordinator.derefCloneMaster(cell)) {
-      if (const auto quoted = coordinator.arena().quotedContent(*master)) {
-        quote = xanadu::QuotedSpans{.store = quoted->store,
-                                    .spans = std::move(quoted->spans)};
-      }
-    }
-    rows.push_back({.text   = std::move(rendered),
-                    .source = std::move(source),
-                    .quote  = std::move(quote)});
-  }
-  return rows;
 }
 
 void printHelpREPL() {
@@ -227,7 +172,8 @@ std::vector<std::string> reorderArgs(int argc, char *argv[]) {
 // NOLINTNEXTLINE(bugprone-exception-escape)
 int main(int argc, char *argv[]) {
   if (const auto mesh = zigzag::vortex::mesh::runMeshCommand(
-          zigzag::vortex::mesh::Frontend::Vquery, argc, argv))
+          zigzag::vortex::mesh::Frontend::Vquery,
+          xanadu::frontend_runner::sourceRoutes(), argc, argv))
     return *mesh;
   argparse::ArgumentParser program("vquery", "1.0.0");
 
@@ -441,9 +387,9 @@ int main(int argc, char *argv[]) {
     if (!lensUri.empty()) {
       if (lensUri.starts_with("meta:")) {
         std::ostringstream buf;
-        lensRepl.run(":lens " + lensUri, buf, lensMeta);
+        const auto outcome = lensRepl.run(":lens " + lensUri, buf, lensMeta);
         std::cout << buf.str();
-        return buf.str().contains(" cells,") ? 0 : 1;
+        return outcome.exitStatus();
       }
       return zigzag::runLensRaster(lensUri, std::cout);
     }
@@ -536,6 +482,9 @@ int main(int argc, char *argv[]) {
           std::cout << std::get<std::int64_t>(*val) << "\n";
         } else if (std::holds_alternative<bool>(*val)) {
           std::cout << (std::get<bool>(*val) ? "true" : "false") << "\n";
+        } else if (const auto *named =
+                       std::get_if<zigzag::vortex::CellReference>(&*val)) {
+          std::cout << zigzag::vortex::referenceText(*named) << "\n";
         }
       }
     }
@@ -565,15 +514,30 @@ int main(int argc, char *argv[]) {
       auto &store         = *primStore->store;
       const auto &arena   = coordinator.arena();
       std::size_t written = 0;
-      for (const auto result : lastResults) {
-        if (!zigzag::isEphemeral(result) || arena.isProxy(result) ||
-            arena.resolveForeign(result)) {
-          continue;
+      try {
+        for (const auto result : lastResults) {
+          if (!zigzag::isEphemeral(result) || arena.isProxy(result) ||
+              arena.resolveForeign(result)) {
+            continue;
+          }
+          // Structure operations chain from the structure head: latest() names
+          // the greatest text branch, which a store with documents and a slice
+          // keeps on a different line of descent.
+          const auto head     = store.structureHead().value_or(store.latest());
+          const auto promoted = zigzag::promote(store, head, arena, result);
+          if (promoted) {
+            written += promoted->cells.size();
+          } else {
+            std::cerr << "Warning: result cell #" << result
+                      << " was not written: "
+                      << zigzag::toString(promoted.error()) << "\n";
+          }
         }
-        if (const auto promoted =
-                zigzag::promote(store, store.latest(), arena, result)) {
-          written += promoted->cells.size();
-        }
+      } catch (const std::exception &error) {
+        // An uncaught refusal here aborts the process after the query already
+        // ran; name it and leave the store unsaved.
+        std::cerr << "Error: in-place write refused: " << error.what() << "\n";
+        return 1;
       }
       if (0 == written) {
         std::cout << "Nothing to write in place: the query minted no cells\n";
@@ -596,9 +560,14 @@ int main(int argc, char *argv[]) {
       const auto destination =
           streamOutput ? streamStore->path() : std::filesystem::path(outPath);
       xanadu::Store outStore(permascroll);
-      xanadu::writeResultSlice(
-          outStore, resultRows(coordinator, lastResults,
-                               stdinStore ? stdinStore->path().string() : ""));
+      try {
+        xanadu::writeResultSlice(
+            outStore, xanadu::vqlResultRows(coordinator, lastResults),
+            coordinator.arena());
+      } catch (const xanadu::ResultCellRefused &refused) {
+        std::cerr << "Result store not written: " << refused.what() << "\n";
+        return 1;
+      }
       outStore.save(destination.string());
       if (streamOutput) {
         std::cout.flush();
@@ -715,11 +684,9 @@ int main(int argc, char *argv[]) {
           if (std::filesystem::exists(path)) {
             throw std::invalid_argument("result path already exists: " + path);
           }
-          const auto rows =
-              resultRows(coordinator, lastResults,
-                         stdinStore ? stdinStore->path().string() : "");
+          const auto rows = xanadu::vqlResultRows(coordinator, lastResults);
           xanadu::Store output(permascroll);
-          xanadu::writeResultSlice(output, rows);
+          xanadu::writeResultSlice(output, rows, coordinator.arena());
           output.save(path);
           std::cout << "Saved " << rows.size() << " result rows to " << path
                     << "\n";

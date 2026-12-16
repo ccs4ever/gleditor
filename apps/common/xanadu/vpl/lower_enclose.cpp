@@ -29,12 +29,14 @@ using zigzag::vortex::OpcodeKind;
 
 constexpr std::string_view kEncloseDimension =
     "VPL enclose of a dimension value is unsupported by the VM";
+constexpr std::string_view kEncloseBounded =
+    "VPL enclose of a bounded view (a take or a negative drop) is unsupported "
+    "by the VM: the box would lose the bound";
+constexpr std::string_view kEncloseNested =
+    "VPL nested enclose is unsupported by the VM: the box records one level "
+    "of enclosure, so enclosing an enclosed value would lose the depth";
 constexpr std::string_view kDiscloseDimension =
     "VPL disclose of a dimension value is unsupported by the VM";
-
-std::int64_t asValue(DimRef dimension) {
-  return static_cast<std::int64_t>(dimension);
-}
 
 std::int64_t asValue(DimVector direction) {
   return static_cast<std::int64_t>(zigzag::toSign(direction));
@@ -54,18 +56,31 @@ Maybe lowerEncloseMonadic(LowerContext &ctx, const MonadicExpr &expr) {
     refuse(kEncloseDimension);
   }
 
+  // The box holds the rank's origin only, so a far-end bound would be lost
+  // and the enclosed value would be the whole rank.
+  if (ctx.isBounded(*rCell)) refuse(kEncloseBounded);
+
+  // Enclosure is a static flag, not a depth: a second box would read back as
+  // a raw cell reference rather than as the first box.
+  if (ctx.isEnclosed(*rCell)) refuse(kEncloseNested);
+
   const auto dimEnclosure =
       ctx.core().findOrMintDimension(enclosureDimensionName);
   const auto box = ctx.core().arena().makeCell();
 
   const auto linkOp = ctx.emitOp(OpcodeKind::Link, "#ENCLOSE_LINK");
   ctx.emitInput(linkOp, box);
-  ctx.emitInputConstant(linkOp, asValue(dimEnclosure));
+  ctx.emitInput(linkOp, dimEnclosure);
   ctx.emitInputConstant(linkOp, asValue(DimVector::POS));
   ctx.emitInput(linkOp, *rCell);
 
   if (const auto *axes = ctx.axesOf(*rCell)) {
     ctx.rankAxes()[box] = *axes;
+  }
+  // The box links to the operand's origin, so the direction the operand reads
+  // in must travel with it or a reversed operand would come back forward.
+  if (const auto *reversed = ctx.reversedOf(*rCell)) {
+    ctx.rankReversed()[box] = *reversed;
   }
   ctx.markEnclosed(box);
   emit::mergeRankInputDependencies(ctx, box, std::array{*rCell});
@@ -92,13 +107,16 @@ Maybe lowerDiscloseMonadic(LowerContext &ctx, const MonadicExpr &expr) {
       ctx.core().findOrMintDimension(enclosureDimensionName);
   const auto readOp = ctx.emitOp(OpcodeKind::Link, "#DISCLOSE_READ");
   ctx.emitInput(readOp, *rCell);
-  ctx.emitInputConstant(readOp, asValue(dimEnclosure));
+  ctx.emitInput(readOp, dimEnclosure);
   ctx.emitInputConstant(readOp, asValue(DimVector::POS));
   const auto innerCell = ctx.core().arena().makeCell();
   ctx.emitOutput(readOp, innerCell);
 
   if (const auto *axes = ctx.axesOf(*rCell)) {
     ctx.rankAxes()[innerCell] = *axes;
+  }
+  if (const auto *reversed = ctx.reversedOf(*rCell)) {
+    ctx.rankReversed()[innerCell] = *reversed;
   }
   emit::mergeRankInputDependencies(ctx, innerCell, std::array{*rCell});
   return innerCell;

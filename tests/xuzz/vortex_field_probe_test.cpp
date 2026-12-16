@@ -28,7 +28,7 @@ struct Harness {
 
   CellRef probe(const CellRef owner, const std::string_view name,
                 const std::int64_t direction, const CellRef output) {
-    const auto opcode = vm.mintOpcode(OpcodeKind::VqlFieldProbe);
+    const auto opcode = vm.mintOpcode(OpcodeKind::ProbeNamedLink);
     core.bindInput(opcode, owner);
     core.bindInput(opcode, arena.makeCell(name));
     core.bindInput(opcode, arena.makeScalarCell(direction));
@@ -112,7 +112,7 @@ TEST(VortexFieldProbeTest,
   const CellRef copyNew    = h.vm.mintOpcode(OpcodeKind::CopyCellRefs);
   const CellRef clearNew   = h.vm.mintOpcode(OpcodeKind::StreamClear);
   const CellRef appendNew  = h.vm.mintOpcode(OpcodeKind::StreamAppend);
-  const CellRef box        = h.vm.mintOpcode(OpcodeKind::VqlBoxScalar);
+  const CellRef box        = h.vm.mintOpcode(OpcodeKind::BoxScalar);
   const CellRef boxed      = h.arena.makeCell();
   const CellRef scalar     = h.arena.makeScalarCell(std::int64_t{17});
   const CellRef invoke     = h.vm.mintOpcode(OpcodeKind::InvokeFrame);
@@ -216,7 +216,7 @@ TEST(VortexFieldProbeTest, RejectsOversizedAndFragmentedNamesBeforeEffects) {
       const std::vector<xanadu::PrimediaSpan> fragments(32769, fragment);
       ASSERT_TRUE(h.arena.setContent(name, fragments));
     }
-    const auto probe = h.vm.mintOpcode(OpcodeKind::VqlFieldProbe);
+    const auto probe = h.vm.mintOpcode(OpcodeKind::ProbeNamedLink);
     h.core.bindInput(probe, owner);
     h.core.bindInput(probe, name);
     h.core.bindInput(probe, h.arena.makeScalarCell(std::int64_t{1}));

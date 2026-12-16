@@ -7,6 +7,7 @@
 #include <vector>
 
 #include "common/xanadu/vagent/records.hpp"
+#include "common/xanadu/vortex/vortex_core.hpp"
 #include "common/xanadu/zigzag/cell_views.hpp"
 #include "common/xanadu/zigzag/dim_vector.hpp"
 
@@ -65,8 +66,8 @@ struct FragmentApparatusBuilder {
   }
 
   CellRef bindInputTracked(CellRef op, CellRef operand) {
-    const auto slot =
-        track(arena.makeScalarCell(static_cast<std::int64_t>(operand)));
+    // A wing slot is a reference cell naming its operand.
+    const auto slot = track(zigzag::vortex::makeSlot(arena, operand));
     const auto first = arena.linked(op, grabDim, DimVector::POS);
     if (!first) {
       link(op, grabDim, false, slot, "d.grab");
@@ -78,8 +79,7 @@ struct FragmentApparatusBuilder {
   }
 
   CellRef bindOutputTracked(CellRef op, CellRef target) {
-    const auto slot =
-        track(arena.makeScalarCell(static_cast<std::int64_t>(target)));
+    const auto slot = track(zigzag::vortex::makeSlot(arena, target));
     const auto first = arena.linked(op, grabDim, DimVector::NEG);
     if (!first) {
       link(op, grabDim, true, slot, "d.grab");
@@ -97,28 +97,39 @@ struct FragmentApparatusBuilder {
     link(head, nameDim, false, track(arena.makeCell(label)), "d.name");
     link(head, entryDim, false, entryOp, "d.entry");
 
+    // The descriptor's fields are records on their own dimensions, as
+    // fragment.cpp writes them: result, produced, pure, closed, arity
+    // and one d.fragment-param record per parameter.
     const auto descriptor = track(arena.makeCell());
     link(head, valuesDim, false, descriptor, "d.values");
-
-    const auto addField = [&](std::string_view key, CellRef val) {
-      const auto rec = track(arena.makeCell(key));
-      link(rec, valuesDim, false, val, "d.values");
-      const auto tail = zigzag::rankTail(arena, descriptor, varsDim);
-      link(tail, varsDim, false, rec, "d.vars");
+    const auto &dims  = core.dims();
+    const auto fdims  = fragmentRecordDims(core);
+    const auto field = [&](DimRef fieldDim, CellRef value,
+                           std::string_view dimName) {
+      const auto rec = track(arena.makeCell());
+      link(rec, valuesDim, false, value, "d.values");
+      link(zigzag::rankTail(arena, descriptor, fieldDim), fieldDim, false, rec,
+           dimName);
       return rec;
     };
 
-    const auto resRec = addField("result", resultCell);
+    const auto resRec =
+        field(dims.fragmentResult, resultCell, "d.fragment-result");
     link(resRec, nameDim, false, track(arena.makeCell("Cell")), "d.name");
-    addField("produced", producedCell);
-    addField("pure", track(arena.makeScalarCell(std::int64_t{0})));
-    addField("closed", track(arena.makeScalarCell(std::int64_t{1})));
-    addField("arity", track(arena.makeScalarCell(
-                          static_cast<std::int64_t>(params.size()))));
+    field(dims.fragmentProduced, producedCell, "d.fragment-produced");
+    field(fdims.pure, track(arena.makeScalarCell(false)),
+          fragmentPureDimensionName);
+    field(fdims.closed, track(arena.makeScalarCell(true)),
+          fragmentClosedDimensionName);
+    field(fdims.arity,
+          track(arena.makeScalarCell(static_cast<std::int64_t>(params.size()))),
+          fragmentArityDimensionName);
 
     CellRef paramTail = noCell;
     for (const auto &[pName, pType] : params) {
-      addField(pName, track(arena.makeCell(pType)));
+      const auto rec = field(fdims.param, track(arena.makeCell(pType)),
+                             fragmentParamDimensionName);
+      link(rec, nameDim, false, track(arena.makeCell(pName)), "d.name");
 
       const auto pChainCell = track(arena.makeCell());
       link(pChainCell, nameDim, false, track(arena.makeCell(pName)), "d.name");
@@ -168,31 +179,6 @@ struct FragmentApparatusBuilder {
       }
     }
 
-    // Build +d.refs
-    std::vector<CellRef> refRecords;
-    const auto addRefRecord = [&](CellRef target) {
-      const auto rec = arena.makeCell();
-      zigzag::expectWritten(arena.link(rec, refDim, Posward, target));
-      zigzag::expectWritten(
-          arena.link(target, meshRelocDim, Posward, arena.makeCell("cell")));
-      refRecords.push_back(rec);
-    };
-
-    for (const auto c : allCells) {
-      addRefRecord(c);
-    }
-    for (const auto m : recipeMembers) {
-      addRefRecord(m);
-    }
-
-    if (!refRecords.empty()) {
-      zigzag::expectWritten(
-          arena.link(head, refsDim, Posward, refRecords.front()));
-      for (std::size_t i = 1; i < refRecords.size(); ++i) {
-        zigzag::expectWritten(
-            arena.link(refRecords[i - 1], stepDim, Posward, refRecords[i]));
-      }
-    }
   }
 };
 
@@ -258,12 +244,18 @@ CellRef mintBootstrapWriter(VortexCore &core, VortexVM &vm) {
   // Body opcode: Value(targetSlot, zero, minusOne, sourceSlot) -> [resultCell]
   // -> cutOp
   const auto valOp      = b.track(vm.mintOpcode(OpcodeKind::Value));
-  const auto targetSlot = b.track(arena.makeScalarCell(std::int64_t{0}));
-  const auto zeroSlot =
-      b.track(arena.makeScalarCell(static_cast<std::int64_t>(zeroCell)));
+  // targetSlot and sourceSlot sit in the wing themselves: Resolve writes
+  // the caller's reference into each, and the VM reads the operand
+  // through it. The constant operands are ordinary reference slots.
+  // Each starts as a reference to a fallback cell so validate sees reference
+  // operands; Resolve then repoints it at the caller's cell.
+  const auto targetSlot   =
+      b.track(zigzag::vortex::makeSlot(arena, b.track(arena.makeCell())));
+  const auto zeroSlot     = b.track(zigzag::vortex::makeSlot(arena, zeroCell));
   const auto minusOneSlot =
-      b.track(arena.makeScalarCell(static_cast<std::int64_t>(minusOneCell)));
-  const auto sourceSlot = b.track(arena.makeScalarCell(std::int64_t{0}));
+      b.track(zigzag::vortex::makeSlot(arena, minusOneCell));
+  const auto sourceSlot   =
+      b.track(zigzag::vortex::makeSlot(arena, b.track(arena.makeCell())));
 
   b.link(valOp, b.grabDim, false, targetSlot, "d.grab");
   b.link(targetSlot, b.stepDim, false, zeroSlot, "d.step");
@@ -275,9 +267,7 @@ CellRef mintBootstrapWriter(VortexCore &core, VortexVM &vm) {
 
   // Choice opcode: Choice(onFailRef) -> valOp
   const auto choiceOp = b.track(vm.mintOpcode(OpcodeKind::Choice));
-  const auto onFailRef =
-      b.track(arena.makeScalarCell(static_cast<std::int64_t>(onFail)));
-  b.bindInputTracked(choiceOp, onFailRef);
+  b.bindInputTracked(choiceOp, onFail);
   b.spin(choiceOp, valOp);
 
   // ChoiceDepth opcode: [] -> [depthCell] -> choiceOp
@@ -382,12 +372,14 @@ CellRef mintBootstrapLinker(VortexCore &core, VortexVM &vm) {
   // Body opcode: Link(slotFrom, slotDim, slotDir, slotTo) -> [resultCell] ->
   // cutOp
   const auto linkOp   = b.track(vm.mintOpcode(OpcodeKind::Link));
-  const auto slotFrom = b.track(arena.makeScalarCell(std::int64_t{0}));
-  const auto slotDim =
-      b.track(arena.makeScalarCell(static_cast<std::int64_t>(dimLocal)));
-  const auto slotDir =
-      b.track(arena.makeScalarCell(static_cast<std::int64_t>(dirLocal)));
-  const auto slotTo = b.track(arena.makeScalarCell(std::int64_t{0}));
+  // slotFrom and slotTo take the caller's references from Resolve; the
+  // dim and dir operands read the resolved locals through slots.
+  const auto slotFrom =
+      b.track(zigzag::vortex::makeSlot(arena, b.track(arena.makeCell())));
+  const auto slotDim  = b.track(zigzag::vortex::makeSlot(arena, dimLocal));
+  const auto slotDir  = b.track(zigzag::vortex::makeSlot(arena, dirLocal));
+  const auto slotTo =
+      b.track(zigzag::vortex::makeSlot(arena, b.track(arena.makeCell())));
 
   b.link(linkOp, b.grabDim, false, slotFrom, "d.grab");
   b.link(slotFrom, b.stepDim, false, slotDim, "d.step");
@@ -399,9 +391,7 @@ CellRef mintBootstrapLinker(VortexCore &core, VortexVM &vm) {
 
   // Choice opcode: Choice(onFailRef) -> linkOp
   const auto choiceOp = b.track(vm.mintOpcode(OpcodeKind::Choice));
-  const auto onFailRef =
-      b.track(arena.makeScalarCell(static_cast<std::int64_t>(onFail)));
-  b.bindInputTracked(choiceOp, onFailRef);
+  b.bindInputTracked(choiceOp, onFail);
   b.spin(choiceOp, linkOp);
 
   // ChoiceDepth opcode: [] -> [depthCell] -> choiceOp
@@ -472,9 +462,9 @@ ensureBootstrapPair(VortexCore &core, VortexVM &vm, CellRef programRoot) {
     if (!rec) return std::nullopt;
     const auto valCell = arena.linked(*rec, valDim, Posward);
     if (!valCell) return std::nullopt;
-    const auto headPos = arena.asInt64(*valCell);
-    if (!headPos) return std::nullopt;
-    const CellRef head = static_cast<CellRef>(*headPos);
+    const auto target = arena.handleTarget(*valCell);
+    if (!target) return std::nullopt;
+    const CellRef head = *target;
     if (!arena.contains(head)) return std::nullopt;
     if (!arena.linked(head, entryDim, Posward).has_value()) return std::nullopt;
     return head;

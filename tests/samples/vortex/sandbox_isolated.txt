@@ -1,0 +1,130 @@
+# The Isolated opcode profile of ext.sandbox (design/vortex-module-abi-extensions.md, section 4.3).
+#
+# One line per row of the opcode table, in ordinal order:
+#   <ordinal> <Identifier> allow|deny <reason>
+#
+# A row that has no line is denied, and tests/xuzz/module_sandbox_test.cpp fails until it has one:
+# whoever appends an opcode row classifies it here and in isolatedDecision()
+# (apps/common/xanadu/vortex/module_sandbox.cpp), which the test compares line by line.
+#
+# deny reasons
+#   host-state      reads state the operands do not determine (OpcodeInfo::readsHostState)
+#   control-target  a control target read at run time (JumpIndirect)
+#   host-space      reads a host-supplied space fold (PinHistorical, which is not flagged)
+#   runtime-head    the head of the call is an operand that may be chosen at run time
+# allow reasons
+#   core            works on the instance's own cells and its inputs
+#   service         allowed only when the profile lists the row's service (requiresService)
+0 Add allow core
+1 Sub allow core
+2 Mul allow core
+3 Div allow core
+4 DivMod allow core
+5 Mod allow core
+6 Neg allow core
+7 Eq allow core
+8 Neq allow core
+9 Lt allow core
+10 Lte allow core
+11 Gt allow core
+12 Gte allow core
+13 And allow core
+14 Or allow core
+15 Not allow core
+16 Link allow core
+17 Break allow core
+18 New allow core
+19 Value allow core
+20 Splice allow core
+21 Clone allow core
+22 Jump allow core
+23 Branch allow core
+24 Call allow core
+25 Return allow core
+26 Halt allow core
+27 Nop allow core
+28 Bind allow core
+29 Resolve allow core
+30 Assert allow core
+31 Abs allow core
+32 Min allow core
+33 Max allow core
+34 Clamp allow core
+35 Trim allow core
+36 ToLower allow core
+37 ToUpper allow core
+38 Unify allow core
+39 IsVar allow core
+40 MakeVar allow core
+41 MakeTerm allow core
+42 Deref allow core
+43 Choice allow core
+44 Fail allow core
+45 Cut allow core
+46 ChoiceDepth allow core
+47 MatchContract allow service
+48 RequireContract allow service
+49 CopyCellRefs allow core
+50 ClearCellRefs allow core
+51 BranchFalseCell allow core
+52 StreamClear allow core
+53 StreamAppend allow core
+54 StreamBegin allow core
+55 RankBegin allow core
+56 IteratorNext allow core
+57 StreamReverseBegin allow core
+58 VqlCompare allow core
+59 ResumeInit allow core
+60 ResumeSet allow core
+61 ProbeLink allow core
+62 InvokeFrame allow core
+63 ReturnFrame allow core
+64 ScalarToText allow core
+65 VqlAdd allow core
+66 BoxScalar allow core
+67 ScopedChoice allow core
+68 ProbeNamedLink allow core
+69 PushGuard allow core
+70 PopGuard allow core
+71 CheckGuards allow core
+72 OpenGuardScope allow core
+73 CloseGuardScope allow core
+74 BeginMutationGroup allow core
+75 EndMutationGroup allow core
+76 MaskLinks allow core
+77 CreateClosure allow core
+78 ApplyClosure allow core
+79 RestoreBindings allow core
+80 CurrentTimestamp deny host-state
+81 Linked allow core
+82 Find allow core
+83 FieldSet allow core
+84 RunCall deny runtime-head
+85 RunResume deny runtime-head
+86 RelationNext deny host-state
+87 DimByName deny host-state
+88 Hypertime deny host-state
+89 Pow allow core
+90 SameCell allow core
+91 PinHistorical deny host-space
+92 CheckClosureCall allow core
+93 GroupBegin allow core
+94 GroupNext allow core
+95 ProjectTopology allow core
+96 MaskProbe allow core
+97 CellOfInt deny host-state
+98 IntOfCell deny host-state
+99 EpochOfCell deny host-state
+100 ApplyPath deny host-state
+101 ShapeHolds deny host-state
+102 ApplyShape deny host-state
+103 ShapeProject deny host-state
+104 ApplyLens allow core
+105 JumpIndirect deny control-target
+106 MakeReference deny host-state
+107 CellOfReference deny host-state
+108 FreshnessOfCell deny host-state
+109 IsAbsent deny host-state
+110 IsNumber allow core
+111 TailInvokeFrame allow core
+112 TailApplyClosure allow core

@@ -200,42 +200,34 @@ sweepDimensionVocabulary(zigzag::ArenaManifold &arena, VortexCore &core,
 // (d) — the ordinal d.patch replay
 // ---------------------------------------------------------------------------
 
-/// `clauseHost`'s shape: first-`:` split when the qualifier resolves as
-/// a module, else the bare name on the agent's own module's `d.vars`.
+/// The goal/event symbol a patch hung its clause on: the declaration on
+/// @p module's table (`+d.decl`) whose text is @p symbol. The module is the
+/// patch's own `d.target-module` reference, so nothing is split out of a
+/// spelling.
 [[nodiscard]] std::expected<CellRef, std::string>
 clauseHost(MetaRuntime &meta, zigzag::ArenaManifold &arena,
-           const MetaBindSet &binds, std::string_view name) {
-  std::optional<CellRef> module;
-  std::string_view symbol = name;
-  if (const auto colon = name.find(':'); colon != std::string_view::npos) {
-    module = meta.moduleNamed(name.substr(0, colon));
-    if (module) symbol = name.substr(colon + 1);
-  }
-  if (!module) {
-    if (binds.ownModule == noCell || !arena.contains(binds.ownModule))
-      return std::unexpected(std::format(
-          "replay host '{}': no own module bound for a bare name", name));
-    module = binds.ownModule;
-  }
+           std::optional<CellRef> module, std::string_view symbol) {
+  if (!module || !arena.contains(*module))
+    return std::unexpected(std::format(
+        "replay host '{}': the patch names no module that still resolves",
+        symbol));
   for (const auto candidate :
-       zigzag::rankAfter(arena, *module, meta.core().dims().vars))
+       zigzag::rankAfter(arena, *module, declarationDim(meta.core())))
     if (arena.textOf(candidate) == symbol) return candidate;
   return std::unexpected(std::format(
-      "replay host '{}': no such symbol on the resolved module", name));
+      "replay host '{}': no such symbol on the resolved module", symbol));
 }
 
-/// Drop a dead patch: unlink off the `d.patch` rank and record a
-/// `fault:<label>` `d.vars` record on the agent — the tombstone a
-/// resurrected tail-record consults before re-running.
+/// Drop a dead patch: unlink off the `d.patch` rank and tombstone the patch's
+/// own cell on the agent's `d.patch-fault` rank — the tombstone a
+/// resurrected tail-record consults before re-running. The patch cell, not
+/// its label, is the key: it persists across geneses, and the label is
+/// display text.
 void dropPatch(zigzag::ArenaManifold &arena, VortexCore &core,
-               const MetaBindSet &binds, CellRef patch, std::string_view label,
-               std::string_view why) {
+               const MetaBindSet &binds, CellRef patch, std::string_view why) {
   unlinkRank(arena, patch, binds.dims.patch);
-  const std::string key = std::format("fault:{}", label);
-  if (const auto rec =
-          varsRecord(arena, core, binds.agentCell, key, /*mint=*/true))
-    zigzag::expectWritten(
-        arena.link(*rec, core.dims().values, Posward, arena.makeCell(why)));
+  retirePatch(arena, core, binds.dims.patchFault, binds.dims.ref,
+              binds.agentCell, patch, why);
 }
 
 /// One patch record's re-enactment. Install copies land in `installed`
@@ -246,11 +238,13 @@ replayPatch(MetaRuntime &meta, zigzag::ArenaManifold &arena,
             const MetaBindSet &binds, CellRef patch,
             std::vector<CellRef> &installed) {
   const auto &dims = meta.core().dims();
-  const auto verb =
-      patchField(arena, meta.core(), patch, "verb", true).value_or("");
-  const auto target =
-      patchField(arena, meta.core(), patch, "target", true).value_or("");
-  const auto parent = patchField(arena, meta.core(), patch, "parent", true);
+  const auto verb  = meta.patchVerb(patch);
+  if (!verb)
+    return std::unexpected(
+        std::format("patch {}: record carries no replayable verb",
+                    meta.labelOf(patch).value_or("")));
+  const auto module = meta.patchModule(patch);
+  const auto parent = meta.patchField(patch, "parent", true);
   const auto heads =
       patchHeadNames(arena, meta.core(), patch, binds.dims.patchHead);
   const auto label = meta.labelOf(patch).value_or("");
@@ -272,21 +266,35 @@ replayPatch(MetaRuntime &meta, zigzag::ArenaManifold &arena,
     return *copy;
   };
 
-  if (verb == "learn_plan" || verb == "learn_handler") {
+  if (*verb == PatchVerb::LearnPlan || *verb == PatchVerb::LearnHandler) {
     if (!parent || parent->empty())
-      return std::unexpected(std::format(
-          "patch {}: {} record carries no parent host", label, verb));
-    const auto host = clauseHost(meta, arena, binds, *parent);
+      return std::unexpected(
+          std::format("patch {}: record carries no parent host", label));
+    const auto host = clauseHost(meta, arena, module, *parent);
     if (!host) return std::unexpected(host.error());
     if (heads.size() < 2)
-      return std::unexpected(std::format(
-          "patch {}: {} record names fewer than two heads", label, verb));
+      return std::unexpected(
+          std::format("patch {}: record names fewer than two heads", label));
+    // A fold that already carries this record's clause is the same install,
+    // not a second: promote follows a reference by what it names, so any
+    // state-side reference into the copy's cells carries the clause with it.
+    // The clause is recognised by cell — the patch's own `d.patch-clause`
+    // reference, still a member of the host's rank — never by its `+d.name`
+    // text, which a rename or a colliding alias would fool. The clause keeps
+    // its identity; its heads still join (e)'s sweep.
+    if (const auto carried = patchClause(arena, patch, binds.dims.patchClause))
+      if (std::ranges::contains(zigzag::rankAfter(arena, *host, dims.clause),
+                                *carried)) {
+        for (const auto dim : {dims.grab, dims.spin})
+          if (const auto head = arena.linked(*carried, dim, Posward))
+            installed.push_back(*head);
+        return {};
+      }
     // learn_plan's verbatim alias re-match: the folded rank's declared
     // clause carrying the alias unlinks again on regeneration — the
     // durable replacement the record describes.
-    if (verb == "learn_plan")
-      if (const auto alias =
-              patchField(arena, meta.core(), patch, "alias", false))
+    if (*verb == PatchVerb::LearnPlan)
+      if (const auto alias = meta.patchField(patch, "alias", false))
         for (const auto clause : meta.clausesOf(*host))
           if (meta.labelOf(clause).value_or("") == *alias)
             unlinkRank(arena, clause, dims.clause);
@@ -295,22 +303,21 @@ replayPatch(MetaRuntime &meta, zigzag::ArenaManifold &arena,
     const auto body = reifyNamed(1);
     if (!body) return std::unexpected(body.error());
     const auto clause = arena.makeCell();
-    // The patch:<n> label is a verbatim re-mint — a fresh label cell
-    // written with the record's text, never a re-link of the record's
+    // The patch:<n> display label is a verbatim re-mint — a fresh label
+    // cell written with the record's text, never a re-link of the record's
     // own label cell (its -d.name occupancy would evict and drop the
-    // label at the second genesis).
-    zigzag::expectWritten(
-        arena.link(clause, dims.name, Posward, arena.makeCell(label)));
+    // label at the second genesis). Nothing reads it back as identity.
+    const auto labelCell = arena.makeCell(label);
+    zigzag::expectWritten(arena.link(clause, dims.name, Posward, labelCell));
+    meta.markApparatus(labelCell);
     zigzag::expectWritten(arena.link(clause, dims.grab, Posward, *test));
     zigzag::expectWritten(arena.link(clause, dims.spin, Posward, *body));
-    if (verb == "learn_handler")
-      if (const auto priority =
-              patchField(arena, meta.core(), patch, "priority", false))
+    if (*verb == PatchVerb::LearnHandler)
+      if (const auto priority = meta.patchInt(patch, "priority"))
         if (const auto rec = varsRecord(arena, meta.core(), clause, "priority",
                                         /*mint=*/true))
-          if (const auto parsed = toInt64(*priority))
-            zigzag::expectWritten(arena.link(*rec, dims.values, Posward,
-                                             arena.makeScalarCell(*parsed)));
+          zigzag::expectWritten(arena.link(*rec, dims.values, Posward,
+                                           arena.makeScalarCell(*priority)));
     // learn_plan/learn_handler bypass those verbs on replay, so the
     // clause owner stamp they now carry has to be re-applied here —
     // the reincarnated agent inherits its own learned clauses.
@@ -318,56 +325,56 @@ replayPatch(MetaRuntime &meta, zigzag::ArenaManifold &arena,
     zigzag::expectWritten(
         arena.link(zigzag::rankTail(arena, *host, dims.clause), dims.clause,
                    Posward, clause));
+    linkPatchClause(arena, meta.core(), binds.dims.patchClause, patch, clause);
     return {};
   }
 
-  if (verb == "learn_where" || verb == "learn_body") {
-    const auto clause = meta.planNamed(target);
+  if (*verb == PatchVerb::LearnWhere || *verb == PatchVerb::LearnBody) {
+    const auto clause = meta.patchTargetClause(patch);
     if (!clause)
-      return std::unexpected(
-          std::format("patch {}: the patched clause '{}' no longer resolves",
-                      label, target));
+      return std::unexpected(std::format(
+          "patch {}: the patched clause no longer resolves", label));
     const auto copy = reifyNamed(0);
     if (!copy) return std::unexpected(copy.error());
     // The re-point: no prior head is needed — a program-original
     // attachment was never recorded, and the fold restored it.
-    zigzag::expectWritten(
-        arena.link(*clause, verb == "learn_where" ? dims.grab : dims.spin,
-                   Posward, *copy));
+    zigzag::expectWritten(arena.link(
+        *clause, *verb == PatchVerb::LearnWhere ? dims.grab : dims.spin,
+        Posward, *copy));
     return {};
   }
 
-  if (verb == "learn_method") {
-    const auto colon = target.find(':');
-    if (colon == std::string::npos)
+  if (*verb == PatchVerb::LearnMethod) {
+    // The target is the symbol's own dotted name; the module it lives on is
+    // the patch's `d.target-module` reference, so no spelling is split.
+    const auto qualified = meta.patchField(patch, "target", true).value_or("");
+    if (qualified.empty())
       return std::unexpected(
-          std::format("patch {}: malformed method target '{}'", label, target));
-    const auto moduleName = target.substr(0, colon);
-    const auto qualified  = target.substr(colon + 1);
-    const auto module     = meta.moduleNamed(moduleName);
-    if (!module)
+          std::format("patch {}: method record carries no target", label));
+    if (!module || !arena.contains(*module))
       return std::unexpected(std::format(
-          "patch {}: module '{}' no longer resolves", label, moduleName));
+          "patch {}: the recorded module no longer resolves", label));
     // graft_method's unlink-first rides the same verb: a folded symbol
     // carrying the qualified spelling leaves the rank before the fresh
     // one appends.
-    for (const auto symbol : zigzag::rankAfter(arena, *module, dims.vars))
+    const auto decl = declarationDim(meta.core());
+    for (const auto symbol : zigzag::rankAfter(arena, *module, decl))
       if (arena.textOf(symbol) == qualified) {
-        unlinkRank(arena, symbol, dims.vars);
+        unlinkRank(arena, symbol, decl);
         break;
       }
     const auto copy = reifyNamed(0);
     if (!copy) return std::unexpected(copy.error());
     const auto symbol = arena.makeCell(qualified);
     zigzag::expectWritten(arena.link(symbol, dims.values, Posward, *copy));
-    zigzag::expectWritten(
-        arena.link(zigzag::rankTail(arena, *module, dims.vars), dims.vars,
-                   Posward, symbol));
+    zigzag::expectWritten(arena.link(zigzag::rankTail(arena, *module, decl),
+                                     decl, Posward, symbol));
+    linkReference(arena, meta.core(), binds.dims.patchSymbol, patch, symbol);
     return {};
   }
 
-  return std::unexpected(std::format(
-      "patch {}: record carries no replayable verb '{}'", label, verb));
+  return std::unexpected(
+      std::format("patch {}: record carries no replayable verb", label));
 }
 
 // ---------------------------------------------------------------------------
@@ -393,7 +400,7 @@ rebindDimRecords(MetaRuntime &meta, zigzag::ArenaManifold &arena, CellRef head,
     if (!dim) return std::unexpected(dim.error());
     if (const auto slot =
             arena.linked(member, meta.binds().dims.refFor, Posward)) {
-      writeInt(arena, *slot, static_cast<std::int64_t>(*dim));
+      writeReferent(arena, *slot, *dim);
       dimHandled.insert(*slot);
     } else {
       writeInt(arena, member, static_cast<std::int64_t>(*dim));
@@ -404,37 +411,8 @@ rebindDimRecords(MetaRuntime &meta, zigzag::ArenaManifold &arena, CellRef head,
   return count;
 }
 
-/// Pre-verification pass for `(b½)` durable `d.kind-registered` heads:
-/// rehydrate P16-promoted `OpHandle` ordinary ref-record slots back to
-/// `Int64(*handleTarget)` so `collectCoveredOps`, `validate`, and
-/// `verifyClosed` read persistent positions before `(d)`/`(e)`. Name-records
-/// (`+d.name`) and non-position faults remain deferred to `(e)`.
+/// One head's `+d.refs` records: name-records rebind by role.
 [[nodiscard]] std::expected<std::size_t, std::string>
-rehydrateOpHandleRefs(MetaRuntime &meta, zigzag::ArenaManifold &arena,
-                      CellRef head, const std::set<CellRef> &dimHandled) {
-  const auto &dims   = meta.core().dims();
-  const auto refsDim = meta.binds().dims.refs;
-  const auto refDim  = meta.binds().dims.ref;
-  std::size_t refs   = 0;
-  for (const auto record : stepChain(arena, head, refsDim, dims.step)) {
-    const auto marked = arena.linked(record, refDim, Posward);
-    if (!marked || !arena.contains(*marked))
-      return std::unexpected("genesis (b½): +d.refs record has no +d.ref cell");
-    if (dimHandled.contains(*marked)) continue;
-    if (arena.linked(record, dims.name, Posward)) continue;
-    if (arena.valueKindOf(*marked) == xanadu::ValueKind::OpHandle) {
-      if (const auto target = arena.handleTarget(*marked)) {
-        writeInt(arena, *marked, static_cast<std::int64_t>(*target));
-        ++refs;
-      }
-    }
-  }
-  return refs;
-}
-
-/// One head's `+d.refs` records: name-records rebind by role, ordinary
-/// ref-records stay kind-guarded.
-[[nodiscard]] std::expected<std::pair<std::size_t, std::size_t>, std::string>
 rebindRefs(MetaRuntime &meta, zigzag::ArenaManifold &arena, CellRef head,
            const std::set<CellRef> &dimHandled,
            std::vector<std::string> &faults) {
@@ -442,7 +420,6 @@ rebindRefs(MetaRuntime &meta, zigzag::ArenaManifold &arena, CellRef head,
   const auto refsDim = meta.binds().dims.refs;
   const auto refDim  = meta.binds().dims.ref;
   std::size_t names  = 0;
-  std::size_t refs   = 0;
   for (const auto record : stepChain(arena, head, refsDim, dims.step)) {
     const auto marked = arena.linked(record, refDim, Posward);
     if (!marked || !arena.contains(*marked))
@@ -463,25 +440,25 @@ rebindRefs(MetaRuntime &meta, zigzag::ArenaManifold &arena, CellRef head,
           endpoint = meta.core().emptyListCell();
         }
       } else if (role == "call") {
-        // module:Owner.name → module d.vars → +d.values → the
+        // module reference + Owner.name → the table's d.decl → +d.values → the
         // op-or-head hop: a rebind that only resolves *after* (d)'s
         // installs, which is why (e) runs last.
-        if (const auto colon = label.find(':'); colon != std::string::npos)
-          if (const auto symbol = meta.symbolNamed(label.substr(0, colon),
-                                                   label.substr(colon + 1)))
+        if (const auto module =
+                referenceOf(arena, record, meta.binds().dims.targetModule))
+          if (const auto symbol = meta.symbolNamed(*module, label))
             if (const auto target = arena.linked(*symbol, dims.values, Posward))
               endpoint = meta.graphRoot(*target);
-        // A call into a registered `code"…"` head carries no module: symbol —
-        // fall back to the same d.code label walk run-role records take
-        // before the arm gives up on the slot.
+        // A call into a registered `code"…"` head carries no module — fall
+        // back to the same d.code label walk run-role records take before
+        // the arm gives up on the slot.
         if (!endpoint) endpoint = meta.codeNamed(label);
       } else {
         // run-role and ordinary name-records rebind through the
-        // image/d.code label walk — Int64(head) verbatim.
+        // image/d.code label walk — a reference to the head.
         endpoint = meta.codeNamed(label);
       }
       if (endpoint) {
-        writeInt(arena, *marked, static_cast<std::int64_t>(*endpoint));
+        writeReferent(arena, *marked, *endpoint);
         ++names;
       } else {
         faults.emplace_back(std::format(
@@ -491,30 +468,48 @@ rebindRefs(MetaRuntime &meta, zigzag::ArenaManifold &arena, CellRef head,
       }
       continue;
     }
-    // The ordinary ref-record arm — kind-guarded: OpHandle-kind donor
-    // slots take Int64(*handleTarget); emission-fixed Int64 slots stay
-    // verbatim (the checkpoint re-kind is P16's, and palette-minted
-    // copy slots arrive Int64).
-    switch (arena.valueKindOf(*marked)) {
-    case xanadu::ValueKind::OpHandle:
-      if (const auto target = arena.handleTarget(*marked)) {
-        writeInt(arena, *marked, static_cast<std::int64_t>(*target));
-        ++refs;
-      }
-      break;
-    case xanadu::ValueKind::Int64:
-      break;
-    default:
-      faults.emplace_back(
-          "genesis (e): ref-record slot carries a non-position kind — "
-          "left verbatim");
-      break;
-    }
+    // A nameless record would be a marked position, which nothing mints any
+    // more: every cell a recipe member or slot names is a reference cell.
+    faults.emplace_back("genesis (e): +d.refs record carries no +d.name — "
+                        "nothing to rebind");
   }
-  return std::pair{names, refs};
+  return names;
 }
 
 } // namespace
+
+std::expected<std::size_t, std::string>
+registerProgramImage(const VortexCore &core, VortexVM &vm,
+                     const CellRef imageRecord) {
+  const auto &arena = core.arena();
+  if (!arena.contains(imageRecord))
+    return std::unexpected(
+        "registerProgramImage: image record is not an arena cell");
+  // The image record names its op-enumeration rank along d.image-ops; the
+  // record's +d.values edge is the +d.step rank head. No key text is read:
+  // the dimension is the field.
+  const auto opsDim = core.findDimension(imageOpsDimensionName);
+  const auto opsRecord =
+      opsDim ? arena.linked(imageRecord, *opsDim, Posward) : std::nullopt;
+  const auto opsHead =
+      opsRecord ? arena.linked(*opsRecord, core.dims().values, Posward)
+                : std::nullopt;
+  if (!opsHead)
+    return std::unexpected(
+        "registerProgramImage: image record carries no ops rank");
+  std::vector<CellRef> enumeration;
+  for (const auto member :
+       zigzag::rankAfter(arena, *opsHead, core.dims().step)) {
+    // An op is named by a reference cell, so promote carries the
+    // enumeration across a checkpoint without a restatement pass.
+    const auto position = arena.handleTarget(member);
+    if (!position || !arena.contains(*position))
+      return std::unexpected(
+          "registerProgramImage: ops member does not name a cell");
+    enumeration.push_back(*position);
+  }
+  return vm.registerProgramOps(enumeration);
+}
 
 // ---------------------------------------------------------------------------
 // The ceremony
@@ -556,6 +551,11 @@ runGenesis(const xanadu::Store &lineage, const xanadu::Store &received,
     return std::unexpected(ok.error());
   if (const auto ok = requireRoot(roots.imageRecord, "image record"); !ok)
     return std::unexpected(ok.error());
+  // The store's shape before anything is read in it: an agent written in an
+  // older term shape would bind and then match nothing.
+  if (const auto shape = checkLineageShape(arena, core, roots.agentCell);
+      !shape)
+    return std::unexpected("genesis: " + shape.error().describe());
   // programRef is an image-side ref: a persistent position inside the
   // band — an ephemeral ref or one past the extent is no lineage.
   if (zigzag::isEphemeral(roots.programRoot) ||
@@ -576,7 +576,7 @@ runGenesis(const xanadu::Store &lineage, const xanadu::Store &received,
   if (!dims) return std::unexpected(dims.error());
   out.dimsResolved      = dims->first;
   out.dimsMinted        = std::move(dims->second);
-  const auto registered = vm.registerProgramImage(roots.imageRecord);
+  const auto registered = registerProgramImage(core, vm, roots.imageRecord);
   if (!registered)
     return std::unexpected(std::format("genesis (b): {}", registered.error()));
   out.opsRegistered = *registered;
@@ -634,22 +634,15 @@ runGenesis(const xanadu::Store &lineage, const xanadu::Store &received,
         continue;
       }
 
-      // Rebind dim records and convert P16-promoted OpHandle ref-record slots
-      // back to Int64 before collectCoveredOps/validate/verifyClosed read them.
+      // Rebind dim records before collectCoveredOps/validate/verifyClosed
+      // read them. Ordinary references are reference cells, which promotion
+      // carries by what they name, so they need no rehydration here.
       std::set<CellRef> dimHandled;
       const auto dimsDone = rebindDimRecords(meta, arena, head,
                                              out.binds.dims.recipe, dimHandled);
       if (!dimsDone) return std::unexpected(dimsDone.error());
 
       std::string failureReason;
-      std::size_t refsCount = 0;
-      if (const auto refsDone =
-              rehydrateOpHandleRefs(meta, arena, head, dimHandled);
-          !refsDone) {
-        failureReason = refsDone.error();
-      } else {
-        refsCount = *refsDone;
-      }
 
       // Re-verify head.
       std::expected<std::vector<CellRef>, std::string> coveredOps =
@@ -667,19 +660,14 @@ runGenesis(const xanadu::Store &lineage, const xanadu::Store &received,
             bool expectPure = false;
             if (const auto descriptor =
                     arena.linked(head, core.dims().values, Posward)) {
-              if (arena.contains(*descriptor)) {
-                for (const auto rec :
-                     zigzag::rankAfter(arena, *descriptor, core.dims().vars)) {
-                  if (arena.textOf(rec) == "pure") {
-                    if (const auto flag =
-                            arena.linked(rec, core.dims().values, Posward)) {
-                      expectPure = arena.asBool(*flag).value_or(false) ||
-                                   arena.asInt64(*flag).value_or(0) != 0;
-                    }
-                    break;
-                  }
-                }
-              }
+              // The purity record rides the descriptor's d.fragment-pure.
+              if (arena.contains(*descriptor))
+                if (const auto rec = arena.linked(
+                        *descriptor, fragmentRecordDims(core).pure, Posward))
+                  if (const auto flag =
+                          arena.linked(*rec, core.dims().values, Posward))
+                    expectPure = arena.asBool(*flag).value_or(false) ||
+                                 arena.asInt64(*flag).value_or(0) != 0;
             }
             const auto report = meta.validate(
                 *entryOp, MetaValidateOptions{.runReachable = true,
@@ -711,7 +699,6 @@ runGenesis(const xanadu::Store &lineage, const xanadu::Store &received,
       } else {
         preReboundDims.emplace(head, std::move(dimHandled));
         out.dimRecordsRebound += *dimsDone;
-        out.refRecordsRebound += refsCount;
         for (const auto op : *coveredOps) {
           if (const auto kind = arena.asInt64(op)) {
             vm.setOpcodeKind(op, static_cast<OpcodeKind>(*kind));
@@ -742,33 +729,23 @@ runGenesis(const xanadu::Store &lineage, const xanadu::Store &received,
     std::int64_t index = 0;
     for (const auto patch :
          zigzag::rankAfter(arena, roots.agentCell, binds->dims.patch)) {
-      std::int64_t ordinal = index;
-      if (const auto field = patchField(arena, core, patch, "ordinal", false))
-        if (const auto parsed = toInt64(*field)) ordinal = *parsed;
-      queue.emplace_back(patch, ordinal);
+      queue.emplace_back(
+          patch, patchInt(arena, core, patch, "ordinal").value_or(index));
       ++index;
     }
   }
   std::ranges::stable_sort(queue, {},
                            &std::pair<CellRef, std::int64_t>::second);
   for (const auto &[patch, ordinal] : queue) {
-    const auto label = meta.labelOf(patch).value_or("");
     // The tombstone arm: a record already dropped once (its fault
-    // record persists) or retired by a clean unlearn stays out of
-    // replay — a resurrected tail-record never re-runs.
-    if (!label.empty()) {
-      const std::string faultKey   = std::format("fault:{}", label);
-      const std::string unlearnKey = std::format("unlearn:{}", label);
-      if (varsRecord(arena, core, roots.agentCell, faultKey, /*mint=*/false)
-              .has_value() ||
-          varsRecord(arena, core, roots.agentCell, unlearnKey, /*mint=*/false)
-              .has_value())
-        continue;
-    }
+    // tombstone persists) or retired by a clean unlearn stays out of
+    // replay — a resurrected tail-record never re-runs. Matched by the
+    // patch's cell; the label is not consulted.
+    if (meta.patchRetired(patch)) continue;
     if (const auto ok =
             replayPatch(meta, arena, *binds, patch, out.installedCopies);
         !ok) {
-      dropPatch(arena, core, *binds, patch, label, ok.error());
+      dropPatch(arena, core, *binds, patch, ok.error());
       ++out.patchesDropped;
       out.faults.emplace_back(ok.error());
     } else {
@@ -812,8 +789,7 @@ runGenesis(const xanadu::Store &lineage, const xanadu::Store &received,
     }
     const auto refs = rebindRefs(meta, arena, head, dimHandled, out.faults);
     if (!refs) return std::unexpected(refs.error());
-    out.nameRecordsRebound += refs->first;
-    out.refRecordsRebound += refs->second;
+    out.nameRecordsRebound += *refs;
   }
 
   return out;

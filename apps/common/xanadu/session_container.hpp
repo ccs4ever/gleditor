@@ -52,7 +52,8 @@ enum class SessionValidationError : std::uint8_t {
   MissingDecryptionKey,
   DecryptionFailed,
   PayloadHashMismatch,
-  CorruptStoreTables
+  CorruptStoreTables,
+  WrongPackageKind
 };
 
 using ValidationError = SessionValidationError;
@@ -112,6 +113,8 @@ validationErrorToString(SessionValidationError err) noexcept {
     return "Payload cryptographic hash does not match manifest commitment";
   case SessionValidationError::CorruptStoreTables:
     return "store.tables corrupted or unreadable";
+  case SessionValidationError::WrongPackageKind:
+    return "Package is a module package, not a session package";
   }
   return "Unknown error";
 }

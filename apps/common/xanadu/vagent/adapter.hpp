@@ -14,7 +14,7 @@
 // resolves a member by its index in the home directory's +d.agents
 // rank (VagentExecutor's agentCellOf convention: the declared agent
 // is sequence 1). The durable half of the translation is a `pid`
-// varsRecord on the member cell carrying the rendered mesh key —
+// varsRecord on the member cell whose value is a pid cell (parts on d.pid-*) —
 // written by noteMemberPid at spawn-completion and rewritten by
 // genesis on each reincarnation — so a crashed adapter loses no
 // mapping and a migrated member's identity follows it.
@@ -148,11 +148,11 @@ public:
 
   /// Write the member's durable mesh identity — the `pid` record a
   /// later memberForPid resolves through. Idempotent; a reincarnation
-  /// overwrites the prior incarnation's key.
+  /// overwrites the prior incarnation's pid.
   void noteMemberPid(zigzag::vortex::WorkerContext &ctx, zigzag::CellRef member,
                      const zigzag::vortex::mesh::ActorPid &pid) const;
 
-  /// The member whose `pid` record names @p pid's rendered key, if
+  /// The member whose `pid` record names @p pid, if
   /// any — the only sound resolution for a mesh pid, whose
   /// spawnSequence is the runtime's global counter, never a member
   /// index.
@@ -259,15 +259,9 @@ public:
 
 private:
   VagentExecutor executor_;
-  // The function behind a struct rather than as the map's value type
-  // itself: libc++ otherwise brings std::expected's comparison operators
-  // into every comparison of the map's iterators, through argument-dependent
-  // lookup on the function's result type, and then rejects the comparison
-  // as depending on itself.
-  struct BoundNative {
-    NativeBody body;
-  };
-  std::map<std::string, BoundNative> natives_;
+  // Keyed by the pair, not a joined string: "a.b"+"c" and "a"+"b.c" are two
+  // natives and must not collide.
+  std::map<std::pair<std::string, std::string>, NativeBody> natives_;
   SpawnSender spawnSender_;
   SendSender sendSender_;
   ImageSender imageSender_;

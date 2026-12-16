@@ -584,7 +584,7 @@ TEST(VagentMarksTest, P16WindowRekindsAndRestoresRecordlessMarkedSlots) {
   // marker scan exists to reach.
   const auto referent = arena.makeCell("referent");
   const auto slot = arena.makeScalarCell(static_cast<std::int64_t>(referent));
-  zigzag::expectWritten(arena.link(slot, binds->dims.meshRelocation, Posward,
+  zigzag::expectWritten(arena.link(slot, core.findOrMintDimension(xanadu::cellRelocationDimension), Posward,
                                    arena.makeCell("cell")));
   const auto slotVar = arena.makeCell("p39-slot");
   zigzag::expectWritten(arena.link(slotVar, core.dims().values, Posward, slot));
@@ -598,7 +598,7 @@ TEST(VagentMarksTest, P16WindowRekindsAndRestoresRecordlessMarkedSlots) {
   const auto binding = arena.makeCell();
   zigzag::expectWritten(arena.setValueBits(
       binding, ValueKind::OpHandle, static_cast<std::uint64_t>(operand)));
-  zigzag::expectWritten(arena.link(binding, binds->dims.meshRelocation, Posward,
+  zigzag::expectWritten(arena.link(binding, core.findOrMintDimension(xanadu::cellRelocationDimension), Posward,
                                    arena.makeCell("cell")));
   const auto bindingVar = arena.makeCell("p39-binding");
   zigzag::expectWritten(
@@ -611,8 +611,7 @@ TEST(VagentMarksTest, P16WindowRekindsAndRestoresRecordlessMarkedSlots) {
   EXPECT_NE(std::find(slots.begin(), slots.end(), binding), slots.end());
 
   int publishes = 0;
-  auto ceremony = makeP16Ceremony(
-      arena, core, *binds, [&](void) -> std::expected<void, std::string> {
+  auto ceremony = makeP16Ceremony([&](void) -> std::expected<void, std::string> {
         ++publishes;
         return {};
       });

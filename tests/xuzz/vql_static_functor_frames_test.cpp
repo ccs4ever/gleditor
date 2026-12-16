@@ -16,11 +16,16 @@
 #include <utility>
 #include <vector>
 
+#include "../support/contract_executor.hpp"
+#include "../support/scratch_dir.hpp"
+#include "../support/vortex_result_probe.hpp"
+#include "common/ui/vortex_host.hpp"
+#include "common/xanadu/frontend_runner.hpp"
 #include "common/xanadu/multi_store.hpp"
 #include "common/xanadu/store.hpp"
 #include "common/xanadu/user_permascroll.hpp"
 #include "common/xanadu/vortex/mesh_evaluator.hpp"
-#include "common/xanadu/vortex/vortex_host.hpp"
+#include "common/xanadu/vortex/mesh_result.hpp"
 #include "common/xanadu/vql/compiler.hpp"
 #include "common/xanadu/vql/frame_eligibility.hpp"
 #include "common/xanadu/vql/functor_capture.hpp"
@@ -87,7 +92,7 @@ struct Harness {
 
 struct TemporaryDirectory {
   std::filesystem::path path =
-      std::filesystem::temp_directory_path() /
+      test_support::scratchRoot() /
       ("vql_static_functor_" +
        std::to_string(
            std::chrono::steady_clock::now().time_since_epoch().count()));
@@ -458,6 +463,9 @@ TEST(VQLStaticFunctorFramesTest,
     auto query          = parser.parseQuery();
     const auto compiled = compiler.compile(query);
     ASSERT_TRUE(compiled.success) << compiled.errorMessage;
+    ASSERT_TRUE(compiled.terminalOpcode);
+    test_support::attachResultProbe(h.core, h.vm, *compiled.terminalOpcode,
+                                    compiled.resultSlots);
     query = QueryExpression{};
     xanadu::Store store(scroll);
     compiler.exportToStore(store);
@@ -470,6 +478,7 @@ TEST(VQLStaticFunctorFramesTest,
   zigzag::ArenaManifold arena(&manifold, store);
   zigzag::vortex::VortexCore core(arena);
   zigzag::vortex::VortexVM vm(core);
+  test_support::withContractExecutor(vm);
   const auto entry =
       arena.linked(core.home(), core.dims().spin, DimVector::POS);
   ASSERT_TRUE(entry);
@@ -486,7 +495,9 @@ TEST(VQLStaticFunctorFramesTest,
     opcode = arena.linked(*opcode, core.dims().spin, DimVector::POS);
   }
   ASSERT_TRUE(halt);
-  const auto outputs = core.inputsOf(*halt);
+  const auto probe = test_support::resultProbeAtEnd(core, vm, *entry);
+  ASSERT_TRUE(probe);
+  const auto outputs = core.inputsOf(*probe);
   ASSERT_EQ(outputs.size(), 1u);
   const auto values = vm.resultCells(outputs.front());
   ASSERT_EQ(values.size(), 1u);
@@ -498,31 +509,19 @@ TEST(VQLStaticFunctorFramesTest,
   ASSERT_TRUE(hosted) << hosted.error().message;
   ASSERT_EQ(hosted->size(), 1u);
   EXPECT_EQ(host.core().arena().textOf(hosted->front()), "11");
-  namespace mesh    = zigzag::vortex::mesh;
-  const auto meshed = mesh::evaluate(mesh::Frontend::Vquery, source,
-                                     {.maxCycles      = 100'000,
-                                      .maxCells       = 100'000,
-                                      .maxSolutions   = 16,
-                                      .maxOutputBytes = 1024 * 1024});
+  namespace mesh = zigzag::vortex::mesh;
+  const auto meshed =
+      xanadu::frontend_runner::evaluate(mesh::Frontend::Vquery, source,
+                                        {.maxCycles      = 100'000,
+                                         .maxCells       = 100'000,
+                                         .maxSolutions   = 16,
+                                         .maxOutputBytes = 1024 * 1024});
   ASSERT_TRUE(meshed) << meshed.error();
-  auto &meshArena = meshed->context->arena;
-  std::optional<CellRef> itemsDimension;
-  std::optional<CellRef> valueDimension;
-  for (const auto &cell : meshArena.cells()) {
-    if (meshArena.textOf(cell.birthOp) == "d.mesh.items")
-      itemsDimension = cell.birthOp;
-    if (meshArena.textOf(cell.birthOp) == "d.mesh.value")
-      valueDimension = cell.birthOp;
-  }
-  ASSERT_TRUE(itemsDimension);
-  ASSERT_TRUE(valueDimension);
-  const auto record =
-      meshArena.linked(meshed->root, *itemsDimension, DimVector::POS);
-  ASSERT_TRUE(record);
-  const auto output =
-      meshArena.linked(*record, *valueDimension, DimVector::POS);
-  ASSERT_TRUE(output);
-  EXPECT_EQ(meshArena.textOf(*output), "11");
+  auto &meshArena    = meshed->context->arena;
+  const auto results = mesh::readResultCells(*meshed);
+  ASSERT_TRUE(results) << results.error();
+  ASSERT_EQ(results->size(), 1U);
+  EXPECT_EQ(meshArena.textOf(results->front()), "11");
 }
 
 TEST(VQLStaticFunctorFramesTest, StructuralKeysUseContentAndAliasSpelling) {

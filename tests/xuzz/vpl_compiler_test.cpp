@@ -9,8 +9,12 @@
 #include <gtest/gtest.h>
 #include <memory>
 
+#include "../support/scratch_dir.hpp"
 #include "common/xanadu/store.hpp"
 #include "common/xanadu/user_permascroll.hpp"
+#include "common/xanadu/vortex/module_descriptor.hpp"
+#include "common/xanadu/vortex/module_loader.hpp"
+#include "common/xanadu/vortex/module_promotion.hpp"
 #include "common/xanadu/vortex/vortex_core.hpp"
 #include "common/xanadu/vortex/vortex_vm.hpp"
 #include "common/xanadu/vpl/compiler.hpp"
@@ -43,7 +47,6 @@ TEST_F(VPLCompilerTest, CompileExecutableStore) {
   VPLCompiler compiler(*core, *vm);
 
   CompilationOptions opts;
-  opts.targetLibrary = false;
 
   auto result = compiler.compile("3 + 4", opts);
   ASSERT_TRUE(result.success) << result.errorMessage;
@@ -72,35 +75,36 @@ TEST_F(VPLCompilerTest, CompileExecutableStore) {
   EXPECT_EQ(*kind, OpcodeKind::Halt);
 }
 
-TEST_F(VPLCompilerTest, CompileLibraryStore) {
+TEST_F(VPLCompilerTest, CompileModuleRecordsTheViewWithoutLinkingHome) {
   VPLCompiler compiler(*core, *vm);
 
   CompilationOptions opts;
-  opts.targetLibrary = true;
-  opts.moduleName    = "vpl:math";
-  opts.symbolName    = "add_nums";
+  opts.module = CompilationOptions::ModuleBuild{
+      .path = "vpl:math", .version = "1", .view = "add_nums"};
 
   auto result = compiler.compile("10 + 20", opts);
   ASSERT_TRUE(result.success) << result.errorMessage;
   ASSERT_TRUE(result.entryOpcode);
+  ASSERT_TRUE(result.module);
+  EXPECT_FALSE(core->arena().linked(core->home(), core->dims().spin, false));
+  EXPECT_FALSE(result.cursor);
 
-  // Module should be linked along +d.stdlib off home
-  const auto modCell =
-      core->arena().linked(core->home(), core->dims().stdlib, false);
-  ASSERT_TRUE(modCell);
-  EXPECT_EQ(core->arena().textOf(*modCell), "vpl:math");
+  const auto built = result.module->build();
+  ASSERT_TRUE(built) << built.error().message;
+  EXPECT_EQ(core->arena().textOf(built->module), "vpl:math");
+  const auto dims = zigzag::vortex::abi::findModuleDimensions(*core);
+  ASSERT_TRUE(dims);
+  const auto symbol = zigzag::vortex::abi::resolveExport(
+      *core, *dims, built->module, zigzag::vortex::abi::ExportKey{"add_nums"});
+  ASSERT_TRUE(symbol) << symbol.error().message;
+  // The View's entry is its vpl.view record, whose origin names the result.
+  const auto record = zigzag::vortex::abi::exportEntry(*core, *symbol);
+  ASSERT_TRUE(record);
+  const auto fields = ensureViewPayloadDimensions(*core);
+  const auto origin = core->arena().linked(*record, fields.origin, false);
+  ASSERT_TRUE(origin);
+  EXPECT_EQ(core->arena().handleTarget(*origin), result.resultSlots.at(0));
 
-  // Symbol should be linked along +d.vars off module cell
-  const auto symCell = core->arena().linked(*modCell, core->dims().vars, false);
-  ASSERT_TRUE(symCell);
-  EXPECT_EQ(core->arena().textOf(*symCell), "add_nums");
-
-  // Symbol's +d.values should point to entryOpcode
-  const auto fnEntry =
-      core->arena().linked(*symCell, core->dims().values, false);
-  EXPECT_EQ(fnEntry, result.entryOpcode);
-
-  // Last instruction should be Return
   CellRef lastOp = *result.entryOpcode;
   auto cur       = core->arena().linked(lastOp, core->dims().spin, false);
   while (cur) {
@@ -109,7 +113,7 @@ TEST_F(VPLCompilerTest, CompileLibraryStore) {
   }
   auto kind = vm->getOpcodeKind(lastOp);
   ASSERT_TRUE(kind.has_value());
-  EXPECT_EQ(*kind, OpcodeKind::Return);
+  EXPECT_EQ(*kind, OpcodeKind::Halt);
 }
 
 TEST_F(VPLCompilerTest,
@@ -207,7 +211,8 @@ TEST_F(VPLCompilerTest, ProgramExposesOnlyFinalResultAndRankAxes) {
   EXPECT_TRUE(multiple.resultAxes.empty());
 }
 
-TEST_F(VPLCompilerTest, ScalarArithmeticExplicitlyRefusesRankOperands) {
+TEST_F(VPLCompilerTest,
+       ScalarArithmeticLowersRankOperandsAndRefusesDimensionValues) {
   VPLCompiler compiler(*core, *vm);
 
   const auto dyadic = compiler.compile("1 2 3 + 4 5 6");
@@ -374,22 +379,26 @@ TEST_F(VPLCompilerTest, ExportToStorePersistence) {
   VPLCompiler compiler(*core, *vm);
 
   CompilationOptions opts;
-  opts.targetLibrary = true;
-  opts.moduleName    = "vpl:persisted";
-  opts.symbolName    = "calculate";
+  opts.module = CompilationOptions::ModuleBuild{
+      .path = "vpl:persisted", .version = "1", .view = "calculate"};
 
   auto result = compiler.compile("10 + 20", opts);
-  ASSERT_TRUE(result.success);
+  ASSERT_TRUE(result.success) << result.errorMessage;
+  ASSERT_TRUE(result.module);
+  const auto built = result.module->build();
+  ASSERT_TRUE(built) << built.error().message;
 
   auto permascroll = std::make_shared<UserPermascroll>();
   Store store(permascroll);
 
-  MicroversionId ver = compiler.exportToStore(store);
-  EXPECT_FALSE(ver.isZero());
+  const auto exported =
+      zigzag::vortex::abi::exportModule(*core, built->module, store, {});
+  ASSERT_TRUE(exported) << exported.error().message;
+  EXPECT_FALSE(exported->version.isZero());
   EXPECT_TRUE(store.homeCell().has_value());
 
   std::string tempDir =
-      "/tmp/test_vpl_compiler_store_" +
+      (test_support::scratchRoot() / "test_vpl_compiler_store_").string() +
       std::to_string(
           std::chrono::system_clock::now().time_since_epoch().count());
   std::filesystem::create_directories(tempDir);
@@ -409,8 +418,7 @@ TEST_F(VPLCompilerTest, VortexVMExecutionRun) {
   VPLCompiler compiler(*core, *vm);
 
   CompilationOptions opts;
-  opts.targetLibrary = false;
-  opts.optimize      = false;
+  opts.optimize = false;
 
   auto result = compiler.compile("3 + 4", opts);
   ASSERT_TRUE(result.success);
@@ -430,6 +438,17 @@ TEST_F(VPLCompilerTest, VortexVMExecutionRun) {
   auto outCells = core->outputsOf(addOp);
   ASSERT_FALSE(outCells.empty());
   EXPECT_EQ(core->arena().asInt64(outCells.front()), 7);
+}
+
+TEST_F(VPLCompilerTest, TerminalHaltHasNoOperandWing) {
+  VPLCompiler compiler(*core, *vm);
+  const auto result = compiler.compile("3 + 4");
+  ASSERT_TRUE(result.success) << result.errorMessage;
+  ASSERT_TRUE(result.terminalOpcode);
+  EXPECT_EQ(vm->getOpcodeKind(*result.terminalOpcode),
+            zigzag::vortex::OpcodeKind::Halt);
+  EXPECT_TRUE(core->inputsOf(*result.terminalOpcode).empty());
+  EXPECT_TRUE(core->outputsOf(*result.terminalOpcode).empty());
 }
 
 } // namespace

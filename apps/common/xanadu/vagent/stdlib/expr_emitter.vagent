@@ -3208,7 +3208,10 @@ agent ExprEmitter {
     cs_src := rcf_val
     copy_slot_f()
     let rcf_nl := set_link(rcf_m, "d.name", rcf_fnc2)
-    let rcf_sl := set_link(rc_tail, "d.step", rcf_m)
+    // A record is a Vlog term: the first field hangs on the functor's
+    // d.grab, the rest follow it along d.step (what Find reads).
+    let rcf_dim := if rc_idx == 0 then "d.grab" else "d.step"
+    let rcf_sl := set_link(rc_tail, rcf_dim, rcf_m)
     rc_tail := rcf_m
     rc_idx := rc_idx + 1
     frtin := rcf_fnc2
@@ -4178,8 +4181,12 @@ agent ExprEmitter {
     let bw_sfb := make_cell(0)
     let bw_t := bw_t_opt ?? bw_tfb
     let bw_s := bw_s_opt ?? bw_sfb
-    let bw_tc := make_cell(0)
-    let bw_sc := make_cell(0)
+    // The writer's target and source operands sit in the Value op's wing
+    // themselves, as bootstrap's writer slots do: each is a reference cell
+    // the run's copy points at the caller's cell. Until then it names the
+    // fallback, so the wing is all reference cells when it is validated.
+    let bw_tc := make_cell(bw_tfb)
+    let bw_sc := make_cell(bw_sfb)
     let bw_z := make_cell(0)
     let bw_zr := make_cell(bw_z)
     let bw_m := make_cell(-1)
@@ -4284,8 +4291,10 @@ agent ExprEmitter {
     let bl_dm := bl_dm_opt ?? bl_dmfb
     let bl_dr := bl_dr_opt ?? bl_drfb
     let bl_t := bl_t_opt ?? bl_tfb
-    let bl_fc := make_cell(0)
-    let bl_tc := make_cell(0)
+    // As in the writer: the from/to operands are reference cells in the Link
+    // op's wing, naming the fallbacks until the run's copies retarget them.
+    let bl_fc := make_cell(bl_ffb)
+    let bl_tc := make_cell(bl_tfb)
     let bl_z := make_cell(0)
     let bl_m := make_cell(-1)
     let bl_cpf_out := make_cell(0)

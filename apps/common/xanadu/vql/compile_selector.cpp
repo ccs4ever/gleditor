@@ -2,6 +2,8 @@
 
 #include <limits>
 #include <stdexcept>
+#include <string>
+#include <string_view>
 
 #include "common/xanadu/vql/invocation.hpp"
 
@@ -10,21 +12,126 @@ using zigzag::CellRef;
 using zigzag::DimRef;
 using zigzag::vortex::OpcodeKind;
 
+namespace {
+
+constexpr std::string_view linkSyntax = "link(+d.name, target) or "
+                                        "link(-d.name, target)";
+
+// `link`'s first argument is a signed dimension written in the grammar. The
+// old string form ("+x") is refused by name rather than parsed, so a
+// dimension is never a value that has to be split apart at compile time.
+const SignedDimensionStep &signedLinkDimension(const ValueExpr &argument) {
+  if (std::holds_alternative<ScalarLiteral>(argument.kind)) {
+    throw QueryRefusal(
+        QueryErrorCategory::Malformed,
+        "VQL link takes a signed dimension, not a string: write " +
+            std::string(linkSyntax));
+  }
+  const auto *path =
+      std::get_if<std::shared_ptr<PathExpression>>(&argument.kind);
+  const bool single = path && *path && (*path)->steps.size() == 1 &&
+                      (*path)->anchorPredicates.empty() &&
+                      !(*path)->shapeProjection && !(*path)->cloneTail;
+  const auto *dimension =
+      single ? std::get_if<SignedDimensionStep>(&(*path)->steps[0].selector)
+             : nullptr;
+  if (!dimension) {
+    throw QueryRefusal(QueryErrorCategory::Malformed,
+                       "VQL link's first argument must be one signed "
+                       "dimension: write " +
+                           std::string(linkSyntax));
+  }
+  const PathStep &step = (*path)->steps[0];
+  if (dimension->dimName.starts_with('$') || !dimension->creates.empty() ||
+      dimension->isBidir || dimension->placement != Placement::Default ||
+      !step.predicates.empty() || !step.shapePredicates.empty() ||
+      step.projectionAfter || step.capturedFunctor ||
+      step.yieldMode != YieldMode::Default) {
+    throw QueryRefusal(QueryErrorCategory::Malformed,
+                       "VQL link's dimension must be a plain d.name with a "
+                       "sign and no modifiers: write " +
+                           std::string(linkSyntax));
+  }
+  // A dimension is named d.*; anything else would be minted as a new
+  // dimension called after a typo.
+  if (!dimension->dimName.starts_with("d.") || dimension->dimName.size() <= 2) {
+    throw QueryRefusal(QueryErrorCategory::Malformed,
+                       "VQL link names '" + dimension->dimName +
+                           "', which is not a dimension; dimensions are "
+                           "spelled d.name, as in " +
+                           std::string(linkSyntax));
+  }
+  return *dimension;
+}
+
+} // namespace
+
 CellRef VQLCompiler::emitExistingTargetClone(const CellRef target) {
   const auto cloneTail =
       emitExtreme(target, core_.dims().clone, zigzag::DimVector::POS);
   const auto cloneOp = emitOp(OpcodeKind::New, "#CLONE_GENERATOR");
   emitInput(cloneOp, cloneTail);
-  emitInputConstant(cloneOp, static_cast<std::int64_t>(core_.dims().clone));
+  emitInput(cloneOp, core_.dims().clone);
   emitInputConstant(cloneOp, std::int64_t{1});
 
   const auto cloneRead = emitOp(OpcodeKind::Link, "#CLONE_RESULT");
   emitInput(cloneRead, cloneTail);
-  emitInputConstant(cloneRead, static_cast<std::int64_t>(core_.dims().clone));
+  emitInput(cloneRead, core_.dims().clone);
   emitInputConstant(cloneRead, std::int64_t{1});
   const CellRef cloneCell = core_.arena().makeCell();
   emitOutput(cloneRead, cloneCell);
   return cloneCell;
+}
+
+std::vector<CellRef>
+VQLCompiler::compileDimensionCreation(CellRef current,
+                                      const SignedDimensionStep &sd,
+                                      const DimOperand &dimension) {
+  const CellRef group = beginMutationGroup("#CREATE_CELL_GROUP");
+  std::vector<CellRef> createdCells;
+  CellRef attachPoint = emitExtreme(current, dimension, zigzag::DimVector::POS);
+  emitRefuseCycle(attachPoint, dimension, zigzag::DimVector::POS,
+                  "VQL append refused: the rank is a cycle, so it has no "
+                  "end to append at");
+  for (const auto &createVal : sd.creates) {
+    std::optional<CellRef> initialValue;
+    if (createVal.kind == CreateValue::Kind::Expression && createVal.expr)
+      initialValue = compileValueExpr(*createVal.expr, current);
+    CellRef newOp = emitOp(OpcodeKind::New, "#MINT_CELL");
+    emitInput(newOp, attachPoint);
+    bindDimension(newOp, dimension);
+    emitInputConstant(newOp, std::int64_t{1});
+
+    // An output-less New mints on each execution. Read the resulting
+    // neighbor into a reference register instead of reusing a graph cell.
+    const auto read = emitOp(OpcodeKind::Link, "#MINT_RESULT");
+    emitInput(read, attachPoint);
+    bindDimension(read, dimension);
+    emitInputConstant(read, std::int64_t{1});
+    CellRef freshCell = core_.arena().makeCell();
+    emitOutput(read, freshCell);
+
+    if (createVal.kind == CreateValue::Kind::Literal) {
+      CellRef valOp = emitOp(OpcodeKind::Value, "#INIT_VALUE");
+      emitInput(valOp, freshCell);
+      emitInputConstant(valOp, static_cast<std::int64_t>(0));
+      emitInputConstant(valOp, static_cast<std::int64_t>(-1));
+      emitInputConstant(valOp, createVal.literal);
+    } else if (createVal.kind == CreateValue::Kind::Expression &&
+               createVal.expr) {
+      if (initialValue) {
+        CellRef valOp = emitOp(OpcodeKind::Value, "#INIT_VALUE");
+        emitInput(valOp, freshCell);
+        emitInputConstant(valOp, static_cast<std::int64_t>(0));
+        emitInputConstant(valOp, static_cast<std::int64_t>(-1));
+        emitInput(valOp, *initialValue);
+      }
+    }
+    createdCells.push_back(freshCell);
+    attachPoint = freshCell;
+  }
+  endMutationGroup(group, "#CREATE_CELL_GROUP_END");
+  return createdCells;
 }
 
 std::vector<CellRef> VQLCompiler::compileSelector(const PathStep &step,
@@ -83,84 +190,15 @@ std::vector<CellRef> VQLCompiler::compileSelector(const PathStep &step,
         nextStream.push_back(emitRank(current, dim, sd.direction));
       }
     } else {
-      for (CellRef current : stream) {
-        const CellRef group = beginMutationGroup("#CREATE_CELL_GROUP");
-        std::vector<CellRef> createdCells;
-        CellRef attachPoint = emitExtreme(current, dim, zigzag::DimVector::POS);
-        for (const auto &createVal : sd.creates) {
-          std::optional<CellRef> initialValue;
-          if (createVal.kind == CreateValue::Kind::Expression && createVal.expr)
-            initialValue = compileValueExpr(*createVal.expr, current);
-          CellRef newOp = emitOp(OpcodeKind::New, "#MINT_CELL");
-          emitInput(newOp, attachPoint);
-          emitInputConstant(newOp, static_cast<std::int64_t>(dim));
-          emitInputConstant(newOp, std::int64_t{1});
-          emitInputConstant(newOp, true);
-
-          // An output-less New mints on each execution. Read the resulting
-          // neighbor into a reference register instead of reusing a graph cell.
-          const auto read = emitOp(OpcodeKind::Link, "#MINT_RESULT");
-          emitInput(read, attachPoint);
-          emitInputConstant(read, static_cast<std::int64_t>(dim));
-          emitInputConstant(read, std::int64_t{1});
-          CellRef freshCell = core_.arena().makeCell();
-          emitOutput(read, freshCell);
-
-          if (createVal.kind == CreateValue::Kind::Literal) {
-            CellRef valOp = emitOp(OpcodeKind::Value, "#INIT_VALUE");
-            emitInput(valOp, freshCell);
-            emitInputConstant(valOp, static_cast<std::int64_t>(0));
-            emitInputConstant(valOp, static_cast<std::int64_t>(-1));
-            emitInputConstant(valOp, createVal.literal);
-          } else if (createVal.kind == CreateValue::Kind::Expression &&
-                     createVal.expr) {
-            if (initialValue) {
-              CellRef valOp = emitOp(OpcodeKind::Value, "#INIT_VALUE");
-              emitInput(valOp, freshCell);
-              emitInputConstant(valOp, static_cast<std::int64_t>(0));
-              emitInputConstant(valOp, static_cast<std::int64_t>(-1));
-              emitInput(valOp, *initialValue);
-            }
-          }
-          createdCells.push_back(freshCell);
-          attachPoint = freshCell;
-        }
-        endMutationGroup(group, "#CREATE_CELL_GROUP_END");
-
-        nextStream.insert(nextStream.end(), createdCells.begin(),
-                          createdCells.end());
-      }
+      nextStream =
+          compileDimensionCreation(current, sd, DimOperand::constant(dim));
     }
   } else if (std::holds_alternative<FunctionInvocation>(step.selector)) {
     const auto &fn = std::get<FunctionInvocation>(step.selector);
     if (fn.name == "value") {
-      if (fn.args.size() > 3) {
-        throw std::invalid_argument("value() takes at most 3 arguments");
-      }
-      auto validateIntArg = [](const ValueExpr &arg, const char *paramName) {
-        if (const auto *lit = std::get_if<ScalarLiteral>(&arg.kind)) {
-          if (std::holds_alternative<std::int64_t>(lit->value)) {
-            return;
-          }
-          if (const auto *str = std::get_if<std::string>(&lit->value)) {
-            try {
-              std::size_t pos = 0;
-              std::stoll(*str, &pos);
-              if (pos == str->size()) return;
-            } catch (...) {
-            }
-          }
-          throw std::invalid_argument(std::string("value() ") + paramName +
-                                      " must be an integer");
-        }
-      };
-      if (fn.isSliceRead) {
-        if (fn.args.size() >= 1) validateIntArg(fn.args[0], "offset");
-        if (fn.args.size() >= 2) validateIntArg(fn.args[1], "length");
-      } else {
-        if (fn.args.size() >= 2) validateIntArg(fn.args[1], "offset");
-        if (fn.args.size() >= 3) validateIntArg(fn.args[2], "length");
-      }
+      if (fn.args.size() > 3)
+        throw QueryRefusal(QueryErrorCategory::Unsupported,
+                           "VQL value takes at most three arguments");
       for (CellRef current : stream) {
         if (fn.isSliceRead || fn.args.empty()) {
           std::optional<CellRef> offset;
@@ -212,40 +250,21 @@ std::vector<CellRef> VQLCompiler::compileSelector(const PathStep &step,
         }
       }
     } else if (fn.name == "link" && fn.args.size() >= 2) {
-      if (const auto *lit = std::get_if<ScalarLiteral>(&fn.args[1].kind);
-          lit && !std::holds_alternative<std::string>(lit->value)) {
-        throw std::invalid_argument(
-            "link target must be a cell identity, not a scalar value");
-      }
       // Existing-Target Fan-Out (§4.7)
-      std::string dimName;
-      zigzag::DimVector direction = zigzag::DimVector::POS;
-      if (std::holds_alternative<ScalarLiteral>(fn.args[0].kind)) {
-        const auto &lit = std::get<ScalarLiteral>(fn.args[0].kind);
-        if (std::holds_alternative<std::string>(lit.value)) {
-          std::string str = std::get<std::string>(lit.value);
-          if (!str.empty() && str[0] == '-') {
-            direction = zigzag::DimVector::NEG;
-            dimName   = str.substr(1);
-          } else if (!str.empty() && str[0] == '+') {
-            direction = zigzag::DimVector::POS;
-            dimName   = str.substr(1);
-          } else {
-            dimName = str;
-          }
-        }
-      } else if (std::holds_alternative<std::shared_ptr<PathExpression>>(
-                     fn.args[0].kind)) {
-        const auto &p =
-            *std::get<std::shared_ptr<PathExpression>>(fn.args[0].kind);
-        if (!p.steps.empty() &&
-            std::holds_alternative<SignedDimensionStep>(p.steps[0].selector)) {
-          const auto &sd = std::get<SignedDimensionStep>(p.steps[0].selector);
-          dimName        = sd.dimName;
-          direction      = sd.direction;
-        }
-      }
+      const SignedDimensionStep linkDimension = signedLinkDimension(fn.args[0]);
+      const std::string &dimName              = linkDimension.dimName;
+      const zigzag::DimVector direction       = linkDimension.direction;
 
+      // A link joins two cells, so its far end is a cell identity. A literal
+      // number or text would be minted into a fresh cell and linked as if the
+      // author had named one, which reads as success and wires the wrong cell.
+      if (std::holds_alternative<ScalarLiteral>(fn.args[1].kind)) {
+        throw QueryRefusal(
+            QueryErrorCategory::Unsupported,
+            "VQL link(" + dimName +
+                ", ...) takes a cell identity as its target; a numeric or "
+                "text literal is not a cell, so the link is refused");
+      }
       DimRef dim            = resolveDimension(dimName);
       const CellRef group   = beginMutationGroup("#CLONE_FANOUT_GROUP");
       const auto targetCell = compileValueExpr(fn.args[1], core_.home());
@@ -257,7 +276,7 @@ std::vector<CellRef> VQLCompiler::compileSelector(const PathStep &step,
 
           CellRef linkOp = emitOp(OpcodeKind::Link, "#LINK_ATTACH " + dimName);
           emitInput(linkOp, current);
-          emitInputConstant(linkOp, static_cast<std::int64_t>(dim));
+          emitInput(linkOp, dim);
           emitInputConstant(linkOp,
                             static_cast<std::int64_t>(toSign(direction)));
           emitInput(linkOp, cloneCell);
@@ -296,11 +315,9 @@ std::vector<CellRef> VQLCompiler::compileSelector(const PathStep &step,
       } else {
         // Specified names with no owning card (delta, the store generators)
         // are Unsupported; any other name is not a VQL function at all.
-        throw QueryRefusal(isKnownUnloweredFunction(fn.name)
-                               ? QueryErrorCategory::Unsupported
-                               : QueryErrorCategory::Unknown,
-                           "unknown compiled function: " + fn.name + " with " +
-                               std::to_string(fn.args.size()) + " argument(s)");
+        throwUnresolvedFunction(fn, isKnownUnloweredFunction(fn.name)
+                                        ? QueryErrorCategory::Unsupported
+                                        : QueryErrorCategory::Unknown);
       }
     }
   } else if (std::holds_alternative<RootSelectorStep>(step.selector) ||

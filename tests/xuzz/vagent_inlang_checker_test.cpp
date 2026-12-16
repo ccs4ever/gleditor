@@ -7,6 +7,7 @@
 
 #include "common/xanadu/vagent/inlang_checker.hpp"
 #include "common/xanadu/vagent/meta.hpp"
+#include "common/xanadu/vagent/module.hpp"
 #include "common/xanadu/vagent/parser.hpp"
 #include "common/xanadu/vagent/r1_ast.hpp"
 #include "common/xanadu/vagent/records.hpp"
@@ -661,29 +662,27 @@ TEST(VAgentInlangCheckerTest,
   EXPECT_TRUE(res1.ok) << res1.error;
   EXPECT_EQ(res1.resultType, "Int");
 
-  // Stream-pass defs and R1 defs coexist on std:compiler:checker.
+  // Stream-pass defs and R1 defs coexist on std:compiler:checker's
+  // declaration table, parked on home's +d.lineage.
   CellRef checkerMod = noCell;
-  for (const CellRef mod :
-       zigzag::rankAfter(arena, ctx.core.home(), dims.stdlib)) {
-    if (arena.textOf(mod) == "std:compiler:checker") {
-      checkerMod = mod;
+  for (const CellRef table : zigzag::rankAfter(
+           arena, ctx.core.home(), ctx.core.findOrMintDimension("d.lineage"))) {
+    if (arena.textOf(table) == "std:compiler:checker") {
+      checkerMod = table;
       break;
     }
   }
   ASSERT_NE(checkerMod, noCell);
-  bool hasCheckStream = false;
-  bool hasRunStage    = false;
-  bool hasCheckR1     = false;
-  CellRef probeHead   = noCell;
-  for (const CellRef sym : zigzag::rankAfter(arena, checkerMod, dims.vars)) {
-    const auto name = arena.textOf(sym);
-    if (name == "check_stream") hasCheckStream = true;
-    if (name == "run_stage") hasRunStage = true;
-    if (name == "check_r1") hasCheckR1 = true;
-    if (name == "r1_probe_host") {
-      if (auto h = arena.linked(sym, dims.values, Posward)) probeHead = *h;
-    }
-  }
+  const auto declared = [&](std::string_view name) {
+    return xanadu::vagent::declarationNamed(arena, ctx.core, checkerMod, name);
+  };
+  const bool hasCheckStream = declared("check_stream").has_value();
+  const bool hasRunStage    = declared("run_stage").has_value();
+  const bool hasCheckR1     = declared("check_r1").has_value();
+  CellRef probeHead         = noCell;
+  if (const auto sym = declared("r1_probe_host"))
+    if (auto h = arena.linked(*sym, dims.values, Posward))
+      probeHead = arena.handleTarget(*h).value_or(*h);
   EXPECT_TRUE(hasCheckStream);
   EXPECT_TRUE(hasRunStage);
   EXPECT_TRUE(hasCheckR1);
@@ -693,7 +692,9 @@ TEST(VAgentInlangCheckerTest,
   const auto probeOut = meta.runFragment(probeHead, {});
   EXPECT_TRUE(probeOut.produced);
   ASSERT_TRUE(probeOut.result.has_value());
-  EXPECT_TRUE(std::holds_alternative<std::int64_t>(*probeOut.result));
+  // A Cell result is a reference: an integer is never a cell.
+  EXPECT_TRUE(
+      std::holds_alternative<zigzag::vortex::CellReference>(*probeOut.result));
 }
 
 TEST(VAgentInlangCheckerTest, RecursiveNestedBracketTypeNormalization) {

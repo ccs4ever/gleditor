@@ -106,7 +106,11 @@ TEST(VQLSessionBindingPublicationTest,
   ASSERT_TRUE(rebound) << rebound.error().message;
   const auto appliedReplacement = h.run("return $input/$f");
   ASSERT_TRUE(appliedReplacement) << appliedReplacement.error().message;
-  EXPECT_EQ(*appliedReplacement, (std::vector<CellRef>{replacement}));
+  // V6 item 2: the closure is held by value, so what it answers is a copy of
+  // the cell it captured, not that cell (a linked cell would be refused and
+  // keep the program, which preserves identity).
+  ASSERT_EQ(appliedReplacement->size(), 1U);
+  EXPECT_EQ(h.arena.textOf(appliedReplacement->front()), "replacement");
 }
 
 TEST(VQLSessionBindingPublicationTest, DoesNotPublishFunctionLocalLets) {

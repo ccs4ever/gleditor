@@ -58,11 +58,11 @@ constexpr std::int64_t firstEpoch = 3;
 constexpr std::int64_t linkPosward = 1;
 
 /// How deeply one expression may nest before lowering (and copying a
-/// declaration) is refused. The parser does not bound nesting (the mesh
-/// evaluator bounds the source before parsing), and lowering recurses on the
-/// host stack, so a Compiler fed a pathological tree directly needs its own
-/// limit. Reported as BudgetExhausted like the other evaluation budgets.
-constexpr std::size_t maxAstDepth = 1000;
+/// declaration) is refused. The parser and the checker enforce the same bound,
+/// but lowering recurses on the host stack and a Compiler can be fed a tree
+/// directly, so it keeps its own guard. Reported as BudgetExhausted like the
+/// other evaluation budgets.
+constexpr std::size_t maxAstDepth = maxExprNesting;
 
 /// Host recursion depth of the functions that walk an expression tree.
 thread_local std::size_t astDepth = 0;
@@ -120,7 +120,12 @@ CellRef emitApplyClosure(LowerContext &ctx, const std::string_view label,
   ctx.emitInput(op, intConstant(ctx, static_cast<std::int64_t>(
                                          ClosureCallMode::Explicit)));
   ctx.emitInput(op, context.cell);
-  if (explicitArgument) ctx.emitInput(op, *explicitArgument);
+  ctx.emitInput(op, intConstant(ctx, explicitArgument ? 1 : 0));
+  if (explicitArgument) {
+    const auto positional = ctx.emitConstant(CellValue{std::string{}});
+    ctx.emitInput(op, positional.cell);
+    ctx.emitInput(op, *explicitArgument);
+  }
   ctx.emitOutput(op, output);
   return op;
 }
@@ -130,17 +135,14 @@ CellRef emitApplyClosure(LowerContext &ctx, const std::string_view label,
 Operand emitLinkRead(LowerContext &ctx, CellRef subject, zigzag::DimRef dim) {
   const auto out = ctx.newRegister();
   emit(ctx, OpcodeKind::Link, "#vlace_link_read",
-       {subject, intConstant(ctx, static_cast<std::int64_t>(dim)),
-        intConstant(ctx, linkPosward)},
-       {out.cell});
+       {subject, dim, intConstant(ctx, linkPosward)}, {out.cell});
   return out;
 }
 
 void emitLinkWrite(LowerContext &ctx, CellRef subject, zigzag::DimRef dim,
                    CellRef target) {
   emit(ctx, OpcodeKind::Link, "#vlace_link_write",
-       {subject, intConstant(ctx, static_cast<std::int64_t>(dim)),
-        intConstant(ctx, linkPosward), target});
+       {subject, dim, intConstant(ctx, linkPosward), target});
 }
 
 /// Overwrite the scalar content of the cell @p subject names (the Value opcode
@@ -406,7 +408,6 @@ Lowered<CellRef> forceFrameDescriptor(LowerContext &ctx) {
   BlockSwap swap(ctx);
   const auto subject = ctx.newRegister();
   const auto result  = ctx.newRegister();
-  const auto zero    = intConstant(ctx, thunkSuspended);
   const auto two     = intConstant(ctx, thunkDone);
   const auto plain   = ctx.mintLabel("#vlace_force_plain");
   const auto notRun  = ctx.mintLabel("#vlace_force_not_running");
@@ -414,11 +415,10 @@ Lowered<CellRef> forceFrameDescriptor(LowerContext &ctx) {
   const auto compute = ctx.mintLabel("#vlace_force_compute");
   const auto ret     = ctx.mintLabel("#vlace_force_return");
 
-  const auto code    = emitLinkRead(ctx, subject.cell, thunkDim);
-  const auto isThunk = ctx.newRegister();
-  emit(ctx, OpcodeKind::Neq, "#vlace_is_thunk", {code.cell, zero},
-       {isThunk.cell});
-  ctx.branchIfFalse(isThunk, plain);
+  const auto code = emitLinkRead(ctx, subject.cell, thunkDim);
+  // A cell with no +d.thunk link reads as the empty reference, whose truth
+  // value is false: the register itself says whether this is a thunk.
+  ctx.branchIfFalse(code, plain);
 
   const auto state = ctx.newRegister();
   emit(ctx, OpcodeKind::Add, "#vlace_thunk_read", {subject.cell}, {state.cell});
@@ -680,12 +680,12 @@ Lowered<BuiltClosure> buildLambdaClosure(LowerContext &ctx,
 
 // -- Thunks
 
-/// A fresh cell to be a thunk. VqlBoxScalar mints a new cell per execution
+/// A fresh cell to be a thunk. BoxScalar mints a new cell per execution
 /// holding the scalar read from its input, which is how a frame that runs many
 /// times gets a distinct thunk identity each time.
 Operand freshThunkCell(LowerContext &ctx) {
   const auto cell = ctx.newRegister();
-  emit(ctx, OpcodeKind::VqlBoxScalar, "#vlace_thunk_cell",
+  emit(ctx, OpcodeKind::BoxScalar, "#vlace_thunk_cell",
        {intConstant(ctx, thunkSuspended)}, {cell.cell});
   return cell;
 }
@@ -929,11 +929,10 @@ std::optional<Lowered<Operand>> topLevelOperand(LowerContext &ctx,
     } catch (const std::exception &error) {
       // Leave no entry stuck in Lowering: a later use must see the failure,
       // not an operand for a cell that never got code.
-      fail(rewordBudgetFailure(error.what())
-               .value_or(
-                   EvalError{.code   = CompileError::UnexpectedToken,
-                             .detail = std::string("vlace: ") + error.what(),
-                             .loc    = {}}));
+      fail(budgetErrorOf(error).value_or(
+          EvalError{.code   = CompileError::UnexpectedToken,
+                    .detail = std::string("vlace: ") + error.what(),
+                    .loc    = {}}));
       throw;
     }
     entry.phase = Phase::Ready;
@@ -959,6 +958,37 @@ lookupTopLevel(LowerContext &ctx, std::string_view name, SourceLocation loc) {
   // The caller (lowerVar) hands this back as the value of the expression, so
   // it has to be in WHNF; lowerLazy asks for the unforced operand instead.
   return toWhnf(ctx, **operand, loc);
+}
+
+Lowered<CellRef> exportTopLevel(LowerContext &ctx, const std::string_view name,
+                                const SourceLocation loc) {
+  auto &top        = kernel(ctx).top;
+  const auto found = top.find(std::string(name));
+  if (found == top.end())
+    return fail(CompileError::UnboundIdentifier,
+                "no top-level declaration '" + std::string(name) + "'", loc);
+  // A value's thunk is written by its first force, so a module that held it
+  // would change under its readers; a function's is forced when it is built.
+  const bool value = found->second.decl ? found->second.decl->params.empty()
+                                        : !found->second.function;
+  if (value)
+    return fail(CompileError::NotExportable,
+                "'" + std::string(name) +
+                    "' is a lazy value, a live thunk, which a module cannot "
+                    "export; export a function",
+                loc);
+  if (auto built = topLevelOperand(ctx, name); built && !*built)
+    return std::unexpected(built->error());
+  return top.at(std::string(name)).cell;
+}
+
+void bindTopLevel(LowerContext &ctx, std::string name, const CellRef thunk) {
+  kernel(ctx).top.insert_or_assign(std::move(name),
+                                   TopLevel{.cell     = thunk,
+                                            .phase    = Phase::Ready,
+                                            .decl     = nullptr,
+                                            .failure  = std::nullopt,
+                                            .function = std::nullopt});
 }
 
 Lowered<Operand> captureOperand(LowerContext &ctx, const ScopeHit &hit,
@@ -1035,6 +1065,19 @@ std::expected<ValuePtr, EvalError> forceValueOnVm(Compiler &compiler,
                 "VM thunk forcing needs a value to force");
   }
   if (!value->cell || value->kind != Value::Kind::Thunk) return value;
+  // A field read back while its parent was being read is tagged Thunk even
+  // when its cell already holds a constructed term or a scalar. Reading the
+  // cell again settles that without a VM run; a run is only for a cell that
+  // really is an unevaluated thunk. Without this every element of a literal
+  // list cost one run, each slower than the last (see the note below).
+  if (auto direct = readbackCell(compiler, *value->cell);
+      !direct || (*direct)->kind != Value::Kind::Thunk)
+    return direct;
+  // Each run of a genuinely lazy tail (a list built by recursion) costs about
+  // what the one before did: the VM's frame opcodes journal the entries they
+  // change instead of copying its tables (card VM-FRAME), and RunLimits raises
+  // the VM's lifetime backing-cell count to a ceiling a run cannot reach. A
+  // lazy list of 4,000 elements renders in a few seconds, linearly.
   LowerContext ctx(compiler);
   try {
     auto forced = forceOperand(ctx, Operand(*value->cell), {});
@@ -1045,8 +1088,7 @@ std::expected<ValuePtr, EvalError> forceValueOnVm(Compiler &compiler,
   } catch (const LoweringBudgetExceeded &budget) {
     return std::unexpected(budget.error());
   } catch (const std::exception &error) {
-    if (auto budget = rewordBudgetFailure(error.what()))
-      return std::unexpected(*budget);
+    if (auto budget = budgetErrorOf(error)) return std::unexpected(*budget);
     return internalError(error.what());
   }
 }

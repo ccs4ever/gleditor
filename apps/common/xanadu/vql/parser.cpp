@@ -488,10 +488,7 @@ PathExpression Parser::parsePathExpression(bool allowCloneTail) {
           std::holds_alternative<SignedDimensionStep>(steps.back().selector)) {
         const auto &sd = std::get<SignedDimensionStep>(steps.back().selector);
         auto &m        = std::get<PathMorphism>(step.selector);
-        m.subject =
-            ValueExpr{.kind = ScalarLiteral{
-                          (sd.direction == zigzag::DimVector::NEG ? "-" : "+") +
-                          sd.dimName}};
+        m.dimension    = sd;
         steps.pop_back();
       }
       steps.push_back(std::move(step));
@@ -519,8 +516,14 @@ PathExpression Parser::parsePathExpression(bool allowCloneTail) {
         "steps after shape projection require an explicit intermediate binding",
         current_.loc);
 
+  const bool isInvocationRoot =
+      implicitContext && !isFunctor && !steps.empty() &&
+      (std::holds_alternative<FunctionInvocation>(steps.front().selector) ||
+       std::holds_alternative<std::shared_ptr<RuntimeClosureInvocation>>(
+           steps.front().selector));
   return PathExpression{.anchor           = std::move(anchor),
                         .isFunctor        = isFunctor,
+                        .isInvocationRoot = isInvocationRoot,
                         .anchorPredicates = std::move(anchorPredicates),
                         .anchorProjection = std::move(anchorProjection),
                         .steps            = std::move(steps),
@@ -1751,7 +1754,8 @@ ValueExpr Parser::parseRuntimeClosureValue() {
     return ValueExpr{.kind = std::move(invocation)};
   }
 
-  PathExpression path{.anchor = AnchorNode{.kind = AnchorKind::Context}};
+  PathExpression path{.anchor = AnchorNode{.kind = AnchorKind::Context},
+                      .isInvocationRoot = true};
   path.steps.push_back(PathStep{.selector = std::move(invocation)});
   while (check(TokenKind::Slash) || check(TokenKind::Arrow) ||
          check(TokenKind::Transclude)) {
@@ -1997,6 +2001,20 @@ ShapeLiteral Parser::parseShapeLiteral() {
   return ShapeLiteral{.rules = std::move(rules)};
 }
 
+void Parser::refuseShapeDefault(const std::string &dimName) {
+  // A default is lazy and belongs to one field of a contract's destructuring
+  // pattern, which runs it only when the field is absent. A shape value is
+  // captured whole when it is made, so a default written in one would either be
+  // run eagerly or wait for a closure, and no meaning was chosen for it.
+  if (check(TokenKind::Assign))
+    throw ParseError("a ':=' default after the target of shape rule '" +
+                         dimName +
+                         "' is not part of a shape: defaults belong to a "
+                         "contract's destructuring pattern, where they are "
+                         "lazy",
+                     current_.loc);
+}
+
 ShapeRule Parser::parseShapeRule() {
   if (match(TokenKind::Star)) {
     return ShapeRule{.rule = ShapeWildcard::Everything};
@@ -2029,6 +2047,7 @@ ShapeRule Parser::parseShapeRule() {
     std::shared_ptr<ValueExpr> targetValue = nullptr;
     if (match(TokenKind::Arrow) || match(TokenKind::Colon)) {
       targetValue = std::make_shared<ValueExpr>(parseValueOrComparisonExpr());
+      refuseShapeDefault(key);
     }
     return ShapeRule{.rule = DimensionShapeRule{
                          .dimName     = std::move(key),
@@ -2068,6 +2087,7 @@ ShapeRule Parser::parseShapeRule() {
   std::shared_ptr<ValueExpr> targetValue = nullptr;
   if (match(TokenKind::Colon) || match(TokenKind::Arrow)) {
     targetValue = std::make_shared<ValueExpr>(parseValueOrComparisonExpr());
+    refuseShapeDefault(dimName);
   }
 
   return ShapeRule{.rule = DimensionShapeRule{

@@ -823,17 +823,23 @@ COMMON_XANADU_OBJS := $(call obj,$(COMMON_XANADU_SRCS))
 COMMON_UI_OBJS     := $(call obj,$(COMMON_UI_SRCS))
 XUDU_CORE_OBJS  := $(COMMON_XANADU_OBJS)
 XUZZ_OBJS       := $(call obj,$(XUZZ_SRCS))
+# One refusal to run without the XDG redirect, shared by all three binaries.
+TEST_SUPPORT_SRCS := tests/support/xdg_guard.cpp tests/support/scratch_dir.cpp
+LIB_TEST_SRCS    += $(TEST_SUPPORT_SRCS)
+ZIGZAG_TEST_SRCS += $(TEST_SUPPORT_SRCS)
+XUZZ_TEST_SRCS   += $(TEST_SUPPORT_SRCS)
 LIB_TEST_OBJS   := $(call obj,$(LIB_TEST_SRCS))
 ZIGZAG_TEST_OBJS := $(call obj,$(ZIGZAG_TEST_SRCS))
 XUZZ_TEST_OBJS  := $(call obj,$(XUZZ_TEST_SRCS))
 XUDU_TEST_OBJS  := $(XUZZ_TEST_OBJS)
 SWARM_PEER_OBJS := $(call obj,tools/xudu-swarm-peer.cpp)
-VORTEX_STDLIB_GEN_OBJS := $(call obj,tools/vortex_stdlib_gen.cpp)
 UI_TEXT_BASELINE_OBJS := $(call obj,tools/ui-text-baseline.cpp)
 VQL_RANK_BENCH_OBJS := $(call obj,tools/vql-rank-benchmark.cpp)
 PERF_PROBE_OBJS := $(call obj,tools/performance-probe.cpp)
 PERF_PROBE_COUNT_OBJ := $(OBJDIR)/tools/performance-probe-counts.o
 PERF_PROBE_COUNT_CXXFLAGS := $(filter-out -fprofile-instr-generate -fprofile-instr-use=% -fprofile-generate% -fprofile-use%,$(CXXFLAGS))
+VQL_SHAPE_PROBE_OBJS := $(call obj,tools/vql-shape-probe.cpp)
+NESTED_CLOSURE_PROBE_OBJS := $(call obj,tools/nested-closure-probe.cpp)
 LINK_STRESS_OBJS := $(call obj,tools/render-link-stress.cpp)
 VQUERYC_SRCS    := $(shell find apps/vqueryc -name '*.cpp' 2>/dev/null)
 VQUERYC_OBJS    := $(call obj,$(VQUERYC_SRCS))
@@ -931,7 +937,7 @@ endif
 ALL_OBJS := $(sort $(LIB_OBJS) $(GLEDITOR_OBJS) $(XUDU_CORE_OBJS) $(XUZZ_OBJS) \
 	$(ZIGZAG_CORE_OBJS) $(ZIGZAG_TEST_OBJS) $(COMMON_UI_OBJS) \
 	$(LIB_TEST_OBJS) $(XUDU_TEST_OBJS) $(XUZZ_TEST_OBJS) $(SWARM_PEER_OBJS) \
-	$(VORTEX_STDLIB_GEN_OBJS) $(GENERATE_SAMPLE_XANADOCS_OBJS) $(VQUERYC_OBJS) $(VQUERY_OBJS) $(VPROLOG_OBJS) $(VPLC_OBJS) $(VPL_OBJS) $(VLACE_OBJS) $(VLACEC_OBJS) $(VICON_OBJS) $(VICONC_OBJS) $(VAGENT_OBJS) \
+	$(GENERATE_SAMPLE_XANADOCS_OBJS) $(VQUERYC_OBJS) $(VQUERY_OBJS) $(VPROLOG_OBJS) $(VPLC_OBJS) $(VPL_OBJS) $(VLACE_OBJS) $(VLACEC_OBJS) $(VICON_OBJS) $(VICONC_OBJS) $(VAGENT_OBJS) \
 	$(UI_TEXT_BASELINE_OBJS) $(VQL_RANK_BENCH_OBJS) $(PERF_PROBE_OBJS) \
 	$(PERF_PROBE_COUNT_OBJ) $(LINK_STRESS_OBJS) $(SPIKE_OBJS))
 ALL_OBJ_DIRS := $(sort $(OBJDIR)/ $(OBJDIR)/tmp/ $(dir $(ALL_OBJS)))
@@ -1109,18 +1115,6 @@ $(OBJDIR)/xuzz: $(XUZZ_OBJS) $(XUDU_CORE_OBJS) $(COMMON_UI_OBJS) $(LIBLINK)
 	  $(APP_LDFLAGS) $(LIBS) $(XUDU_LIBS)
 .PHONY: xuzz
 
-# Build the generator against the headless engine; this opt-in target writes a
-# full image under build/ unless VORTEX_STDLIB_OUT names another empty path.
-VORTEX_STDLIB_OUT ?= $(OBJDIR)/vortex-stdlib-image
-.PHONY: stdlib-image
-stdlib-image: $(OBJDIR)/vortex-stdlib-gen
-	$(OBJDIR)/vortex-stdlib-gen --out "$(VORTEX_STDLIB_OUT)" --stdlib
-$(OBJDIR)/vortex-stdlib-gen: $(VORTEX_STDLIB_GEN_OBJS) \
-	$(XUDU_CORE_OBJS) $(OBJDIR)/src/mimetype.o \
-	$(OBJDIR)/src/source_grounder.o $(OBJDIR)/src/ui/focus_manager.o \
-	$(OBJDIR)/src/enfilade/layoutfilade.o
-	$(CXX) $(LDFLAGS) -o $@ $^ $(XUDU_LIBS)
-
 ZIGZAG_SHARED_CORE_OBJS := $(COMMON_XANADU_OBJS)
 
 
@@ -1204,10 +1198,12 @@ $(OBJDIR)/xanadu_test: $(OBJDIR)/xuzz_test
 	ln -sf xuzz_test $@
 
 xuzz_test: $(OBJDIR)/xuzz_test
-# lens_file_picker.o sits with the UI sources (it is a FocusScope), but it is
-# deliberately engine-only at link time -- no renderer, no Canvas -- so the
-# headless xuzz_test can drive it.
-$(OBJDIR)/xuzz_test: $(XUZZ_TEST_OBJS) $(XUDU_CORE_OBJS) $(OBJDIR)/src/mimetype.o $(OBJDIR)/src/source_grounder.o $(OBJDIR)/src/ui/focus_manager.o $(OBJDIR)/src/enfilade/layoutfilade.o $(OBJDIR)/apps/common/ui/lens_file_picker.o
+# lens_file_picker.o, vortex_host.o, vortex_stdlib_ui.o and xuzz_stdlib.o sit
+# with the UI and application sources (a FocusScope, the composition root over
+# the front ends, and the module catalogs the host and xuzz install), but all
+# are deliberately engine-only at link time -- no renderer, no Canvas -- so the
+# headless xuzz_test can drive them.
+$(OBJDIR)/xuzz_test: $(XUZZ_TEST_OBJS) $(XUDU_CORE_OBJS) $(OBJDIR)/src/mimetype.o $(OBJDIR)/src/source_grounder.o $(OBJDIR)/src/ui/focus_manager.o $(OBJDIR)/src/enfilade/layoutfilade.o $(OBJDIR)/apps/common/ui/lens_file_picker.o $(OBJDIR)/apps/common/ui/vortex_host.o $(OBJDIR)/apps/common/ui/vortex_stdlib_ui.o $(OBJDIR)/apps/xuzz/xuzz_stdlib.o
 	$(CXX) $(LDFLAGS) -o $@ $^ $(XUDU_LIBS) $(TEST_LIBS)
 
 xudu_test: $(OBJDIR)/xudu_test
@@ -1313,6 +1309,16 @@ swarm-image:
 .PHONY: vql-rank-benchmark
 vql-rank-benchmark: $(OBJDIR)/vql-rank-benchmark
 $(OBJDIR)/vql-rank-benchmark: $(VQL_RANK_BENCH_OBJS) $(XUDU_CORE_OBJS) $(OBJDIR)/src/mimetype.o $(OBJDIR)/src/source_grounder.o $(OBJDIR)/src/ui/focus_manager.o $(OBJDIR)/src/enfilade/layoutfilade.o
+	$(CXX) $(LDFLAGS) -o $@ $^ $(XUDU_LIBS)
+
+.PHONY: nested-closure-probe
+nested-closure-probe: $(OBJDIR)/nested-closure-probe
+$(OBJDIR)/nested-closure-probe: $(NESTED_CLOSURE_PROBE_OBJS) $(XUDU_CORE_OBJS) $(OBJDIR)/src/mimetype.o $(OBJDIR)/src/source_grounder.o $(OBJDIR)/src/ui/focus_manager.o $(OBJDIR)/src/enfilade/layoutfilade.o
+	$(CXX) $(LDFLAGS) -o $@ $^ $(XUDU_LIBS)
+
+.PHONY: vql-shape-probe
+vql-shape-probe: $(OBJDIR)/vql-shape-probe
+$(OBJDIR)/vql-shape-probe: $(VQL_SHAPE_PROBE_OBJS) $(XUDU_CORE_OBJS) $(OBJDIR)/src/mimetype.o $(OBJDIR)/src/source_grounder.o $(OBJDIR)/src/ui/focus_manager.o $(OBJDIR)/src/enfilade/layoutfilade.o
 	$(CXX) $(LDFLAGS) -o $@ $^ $(XUDU_LIBS)
 
 # Scoped VQL experiment; inherits the compiler/standard probes and headless env.
@@ -1618,14 +1624,23 @@ TEST_FILTER ?= -$(SWARM_NETNS_TESTS)
 # under build/), so a fresh checkout's `make test` builds them rather than
 # failing with "binary not found".
 TEST_PROGRAMS := $(addprefix $(OBJDIR)/,gleditor xudu xuzz zigzag xudu-dump \
-	xudu-swarm-peer vquery vpl vplc vprolog vlace vlacec vicon viconc vagent \
-	vortex-stdlib-gen)
+	xudu-swarm-peer vquery vpl vplc vprolog vlace vlacec vicon viconc vagent)
+
+# The suites' scratch files go under the build tree, not the shared /tmp: a
+# leak is then visible (and counted by tests/support/scratch_dir.cpp, which
+# fails the run under GLEDITOR_TEST_TMP_STRICT) instead of filling a tmpfs
+# quota that other people's runs also need. Set on the test commands only, so
+# compilers and ccache keep the ordinary TMPDIR.
+TEST_TMPDIR   ?= $(CURDIR)/build/test-tmp
+TEST_TMP_ENV  := TMPDIR=$(TEST_TMPDIR) GLEDITOR_TEST_TMP_STRICT=1
 
 .PHONY: test test/all test/integration test/e2e-orchestration
 test: $(TEST_PROGRAMS) $(OBJDIR)/gleditor_test $(OBJDIR)/xuzz_test $(OBJDIR)/zigzag_test
-	$(OBJDIR)/gleditor_test $(if $(TEST_FILTER),--gtest_filter='$(TEST_FILTER)')
-	$(OBJDIR)/xuzz_test $(if $(TEST_FILTER),--gtest_filter='$(TEST_FILTER)')
-	$(OBJDIR)/zigzag_test $(if $(TEST_FILTER),--gtest_filter='$(TEST_FILTER)')
+	@rm -rf $(TEST_TMPDIR) && mkdir -p $(TEST_TMPDIR)
+	$(TEST_TMP_ENV) $(OBJDIR)/gleditor_test $(if $(TEST_FILTER),--gtest_filter='$(TEST_FILTER)')
+	$(TEST_TMP_ENV) $(OBJDIR)/xuzz_test $(if $(TEST_FILTER),--gtest_filter='$(TEST_FILTER)')
+	$(TEST_TMP_ENV) $(OBJDIR)/zigzag_test $(if $(TEST_FILTER),--gtest_filter='$(TEST_FILTER)')
+	@rm -rf $(TEST_TMPDIR)
 	@if [ -z "$(TEST_FILTER)" ] || [ "$(TEST_FILTER)" = "-$(SWARM_NETNS_TESTS)" ] || echo "$(TEST_FILTER)" | grep -qE 'Swarm|MutableName|PublicationOutboxNetwork|\*'; then \
 		tools/swarm-netns-test.sh && \
 		XUDU_SWARM_TEST_FILTER='PublicationOutboxNetworkTest.*:MeshCheckpointNetworkTest.*' tools/swarm-netns-test.sh; \
@@ -1737,8 +1752,11 @@ doc-check: doc
 GIT_LS := git ls-files --cached --others --exclude-standard
 CXX_FORMAT_FILES = $(shell $(GIT_LS) '*.cpp' '*.hpp' '*.h' '*.glsl' | grep -v '^thirdparty/')
 SH_FORMAT_FILES  = $(shell $(GIT_LS) '*.sh' | grep -v '^thirdparty/')
-YAML_FORMAT_FILES = .github/workflows/c-cpp.yml .github/workflows/ubuntu.yml .github/workflows/packaging.yml .github/dependabot.yml
-MD_FORMAT_FILES  = $(shell $(GIT_LS) '*.md' | grep -v '^thirdparty/')
+YAML_FORMAT_FILES = .github/workflows/c-cpp.yml .github/workflows/packaging.yml .github/dependabot.yml
+# design/projects/ holds working files (reviews, plans, section drafts) that
+# are machine-written and not meant to be read as prose, so neither mdformat
+# nor mdl is run over them.
+MD_FORMAT_FILES  = $(shell $(GIT_LS) '*.md' | grep -v '^thirdparty/' | grep -v '^design/projects/')
 
 CLANG_FORMAT_MAJOR := 19
 CLANG_FORMAT := $(shell command -v clang-format-$(CLANG_FORMAT_MAJOR) 2>/dev/null || command -v clang-format 2>/dev/null)
@@ -1970,8 +1988,7 @@ INSTALL_DATADIR := $(DESTDIR)$(appdir)
 # gets installed knows where its data went even if it is later moved somewhere
 # the executable-relative search cannot follow.
 install: GLEDITOR_DATADIR := $(appdir)
-install: $(OBJDIR)/gleditor $(OBJDIR)/xuzz $(OBJDIR)/xudu $(OBJDIR)/zigzag \
-	$(OBJDIR)/vortex-stdlib-gen
+install: $(OBJDIR)/gleditor $(OBJDIR)/xuzz $(OBJDIR)/xudu $(OBJDIR)/zigzag
 ifdef GLEDITOR_ENABLE_VULKAN
 install: shaders
 endif
@@ -1980,9 +1997,6 @@ install:
 	$(INSTALL) -d $(DESTDIR)$(bindir)
 	$(INSTALL) -m 755 $(OBJDIR)/gleditor $(DESTDIR)$(bindir)/gleditor
 	$(INSTALL) -m 755 $(OBJDIR)/xuzz $(DESTDIR)$(bindir)/xuzz
-	# Developer tool: regenerates and verifies the checked-in stdlib image.
-	$(INSTALL) -m 755 $(OBJDIR)/vortex-stdlib-gen \
-		$(DESTDIR)$(bindir)/vortex-stdlib-gen
 	rm -f $(DESTDIR)$(bindir)/xudu && ln -sf xuzz $(DESTDIR)$(bindir)/xudu
 	rm -f $(DESTDIR)$(bindir)/zigzag && ln -sf xuzz $(DESTDIR)$(bindir)/zigzag
 	# The real name is what a program records; the linker name is what a later
@@ -2031,15 +2045,6 @@ ifdef GLEDITOR_ENABLE_VULKAN
 	$(INSTALL) -m 644 $(SPIRV) $(INSTALL_DATADIR)/shaders/vulkan
 endif
 	$(INSTALL) -m 644 assets/logo.png $(INSTALL_DATADIR)/logo.png
-	# The prebuilt Vortex stdlib image: one sealed artifact (store + the one
-	# permascroll its spans address), installed as a unit under appdir so the
-	# compiled-in GLEDITOR_DATADIR chain finds it.
-	$(INSTALL) -d $(INSTALL_DATADIR)/vortex-stdlib/store \
-		$(INSTALL_DATADIR)/vortex-stdlib/permascroll
-	$(INSTALL) -m 644 assets/vortex-stdlib/store/* \
-		$(INSTALL_DATADIR)/vortex-stdlib/store/
-	$(INSTALL) -m 644 assets/vortex-stdlib/permascroll/* \
-		$(INSTALL_DATADIR)/vortex-stdlib/permascroll/
 	$(INSTALL) -d $(DESTDIR)$(datadir)/applications
 	$(INSTALL) -m 644 packaging/gleditor.desktop $(DESTDIR)$(datadir)/applications/
 	$(INSTALL) -d $(DESTDIR)$(datadir)/metainfo
@@ -2059,7 +2064,6 @@ uninstall:
 	$(RM) -f $(DESTDIR)$(bindir)/xuzz
 	$(RM) -f $(DESTDIR)$(bindir)/zigzag
 	$(RM) -f $(DESTDIR)$(bindir)/xudu
-	$(RM) -f $(DESTDIR)$(bindir)/vortex-stdlib-gen
 	$(RM) -f $(DESTDIR)$(libdir)/$(notdir $(LIBREAL))
 	$(RM) -f $(DESTDIR)$(libdir)/$(LIBNAME)
 	$(RM) -f $(DESTDIR)$(libdir)/pkgconfig/gleditor.pc

@@ -5,13 +5,19 @@
 
 #include "common/xanadu/vagent/decls.hpp"
 
+#include <map>
+#include <string>
+
 #include <gmock/gmock.h>
 #include <gtest/gtest.h>
 
 #include "common/xanadu/vagent/frontend.hpp"
 #include "common/xanadu/vagent/lineage.hpp"
 #include "common/xanadu/vagent/meta.hpp"
+#include "common/xanadu/vagent/module.hpp"
 #include "common/xanadu/vagent/records.hpp"
+#include "common/xanadu/vagent/step_marks.hpp"
+#include "common/xanadu/vagent/term_args.hpp"
 
 namespace {
 
@@ -30,8 +36,20 @@ struct DeclHarness {
   lower(std::string_view source) {
     auto artifacts = compileArtifacts(source);
     if (!artifacts) return std::unexpected(artifacts.error());
-    return lowerProgram(artifacts->program, core, vm, {}, &artifacts->expansion,
-                        &artifacts->fragmentInfo);
+    auto image = lowerProgram(artifacts->program, core, vm, {},
+                              &artifacts->expansion, &artifacts->fragmentInfo);
+    if (image) table = image->declarations;
+    return image;
+  }
+
+  /// The last lowered program's declaration table.
+  CellRef table{noCell};
+  [[nodiscard]] std::vector<CellRef> declarations() const {
+    std::vector<CellRef> out;
+    if (const auto decl = core.findDimension(declarationDimensionName))
+      for (const auto member : zigzag::rankAfter(arena, table, *decl))
+        out.push_back(member);
+    return out;
   }
 
   std::vector<CellRef> rank(CellRef cell, DimRef dim) const {
@@ -101,42 +119,42 @@ TEST(VagentDeclsTest, AgentImageAssembles) {
 
   EXPECT_EQ(image->programRoot, h.core.home());
   ASSERT_NE(image->agentCell, noCell);
-  ASSERT_NE(image->directory, noCell);
-  ASSERT_NE(image->ownModule, noCell);
+  ASSERT_NE(image->declarations, noCell);
 
-  // Module cell rides the program root's +d.stdlib rank, content =
-  // path verbatim.
-  EXPECT_EQ(h.arena.textOf(image->ownModule), "demo");
-  EXPECT_THAT(h.rank(image->programRoot, dims.stdlib),
-              ::testing::Contains(image->ownModule));
-
-  // cells"##/+d.dirs/+d.agents" — the agent is reachable from home
-  // through the purpose-minted directory cell, not directly.
+  // The declaration table's content is the module path; lowering links
+  // nothing to home — no module on +d.stdlib, no directory on +d.dirs.
+  EXPECT_EQ(h.arena.textOf(image->declarations), "demo");
+  EXPECT_EQ(image->path, "demo");
+  EXPECT_TRUE(h.rank(image->programRoot, dims.stdlib).empty());
   const auto dirs   = h.core.findOrMintDimension("d.dirs");
-  const auto agents = h.core.findOrMintDimension("d.agents");
   const auto holder = h.core.findOrMintDimension("d.holder");
-  EXPECT_THAT(h.rank(image->programRoot, dirs),
-              ::testing::ElementsAre(image->directory));
-  EXPECT_THAT(h.rank(image->directory, agents),
-              ::testing::ElementsAre(image->agentCell));
+  EXPECT_TRUE(h.rank(image->programRoot, dirs).empty());
+  // The table names its agent the way an owned symbol does.
+  const auto tableHolder = h.arena.linked(image->declarations, holder, Posward);
+  ASSERT_TRUE(tableHolder.has_value());
+  EXPECT_EQ(h.arena.handleTarget(*tableHolder), image->agentCell);
 
-  // Declared symbols on the module's +d.vars rank.
-  const auto reach = h.named(image->ownModule, dims.vars, "Reach");
-  const auto tick  = h.named(image->ownModule, dims.vars, "Tick");
-  const auto value = h.named(image->ownModule, dims.vars, "value");
+  // Declared symbols on the table's +d.decl rank, not the variable rank.
+  const auto decl  = declarationDim(h.core);
+  const auto reach = h.named(image->declarations, decl, "Reach");
+  const auto tick  = h.named(image->declarations, decl, "Tick");
+  const auto value = h.named(image->declarations, decl, "value");
   ASSERT_TRUE(reach.has_value());
   ASSERT_TRUE(tick.has_value());
   ASSERT_TRUE(value.has_value());
+  EXPECT_FALSE(h.named(image->declarations, dims.vars, "Reach").has_value());
+  EXPECT_FALSE(h.named(image->declarations, dims.vars, "Tick").has_value());
+  EXPECT_FALSE(h.named(image->declarations, dims.vars, "value").has_value());
 
-  // Goal/event symbols carry +d.holder → a scalar cell whose content
-  // is the agent ref (one link per cell per dim means the agent's
+  // Goal/event symbols carry +d.holder → a reference cell naming the
+  // agent (one link per cell per dim means the agent's
   // -d.holder slot could only ever pair one symbol).
   const auto holderOf = [&](CellRef sym) {
     const auto cell = h.arena.linked(sym, holder, Posward);
-    return cell ? h.arena.asInt64(*cell) : std::nullopt;
+    return cell ? h.arena.handleTarget(*cell) : std::nullopt;
   };
-  EXPECT_EQ(holderOf(*reach), static_cast<std::int64_t>(image->agentCell));
-  EXPECT_EQ(holderOf(*tick), static_cast<std::int64_t>(image->agentCell));
+  EXPECT_EQ(holderOf(*reach), image->agentCell);
+  EXPECT_EQ(holderOf(*tick), image->agentCell);
 
   // The plan clause: +d.name/+d.grab/+d.spin on the goal's +d.clause
   // rank — the graftPlan shape — with declared body-head names.
@@ -207,14 +225,14 @@ TEST(VagentDeclsTest, StubKindsMintSymbolsAndRecord) {
   )");
   ASSERT_TRUE(image.has_value());
   if (!image) return;
-  const auto &dims = h.core.dims();
   // `q` lowers — the symbol and signature are its whole image; `S`
   // lowers for its field schema. Nothing here defers to a stub.
   EXPECT_THAT(image->stubbed, ::testing::Not(::testing::Contains("q")));
   EXPECT_THAT(image->stubbed, ::testing::Not(::testing::Contains("S")));
-  EXPECT_TRUE(h.named(image->ownModule, dims.vars, "S").has_value());
-  EXPECT_TRUE(h.named(image->ownModule, dims.vars, "q").has_value());
-  EXPECT_TRUE(h.named(image->ownModule, dims.vars, "reading").has_value());
+  const auto decl = declarationDim(h.core);
+  EXPECT_TRUE(h.named(image->declarations, decl, "S").has_value());
+  EXPECT_TRUE(h.named(image->declarations, decl, "q").has_value());
+  EXPECT_TRUE(h.named(image->declarations, decl, "reading").has_value());
 }
 
 TEST(VagentDeclsTest, BeliefMembersMintCreationFactsIntoTheBank) {
@@ -245,9 +263,9 @@ TEST(VagentDeclsTest, BeliefMembersMintCreationFactsIntoTheBank) {
   const auto term = h.arena.linked(clauses.front(), dims.grab, Posward);
   ASSERT_TRUE(term.has_value());
   EXPECT_EQ(h.arena.textOf(*term), "level");
-  const auto arg = h.arena.linked(*term, dims.step, Posward);
-  ASSERT_TRUE(arg.has_value());
-  EXPECT_EQ(h.arena.textOf(*arg), "5");
+  const auto args = termArgs(h.core, *term);
+  ASSERT_EQ(args.size(), 1u);
+  EXPECT_EQ(h.arena.textOf(args[0].value), "5");
 
   // +d.source records creation provenance: peer=self, turn=0.
   const auto source = h.arena.linked(
@@ -259,8 +277,7 @@ TEST(VagentDeclsTest, BeliefMembersMintCreationFactsIntoTheBank) {
   // across clauses sourced from the same agent.
   const auto peerCell = h.arena.linked(*peer, dims.values, Posward);
   ASSERT_TRUE(peerCell.has_value());
-  EXPECT_EQ(h.arena.asInt64(*peerCell),
-            std::optional{static_cast<std::int64_t>(image->agentCell)});
+  EXPECT_EQ(referentOf(h.arena, *peerCell), std::optional{image->agentCell});
   const auto turn = varsRecord(h.arena, h.core, *source, "turn", false);
   ASSERT_TRUE(turn.has_value());
   const auto turnCell = h.arena.linked(*turn, dims.values, Posward);
@@ -296,7 +313,8 @@ TEST(VagentDeclsTest, RefusedBodiesStillMintNamedHeads) {
   ASSERT_TRUE(image.has_value());
   if (!image) return;
   const auto &dims = h.core.dims();
-  const auto tick  = h.named(image->ownModule, dims.vars, "Tick");
+  const auto tick =
+      h.named(image->declarations, declarationDim(h.core), "Tick");
   ASSERT_TRUE(tick.has_value());
   const auto clauses = h.rank(*tick, dims.clause);
   ASSERT_EQ(clauses.size(), 1U);
@@ -307,7 +325,7 @@ TEST(VagentDeclsTest, RefusedBodiesStillMintNamedHeads) {
   EXPECT_EQ(h.arena.textOf(*bodyName), "decl:demo:on:Tick:body");
 }
 
-TEST(VagentDeclsTest, LoweredImageFilesItsDurableRoots) {
+TEST(VagentDeclsTest, LoweringWritesNoRecordOnHome) {
   DeclHarness h;
   auto image = h.lower(R"(
     module demo
@@ -315,6 +333,30 @@ TEST(VagentDeclsTest, LoweredImageFilesItsDurableRoots) {
   )");
   ASSERT_TRUE(image.has_value());
   if (!image) return;
+  // The image records are the runner's to file on an image of the
+  // module (module.hpp); lowering files the op record on its own table.
+  for (const auto key : {"imageRecord", "imageExtent", "ownModule"})
+    EXPECT_FALSE(
+        varsRecord(h.arena, h.core, image->programRoot, key, false).has_value())
+        << key;
+  const auto onTable =
+      varsRecord(h.arena, h.core, image->declarations, "imageRecord", false);
+  ASSERT_TRUE(onTable.has_value());
+  const auto ref = h.arena.linked(*onTable, h.core.dims().values, Posward);
+  ASSERT_TRUE(ref.has_value());
+  EXPECT_EQ(h.arena.handleTarget(*ref), std::optional{image->imageRecord});
+}
+
+TEST(VagentDeclsTest, TheRegistrationFilesTheDurableRoots) {
+  DeclHarness h;
+  auto image = h.lower(R"(
+    module demo
+    agent A { def f(): Int { 1 + 2 } }
+  )");
+  ASSERT_TRUE(image.has_value());
+  if (!image) return;
+  const auto registered = registerInPlace(h.core, *image);
+  ASSERT_TRUE(registered) << registered.error();
   // Genesis on a rebuilt context has no LoweredImage — the band it
   // binds comes back through these program-side records.
   const auto recRef =
@@ -323,16 +365,38 @@ TEST(VagentDeclsTest, LoweredImageFilesItsDurableRoots) {
   const auto refValue = h.arena.linked(*recRef, h.core.dims().values, Posward);
   ASSERT_TRUE(refValue.has_value());
   // A cell edge, not an Int64: the ref rides promote to the image
-  // record's persistent twin, and the edge is what keeps the record
-  // reachable inside the image band.
+  // record's persistent twin.
   EXPECT_EQ(*refValue, image->imageRecord);
+  EXPECT_EQ(registered->imageRecord, image->imageRecord);
+  EXPECT_EQ(ownModuleOf(h.arena, h.core, image->programRoot),
+            std::optional{registered->module});
+  EXPECT_EQ(ownDeclarations(h.arena, h.core, image->programRoot),
+            std::optional{image->declarations});
   const auto recExt =
       varsRecord(h.arena, h.core, image->programRoot, "imageExtent", false);
   ASSERT_TRUE(recExt.has_value());
   const auto extValue = h.arena.linked(*recExt, h.core.dims().values, Posward);
   ASSERT_TRUE(extValue.has_value());
+  // Taken last, its own scalar counted.
   EXPECT_EQ(h.arena.asInt64(*extValue).value_or(-1),
-            static_cast<std::int64_t>(image->imageExtent));
+            static_cast<std::int64_t>(registered->imageExtent));
+  EXPECT_EQ(registered->imageExtent, h.arena.cellCount());
+  // The agent heads a directory on home that the registration minted.
+  const auto dirs   = h.core.findOrMintDimension("d.dirs");
+  const auto agents = h.core.findOrMintDimension("d.agents");
+  EXPECT_TRUE(registered->mintedDirectory);
+  EXPECT_THAT(h.rank(image->programRoot, dirs),
+              ::testing::ElementsAre(registered->directory));
+  EXPECT_THAT(h.rank(registered->directory, agents),
+              ::testing::ElementsAre(image->agentCell));
+
+  // Teardown unlinks exactly what the registration wrote.
+  unregisterAgentImage(h.arena, h.core, *registered);
+  EXPECT_TRUE(h.rank(image->programRoot, dirs).empty());
+  for (const auto key : {"imageRecord", "imageExtent", "ownModule"})
+    EXPECT_FALSE(
+        varsRecord(h.arena, h.core, image->programRoot, key, false).has_value())
+        << key;
 }
 
 TEST(VagentDeclsTest, BindMintRecoversTheFiledLineage) {
@@ -343,6 +407,8 @@ TEST(VagentDeclsTest, BindMintRecoversTheFiledLineage) {
   )");
   ASSERT_TRUE(image.has_value());
   if (!image) return;
+  const auto registered = registerInPlace(h.core, *image);
+  ASSERT_TRUE(registered) << registered.error();
   auto binds =
       mintMetaBindSet(h.arena, h.core, image->programRoot, image->agentCell);
   ASSERT_TRUE(binds.has_value());
@@ -351,8 +417,7 @@ TEST(VagentDeclsTest, BindMintRecoversTheFiledLineage) {
   // band extent.
   ASSERT_TRUE(binds->lineage.has_value());
   EXPECT_EQ(binds->lineage->programRef, image->programRoot);
-  EXPECT_EQ(binds->lineage->imageExtent,
-            static_cast<std::uint32_t>(image->imageExtent));
+  EXPECT_EQ(binds->lineage->imageExtent, registered->imageExtent);
 }
 
 TEST(VagentDeclsTest, GapStubsFileUnderStubbedButDesignedOnesDoNot) {
@@ -414,3 +479,110 @@ TEST(VagentDeclsTest, FrameLocalReferenceEmitsInsideMemberBodies) {
 }
 
 } // namespace
+
+namespace {
+
+// Every declaration of the image's table, with the clause spine members of each
+// symbol's clauses — what the H9 role marks are asserted on.
+std::vector<CellRef> spineMembers(const DeclHarness &h) {
+  std::vector<CellRef> out;
+  for (const auto sym : h.declarations())
+    for (const auto clause :
+         zigzag::rankAfter(h.arena, sym, h.core.dims().clause))
+      for (const auto member :
+           zigzag::rankAfter(h.arena, clause, h.core.dims().step))
+        out.push_back(member);
+  return out;
+}
+
+std::optional<CellRef> symbolNamed(const DeclHarness &h,
+                                   std::string_view name) {
+  for (const auto sym : h.declarations())
+    if (h.arena.textOf(sym) == name) return sym;
+  return std::nullopt;
+}
+
+} // namespace
+
+TEST(VagentDeclsTest, HostStepsMarkTheirVerbAsADimension) {
+  DeclHarness h;
+  const auto image = h.lower("module demo\nevent Tick\n"
+                             "predicate fact(v: Int)\n"
+                             "agent A { on Tick { tell parent fact(1) } }");
+  ASSERT_TRUE(image.has_value());
+  const auto marks = StepMarks::resolve(h.core);
+  std::vector<HostVerb> verbs;
+  for (const auto member : spineMembers(h))
+    if (const auto verb = marks.verbOf(h.arena, member)) verbs.push_back(*verb);
+  EXPECT_THAT(verbs, ::testing::ElementsAre(HostVerb::Tell));
+  // The verb is a dim, not a text cell: nothing is left on d.verb.
+  for (const auto member : spineMembers(h))
+    EXPECT_FALSE(
+        h.arena.linked(member, h.core.findOrMintDimension("d.verb"), Posward));
+}
+
+TEST(VagentDeclsTest, StepMarkDimsAreInTheAgentFilingSet) {
+  for (const auto name : kHostVerbDimNames)
+    EXPECT_TRUE(std::ranges::find(kAgentDimensionNames, name) !=
+                std::ranges::end(kAgentDimensionNames))
+        << name;
+  for (const auto name :
+       {kVarSlotDimName, kPredicateDimName, kParentPeerDimName})
+    EXPECT_TRUE(std::ranges::find(kAgentDimensionNames, name) !=
+                std::ranges::end(kAgentDimensionNames))
+        << name;
+  EXPECT_EQ(hostVerbName(HostVerb::EffectCall), "effectcall");
+  EXPECT_EQ(hostVerbName(HostVerb::Tell), "tell");
+}
+
+TEST(VagentDeclsTest, DeclaredVarHolderIsMarkedOnItsDim) {
+  DeclHarness h;
+  const auto image = h.lower("module demo\nagent A { var n: Int := 5 }");
+  ASSERT_TRUE(image.has_value());
+  const auto marks = StepMarks::resolve(h.core);
+  const auto rec   = varsRecord(h.arena, h.core, image->agentCell, "n", false);
+  ASSERT_TRUE(rec.has_value());
+  const auto holder = h.arena.linked(*rec, h.core.dims().values, Posward);
+  ASSERT_TRUE(holder.has_value());
+  EXPECT_TRUE(StepMarks::has(h.arena, *holder, marks.varSlot));
+  // The mark is no longer a name on the holder.
+  EXPECT_FALSE(h.arena.linked(*holder, h.core.dims().name, Posward));
+}
+
+TEST(VagentDeclsTest, PredicateSymbolIsMarkedOnItsDim) {
+  DeclHarness h;
+  const auto image = h.lower("module demo\nevent Tick\n"
+                             "predicate fact(v: Int)\nagent A { }");
+  ASSERT_TRUE(image.has_value());
+  const auto marks = StepMarks::resolve(h.core);
+  const auto fact  = symbolNamed(h, "fact");
+  const auto tick  = symbolNamed(h, "Tick");
+  ASSERT_TRUE(fact.has_value());
+  ASSERT_TRUE(tick.has_value());
+  EXPECT_TRUE(StepMarks::has(h.arena, *fact, marks.predicate));
+  EXPECT_FALSE(StepMarks::has(h.arena, *tick, marks.predicate));
+  EXPECT_FALSE(varsRecord(h.arena, h.core, *fact, "symKind", false));
+}
+
+TEST(VagentDeclsTest, ParentPeerIsMarkedAndAnOrdinaryNameIsNot) {
+  DeclHarness h;
+  const auto image = h.lower("module demo\nevent Tick\n"
+                             "predicate fact(v: Int)\n"
+                             "agent A { on Tick { tell parent fact(1);\n"
+                             "  tell self fact(2) } }");
+  ASSERT_TRUE(image.has_value());
+  const auto marks = StepMarks::resolve(h.core);
+  std::map<std::string, bool> markedByName;
+  for (const auto member : spineMembers(h)) {
+    if (!marks.verbOf(h.arena, member)) continue;
+    const auto rec = varsRecord(h.arena, h.core, member, "peer", false);
+    ASSERT_TRUE(rec.has_value());
+    const auto peer = h.arena.linked(*rec, h.core.dims().values, Posward);
+    ASSERT_TRUE(peer.has_value());
+    markedByName[std::string{h.arena.textOf(*peer)}] =
+        StepMarks::has(h.arena, *peer, marks.parentPeer);
+  }
+  EXPECT_THAT(markedByName,
+              ::testing::ElementsAre(::testing::Pair("parent", true),
+                                     ::testing::Pair("self", false)));
+}

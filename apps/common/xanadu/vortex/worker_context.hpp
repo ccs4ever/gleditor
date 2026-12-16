@@ -57,11 +57,9 @@ struct WorkerContext {
   // the fold must already carry its filed vocabulary at this point —
   // mint/file → fold → pin/inject → first-resolution.
   explicit WorkerContext(const Manifold *baseManifold     = nullptr,
-                         const xanadu::SpanReader *reader = nullptr,
-                         const VortexStdLib::Bootstrap bootstrapMode =
-                             VortexStdLib::Bootstrap::Automatic)
+                         const xanadu::SpanReader *reader = nullptr)
       : arena(baseManifold), core(*arena.setDefaultSpanReader(reader)),
-        vm(core), stdlib(core, vm, bootstrapMode) {
+        vm(core), stdlib(core, vm) {
     // Track 4C/4E: route `#`-labelled Nop host ops through this context's
     // stdlib so compiled `std:*` calls and `m[k]`/`m[k] := v` execute in
     // the step loop rather than sitting as inert markers. `stdlib` is a

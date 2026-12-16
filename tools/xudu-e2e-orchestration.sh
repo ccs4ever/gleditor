@@ -14,6 +14,9 @@
 #
 set -euo pipefail
 
+# shellcheck source=tools/xdg-redirect.sh
+. "$(dirname "$0")/xdg-redirect.sh"
+
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 BIN="${ROOT}/build/xuzz"
 TEST_BIN="${ROOT}/build/xuzz_test"

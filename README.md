@@ -106,7 +106,8 @@ make -j$(nproc) test/vagent-frontend
   --send 'Add{amount: 3}' --send 'Add{amount: 2}'
 ```
 
-`run` lowers the program, seeds its image into a fresh local lineage, and drives the agent on a
+`run` lowers the program into a module, instantiates it in a module-ABI context, registers the
+instance image's agent, seeds that image into a fresh local lineage, and drives the agent on a
 single-node `MeshActorRuntime` until quiescence. Remote deliveries ride the adapter's wire arm —
 member-addressed sends render `Name{f: v}` onto `ActorSend`, the runner's loopback turns them into
 real mailbox deliveries — while remote spawn requests and multi-node transport between two runtimes

@@ -4,6 +4,7 @@
 #include <cstdlib>
 #include <thread>
 
+#include "../support/scratch_dir.hpp"
 #include "common/xanadu/user_permascroll.hpp"
 #include "common/xanadu/vortex/mesh_checkpoint.hpp"
 #include "common/xanadu/vortex/mesh_epoch.hpp"
@@ -83,7 +84,7 @@ protected:
         xanadu::PublicKey::fromHex(xanadu::testing::kTestDevicePublicKeyHex);
     keys.secretKey =
         xanadu::SecretKey::fromHex(xanadu::testing::kTestDeviceSecretKeyHex);
-    directory = std::filesystem::temp_directory_path() /
+    directory = test_support::scratchRoot() /
                 ("xanadu-checkpoint-network-" +
                  xanadu::createMutableKeys().publicKey.hex());
     std::filesystem::create_directories(directory / "epochs");

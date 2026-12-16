@@ -9,6 +9,7 @@
 #include <system_error>
 #include <vector>
 
+#include "../support/scratch_dir.hpp"
 #include "common/xanadu/store.hpp"
 #include "common/xanadu/user_permascroll.hpp"
 #include "common/xanadu/vortex/program_export.hpp"
@@ -123,7 +124,7 @@ TEST(VortexScopedChoiceRoutesTest, CrossCursorAndUnclosedScopeRefuse) {
 }
 
 TEST(VortexScopedChoiceRoutesTest, UnsupportedRoutesRefuseBeforeWrites) {
-  for (int mode = 0; mode < 5; ++mode) {
+  for (int mode = 0; mode < 4; ++mode) {
     Harness h;
     const auto output   = h.arena.makeScalarCell(std::int64_t{99});
     const auto target   = h.op(OpcodeKind::Halt);
@@ -131,7 +132,15 @@ TEST(VortexScopedChoiceRoutesTest, UnsupportedRoutesRefuseBeforeWrites) {
     const auto ordinary = h.add(output);
     CellRef entry       = scoped;
     if (mode == 0) h.core.attachPrecondition(scoped, h.op(OpcodeKind::Nop));
-    if (mode == 1) h.vm.enableMemoization(scoped, "scope-rejected");
+    if (mode == 1) {
+      const auto refusal = h.vm.enableMemoization(scoped, "scope-rejected");
+      ASSERT_FALSE(refusal);
+      EXPECT_NE(refusal.error().find("ScopedChoice cannot be memoized"),
+                std::string::npos)
+          << refusal.error();
+      EXPECT_FALSE(h.vm.isMemoized(scoped));
+      continue;
+    }
     if (mode == 2) {
       h.core.attachPostcondition(ordinary, scoped);
       entry = ordinary;
@@ -140,14 +149,9 @@ TEST(VortexScopedChoiceRoutesTest, UnsupportedRoutesRefuseBeforeWrites) {
       h.core.attachPipeline(h.core.inputsOf(ordinary).front(), scoped);
       entry = ordinary;
     }
-    if (mode == 4) {
-      VortexStdLib stdlib(h.core, h.vm);
-      EXPECT_THROW(stdlib.call(scoped, {}), std::invalid_argument);
-    } else {
-      const auto cursor = h.vm.spawnCursor(entry);
-      EXPECT_FALSE(h.vm.step(cursor).success) << mode;
-      EXPECT_EQ(h.vm.getCursorOpcode(cursor), entry);
-    }
+    const auto cursor = h.vm.spawnCursor(entry);
+    EXPECT_FALSE(h.vm.step(cursor).success) << mode;
+    EXPECT_EQ(h.vm.getCursorOpcode(cursor), entry);
     EXPECT_EQ(h.arena.asInt64(output), 99);
     EXPECT_EQ(h.vm.choiceDepth(), 0u);
     EXPECT_EQ(h.arena.outstandingMarks(), 0u);
@@ -263,7 +267,7 @@ TEST(VortexScopedChoiceRoutesTest,
 
 struct TempDirectory {
   std::filesystem::path path =
-      std::filesystem::temp_directory_path() /
+      test_support::scratchRoot() /
       ("vortex_scoped_" +
        std::to_string(
            std::chrono::steady_clock::now().time_since_epoch().count()));

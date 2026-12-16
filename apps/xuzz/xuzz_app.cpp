@@ -39,11 +39,13 @@
 
 #include "cli.hpp"
 #include "view_coordinator.hpp"
+#include "xuzz_stdlib.hpp"
 
 #include "common/ui/evidence/evidence_case_panel.hpp"
 #include "common/ui/lens_file_picker.hpp"
 #include "common/ui/quotation_builder_overlay.hpp"
 #include "common/ui/store_object_manager.hpp"
+#include "common/ui/vortex_host.hpp"
 #include "common/ui/walks.hpp"
 #include "common/xanadu/config.hpp"
 #include "common/xanadu/framing.hpp"
@@ -52,8 +54,6 @@
 #include "common/xanadu/system_docs.hpp"
 #include "common/xanadu/torrent.hpp"
 #include "common/xanadu/user_permascroll.hpp"
-#include "common/xanadu/vortex/stdlib_image.hpp"
-#include "common/xanadu/vortex/vortex_host.hpp"
 #include "common/xanadu/zigzag/arena_manifold.hpp"
 #include "common/xanadu/zigzag/filesystem_lens.hpp"
 #include "common/xanadu/zigzag/lens_uri.hpp"
@@ -127,6 +127,24 @@ void applyKeymap(
     if (!combo) {
       GLEDITOR_LOG_WARN("xuzz.keymap", "{}: \"{}\" is not a key combination",
                         act, comboStr);
+      continue;
+    }
+
+    // A binding with arguments is a call: the routine's name is the setting,
+    // the arguments are its d.args cells, and nothing is split out of a string.
+    if (const auto args = keymap.arguments.find(act);
+        args != keymap.arguments.end()) {
+      if (!zigzagPresentation) {
+        GLEDITOR_LOG_DEBUG("xuzz.keymap", "{}: not a command in this program",
+                           act);
+        continue;
+      }
+      commands.registerOrRebindAction(
+          act, "Keymap call: " + act,
+          [zigzagPresentation, act, callArgs = args->second] {
+            std::ignore = zigzagPresentation->dispatchCall(act, callArgs);
+          },
+          combo->first, combo->second);
       continue;
     }
 
@@ -1587,29 +1605,6 @@ int XuzzApp::run(const int argc, char **argv) {
   satelloidOverlay.setLinkContext(&linkContext);
 
   // 5. Zigzag presentation & BridgeCoordinator
-  // Settle the stdlib image policy before the visualizer's ctor builds the
-  // first Vortex context. assetPath() is the SDL-aware resolution the
-  // headless engine chain cannot do (portable zip, installed share dir);
-  // vortex.stdlib_source is startup-only and read here, never through
-  // VortexHostConfig::fromStore, which document stores also drive.
-  // GLEDITOR_STDLIB_DIR is the developer's image override and outranks the
-  // shipped asset in resolveStdlibPolicy only while the seam leaves the
-  // snapshot's imageDir unset -- setting it unconditionally would shadow the
-  // env var for the whole process.
-  // environment() in stdlib_image.cpp reads an empty value as unset; the seam
-  // must agree or GLEDITOR_STDLIB_DIR="" would skip the asset path while the
-  // resolver also ignores it.
-  const char *envStdlibDir = std::getenv("GLEDITOR_STDLIB_DIR");
-  if (envStdlibDir == nullptr || envStdlibDir[0] == '\0')
-    zigzag::vortex::setStdlibImageDir(gleditor::assetPath("vortex-stdlib"));
-  const auto stdlibSourceVals =
-      xanadu::getSetting(session->systemStore(xanadu::SystemDocKind::Settings),
-                         xanadu::settings::kVortexStdlibSource);
-  if (!stdlibSourceVals.empty() &&
-      std::holds_alternative<std::string>(stdlibSourceVals[0])) {
-    zigzag::vortex::applyStdlibSettingsSource(
-        std::get<std::string>(stdlibSourceVals[0]));
-  }
   auto zigzagPresentation = std::make_shared<zigzag::ZigzagVisualizer>("");
   auto &bridgeStore       = session->store(0);
   zigzagPresentation->bindXanaduStore(bridgeStore,
@@ -1618,6 +1613,9 @@ int XuzzApp::run(const int argc, char **argv) {
       session->systemStore(xanadu::SystemDocKind::Layout));
   zigzagPresentation->setPresentationConfig(initialLayout.zigzag);
   if (auto vHost = zigzagPresentation->vortexHost()) {
+    // The application's own action catalogs, through the public installer
+    // (module ABI §13.4).
+    installXuzzModules(vHost->stdlib());
     vHost->loadConfigFromStore(
         session->systemStore(xanadu::SystemDocKind::Settings));
     vHost->loadMacrosFromStore(

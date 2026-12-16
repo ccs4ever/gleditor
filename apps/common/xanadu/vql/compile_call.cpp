@@ -1,6 +1,7 @@
 #include "common/xanadu/vql/compiler.hpp"
 
 #include <algorithm>
+#include <array>
 #include <bit>
 #include <limits>
 #include <stdexcept>
@@ -8,7 +9,7 @@
 #include "common/xanadu/scalar.hpp"
 #include "common/xanadu/vql/closed_functor_syntax.hpp"
 #include "common/xanadu/vql/closure_lambda_syntax.hpp"
-#include "common/xanadu/vql/contract_codec.hpp"
+#include "common/xanadu/vql/contract_cells.hpp"
 #include "common/xanadu/vql/contracts.hpp"
 #include "common/xanadu/vql/invocation.hpp"
 
@@ -50,6 +51,14 @@ template <class Action> struct RestoreScope {
   Action action;
   ~RestoreScope() { action(); }
 };
+
+/// Refuses with the category the scan's own flag names, never one read back
+/// out of its message.
+[[noreturn]] void throwEligibilityError(const FrameEligibilityError &error) {
+  if (error.budgetExhausted)
+    throw QueryRefusal(QueryErrorCategory::Budget, error.message);
+  throw std::invalid_argument(error.message);
+}
 
 } // namespace
 
@@ -182,11 +191,11 @@ VQLCompiler::compileBuiltinInvocation(const FunctionInvocation &invocation,
 
   const auto argument = compileArgument(invocation.args.front(), context);
   const CellRef input = normalizeFrameStream(argument);
-  const CellRef op    = emitOp(OpcodeKind::VqlString, "#STRING");
+  const CellRef op    = emitOp(OpcodeKind::ScalarToText, "#STRING");
   emitInput(op, input);
   const CellRef result = core_.arena().makeCell();
   emitOutput(op, result);
-  const CellRef box = emitOp(OpcodeKind::VqlBoxScalar, "#BOX_SCALAR");
+  const CellRef box = emitOp(OpcodeKind::BoxScalar, "#BOX_SCALAR");
   emitInput(box, result);
   const CellRef boxed = core_.arena().makeCell();
   emitOutput(box, boxed);
@@ -196,17 +205,21 @@ VQLCompiler::compileBuiltinInvocation(const FunctionInvocation &invocation,
 std::vector<CellRef>
 VQLCompiler::compileArgument(const ValueExpr &argument,
                              std::optional<CellRef> context) {
+  const ShapeUse shapeUse = takeShapeUse();
   if (const auto *name = std::get_if<std::string>(&argument.kind)) {
+    std::vector<CellRef> held;
     if (const auto found = streamBindings_.find(*name);
         found != streamBindings_.end())
-      return found->second;
-    if (const auto found = varBindings_.find(*name);
-        found != varBindings_.end() && found->second)
-      return {*found->second};
-    return {};
+      held = found->second;
+    else if (const auto found = varBindings_.find(*name);
+             found != varBindings_.end() && found->second)
+      held = {*found->second};
+    if (!shapeUse.consumes) refuseShapeCells(held, shapeUse.use);
+    return held;
   }
   if (const auto *path =
           std::get_if<std::shared_ptr<PathExpression>>(&argument.kind)) {
+    const ShapeUseScope pass{*this, shapeUse.consumes, shapeUse.use};
     const auto saved = ambientContext_;
     ambientContext_  = context;
     const RestoreScope restore{[&] { ambientContext_ = saved; }};
@@ -230,14 +243,13 @@ VQLCompiler::compileArgument(const ValueExpr &argument,
         return compileLensCall(invocation, context);
       if (isPathFunction(invocation.name))
         return compilePathFunctionCall(invocation, context);
-      throw QueryRefusal(isKnownUnloweredFunction(invocation.name)
-                             ? QueryErrorCategory::Unsupported
-                             : QueryErrorCategory::Unknown,
-                         "unknown compiled function: " + invocation.name +
-                             " with " + std::to_string(invocation.args.size()) +
-                             " argument(s)");
+      throwUnresolvedFunction(invocation,
+                              isKnownUnloweredFunction(invocation.name)
+                                  ? QueryErrorCategory::Unsupported
+                                  : QueryErrorCategory::Unknown);
     }
     requirePositionalArguments(**function);
+    if (const auto shape = compileShapeCall(**function)) return {*shape};
     return compileCall(found->second, (*function)->args, context, false);
   }
   if (const auto *closure =
@@ -259,16 +271,25 @@ std::vector<CellRef> VQLCompiler::compileClosureInvocation(
     const RuntimeClosureInvocation &invocation,
     const std::optional<CellRef> context,
     const zigzag::vortex::ClosureCallMode mode) {
-  if (std::ranges::any_of(invocation.argNames, [](const std::string &name) {
-        return !name.empty();
-      }))
-    throw QueryRefusal(QueryErrorCategory::Unsupported,
-                       "named runtime closure arguments are unsupported");
+  if (invocation.argNames.size() != invocation.args.size())
+    throw QueryRefusal(QueryErrorCategory::Malformed,
+                       "runtime closure argument-name count is inconsistent");
   if (mode == zigzag::vortex::ClosureCallMode::Contextual &&
       !invocation.args.empty())
     throw std::invalid_argument(
         "contextual closure application cannot have explicit arguments");
-  const auto limits = vm_.closureLimits();
+  const auto limits         = vm_.closureLimits();
+  std::size_t metadataBytes = 0;
+  for (const auto &name : invocation.argNames) {
+    if (name.size() > limits.maxMetadataBytes - metadataBytes)
+      throw QueryRefusal(
+          QueryErrorCategory::Unsupported,
+          "runtime closure argument names exceed their text limit");
+    metadataBytes += name.size();
+  }
+  if (invocation.argNames.size() > limits.maxMetadataRelations)
+    throw QueryRefusal(QueryErrorCategory::Unsupported,
+                       "runtime closure call exceeds its metadata limit");
   if (invocation.args.size() > limits.maxAppliedStreams ||
       invocation.args.size() >
           static_cast<std::size_t>(std::numeric_limits<std::int64_t>::max()))
@@ -288,6 +309,13 @@ std::vector<CellRef> VQLCompiler::compileClosureInvocation(
   emitInput(check, calleeStream);
   emitInputConstant(check, static_cast<std::int64_t>(mode));
   emitInputConstant(check, static_cast<std::int64_t>(invocation.args.size()));
+  std::vector<CellRef> nameCells;
+  nameCells.reserve(invocation.argNames.size());
+  for (const auto &name : invocation.argNames) {
+    const CellRef nameCell = emitConstant(CellValue(std::string{name}));
+    nameCells.push_back(nameCell);
+    emitInput(check, nameCell);
+  }
   const CellRef checkedHandle = core_.arena().makeCell();
   emitOutput(check, checkedHandle);
 
@@ -302,7 +330,11 @@ std::vector<CellRef> VQLCompiler::compileClosureInvocation(
   emitInput(apply, checkedHandle);
   emitInputConstant(apply, static_cast<std::int64_t>(mode));
   emitInput(apply, contextStream);
-  for (const CellRef actual : actualStreams) emitInput(apply, actual);
+  emitInputConstant(apply, static_cast<std::int64_t>(actualStreams.size()));
+  for (std::size_t index = 0; index < actualStreams.size(); ++index) {
+    emitInput(apply, nameCells[index]);
+    emitInput(apply, actualStreams[index]);
+  }
   const CellRef result = core_.arena().makeCell();
   emitOutput(apply, result);
   dynamicStreams_.insert(result);
@@ -314,12 +346,18 @@ VQLCompiler::compileCall(const DefDeclaration &definition,
                          const std::vector<ValueExpr> &arguments,
                          std::optional<CellRef> context, bool ufcs,
                          const bool entersActiveCallStack) {
+  for (const ValueExpr &argument : arguments)
+    refuseViewHandleArgument(argument);
+  if (context) {
+    const std::array<CellRef, 1> contextCell{*context};
+    refuseViewHandles(contextCell, "a function call");
+  }
   const bool hasVariadic =
       !definition.params.empty() && definition.params.back().isVariadic;
-  if (!hasVariadic && arguments.size() > definition.params.size()) {
-    throw std::invalid_argument("excess positional arguments for function: " +
-                                definition.name);
-  }
+  if (!hasVariadic && arguments.size() > definition.params.size())
+    throw QueryRefusal(QueryErrorCategory::Unsupported,
+                       "VQL function '" + definition.name +
+                           "' received too many arguments");
   std::vector<ClosedFunctorFormalKey> functorTemplates;
   std::vector<StaticFunctorProgram> staticFunctorPrograms;
   std::unordered_set<std::string> staticProgramCaptureNames;
@@ -375,8 +413,7 @@ VQLCompiler::compileCall(const DefDeclaration &definition,
                 *(*program)->steps,
                 FrameEligibilityLimits{
                     .maxWork = remainingClosedFunctorTemplateWork_});
-            if (!programScope)
-              throw std::invalid_argument(programScope.error().message);
+            if (!programScope) throwEligibilityError(programScope.error());
             if (programScope->refusalReason) {
               unsupportedFunctorArgument = true;
             } else {
@@ -515,12 +552,34 @@ VQLCompiler::compileCall(const DefDeclaration &definition,
   std::vector<std::string> requiredStaticProgramCaptures(
       staticProgramRequiredNames.begin(), staticProgramRequiredNames.end());
   std::ranges::sort(requiredStaticProgramCaptures);
+  // A lens is syntax the compiler resolves where it is applied; a reusable
+  // frame would receive only its handle cell at run time, so a call that is
+  // handed a lens is compiled inline.
+  if (std::ranges::any_of(arguments, [this](const ValueExpr &argument) {
+        if (const auto *name = std::get_if<std::string>(&argument.kind))
+          return lensBoundTo(*name).has_value();
+        if (const auto *call = std::get_if<std::shared_ptr<FunctionInvocation>>(
+                &argument.kind))
+          return *call && (*call)->name == "lens" &&
+                 !definitions_.contains("lens");
+        return false;
+      }))
+    unsupportedFunctorArgument = true;
+  // A shape is syntax the compiler resolves where it is used (Q-SHAPEPRED), so
+  // a call handed one is compiled inline, as a lens is, and a parameter used as
+  // a shape finds it known. Only a call that is given one pays for this.
+  const bool shapeArgument =
+      std::ranges::any_of(arguments, [this](const ValueExpr &argument) {
+        return argumentNamesShape(argument);
+      });
+  if (shapeArgument) unsupportedFunctorArgument = true;
   bool hasInlineCapture = false;
   if (const auto captures = frameFreeCaptureNames_.find(definition.name);
       captures != frameFreeCaptureNames_.end()) {
     hasInlineCapture =
         std::ranges::any_of(captures->second, [this](const std::string &name) {
           if (functorBindings_.contains(name)) return true;
+          if (lensBoundTo(name)) return true;
           if (const auto stream = streamBindings_.find(name);
               stream != streamBindings_.end()) {
             return std::ranges::any_of(stream->second, [this](CellRef cell) {
@@ -549,7 +608,13 @@ VQLCompiler::compileCall(const DefDeclaration &definition,
   if (entersActiveCallStack &&
       std::ranges::contains(activeCalls_, definition.name))
     throw std::invalid_argument(
-        "recursive compiled call requires a VM frame: " + definition.name);
+        shapeArgument
+            ? "recursive definition '" + definition.name +
+                  "' cannot take a shape argument: a shape is resolved while "
+                  "the query is compiled, which a recursive call frame cannot "
+                  "do"
+            : "recursive compiled call requires a VM frame: " +
+                  definition.name);
 
   auto savedVariables     = varBindings_;
   auto savedStreams       = streamBindings_;
@@ -581,6 +646,8 @@ VQLCompiler::compileCall(const DefDeclaration &definition,
           std::holds_alternative<std::string>(parameter.target))
         functor = functorArgument(argument);
     }
+    const ShapeUseScope passesOn{*this, namesBareVariable(argument),
+                                 "an argument of a call"};
     const auto argumentContext =
         context.has_value() ? context : ambientContext_;
     values.push_back(functor ? std::vector<CellRef>{}
@@ -653,7 +720,8 @@ VQLCompiler::compileCall(const DefDeclaration &definition,
       if ((parameter.type ||
            std::holds_alternative<DestructurePattern>(parameter.target)) &&
           diagnostic.size() > vm_.guardLimits().maxDiagnosticBytes)
-        throw std::invalid_argument(
+        throw QueryRefusal(
+            QueryErrorCategory::Budget,
             "parameter guard diagnostic exceeds the configured text budget");
       std::optional<TypeExpr> restShape;
       if (const auto *pattern =
@@ -698,7 +766,8 @@ VQLCompiler::compileCall(const DefDeclaration &definition,
         (parameter.type ||
          std::holds_alternative<DestructurePattern>(parameter.target))) {
       if (diagnostic.size() > vm_.guardLimits().maxDiagnosticBytes)
-        throw std::invalid_argument(
+        throw QueryRefusal(
+            QueryErrorCategory::Budget,
             "parameter guard diagnostic exceeds the configured text budget");
       if (parameter.type)
         typePrepared = prepareContractValidator(*parameter.type, cells);
@@ -742,6 +811,10 @@ VQLCompiler::compileCall(const DefDeclaration &definition,
   std::vector<CellRef> bodyResults;
   if (const auto *value =
           std::get_if<std::shared_ptr<ValueExpr>>(&definition.body)) {
+    const ShapeUseScope bodyUse{
+        *this, false,
+        "a definition's result (only a definition whose whole body is a "
+        "shape, a parameter or a call of one is followed)"};
     bodyResults = compileArgument(
         **value, ambientContext_.has_value() ? ambientContext_ : context);
   } else {
@@ -811,7 +884,8 @@ VQLCompiler::normalizeClosedFunctorTemplate(
       if (!closedLiteralPredicateView(predicate)) return std::nullopt;
       const auto predicateWork = closedFunctorPredicateWork(predicate);
       if (predicateWork == std::numeric_limits<std::size_t>::max())
-        throw std::invalid_argument(
+        throw QueryRefusal(
+            QueryErrorCategory::Budget,
             "compiled VQL closed functor template work budget exhausted");
       addWork(predicateWork);
     }
@@ -902,7 +976,8 @@ void VQLCompiler::finalizeNativeFrame(
   const auto addRecords   = [this, &recordCount](const std::size_t count) {
     if (recordCount > remainingFrameDescriptorRecords_ ||
         count > remainingFrameDescriptorRecords_ - recordCount)
-      throw std::invalid_argument(
+      throw QueryRefusal(
+          QueryErrorCategory::Budget,
           "compiled VQL frame descriptor record budget exhausted");
     recordCount += count;
   };
@@ -1219,8 +1294,9 @@ std::vector<CellRef> VQLCompiler::compileReusableFrameCall(
     auto state = frameDefinitions_.find(key);
     if (state == frameDefinitions_.end()) {
       if (frameDefinitions_.size() >= maxNamedFrameVariants_)
-        throw std::invalid_argument(
-            "named frame variant budget exhausted for " + definition.name);
+        throw QueryRefusal(QueryErrorCategory::Budget,
+                           "named frame variant budget exhausted for " +
+                               definition.name);
       const auto templateCopyWork =
           closedFunctorTemplateWork(key.functorTemplates);
       chargeClosedFunctorTemplateWork(templateCopyWork);
@@ -1302,11 +1378,8 @@ std::vector<CellRef> VQLCompiler::compileReusableFrameCall(
         (program != key.staticFunctorPrograms.end() &&
          program->formalIndex == actualFormalIndex))
       actuals.emplace_back();
-    else {
-      const auto argumentContext =
-          context.has_value() ? context : ambientContext_;
-      actuals.push_back(compileArgument(argument, argumentContext));
-    }
+    else
+      actuals.push_back(compileArgument(argument, context));
     ++actualFormalIndex;
   }
 
@@ -1424,6 +1497,8 @@ std::vector<CellRef> VQLCompiler::compileReusableFrameCall(
   for (const auto &group : typedRestGroups)
     typedRestStreams.push_back(normalizeFrameStream(group));
 
+  if (compilingFrameDefinition_)
+    frameCallees_[compilingFrameDefinitionName_].insert(definition.name);
   const CellRef resultStream = emitStreamClear();
   const CellRef invoke =
       emitOp(OpcodeKind::InvokeFrame,
@@ -1535,8 +1610,10 @@ void VQLCompiler::compileFrameDefinition(const DefDeclaration &definition,
   compilingFrameDefinitionName_ = definition.name;
   activeCalls_.push_back(definition.name);
 
-  const bool groupedRest           = key.restGroupCount.has_value();
-  const std::size_t restGroupCount = key.restGroupCount.value_or(0);
+  const bool groupedRest =
+      key.restGroupCount.has_value() || key.runtimeRestGroups;
+  const std::size_t restGroupCount =
+      key.runtimeRestGroups ? std::size_t{1} : key.restGroupCount.value_or(0);
   const std::size_t fixedParameterCount =
       definition.params.size() -
       static_cast<std::size_t>(!definition.params.empty() &&
@@ -1603,8 +1680,14 @@ void VQLCompiler::compileFrameDefinition(const DefDeclaration &definition,
     parameterSlots.push_back(slot);
     presenceSlots.push_back(std::nullopt);
     spec.locals.push_back(slot);
-    if (!(groupedRest && index == definition.params.size() - 1))
+    if (key.runtimeRestGroups && index + 1 == definition.params.size()) {
+      const CellRef groupsSlot = core_.arena().makeCell();
+      restGroupSlots.push_back(groupsSlot);
+      spec.locals.push_back(groupsSlot);
+      spec.argumentPorts.emplace_back(groupsSlot, FramePortKind::Groups);
+    } else if (!(groupedRest && index == definition.params.size() - 1)) {
       spec.argumentPorts.emplace_back(slot, FramePortKind::Stream);
+    }
     if (parameter.defaultValue) {
       const CellRef present = core_.arena().makeCell();
       presenceSlots.back()  = present;
@@ -1612,7 +1695,8 @@ void VQLCompiler::compileFrameDefinition(const DefDeclaration &definition,
       spec.argumentPorts.emplace_back(present, FramePortKind::Cell);
     }
   }
-  for (std::size_t index = 0; index < restGroupCount; ++index) {
+  for (std::size_t index = 0; index < restGroupCount && !key.runtimeRestGroups;
+       ++index) {
     const CellRef slot = core_.arena().makeCell();
     restGroupSlots.push_back(slot);
     spec.locals.push_back(slot);
@@ -1632,10 +1716,17 @@ void VQLCompiler::compileFrameDefinition(const DefDeclaration &definition,
       dynamicStreams_.insert(slot);
     }
   }
+  if (const auto handles = frameStaticHandles_.find(definition.name);
+      handles != frameStaticHandles_.end())
+    for (const auto &[handleName, handleCell] : handles->second) {
+      streamBindings_[handleName] = {handleCell};
+      varBindings_[handleName]    = handleCell;
+    }
   for (const auto slot : parameterSlots) {
     dynamicStreams_.insert(slot);
   }
-  for (const auto slot : restGroupSlots) dynamicStreams_.insert(slot);
+  if (!key.runtimeRestGroups)
+    for (const auto slot : restGroupSlots) dynamicStreams_.insert(slot);
   dynamicStreams_.insert(resultSlot);
 
   const std::string suffix =
@@ -1771,7 +1862,8 @@ void VQLCompiler::compileFrameDefinition(const DefDeclaration &definition,
       if ((parameter.type ||
            std::holds_alternative<DestructurePattern>(parameter.target)) &&
           diagnostic.size() > vm_.guardLimits().maxDiagnosticBytes)
-        throw std::invalid_argument(
+        throw QueryRefusal(
+            QueryErrorCategory::Budget,
             "parameter guard diagnostic exceeds the configured text budget");
       const CellRef clearRest =
           emitOp(OpcodeKind::StreamClear, "#FRAME_TYPED_REST_CLEAR");
@@ -1795,10 +1887,44 @@ void VQLCompiler::compileFrameDefinition(const DefDeclaration &definition,
         emitInput(branch, returnOpcode);
         pushContractGuard(prepared, diagnostic, "#FRAME_REST_PARAM_GUARD");
       };
-      for (const CellRef group : restGroupSlots) {
-        if (parameter.type) emitRestMatch(*parameter.type, group);
-        if (restShape) emitRestMatch(*restShape, group);
-        emitAppendStream(slot, std::span{&group, std::size_t{1}});
+      if (key.runtimeRestGroups) {
+        const CellRef iterator = core_.arena().makeCell();
+        const CellRef begin =
+            emitOp(OpcodeKind::GroupBegin, "#FRAME_GROUPS_BEGIN");
+        emitInput(begin, restGroupSlots.front());
+        emitOutput(begin, iterator);
+        const CellRef groupStream = core_.arena().makeCell();
+        const CellRef present     = core_.arena().makeCell();
+        const CellRef next =
+            emitOp(OpcodeKind::GroupNext, "#FRAME_GROUPS_NEXT");
+        emitInput(next, iterator);
+        emitOutput(next, groupStream);
+        emitOutput(next, present);
+        dynamicStreams_.insert(groupStream);
+        const CellRef end = mintOpcode(OpcodeKind::Nop, "#FRAME_GROUPS_END");
+        const CellRef exhausted =
+            emitOp(OpcodeKind::BranchFalseCell, "#FRAME_GROUPS_EXHAUSTED");
+        emitInput(exhausted, present);
+        emitInput(exhausted, end);
+        {
+          // The rest type's patterns can carry a default that makes a shape
+          // value, and this body runs once per group.
+          const LoopScope inLoop{*this};
+          if (parameter.type) emitRestMatch(*parameter.type, groupStream);
+          if (restShape) emitRestMatch(*restShape, groupStream);
+        }
+        emitAppendStream(slot, std::span{&groupStream, std::size_t{1}});
+        const CellRef repeat =
+            emitOp(OpcodeKind::BranchFalseCell, "#FRAME_GROUPS_REPEAT");
+        emitInputConstant(repeat, false);
+        emitInput(repeat, next);
+        appendOpcode(end);
+      } else {
+        for (const CellRef group : restGroupSlots) {
+          if (parameter.type) emitRestMatch(*parameter.type, group);
+          if (restShape) emitRestMatch(*restShape, group);
+          emitAppendStream(slot, std::span{&group, std::size_t{1}});
+        }
       }
       if (parameter.defaultValue) {
         const CellRef notPresent = core_.arena().makeCell();
@@ -1858,7 +1984,8 @@ void VQLCompiler::compileFrameDefinition(const DefDeclaration &definition,
     if ((parameter.type ||
          std::holds_alternative<DestructurePattern>(parameter.target)) &&
         diagnostic.size() > vm_.guardLimits().maxDiagnosticBytes)
-      throw std::invalid_argument(
+      throw QueryRefusal(
+          QueryErrorCategory::Budget,
           "parameter guard diagnostic exceeds the configured text budget");
     std::optional<PreparedContractValidator> typePrepared;
     std::optional<PreparedContractValidator> destructurePrepared;
@@ -1933,7 +2060,7 @@ void VQLCompiler::compileFrameDefinition(const DefDeclaration &definition,
 
 CellRef VQLCompiler::compileClosureLambda(const PathLambda &lambda) {
   const auto analyzed = analyzeClosureLambdaSyntax(lambda);
-  if (!analyzed) throw std::invalid_argument(analyzed.error().message);
+  if (!analyzed) throwEligibilityError(analyzed.error());
   // The bounded walk must precede recursive type validation, including when
   // an unsupported type made scope analysis decline this closure form.
   DefDeclaration definition{
@@ -1943,6 +2070,12 @@ CellRef VQLCompiler::compileClosureLambda(const PathLambda &lambda) {
     throw std::invalid_argument(
         "VQL lambda value is outside the supported closure syntax");
   const auto &syntax = **analyzed;
+  const bool hasVariadic =
+      !lambda.params.empty() && lambda.params.back().isVariadic;
+  const bool groupedVariadic =
+      hasVariadic &&
+      (lambda.params.back().type != nullptr ||
+       std::holds_alternative<DestructurePattern>(lambda.params.back().target));
 
   const auto closureLimits = vm_.closureLimits();
   if (syntax.freeCaptureNames.size() > closureLimits.maxCaptureStreams ||
@@ -1951,8 +2084,8 @@ CellRef VQLCompiler::compileClosureLambda(const PathLambda &lambda) {
         "VQL lambda exceeds configured capture or formal limits");
   const auto chargeCaptureWork = [this](const std::size_t amount) {
     if (amount > remainingClosureCaptureWork_)
-      throw std::invalid_argument(
-          "VQL lambda capture metadata work budget exhausted");
+      throw QueryRefusal(QueryErrorCategory::Budget,
+                         "VQL lambda capture metadata work budget exhausted");
     remainingClosureCaptureWork_ -= amount;
   };
   std::unordered_set<std::string> captureNames;
@@ -1979,6 +2112,11 @@ CellRef VQLCompiler::compileClosureLambda(const PathLambda &lambda) {
     chargeCaptureWork(std::max(alias.size(), std::size_t{1}));
     addCapture(alias);
     conditionalDefaultNames.insert(alias);
+  }
+  for (const auto &alias : syntax.omittedRestRequiredDefaultCaptureBindings) {
+    chargeCaptureWork(std::max(alias.size(), std::size_t{1}));
+    addCapture(alias);
+    requiredDefaultNames.insert(alias);
   }
   for (const auto &site : syntax.callSites) {
     chargeCaptureWork(1);
@@ -2030,6 +2168,45 @@ CellRef VQLCompiler::compileClosureLambda(const PathLambda &lambda) {
 
   std::vector<std::string> captures(captureNames.begin(), captureNames.end());
   std::ranges::sort(captures);
+  // A shape, a path or a static lens named in the body is a handle the compiler
+  // knows by its own cell. It is bound in the body as that cell and not
+  // captured as a stream: the opcode that applies it takes the cell as its
+  // handle operand, and a held closure copies the handle by value from there
+  // (design/projects/vortex-export-relocation.md section 26).
+  std::vector<std::pair<std::string, CellRef>> staticHandles;
+  {
+    const std::unordered_set<std::string> free(syntax.freeCaptureNames.begin(),
+                                               syntax.freeCaptureNames.end());
+    std::erase_if(captures, [&](const std::string &capture) {
+      if (!free.contains(capture) || requiredDefaultNames.contains(capture) ||
+          conditionalDefaultNames.contains(capture) ||
+          functorBindings_.contains(capture))
+        return false;
+      const auto held = cellsHeldBy(capture);
+      if (held.size() != 1) return false;
+      switch (handleKindOf(held.front())) {
+      case HandleKind::Shape:
+      case HandleKind::UnrecordedShape:
+      case HandleKind::PathHandle:
+      case HandleKind::Lens:
+        staticHandles.emplace_back(capture, held.front());
+        return true;
+      default:
+        return false;
+      }
+    });
+  }
+  // A lens that is not bound in the body as itself would be an empty cell that
+  // fails in the VM: a closure captures its other variables as run-time cells,
+  // and a static lens exists only while the query is compiled.
+  for (const auto &capture : captures)
+    if (lensBoundTo(capture))
+      throw QueryRefusal(
+          QueryErrorCategory::Unsupported,
+          "VQL lens value $" + capture +
+              " is not statically known inside a closure: a closure captures "
+              "its variables as run-time cells, and a lens exists only while "
+              "the query is compiled");
   std::vector<std::string> requiredDefaults(requiredDefaultNames.begin(),
                                             requiredDefaultNames.end());
   std::ranges::sort(requiredDefaults);
@@ -2041,7 +2218,8 @@ CellRef VQLCompiler::compileClosureLambda(const PathLambda &lambda) {
     throw std::invalid_argument(
         "VQL lambda exceeds configured closure stream limits");
   if (frameDefinitions_.size() >= maxNamedFrameVariants_)
-    throw std::invalid_argument("compiled VQL frame variant budget exhausted");
+    throw QueryRefusal(QueryErrorCategory::Budget,
+                       "compiled VQL frame variant budget exhausted");
 
   const auto frameLimits         = vm_.frameLimits();
   const std::size_t defaultCount = static_cast<std::size_t>(
@@ -2055,11 +2233,15 @@ CellRef VQLCompiler::compileClosureLambda(const PathLambda &lambda) {
       !addFrameCount(localCount, lambda.params.size(),
                      frameLimits.maxLocalsPerFrame) ||
       !addFrameCount(localCount, defaultCount, frameLimits.maxLocalsPerFrame) ||
+      !addFrameCount(localCount, groupedVariadic ? 1 : 0,
+                     frameLimits.maxLocalsPerFrame) ||
       !addFrameCount(argumentPortCount, captures.size(),
                      frameLimits.maxDescriptorRecords) ||
       !addFrameCount(argumentPortCount, lambda.params.size(),
                      frameLimits.maxDescriptorRecords) ||
       !addFrameCount(argumentPortCount, defaultCount,
+                     frameLimits.maxDescriptorRecords) ||
+      !addFrameCount(argumentPortCount, groupedVariadic ? 1 : 0,
                      frameLimits.maxDescriptorRecords) ||
       !frameDescriptorCountsFit(frameLimits, localCount, argumentPortCount, 1))
     throw std::invalid_argument("native closure frame exceeds configured local "
@@ -2099,6 +2281,10 @@ CellRef VQLCompiler::compileClosureLambda(const PathLambda &lambda) {
   std::vector<std::string> requiredAliases = requiredDefaults;
   requiredAliases.insert(requiredAliases.end(), conditionalDefaults.begin(),
                          conditionalDefaults.end());
+  requiredAliases.insert(
+      requiredAliases.end(),
+      syntax.omittedRestRequiredDefaultCaptureBindings.begin(),
+      syntax.omittedRestRequiredDefaultCaptureBindings.end());
   std::ranges::sort(requiredAliases);
   requiredAliases.erase(
       std::unique(requiredAliases.begin(), requiredAliases.end()),
@@ -2129,19 +2315,25 @@ CellRef VQLCompiler::compileClosureLambda(const PathLambda &lambda) {
   }
 
   definition.name = name;
+  if (!staticHandles.empty())
+    frameStaticHandles_.emplace(name, std::move(staticHandles));
   if (!frameFreeCaptureNames_.emplace(name, captures).second)
     throw std::invalid_argument("compiled VQL lambda name is already in use");
   frameRequiredDefaultCaptureBindings_.emplace(name, requiredDefaults);
   frameConditionalRequiredDefaultCaptureBindings_.emplace(name,
                                                           conditionalDefaults);
 
-  const FrameDefinitionKey key{.name = name};
+  const FrameDefinitionKey key{.name              = name,
+                               .runtimeRestGroups = groupedVariadic};
   const auto reserved = vm_.reserveFrameDescriptor();
   if (!reserved) throw std::invalid_argument(reserved.error().message);
   FrameDefinitionState frameState{.descriptor = *reserved, .queued = true};
   if (!frameDefinitions_.emplace(key, std::move(frameState)).second)
     throw std::invalid_argument(
         "compiled VQL lambda frame is already reserved");
+  // A lambda's frame is reached from the frame that creates it.
+  if (compilingFrameDefinition_)
+    frameCallees_[compilingFrameDefinitionName_].insert(name);
   compileFrameDefinition(definition, key);
 
   std::vector<CellRef> captureSources;
@@ -2168,9 +2360,13 @@ CellRef VQLCompiler::compileClosureLambda(const PathLambda &lambda) {
          .index  = index});
   std::size_t defaultIndex = 0;
   for (std::size_t index = 0; index < lambda.params.size(); ++index) {
-    frameInputs.push_back(
-        {.source = zigzag::vortex::ClosureInputSource::Applied,
-         .index  = index});
+    const bool variadic = hasVariadic && index + 1 == lambda.params.size();
+    const auto source =
+        variadic ? (groupedVariadic
+                        ? zigzag::vortex::ClosureInputSource::AppliedRestGroups
+                        : zigzag::vortex::ClosureInputSource::AppliedRest)
+                 : zigzag::vortex::ClosureInputSource::Applied;
+    frameInputs.push_back({.source = source, .index = index});
     if (defaultIndex < syntax.defaultParameterIndices.size() &&
         syntax.defaultParameterIndices[defaultIndex] == index) {
       frameInputs.push_back(
@@ -2180,12 +2376,24 @@ CellRef VQLCompiler::compileClosureLambda(const PathLambda &lambda) {
     }
   }
 
-  const auto closureDescriptor =
-      vm_.makeClosureDescriptor({.frameDescriptor    = *reserved,
-                                 .captureStreamCount = captureSources.size(),
-                                 .minFormalCount     = 0,
-                                 .maxFormalCount     = lambda.params.size(),
-                                 .frameInputs        = std::move(frameInputs)});
+  std::vector<std::optional<std::string>> formalNames;
+  formalNames.reserve(lambda.params.size());
+  for (const auto &parameter : lambda.params) {
+    if (const auto *name = std::get_if<std::string>(&parameter.target);
+        name && !name->empty())
+      formalNames.emplace_back(*name);
+    else
+      formalNames.emplace_back(std::nullopt);
+  }
+  const auto closureDescriptor = vm_.makeClosureDescriptor(
+      {.frameDescriptor    = *reserved,
+       .captureStreamCount = captureSources.size(),
+       .minFormalCount     = 0,
+       .maxFormalCount     = lambda.params.size(),
+       .frameInputs        = std::move(frameInputs),
+       .variadicFormalIndex =
+           hasVariadic ? std::optional{lambda.params.size() - 1} : std::nullopt,
+       .formalNames = std::move(formalNames)});
   if (!closureDescriptor)
     throw std::invalid_argument(closureDescriptor.error().message);
 

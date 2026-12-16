@@ -23,16 +23,19 @@ private:
   zigzag::CellRef cursor_;
 };
 
-// A rank view carries the first cell's number as a scalar payload and its
-// measured extents: the oracle's `mintRank` did, and `⍴A` reads its answer as
-// `scalarInt()` while the result is still a rank of one cell.
+// A rank view carries the first cell's value (data, not the cell's own number)
+// as a scalar payload and its measured extents: the oracle's `mintRank` did,
+// and `⍴A` reads its answer as `scalarInt()` while the result is still a rank
+// of one cell.
 VplView makeRankView(std::optional<zigzag::CellRef> origin,
                      const std::vector<zigzag::DirectedDim> &axes,
-                     const AxisReversed &reversed,
+                     const AxisReversed &reversed, const AxisBounds &bounds,
                      zigzag::ArenaManifold &arena) {
   VplView view{origin, axes};
   if (!origin) return view;
   view.setReversed(reversed);
+  // Before the extents: an extent counts up to the bound.
+  view.setBounds(bounds);
   if (const auto value = arena.asInt64(*origin)) {
     view.setScalarPayload(*value);
   } else if (const auto value = arena.asDouble(*origin)) {
@@ -45,6 +48,8 @@ VplView makeRankView(std::optional<zigzag::CellRef> origin,
 struct ViewFacts {
   std::vector<zigzag::DirectedDim> axes;
   AxisReversed reversed;
+  /// The bound cells themselves, read from their registers after the run.
+  AxisBounds bounds;
   bool enclosed{false};
   const std::optional<std::vector<zigzag::DirectedDim>> *dimensionValues{
       nullptr};
@@ -72,12 +77,12 @@ VplView makeView(std::optional<zigzag::CellRef> cell, const ViewFacts &facts,
       box.enclose(std::make_shared<VplView>(makeView(content, {}, core)));
     } else {
       box.enclose(std::make_shared<VplView>(
-          makeRankView(content, facts.axes, {}, arena)));
+          makeRankView(content, facts.axes, facts.reversed, {}, arena)));
     }
     return box;
   }
   if (!facts.axes.empty()) {
-    return makeRankView(cell, facts.axes, facts.reversed, arena);
+    return makeRankView(cell, facts.axes, facts.reversed, facts.bounds, arena);
   }
 
   if (const auto value = arena.asInt64(*cell)) {
@@ -172,14 +177,22 @@ Executor::run(CompilationResult compiled, std::size_t maxCycles) {
     CursorReset reset(vm_, cursor);
     const auto execution = vm_.run(cursor, maxCycles);
     if (!execution.success) {
-      const auto stage = execution.errorMessage == "Exceeded max cycles"
+      const auto stage = execution.budgetExhausted()
                              ? ExecutionError::Stage::Budget
                              : ExecutionError::Stage::Runtime;
       return std::unexpected(
           ExecutionError{stage, std::move(execution.errorMessage)});
     }
 
-    auto &arena           = core_.arena();
+    auto &arena = core_.arena();
+    // A bound register that holds no cell at run time bounds nothing.
+    const auto boundCells = [&](const AxisBounds &registers) {
+      AxisBounds cells;
+      for (const auto &stop : registers) {
+        cells.push_back(stop ? vm_.resultCell(*stop) : std::nullopt);
+      }
+      return cells;
+    };
     const auto resultCell = vm_.resultCell(compiled.resultSlots.front());
     // A cleared result register is an empty array when the program said the
     // result has axes, and a failure otherwise.
@@ -196,6 +209,7 @@ Executor::run(CompilationResult compiled, std::size_t maxCycles) {
     auto view = makeView(resultCell,
                          {.axes            = compiled.resultAxes,
                           .reversed        = compiled.resultReversed,
+                          .bounds          = boundCells(compiled.resultBounds),
                           .enclosed        = compiled.resultEnclosed,
                           .dimensionValues = &compiled.resultDimensionValues},
                          core_);
@@ -236,9 +250,10 @@ Executor::run(CompilationResult compiled, std::size_t maxCycles) {
         addDependency(updatedDependencies[*cell], *cell);
       }
       VplView assigned = makeView(cell,
-                                  {.axes            = binding.axes,
-                                   .reversed        = binding.reversed,
-                                   .enclosed        = binding.enclosed,
+                                  {.axes     = binding.axes,
+                                   .reversed = binding.reversed,
+                                   .bounds   = boundCells(binding.bounds),
+                                   .enclosed = binding.enclosed,
                                    .dimensionValues = &binding.dimensionValues},
                                   core_);
       recordUnion(assigned, bindingDependencies);
@@ -264,21 +279,14 @@ unplacedBranchTarget(const zigzag::vortex::VortexVM &vm,
   for (const auto op : chain) {
     const auto kind = vm.getOpcodeKind(op);
     if (!kind) continue;
-    // Branch and BranchFalseCell take the target second; Jump and Call first.
-    std::size_t targetInput{};
-    switch (*kind) {
-    case OpcodeKind::BranchFalseCell:
-    case OpcodeKind::Branch:
-      targetInput = 1;
-      break;
-    case OpcodeKind::Jump:
-    case OpcodeKind::Call:
-      targetInput = 0;
-      break;
-    default:
+    // Only an instruction that transfers control names a label; a Choice
+    // records a resume point the graph does not have to place.
+    const auto target = zigzag::vortex::transferTargetOperand(*kind);
+    // A reference cell names its instruction at run time, so it is no label.
+    if (!target || zigzag::vortex::controlTargetOf(*kind)->viaReference)
       continue;
-    }
-    const auto inputs = vm.core().inputsOf(op);
+    const std::size_t targetInput = *target;
+    const auto inputs             = vm.core().inputsOf(op);
     if (inputs.size() <= targetInput) continue;
     if (!placed.contains(inputs[targetInput])) {
       return "VPL graph branch " + std::to_string(op) + " targets label " +
@@ -314,8 +322,7 @@ std::optional<VplView> Executor::getVariable(std::string_view name) const {
 }
 
 zigzag::DimRef Executor::resolveDimension(std::string_view name) {
-  VPLCompiler compiler(core_, vm_);
-  return compiler.resolveDimension(name);
+  return core_.resolveDimension(name);
 }
 
 std::span<const zigzag::CellRef>

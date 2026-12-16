@@ -81,14 +81,16 @@ struct Harness {
 
     const CellRef link = op(OpcodeKind::Link);
     core.bindInput(link, subject);
-    core.bindInput(link, arena.makeScalarCell(
-                             static_cast<std::int64_t>(core.dims().role)));
+    core.bindInput(link, core.dims().role);
     core.bindInput(link, arena.makeScalarCell(std::int64_t{1}));
     core.bindInput(link, target);
 
     CellRef end = op(OpcodeKind::EndMutationGroup);
     core.bindInput(end, token);
     const CellRef finish = op(terminal);
+    // A Cut needs its barrier; 0 reaches the caller's choice point.
+    if (terminal == OpcodeKind::Cut)
+      core.bindInput(finish, arena.makeScalarCell(std::int64_t{0}));
     next(begin, link);
     if (terminal == OpcodeKind::Halt) {
       next(link, end);
@@ -350,6 +352,7 @@ TEST(VortexMutationGroupsTest, PerCallCycleLimitLeavesGroupResumable) {
   const auto limited = h.vm.run(cursor, 1);
   EXPECT_FALSE(limited.success);
   EXPECT_EQ(limited.errorMessage, "Exceeded max cycles");
+  EXPECT_EQ(limited.faultKind(), zigzag::vortex::FaultKind::Budget);
   EXPECT_EQ(h.vm.getCursorOpcode(cursor),
             h.arena.linked(entry, h.core.dims().spin, DimVector::POS));
   EXPECT_EQ(h.vm.choiceDepth(), 1U);
@@ -378,12 +381,14 @@ TEST(VortexMutationGroupsTest,
   const auto beginPause = h.vm.run(cursor, 1);
   EXPECT_FALSE(beginPause.success);
   EXPECT_EQ(beginPause.errorMessage, "Exceeded max cycles");
+  EXPECT_EQ(beginPause.faultKind(), zigzag::vortex::FaultKind::Budget);
   EXPECT_EQ(h.arena.asInt64(value), 1);
   EXPECT_EQ(h.vm.choiceDepth(), 2U);
 
   const auto mutationPause = h.vm.run(cursor, 1);
   EXPECT_FALSE(mutationPause.success);
   EXPECT_EQ(mutationPause.errorMessage, "Exceeded max cycles");
+  EXPECT_EQ(mutationPause.faultKind(), zigzag::vortex::FaultKind::Budget);
   EXPECT_EQ(h.arena.asInt64(value), 2);
   EXPECT_EQ(h.vm.choiceDepth(), 2U);
 

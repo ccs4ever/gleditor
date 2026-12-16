@@ -18,6 +18,7 @@
 #include <string>
 #include <tuple>
 
+#include "../support/scratch_dir.hpp"
 #include "common/xanadu/store.hpp"
 #include "common/xanadu/store_tables.hpp"
 #include "common/xanadu/user_permascroll.hpp"
@@ -39,7 +40,7 @@ using xanadu::Store;
 using xanadu::StoreTables;
 
 fs::path scratch(const std::string &name) {
-  const auto dir = fs::temp_directory_path() / ("xudu_tables_" + name);
+  const auto dir = test_support::scratchRoot() / ("xudu_tables_" + name);
   fs::remove_all(dir);
   fs::create_directories(dir);
   return dir;

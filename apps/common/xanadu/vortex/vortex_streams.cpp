@@ -2,9 +2,14 @@
 
 #include <algorithm>
 #include <limits>
+#include <optional>
 #include <stdexcept>
+#include <unordered_set>
 
 #include "common/xanadu/store.hpp"
+#include "common/xanadu/vortex/path_cells.hpp"
+#include "common/xanadu/zigzag/arena_savepoint.hpp"
+#include "common/xanadu/zigzag/arena_topology_copy.hpp"
 
 namespace zigzag::vortex {
 namespace {
@@ -15,26 +20,13 @@ ExecutionResult invalidStreamOperation(const std::string_view message) {
 
 } // namespace
 
-bool VortexVM::streamStateOpcode(const OpcodeKind kind) const noexcept {
-  switch (kind) {
-  case OpcodeKind::StreamClear:
-  case OpcodeKind::StreamAppend:
-  case OpcodeKind::StreamBegin:
-  case OpcodeKind::StreamReverseBegin:
-  case OpcodeKind::RankBegin:
-  case OpcodeKind::IteratorNext:
-  case OpcodeKind::PinHistorical:
-    return true;
-  default:
-    return false;
-  }
-}
-
 void VortexVM::clearTypedRegister(const CellRef slot) {
   streamSlots_.erase(slot);
   iteratorSlots_.erase(slot);
+  groupIteratorSlots_.erase(slot);
   streams_.erase(slot);
   iterators_.erase(slot);
+  groupIterators_.erase(slot);
 }
 
 void VortexVM::requireStreamCursor(const CellRef cursor) {
@@ -49,8 +41,7 @@ void VortexVM::requireStreamCursor(const CellRef cursor) {
       throw std::runtime_error(
           "stream cursor ownership cannot change while choice points remain");
     }
-    streams_.clear();
-    iterators_.clear();
+    clearStreamOwnership();
   } else if (!owner && !choiceStack_.empty()) {
     const bool scopedOwner =
         hasScopedChoices() &&
@@ -63,6 +54,17 @@ void VortexVM::requireStreamCursor(const CellRef cursor) {
     }
   }
   streamCursor_ = cursor;
+}
+
+VortexVM *VortexVM::setStreamOwner(const std::optional<CellRef> owner) {
+  if (const auto current = streamCursor_; current && current != owner) {
+    const auto pc = getCursorOpcode(*current);
+    if (pc && getOpcodeKind(*pc) != OpcodeKind::Halt)
+      throw std::runtime_error(
+          "Vortex VM supports one active stream cursor at a time");
+  }
+  streamCursor_ = owner;
+  return this;
 }
 
 std::vector<CellRef> VortexVM::resultCells(const CellRef slot) const {
@@ -79,6 +81,8 @@ std::vector<CellRef> VortexVM::resultCells(const CellRef slot) const {
 void VortexVM::forEachResultCell(
     const CellRef slot,
     gleditor::cpp26::function_ref<void(CellRef)> visitor) const {
+  if (isGroupsPort(slot))
+    throw std::runtime_error("private Groups port cannot be read as a cell");
   if (iteratorSlots_.contains(slot)) return;
   if (const auto found = streams_.find(slot); found != streams_.end()) {
     if (found->second)
@@ -100,11 +104,25 @@ ExecutionResult VortexVM::executeCellRefCopy(const OpcodeKind kind,
                                              std::vector<CellValue> &outputs) {
   const auto sourceSlots = inputsOf(opcode);
   const auto targetSlots = outputsOf(opcode);
+  const auto refuse      = [opcode](std::string message) {
+    return ExecutionResult{.success       = false,
+                                .failingClause = opcode,
+                                .errorMessage  = std::move(message)};
+  };
+  for (const CellRef target : targetSlots)
+    if (isGroupsPort(target))
+      return refuse("generic copy output cannot target a private Groups port");
   struct SourceSnapshot {
-    enum class Kind { Scalar, Stream, Iterator } kind{Kind::Scalar};
+    enum class Kind {
+      Scalar,
+      Stream,
+      Iterator,
+      GroupIterator
+    } kind{Kind::Scalar};
     std::optional<CellRef> scalar;
     std::shared_ptr<std::vector<CellRef>> stream;
     std::shared_ptr<IteratorState> iterator;
+    std::shared_ptr<GroupIteratorState> groupIterator;
   };
   std::vector<SourceSnapshot> sources;
   if (kind == OpcodeKind::CopyCellRefs) {
@@ -112,7 +130,15 @@ ExecutionResult VortexVM::executeCellRefCopy(const OpcodeKind kind,
     for (std::size_t index = 0; index < targetSlots.size(); ++index) {
       const CellRef source =
           index < sourceSlots.size() ? sourceSlots[index] : noCell;
-      if (streamSlots_.contains(source)) {
+      if (isGroupsPort(source))
+        return refuse("generic copy cannot read a private Groups port");
+      if (groupIteratorSlots_.contains(source)) {
+        const auto found = groupIterators_.find(source);
+        sources.push_back({.kind          = SourceSnapshot::Kind::GroupIterator,
+                           .groupIterator = found != groupIterators_.end()
+                                                ? found->second
+                                                : nullptr});
+      } else if (streamSlots_.contains(source)) {
         const auto found = streams_.find(source);
         sources.push_back(
             {.kind   = SourceSnapshot::Kind::Stream,
@@ -128,6 +154,10 @@ ExecutionResult VortexVM::executeCellRefCopy(const OpcodeKind kind,
         sources.push_back({.scalar = resultCell(source)});
       }
     }
+  } else {
+    for (const CellRef source : sourceSlots)
+      if (isGroupsPort(source))
+        return refuse("generic clear cannot read a private Groups port");
   }
   outputs.reserve(targetSlots.size());
   for (std::size_t index = 0; index < targetSlots.size(); ++index) {
@@ -137,6 +167,8 @@ ExecutionResult VortexVM::executeCellRefCopy(const OpcodeKind kind,
       if (streamSlots_.contains(target))
         streams_[target] = std::make_shared<std::vector<CellRef>>();
       if (iteratorSlots_.contains(target)) iterators_.erase(target);
+      if (groupIteratorSlots_.contains(target)) groupIterators_.erase(target);
+      groupIteratorSlots_.erase(target);
       outputs.emplace_back(static_cast<std::int64_t>(noCell));
       continue;
     }
@@ -145,26 +177,91 @@ ExecutionResult VortexVM::executeCellRefCopy(const OpcodeKind kind,
     if (source.kind == SourceSnapshot::Kind::Stream) {
       streamSlots_.insert(target);
       iteratorSlots_.erase(target);
+      groupIteratorSlots_.erase(target);
+      groupIterators_.erase(target);
       cellReferences_.erase(target);
       streams_.insert_or_assign(target, source.stream);
       iterators_.erase(target);
       outputs.emplace_back(static_cast<std::int64_t>(noCell));
+    } else if (source.kind == SourceSnapshot::Kind::GroupIterator) {
+      iteratorSlots_.insert(target);
+      groupIteratorSlots_.insert(target);
+      groupIterators_.erase(target);
+      if (source.groupIterator)
+        groupIterators_.insert_or_assign(target, source.groupIterator);
+      cellReferences_.erase(target);
+      streamSlots_.erase(target);
+      streams_.erase(target);
+      iterators_.erase(target);
+      outputs.emplace_back(static_cast<std::int64_t>(noCell));
     } else if (source.kind == SourceSnapshot::Kind::Iterator) {
       iteratorSlots_.insert(target);
-      streamSlots_.erase(target);
+      groupIteratorSlots_.erase(target);
+      groupIterators_.erase(target);
       cellReferences_.erase(target);
       if (source.iterator)
         iterators_.insert_or_assign(target, source.iterator);
       else
         iterators_.erase(target);
+      streamSlots_.erase(target);
       streams_.erase(target);
       outputs.emplace_back(static_cast<std::int64_t>(noCell));
     } else {
       clearTypedRegister(target);
+      // A source slot that names no cell copies as absent, a value, so the
+      // copy keeps what the source said instead of a number standing for it.
       outputs.emplace_back(
-          static_cast<std::int64_t>(source.scalar.value_or(noCell)));
+          source.scalar ? CellValue{static_cast<std::int64_t>(*source.scalar)}
+                        : absentAnswer());
     }
   }
+  return {};
+}
+
+ExecutionResult VortexVM::projectStream(const CellRef in,
+                                        const EdgeSelection &selection,
+                                        const CellRef slot,
+                                        const std::string_view name) {
+  std::vector<CellRef> subjects;
+  if (iteratorSlots_.contains(in)) {
+    return invalidStreamOperation(
+        "an iterator register cannot be projected as a stream");
+  }
+  if (const auto found = streams_.find(in); found != streams_.end()) {
+    if (found->second)
+      subjects.insert(subjects.end(), found->second->begin(),
+                      found->second->end());
+  } else if (streamSlots_.contains(in)) {
+    // empty stream
+  } else if (const auto cell = resultCell(in)) {
+    subjects.push_back(*cell);
+  }
+
+  // One cycle for each cell the copy will mint, asked as the walk finds it so
+  // that a run out of cycles stops before the first copy is made: the cost of
+  // a copy is the size of what it copies, and a single cycle for the step hid
+  // that.
+  bool spent        = false;
+  const auto charge = [&] {
+    if (chargeCycle()) return true;
+    spent = true;
+    return false;
+  };
+  auto copied =
+      copyTopology(core_.arena(), subjects, selection, core_.dims().clone,
+                   core_.dims().runtimeObjectClaim, charge);
+  if (!copied) {
+    if (spent)
+      return ExecutionResult::budgetFailure(std::string{maxCyclesMessage},
+                                            BudgetDimension::Cycles);
+    return invalidStreamOperation(std::string{name} +
+                                  " refused: " + toString(copied.error()));
+  }
+  streamSlots_.insert(slot);
+  iteratorSlots_.erase(slot);
+  cellReferences_.erase(slot);
+  iterators_.erase(slot);
+  streams_[slot] = std::make_shared<std::vector<CellRef>>(std::move(*copied));
   return {};
 }
 
@@ -176,7 +273,8 @@ VortexVM::executeStreamOpcode(const OpcodeKind kind, const CellRef opcode,
     return invalidStreamOperation(
         "stream and iterator opcodes require a VM cursor");
   }
-  requireStreamCursor(*cursor);
+  if (kind != OpcodeKind::GroupBegin && kind != OpcodeKind::GroupNext)
+    requireStreamCursor(*cursor);
   const auto inputs = inputsOf(opcode);
   const auto slots  = outputsOf(opcode);
   if (slots.empty())
@@ -185,7 +283,7 @@ VortexVM::executeStreamOpcode(const OpcodeKind kind, const CellRef opcode,
 
   switch (kind) {
   case OpcodeKind::StreamClear: {
-    if (!inputs.empty() || slots.size() != 1)
+    if (!acceptsOperands(OpcodeKind::StreamClear, inputs.size(), slots.size()))
       return invalidStreamOperation("StreamClear expects one output register");
     const CellRef slot = slots.front();
     streamSlots_.insert(slot);
@@ -196,7 +294,7 @@ VortexVM::executeStreamOpcode(const OpcodeKind kind, const CellRef opcode,
     break;
   }
   case OpcodeKind::StreamAppend: {
-    if (slots.size() != 1)
+    if (!acceptsOutputs(OpcodeKind::StreamAppend, slots.size()))
       return invalidStreamOperation("StreamAppend expects one output register");
     const CellRef target = slots.front();
     struct InputSnapshot {
@@ -268,7 +366,7 @@ VortexVM::executeStreamOpcode(const OpcodeKind kind, const CellRef opcode,
   }
   case OpcodeKind::StreamBegin:
   case OpcodeKind::StreamReverseBegin: {
-    if (slots.size() != 1)
+    if (!acceptsOutputs(kind, slots.size()))
       return invalidStreamOperation(
           "StreamBegin expects one iterator register");
     std::vector<std::shared_ptr<const std::vector<CellRef>>> chunks;
@@ -276,6 +374,9 @@ VortexVM::executeStreamOpcode(const OpcodeKind kind, const CellRef opcode,
       if (iteratorSlots_.contains(input))
         return invalidStreamOperation(
             "StreamBegin cannot snapshot an iterator register");
+      // Each input can create a chunk even when it carries no stream members.
+      // Finish this charged preparation before replacing the target iterator.
+      core_.arena().consumeWork();
       const auto found = streams_.find(input);
       if (found != streams_.end()) {
         if (found->second) chunks.push_back(found->second);
@@ -299,27 +400,24 @@ VortexVM::executeStreamOpcode(const OpcodeKind kind, const CellRef opcode,
     break;
   }
   case OpcodeKind::RankBegin: {
-    if (inputs.size() != 3 || slots.size() != 1)
+    if (!acceptsOperands(OpcodeKind::RankBegin, inputs.size(), slots.size()))
       return invalidStreamOperation(
           "RankBegin expects anchor, dimension, direction, and one iterator");
-    const auto anchor   = resultCell(inputs[0]);
-    const auto dimValue = inputValue(inputs[1]);
-    const auto dirValue = inputValue(inputs[2]);
-    if (!std::holds_alternative<std::int64_t>(dimValue) ||
-        !std::holds_alternative<std::int64_t>(dirValue))
+    const auto anchor    = resultCell(inputs[0]);
+    const auto dimension = dimensionOperand(OpcodeKind::RankBegin, inputs);
+    const auto dirValue  = inputValue(inputs[2]);
+    if (!dimension)
       return invalidStreamOperation(
-          "RankBegin dimension and direction must be integers");
-    const auto rawDimension = std::get<std::int64_t>(dimValue);
+          "RankBegin dimension must be a dimension cell");
+    if (!std::holds_alternative<std::int64_t>(dirValue))
+      return invalidStreamOperation("RankBegin direction must be an integer");
     const auto rawDirection = std::get<std::int64_t>(dirValue);
-    if (rawDimension < 0 ||
-        static_cast<std::uint64_t>(rawDimension) >
-            std::numeric_limits<DimRef>::max() ||
-        (rawDirection != -1 && rawDirection != 1))
-      return invalidStreamOperation("RankBegin has an invalid dimension");
+    if (rawDirection != -1 && rawDirection != 1)
+      return invalidStreamOperation("RankBegin has an invalid direction");
     RankIteratorState state{
         .current   = anchor,
         .start     = anchor,
-        .dimension = static_cast<DimRef>(rawDimension),
+        .dimension = *dimension,
         .direction = rawDirection < 0 ? DimVector::NEG : DimVector::POS,
         .done      = !anchor,
     };
@@ -337,7 +435,7 @@ VortexVM::executeStreamOpcode(const OpcodeKind kind, const CellRef opcode,
     break;
   }
   case OpcodeKind::IteratorNext: {
-    if (inputs.size() != 1 || slots.size() != 2)
+    if (!acceptsOperands(OpcodeKind::IteratorNext, inputs.size(), slots.size()))
       return invalidStreamOperation(
           "IteratorNext expects one iterator and item/presence outputs");
     const CellRef source = inputs.front();
@@ -410,8 +508,177 @@ VortexVM::executeStreamOpcode(const OpcodeKind kind, const CellRef opcode,
     iterators_.erase(presentSlot);
     break;
   }
+  case OpcodeKind::GroupBegin: {
+    if (!acceptsOperands(OpcodeKind::GroupBegin, inputs.size(), slots.size()))
+      return invalidStreamOperation(
+          "GroupBegin expects one Groups port and one iterator output");
+    const CellRef source = inputs.front();
+    const CellRef target = slots.front();
+    if (target == source || isGroupsPort(target) ||
+        !core_.arena().contains(target) || getOpcodeKind(target))
+      return invalidStreamOperation(
+          "GroupBegin output must be a distinct public iterator slot");
+    const auto ownerFound = groupOwners_.find(source);
+    if (ownerFound == groupOwners_.end())
+      return invalidStreamOperation("GroupBegin input is not a Groups port");
+    const auto owner  = ownerFound->second.lock();
+    const auto frames = activationFrames_.find(*cursor);
+    if (!owner || frames == activationFrames_.end() || frames->second.empty() ||
+        frames->second.back() != owner)
+      return invalidStreamOperation(
+          "GroupBegin requires the Groups port of the top activation");
+    const auto payload = owner->groupsByBacking.find(source);
+    if (payload == owner->groupsByBacking.end() || !payload->second)
+      return invalidStreamOperation("GroupBegin Groups payload is unavailable");
+    try {
+      requireStreamCursor(*cursor);
+    } catch (const std::exception &error) {
+      return invalidStreamOperation(error.what()).causedBy(error);
+    }
+    auto state = std::make_shared<GroupIteratorState>(
+        owner, payload->second, owner->activationId, *cursor, source);
+    // The call touches one slot in seven tables. Journalling those keys costs
+    // what the call changes; the whole-table copies it replaces cost the size
+    // of every binding the VM holds.
+    SetUndo groupIteratorSlots(groupIteratorSlots_, frameProbe_);
+    SetUndo iteratorSlots(iteratorSlots_, frameProbe_);
+    MapUndo<GroupIteratorMap> groupIterators(groupIterators_, frameProbe_);
+    MapUndo<IteratorMap> iterators(iterators_, frameProbe_);
+    SetUndo streamSlots(streamSlots_, frameProbe_);
+    MapUndo<StreamMap> streams(streams_, frameProbe_);
+    MapUndo<CellReferenceMap> references(cellReferences_, frameProbe_);
+    try {
+      groupIteratorSlots.insert(target);
+      iteratorSlots.insert(target);
+      groupIterators.set(target, std::move(state));
+      iterators.erase(target);
+      streamSlots.erase(target);
+      streams.erase(target);
+      references.erase(target);
+    } catch (...) {
+      groupIteratorSlots.rollback();
+      iteratorSlots.rollback();
+      groupIterators.rollback();
+      iterators.rollback();
+      streamSlots.rollback();
+      streams.rollback();
+      references.rollback();
+      throw;
+    }
+    break;
+  }
+  case OpcodeKind::GroupNext: {
+    if (!acceptsOperands(OpcodeKind::GroupNext, inputs.size(), slots.size()))
+      return invalidStreamOperation(
+          "GroupNext expects one group iterator and stream/presence outputs");
+    const CellRef source         = inputs.front();
+    const CellRef streamOutput   = slots[0];
+    const CellRef presenceOutput = slots[1];
+    if (!groupIteratorSlots_.contains(source))
+      return invalidStreamOperation("GroupNext input is not a group iterator");
+    if (source == streamOutput || source == presenceOutput ||
+        streamOutput == presenceOutput || groupOwners_.contains(streamOutput) ||
+        groupOwners_.contains(presenceOutput))
+      return invalidStreamOperation(
+          "GroupNext requires distinct public output slots");
+    const auto iteratorFound = groupIterators_.find(source);
+    if (iteratorFound == groupIterators_.end() || !iteratorFound->second)
+      return invalidStreamOperation("GroupNext iterator is unavailable");
+    const auto &current = *iteratorFound->second;
+    const auto owner    = current.owner.lock();
+    const auto payload  = current.payload.lock();
+    const auto frames   = activationFrames_.find(*cursor);
+    if (!owner || !payload || current.cursor != *cursor ||
+        current.activationId != owner->activationId ||
+        frames == activationFrames_.end() || frames->second.empty() ||
+        frames->second.back() != owner)
+      return invalidStreamOperation(
+          "GroupNext iterator does not belong to the top activation");
+    const auto backing = owner->groupsByBacking.find(current.backingSlot);
+    if (backing == owner->groupsByBacking.end() || backing->second != payload)
+      return invalidStreamOperation("GroupNext Groups payload is unavailable");
+
+    auto nextState     = std::make_shared<GroupIteratorState>(current);
+    const bool present = nextState->index < payload->groups.size();
+    std::vector<CellRef> selected;
+    if (present) {
+      const auto &group = payload->groups[nextState->index];
+      for (const CellRef cell : group) {
+        core_.arena().consumeWork();
+        if (!core_.arena().contains(cell))
+          return invalidStreamOperation(
+              "GroupNext group contains a missing cell");
+      }
+      selected.reserve(group.size());
+      selected.insert(selected.end(), group.begin(), group.end());
+      ++nextState->index;
+    }
+    core_.arena().consumeWork();
+    if (!core_.arena().contains(streamOutput) ||
+        !core_.arena().contains(presenceOutput) ||
+        getOpcodeKind(streamOutput) || getOpcodeKind(presenceOutput))
+      return invalidStreamOperation("GroupNext output slot is invalid");
+
+    // requireStreamCursor wipes four tables when another, finished cursor owns
+    // the streams. The code this replaced took its table copies first and put
+    // them back at the end, so a handover left those tables as they were on
+    // success and wiped them on failure. Keep exactly that, copying only in the
+    // handover case, which is the one cost that does grow with the tables.
+    std::optional<StreamOwnership> handover;
+    if (streamCursor_ && *streamCursor_ != *cursor)
+      handover = copyStreamOwnership();
+    try {
+      requireStreamCursor(*cursor);
+    } catch (const std::exception &error) {
+      return invalidStreamOperation(error.what()).causedBy(error);
+    }
+    if (handover) swapStreamOwnership(*handover);
+    MapUndo<StreamMap> streams(streams_, frameProbe_);
+    MapUndo<CellReferenceMap> references(cellReferences_, frameProbe_);
+    MapUndo<GroupIteratorMap> groupIterators(groupIterators_, frameProbe_);
+    SetUndo iteratorSlots(iteratorSlots_, frameProbe_);
+    SetUndo groupIteratorSlots(groupIteratorSlots_, frameProbe_);
+    SetUndo streamSlots(streamSlots_, frameProbe_);
+    MapUndo<IteratorMap> ordinaryIterators(iterators_, frameProbe_);
+    zigzag::ArenaSavepoint savepoint(core_.arena());
+    try {
+      groupIterators.set(source, std::move(nextState));
+      streams.set(streamOutput,
+                  std::make_shared<std::vector<CellRef>>(std::move(selected)));
+      references.erase(streamOutput);
+      iteratorSlots.erase(streamOutput);
+      groupIteratorSlots.erase(streamOutput);
+      ordinaryIterators.erase(streamOutput);
+      streamSlots.insert(streamOutput);
+      references.erase(presenceOutput);
+      streams.erase(presenceOutput);
+      iteratorSlots.erase(presenceOutput);
+      groupIteratorSlots.erase(presenceOutput);
+      ordinaryIterators.erase(presenceOutput);
+      streamSlots.erase(presenceOutput);
+      core_.writeValue(presenceOutput, 0, std::nullopt, CellValue{present});
+    } catch (...) {
+      streams.rollback();
+      references.rollback();
+      groupIterators.rollback();
+      iteratorSlots.rollback();
+      groupIteratorSlots.rollback();
+      streamSlots.rollback();
+      ordinaryIterators.rollback();
+      if (handover) {
+        streams_.clear();
+        iterators_.clear();
+        groupIterators_.clear();
+        groupIteratorSlots_.clear();
+      }
+      throw;
+    }
+    savepoint.commit();
+    break;
+  }
   case OpcodeKind::PinHistorical: {
-    if (inputs.size() < 2 || slots.size() != 1) {
+    if (!acceptsOperands(OpcodeKind::PinHistorical, inputs.size(),
+                         slots.size())) {
       return invalidStreamOperation(
           "PinHistorical expects an input stream, a fold constant, and one "
           "output register");
@@ -499,6 +766,115 @@ VortexVM::executeStreamOpcode(const OpcodeKind kind, const CellRef opcode,
     streams_[target] = std::move(values);
     break;
   }
+  case OpcodeKind::ProjectTopology: {
+    // Inputs: the subject stream, the wildcard flag, the count of added edges,
+    // then (dimension, sign) pairs -- the added edges, then the removed ones
+    // to the end. The compiler folded the shape's rules, so none is read here.
+    const std::size_t headerInputs =
+        opcodeInfo(OpcodeKind::ProjectTopology).in.fixed;
+    if (inputs.size() < headerInputs ||
+        !acceptsOutputs(OpcodeKind::ProjectTopology, slots.size())) {
+      return invalidStreamOperation(
+          "ProjectTopology expects a subject stream, a wildcard flag, an "
+          "added-edge count, edge pairs and one output register");
+    }
+    const auto integerAt =
+        [&](const std::size_t at) -> std::optional<std::int64_t> {
+      const auto value = inputValue(inputs[at]);
+      if (const auto *held = std::get_if<std::int64_t>(&value)) return *held;
+      return std::nullopt;
+    };
+    const auto wildcard = integerAt(1);
+    const auto added    = integerAt(2);
+    const auto pairs    = inputs.size() - headerInputs;
+    if (!wildcard || !added || *added < 0 || pairs % 2 != 0 ||
+        static_cast<std::uint64_t>(*added) > pairs / 2) {
+      return invalidStreamOperation(
+          "ProjectTopology edge operands are malformed");
+    }
+    EdgeSelection selection{.everything = *wildcard != 0};
+    for (std::size_t pair = 0; pair < pairs / 2; ++pair) {
+      const auto dim =
+          groupDimensionOperand(OpcodeKind::ProjectTopology, inputs, pair);
+      const auto sign = integerAt(headerInputs + 2 * pair + 1);
+      if (!dim || !sign) {
+        return invalidStreamOperation(
+            "ProjectTopology edge operand does not name a dimension");
+      }
+      const DirectedDim edge{*dim, fromSign(*sign)};
+      (static_cast<std::int64_t>(pair) < *added ? selection.add
+                                                : selection.remove)
+          .push_back(edge);
+    }
+
+    return projectStream(inputs.front(), selection, slots.front(),
+                         "ProjectTopology");
+  }
+  case OpcodeKind::ApplyPath: {
+    // Inputs: the subjects, the path handle, the step ceiling. This is a
+    // stream opcode and not a Vortex loop for the reason walkPath is C++: it
+    // is the body of a query step run once per candidate cell, and it needs the
+    // arena's linked read, its work budget and its proxy minting.
+    if (!acceptsOperands(OpcodeKind::ApplyPath, inputs.size(), slots.size()))
+      return invalidStreamOperation(
+          "ApplyPath expects subjects, a path handle, a step ceiling and one "
+          "output register");
+    const auto integerAt =
+        [&](const std::size_t at) -> std::optional<std::int64_t> {
+      const auto value = inputValue(inputs[at]);
+      if (const auto *held = std::get_if<std::int64_t>(&value)) return *held;
+      return std::nullopt;
+    };
+    const auto handle  = handleCellOf(OpcodeKind::ApplyPath, inputs);
+    const auto ceiling = integerAt(2);
+    if (!handle)
+      return invalidStreamOperation(
+          "VQL a handle operand that is not a path handle: it names no cell of "
+          "this arena (ApplyPath takes the path's own cell)");
+    if (!ceiling || *ceiling < 0)
+      return invalidStreamOperation(
+          "ApplyPath's step ceiling must be a non-negative Int64");
+    const auto dims = zigzag::vortex::findPathDimensions(core_);
+    if (!dims)
+      return invalidStreamOperation(
+          "VQL a path handle was applied but no path was ever made here");
+
+    std::vector<CellRef> subjects;
+    const CellRef in = inputs.front();
+    if (iteratorSlots_.contains(in))
+      return invalidStreamOperation(
+          "an iterator register cannot be the subject of a path");
+    if (const auto found = streams_.find(in); found != streams_.end()) {
+      if (found->second)
+        subjects.insert(subjects.end(), found->second->begin(),
+                        found->second->end());
+    } else if (streamSlots_.contains(in)) {
+      // empty stream
+    } else if (const auto cell = resultCell(in)) {
+      subjects.push_back(*cell);
+    }
+
+    std::vector<CellRef> reached;
+    for (const CellRef subject : subjects) {
+      const auto walk = zigzag::vortex::walkPath(
+          core_, *dims, subject, *handle,
+          {.maxSteps = static_cast<std::size_t>(*ceiling)});
+      if (!walk) return invalidStreamOperation(walk.error().message);
+      reached.insert(reached.end(), walk->cells.begin(), walk->cells.end());
+    }
+    const CellRef target = slots.front();
+    streamSlots_.insert(target);
+    iteratorSlots_.erase(target);
+    cellReferences_.erase(target);
+    iterators_.erase(target);
+    streams_[target] =
+        std::make_shared<std::vector<CellRef>>(std::move(reached));
+    break;
+  }
+  case OpcodeKind::ApplyShape:
+    return executeApplyShape(opcode, inputs, slots);
+  case OpcodeKind::ShapeProject:
+    return executeShapeProject(opcode, inputs, slots);
   default:
     return invalidStreamOperation("invalid stream opcode dispatch");
   }

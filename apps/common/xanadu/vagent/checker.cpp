@@ -2041,12 +2041,11 @@ bool Checker::staticClosed(const Expr &expression, Environment &env,
   case ExprKind::Call: {
     // §5.5's stage-0 call surface: a pure, non-effect member `def` of
     // the enclosing *agent* is callable — the member pre-pass mints
-    // its module symbol before any body emits, and the deferred eval
-    // runs after the member walk, so the RunCall's `sym +d.values →
-    // head` hop resolves in the compile arena whatever the member
-    // order. `run`, host/effect calls, builtins, qualified capcalls
-    // and calls under a non-agent owner stay refused — stage-0 has no
-    // host channel and no runtime owner.
+    // its head before any body emits, and the deferred eval runs after
+    // the member walk, so the RunCall's head carries its body in the
+    // compile arena whatever the member order. `run`, host/effect calls,
+    // builtins, qualified capcalls and calls under a non-agent owner stay
+    // refused — stage-0 has no host channel and no runtime owner.
     const auto *callee = expression.children.empty()
                              ? nullptr
                              : expression.children.front().get();
@@ -3774,23 +3773,6 @@ std::expected<void, std::vector<Diagnostic>> Checker::run() try {
             "module loading is not available for import '" + imported.path +
                 "'",
             imported.loc);
-  }
-  // §6.7: `src:`, `reify:` and `patch:` are minted-label prefixes, so a
-  // module path heading into any of them could reroute a first-`:`
-  // qualified lookup onto the module arm — user labels stay opaque.
-  if (program_.module) {
-    const auto &path = *program_.module;
-    const auto colon = path.find(':');
-    const auto head  = std::string_view{path}.substr(
-        0, colon == std::string::npos ? path.size() : colon);
-    require(head != "src" && head != "reify" && head != "patch",
-            DiagnosticCode::InvalidIdentifier,
-            "module path begins with the reserved label prefix '" +
-                std::string(head) + ":'",
-            program_.imports.empty() ? (program_.declarations.empty()
-                                            ? SourceLocation{}
-                                            : program_.declarations.front().loc)
-                                     : program_.imports.front().loc);
   }
   // Every builtin type name except `Result`, which a user `record Result`
   // may deliberately shadow (validateType's builtinResult carve-out).

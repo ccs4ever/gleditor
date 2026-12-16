@@ -7,6 +7,7 @@
 // records, +d.recipe member taxonomy and the cap$N clone-rank slots.
 #include <cstdint>
 #include <optional>
+#include <ranges>
 #include <set>
 #include <string>
 #include <string_view>
@@ -85,18 +86,26 @@ struct FragmentHarness {
     return arena.asBool(statement.produced).value_or(false);
   }
 
-  // A descriptor's +d.vars record whose content is `key` verbatim —
-  // the same walk the sibling's descriptorField performs.
-  std::optional<CellRef> fieldRecord(CellRef descriptor, std::string_view key) {
-    for (const auto record :
-         zigzag::rankAfter(arena, descriptor, core.dims().vars))
-      if (arena.textOf(record) == key) return record;
-    return std::nullopt;
+  // A descriptor/image field record along its own dimension — the
+  // dimension is the field's identity, no key text is read.
+  std::optional<CellRef> fieldRecord(CellRef owner, DimRef fieldDim) {
+    return arena.linked(owner, fieldDim, Posward);
   }
-  std::optional<CellRef> fieldValue(CellRef descriptor, std::string_view key) {
-    const auto record = fieldRecord(descriptor, key);
+  std::optional<CellRef> fieldValue(CellRef owner, DimRef fieldDim) {
+    const auto record = fieldRecord(owner, fieldDim);
     return record ? arena.linked(*record, core.dims().values, Posward)
                   : std::nullopt;
+  }
+  // A parameter-type record is found by its +d.name on the
+  // d.fragment-param rank.
+  std::optional<CellRef> paramValue(CellRef descriptor, std::string_view name) {
+    for (const auto record :
+         zigzag::rankAfter(arena, descriptor, fragmentRecordDims(core).param)) {
+      const auto label = arena.linked(record, core.dims().name, Posward);
+      if (label && arena.textOf(*label) == name)
+        return arena.linked(record, core.dims().values, Posward);
+    }
+    return std::nullopt;
   }
 
   // `host +firstDim → c1 +d.step → c2 …` — the chain shape +d.refs,
@@ -221,8 +230,8 @@ agent MetaUser {
   EXPECT_EQ(statement->resultType, (Type{"Code", {Type{"Int", {}}}}));
   h.run(*statement);
   EXPECT_TRUE(h.produced(*statement));
-  // The produced value is a ref-box whose int64 names a live head.
-  const auto referent = h.arena.asInt64(statement->result);
+  // The produced value is a reference cell naming a live head.
+  const auto referent = h.arena.handleTarget(statement->result);
   ASSERT_TRUE(referent);
   const auto fdims   = mintFragmentDims(h.core);
   const CellRef head = static_cast<CellRef>(*referent);
@@ -252,7 +261,7 @@ agent MetaUser {
   h.run(*statement);
   EXPECT_TRUE(h.produced(*statement));
 
-  const auto referent = h.arena.asInt64(statement->result);
+  const auto referent = h.arena.handleTarget(statement->result);
   ASSERT_TRUE(referent);
   const CellRef head = static_cast<CellRef>(*referent);
   ASSERT_TRUE(h.arena.contains(head));
@@ -269,24 +278,26 @@ agent MetaUser {
   const auto descriptor = h.arena.linked(head, dims.values, Posward);
   ASSERT_TRUE(descriptor);
   // result record + its +d.name result-type channel.
-  const auto resultRecord = h.fieldRecord(*descriptor, "result");
+  const auto resultRecord = h.fieldRecord(*descriptor, dims.fragmentResult);
   ASSERT_TRUE(resultRecord);
   EXPECT_TRUE(h.arena.linked(*resultRecord, dims.values, Posward).has_value());
   const auto resultType = h.arena.linked(*resultRecord, dims.name, Posward);
   ASSERT_TRUE(resultType);
   EXPECT_EQ(h.arena.textOf(*resultType), "Int");
-  EXPECT_TRUE(h.fieldValue(*descriptor, "produced").has_value());
-  const auto pure = h.fieldValue(*descriptor, "pure");
+  EXPECT_TRUE(h.fieldValue(*descriptor, dims.fragmentProduced).has_value());
+  const auto pure = h.fieldValue(*descriptor, fragmentRecordDims(h.core).pure);
   ASSERT_TRUE(pure);
   EXPECT_EQ(h.arena.asBool(*pure).value_or(false), true);
-  const auto closed = h.fieldValue(*descriptor, "closed");
+  const auto closed =
+      h.fieldValue(*descriptor, fragmentRecordDims(h.core).closed);
   ASSERT_TRUE(closed);
   EXPECT_EQ(h.arena.asBool(*closed).value_or(false), true);
-  const auto arity = h.fieldValue(*descriptor, "arity");
+  const auto arity =
+      h.fieldValue(*descriptor, fragmentRecordDims(h.core).arity);
   ASSERT_TRUE(arity);
   EXPECT_EQ(h.arena.asInt64(*arity).value_or(-1), 1);
-  // The per-parameter +d.vars field: name → type name.
-  const auto paramField = h.fieldValue(*descriptor, "w");
+  // The per-parameter d.fragment-param record: +d.name → type name.
+  const auto paramField = h.paramValue(*descriptor, "w");
   ASSERT_TRUE(paramField);
   EXPECT_EQ(h.arena.textOf(*paramField), "Int");
 
@@ -301,6 +312,10 @@ agent MetaUser {
   ASSERT_TRUE(paramType);
   EXPECT_EQ(h.arena.textOf(*paramType), "Int");
   EXPECT_FALSE(h.arena.linked(*param, dims.step, Posward).has_value());
+  // The fields are dimensions, not keyed records on the variable rank.
+  EXPECT_EQ(
+      std::ranges::distance(zigzag::rankAfter(h.arena, *descriptor, dims.vars)),
+      0);
 }
 
 TEST(VagentFragmentTest, UnlabelledHeadCarriesTheSrcPositionLabel) {
@@ -322,7 +337,7 @@ agent MetaUser {
   ASSERT_TRUE(statement) << formatDiagnostic(statement.error());
   h.run(*statement);
   EXPECT_TRUE(h.produced(*statement));
-  const auto referent = h.arena.asInt64(statement->result);
+  const auto referent = h.arena.handleTarget(statement->result);
   ASSERT_TRUE(referent);
   const CellRef head = static_cast<CellRef>(*referent);
   const auto label   = h.arena.linked(head, h.core.dims().name, Posward);
@@ -383,7 +398,6 @@ agent MetaUser {
   // an entry-op operand slot, so nothing holds an Int64(entryOp)
   // referent for a "call" record to rebind.
   std::set<std::pair<std::string, std::string>> nameRecords;
-  std::size_t refRecords = 0;
   for (const auto record : h.chain(outerHead, fdims.refs)) {
     const auto marked = h.arena.linked(record, fdims.ref, Posward);
     EXPECT_TRUE(marked.has_value());
@@ -394,17 +408,11 @@ agent MetaUser {
         role = h.arena.textOf(*roleCell);
       nameRecords.emplace(h.arena.textOf(*name), role);
     } else {
-      ++refRecords;
-      // A REF-record's marked cell carries the relocation marker.
-      const auto marker =
-          h.arena.linked(*marked, fdims.meshRelocation, Posward);
-      ASSERT_TRUE(marker);
-      EXPECT_EQ(h.arena.textOf(*marker), "cell");
+      ADD_FAILURE() << "the inventory holds name-records only";
     }
   }
   EXPECT_TRUE(nameRecords.contains({"inner", "run"}));
   EXPECT_FALSE(nameRecords.contains({"inner", "call"}));
-  EXPECT_GT(refRecords, 0U);
 
   // +d.recipe: literal members, name-keyed dim anchors and
   // +d.refFor ref-capture members — the taxonomy reify classifies on.
@@ -418,7 +426,10 @@ agent MetaUser {
       dimAnchor = true;
       continue;
     }
-    EXPECT_TRUE(h.arena.asInt64(member).has_value());
+    // A member naming a cell is a reference cell; a tuple's direction is a
+    // number.
+    EXPECT_TRUE(h.arena.handleTarget(member).has_value() ||
+                h.arena.asInt64(member).has_value());
     data = true;
   }
   EXPECT_TRUE(data);
@@ -460,7 +471,7 @@ agent MetaUser {
   bool cloneSlot = false;
   for (const auto slot :
        zigzag::rankAfter(h.arena, countCell, h.core.dims().clone)) {
-    if (h.arena.asInt64(slot) == static_cast<std::int64_t>(countCell))
+    if (zigzag::vortex::slotTarget(h.arena, slot) == countCell)
       cloneSlot = true;
   }
   EXPECT_TRUE(cloneSlot);
@@ -479,7 +490,7 @@ agent MetaUser {
     if (!slot) continue;
     const auto marked = h.arena.linked(member, dims.values, Posward);
     if (marked && *marked == *slot &&
-        h.arena.asInt64(*slot) == static_cast<std::int64_t>(countCell))
+        zigzag::vortex::slotTarget(h.arena, *slot) == countCell)
       captureMember = true;
   }
   EXPECT_TRUE(captureMember);
@@ -496,11 +507,75 @@ agent MetaUser {
   std::size_t cloneSlots = 0;
   for (const auto slot :
        zigzag::rankAfter(h.arena, countCell, h.core.dims().clone))
-    if (h.arena.asInt64(slot) == static_cast<std::int64_t>(countCell))
-      ++cloneSlots;
+    if (zigzag::vortex::slotTarget(h.arena, slot) == countCell) ++cloneSlots;
   EXPECT_EQ(cloneSlots, 2U)
       << "the copy's slot twin must re-append onto the same binding's "
          "+d.clone tail";
+}
+
+// An operand slot is a reference cell that promote relocates by what it names,
+// so no refs record or relocation marker stands for one: the marked inventory
+// holds only the Int64 cells that still carry a position, and the P16 re-kind
+// and restore need no guard to leave a live wing alone.
+TEST(VagentFragmentTest, OperandSlotsTakeNoRefsRecordAndNoRelocationMarker) {
+  FragmentHarness h;
+  auto artifacts = h.pipeline(R"(
+import std:meta
+agent MetaUser {
+  var count: Int := 5
+  def probe(): Int { run(code"count + 1") }
+}
+)");
+  ASSERT_TRUE(artifacts) << describe(artifacts.error());
+  const auto *body = FragmentHarness::firstMethodBody(artifacts->program);
+  ASSERT_NE(body, nullptr);
+  const auto *capture = h.capture(*artifacts, "count");
+  ASSERT_NE(capture, nullptr);
+  const CellRef countCell = h.arena.makeScalarCell(std::int64_t{5});
+  const CompilerBindings bindings{
+      {capture->alias, {countCell, Type{"Int", {}}, /*stateSide=*/true}}};
+  auto context = h.contextOf(*artifacts, bindings);
+  auto statement =
+      h.compiler.compileStatement(*body, bindings, ResultUse::Value, &context);
+  ASSERT_TRUE(statement) << formatDiagnostic(statement.error());
+  ASSERT_EQ(context.emitted.size(), 1U);
+
+  const auto fdims   = mintFragmentDims(h.core);
+  const CellRef head = context.emitted.begin()->second.head;
+  const auto binds   = mintMetaBindSet(
+      h.arena, h.core, h.arena.makeCell("program"), h.arena.makeCell("agent"));
+  ASSERT_TRUE(binds) << binds.error();
+  MetaRuntime runtime{h.core, h.vm, *binds};
+  const auto copy = runtime.reify(head);
+  ASSERT_TRUE(copy) << copy.error();
+
+  // Recipe members are reference cells, on the emitted head and on its
+  // reified copy: no refs record stands for one and nothing is marked. A
+  // direction and a dimension anchor are the numbers.
+  const auto checkRecipe = [&](CellRef owner) {
+    std::size_t references = 0;
+    for (const auto member : h.chain(owner, fdims.recipe)) {
+      if (h.arena.valueKindOf(member) == xanadu::ValueKind::OpHandle) {
+        ++references;
+        continue;
+      }
+      const auto number = h.arena.asInt64(member);
+      ASSERT_TRUE(number.has_value());
+      EXPECT_TRUE(*number == 1 || *number == -1 ||
+                  h.arena.linked(member, h.core.dims().name, Posward))
+          << "a recipe member is a bare position";
+    }
+    EXPECT_GT(references, 0U);
+    for (const auto record : h.chain(owner, fdims.refs)) {
+      const auto marked = h.arena.linked(record, fdims.ref, Posward);
+      ASSERT_TRUE(marked.has_value());
+      EXPECT_TRUE(
+          h.arena.linked(record, h.core.dims().name, Posward).has_value())
+          << "a refs record marks an operand slot";
+    }
+  };
+  checkRecipe(head);
+  checkRecipe(*copy);
 }
 
 // ---- refusals --------------------------------------------------------------
@@ -602,18 +677,23 @@ agent MetaUser {
 
   const auto record = finalizeProgramImage(h.compiler);
   ASSERT_TRUE(record.has_value());
-  const auto floor = h.fieldValue(*record, "floor");
+  const auto floor =
+      h.fieldValue(*record, fragmentRecordDims(h.core).imageFloor);
   ASSERT_TRUE(floor);
   EXPECT_EQ(h.arena.asInt64(*floor).value_or(-1),
             static_cast<std::int64_t>(h.compiler.imageFloor()));
-  const auto opsHead = h.fieldValue(*record, "ops");
+  const auto opsHead =
+      h.fieldValue(*record, fragmentRecordDims(h.core).imageOps);
   ASSERT_TRUE(opsHead);
+  EXPECT_EQ(std::ranges::distance(
+                zigzag::rankAfter(h.arena, *record, h.core.dims().vars)),
+            0);
   std::vector<CellRef> positions;
   for (const auto cell :
        zigzag::rankAfter(h.arena, *opsHead, h.core.dims().step)) {
-    const auto position = h.arena.asInt64(cell);
+    const auto position = h.arena.handleTarget(cell);
     ASSERT_TRUE(position);
-    positions.push_back(static_cast<CellRef>(*position));
+    positions.push_back(*position);
   }
   EXPECT_EQ(positions, h.compiler.programOps());
   for (const auto op : positions)
@@ -727,10 +807,10 @@ agent MetaUser {
   EXPECT_TRUE(label->starts_with("reify:")) << *label;
   EXPECT_NE(label->find("inc"), std::string::npos) << *label;
   // The copy is a self-describing head: own +d.entry reach, its own
-  // regenerated +d.refs and +d.recipe chains.
+  // regenerated +d.recipe chain (this body names no callee, so it has no
+  // name-record to carry over).
   const auto fdims = mintFragmentDims(h.core);
   EXPECT_TRUE(h.arena.linked(*copy, fdims.entry, Posward).has_value());
-  EXPECT_TRUE(h.arena.linked(*copy, fdims.refs, Posward).has_value());
   EXPECT_TRUE(h.arena.linked(*copy, fdims.recipe, Posward).has_value());
 
   // …and it runs: the copied body graph is a runnable fragment, not a

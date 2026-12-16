@@ -14,8 +14,10 @@
 #include "common/xanadu/vagent/host_compile.hpp"
 #include "common/xanadu/vagent/meta.hpp"
 #include "common/xanadu/vagent/records.hpp"
+#include "common/xanadu/vagent/term_args.hpp"
 #include "common/xanadu/zigzag/cell_views.hpp"
 #include "common/xanadu/zigzag/dim_vector.hpp"
+#include "../support/vagent_image.hpp"
 
 namespace {
 
@@ -61,12 +63,16 @@ struct ExecutorHarness {
     if (!artifacts) {
       return std::unexpected(artifacts.error());
     }
-    auto image = lowerProgram(artifacts->program, ctx.core, ctx.vm, {},
+    auto image =
+        test::lowerRegistered(artifacts->program, ctx.core, ctx.vm, {},
                               &artifacts->expansion, &artifacts->fragmentInfo);
     if (image) {
       programRoot = image->programRoot;
       auto binds =
           mintMetaBindSet(ctx.arena, ctx.core, programRoot, image->agentCell);
+      // Bare plan and symbol names resolve in the agent's own declaration
+      // table, as the executor binds it.
+      if (binds) binds->ownModule = image->ownModule;
       if (binds) meta.emplace(ctx.core, ctx.vm, *binds);
     }
     return image;
@@ -370,23 +376,13 @@ TEST(VagentHostCompileTest, Stage3ExitGateTwoTurnAgentCompileAndExecute) {
   const auto paramsCell = arena.makeCell("List");
   const auto srcCell    = arena.makeCell("()");
 
-  const auto term = arena.makeCell("Setup");
-
-  const auto fieldParams =
-      arena.makeScalarCell(static_cast<std::int64_t>(paramsCell));
-  zigzag::expectWritten(arena.link(fieldParams, h.ctx.core.dims().name,
-                                   DimVector::POS, arena.makeCell("params")));
-  zigzag::expectWritten(
-      arena.link(zigzag::rankTail(arena, term, h.ctx.core.dims().step),
-                 h.ctx.core.dims().step, DimVector::POS, fieldParams));
-
-  const auto fieldSrc =
-      arena.makeScalarCell(static_cast<std::int64_t>(srcCell));
-  zigzag::expectWritten(arena.link(fieldSrc, h.ctx.core.dims().name,
-                                   DimVector::POS, arena.makeCell("src")));
-  zigzag::expectWritten(
-      arena.link(zigzag::rankTail(arena, term, h.ctx.core.dims().step),
-                 h.ctx.core.dims().step, DimVector::POS, fieldSrc));
+  // A record in the Vlog term shape, its Cell fields reference cells.
+  TermBuilder builder{h.ctx.core, "Setup"};
+  builder.field("params", zigzag::vortex::makeReferenceCell(
+                              arena, zigzag::vortex::CellReference{paramsCell}));
+  builder.field("src", zigzag::vortex::makeReferenceCell(
+                           arena, zigzag::vortex::CellReference{srcCell}));
+  const auto term = builder.build();
 
   exec.deliver(arena, h.ctx.core,
                Delivery{.agent       = image->agentCell,

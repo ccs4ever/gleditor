@@ -16,11 +16,16 @@
 #include <utility>
 #include <vector>
 
+#include "../support/contract_executor.hpp"
+#include "../support/scratch_dir.hpp"
+#include "../support/vortex_result_probe.hpp"
+#include "common/ui/vortex_host.hpp"
+#include "common/xanadu/frontend_runner.hpp"
 #include "common/xanadu/multi_store.hpp"
 #include "common/xanadu/store.hpp"
 #include "common/xanadu/user_permascroll.hpp"
 #include "common/xanadu/vortex/mesh_evaluator.hpp"
-#include "common/xanadu/vortex/vortex_host.hpp"
+#include "common/xanadu/vortex/mesh_result.hpp"
 #include "common/xanadu/vortex/vortex_vm.hpp"
 #include "common/xanadu/vql/compiler.hpp"
 #include "common/xanadu/vql/execution.hpp"
@@ -36,7 +41,7 @@ using zigzag::vortex::OpcodeKind;
 
 struct TempDirectory {
   std::filesystem::path path =
-      std::filesystem::temp_directory_path() /
+      test_support::scratchRoot() /
       ("vql_lazy_contract_frames_" +
        std::to_string(
            std::chrono::steady_clock::now().time_since_epoch().count()));
@@ -115,7 +120,7 @@ TEST(VQLLazyContractFramesTest,
   EXPECT_TRUE(hasFrameInvocationFor(h, compiled, "by_call"));
   EXPECT_TRUE(hasFrameInvocationFor(h, compiled, "by_math"));
   EXPECT_GT(opcodeCount(h, compiled, OpcodeKind::ScopedChoice), 0U);
-  EXPECT_GT(opcodeCount(h, compiled, OpcodeKind::VqlFieldProbe), 0U);
+  EXPECT_GT(opcodeCount(h, compiled, OpcodeKind::ProbeNamedLink), 0U);
 
   const auto result = h.run(source, {{"item", {item}}});
   ASSERT_TRUE(result) << result.error().message;
@@ -207,8 +212,11 @@ TEST(VQLLazyContractFramesTest,
       "+d.after: $after: Cell := fallback() }): Stream<Cell> := "
       "{ return $nested, $after; }; return choose($outer), "
       "./+d.fallback";
-  const auto compiled = h.compile(source, {{"outer", {outer}}},
-                                  {.contextCells = {callerContext}});
+  // The trailing ./+d.fallback is context-relative, so compiling it needs the
+  // caller's context bound (R-CTX), exactly as the run below supplies it.
+  CompilationOptions withContext;
+  withContext.contextCells = {callerContext};
+  const auto compiled = h.compile(source, {{"outer", {outer}}}, withContext);
   ASSERT_TRUE(compiled.success) << compiled.errorMessage;
   EXPECT_TRUE(hasFrameInvocationFor(h, compiled, "choose"));
   EXPECT_GT(opcodeCount(h, compiled, OpcodeKind::ScopedChoice), 0U);
@@ -273,7 +281,7 @@ TEST(VQLLazyContractFramesTest,
   ASSERT_TRUE(compiled.success) << compiled.errorMessage;
   EXPECT_TRUE(hasFrameInvocationFor(h, compiled, "down"));
   EXPECT_GT(opcodeCount(h, compiled, OpcodeKind::ScopedChoice), 0U);
-  EXPECT_GT(opcodeCount(h, compiled, OpcodeKind::VqlFieldProbe), 0U);
+  EXPECT_GT(opcodeCount(h, compiled, OpcodeKind::ProbeNamedLink), 0U);
   const auto result = h.run(source, {{"root", {root}}});
   ASSERT_TRUE(result) << result.error().message;
   EXPECT_EQ(*result, (std::vector<CellRef>{answer}));
@@ -308,7 +316,7 @@ TEST(VQLLazyContractFramesTest,
   EXPECT_TRUE(hasFrameInvocationFor(h, compiled, "even"));
   EXPECT_TRUE(hasFrameInvocationFor(h, compiled, "odd"));
   EXPECT_GT(opcodeCount(h, compiled, OpcodeKind::ScopedChoice), 0U);
-  EXPECT_GT(opcodeCount(h, compiled, OpcodeKind::VqlFieldProbe), 0U);
+  EXPECT_GT(opcodeCount(h, compiled, OpcodeKind::ProbeNamedLink), 0U);
 
   const auto result = h.run(source, {{"root", {root}}});
   ASSERT_TRUE(result) << result.error().message;
@@ -331,7 +339,7 @@ TEST(VQLLazyContractFramesTest,
   ASSERT_TRUE(compiled.success) << compiled.errorMessage;
   EXPECT_TRUE(hasFrameInvocationFor(h, compiled, "make"));
   EXPECT_GT(opcodeCount(h, compiled, OpcodeKind::ScopedChoice), 0U);
-  EXPECT_GT(opcodeCount(h, compiled, OpcodeKind::VqlFieldProbe), 0U);
+  EXPECT_GT(opcodeCount(h, compiled, OpcodeKind::ProbeNamedLink), 0U);
 
   const auto failed = h.run(source, {{"item", {missing}}});
   ASSERT_FALSE(failed);
@@ -414,6 +422,9 @@ TEST(VQLLazyContractFramesTest,
     VQLCompiler compiler(h.coordinator, h.vm);
     const auto compiled = compiler.compile(source);
     ASSERT_TRUE(compiled.success) << compiled.errorMessage;
+    ASSERT_TRUE(compiled.terminalOpcode);
+    test_support::attachResultProbe(h.core, h.vm, *compiled.terminalOpcode,
+                                    compiled.resultSlots);
     EXPECT_TRUE(hasFrameInvocationFor(h, compiled, "down"));
     compiler.exportToStore(store);
     store.save((temporary.path / "program").string());
@@ -427,6 +438,7 @@ TEST(VQLLazyContractFramesTest,
   zigzag::vortex::VortexCore core(arena);
   MultiStoreCoordinator coordinator(core);
   zigzag::vortex::VortexVM vm(core);
+  test_support::withContractExecutor(vm);
   vm.setContractCoordinator(coordinator);
   const auto entry =
       arena.linked(core.home(), core.dims().spin, DimVector::POS);
@@ -437,12 +449,13 @@ TEST(VQLLazyContractFramesTest,
 
   auto terminal = *entry;
   auto next     = arena.linked(terminal, core.dims().spin, DimVector::POS);
-  while (next && vm.getOpcodeKind(*next) != OpcodeKind::Halt) {
+  while (next) {
     terminal = *next;
     next     = arena.linked(terminal, core.dims().spin, DimVector::POS);
   }
-  ASSERT_TRUE(next);
-  const auto resultSlots = core.inputsOf(*next);
+  const auto probe = test_support::resultProbeAtEnd(core, vm, *entry);
+  ASSERT_TRUE(probe);
+  const auto resultSlots = core.inputsOf(*probe);
   ASSERT_EQ(resultSlots.size(), 1U);
   const auto results = vm.resultCells(resultSlots.front());
   ASSERT_EQ(results.size(), 1U);
@@ -464,26 +477,22 @@ TEST(VQLLazyContractFramesTest, HostAndMeshVqueryRoutesRunNativeDefaultGraph) {
   ASSERT_EQ(hostResult->size(), 1U);
   EXPECT_EQ(host.core().arena().textOf(hostResult->front()), "routed");
 
-  namespace mesh        = zigzag::vortex::mesh;
-  const auto meshResult = mesh::evaluate(mesh::Frontend::Vquery, source,
-                                         {.maxCycles      = 100'000,
-                                          .maxCells       = 100'000,
-                                          .maxSolutions   = 16,
-                                          .maxOutputBytes = 1024 * 1024});
+  namespace mesh = zigzag::vortex::mesh;
+  const auto meshResult =
+      xanadu::frontend_runner::evaluate(mesh::Frontend::Vquery, source,
+                                        {.maxCycles      = 100'000,
+                                         .maxCells       = 100'000,
+                                         .maxSolutions   = 16,
+                                         .maxOutputBytes = 1024 * 1024});
   ASSERT_TRUE(meshResult) << meshResult.error();
-  auto &arena = meshResult->context->arena;
-  std::optional<CellRef> items;
-  std::optional<CellRef> value;
-  for (const auto &cell : arena.cells()) {
-    if (arena.textOf(cell.birthOp) == "d.mesh.items") items = cell.birthOp;
-    if (arena.textOf(cell.birthOp) == "d.mesh.value") value = cell.birthOp;
-  }
-  ASSERT_TRUE(items);
-  ASSERT_TRUE(value);
-  const auto record = arena.linked(meshResult->root, *items, DimVector::POS);
-  ASSERT_TRUE(record);
-  const auto output = arena.linked(*record, *value, DimVector::POS);
-  ASSERT_TRUE(output);
+  auto &arena        = meshResult->context->arena;
+  const auto decoded = zigzag::vortex::mesh::readResultCells(*meshResult);
+
+  ASSERT_TRUE(decoded) << decoded.error();
+
+  ASSERT_EQ(decoded->size(), 1U);
+
+  const auto output = std::optional<zigzag::CellRef>{decoded->front()};
   EXPECT_EQ(arena.textOf(*output), "routed");
 }
 

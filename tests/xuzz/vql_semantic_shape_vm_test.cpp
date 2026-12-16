@@ -88,13 +88,17 @@ TEST_F(VQLSemanticShapeVmTest, ApplyShapeMasksEveryStreamSubject) {
   EXPECT_EQ(arena.linked(subject, keep, DimVector::POS), kept);
 }
 
-TEST_F(VQLSemanticShapeVmTest, AssignmentsOverSeveralSubjectsRefuseByName) {
+// Two subjects sharing one reciprocal target collide; the check runs at run
+// time over cell identity, so the failure is a named collision, not a compile
+// refusal, and it comes before the mask.
+TEST_F(VQLSemanticShapeVmTest, AssignmentsOverSeveralSubjectsCollideByName) {
   const auto other  = arena.makeCell("other");
   const auto target = arena.makeCell("target");
   engine.setVariable("both", std::vector<zigzag::CellRef>{subject, other});
   engine.setVariable("target", target);
   const auto message = refusalOf("apply_shape($both, {+d.edge: $target})");
-  EXPECT_NE(message.find("cell-identity"), std::string::npos) << message;
+  EXPECT_NE(message.find("shape assignment collision"), std::string::npos)
+      << message;
   expectUntouched();
   EXPECT_FALSE(arena.linked(target, edge, DimVector::NEG));
 }
@@ -173,9 +177,27 @@ TEST_F(VQLSemanticShapeVmTest, ValuePositionUseLowersThroughTheValuePath) {
   EXPECT_EQ(arena.linked(subject, keep, DimVector::POS), kept);
 }
 
+// A shape variable is resolved while compiling (Q-SHAPEVAR), so what refuses
+// here is a variable nothing bound, and it is named.
 TEST_F(VQLSemanticShapeVmTest, ShapeHeldInAVariableRefusesByName) {
   const auto message = refusalOf("apply_shape($s, $shape)");
-  EXPECT_NE(message.find("literal shape"), std::string::npos) << message;
+  EXPECT_NE(message.find("$shape is not bound"), std::string::npos) << message;
+  expectUntouched();
+}
+
+TEST_F(VQLSemanticShapeVmTest, ShapeValueOfAnotherFormRefusesByName) {
+  const auto message = refusalOf("apply_shape($s, ./+d.shape)");
+  EXPECT_NE(message.find("requires a shape literal"), std::string::npos)
+      << message;
+  expectUntouched();
+}
+
+// project lowers to ProjectTopology (vortex_project_topology_test.cpp); what it
+// still refuses is a shape that assigns, which is apply_shape's.
+TEST_F(VQLSemanticShapeVmTest, ProjectRefusesAssignmentsByNameWithoutEffects) {
+  const auto message = refusalOf("project($s, {+d.keep: $s})");
+  EXPECT_NE(message.find("project"), std::string::npos) << message;
+  EXPECT_NE(message.find("apply_shape"), std::string::npos) << message;
   expectUntouched();
 }
 

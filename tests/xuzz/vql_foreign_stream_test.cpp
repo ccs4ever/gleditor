@@ -199,8 +199,7 @@ TEST(VQLForeignStreamTest, ChoicePointRollsBackProxyMintAndIteratorPosition) {
   zigzag::expectWritten(
       h.arena.link(next, h.core.dims().spin, DimVector::POS, halt));
   h.core.bindInput(begin, h.anchor);
-  h.core.bindInput(
-      begin, h.arena.makeScalarCell(static_cast<std::int64_t>(h.dimension)));
+  h.core.bindInput(begin, h.dimension);
   h.core.bindInput(begin, h.arena.makeScalarCell(std::int64_t{1}));
   h.core.bindOutput(begin, iterator);
   h.core.bindInput(next, iterator);

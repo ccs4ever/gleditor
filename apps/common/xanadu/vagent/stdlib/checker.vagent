@@ -469,14 +469,14 @@ agent AstChecker {
   }
 
   def r1_vars_tail(c: Cell): Cell {
-    let nxt := zz.follow(c, "d.vars")
+    let nxt := zz.follow(c, "d.record-key")
     if nxt != none then r1_vars_tail(nxt!) else c
   }
 
   def r1_add_var(owner: Cell, vkey: Str, val_cell: Cell): () {
     let rec := r1_mk(vkey)
     let tail := r1_vars_tail(owner)
-    r1_link(tail, "d.vars", rec)
+    r1_link(tail, "d.record-key", rec)
     r1_link(rec, "d.values", val_cell)
   }
 
@@ -488,12 +488,12 @@ agent AstChecker {
       let c := cur_opt!
       let k := zz.text_of(c)
       if k == vkey then zz.follow(c, "d.values")
-      else r1_find_var_in(zz.follow(c, "d.vars"), vkey)
+      else r1_find_var_in(zz.follow(c, "d.record-key"), vkey)
     }
   }
 
   def r1_find_var(owner: Cell, vkey: Str): Opt<Cell> {
-    r1_find_var_in(zz.follow(owner, "d.vars"), vkey)
+    r1_find_var_in(zz.follow(owner, "d.record-key"), vkey)
   }
 
   // --- String & Type Algebra Helpers ---

@@ -8,8 +8,10 @@
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
+#include <memory>
 #include <string>
 
+#include "../support/scratch_dir.hpp"
 #include "common/xanadu/store.hpp"
 #include "common/xanadu/user_permascroll.hpp"
 
@@ -49,8 +51,8 @@ ProcessResult runCommand(const std::string &cmdLine) {
 class VPLE2ETest : public ::testing::Test {
 protected:
   void SetUp() override {
-    testDir =
-        fs::temp_directory_path() / ("vpl_e2e_" + std::to_string(std::rand()));
+    testDir = test_support::scratchRoot() /
+              ("vpl_e2e_" + std::to_string(std::rand()));
     fs::create_directories(testDir);
   }
 
@@ -70,7 +72,7 @@ TEST_F(VPLE2ETest, VplcHelpFlag) {
   EXPECT_NE(res.output.find("Usage: vplc"), std::string::npos);
   EXPECT_NE(res.output.find("--dump-ast"), std::string::npos);
   EXPECT_NE(res.output.find("--dump-asm"), std::string::npos);
-  EXPECT_NE(res.output.find("--library"), std::string::npos);
+  EXPECT_NE(res.output.find("--module"), std::string::npos);
 }
 
 TEST_F(VPLE2ETest, VplcDumpsAstAndCompilesIotaToAGraph) {
@@ -111,7 +113,11 @@ TEST_F(VPLE2ETest, VplcConstantFoldingOptimization) {
   auto resOpt = runCommand("./build/vplc --dump-asm -O -e \"3 + 4\"");
   EXPECT_EQ(resOpt.exitCode, 0) << resOpt.output;
   EXPECT_EQ(resOpt.output.find("#ADD"), std::string::npos);
-  EXPECT_NE(resOpt.output.find("(7)"), std::string::npos);
+  // The folded constant is a result slot, not an operand of the terminal
+  // Halt, so it is checked by executing the optimized program.
+  const auto folded = runCommand("./build/vpl --headless -O -e \"3 + 4\"");
+  EXPECT_EQ(folded.exitCode, 0) << folded.output;
+  EXPECT_NE(folded.output.find("7"), std::string::npos);
 }
 
 TEST_F(VPLE2ETest, VplcStoreExportAndReload) {
@@ -124,6 +130,21 @@ TEST_F(VPLE2ETest, VplcStoreExportAndReload) {
 
   auto permascroll = std::make_shared<xanadu::UserPermascroll>();
   xanadu::Store store(permascroll);
+  EXPECT_NO_THROW(store.load(outStore.string()));
+  EXPECT_TRUE(store.homeCell().has_value());
+}
+
+TEST_F(VPLE2ETest, VplcExportsAViewModuleToAStore) {
+  fs::path outStore = testDir / "vplc_module";
+  auto res = runCommand("./build/vplc --module vpl:e2e -e \"⌽ ⍳5\" -o \"" +
+                        outStore.string() + "\"");
+  ASSERT_EQ(res.exitCode, 0) << res.output;
+  EXPECT_TRUE(fs::exists(outStore / "ops.nodes"));
+  // A store holds decisions and no primedia, and the CLI's permascroll ends
+  // with its process, so this reader loads the decisions but cannot read the
+  // d.stdlib name; VQLCompilerTest.ExportToStorePersistence reads the module
+  // rank in-process.
+  xanadu::Store store(std::make_shared<xanadu::UserPermascroll>());
   EXPECT_NO_THROW(store.load(outStore.string()));
   EXPECT_TRUE(store.homeCell().has_value());
 }

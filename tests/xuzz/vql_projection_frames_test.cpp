@@ -20,11 +20,16 @@
 #include <utility>
 #include <vector>
 
+#include "../support/contract_executor.hpp"
+#include "../support/scratch_dir.hpp"
+#include "../support/vortex_result_probe.hpp"
+#include "common/ui/vortex_host.hpp"
+#include "common/xanadu/frontend_runner.hpp"
 #include "common/xanadu/multi_store.hpp"
 #include "common/xanadu/store.hpp"
 #include "common/xanadu/user_permascroll.hpp"
 #include "common/xanadu/vortex/mesh_evaluator.hpp"
-#include "common/xanadu/vortex/vortex_host.hpp"
+#include "common/xanadu/vortex/mesh_result.hpp"
 #include "common/xanadu/vortex/vortex_vm.hpp"
 #include "common/xanadu/vql/compiler.hpp"
 #include "common/xanadu/vql/execution.hpp"
@@ -140,7 +145,7 @@ functionFrame(const Harness &h, const CompilationResult &program,
 
 struct TemporaryDirectory {
   std::filesystem::path path =
-      std::filesystem::temp_directory_path() /
+      test_support::scratchRoot() /
       ("vql_projection_frames_" +
        std::to_string(
            std::chrono::steady_clock::now().time_since_epoch().count()));
@@ -194,7 +199,7 @@ TEST(VQLProjectionFramesTest,
   EXPECT_GT(std::ranges::count_if(compiled.generatedOpcodes,
                                   [&](const CellRef opcode) {
                                     return h.vm.getOpcodeKind(opcode) ==
-                                           OpcodeKind::VqlMaskLinks;
+                                           OpcodeKind::MaskLinks;
                                   }),
             0);
 
@@ -421,6 +426,9 @@ TEST(VQLProjectionFramesTest,
                          "if $node/+d.next[1] return walk($node/+d.next[1]) "
                          "else return $node; }; walk(##/d.next[1])");
     ASSERT_TRUE(compiled.success) << compiled.errorMessage;
+    ASSERT_TRUE(compiled.terminalOpcode);
+    test_support::attachResultProbe(
+        source.core, source.vm, *compiled.terminalOpcode, compiled.resultSlots);
     ASSERT_TRUE(compiled.entryOpcode);
     ASSERT_TRUE(functionFrame(source, compiled, "walk"));
     Store artifact(scroll);
@@ -435,6 +443,7 @@ TEST(VQLProjectionFramesTest,
   zigzag::ArenaManifold arena(&manifold, reloaded);
   zigzag::vortex::VortexCore core(arena);
   zigzag::vortex::VortexVM vm(core);
+  test_support::withContractExecutor(vm);
   const auto entry =
       arena.linked(core.home(), core.dims().spin, DimVector::POS);
   ASSERT_TRUE(entry);
@@ -445,12 +454,13 @@ TEST(VQLProjectionFramesTest,
 
   auto halt = *entry;
   auto next = arena.linked(halt, core.dims().spin, DimVector::POS);
-  while (next && vm.getOpcodeKind(*next) != OpcodeKind::Halt) {
+  while (next) {
     halt = *next;
     next = arena.linked(halt, core.dims().spin, DimVector::POS);
   }
-  ASSERT_TRUE(next);
-  const auto ports = core.inputsOf(*next);
+  const auto probe = test_support::resultProbeAtEnd(core, vm, *entry);
+  ASSERT_TRUE(probe);
+  const auto ports = core.inputsOf(*probe);
   ASSERT_EQ(ports.size(), 1U);
   const auto results = vm.resultCells(ports.front());
   ASSERT_EQ(results.size(), 1U);
@@ -497,22 +507,15 @@ TEST(VQLProjectionFramesTest,
       .maxOutputBytes = 1024 * 1024,
   };
   const auto meshResult =
-      mesh::evaluate(mesh::Frontend::Vquery, source, budget);
+      xanadu::frontend_runner::evaluate(mesh::Frontend::Vquery, source, budget);
   ASSERT_TRUE(meshResult) << meshResult.error();
-  auto &meshArena = meshResult->context->arena;
-  std::optional<CellRef> items;
-  std::optional<CellRef> value;
-  for (const auto &cell : meshArena.cells()) {
-    if (meshArena.textOf(cell.birthOp) == "d.mesh.items") items = cell.birthOp;
-    if (meshArena.textOf(cell.birthOp) == "d.mesh.value") value = cell.birthOp;
-  }
-  ASSERT_TRUE(items);
-  ASSERT_TRUE(value);
-  const auto record =
-      meshArena.linked(meshResult->root, *items, DimVector::POS);
-  ASSERT_TRUE(record);
-  const auto output = meshArena.linked(*record, *value, DimVector::POS);
-  ASSERT_TRUE(output);
+  const auto decoded = zigzag::vortex::mesh::readResultCells(*meshResult);
+
+  ASSERT_TRUE(decoded) << decoded.error();
+
+  ASSERT_EQ(decoded->size(), 1U);
+
+  const auto output = std::optional<zigzag::CellRef>{decoded->front()};
   EXPECT_EQ(meshResult->context->core.render(*output),
             std::optional<zigzag::vortex::CellValue>{INT64_C(41)});
 

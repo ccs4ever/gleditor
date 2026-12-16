@@ -1,6 +1,7 @@
 #include "common/xanadu/vql/frame_eligibility.hpp"
 #include "common/xanadu/vql/closed_functor_syntax.hpp"
 #include "common/xanadu/vql/projection_syntax.hpp"
+#include "common/xanadu/zigzag/budget_exhausted.hpp"
 
 #include <algorithm>
 #include <concepts>
@@ -70,16 +71,24 @@ struct ScanFailure : std::runtime_error {
   using std::runtime_error::runtime_error;
 };
 
+FrameEligibilityError eligibilityError(const std::exception &error) {
+  return {.message = error.what(),
+          .budgetExhausted =
+              dynamic_cast<const zigzag::BudgetExhausted *>(&error) != nullptr};
+}
+
 struct TraversalBudget {
   explicit TraversalBudget(const FrameEligibilityLimits configured)
       : limits(configured) {
     if (limits.maxNodes == 0 || limits.maxDepth == 0 || limits.maxWork == 0)
-      throw ScanFailure("frame eligibility traversal budget is zero");
+      throw zigzag::BudgetExhausted(
+          "frame eligibility traversal budget is zero");
   }
 
   void tick(const std::size_t depth) {
     if (depth > limits.maxDepth)
-      throw ScanFailure("frame eligibility AST depth budget exhausted");
+      throw zigzag::BudgetExhausted(
+          "frame eligibility AST depth budget exhausted");
     charge();
   }
 
@@ -87,7 +96,8 @@ struct TraversalBudget {
   // explicit-amount overload charges only the newer aggregate work budget.
   void charge() {
     if (nodes >= limits.maxNodes)
-      throw ScanFailure("frame eligibility AST node budget exhausted");
+      throw zigzag::BudgetExhausted(
+          "frame eligibility AST node budget exhausted");
     ++nodes;
     chargeWork(1);
   }
@@ -96,7 +106,8 @@ struct TraversalBudget {
 
   void chargeWork(const std::size_t amount) {
     if (amount > limits.maxWork - work)
-      throw ScanFailure("frame eligibility metadata work budget exhausted");
+      throw zigzag::BudgetExhausted(
+          "frame eligibility metadata work budget exhausted");
     work += amount;
   }
 
@@ -204,14 +215,14 @@ public:
         scanningParameterDefault_   = prior;
         scanningOmittedRestDefault_ = priorOmittedDefault;
       }
+      const Scope prematchScope = scope;
       if (parameter.type) {
-        const Scope priorScope       = scope;
         const bool savedConditional  = scanningConditionalRestType_;
         const bool savedOmitted      = scanningOmittedRestDefault_;
         scanningConditionalRestType_ = parameter.isVariadic;
         scanningOmittedRestDefault_ =
             parameter.isVariadic && parameter.defaultValue != nullptr;
-        auto captures                = type(*parameter.type, priorScope, 2);
+        auto captures                = type(*parameter.type, prematchScope, 2);
         scanningConditionalRestType_ = savedConditional;
         scanningOmittedRestDefault_  = savedOmitted;
         if (!parameter.isVariadic)
@@ -237,7 +248,8 @@ public:
           scanningConditionalRestType_ = true;
           scanningOmittedRestDefault_  = parameter.defaultValue != nullptr;
         }
-        auto captures                = contractPattern(pattern, scope, 2);
+        auto captures = contractPattern(
+            pattern, parameter.isVariadic ? prematchScope : scope, 2);
         scanningConditionalRestType_ = priorConditional;
         scanningOmittedRestDefault_  = priorOmitted;
         if (!parameter.isVariadic)
@@ -737,10 +749,6 @@ private:
     if (malformedNames)
       throw ScanFailure(
           "runtime closure invocation argument-name count is inconsistent");
-    if (std::ranges::any_of(call.argNames, [](const std::string &name) {
-          return !name.empty();
-        }))
-      refuse("named runtime closure arguments are not supported");
   }
 
   void versionExpr(const VersionExpr &expr, const Scope &scope,
@@ -778,7 +786,11 @@ private:
                 value(expr, scope, childDepth);
               });
     }
-    refuse("creation expressions are not reusable frame bodies");
+    // A lambda is a closure value, applied where it is held; a write in it
+    // lands in the applier's arena (design/projects/vortex-export-relocation.md
+    // section 27). A def frame is a reusable program shape and still refuses.
+    if (!inValueLambdaBody_)
+      refuse("creation expressions are not reusable frame bodies");
   }
 
   void storeAnchor(const StoreAnchor &anchor, const Scope &scope,
@@ -954,14 +966,6 @@ private:
                             booleanExpr(predicate, scope, childDepth);
                           });
               } else if constexpr (std::same_as<Selector, PathMorphism>) {
-                const bool hasSubject =
-                    !std::holds_alternative<std::shared_ptr<PathExpression>>(
-                        selector.subject.kind) ||
-                    std::get<std::shared_ptr<PathExpression>>(
-                        selector.subject.kind) != nullptr;
-                if (hasSubject) {
-                  value(selector.subject, scope, depth + 1);
-                }
                 sequence(
                     selector.targets, depth + 1,
                     [&](const ValueExpr &target, const std::size_t childDepth) {
@@ -1042,14 +1046,6 @@ private:
                         });
               refuse("document and slice selectors are not frame eligible");
             } else if constexpr (std::same_as<Selector, PathMorphism>) {
-              const bool hasSubject =
-                  !std::holds_alternative<std::shared_ptr<PathExpression>>(
-                      selector.subject.kind) ||
-                  std::get<std::shared_ptr<PathExpression>>(
-                      selector.subject.kind) != nullptr;
-              if (hasSubject) {
-                value(selector.subject, scope, depth + 1);
-              }
               sequence(
                   selector.targets, depth + 1,
                   [&](const ValueExpr &target, const std::size_t childDepth) {
@@ -1211,6 +1207,10 @@ private:
                   return;
                 } else if constexpr (std::same_as<Part, std::string>) {
                   variable(part, scope);
+                  // A frame holds only the handle cell, and the shape behind
+                  // it is resolved while compiling (Q-SHAPEPRED).
+                  if (!projectionCandidate && !staticFunctorProgramMode_)
+                    refuse("shape rules are not frame eligible");
                 } else if constexpr (std::same_as<
                                          Part,
                                          std::shared_ptr<FunctionInvocation>>) {
@@ -1219,6 +1219,8 @@ private:
                               const std::size_t nestedDepth) {
                             invocation(call, scope, nestedDepth);
                           });
+                  if (!projectionCandidate && !staticFunctorProgramMode_)
+                    refuse("shape rules are not frame eligible");
                 } else if constexpr (std::same_as<Part, DimensionShapeRule>) {
                   bool literalStaticTarget = !part.targetValue;
                   if (part.targetValue)
@@ -1416,9 +1418,12 @@ private:
                 [&](const TypeExpr &typeExpr, const std::size_t nestedDepth) {
                   typeCaptures = type(typeExpr, prematchScope, nestedDepth);
                 });
-      for (const auto &name : typeCaptures)
-        shadowFunctorFormal(name, shadowedByLambda);
-      scope.insert(typeCaptures.begin(), typeCaptures.end());
+      const bool groupedRest = param.isVariadic && valueLambdaBody;
+      if (!groupedRest) {
+        for (const auto &name : typeCaptures)
+          shadowFunctorFormal(name, shadowedByLambda);
+        scope.insert(typeCaptures.begin(), typeCaptures.end());
+      }
 
       if (const auto *name = std::get_if<std::string>(&param.target)) {
         if (name->empty()) refuse("path lambda parameter name is empty");
@@ -1427,13 +1432,16 @@ private:
       } else if (std::holds_alternative<bool>(param.target)) {
         scope.insert(".");
       } else {
-        const auto captures = contractPattern(
-            std::get<DestructurePattern>(param.target), scope, childDepth);
-        for (const auto &name : captures)
-          shadowFunctorFormal(name, shadowedByLambda);
-        scope.insert(captures.begin(), captures.end());
+        const auto captures =
+            contractPattern(std::get<DestructurePattern>(param.target),
+                            groupedRest ? prematchScope : scope, childDepth);
+        if (!groupedRest) {
+          for (const auto &name : captures)
+            shadowFunctorFormal(name, shadowedByLambda);
+          scope.insert(captures.begin(), captures.end());
+        }
       }
-      if (param.isVariadic)
+      if (param.isVariadic && !valueLambdaBody)
         refuse("variadic path lambdas are not frame eligible");
     }
     const bool priorValueLambdaBody = inValueLambdaBody_;
@@ -1510,7 +1518,8 @@ private:
 
   void effectClause(const EffectClause &clause, Scope &scope,
                     const std::size_t depth) {
-    refuse("effect clauses are not reusable frame bodies");
+    if (!inValueLambdaBody_)
+      refuse("effect clauses are not reusable frame bodies");
     sequence(clause.items, depth,
              [&](const EffectItem &item, const std::size_t childDepth) {
                std::visit(
@@ -2196,7 +2205,7 @@ analyzeFrameEligibility(const QueryExpression &query,
                                 closedDefaultIndices);
     validator.validateQueryNodes(query);
   } catch (const std::exception &error) {
-    return std::unexpected(FrameEligibilityError{error.what()});
+    return std::unexpected(eligibilityError(error));
   }
   return result;
 }
@@ -2211,7 +2220,7 @@ analyzeFrameClosureScope(const PathLambda &lambda,
     return DefinitionScanner(budget, definitions, closedDefaults)
         .scanClosure(lambda);
   } catch (const std::exception &error) {
-    return std::unexpected(FrameEligibilityError{error.what()});
+    return std::unexpected(eligibilityError(error));
   }
 }
 
@@ -2225,7 +2234,7 @@ analyzeFrameStaticFunctorScope(const std::span<const PathStep> steps,
     return DefinitionScanner(budget, definitions, closedDefaults)
         .scanStaticFunctor(steps);
   } catch (const std::exception &error) {
-    return std::unexpected(FrameEligibilityError{error.what()});
+    return std::unexpected(eligibilityError(error));
   }
 }
 

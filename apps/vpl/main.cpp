@@ -19,6 +19,7 @@
 #include <utility>
 #include <vector>
 
+#include "common/xanadu/frontend_runner.hpp"
 #include "common/xanadu/multi_store.hpp"
 #include "common/xanadu/result_slice.hpp"
 #include "common/xanadu/scalar.hpp"
@@ -31,6 +32,7 @@
 #include "common/xanadu/vpl/compiler.hpp"
 #include "common/xanadu/vpl/execution.hpp"
 #include "common/xanadu/vpl/parser.hpp"
+#include "common/xanadu/vpl/persisted_text.hpp"
 #include "common/xanadu/vpl/view.hpp"
 #include "common/xanadu/vql/ascii_visualizer.hpp"
 #include "common/xanadu/zigzag/arena_manifold.hpp"
@@ -48,22 +50,12 @@ std::string formatCell(const ArenaManifold &arena, CellRef c) {
     ss << *dVal;
     return ss.str();
   }
+  // A comparison mints a boolean cell; APL prints it as 1 or 0, as `+` reads
+  // it.
+  if (auto bVal = arena.asBool(c)) return *bVal ? "1" : "0";
   std::string txt = arena.textOf(c);
   if (!txt.empty()) return txt;
   return "c#" + std::to_string(c);
-}
-
-std::string persistedCellText(const ArenaManifold &arena, const CellRef cell) {
-  if (const auto value = arena.asInt64(cell)) {
-    return xanadu::scalarValue(*value).text;
-  }
-  if (const auto value = arena.asDouble(cell)) {
-    return xanadu::scalarValue(*value).text;
-  }
-  if (const auto value = arena.asBool(cell)) {
-    return xanadu::scalarValue(*value).text;
-  }
-  return arena.textOf(cell);
 }
 
 std::string formatView(const VplView &view, const ArenaManifold &arena);
@@ -130,32 +122,21 @@ std::string formatView(const VplView &view, const ArenaManifold &arena) {
   return oss.str();
 }
 
-std::vector<xanadu::ResultRow>
-resultRows(const VplView &view, const ArenaManifold &arena,
-           const xanadu::MultiStoreCoordinator &coordinator,
-           const Executor &executor,
-           const std::string_view transientPath = {}) {
+std::vector<xanadu::ResultRow> resultRows(const VplView &view,
+                                          const ArenaManifold &arena,
+                                          const Executor &executor) {
   const auto sourceOf = [&](const std::span<const CellRef> dependencies) {
-    std::string source;
-    for (const auto dependency : dependencies) {
-      if (const auto foreign = arena.resolveForeign(dependency)) {
-        for (const auto &info : coordinator.stores()) {
-          if (info.store.get() != foreign->first) continue;
-          const auto identity = info.path == transientPath
-                                    ? "store:" + info.store->documentId().str()
-                                    : info.path;
-          if (!source.empty()) source += ";";
-          source += identity + "#cell=" + std::to_string(foreign->second);
-          break;
-        }
-      }
-    }
-    return source;
+    // Only a stored cell is a source: one the program minted has no origin.
+    std::vector<vortex::CellReference> sources;
+    for (const auto dependency : dependencies)
+      if (arena.ownerOf(dependency))
+        sources.push_back(vortex::CellReference{dependency});
+    return sources;
   };
   std::vector<xanadu::ResultRow> rows;
   if (view.isScalar()) {
-    rows.push_back({.text   = persistedViewText(view, arena),
-                    .source = sourceOf(view.dependencies())});
+    rows.push_back({.text    = persistedViewText(view, arena),
+                    .sources = sourceOf(view.dependencies())});
     return rows;
   }
   const auto cells = view.collectCells(arena);
@@ -166,9 +147,12 @@ resultRows(const VplView &view, const ArenaManifold &arena,
       quote = xanadu::QuotedSpans{.store = quoted->store,
                                   .spans = std::move(quoted->spans)};
     }
-    rows.push_back({.text   = persistedCellText(arena, cell),
-                    .source = sourceOf(executor.dependenciesOf(cell)),
-                    .quote  = std::move(quote)});
+    // An absent cell is the lack of a value, so it is no row.
+    auto text = xanadu::vpl::persistedCellText(arena, cell);
+    if (!text) continue;
+    rows.push_back({.text    = std::move(*text),
+                    .sources = sourceOf(executor.dependenciesOf(cell)),
+                    .quote   = std::move(quote)});
   }
   return rows;
 }
@@ -285,7 +269,8 @@ std::vector<std::string> reorderArgs(int argc, char *argv[]) {
 // NOLINTNEXTLINE(bugprone-exception-escape)
 int main(int argc, char *argv[]) {
   if (const auto mesh = zigzag::vortex::mesh::runMeshCommand(
-          zigzag::vortex::mesh::Frontend::Vpl, argc, argv))
+          zigzag::vortex::mesh::Frontend::Vpl,
+          xanadu::frontend_runner::sourceRoutes(), argc, argv))
     return *mesh;
   argparse::ArgumentParser program("vpl", "1.0.0");
 
@@ -470,9 +455,9 @@ int main(int argc, char *argv[]) {
     if (!lensUri.empty()) {
       if (lensUri.starts_with("meta:")) {
         std::ostringstream buf;
-        lensRepl.run(":lens " + lensUri, buf, lensMeta);
+        const auto outcome = lensRepl.run(":lens " + lensUri, buf, lensMeta);
         std::cout << buf.str();
-        return buf.str().contains(" cells,") ? 0 : 1;
+        return outcome.exitStatus();
       }
       return zigzag::runLensRaster(lensUri, std::cout);
     }
@@ -533,9 +518,8 @@ int main(int argc, char *argv[]) {
         streamStore = std::make_unique<xanadu::TemporaryStreamStore>();
       const auto destination =
           streamOutput ? streamStore->path() : std::filesystem::path(outStore);
-      xanadu::writeResultSlice(
-          store, resultRows(*batchResult, arena, coordinator, executor,
-                            stdinStore ? stdinStore->path().string() : ""));
+      xanadu::writeResultSlice(store, resultRows(*batchResult, arena, executor),
+                               arena);
       store.save(destination.string());
       if (streamOutput) {
         std::cout.flush();
@@ -698,11 +682,9 @@ int main(int argc, char *argv[]) {
           if (std::filesystem::exists(path)) {
             throw std::invalid_argument("result path already exists: " + path);
           }
-          const auto rows =
-              resultRows(lastView, arena, coordinator, executor,
-                         stdinStore ? stdinStore->path().string() : "");
+          const auto rows = resultRows(lastView, arena, executor);
           xanadu::Store output(permascroll);
-          xanadu::writeResultSlice(output, rows);
+          xanadu::writeResultSlice(output, rows, arena);
           output.save(path);
           std::cout << "Saved " << rows.size() << " result rows to " << path
                     << "\n";

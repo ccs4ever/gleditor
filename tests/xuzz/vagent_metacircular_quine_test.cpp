@@ -20,6 +20,7 @@
 #include <variant>
 #include <vector>
 
+#include "common/xanadu/foreign_op_handle.hpp"
 #include "common/xanadu/relocation_marks.hpp"
 #include "common/xanadu/store.hpp"
 #include "common/xanadu/vagent/genesis.hpp"
@@ -324,8 +325,8 @@ FragmentStructure snapshotFragment(ArenaManifold &arena, VortexCore &core,
     // ValueKind::OpHandle); plain Int64 data literals always format as
     // [i64:<value>].
     const bool markedReloc =
-        binds.dims.meshRelocation != noCell &&
-        arena.linked(c, binds.dims.meshRelocation, Posward).has_value();
+        xanadu::findDimensionByName(arena, xanadu::cellRelocationDimension).value_or(noCell) != noCell &&
+        arena.linked(c, xanadu::findDimensionByName(arena, xanadu::cellRelocationDimension).value_or(noCell), Posward).has_value();
     const bool isRefBearing =
         markedReloc || refBearingCells.contains(c) ||
         arena.valueKindOf(c) == xanadu::ValueKind::OpHandle;
@@ -494,8 +495,8 @@ FragmentStructure snapshotFragment(ArenaManifold &arena, VortexCore &core,
     if (const auto marked = arena.linked(rec, binds.dims.ref, Posward)) {
       r.markedCellNorm = normCellId(*marked);
       r.hasRelocMarker =
-          binds.dims.meshRelocation != noCell &&
-          arena.linked(*marked, binds.dims.meshRelocation, Posward).has_value();
+          xanadu::findDimensionByName(arena, xanadu::cellRelocationDimension).value_or(noCell) != noCell &&
+          arena.linked(*marked, xanadu::findDimensionByName(arena, xanadu::cellRelocationDimension).value_or(noCell), Posward).has_value();
       const auto rIt        = recipeMemberIdx.find(*marked);
       const bool isTupleDir = rIt != recipeMemberIdx.end() &&
                               rIt->second >= tupleStart &&
@@ -876,6 +877,7 @@ std::vector<std::string_view> quineFiledNames() {
   for (const auto name : kGenesisDimensionNames) out.push_back(name);
   for (const auto name : kMetaDimensionNames) out.push_back(name);
   for (const auto name : kAgentDimensionNames) out.push_back(name);
+  for (const auto name : kFragmentRecordDimensionNames) out.push_back(name);
   static constexpr std::string_view kExtraDims[] = {
       "d.owner", "d.verb",   "d.varslot",   "d.stateagent",
       "d.dirs",  "d.agents", "d.ast.kinds", "d.scan",
@@ -896,6 +898,13 @@ struct StoreAuthor {
 
   CellRef scalar(std::int64_t value, MicroversionId &at) {
     at             = store.makeScalarCell(at, value);
+    const auto ref = store.cellRefOf(at);
+    EXPECT_TRUE(ref.has_value());
+    return ref.value_or(noCell);
+  }
+
+  CellRef opHandle(std::uint32_t target, MicroversionId &at) {
+    at             = store.makeOpHandle(at, target, "");
     const auto ref = store.cellRefOf(at);
     EXPECT_TRUE(ref.has_value());
     return ref.value_or(noCell);
@@ -944,10 +953,10 @@ void buildP16ProgramImage(P16ProgramImage &f) {
   const auto opsRec  = a.cell("ops", f.at);
   const auto opsHead = a.cell("", f.at);
   a.link(opsRec, f.dimAt("d.values"), opsHead, f.at);
-  a.link(f.imageRecord, f.dimAt("d.vars"), opsRec, f.at);
+  a.link(f.imageRecord, f.dimAt("d.image-ops"), opsRec, f.at);
   CellRef tail = opsHead;
   for (const auto op : {opA, opB}) {
-    const auto m = a.scalar(static_cast<std::int64_t>(op), f.at);
+    const auto m = a.opHandle(op, f.at);
     a.link(tail, f.dimAt("d.step"), m, f.at);
     tail = m;
   }
@@ -975,6 +984,7 @@ P16Session makeP16Session(P16ProgramImage &f) {
   std::ignore = s.ctx->core.noneCell();
   std::ignore = s.ctx->core.emptyListCell();
   s.agentCell = s.ctx->arena.makeCell("quine-agent");
+  writeLineageShape(s.ctx->arena, s.ctx->core, s.agentCell);
   auto binds =
       mintMetaBindSet(s.ctx->arena, s.ctx->core, f.programRoot, s.agentCell);
   EXPECT_TRUE(binds.has_value()) << (binds ? "" : binds.error());
@@ -1516,7 +1526,7 @@ TEST(VAgentMetacircularQuineTest, FullStage7ToStage5MetacircularQuineFixpoint) {
     // D6 Arena Discipline: explicitly size this compile turn's maxCells grant.
     const auto turnMaxCells =
         static_cast<std::uint32_t>(startCells + d6TurnCellAllowance);
-    arena.setAllocationLimitForTesting(turnMaxCells);
+    std::ignore = arena.setCellCeiling(turnMaxCells);
 
     // Phase A: Stage 7 (lexAll + exprCells) + Stage 6 (checker.vagent)
     struct PreparedDef {
@@ -1895,8 +1905,7 @@ TEST(VAgentMetacircularQuineTest, MetacircularQuineSurvivesP16TurnBoundary) {
   // P16 Checkpoint Turn Boundary: promote + rebuildManifold + runGenesis.
   std::optional<RegenesisResult> cycle;
   auto ceremony =
-      makeP16Ceremony(s0.arena(), s0.core(), s0.binds,
-                      [&]() -> std::expected<void, std::string> {
+      makeP16Ceremony([&]() -> std::expected<void, std::string> {
                         auto c = regenesisCycle(img.store, s0.arena(),
                                                 s0.agentCell, img.imageExtent);
                         if (!c) return std::unexpected(c.error());
@@ -2443,7 +2452,7 @@ TEST(VAgentMetacircularQuineTest, FullModuleSelfHostingQuineViaProgramCells) {
     const std::size_t startCells = arena.liveCells();
     const auto turnMaxCells =
         static_cast<std::uint32_t>(startCells + d6TurnCellAllowance);
-    arena.setAllocationLimitForTesting(turnMaxCells);
+    std::ignore = arena.setCellCeiling(turnMaxCells);
 
     struct PreparedModuleDef {
       CellRef bodyRoot{noCell};

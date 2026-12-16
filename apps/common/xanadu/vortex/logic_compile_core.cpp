@@ -42,39 +42,83 @@ namespace {
 // parser cannot produce a functor beginning with '<' and a space-free tail.
 constexpr std::string_view kQueryName = "<query>";
 
-// Nesting depth of simultaneously active frames one solve may reach. The old
-// solver stopped silently at 1000, which truncated solutions; recursion here is
-// bounded by the cycle budget, and this cap only keeps a runaway frame stack
-// from exhausting memory before the budget does.
-constexpr std::size_t kLogicMaxFrameDepth = 1'000'000;
+// Standard (ISO and widely shipped) Prolog builtins that this compiler does
+// not lower. A program that calls one must be told so by name: failing like an
+// unknown user predicate turns `atom(a).` into a quiet `false.`, which reads as
+// a wrong answer. Names a user defines themselves never get here (user clauses
+// are tried first), and a name that is in no table keeps the recorded ruling:
+// an unknown predicate fails without an error. Delete a row when a card lowers
+// it; the dispatch then reaches that card's emitter first.
+// The widest relation (vortex_param/5) plus headroom for a
+// provider a later card adds; only bounds the wrong-arity lookup below.
+constexpr std::size_t kMaxRelationArity = 8;
 
-// Frame size caps. All of a predicate's clauses share one frame, so a fact
-// table of thousands of clauses or a large list literal puts thousands of
-// locals in one descriptor; the VM defaults (4096 locals, 8192 records) are
-// sized for hand-written graphs, and the old solver had no such cap. Locals
-// are pooled and the unify flag is shared, so these only bound genuinely many
-// distinct clause variables.
-constexpr std::size_t kLogicMaxLocalsPerFrame    = 65'536;
-constexpr std::size_t kLogicMaxDescriptorRecords = 2 * kLogicMaxLocalsPerFrame;
-
-// The VM reports a spent cycle budget only as this text (ExecutionResult has
-// no structured field for it), so the driver matches it by name here.
-constexpr std::string_view kVmCycleBudgetMessage = "Exceeded max cycles";
-
-// Goals the old solver answered with a C++ arm checked BEFORE any clause (see
-// e9090999^ vortex_stdlib.cpp, solveQueryHelper). Each is owned by a later
-// card (P2: control and arithmetic, P3/P4: relations). Until its card lowers
-// it, a goal naming one must REFUSE by name, not fail like an unknown user
-// predicate, or the query silently has no answers. Delete an entry when its
-// card lands; the dispatch then reaches that card's emitter first. `=` is not
-// listed: it is a stdlib clause predicate that P1 lowers itself.
 struct OwnedGoal {
   std::string_view name;
   std::size_t arity;
 };
 // One row per line so a card deleting its rows touches nothing else.
 // clang-format off
-constexpr std::array<OwnedGoal, 0> kOwnedGoals{};
+constexpr std::array kOwnedGoals{
+    // type tests
+    OwnedGoal{"atom", 1}, OwnedGoal{"atomic", 1}, OwnedGoal{"number", 1},
+    OwnedGoal{"integer", 1}, OwnedGoal{"float", 1}, OwnedGoal{"compound", 1},
+    OwnedGoal{"callable", 1}, OwnedGoal{"is_list", 1}, OwnedGoal{"ground", 1},
+    // term comparison and construction
+    OwnedGoal{"==", 2}, OwnedGoal{"\\==", 2}, OwnedGoal{"@<", 2},
+    OwnedGoal{"@>", 2}, OwnedGoal{"@=<", 2}, OwnedGoal{"@>=", 2},
+    OwnedGoal{"compare", 3}, OwnedGoal{"functor", 3}, OwnedGoal{"arg", 3},
+    OwnedGoal{"=..", 2}, OwnedGoal{"copy_term", 2},
+    // control
+    OwnedGoal{"call", 1}, OwnedGoal{"call", 2}, OwnedGoal{"call", 3},
+    OwnedGoal{"call", 4}, OwnedGoal{"once", 1}, OwnedGoal{"ignore", 1},
+    OwnedGoal{";", 2}, OwnedGoal{"->", 2}, OwnedGoal{"*->", 2},
+    OwnedGoal{"catch", 3}, OwnedGoal{"throw", 1}, OwnedGoal{"forall", 2},
+    OwnedGoal{"halt", 0}, OwnedGoal{"halt", 1},
+    // all-solutions and counting
+    OwnedGoal{"findall", 3}, OwnedGoal{"findall", 4}, OwnedGoal{"bagof", 3},
+    OwnedGoal{"setof", 3}, OwnedGoal{"aggregate_all", 3},
+    OwnedGoal{"aggregate_all", 4}, OwnedGoal{"between", 3},
+    OwnedGoal{"succ", 2}, OwnedGoal{"plus", 3},
+    // clause database
+    OwnedGoal{"assert", 1}, OwnedGoal{"asserta", 1}, OwnedGoal{"assertz", 1},
+    OwnedGoal{"retract", 1}, OwnedGoal{"retractall", 1},
+    OwnedGoal{"abolish", 1},
+    // atoms and strings
+    OwnedGoal{"atom_length", 2}, OwnedGoal{"atom_chars", 2},
+    OwnedGoal{"atom_codes", 2}, OwnedGoal{"char_code", 2},
+    OwnedGoal{"atom_number", 2}, OwnedGoal{"number_codes", 2},
+    OwnedGoal{"number_chars", 2}, OwnedGoal{"atom_concat", 3},
+    OwnedGoal{"sub_atom", 5}, OwnedGoal{"upcase_atom", 2},
+    OwnedGoal{"atom_string", 2}, OwnedGoal{"string_concat", 3},
+    OwnedGoal{"string_chars", 2}, OwnedGoal{"string_codes", 2},
+    OwnedGoal{"string_to_atom", 2}, OwnedGoal{"term_to_atom", 2},
+    // input and output
+    OwnedGoal{"write", 1}, OwnedGoal{"print", 1}, OwnedGoal{"writeln", 1},
+    OwnedGoal{"writeq", 1}, OwnedGoal{"write_canonical", 1},
+    OwnedGoal{"nl", 0}, OwnedGoal{"tab", 1}, OwnedGoal{"put_char", 1},
+    OwnedGoal{"read", 1}, OwnedGoal{"format", 1}, OwnedGoal{"format", 2},
+    OwnedGoal{"format", 3},
+    // global variables
+    OwnedGoal{"nb_setval", 2}, OwnedGoal{"nb_getval", 2},
+    OwnedGoal{"b_setval", 2}, OwnedGoal{"b_getval", 2},
+    // list library
+    OwnedGoal{"memberchk", 2}, OwnedGoal{"reverse", 2},
+    OwnedGoal{"nth0", 3}, OwnedGoal{"nth1", 3}, OwnedGoal{"last", 2},
+    OwnedGoal{"select", 3}, OwnedGoal{"permutation", 2},
+    OwnedGoal{"flatten", 2}, OwnedGoal{"numlist", 3},
+    OwnedGoal{"sum_list", 2}, OwnedGoal{"sumlist", 2},
+    OwnedGoal{"max_list", 2}, OwnedGoal{"min_list", 2},
+    OwnedGoal{"list_to_set", 2}, OwnedGoal{"delete", 3},
+    OwnedGoal{"subtract", 3}, OwnedGoal{"msort", 2}, OwnedGoal{"sort", 2},
+    OwnedGoal{"sort", 4}, OwnedGoal{"predsort", 3}, OwnedGoal{"keysort", 2},
+    OwnedGoal{"include", 3}, OwnedGoal{"exclude", 3},
+    OwnedGoal{"partition", 4}, OwnedGoal{"maplist", 2},
+    OwnedGoal{"maplist", 3}, OwnedGoal{"maplist", 4}, OwnedGoal{"maplist", 5},
+    OwnedGoal{"foldl", 4}, OwnedGoal{"foldl", 5}, OwnedGoal{"foldl", 6},
+    // The relations (cell_value and the rest) are lowered by P3 and P4 and
+    // are deliberately absent.
+};
 // clang-format on
 
 [[nodiscard]] bool isOwnedGoal(const PredicateKey &key) {
@@ -100,16 +144,6 @@ std::vector<CellRef> &labelBook() {
 
 [[nodiscard]] zigzag::ArenaManifold &arenaOf(const CompileContext &ctx) {
   return ctx.core.arena();
-}
-
-[[nodiscard]] std::int64_t asOpId(CellRef op) {
-  return static_cast<std::int64_t>(op);
-}
-
-// A static cell carrying @p op as an Int64: how Choice, Jump and Branch name
-// their target (the VM reads the value, not the cell).
-[[nodiscard]] CellRef opIdCell(CompileContext &ctx, CellRef op) {
-  return arenaOf(ctx).makeScalarCell(asOpId(op));
 }
 
 void attach(CompileContext &ctx, Chain &chain, CellRef op) {
@@ -172,34 +206,9 @@ void settleLabels(const CompileContext &ctx, const std::size_t bookMark,
 }
 
 CellRef emitJumpToOp(CompileContext &ctx, Chain &chain, CellRef op) {
-  const std::array<CellRef, 1> inputs{opIdCell(ctx, op)};
+  const std::array<CellRef, 1> inputs{op};
   return appendOp(ctx, chain, OpcodeKind::Jump, inputs);
 }
-
-// Raises the frame limits for one compile or solve and puts them back. Raises
-// only: a caller that configured more keeps it.
-class FrameLimitScope {
-public:
-  explicit FrameLimitScope(VortexVM &vm) : vm_(vm), saved_(vm.frameLimits()) {
-    FrameLimits raised = saved_;
-    raised.maxDepth    = std::max(raised.maxDepth, kLogicMaxFrameDepth);
-    // Never decremented by the VM, so a long-lived VM would otherwise run out
-    // across many solves.
-    raised.maxBackingCells = std::numeric_limits<std::size_t>::max();
-    raised.maxLocalsPerFrame =
-        std::max(raised.maxLocalsPerFrame, kLogicMaxLocalsPerFrame);
-    raised.maxDescriptorRecords =
-        std::max(raised.maxDescriptorRecords, kLogicMaxDescriptorRecords);
-    vm_.setFrameLimits(raised);
-  }
-  ~FrameLimitScope() { vm_.setFrameLimits(saved_); }
-  FrameLimitScope(const FrameLimitScope &)            = delete;
-  FrameLimitScope &operator=(const FrameLimitScope &) = delete;
-
-private:
-  VortexVM &vm_;
-  FrameLimits saved_;
-};
 
 [[nodiscard]] CellRef scratchOk(CompileContext &ctx, FrameScope &scope) {
   if (!scope.scratchOk) scope.scratchOk = newLocal(ctx, scope);
@@ -220,45 +229,6 @@ void freeTemp(FrameScope &scope, CellRef temp) {
 [[nodiscard]] bool isQueryScope(const FrameScope &scope) {
   return scope.predicate.name == kQueryName;
 }
-
-// True when @p term reaches itself. Unification has no occurs check, so
-// `X = f(X)` binds a rational tree; rendering one recurses without end.
-// Iterative on purpose: a 100,000-element acyclic list is a term depth of
-// 100,000, which a recursive walk would take down the stack with.
-[[nodiscard]] bool isCyclic(const VortexStdLib &stdlib, CellRef term,
-                            std::unordered_set<CellRef> &path,
-                            std::unordered_set<CellRef> &cleared) {
-  struct Pending {
-    CellRef cell;
-    std::vector<CellRef> args;
-    std::size_t next;
-  };
-  std::vector<Pending> stack;
-  // Returns true when @p ref closes a cycle; otherwise opens a stack entry for
-  // a term not yet proven acyclic.
-  const auto enter = [&](CellRef ref) {
-    const auto actual = stdlib.deref(ref);
-    if (!actual || cleared.contains(*actual)) return false;
-    if (!path.insert(*actual).second) return true;
-    stack.push_back(Pending{*actual, stdlib.argumentsOf(*actual), 0});
-    return false;
-  };
-  if (enter(term)) return true;
-  while (!stack.empty()) {
-    Pending &top = stack.back();
-    if (top.next == top.args.size()) {
-      path.erase(top.cell);
-      cleared.insert(top.cell);
-      stack.pop_back();
-      continue;
-    }
-    const CellRef arg = top.args[top.next++];
-    if (enter(arg)) return true;
-  }
-  return false;
-}
-
-constexpr std::string_view kCyclicText = "<cyclic>";
 
 // Depth-first variables of @p term as the old solver's collectVariables found
 // them: the cell as met (not its master), first occurrence per master, cycle
@@ -323,6 +293,43 @@ void collectVariables(const VortexStdLib &stdlib, CellRef term,
 }
 
 } // namespace
+
+// True when @p term reaches itself. Unification has no occurs check, so
+// `X = f(X)` binds a rational tree; rendering one recurses without end.
+// Iterative on purpose: a 100,000-element acyclic list is a term depth of
+// 100,000, which a recursive walk would take down the stack with.
+bool isCyclic(const VortexStdLib &stdlib, CellRef term,
+              std::unordered_set<CellRef> &path,
+              std::unordered_set<CellRef> &cleared) {
+  struct Pending {
+    CellRef cell;
+    std::vector<CellRef> args;
+    std::size_t next;
+  };
+  std::vector<Pending> stack;
+  // Returns true when @p ref closes a cycle; otherwise opens a stack entry for
+  // a term not yet proven acyclic.
+  const auto enter = [&](CellRef ref) {
+    const auto actual = stdlib.deref(ref);
+    if (!actual || cleared.contains(*actual)) return false;
+    if (!path.insert(*actual).second) return true;
+    stack.push_back(Pending{*actual, stdlib.argumentsOf(*actual), 0});
+    return false;
+  };
+  if (enter(term)) return true;
+  while (!stack.empty()) {
+    Pending &top = stack.back();
+    if (top.next == top.args.size()) {
+      path.erase(top.cell);
+      cleared.insert(top.cell);
+      stack.pop_back();
+      continue;
+    }
+    const CellRef arg = top.args[top.next++];
+    if (enter(arg)) return true;
+  }
+  return false;
+}
 
 // Test seam: the (name, arity) of every goal kOwnedGoals refuses, in table
 // order. Declared by the tests that sweep the table; the header is frozen, so
@@ -428,6 +435,13 @@ CellRef emitTermTracked(CompileContext &ctx, FrameScope &scope, Chain &chain,
   if (parts.empty()) {
     // A fresh static copy: binding a variable to a leaf splices it into the
     // leaf's clone rank, and the clause's own cell must stay unbound-clean.
+    // A leaf that names a cell is copied as a reference to that cell; as text
+    // it would be an empty atom that unifies with every other empty atom.
+    if (const auto named = arena.handleTarget(*actual)) {
+      const auto copy = arena.makeReference(*named);
+      if (!copy) throw LogicRefusal("logic term names a cell the arena lost");
+      return *copy;
+    }
     switch (arena.valueKindOf(*actual)) {
     case xanadu::ValueKind::Int64:
       if (const auto v = arena.asInt64(*actual))
@@ -512,7 +526,7 @@ void placeLabel(CompileContext &ctx, Chain &chain, Label label) {
 
 CellRef emitChoice(CompileContext &ctx, Chain &chain, Label target) {
   markTargeted(ctx, target);
-  const std::array<CellRef, 1> inputs{opIdCell(ctx, target.op)};
+  const std::array<CellRef, 1> inputs{target.op};
   return appendOp(ctx, chain, OpcodeKind::Choice, inputs);
 }
 
@@ -524,7 +538,7 @@ CellRef emitJump(CompileContext &ctx, Chain &chain, Label target) {
 CellRef emitBranchIf(CompileContext &ctx, Chain &chain, CellRef condition,
                      Label target) {
   markTargeted(ctx, target);
-  const std::array<CellRef, 2> inputs{condition, opIdCell(ctx, target.op)};
+  const std::array<CellRef, 2> inputs{condition, target.op};
   return appendOp(ctx, chain, OpcodeKind::Branch, inputs);
 }
 
@@ -597,7 +611,16 @@ void emitNonTermGoal(CompileContext &, FrameScope &, Chain &, CellRef) {
 void emitUnknownPredicate(CompileContext &ctx, FrameScope &scope, Chain &chain,
                           const PredicateKey &key) {
   if (isOwnedGoal(key))
-    refuseUnlowered("P1", key.display() + " awaits P2/P3/P4");
+    refuseUnlowered("P1", key.display() + " is not lowered to the VM");
+  // A relation called at an arity it lacks is a mistake about a builtin the
+  // system does own, so it is named instead of failing like an unknown user
+  // predicate (which keeps the recorded fail-quietly ruling).
+  for (std::size_t arity = 0; arity <= kMaxRelationArity; ++arity) {
+    if (arity != key.arity &&
+        ctx.relations.find(PredicateKey{key.name, arity}) != nullptr)
+      refuseUnlowered("P1", key.display() + " is not a relation; " + key.name +
+                                "/" + std::to_string(arity) + " is");
+  }
   GLEDITOR_LOG_DEBUG("vortex.logic",
                      "unknown predicate {} fails without an error",
                      key.display());
@@ -871,8 +894,7 @@ DriveOutcome SolutionDriver::next() {
 
   const auto result = vm.run(impl.cursor, remaining);
   if (!result.success) {
-    if (result.errorMessage == kVmCycleBudgetMessage)
-      return DriveOutcome::BudgetSpent;
+    if (result.budgetExhausted()) return DriveOutcome::BudgetSpent;
     throw std::runtime_error("Prolog resolution failed: " +
                              result.errorMessage);
   }
@@ -894,15 +916,11 @@ LogicSolution SolutionDriver::solution() const {
     const auto value = ctx.stdlib.deref(original);
     if (!value) continue;
     sol.bindings.emplace_back(original, *value);
-    sol.varMap[original] = *value;
-    std::string name;
-    const auto nameCell =
-        arena.linked(original, ctx.core.dims().name, DimVector::POS);
-    if (nameCell && arena.contains(*nameCell)) {
-      name = arena.textOf(*nameCell);
-    } else {
-      name = "_G" + std::to_string(original);
-    }
+    sol.varMap[original]   = *value;
+    const auto display     = ctx.core.vlog().nameOfVar(original);
+    const std::string name = display && !display->empty()
+                                 ? *display
+                                 : "_G" + std::to_string(original);
     std::unordered_set<CellRef> path;
     std::unordered_set<CellRef> cleared;
     if (isCyclic(ctx.stdlib, original, path, cleared)) {

@@ -9,6 +9,7 @@
 #include <vector>
 
 #include "common/xanadu/vortex/mesh_evaluator.hpp"
+#include "common/xanadu/vortex/mesh_result.hpp"
 #include "common/xanadu/vortex/vortex_vm.hpp"
 
 namespace {
@@ -33,9 +34,7 @@ struct Harness {
   }
 
   CellRef probe(CellRef anchor, std::int64_t direction, CellRef output) {
-    return probe(anchor,
-                 arena.makeScalarCell(static_cast<std::int64_t>(dimension)),
-                 arena.makeScalarCell(direction), output);
+    return probe(anchor, dimension, arena.makeScalarCell(direction), output);
   }
 };
 
@@ -70,7 +69,7 @@ TEST(VortexProbeLinkTest, SingleHopPreservesSelfLinksAndFalseValuedNeighbors) {
   EXPECT_FALSE(h.vm.resultCell(output));
 }
 
-TEST(VortexProbeLinkTest, InvalidAxisOrDirectionRefusesBeforeOutputChanges) {
+TEST(VortexProbeLinkTest, InvalidDirectionRefusesBeforeOutputChanges) {
   Harness h;
   const auto anchor   = h.arena.makeCell("anchor");
   const auto neighbor = h.arena.makeCell("neighbor");
@@ -81,18 +80,8 @@ TEST(VortexProbeLinkTest, InvalidAxisOrDirectionRefusesBeforeOutputChanges) {
   ASSERT_TRUE(h.vm.step(h.vm.spawnCursor(valid)).success);
   ASSERT_EQ(h.vm.resultCell(output), neighbor);
   const std::vector<std::pair<CellRef, CellRef>> malformed{
-      {h.arena.makeScalarCell(std::int64_t{-1}),
-       h.arena.makeScalarCell(std::int64_t{1})},
-      {h.arena.makeScalarCell(static_cast<std::int64_t>(
-                                  std::numeric_limits<zigzag::DimRef>::max()) +
-                              1),
-       h.arena.makeScalarCell(std::int64_t{1})},
-      {h.arena.makeScalarCell(static_cast<std::int64_t>(h.dimension)),
-       h.arena.makeScalarCell(std::int64_t{0})},
-      {h.arena.makeScalarCell(static_cast<std::int64_t>(h.dimension)),
-       h.arena.makeScalarCell(1.0)},
-      {h.arena.makeCell("not a dimension"),
-       h.arena.makeScalarCell(std::int64_t{1})}};
+      {h.dimension, h.arena.makeScalarCell(std::int64_t{0})},
+      {h.dimension, h.arena.makeScalarCell(1.0)}};
   for (const auto &[dimension, direction] : malformed) {
     const auto opcode = h.probe(anchor, dimension, direction, output);
     const auto failed = h.vm.step(h.vm.spawnCursor(opcode));
@@ -108,8 +97,7 @@ TEST(VortexProbeLinkTest, MalformedArityRefusesWithoutChangingOutputs) {
     const auto output = h.arena.makeScalarCell(true);
     if (mode != 0) {
       h.core.bindInput(opcode, h.core.home());
-      h.core.bindInput(opcode, h.arena.makeScalarCell(
-                                   static_cast<std::int64_t>(h.dimension)));
+      h.core.bindInput(opcode, h.dimension);
       if (mode != 1)
         h.core.bindInput(opcode, h.arena.makeScalarCell(std::int64_t{1}));
     }
@@ -141,7 +129,7 @@ TEST(VortexProbeLinkTest, ProbeSpendsWorkAndCanRecoverAfterBudgetReset) {
 }
 
 TEST(VortexProbeLinkTest, UnsupportedCompositionRefusesBeforeProbing) {
-  for (int mode = 0; mode < 4; ++mode) {
+  for (int mode = 0; mode < 3; ++mode) {
     Harness h;
     const auto anchor = h.arena.makeCell("anchor");
     const auto output = h.arena.makeScalarCell(true);
@@ -151,10 +139,8 @@ TEST(VortexProbeLinkTest, UnsupportedCompositionRefusesBeforeProbing) {
       h.core.attachPipeline(output, side);
     else if (mode == 1)
       h.core.attachPrecondition(opcode, side);
-    else if (mode == 2)
-      h.core.attachPostcondition(opcode, side);
     else
-      h.vm.enableMemoization(opcode, "probe-link");
+      h.core.attachPostcondition(opcode, side);
     const auto cursor = h.vm.spawnCursor(opcode);
     const auto before = h.arena.cellCount();
     EXPECT_FALSE(h.vm.step(cursor).success);
@@ -162,6 +148,24 @@ TEST(VortexProbeLinkTest, UnsupportedCompositionRefusesBeforeProbing) {
     EXPECT_EQ(h.arena.asBool(output), std::optional{true});
     EXPECT_EQ(h.arena.cellCount(), before);
   }
+}
+
+TEST(VortexProbeLinkTest, MemoizationIsRefusedBeforeProbing) {
+  Harness h;
+  const auto anchor = h.arena.makeCell("anchor");
+  const auto output = h.arena.makeScalarCell(true);
+  const auto opcode = h.probe(anchor, 1, output);
+  const auto before = h.arena.cellCount();
+
+  const auto refusal = h.vm.enableMemoization(opcode, "probe-link");
+
+  ASSERT_FALSE(refusal);
+  EXPECT_NE(refusal.error().find("ProbeLink cannot be memoized"),
+            std::string::npos)
+      << refusal.error();
+  EXPECT_FALSE(h.vm.isMemoized(opcode));
+  EXPECT_FALSE(h.core.findPin("probe-link"));
+  EXPECT_EQ(h.arena.cellCount(), before);
 }
 TEST(VortexProbeLinkTest,
      ProbeAsAnotherOpcodeConditionRefusesBeforeItsEffects) {
@@ -195,32 +199,23 @@ TEST(VortexProbeLinkTest, SealedMeshArtifactRelocatesTheProbeDimension) {
                         {{"d.probe", 3}}},
                        {zigzag::vortex::CellValue{std::string("neighbor")}, {}},
                        {mesh::VortexDimension{"d.probe"}, {}},
-                       {mesh::VortexReference{4}, {}},
+                       {},
                        {zigzag::vortex::CellValue{std::int64_t{1}}, {}},
                        {}},
-      .instructions = {{0, OpcodeKind::ProbeLink, {2, 5, 6}, {7}, 1},
+      .instructions = {{0, OpcodeKind::ProbeLink, {2, 4, 6}, {7}, 1},
                        {1, OpcodeKind::Halt, {}, {}, {}}},
       .entry        = 0,
       .outputs      = {{7, true}}};
   const auto bytes = mesh::sealVortexProgram(program);
   ASSERT_TRUE(bytes) << bytes.error();
-  const auto result = mesh::evaluate(mesh::Frontend::Vortex, *bytes,
-                                     {100'000, 100'000, 16, 1'000'000});
+  const auto result =
+      mesh::evaluateArtifact(*bytes, {100'000, 100'000, 16, 1'000'000});
   ASSERT_TRUE(result) << result.error();
   const auto &arena = result->context->arena;
-  const auto along =
-      [&](const CellRef cell,
-          const std::string_view name) -> std::optional<CellRef> {
-    for (const auto &edge : arena.dimensionsOf(cell))
-      if (arena.textOf(edge.dim) == name)
-        return arena.linked(cell, edge.dim, DimVector::POS);
-    return std::nullopt;
-  };
-  const auto record = along(result->root, "d.mesh.items");
-  ASSERT_TRUE(record);
-  const auto value = along(*record, "d.mesh.value");
-  ASSERT_TRUE(value);
-  EXPECT_EQ(arena.textOf(*value), "neighbor");
+  const auto values = zigzag::vortex::mesh::readResultCells(*result);
+  ASSERT_TRUE(values) << values.error();
+  ASSERT_EQ(values->size(), 1U);
+  EXPECT_EQ(arena.textOf(values->front()), "neighbor");
 }
 
 } // namespace

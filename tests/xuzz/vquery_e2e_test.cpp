@@ -12,9 +12,11 @@
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
+#include <memory>
 #include <string>
 #include <vector>
 
+#include "../support/scratch_dir.hpp"
 #include "common/xanadu/store.hpp"
 #include "common/xanadu/user_permascroll.hpp"
 
@@ -27,8 +29,8 @@ struct ProcessResult {
   std::string output;
 };
 
-ProcessResult runVQuery(const std::string &args) {
-  std::string binary = "./build/vquery";
+ProcessResult runVQuery(const std::string &args,
+                        const std::string &binary = "./build/vquery") {
   if (!fs::exists(binary)) {
     return {-1, "vquery binary not found at " + binary};
   }
@@ -59,7 +61,7 @@ ProcessResult runVQuery(const std::string &args) {
 class VQueryE2ETest : public ::testing::Test {
 protected:
   void SetUp() override {
-    testDir = fs::temp_directory_path() /
+    testDir = test_support::scratchRoot() /
               ("vquery_test_" + std::to_string(std::rand()));
     fs::create_directories(testDir);
   }
@@ -97,6 +99,37 @@ TEST_F(VQueryE2ETest, ReplKeepsCompiledClosureBindingsAcrossQueries) {
       << result.output;
 }
 
+// vqueryc writes a module to a store: the selected def and the query as
+// main, compiled over the store so the query's home is the store's own.
+TEST_F(VQueryE2ETest, VquerycExportsAModuleToAStore) {
+  const auto out = testDir / "module_store";
+  const auto res = runVQuery(
+      "--module lib:e2e --export add --export-main -o \"" + out.string() +
+          "\" -e 'def pure add($a: Int, $b: Int): Int := $a + $b; "
+          "##/d.step%\"x\"'",
+      "./build/vqueryc");
+  ASSERT_EQ(res.exitCode, 0) << res.output;
+  EXPECT_TRUE(fs::exists(out / "ops.nodes"));
+  // A store holds decisions and no primedia, and the CLI's permascroll ends
+  // with its process, so this reader loads the decisions but cannot read the
+  // d.stdlib name; VQLCompilerTest.ExportToStorePersistence reads the module
+  // rank in-process.
+  xanadu::Store store(std::make_shared<xanadu::UserPermascroll>());
+  EXPECT_NO_THROW(store.load(out.string()));
+  EXPECT_TRUE(store.homeCell().has_value());
+}
+
+TEST_F(VQueryE2ETest, VquerycRefusesANonExportableDefByName) {
+  const auto res =
+      runVQuery("--module lib:e2e --export w -e 'def weave w($n) := $n; ##'",
+                "./build/vqueryc");
+  EXPECT_NE(res.exitCode, 0);
+  EXPECT_NE(res.output.find("def w is not exportable: weave definitions are "
+                            "not reusable frame candidates"),
+            std::string::npos)
+      << res.output;
+}
+
 TEST_F(VQueryE2ETest, DirectEvaluationBasic) {
   auto res = runVQuery("-e \"##\" --format cells");
   EXPECT_EQ(res.exitCode, 0) << res.output;
@@ -111,6 +144,39 @@ TEST_F(VQueryE2ETest, OnTheFlyVortexCompilation) {
   EXPECT_NE(res.output.find("#MINT_CELL"), std::string::npos);
   EXPECT_NE(res.output.find("#HALT"), std::string::npos);
   EXPECT_TRUE(res.output.ends_with("Alpha\nBeta\n")) << res.output;
+}
+
+// Whole-rank traversal used to be refused; it is lowered now, so the query is
+// held to its answer: the two cells the weave minted, in rank order.
+TEST_F(VQueryE2ETest, VortexLowersWholeRankTraversal) {
+  const auto rank = runVQuery("-e 'weave { ##/+d.items%\"A\"%\"B\" }; "
+                              "##/+d.items' --engine vortex --format text");
+  EXPECT_EQ(rank.exitCode, 0) << rank.output;
+  EXPECT_EQ(rank.output, "A\nB\n");
+}
+
+// A store holding documents and a slice keeps its text branches and its
+// structure on different lines of descent; the in-place write must chain from
+// the structure head instead of aborting on the greatest text version.
+TEST_F(VQueryE2ETest, InPlaceWriteIntoAStoreWithDocumentsAndASliceSucceeds) {
+  const fs::path store  = testDir / "store";
+  const fs::path scroll = testDir / "permascroll";
+  fs::copy("tests/samples/xudu/core_hypertext/unified_store", store,
+           fs::copy_options::recursive);
+  fs::copy("tests/samples/xudu/permascroll", scroll,
+           fs::copy_options::recursive);
+  const auto res =
+      runVQuery("'" + store.string() + "' --permascroll '" + scroll.string() +
+                "' --in-place -e '##/+d.c%\"a\"'");
+  EXPECT_EQ(res.exitCode, 0) << res.output;
+  EXPECT_NE(res.output.find("Wrote"), std::string::npos) << res.output;
+
+  // The written cells must be reachable from the existing home cell when the
+  // store is opened again, not merely present in it.
+  const auto again = runVQuery("'" + store.string() + "' --permascroll '" +
+                               scroll.string() + "' -e '##/+d.c'");
+  EXPECT_EQ(again.exitCode, 0) << again.output;
+  EXPECT_NE(again.output.find("a"), std::string::npos) << again.output;
 }
 
 TEST_F(VQueryE2ETest, VortexRefusesUnimplementedSemantics) {

@@ -30,6 +30,9 @@
 #include "../../apps/common/xanadu/vagent/records.hpp"
 #include "../../apps/common/xanadu/vagent/signature.hpp"
 #include "../../apps/common/xanadu/vagent/staged_driver.hpp"
+#include "../../apps/common/xanadu/vagent/step_marks.hpp"
+#include "../../apps/common/xanadu/vagent/term_args.hpp"
+#include "../support/vagent_image.hpp"
 
 namespace {
 
@@ -55,7 +58,8 @@ struct ExecutorHarness {
         fprintf(stderr, "frontend: %s\n", d.detail.c_str());
       return std::unexpected(artifacts.error());
     }
-    auto image = lowerProgram(artifacts->program, ctx.core, ctx.vm, {},
+    auto image =
+        test::lowerRegistered(artifacts->program, ctx.core, ctx.vm, {},
                               &artifacts->expansion, &artifacts->fragmentInfo);
     if (!image)
       for (const auto &d : image.error())
@@ -103,6 +107,30 @@ struct ExecutorHarness {
     return std::nullopt;
   }
 };
+
+// A term in the shape the matchers read: Vlog's, functor then arguments.
+static CellRef termOf(WorkerContext &ctx, std::string_view functor,
+                      std::initializer_list<CellRef> args = {}) {
+  return ctx.core.vlog().makeTerm(functor, args);
+}
+
+// A record literal's shape: the same term with each argument labelled.
+static CellRef
+recordOf(WorkerContext &ctx, std::string_view functor,
+         std::initializer_list<std::pair<std::string_view, CellRef>> fields) {
+  TermBuilder builder{ctx.core, functor};
+  for (const auto &[name, value] : fields) builder.field(name, value);
+  return builder.build();
+}
+
+// A var.slot's holder is a reference cell now, so a bound handle reads back
+// through the reference and not as a number.
+static std::optional<std::int64_t>
+boundHandle(const zigzag::ArenaManifold &arena, CellRef holder) {
+  const auto target = arena.handleTarget(holder);
+  if (!target) return std::nullopt;
+  return static_cast<std::int64_t>(*target);
+}
 
 TEST(VagentExecutorTest, WakeTurnBumpsTurnAndLeavesNoResiduals) {
   ExecutorHarness h;
@@ -212,23 +240,17 @@ TEST(VagentExecutorTest, HostVerbStatementRunsThroughTheSegmentSpine) {
   // The clause carries a +d.step spine: one host-step member.
   const auto step   = h.ctx.core.dims().step;
   const auto clause = [&]() -> CellRef {
-    for (const CellRef module :
-         zigzag::rankAfter(arena, h.ctx.core.home(), h.ctx.core.dims().stdlib))
-      for (const CellRef sym :
-           zigzag::rankAfter(arena, module, h.ctx.core.dims().vars))
-        if (arena.textOf(sym) == "Tick")
-          return *zigzag::rankAfter(arena, sym, h.ctx.core.dims().clause)
-                      .begin();
+    if (const auto sym =
+            declarationNamed(arena, h.ctx.core, image->declarations, "Tick"))
+      return *zigzag::rankAfter(arena, *sym, h.ctx.core.dims().clause).begin();
     return zigzag::noCell;
   }();
   ASSERT_NE(clause, zigzag::noCell);
   const auto spine =
       zigzag::rankAfter(arena, clause, step) | std::ranges::to<std::vector>();
   ASSERT_EQ(spine.size(), 1u);
-  const auto verbDim  = h.ctx.core.findOrMintDimension("d.verb");
-  const auto verbCell = arena.linked(spine[0], verbDim, DimVector::POS);
-  ASSERT_TRUE(verbCell.has_value());
-  EXPECT_EQ(arena.textOf(*verbCell), "believe");
+  const auto marks = StepMarks::resolve(h.ctx.core);
+  EXPECT_EQ(marks.verbOf(arena, spine[0]), std::optional{HostVerb::Believe});
 
   const auto outcome = exec(h.execution("Tick"), h.ctx);
   ASSERT_TRUE(outcome) << static_cast<int>(outcome.error());
@@ -247,10 +269,9 @@ TEST(VagentExecutorTest, HostVerbStatementRunsThroughTheSegmentSpine) {
       arena.linked(facts[0], h.ctx.core.dims().grab, DimVector::POS);
   ASSERT_TRUE(grab.has_value());
   EXPECT_EQ(arena.textOf(*grab), "weather");
-  const auto arg =
-      zigzag::rankAfter(arena, *grab, step) | std::ranges::to<std::vector>();
+  const auto arg = termArgs(h.ctx.core, *grab);
   ASSERT_EQ(arg.size(), 1u);
-  EXPECT_EQ(arena.textOf(arg[0]), "cloudy");
+  EXPECT_EQ(arena.textOf(arg[0].value), "cloudy");
   EXPECT_EQ(arena.outstandingMarks(), 0u);
 }
 
@@ -303,12 +324,11 @@ struct SelectorFixture {
   std::optional<LoweredImage> image;
 
   CellRef symbol(std::string_view name) {
-    for (const CellRef module : zigzag::rankAfter(
-             h.ctx.arena, h.ctx.core.home(), h.ctx.core.dims().stdlib))
-      for (const CellRef sym :
-           zigzag::rankAfter(h.ctx.arena, module, h.ctx.core.dims().vars))
-        if (h.ctx.arena.textOf(sym) == name) return sym;
-    return zigzag::noCell;
+    const auto table =
+        ownDeclarations(h.ctx.arena, h.ctx.core, h.ctx.core.home());
+    if (!table) return zigzag::noCell;
+    return declarationNamed(h.ctx.arena, h.ctx.core, *table, name)
+        .value_or(zigzag::noCell);
   }
 
   void setup(std::string_view source) {
@@ -502,9 +522,9 @@ TEST(VagentExecutorTest, EmitMintsAnOutboxRecord) {
   EXPECT_EQ(arena.textOf(fieldOf("kind")), "emit");
   // The payload rides a scalar ref — program-image term cells take
   // one inbound edge per dim, so records never edge-link them.
-  const auto payloadRef = arena.asInt64(fieldOf("payload"));
+  const auto payloadRef = referentOf(arena, fieldOf("payload"));
   ASSERT_TRUE(payloadRef.has_value());
-  EXPECT_EQ(arena.textOf(static_cast<CellRef>(*payloadRef)), "Tock");
+  EXPECT_EQ(arena.textOf(*payloadRef), "Tock");
   // §3.7's idempotence triple: sender-name hash + turn + position.
   const auto expected =
       std::format("{}:{}:{}", std::hash<std::string>{}("A"), 1, 0);
@@ -534,19 +554,14 @@ TEST(VagentExecutorTest, EmitMarshalsRecordFieldsOntoThePayload) {
   const auto payloadScalar =
       arena.linked(*rec, h.ctx.core.dims().values, DimVector::POS);
   ASSERT_TRUE(payloadScalar.has_value());
-  const auto payloadRef = arena.asInt64(*payloadScalar);
+  const auto payloadRef = referentOf(arena, *payloadScalar);
   ASSERT_TRUE(payloadRef.has_value());
-  const auto payload = static_cast<CellRef>(*payloadRef);
+  const auto payload = *payloadRef;
   EXPECT_EQ(arena.textOf(payload), "Seen");
-  const auto fields =
-      zigzag::rankAfter(arena, payload, h.ctx.core.dims().step) |
-      std::ranges::to<std::vector>();
+  const auto fields = termArgs(h.ctx.core, payload);
   ASSERT_EQ(fields.size(), 1u);
-  const auto fname =
-      arena.linked(fields[0], h.ctx.core.dims().name, DimVector::POS);
-  ASSERT_TRUE(fname.has_value());
-  EXPECT_EQ(arena.textOf(*fname), "v");
-  EXPECT_EQ(arena.textOf(fields[0]), "1");
+  EXPECT_EQ(fields[0].name, std::optional<std::string>{"v"});
+  EXPECT_EQ(arena.textOf(fields[0].value), "1");
   EXPECT_EQ(arena.outstandingMarks(), 0u);
 }
 
@@ -865,13 +880,7 @@ TEST(VagentExecutorTest, OnHandlerGuardArityBindsFromTheDeliveredPayload) {
       << "name-only Ping can't bind the declared field — handler "
          "skips, not faults";
 
-  const auto term  = arena.makeCell("Ping");
-  const auto field = arena.makeCell("5");
-  zigzag::expectWritten(arena.link(field, h.ctx.core.dims().name,
-                                   DimVector::POS, arena.makeCell("n")));
-  zigzag::expectWritten(
-      arena.link(zigzag::rankTail(arena, term, h.ctx.core.dims().step),
-                 h.ctx.core.dims().step, DimVector::POS, field));
+  const auto term = recordOf(h.ctx, "Ping", {{"n", arena.makeCell("5")}});
   exec.deliver(arena, h.ctx.core,
                Delivery{.agent       = image->agentCell,
                         .percept     = "Ping",
@@ -897,17 +906,10 @@ TEST(VagentExecutorTest, OnHandlerFieldAccessReadsTheDeliveredPayload) {
   auto &arena = h.ctx.arena;
 
   const auto alarm = [&](std::string_view text, std::int64_t bits) {
-    const auto term  = arena.makeCell(text);
     const auto field = arena.makeCell(text);
     zigzag::expectWritten(arena.setValueBits(
         field, xanadu::ValueKind::Int64, std::bit_cast<std::uint64_t>(bits)));
-    zigzag::expectWritten(arena.link(field, h.ctx.core.dims().name,
-                                     DimVector::POS,
-                                     arena.makeCell("severity")));
-    zigzag::expectWritten(
-        arena.link(zigzag::rankTail(arena, term, h.ctx.core.dims().step),
-                   h.ctx.core.dims().step, DimVector::POS, field));
-    return term;
+    return recordOf(h.ctx, text, {{"severity", field}});
   };
   exec.deliver(arena, h.ctx.core,
                Delivery{.agent       = image->agentCell,
@@ -5868,7 +5870,7 @@ TEST(VagentExecutorTest, StdMetaExprEmitterParametricScan) {
     MetaRuntime meta(h.ctx.core, h.ctx.vm, *binds);
     const auto out = meta.runFragment(head, {});
     EXPECT_FALSE(
-        arena.linked(h.ctx.core.home(), dims.scan, DimVector::POS).has_value())
+        arena.linked(h.ctx.core.home(), h.ctx.core.findOrMintDimension("d.scan"), DimVector::POS).has_value())
         << src << " leaked cursor on d.scan";
     return out;
   };
@@ -7453,12 +7455,8 @@ TEST(VagentExecutorTest, AdoptMintsAnIntentionAndRunsItsSpine) {
       mintMetaBindSet(arena, h.ctx.core, h.ctx.core.home(), image->agentCell);
   ASSERT_TRUE(binds) << binds.error();
   MetaRuntime meta(h.ctx.core, h.ctx.vm, *binds);
-  EXPECT_TRUE(meta.believes("weather", [&] {
-    const auto t = arena.makeCell("weather");
-    zigzag::expectWritten(arena.link(t, h.ctx.core.dims().step, DimVector::POS,
-                                     arena.makeCell("fog")));
-    return t;
-  }()));
+  EXPECT_TRUE(meta.believes("weather",
+                            termOf(h.ctx, "weather", {arena.makeCell("fog")})));
   const auto intentDim = h.ctx.core.findOrMintDimension("d.intention");
   EXPECT_TRUE(zigzag::rankAfter(arena, image->agentCell, intentDim).empty());
   EXPECT_EQ(arena.outstandingMarks(), 0u);
@@ -7536,16 +7534,10 @@ TEST(VagentExecutorTest, AwaitGuardFiltersTheWakePercept) {
   const auto iDim = h.ctx.core.findOrMintDimension("d.intention");
 
   const auto grant = [&](std::int64_t ok) {
-    const auto term  = arena.makeCell("Grant");
     const auto field = arena.makeCell(std::to_string(ok));
     zigzag::expectWritten(arena.setValueBits(field, xanadu::ValueKind::Int64,
                                              std::bit_cast<std::uint64_t>(ok)));
-    zigzag::expectWritten(arena.link(field, h.ctx.core.dims().name,
-                                     DimVector::POS, arena.makeCell("ok")));
-    zigzag::expectWritten(
-        arena.link(zigzag::rankTail(arena, term, h.ctx.core.dims().step),
-                   h.ctx.core.dims().step, DimVector::POS, field));
-    return term;
+    return recordOf(h.ctx, "Grant", {{"ok", field}});
   };
 
   ASSERT_TRUE(exec(h.execution("Tick"), h.ctx));
@@ -7575,6 +7567,56 @@ TEST(VagentExecutorTest, AwaitGuardFiltersTheWakePercept) {
                         .payloadCell = grant(9)});
   ASSERT_TRUE(exec(h.execution(), h.ctx));
   EXPECT_TRUE(zigzag::rankAfter(arena, image->agentCell, iDim).empty());
+  const auto outbox =
+      VagentExecutor::drainOutbox(arena, h.ctx.core, image->agentCell);
+  ASSERT_EQ(outbox.size(), 1u);
+  EXPECT_EQ(outbox[0].payload, "Done");
+  EXPECT_EQ(arena.outstandingMarks(), 0u);
+}
+
+// V1d: an await names the fields it waits on. A record inside the await term
+// is an open pattern, so a fact that carries more fields, in another order,
+// satisfies it, and one with a different value does not.
+TEST(VagentExecutorTest, AwaitOnAFieldSubsetWakesOnAFullerFact) {
+  ExecutorHarness h;
+  VagentExecutor exec;
+  const auto image =
+      h.lower("module demo\nevent Tick\nevent Done\n"
+              "record Loc { x: Int }\npredicate seen(at: Cell)\n"
+              "goal Work() perform\n"
+              "agent A {\n"
+              "  on Tick { adopt Work() }\n"
+              "  plan w for Work { await seen(Loc{x: 9}) within 9s;"
+              " emit Done{} }\n"
+              "}");
+  ASSERT_TRUE(image);
+  auto &arena      = h.ctx.arena;
+  const auto iDim  = h.ctx.core.findOrMintDimension("d.intention");
+  const auto typed = [&](std::int64_t n) { return arena.makeScalarCell(n); };
+  // Loc is declared with x alone; the delivered fact carries a y as well,
+  // first.
+  const auto tell = [&](std::int64_t x) {
+    const auto where =
+        recordOf(h.ctx, "Loc", {{"y", typed(3)}, {"x", typed(x)}});
+    exec.deliver(arena, h.ctx.core,
+                 Delivery{.agent       = image->agentCell,
+                          .kind        = "tell",
+                          .payloadCell = termOf(h.ctx, "seen", {where}),
+                          .sender      = image->agentCell});
+    ASSERT_TRUE(exec(h.execution(std::nullopt), h.ctx));
+  };
+  ASSERT_TRUE(exec(h.execution("Tick"), h.ctx));
+  const auto parked = [&] {
+    return (zigzag::rankAfter(arena, image->agentCell, iDim) |
+            std::ranges::to<std::vector>())
+        .size();
+  };
+  ASSERT_EQ(parked(), 1u);
+
+  tell(2);
+  EXPECT_EQ(parked(), 1u) << "a different value must not wake it";
+  tell(9);
+  EXPECT_EQ(parked(), 0u);
   const auto outbox =
       VagentExecutor::drainOutbox(arena, h.ctx.core, image->agentCell);
   ASSERT_EQ(outbox.size(), 1u);
@@ -7928,11 +7970,11 @@ TEST(VagentExecutorTest, ComputedFactUnifiesAndEqualsLiteralPattern) {
                    h.ctx.core.dims().step, DimVector::POS, arena.makeCell(v)));
     return head;
   };
-  std::map<std::string, CellValue, std::less<>> env;
-  EXPECT_TRUE(meta.unifyCollect(pattern("6"), *factHead, env));
-  EXPECT_TRUE(meta.termEquals(pattern("6"), *factHead));
-  EXPECT_FALSE(meta.unifyCollect(pattern("5"), *factHead, env));
-  EXPECT_FALSE(meta.termEquals(pattern("5"), *factHead));
+  MetaRuntime::CaptureEnv env;
+  EXPECT_TRUE(meta.matchInto(pattern("6"), *factHead, env));
+  EXPECT_TRUE(meta.termMatches(pattern("6"), *factHead));
+  EXPECT_FALSE(meta.matchInto(pattern("5"), *factHead, env));
+  EXPECT_FALSE(meta.termMatches(pattern("5"), *factHead));
 }
 
 TEST(VagentExecutorTest, ToldFactAssertsInTheReceiversOwnTurn) {
@@ -7970,11 +8012,10 @@ TEST(VagentExecutorTest, ToldFactAssertsInTheReceiversOwnTurn) {
       arena.linked(facts[0], h.ctx.core.dims().grab, DimVector::POS);
   ASSERT_TRUE(grab.has_value());
   EXPECT_EQ(arena.textOf(*grab), "reading");
-  const auto args = zigzag::rankAfter(arena, *grab, h.ctx.core.dims().step) |
-                    std::ranges::to<std::vector>();
+  const auto args = termArgs(h.ctx.core, *grab);
   ASSERT_EQ(args.size(), 2u);
-  EXPECT_EQ(arena.textOf(args[0]), "left");
-  EXPECT_EQ(arena.textOf(args[1]), "4");
+  EXPECT_EQ(arena.textOf(args[0].value), "left");
+  EXPECT_EQ(arena.textOf(args[1].value), "4");
   EXPECT_EQ(arena.outstandingMarks(), 0u);
 }
 
@@ -8007,7 +8048,7 @@ TEST(VagentExecutorTest, BoundAdoptAndDropTaskRoundTripTheHandle) {
   const auto handle =
       arena.linked(*taskRec, h.ctx.core.dims().values, DimVector::POS);
   ASSERT_TRUE(handle.has_value());
-  EXPECT_EQ(arena.asInt64(*handle).value_or(-1),
+  EXPECT_EQ(boundHandle(arena, *handle).value_or(-1),
             static_cast<std::int64_t>(parked.front()));
 
   // Turn 2 — `drop task` resolves the handle back to the record and
@@ -8055,7 +8096,8 @@ TEST(VagentExecutorTest, SpawnMintsTheChildAndRouteResolvesIt) {
   const auto bound =
       arena.linked(*childRec, h.ctx.core.dims().values, DimVector::POS);
   ASSERT_TRUE(bound.has_value());
-  const auto spawned = static_cast<CellRef>(arena.asInt64(*bound).value_or(-1));
+  const auto spawned =
+      static_cast<CellRef>(boundHandle(arena, *bound).value_or(-1));
   // The bound handle is the spawned member — an A-named cell that
   // isn't the running agent's own cell.
   const auto spawnedName =
@@ -8178,7 +8220,7 @@ TEST(VagentExecutorTest, AwaitAsBindsTheFiredPerceptAgentSide) {
   const auto gVal =
       arena.linked(*gRec, h.ctx.core.dims().values, DimVector::POS);
   ASSERT_TRUE(gVal.has_value());
-  EXPECT_EQ(arena.asInt64(*gVal).value_or(-1), static_cast<std::int64_t>(seen));
+  EXPECT_EQ(referentOf(arena, *gVal), std::optional{seen});
   EXPECT_TRUE(zigzag::rankAfter(arena, image->agentCell,
                                 h.ctx.core.findOrMintDimension("d.intention"))
                   .empty());
@@ -8252,14 +8294,10 @@ TEST(VagentExecutorTest, BeliefAwaitTestsTheBankAndWakesOnTheFact) {
   // A price("oil", 5) fact doesn't satisfy the structural match —
   // the marshal's own tell-term minting makes the delivered cell.
   const auto tell = [&](std::string_view qty) {
-    const auto term = arena.makeCell("price");
-    zigzag::expectWritten(arena.link(
-        zigzag::rankTail(arena, term, h.ctx.core.dims().step),
-        h.ctx.core.dims().step, DimVector::POS, arena.makeCell("oil")));
-    zigzag::expectWritten(
-        arena.link(zigzag::rankTail(arena, term, h.ctx.core.dims().step),
-                   h.ctx.core.dims().step, DimVector::POS,
-                   arena.makeCell(std::string{qty})));
+    const auto term = termOf(
+        h.ctx, "price",
+        {arena.makeCell("oil"), arena.makeScalarCell(static_cast<std::int64_t>(
+                                    std::stoll(std::string{qty})))});
     exec.deliver(arena, h.ctx.core,
                  Delivery{.agent       = image->agentCell,
                           .kind        = "tell",
@@ -8401,10 +8439,10 @@ TEST(VagentExecutorTest, MaintainMonitorsHoldsAndFiresARestorer) {
   ASSERT_TRUE(binds) << binds.error();
   MetaRuntime meta(h.ctx.core, h.ctx.vm, *binds);
   const auto levelHolds = [&](std::string_view value) {
-    const auto t = arena.makeCell("level");
-    zigzag::expectWritten(arena.link(t, h.ctx.core.dims().step, DimVector::POS,
-                                     arena.makeCell(std::string{value})));
-    return meta.believes("level", t);
+    return meta.believes("level",
+                         termOf(h.ctx, "level",
+                                {arena.makeScalarCell(static_cast<std::int64_t>(
+                                    std::stoll(std::string{value})))}));
   };
 
   // The monitor mints on Tick; the same settle sees the empty bank
@@ -8466,10 +8504,10 @@ TEST(VagentExecutorTest, MaintainStaysDormantWhileHoldsIsTrue) {
   ASSERT_TRUE(binds) << binds.error();
   MetaRuntime meta(h.ctx.core, h.ctx.vm, *binds);
   const auto levelHolds = [&](std::string_view value) {
-    const auto t = arena.makeCell("level");
-    zigzag::expectWritten(arena.link(t, h.ctx.core.dims().step, DimVector::POS,
-                                     arena.makeCell(std::string{value})));
-    return meta.believes("level", t);
+    return meta.believes("level",
+                         termOf(h.ctx, "level",
+                                {arena.makeScalarCell(static_cast<std::int64_t>(
+                                    std::stoll(std::string{value})))}));
   };
   EXPECT_TRUE(levelHolds("9"));
   EXPECT_FALSE(levelHolds("0"));
@@ -8499,10 +8537,10 @@ TEST(VagentExecutorTest, MaintainHoldsConjunctsAndTheScalarHalf) {
   ASSERT_TRUE(binds) << binds.error();
   MetaRuntime meta(h.ctx.core, h.ctx.vm, *binds);
   const auto levelHolds = [&](std::string_view value) {
-    const auto t = arena.makeCell("level");
-    zigzag::expectWritten(arena.link(t, h.ctx.core.dims().step, DimVector::POS,
-                                     arena.makeCell(std::string{value})));
-    return meta.believes("level", t);
+    return meta.believes("level",
+                         termOf(h.ctx, "level",
+                                {arena.makeScalarCell(static_cast<std::int64_t>(
+                                    std::stoll(std::string{value})))}));
   };
 
   // level(9) already held at adoption: Passes's `& 3 > 2` remainder
@@ -8837,13 +8875,13 @@ TEST(VagentExecutorTest, ConditionFaultRaisesOnceAcrossRefusals) {
   starved                       = h.execution(std::nullopt);
   starved.grant.maxInstructions = 1;
   ASSERT_TRUE(exec(starved, h.ctx));
-  EXPECT_EQ(std::ranges::count(journal(), "ConditionFault"), 1);
+  EXPECT_EQ(std::ranges::count(journal(), std::string{"ConditionFault"}), 1);
 
   // Turn 4: clean grant — the test produces, the intention retires.
   ASSERT_TRUE(exec(h.execution(std::nullopt), h.ctx));
   const auto names = journal();
-  EXPECT_EQ(std::ranges::count(names, "ConditionFault"), 1);
-  EXPECT_EQ(std::ranges::count(names, "GoalAchieved"), 1);
+  EXPECT_EQ(std::ranges::count(names, std::string{"ConditionFault"}), 1);
+  EXPECT_EQ(std::ranges::count(names, std::string{"GoalAchieved"}), 1);
   EXPECT_EQ(h.ctx.arena.outstandingMarks(), 0u);
 }
 
@@ -9135,6 +9173,30 @@ TEST(VagentExecutorTest, AchieveComputedTermArgHoistsAcrossPlanSegments) {
   EXPECT_EQ(arena.outstandingMarks(), 0u);
 }
 
+// R4: argValuesOf judged a goal-call argument compound when it had following
+// siblings on the arguments rank, which is true of every argument but the last.
+// A text argument that is not last must still bind as its text.
+TEST(VagentExecutorTest, AdoptBindsNonLastTextArgsAsText) {
+  ExecutorHarness h;
+  VagentExecutor exec;
+  const auto image =
+      h.lower("module demo\nevent Tick\nevent Hit\nevent Miss\n"
+              "goal Work(a: Str, b: Str, c: Str) perform\n"
+              "agent A {\n"
+              "  on Tick { adopt Work(\"x\", \"y\", \"z\") }\n"
+              "  plan p for Work(a, b, c) where a == \"x\" { emit Hit{} }\n"
+              "  plan q for Work(a, b, c) where a != \"x\" { emit Miss{} }\n"
+              "}");
+  ASSERT_TRUE(image);
+  auto &arena = h.ctx.arena;
+  ASSERT_TRUE(exec(h.execution("Tick"), h.ctx));
+  const auto outbox =
+      VagentExecutor::drainOutbox(arena, h.ctx.core, image->agentCell);
+  ASSERT_EQ(outbox.size(), 1u);
+  EXPECT_EQ(outbox[0].payload, "Hit");
+  EXPECT_EQ(arena.outstandingMarks(), 0u);
+}
+
 TEST(VagentExecutorTest, UnlowerableBooleanConditionsRefuseNotStub) {
   ExecutorHarness h;
   // `u` is bound by nothing — the scalar remainder has no meaning
@@ -9348,8 +9410,7 @@ TEST(VagentExecutorTest, SpawnSeedsParentLineageAndKinAcceptDelegation) {
   const auto pv =
       arena.linked(*parent, h.ctx.core.dims().values, DimVector::POS);
   ASSERT_TRUE(pv.has_value());
-  EXPECT_EQ(arena.asInt64(*pv).value_or(0),
-            static_cast<std::int64_t>(image->agentCell));
+  EXPECT_EQ(referentOf(arena, *pv), std::optional{image->agentCell});
 
   // Sequence 2 is the spawned member: its turn adopts Deliver —
   // the child runs the shared plan and finishes, which readies the
@@ -9799,11 +9860,8 @@ TEST(VagentExecutorTest, AskWithAMalformedTermAnswersRemoteFault) {
       VagentExecutor::drainOutbox(arena, h.ctx.core, image->agentCell);
   ASSERT_EQ(outbox.size(), 1u);
   // A two-arg `stock` term: one arg over the declared arity.
-  const auto bad = arena.makeCell("stock");
-  for (const auto arg : {"a", "b"})
-    zigzag::expectWritten(arena.link(
-        zigzag::rankTail(arena, bad, h.ctx.core.dims().step),
-        h.ctx.core.dims().step, DimVector::POS, arena.makeCell(arg)));
+  const auto bad =
+      termOf(h.ctx, "stock", {arena.makeCell("a"), arena.makeCell("b")});
   exec.deliver(arena, h.ctx.core,
                Delivery{.agent       = image->agentCell,
                         .id          = outbox[0].id,
@@ -9944,7 +10002,7 @@ TEST(VagentBeliefTest, BelieveBelievesForgetReviseRoundTrip) {
   const auto peerCell =
       arena.linked(*peerSlot, h.ctx.core.dims().values, DimVector::POS);
   ASSERT_TRUE(peerCell.has_value());
-  EXPECT_EQ(arena.asInt64(*peerCell), std::optional{std::int64_t(peer)});
+  EXPECT_EQ(referentOf(arena, *peerCell), std::optional{peer});
   const auto turnSlot = varsRecord(arena, h.ctx.core, *source, "turn", false);
   ASSERT_TRUE(turnSlot.has_value());
   const auto turnCell =
@@ -9994,7 +10052,7 @@ TEST(VagentBeliefTest, PeerProvenanceSurvivesSiblingClauses) {
     const auto value =
         arena.linked(*slot, h.ctx.core.dims().values, DimVector::POS);
     ASSERT_TRUE(value.has_value());
-    EXPECT_EQ(arena.asInt64(*value), std::optional{std::int64_t(peer)});
+    EXPECT_EQ(referentOf(arena, *value), std::optional{peer});
   }
 }
 
@@ -10008,24 +10066,15 @@ TEST(VagentBeliefTest, CompoundTermsMatchStructurallyNotByIdentity) {
   ASSERT_TRUE(binds) << binds.error();
   MetaRuntime meta(h.ctx.core, h.ctx.vm, *binds);
 
-  auto &arena     = h.ctx.arena;
-  const auto step = h.ctx.core.dims().step;
+  auto &arena = h.ctx.arena;
   // Two distinct cells encoding the same functor tree threat(fang).
   const auto makeTerm = [&]() {
-    const auto t = arena.makeCell("threat");
-    zigzag::expectWritten(
-        arena.link(t, step, DimVector::POS, arena.makeCell("fang")));
-    return t;
+    return termOf(h.ctx, "threat", {arena.makeCell("fang")});
   };
   const auto first = makeTerm();
   const auto twin  = makeTerm();
-  const auto other = [&]() {
-    const auto t = arena.makeCell("threat");
-    zigzag::expectWritten(
-        arena.link(t, step, DimVector::POS, arena.makeCell("swarm")));
-    return t;
-  }();
-  const auto peer = arena.makeCell("peer-a");
+  const auto other = termOf(h.ctx, "threat", {arena.makeCell("swarm")});
+  const auto peer  = arena.makeCell("peer-a");
 
   ASSERT_TRUE(meta.believe("alert", first, peer, 1));
   EXPECT_TRUE(meta.believes("alert", twin));
@@ -10564,55 +10613,61 @@ TEST(VagentExecutorTest, SkillMethodReadsAndWritesFrameFields) {
   EXPECT_EQ(speed().value_or(-1), 21);
 }
 
-TEST(VagentExecutorTest, BehaviorCellFieldWriteCarriesRelocationMark) {
+TEST(VagentExecutorTest, MemberHeadsKeepOwnerOffTheCallerBindableChain) {
+  // A skill member head declares a trailing `$owner`. Its descriptor's
+  // d.fragment-param records (VAgent's full signature, which the executor
+  // binds) carry it; the +d.grab chain RunCall binds does not, because a
+  // RunCall callee resolves `$owner` from its caller's vars.
   ExecutorHarness h;
-  VagentExecutor exec;
-  const auto image = h.lower("module demo\n"
-                             "import std:meta\n"
-                             "event Probe { h: Cell }\n"
-                             "behavior Watcher {\n"
-                             "  var c: Cell := agent_cell()\n"
-                             "  on Probe as ev { c := ev.h }\n"
+  const auto image = h.lower("module demo\nevent Tick\n"
+                             "capacity Navigation { def goto(x: Int): Int }\n"
+                             "skill Walker implements Navigation {\n"
+                             "  var speed: Int := 0\n"
+                             "  def goto(x: Int): Int { speed := x; speed }\n"
                              "}\n"
                              "agent Host {\n"
-                             "  behavior Watcher\n"
+                             "  uses Navigation\n"
+                             "  install Walker\n"
+                             "  on Tick { let r := Navigation.goto(3) }\n"
                              "}");
   ASSERT_TRUE(image);
-  auto &arena = h.ctx.arena;
-  auto &core  = h.ctx.core;
-
-  // Deliver Probe carrying an ephemeral cell as 'h' — the same term
-  // encoding StdMetaHostVerbs uses: scalar int64 payload +d.name tag.
-  const auto payload = arena.makeCell("payload");
-  ASSERT_TRUE(zigzag::isEphemeral(payload));
-  const auto term  = arena.makeCell("Probe");
-  const auto field = arena.makeScalarCell(static_cast<std::int64_t>(payload));
-  zigzag::expectWritten(
-      arena.link(field, core.dims().name, DimVector::POS, arena.makeCell("h")));
-  zigzag::expectWritten(
-      arena.link(zigzag::rankTail(arena, term, core.dims().step),
-                 core.dims().step, DimVector::POS, field));
-  exec.deliver(arena, core,
-               Delivery{.agent       = image->agentCell,
-                        .percept     = "Probe",
-                        .payloadCell = term});
-
-  ASSERT_TRUE(exec(h.execution(), h.ctx));
-
-  // `c := ev.h` inside the behavior member lowered to a 4-input #SET
-  // whose marks operand licensed the cell-index payload (P39). The
-  // member is runtime-resolved, so the mark — not an emission record —
-  // is what carries the referent across a promote.
-  CellRef fieldMember = zigzag::noCell;
-  for (const auto slot : xanadu::markedRelocationSlots(arena)) {
-    const auto label = arena.linked(slot, core.dims().name, DimVector::POS);
-    if (label && arena.textOf(*label) == "c") fieldMember = slot;
+  auto &arena      = h.ctx.arena;
+  const auto &dims = h.ctx.core.dims();
+  const auto names = [&](std::vector<CellRef> chain) {
+    std::vector<std::string> out;
+    for (const auto cell : chain)
+      if (const auto name = arena.linked(cell, dims.name, DimVector::POS))
+        out.emplace_back(arena.textOf(*name));
+    return out;
+  };
+  std::size_t owned = 0;
+  for (const auto head : image->heads) {
+    const auto descriptor = arena.linked(head, dims.values, DimVector::POS);
+    if (!descriptor) continue;
+    auto full = names(fragmentParameters(
+        arena, fragmentRecordDims(h.ctx.core).param, *descriptor));
+    std::vector<CellRef> grab;
+    for (auto cell = arena.linked(*descriptor, dims.grab, DimVector::POS); cell;
+         cell      = arena.linked(*cell, dims.step, DimVector::POS))
+      grab.push_back(*cell);
+    const auto bindable = names(grab);
+    EXPECT_THAT(bindable, ::testing::Not(::testing::Contains("$owner")));
+    if (!full.empty() && full.back() == "$owner") {
+      ++owned;
+      full.pop_back();
+    }
+    EXPECT_EQ(bindable, full);
   }
-  ASSERT_NE(fieldMember, zigzag::noCell)
-      << "the Cell-typed owner field's payload was written unmarked";
-  EXPECT_EQ(
-      xanadu::relocationTarget(arena, fieldMember).value_or(zigzag::noCell),
-      payload);
+  EXPECT_GT(owned, 0U) << "the skill's member heads declare $owner";
+
+  // The executor still binds the owner through the full signature.
+  VagentExecutor exec;
+  ASSERT_TRUE(exec(h.execution("Tick"), h.ctx));
+  const auto rec = varsRecord(arena, h.ctx.core, image->agentCell, "r", false);
+  ASSERT_TRUE(rec);
+  const auto value = arena.linked(*rec, dims.values, DimVector::POS);
+  ASSERT_TRUE(value);
+  EXPECT_EQ(arena.asInt64(*value).value_or(-1), 3);
 }
 
 TEST(VagentExecutorTest, EffectDoneResumesTheParkedIntentionWithTheResult) {
@@ -10862,7 +10917,7 @@ TEST(VagentExecutorTest, DownOnChildRaisesChildDownAndFailsItsWaits) {
   const auto childRef =
       arena.linked(*childVar, core.dims().values, DimVector::POS);
   ASSERT_TRUE(childRef);
-  const auto member = arena.asInt64(*childRef);
+  const auto member = boundHandle(arena, *childRef);
   ASSERT_TRUE(member);
   // The adapter's monitored-loss report: §"internal events"' Down
   // rung raises ChildDown and fails intentions waiting on the child —
@@ -10918,7 +10973,7 @@ TEST(VagentExecutorTest, OrderlyStopSuppressesTheTrailingActorDown) {
   const auto childRef =
       arena.linked(*childVar, core.dims().values, DimVector::POS);
   ASSERT_TRUE(childRef);
-  const auto member = arena.asInt64(*childRef);
+  const auto member = boundHandle(arena, *childRef);
   ASSERT_TRUE(member);
   // §4.5: "the parent reports one ChildStopping even when the
   // runtime's ActorDown follows it" — the stop's pre-mark makes the
@@ -10982,8 +11037,8 @@ TEST(VagentExecutorTest, OrderlyStopFailsWaitsParkedOnTheChild) {
   const auto childVar =
       varsRecord(arena, core, image->agentCell, "child", false);
   ASSERT_TRUE(childVar);
-  const auto member = arena.asInt64(
-      *arena.linked(*childVar, core.dims().values, DimVector::POS));
+  const auto member = boundHandle(
+      arena, *arena.linked(*childVar, core.dims().values, DimVector::POS));
   ASSERT_TRUE(member);
   exec.childStopping(arena, core, image->agentCell,
                      static_cast<CellRef>(*member), "terminate");
@@ -11019,8 +11074,8 @@ TEST(VagentExecutorTest, AdapterSideStopCauseRaisesChildStoppingAndFailsWaits) {
   const auto childVar =
       varsRecord(arena, core, image->agentCell, "child", false);
   ASSERT_TRUE(childVar);
-  const auto member = arena.asInt64(
-      *arena.linked(*childVar, core.dims().values, DimVector::POS));
+  const auto member = boundHandle(
+      arena, *arena.linked(*childVar, core.dims().values, DimVector::POS));
   ASSERT_TRUE(member);
   // §4.5's adapter-side half: a lapsed lease is an orderly stop the
   // executor cannot see — the adapter stages the same envelope the
@@ -11083,7 +11138,7 @@ TEST(VagentExecutorTest,
   const auto childRef =
       arena.linked(*childVar, core.dims().values, DimVector::POS);
   ASSERT_TRUE(childRef);
-  const auto member = arena.asInt64(*childRef);
+  const auto member = boundHandle(arena, *childRef);
   ASSERT_TRUE(member);
   // §8.6: the refusal raises SpawnFailed and fails the deliveries
   // staged to the member's name — the staged emit was never
@@ -11118,7 +11173,7 @@ TEST(VagentExecutorTest, MovedRebindsStalePeerRefsAndRaisesMoved) {
   const auto childRef =
       arena.linked(*childVar, core.dims().values, DimVector::POS);
   ASSERT_TRUE(childRef);
-  const auto oldMember = arena.asInt64(*childRef);
+  const auto oldMember = boundHandle(arena, *childRef);
   ASSERT_TRUE(oldMember);
   const auto name = arena.linked(static_cast<CellRef>(*oldMember),
                                  core.dims().name, DimVector::POS);
@@ -11133,8 +11188,7 @@ TEST(VagentExecutorTest, MovedRebindsStalePeerRefsAndRaisesMoved) {
   const auto after =
       arena.linked(*childVar, core.dims().values, DimVector::POS);
   ASSERT_TRUE(after);
-  EXPECT_EQ(arena.asInt64(*after).value_or(-1),
-            static_cast<std::int64_t>(moved));
+  EXPECT_EQ(referentOf(arena, *after), std::optional{moved});
   ASSERT_TRUE(exec(h.execution(), h.ctx));
   const auto outbox =
       VagentExecutor::drainOutbox(arena, core, image->agentCell);
@@ -11249,6 +11303,48 @@ TEST(VagentExecutorTest, BeliefRetractRunsTheMinusTrigger) {
   const auto v = arena.linked(*r, h.ctx.core.dims().values, DimVector::POS);
   ASSERT_TRUE(v);
   EXPECT_EQ(arena.asInt64(*v).value_or(0), 7);
+  EXPECT_EQ(arena.outstandingMarks(), 0u);
+}
+
+// V1e: `on -p` fires once for each live belief that leaves the live rank, by
+// whichever verb moved it, at the moment it moves; the history rank never
+// fires anything, and a forget that matches nothing fires nothing.
+TEST(VagentExecutorTest, RetractTriggerFiresOncePerRetiredBelief) {
+  ExecutorHarness h;
+  VagentExecutor exec;
+  const auto image = h.lower("module demo\nevent Tick\n"
+                             "predicate pos(v: Int)\n"
+                             "agent A {\n"
+                             "  var gone : Int := 0\n"
+                             "  var came : Int := 0\n"
+                             "  on -pos(?v) { gone := gone + 1 }\n"
+                             "  on +pos(?v) { came := came + 1 }\n"
+                             "  on Tick { believe pos(7); revise pos(8); "
+                             "revise pos(9); forget pos(1) }\n"
+                             "}");
+  ASSERT_TRUE(image);
+  auto &arena = h.ctx.arena;
+  ASSERT_TRUE(exec(h.execution("Tick"), h.ctx));
+  const auto field = [&](std::string_view name) {
+    const auto rec =
+        varsRecord(arena, h.ctx.core, image->agentCell, name, false);
+    if (!rec) return std::int64_t{-1};
+    const auto v = arena.linked(*rec, h.ctx.core.dims().values, DimVector::POS);
+    return v ? arena.asInt64(*v).value_or(-1) : -1;
+  };
+  EXPECT_EQ(field("came"), 3) << "three beliefs were asserted";
+  EXPECT_EQ(field("gone"), 2)
+      << "two left the live rank; the forget of an absent fact fired nothing";
+
+  auto binds =
+      mintMetaBindSet(arena, h.ctx.core, h.ctx.core.home(), image->agentCell);
+  ASSERT_TRUE(binds) << binds.error();
+  MetaRuntime meta(h.ctx.core, h.ctx.vm, *binds);
+  EXPECT_EQ(meta.beliefsOf("pos").size(), 1u);
+  const auto history = meta.beliefHistoryOf("pos");
+  ASSERT_EQ(history.size(), 2u);
+  EXPECT_TRUE(meta.retractedAt(history.front()).has_value())
+      << "the host verbs pass the turn they ran on";
   EXPECT_EQ(arena.outstandingMarks(), 0u);
 }
 
@@ -17322,14 +17418,6 @@ TEST(VagentExecutorTest, MultiAgentLowersSharedDirectoryAndPerAgentVars) {
   ASSERT_EQ(image->agents.size(), 2u);
   EXPECT_EQ(image->agentCell, image->agents[0]);
   EXPECT_NE(image->agents[1], image->agentCell);
-  // Both members sit on the one shared directory's d.agents rank.
-  const auto agentsDim = h.ctx.core.findOrMintDimension("d.agents");
-  const auto members =
-      zigzag::rankAfter(h.ctx.arena, image->directory, agentsDim) |
-      std::ranges::to<std::vector>();
-  ASSERT_EQ(members.size(), 2u);
-  EXPECT_EQ(members[0], image->agents[0]);
-  EXPECT_EQ(members[1], image->agents[1]);
   // Each var resolves through its own agent's vars record.
   EXPECT_EQ(h.varInt(image->agents[0], "count"), 3);
   EXPECT_EQ(h.varInt(image->agents[1], "seen"), 9);
@@ -17358,7 +17446,7 @@ TEST(VagentExecutorTest, TurnResolvesAgentAcrossModuleDirectories) {
   ASSERT_TRUE(imageB);
   ASSERT_EQ(imageA->agents.size(), 1u);
   ASSERT_EQ(imageB->agents.size(), 1u);
-  ASSERT_NE(imageA->directory, imageB->directory);
+  ASSERT_NE(imageA->agentCell, imageB->agentCell);
   // Flat member order is [A, B] — B is spawnSequence 2. A turn delivering
   // GoB must run on B's agent, leaving A untouched.
   ASSERT_TRUE(exec(h.execution("GoB", 2), h.ctx));
@@ -17503,77 +17591,6 @@ TEST(VagentExecutorTest, CrossModuleGoalAdoptionResolvesOwnModule) {
   EXPECT_EQ(h.varInt(imageA->agents[0], "mark"), 1);
   EXPECT_EQ(h.varInt(imageB->agents[0], "mark"), 2);
 }
-
-TEST(VagentExecutorTest, SpawnFilesChildOnSpawnersModuleDirectory) {
-  // Two modules leave two directories on home+d.dirs. A spawn must file
-  // the child on the *spawner's* directory — its type resolves through
-  // the same-name head there and agentModuleCellOf follows the
-  // directory's +d.name stamp to the spawner's module — not the first
-  // directory, which would bind the child to moda's symbols and type.
-  ExecutorHarness h;
-  VagentExecutor exec;
-  const auto imageA = h.lower("module moda\nevent GoA\nagent A {\n"
-                              "  var mark: Int := 0\n"
-                              "  on GoA { mark := 1 }\n"
-                              "}\n");
-  ASSERT_TRUE(imageA);
-  const auto imageB = h.lower("module modb\nevent GoB\nagent B {\n"
-                              "  var mark: Int := 0\n"
-                              "  var child: Opt<Agent> := none\n"
-                              "  on GoB { child := spawn B() }\n"
-                              "}\n");
-  ASSERT_TRUE(imageB);
-  ASSERT_NE(imageA->directory, imageB->directory);
-
-  // The declared members resolve their own modules through the
-  // directory stamp — the resolution agentModuleCellOf now provides.
-  const auto dirs   = h.ctx.core.findOrMintDimension("d.dirs");
-  const auto agents = h.ctx.core.findOrMintDimension("d.agents");
-  ASSERT_TRUE(agentModuleCellOf(h.ctx.arena, h.ctx.core, dirs, agents,
-                                imageA->agents[0])
-                  .has_value());
-  EXPECT_EQ(*agentModuleCellOf(h.ctx.arena, h.ctx.core, dirs, agents,
-                               imageA->agents[0]),
-            imageA->ownModule);
-  EXPECT_EQ(*agentModuleCellOf(h.ctx.arena, h.ctx.core, dirs, agents,
-                               imageB->agents[0]),
-            imageB->ownModule);
-
-  // Flat member order [A, B]: B is spawnSequence 2. Its turn mints the
-  // child synchronously and stages the wire request.
-  ASSERT_TRUE(exec(h.execution("GoB", 2), h.ctx));
-
-  const auto membersA =
-      zigzag::rankAfter(h.ctx.arena, imageA->directory, agents) |
-      std::ranges::to<std::vector>();
-  const auto membersB =
-      zigzag::rankAfter(h.ctx.arena, imageB->directory, agents) |
-      std::ranges::to<std::vector>();
-  // moda's directory keeps only A; modb's gains the spawned B.
-  ASSERT_EQ(membersA.size(), 1u);
-  EXPECT_EQ(membersA[0], imageA->agents[0]);
-  ASSERT_EQ(membersB.size(), 2u);
-  EXPECT_EQ(membersB[0], imageB->agents[0]);
-  const auto child = membersB[1];
-  const auto childName =
-      h.ctx.arena.linked(child, h.ctx.core.dims().name, DimVector::POS);
-  ASSERT_TRUE(childName.has_value());
-  EXPECT_EQ(h.ctx.arena.textOf(*childName), "B");
-  // The child's module context is modb's — same resolution the turn
-  // bind mint takes for its ownModule.
-  EXPECT_EQ(*agentModuleCellOf(h.ctx.arena, h.ctx.core, dirs, agents, child),
-            imageB->ownModule);
-  EXPECT_EQ(h.ctx.arena.outstandingMarks(), 0u);
-}
-
-// -- Pattern A host driver (missing-features §4.1) ----------------------
-// The StagedDriver holds one WorkerContext into which pass modules lower;
-// each ownModule files on home+stdlib, so symbolNamed/moduleNamed resolve
-// every loaded module for a single MetaRuntime. This is the C++ dispatch
-// seam the in-.vagent StagedCompiler contract names but can't reach yet —
-// sibling std:compiler:* imports are capability gates, not callable
-// exports. Scalar (+d.entry) defs run through runFragment; spine-bodied
-// (+d.step) defs report SpineBody until runSpine is exposed.
 
 TEST(VagentExecutorTest, StagedDriverLowersModulesIntoSharedArena) {
   StagedDriver driver;

@@ -74,12 +74,12 @@ TEST(VortexDimByNameTest, UnknownNameWithoutMintReportsAbsenceAndMintsNothing) {
   Harness h;
   const auto before = h.arena.dimensions().size();
   const auto outcome =
-      h.run(h.text("d.absent"), h.arena.makeScalarCell(std::int64_t{0}));
+      h.run(h.text("d.nothing-here"), h.arena.makeScalarCell(std::int64_t{0}));
   ASSERT_TRUE(outcome.result.success) << outcome.result.errorMessage;
-  // The Int64 box carries noCell, the way Deref and ProbeLink report absence.
-  EXPECT_EQ(h.core.render(outcome.output),
-            CellValue{static_cast<std::int64_t>(noCell)});
-  EXPECT_FALSE(h.arena.dimensionNamed("d.absent"));
+  // Absent is the empty reference holding the Absent value, never a number.
+  EXPECT_EQ(h.core.render(outcome.output), absentAnswer());
+  EXPECT_EQ(h.vm.cellReferenceOf(outcome.output), std::nullopt);
+  EXPECT_FALSE(h.arena.dimensionNamed("d.nothing-here"));
   EXPECT_EQ(h.arena.dimensions().size(), before);
 }
 
@@ -200,8 +200,7 @@ TEST(VortexDimByNameTest, AMintUnderAChoiceIsUndoneByFail) {
   const auto mint   = h.vm.mintOpcode(OpcodeKind::DimByName);
   const auto fail   = h.vm.mintOpcode(OpcodeKind::Fail);
   const auto alt    = h.vm.mintOpcode(OpcodeKind::Halt);
-  h.core.bindInput(choice,
-                   h.arena.makeScalarCell(static_cast<std::int64_t>(alt)));
+  h.core.bindInput(choice, alt);
   h.core.bindInput(mint, h.text("d.undone"));
   h.core.bindInput(mint, h.arena.makeScalarCell(true));
   h.core.bindOutput(mint, h.arena.makeCell("dimension"));

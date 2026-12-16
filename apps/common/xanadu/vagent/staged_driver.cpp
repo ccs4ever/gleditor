@@ -6,6 +6,7 @@
 #include <functional>
 #include <limits>
 
+#include "common/xanadu/vagent/records.hpp"
 #include "common/xanadu/zigzag/arena_savepoint.hpp"
 #include "common/xanadu/zigzag/dim_vector.hpp"
 
@@ -628,8 +629,11 @@ R1NodeSnapshot snapshotR1(const zigzag::ArenaManifold &arena,
     out.name = arena.textOf(*n);
   if (const auto v = arena.linked(root, dims.values, DimVector::POS))
     out.values = arena.textOf(*v);
-  for (auto rec = arena.linked(root, dims.vars, DimVector::POS); rec;
-       rec      = arena.linked(*rec, dims.vars, DimVector::POS)) {
+  // AST records ride vagent's record-key rank (varsRecord), not d.vars.
+  const auto recordDim = core.findDimension(kRecordKeyDimName);
+  for (auto rec = recordDim ? arena.linked(root, *recordDim, DimVector::POS)
+                            : std::nullopt;
+       rec; rec = arena.linked(*rec, *recordDim, DimVector::POS)) {
     R1NodeSnapshot::VarEntry entry;
     entry.key = arena.textOf(*rec);
     if (const auto rv = arena.linked(*rec, dims.values, DimVector::POS)) {
@@ -661,7 +665,8 @@ CellRef materializeR1(zigzag::ArenaManifold &arena,
   CellRef varTail = node;
   for (const auto &entry : snap.vars) {
     const CellRef rec = arena.makeCell(entry.key);
-    zigzag::expectWritten(arena.link(varTail, dims.vars, DimVector::POS, rec));
+    zigzag::expectWritten(arena.link(
+        varTail, *core.findDimension(kRecordKeyDimName), DimVector::POS, rec));
     if (entry.subtree) {
       const CellRef sub = materializeR1(arena, core, *entry.subtree);
       zigzag::expectWritten(arena.link(rec, dims.values, DimVector::POS, sub));
@@ -754,8 +759,11 @@ StagedDriver::runExprParseStage(std::string_view def,
       const auto msg  = what ? arena.textOf(*what) : std::string{};
       return std::unexpected(std::format("{}: {}", contextLabel, msg));
     }
-    for (auto rec = arena.linked(node, dims.vars, zigzag::DimVector::POS); rec;
-         rec      = arena.linked(*rec, dims.vars, zigzag::DimVector::POS)) {
+    const auto recordDim = ctx_->core.findDimension(kRecordKeyDimName);
+    for (auto rec = recordDim ? arena.linked(node, *recordDim,
+                                             zigzag::DimVector::POS)
+                              : std::nullopt;
+         rec; rec = arena.linked(*rec, *recordDim, zigzag::DimVector::POS)) {
       if (!isAstVarsSlot(arena.textOf(*rec))) continue;
       if (const auto sub =
               arena.linked(*rec, dims.values, zigzag::DimVector::POS))
@@ -819,7 +827,7 @@ StagedDriver::programCells(std::string_view source,
       }
     };
     moveEdge(dims.values);
-    moveEdge(dims.vars);
+    moveEdge(recordKeyDim(ctx_->core));
     moveEdge(dims.grab);
   };
 

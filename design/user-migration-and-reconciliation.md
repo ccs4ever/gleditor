@@ -431,6 +431,7 @@ Implementations return explicit error codes via `std::expected<T, SessionValidat
 | `PrimediaLengthMismatch` | `primedia.slice` byte count does not match manifest                     |
 | `IoError`                | Filesystem read/write error                                             |
 | `SerializationError`     | Archive packing or compression error                                    |
+| `WrongPackageKind`       | A session import was handed a module package (`module_format` key)      |
 
 ### 7.4 C++ Programming Interface (`session_container.hpp`)
 

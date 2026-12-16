@@ -23,6 +23,7 @@
 #include <thread>
 #include <tuple>
 
+#include "../support/scratch_dir.hpp"
 #include "common/xanadu/mutable_link.hpp"
 #include "common/xanadu/resolver.hpp"
 #include "common/xanadu/scroll.hpp"
@@ -78,7 +79,7 @@ protected:
     ASSERT_FALSE(peer.text.empty()) << "the harness did not say what to expect";
 
     downloads =
-        std::filesystem::temp_directory_path() /
+        test_support::scratchRoot() /
         ("xudu-swarm-" +
          std::string(
              testing::UnitTest::GetInstance()->current_test_info()->name()));

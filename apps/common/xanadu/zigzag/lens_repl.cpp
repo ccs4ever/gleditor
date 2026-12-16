@@ -104,29 +104,33 @@ void printLensTree(ProjectionSession &session, vortex::VortexCore &core,
   }
 }
 
-void LensRepl::adopt(std::unique_ptr<ProjectionLens> lens, std::string label,
-                     std::ostream &out) {
+LensOutcome LensRepl::show(std::ostream &out) {
+  printLensTree(*session_, *core_, *arena_, label_, out, /*withKeys=*/true);
+  return LensOutcome{.cellCount = session_->cellCount(), .refusal = {}};
+}
+
+LensOutcome LensRepl::adopt(std::unique_ptr<ProjectionLens> lens,
+                            std::string label, std::ostream &out) {
   // The old lens dies with its session, before any fold it borrowed is
   // released.
   session_.reset();
   metaFold_.reset();
   session_ = std::make_unique<ProjectionSession>(std::move(lens), *core_);
   label_   = std::move(label);
-  printLensTree(*session_, *core_, *arena_, label_, out, /*withKeys=*/true);
+  return show(out);
 }
 
-bool LensRepl::open(const std::string_view uri, std::ostream &out,
-                    const MetaSource &metaSource) {
+LensOutcome LensRepl::open(const std::string_view uri, std::ostream &out,
+                           const MetaSource &metaSource) {
+  LensOutcome outcome;
+  const auto refuse = [&](std::string message) {
+    out << "lens: " << message << "\n";
+    return outcome.refuse(std::move(message));
+  };
   if (uri.starts_with("meta:")) {
-    if (!metaSource) {
-      out << "lens: meta: needs an open store\n";
-      return true;
-    }
+    if (!metaSource) return refuse("meta: needs an open store");
     auto src = metaSource(uri.substr(5));
-    if (!src) {
-      out << "lens: " << src.error() << "\n";
-      return true;
-    }
+    if (!src) return refuse(src.error());
     // The old session dies before the fold it could be borrowing, then
     // the new fold moves in and the lens borrows it. Not adopt() --
     // that resets metaFold_.
@@ -136,29 +140,30 @@ bool LensRepl::open(const std::string_view uri, std::ostream &out,
                                            *metaFold_, *src->second);
     session_  = std::make_unique<ProjectionSession>(std::move(lens), *core_);
     label_    = std::string{uri};
-    printLensTree(*session_, *core_, *arena_, label_, out, /*withKeys=*/true);
-    return true;
+    return show(out);
   }
   auto lens = openLensUri(uri);
   if (!lens) {
-    out << "lens: cannot open " << uri << ": " << lens.error() << "\n";
-    return true;
+    return refuse("cannot open " + std::string{uri} + ": " + lens.error());
   }
-  adopt(std::move(*lens), std::string{uri}, out);
-  return true;
+  return adopt(std::move(*lens), std::string{uri}, out);
 }
 
-bool LensRepl::run(const std::string_view line, std::ostream &out,
-                   const MetaSource &metaSource) {
+LensOutcome LensRepl::run(const std::string_view line, std::ostream &out,
+                          const MetaSource &metaSource) {
   const auto arg = line.size() > 5 ? line.substr(6) : std::string_view{};
+  LensOutcome outcome;
+  const auto refuse = [&](std::string message) {
+    out << "lens: " << message << "\n";
+    return outcome.refuse(std::move(message));
+  };
 
   if (arg.empty()) {
     if (session_ == nullptr) {
       out << "lens: nothing open\n";
-    } else {
-      printLensTree(*session_, *core_, *arena_, label_, out, /*withKeys=*/true);
+      return outcome;
     }
-    return true;
+    return show(out);
   }
   if (arg.starts_with("open ")) {
     return open(arg.substr(5), out, metaSource);
@@ -168,7 +173,7 @@ bool LensRepl::run(const std::string_view line, std::ostream &out,
     metaFold_.reset();
     label_.clear();
     out << "lens: closed\n";
-    return true;
+    return outcome;
   }
   if (session_ == nullptr) {
     // A bare argument still means "open this" -- the one-keystroke
@@ -177,44 +182,29 @@ bool LensRepl::run(const std::string_view line, std::ostream &out,
   }
   if (arg.starts_with("mount ")) {
     const auto mounted = sessionMountAt(*session_, keyArg(arg.substr(6)));
-    if (!mounted) {
-      out << "lens: " << mounted.error() << "\n";
-      return true;
-    }
-    printLensTree(*session_, *core_, *arena_, label_, out, /*withKeys=*/true);
-    return true;
+    if (!mounted) return refuse(mounted.error());
+    return show(out);
   }
   if (arg.starts_with("unmount ")) {
     const auto dropped = sessionUnmountAt(*session_, keyArg(arg.substr(8)));
-    if (!dropped) {
-      out << "lens: " << dropped.error() << "\n";
-      return true;
-    }
-    printLensTree(*session_, *core_, *arena_, label_, out, /*withKeys=*/true);
-    return true;
+    if (!dropped) return refuse(dropped.error());
+    return show(out);
   }
   if (arg == "next") {
     // Unscoped: the whole session's next deferred page.
     const auto paged = sessionNextPage(*session_, std::nullopt);
-    if (!paged) {
-      out << "lens: " << paged.error() << "\n";
-      return true;
-    }
+    if (!paged) return refuse(paged.error());
     if (!paged->has_value()) {
       out << "lens: no deferred page\n";
-      return true;
+      return outcome;
     }
-    printLensTree(*session_, *core_, *arena_, label_, out, /*withKeys=*/true);
-    return true;
+    return show(out);
   }
   if (arg == "commit") {
     const auto c = sessionCommitAll(*session_);
-    if (!c) {
-      out << "lens: commit failed: " << c.error() << "\n";
-    } else {
-      out << "lens: committed " << *c << " edit(s)\n";
-    }
-    return true;
+    if (!c) return refuse("commit failed: " + c.error());
+    out << "lens: committed " << *c << " edit(s)\n";
+    return outcome;
   }
   // Anything else with a session open is treated as an open too --
   // swapping sources is the cheap mistake to make recoverable.

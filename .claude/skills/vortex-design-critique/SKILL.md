@@ -98,8 +98,8 @@ they write their numbered findings to their assigned round file `r<round>-<role>
   handle relocation, and `MeshActorRuntime` distributed actor invariants.
 - **Primary Code & Docs to Cross-Check**:
   - `apps/common/xanadu/vortex/vortex_core.{hpp,cpp}`, `vortex_vm.{hpp,cpp}`,
-    `vortex_host.{hpp,cpp}`, `vortex_stdlib.{hpp,cpp}`, `mesh_actor.{hpp,cpp}`,
-    `mesh_evaluator.{hpp,cpp}`, `or_parallel.{hpp,cpp}`
+    `vortex_stdlib.{hpp,cpp}`, `mesh_actor.{hpp,cpp}`, `mesh_evaluator.{hpp,cpp}`,
+    `or_parallel.{hpp,cpp}`, and the host, `apps/common/ui/vortex_host.{hpp,cpp}`
   - `apps/common/xanadu/zigzag/vlog.{hpp,cpp}`
   - `design/vortex-hyperstructural-runtime.md`, `design/vlog-logic-extension.md`,
     `design/vortex-distribution.md`

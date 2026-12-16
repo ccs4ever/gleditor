@@ -5,6 +5,7 @@
  */
 #include <gtest/gtest.h>
 
+#include "../support/scratch_dir.hpp"
 #include <filesystem>
 #include <fstream>
 #include <gleditor/grounding_modal.hpp>
@@ -49,7 +50,7 @@ TEST(GroundingModalTest, PopulateKnownSourcesChoice) {
 
 TEST(GroundingModalTest, GroundFromMatchedLocalFile) {
   const auto tempFile =
-      std::filesystem::temp_directory_path() / "test_source_grounding.txt";
+      test_support::scratchRoot() / "test_source_grounding.txt";
   {
     std::ofstream out(tempFile);
     out << "The Xanadu model guarantees perpetual attribution across all "
@@ -81,8 +82,7 @@ TEST(GroundingModalTest, GroundFromMatchedLocalFile) {
 }
 
 TEST(GroundingModalTest, RejectUnmatchedLocalFile) {
-  const auto tempFile =
-      std::filesystem::temp_directory_path() / "test_unmatched_file.txt";
+  const auto tempFile = test_support::scratchRoot() / "test_unmatched_file.txt";
   {
     std::ofstream out(tempFile);
     out << "Completely unrelated content in this file.";

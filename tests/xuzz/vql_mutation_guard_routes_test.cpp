@@ -13,12 +13,17 @@
 #include <string_view>
 #include <system_error>
 
+#include "../support/contract_executor.hpp"
+#include "../support/scratch_dir.hpp"
+#include "../support/vortex_result_probe.hpp"
+#include "common/ui/vortex_host.hpp"
+#include "common/xanadu/frontend_runner.hpp"
 #include "common/xanadu/multi_store.hpp"
 #include "common/xanadu/store.hpp"
 #include "common/xanadu/user_permascroll.hpp"
 #include "common/xanadu/vortex/mesh_evaluator.hpp"
+#include "common/xanadu/vortex/mesh_result.hpp"
 #include "common/xanadu/vortex/vortex_core.hpp"
-#include "common/xanadu/vortex/vortex_host.hpp"
 #include "common/xanadu/vortex/vortex_vm.hpp"
 #include "common/xanadu/vql/compiler.hpp"
 #include "common/xanadu/vql/execution.hpp"
@@ -34,7 +39,7 @@ using zigzag::vortex::OpcodeKind;
 
 struct TemporaryDirectory {
   std::filesystem::path path =
-      std::filesystem::temp_directory_path() /
+      test_support::scratchRoot() /
       ("vql_mutation_guard_routes_" +
        std::to_string(
            std::chrono::steady_clock::now().time_since_epoch().count()));
@@ -71,6 +76,8 @@ TEST(VQLMutationGuardRoutesTest,
       }
       ASSERT_TRUE(compiled.success) << compiled.errorMessage;
       ASSERT_TRUE(compiled.terminalOpcode);
+      test_support::attachResultProbe(
+          sourceCore, sourceVm, *compiled.terminalOpcode, compiled.resultSlots);
       std::size_t mutationGroups = 0;
       for (const CellRef opcode : compiled.generatedOpcodes) {
         const auto kind = sourceVm.getOpcodeKind(opcode);
@@ -92,6 +99,7 @@ TEST(VQLMutationGuardRoutesTest,
   zigzag::ArenaManifold arena(&manifold, store);
   zigzag::vortex::VortexCore core(arena);
   zigzag::vortex::VortexVM vm(core);
+  test_support::withContractExecutor(vm);
   const auto entry =
       arena.linked(core.home(), core.dims().spin, DimVector::POS);
   ASSERT_TRUE(entry);
@@ -103,7 +111,9 @@ TEST(VQLMutationGuardRoutesTest,
   while (terminal && vm.getOpcodeKind(*terminal) != OpcodeKind::Halt)
     terminal = arena.linked(*terminal, core.dims().spin, DimVector::POS);
   ASSERT_TRUE(terminal);
-  const auto resultPorts = core.inputsOf(*terminal);
+  const auto probe = test_support::resultProbeAtEnd(core, vm, *entry);
+  ASSERT_TRUE(probe);
+  const auto resultPorts = core.inputsOf(*probe);
   ASSERT_EQ(resultPorts.size(), 1U);
   const auto results = vm.resultCells(resultPorts.front());
   ASSERT_EQ(results.size(), 1U);
@@ -146,52 +156,33 @@ TEST(VQLMutationGuardRoutesTest,
       .maxSolutions   = 16,
       .maxOutputBytes = 1024 * 1024,
   };
-  const auto meshResult =
-      mesh::evaluate(mesh::Frontend::Vquery, kUpdateSource, budget);
+  const auto meshResult = xanadu::frontend_runner::evaluate(
+      mesh::Frontend::Vquery, kUpdateSource, budget);
   ASSERT_TRUE(meshResult) << meshResult.error();
-  auto &meshArena = meshResult->context->arena;
-  std::optional<CellRef> items;
-  std::optional<CellRef> value;
-  for (const auto &cell : meshArena.cells()) {
-    if (meshArena.textOf(cell.birthOp) == "d.mesh.items") items = cell.birthOp;
-    if (meshArena.textOf(cell.birthOp) == "d.mesh.value") value = cell.birthOp;
-  }
-  ASSERT_TRUE(items);
-  ASSERT_TRUE(value);
-  const auto record =
-      meshArena.linked(meshResult->root, *items, DimVector::POS);
-  ASSERT_TRUE(record);
-  const auto output = meshArena.linked(*record, *value, DimVector::POS);
-  ASSERT_TRUE(output);
+  auto &meshArena    = meshResult->context->arena;
+  const auto decoded = zigzag::vortex::mesh::readResultCells(*meshResult);
+
+  ASSERT_TRUE(decoded) << decoded.error();
+
+  ASSERT_EQ(decoded->size(), 1U);
+
+  const auto output = std::optional<zigzag::CellRef>{decoded->front()};
   EXPECT_EQ(meshArena.asInt64(*output), 7);
 
-  const auto meshRejected =
-      mesh::evaluate(mesh::Frontend::Vquery, kInvalidUpdateSource, budget);
+  const auto meshRejected = xanadu::frontend_runner::evaluate(
+      mesh::Frontend::Vquery, kInvalidUpdateSource, budget);
   ASSERT_FALSE(meshRejected);
   EXPECT_NE(meshRejected.error().find("TypeContractError"), std::string::npos);
   EXPECT_NE(meshRejected.error().find("update"), std::string::npos);
 
-  const auto meshRecovered =
-      mesh::evaluate(mesh::Frontend::Vquery, kUpdateSource, budget);
+  const auto meshRecovered = xanadu::frontend_runner::evaluate(
+      mesh::Frontend::Vquery, kUpdateSource, budget);
   ASSERT_TRUE(meshRecovered) << meshRecovered.error();
-  auto &recoveredArena = meshRecovered->context->arena;
-  std::optional<CellRef> recoveredItems;
-  std::optional<CellRef> recoveredValue;
-  for (const auto &cell : recoveredArena.cells()) {
-    if (recoveredArena.textOf(cell.birthOp) == "d.mesh.items")
-      recoveredItems = cell.birthOp;
-    if (recoveredArena.textOf(cell.birthOp) == "d.mesh.value")
-      recoveredValue = cell.birthOp;
-  }
-  ASSERT_TRUE(recoveredItems);
-  ASSERT_TRUE(recoveredValue);
-  const auto recoveredRecord = recoveredArena.linked(
-      meshRecovered->root, *recoveredItems, DimVector::POS);
-  ASSERT_TRUE(recoveredRecord);
-  const auto recoveredOutput =
-      recoveredArena.linked(*recoveredRecord, *recoveredValue, DimVector::POS);
-  ASSERT_TRUE(recoveredOutput);
-  EXPECT_EQ(recoveredArena.asInt64(*recoveredOutput), 7);
+  auto &recoveredArena        = meshRecovered->context->arena;
+  const auto recoveredOutputs = mesh::readResultCells(*meshRecovered);
+  ASSERT_TRUE(recoveredOutputs) << recoveredOutputs.error();
+  ASSERT_EQ(recoveredOutputs->size(), 1U);
+  EXPECT_EQ(recoveredArena.asInt64(recoveredOutputs->front()), 7);
 }
 
 } // namespace

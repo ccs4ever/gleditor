@@ -172,19 +172,18 @@ ExecutionResult VortexVM::executeRestoreBindings(const CellRef opcode,
                            .failingClause = opcode,
                            .errorMessage  = std::move(message)};
   };
-  if (!activeCursor_ || *activeCursor_ != cursor || !choiceStack_.empty() ||
-      hasActiveFrames() || hasActiveGuards() || !pendingGuardChecks_.empty() ||
-      !resumeValues_.empty() || !resumeTokenIds_.empty())
+  if (!activeCursor_ || *activeCursor_ != cursor)
     return fail("RestoreBindings requires a cursor without live control state");
-  for (const auto &[owner, scopes] : guardScopes_) {
-    (void)owner;
-    if (scopes && !scopes->empty())
+  if (const auto live = liveControlState()) {
+    switch (*live) {
+    case LiveControl::Control:
+      return fail(
+          "RestoreBindings requires a cursor without live control state");
+    case LiveControl::GuardScope:
       return fail("RestoreBindings cannot replace live guard scopes");
-  }
-  for (const auto &[owner, groups] : mutationGroups_) {
-    (void)owner;
-    if (groups && !groups->empty())
+    case LiveControl::MutationGroup:
       return fail("RestoreBindings cannot replace live mutation groups");
+    }
   }
   for (const auto &[owner, pc] : cursorPC_)
     if (owner != cursor && pc && getOpcodeKind(*pc) != OpcodeKind::Halt)
@@ -210,15 +209,14 @@ ExecutionResult VortexVM::executeRestoreBindings(const CellRef opcode,
   const auto operand = uniqueLink(arena, opcode, core_.dims().grab,
                                   limits.maxMetadataRelations, valid);
   if (!valid || !operand || !arena.contains(*operand) ||
-      arena.valueKindOf(*operand) != xanadu::ValueKind::Int64)
-    return fail("RestoreBindings requires one literal descriptor operand");
+      arena.valueKindOf(*operand) != xanadu::ValueKind::OpHandle)
+    return fail("RestoreBindings requires one descriptor operand slot");
   const auto extra = uniqueLink(arena, *operand, core_.dims().step,
                                 limits.maxMetadataRelations, valid);
-  const auto raw   = arena.asInt64(*operand);
-  if (!valid || extra || !raw || *raw < 0 ||
-      static_cast<std::uint64_t>(*raw) > std::numeric_limits<CellRef>::max())
+  const auto named = slotTarget(arena, *operand);
+  if (!valid || extra || !named || !arena.contains(*named))
     return fail("RestoreBindings requires exactly one descriptor operand");
-  const auto root       = static_cast<CellRef>(*raw);
+  const auto root       = *named;
   const auto descriptor = bindingsDescriptor(root);
   if (!descriptor) return fail(descriptor.error().message);
   // A descriptor is code metadata. Its literal identity must never be resolved
@@ -234,30 +232,52 @@ ExecutionResult VortexVM::executeRestoreBindings(const CellRef opcode,
   if (!valid) return fail("RestoreBindings has invalid continuation metadata");
   if (!cursorPC_.contains(cursor))
     return fail("RestoreBindings requires a managed VM cursor");
-  const auto previous          = cursorPC_.at(cursor);
-  auto oldCellReferences       = cellReferences_;
-  auto oldStreams              = streams_;
-  auto oldIterators            = iterators_;
-  auto oldStreamSlots          = streamSlots_;
-  auto oldIteratorSlots        = iteratorSlots_;
+  const auto previous = cursorPC_.at(cursor);
+  // A restore replaces the eight binding tables outright, so what it must be
+  // able to give back is the tables themselves. They are moved aside, which
+  // costs nothing per entry, not copied as the old code did on every call.
+  // Destroying the old tables when the restore succeeds is still linear in
+  // their size; that is the removal the restore asks for, not a copy.
+  // The move leaves the live tables empty while requireStreamCursor and
+  // restoreBindings run. Neither reads them to decide anything the checks
+  // above have not already decided (getOpcodeKind consults them only for a
+  // cell that is both an opcode and a bound slot).
+  auto oldCellReferences     = std::move(cellReferences_);
+  auto oldStreams            = std::move(streams_);
+  auto oldIterators          = std::move(iterators_);
+  auto oldGroupIterators     = std::move(groupIterators_);
+  auto oldGroupOwners        = std::move(groupOwners_);
+  auto oldGroupIteratorSlots = std::move(groupIteratorSlots_);
+  auto oldStreamSlots        = std::move(streamSlots_);
+  auto oldIteratorSlots      = std::move(iteratorSlots_);
+  // A table that was copied, not moved, still holds its entries here. Counting
+  // them is what makes the cost tests able to see such a regression.
+  frameProbe_.entries += cellReferences_.size() + streams_.size() +
+                         iterators_.size() + groupIterators_.size() +
+                         groupOwners_.size() + groupIteratorSlots_.size() +
+                         streamSlots_.size() + iteratorSlots_.size();
   const auto oldStreamCursor   = streamCursor_;
   const auto oldRestoreCount   = bindingRestores_;
   const auto oldSlotCount      = bindingSlotsRestored_;
   const auto oldReferenceCount = bindingReferencesRestored_;
   ArenaSavepoint savepoint(arena);
   try {
+    frameProbe_.hit(); // tables moved aside, nothing replaced yet
     requireStreamCursor(cursor);
     restoreBindings(descriptor->snapshot);
+    frameProbe_.hit(); // new tables in place
     arena.consumeWork();
-    expectWritten(arena.setValueBits(
-        cursor, next ? xanadu::ValueKind::Int64 : xanadu::ValueKind::None,
-        next ? static_cast<std::uint64_t>(*next) : 0));
+    writeCursorCell(cursor, next);
     cursorPC_.at(cursor) = next;
+    frameProbe_.hit(); // cursor advanced
     savepoint.commit();
   } catch (...) {
     cellReferences_.swap(oldCellReferences);
     streams_.swap(oldStreams);
     iterators_.swap(oldIterators);
+    groupIterators_.swap(oldGroupIterators);
+    groupOwners_.swap(oldGroupOwners);
+    groupIteratorSlots_.swap(oldGroupIteratorSlots);
     streamSlots_.swap(oldStreamSlots);
     iteratorSlots_.swap(oldIteratorSlots);
     streamCursor_              = oldStreamCursor;
@@ -275,9 +295,8 @@ RuntimeBindingSnapshot VortexVM::snapshotBindings(
   const auto fail = [](std::string message) -> void {
     throw std::runtime_error(std::move(message));
   };
-  if (!choiceStack_.empty() || hasActiveFrames() || hasActiveGuards() ||
-      !pendingGuardChecks_.empty() || !resumeValues_.empty() ||
-      !resumeTokenIds_.empty())
+  const auto live = liveControlState();
+  if (live == LiveControl::Control)
     fail("cannot snapshot bindings with live VM control state");
   if (activeCursor_) fail("cannot snapshot bindings during VM execution");
   for (const auto &[cursor, pc] : cursorPC_) {
@@ -287,16 +306,10 @@ RuntimeBindingSnapshot VortexVM::snapshotBindings(
     if (!allowedPendingEntry || *pc != *allowedPendingEntry)
       fail("cannot snapshot bindings with a live cursor");
   }
-  for (const auto &[cursor, scopes] : guardScopes_) {
-    (void)cursor;
-    if (scopes && !scopes->empty())
-      fail("cannot snapshot bindings with a live guard scope");
-  }
-  for (const auto &[cursor, groups] : mutationGroups_) {
-    (void)cursor;
-    if (groups && !groups->empty())
-      fail("cannot snapshot bindings with a live mutation group");
-  }
+  if (live == LiveControl::GuardScope)
+    fail("cannot snapshot bindings with a live guard scope");
+  if (live == LiveControl::MutationGroup)
+    fail("cannot snapshot bindings with a live mutation group");
   if (streamCursor_) {
     const auto pc = getCursorOpcode(*streamCursor_);
     if (pc && getOpcodeKind(*pc) != OpcodeKind::Halt)
@@ -388,8 +401,18 @@ RuntimeBindingSnapshot VortexVM::snapshotBindings(
     if (!core_.arena().contains(slot) || streamSlots_.contains(slot) ||
         cellReferences_.contains(slot))
       fail("iterator slot has an invalid or overlapping runtime type");
-    const auto found          = iterators_.find(slot);
     ClosedIteratorState state = ClosedIteratorState::Unavailable;
+    if (groupIteratorSlots_.contains(slot)) {
+      const auto group = groupIterators_.find(slot);
+      if (group != groupIterators_.end() && group->second &&
+          (!group->second->owner.expired() ||
+           !group->second->payload.expired()))
+        fail("cannot snapshot a live or restorable group iterator");
+      addRef();
+      snapshot.iterators.emplace(slot, state);
+      continue;
+    }
+    const auto found = iterators_.find(slot);
     if (found != iterators_.end() && found->second) {
       if (const auto *rank =
               std::get_if<RankIteratorState>(found->second.get())) {
@@ -441,14 +464,18 @@ VortexVM::makeBindingsDescriptor(const RuntimeBindingSnapshot &snapshot) {
                              DimVector::POS, tag));
     std::optional<CellRef> tail;
     std::size_t records  = 0;
-    const auto addRecord = [&](std::string_view role, std::int64_t value) {
+    const auto addRecord = [&](std::string_view role,
+                               std::optional<CellRef> named) {
       if (records >= limits.maxDescriptorRecords)
         throw std::length_error("binding descriptor record limit exceeded");
       if (role.size() > limits.maxMetadataBytes)
         throw std::length_error("binding descriptor metadata limit exceeded");
       const CellRef record = arena.makeCell(role);
-      expectWritten(arena.setValueBits(record, xanadu::ValueKind::Int64,
-                                       static_cast<std::uint64_t>(value)));
+      // A record names a cell by being a reference to it; a binding with no
+      // target is a record that names nothing.
+      expectWritten(arena.setValueBits(
+          record, named ? xanadu::ValueKind::OpHandle : xanadu::ValueKind::None,
+          named ? static_cast<std::uint64_t>(*named) : 0));
       expectWritten(arena.link(tail.value_or(root),
                                tail ? core_.dims().step : core_.dims().grab,
                                DimVector::POS, record));
@@ -458,18 +485,17 @@ VortexVM::makeBindingsDescriptor(const RuntimeBindingSnapshot &snapshot) {
     for (const auto &[slot, target] : snapshot.cellReferences) {
       if (!arena.contains(slot) || (target && !arena.contains(*target)))
         throw std::invalid_argument("invalid cell binding reference");
-      addRecord("ref.cell.slot", static_cast<std::int64_t>(slot));
-      addRecord("ref.cell.target",
-                target ? static_cast<std::int64_t>(*target) : -1);
+      addRecord("ref.cell.slot", slot);
+      addRecord("ref.cell.target", target);
     }
     for (const auto &[slot, members] : snapshot.streams) {
       if (!arena.contains(slot))
         throw std::invalid_argument("invalid stream binding slot");
-      addRecord("ref.stream.slot", static_cast<std::int64_t>(slot));
+      addRecord("ref.stream.slot", slot);
       for (const auto member : members) {
         if (!arena.contains(member))
           throw std::invalid_argument("invalid stream member reference");
-        addRecord("ref.stream.member", static_cast<std::int64_t>(member));
+        addRecord("ref.stream.member", member);
       }
     }
     for (const auto &[slot, state] : snapshot.iterators) {
@@ -481,7 +507,7 @@ VortexVM::makeBindingsDescriptor(const RuntimeBindingSnapshot &snapshot) {
       addRecord(state == ClosedIteratorState::Unavailable
                     ? "ref.iterator.unavailable"
                     : "ref.iterator.exhausted",
-                static_cast<std::int64_t>(slot));
+                slot);
     }
     savepoint.commit();
     return root;
@@ -539,21 +565,20 @@ VortexVM::bindingsDescriptor(const CellRef root) const try {
     if (visited.size() >= limits.maxDescriptorRecords ||
         !visited.insert(*record).second)
       return fail("bindings descriptor record limit or cycle exceeded");
-    if (!arena.contains(*record) || arena.isProxy(*record) ||
-        arena.valueKindOf(*record) != xanadu::ValueKind::Int64)
+    if (!arena.contains(*record) || arena.isProxy(*record))
       return fail("bindings descriptor record has an invalid value type");
-    const auto raw = arena.asInt64(*record);
     const auto role =
         boundedText(arena, *record, limits.maxMetadataBytes, &remaining);
-    if (!raw || !role || *raw < -1)
-      return fail("bindings descriptor record is malformed");
+    if (!role) return fail("bindings descriptor record is malformed");
+    // Every record is a reference cell, but a cell binding with no target: its
+    // target record holds nothing, which is not a number to mistake for a cell.
+    const auto named = arena.handleTarget(*record);
+    if (!named && !(*role == "ref.cell.target" &&
+                    arena.valueKindOf(*record) == xanadu::ValueKind::None))
+      return fail("bindings descriptor record has an invalid value type");
     const auto readTarget = [&]() -> std::optional<CellRef> {
-      if (*raw < 0 || static_cast<std::uint64_t>(*raw) >
-                          std::numeric_limits<CellRef>::max())
-        return std::nullopt;
-      const auto target = static_cast<CellRef>(*raw);
-      if (!arena.contains(target)) return std::nullopt;
-      return target;
+      if (!named || !arena.contains(*named)) return std::nullopt;
+      return *named;
     };
     if (*role != "ref.stream.member") pendingStreamSlot.reset();
     if (*role == "ref.cell.slot") {
@@ -561,14 +586,12 @@ VortexVM::bindingsDescriptor(const CellRef root) const try {
       const auto slot = readTarget();
       if (!slot) return fail("invalid cell binding slot");
       pendingCellSlot = *slot;
-      parsed.referenceCells.emplace_back(*record, *slot);
     } else if (*role == "ref.cell.target") {
       if (!pendingCellSlot) return fail("orphan cell target record");
       std::optional<CellRef> target;
-      if (*raw >= 0) {
+      if (named) {
         target = readTarget();
         if (!target) return fail("invalid cell binding target");
-        parsed.referenceCells.emplace_back(*record, *target);
       }
       if (!parsed.snapshot.cellReferences.emplace(*pendingCellSlot, target)
                .second)
@@ -581,13 +604,11 @@ VortexVM::bindingsDescriptor(const CellRef root) const try {
         return fail("invalid or duplicate stream binding slot");
       pendingStreamSlot = *slot;
       parsed.snapshot.streams.emplace(*slot, std::vector<CellRef>{});
-      parsed.referenceCells.emplace_back(*record, *slot);
     } else if (*role == "ref.stream.member") {
       if (!pendingStreamSlot) return fail("orphan stream member record");
       const auto member = readTarget();
       if (!member) return fail("invalid stream member reference");
       parsed.snapshot.streams.at(*pendingStreamSlot).push_back(*member);
-      parsed.referenceCells.emplace_back(*record, *member);
     } else if (*role == "ref.iterator.unavailable" ||
                *role == "ref.iterator.exhausted") {
       if (pendingCellSlot) return fail("cell binding missing target record");
@@ -599,7 +620,6 @@ VortexVM::bindingsDescriptor(const CellRef root) const try {
                                         *role == "ref.iterator.unavailable"
                                             ? ClosedIteratorState::Unavailable
                                             : ClosedIteratorState::Exhausted);
-      parsed.referenceCells.emplace_back(*record, *slot);
     } else {
       return fail("bindings descriptor contains an unknown record role");
     }
@@ -607,7 +627,7 @@ VortexVM::bindingsDescriptor(const CellRef root) const try {
             parsed.snapshot.iterators.size() >
         limits.maxSlots)
       return fail("bindings descriptor exceeds the slot limit");
-    references = parsed.referenceCells.size();
+    if (named) ++references;
     if (references > limits.maxReferences)
       return fail("bindings descriptor exceeds the reference limit");
     record = uniqueLink(arena, *record, core_.dims().step,
@@ -626,21 +646,17 @@ VortexVM::bindingsDescriptor(const CellRef root) const try {
 }
 
 void VortexVM::restoreBindings(const RuntimeBindingSnapshot &snapshot) {
-  if (!choiceStack_.empty() || hasActiveFrames() || hasActiveGuards() ||
-      !pendingGuardChecks_.empty() || !resumeValues_.empty() ||
-      !resumeTokenIds_.empty())
-    throw std::runtime_error(
-        "binding restore cannot replace live control state");
-  for (const auto &[owner, scopes] : guardScopes_) {
-    (void)owner;
-    if (scopes && !scopes->empty())
+  if (const auto live = liveControlState()) {
+    switch (*live) {
+    case LiveControl::Control:
+      throw std::runtime_error(
+          "binding restore cannot replace live control state");
+    case LiveControl::GuardScope:
       throw std::runtime_error("binding restore cannot replace guard scopes");
-  }
-  for (const auto &[owner, groups] : mutationGroups_) {
-    (void)owner;
-    if (groups && !groups->empty())
+    case LiveControl::MutationGroup:
       throw std::runtime_error(
           "binding restore cannot replace mutation groups");
+    }
   }
   for (const auto &[owner, pc] : cursorPC_)
     if (pc && getOpcodeKind(*pc) != OpcodeKind::Halt && owner != activeCursor_)
@@ -734,6 +750,9 @@ void VortexVM::restoreBindings(const RuntimeBindingSnapshot &snapshot) {
   iterators_.swap(iterators);
   streamSlots_.swap(streamSlots);
   iteratorSlots_.swap(iteratorSlots);
+  groupIterators_.clear();
+  groupIteratorSlots_.clear();
+  groupOwners_.clear();
   if (!activeCursor_) streamCursor_.reset();
   ++bindingRestores_;
   bindingSlotsRestored_ += slots;

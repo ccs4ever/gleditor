@@ -96,7 +96,7 @@ agent ExprParser {
 
   def link_var_rec(tail: Cell, rec: Cell, val: Cell): Cell {
     let v_ok := if true then {
-      zz.set_link(tail, "d.vars", rec)
+      zz.set_link(tail, "d.record-key", rec)
     } else {
       false
     }

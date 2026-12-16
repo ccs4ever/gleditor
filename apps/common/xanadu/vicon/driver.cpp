@@ -10,6 +10,8 @@
  */
 #include "common/xanadu/vicon/driver.hpp"
 
+#include "common/xanadu/vortex/result_text.hpp"
+
 namespace xanadu::vicon {
 
 Driver::Driver() : core_(arena_), compiler_(core_) {}
@@ -84,6 +86,10 @@ std::string Driver::render(zigzag::CellRef cell) const {
           return v;
         } else if constexpr (std::is_same_v<T, bool>) {
           return v ? "true" : "false";
+        } else if constexpr (std::is_same_v<T, zigzag::vortex::CellReference>) {
+          return zigzag::vortex::referenceText(v);
+        } else if constexpr (std::is_same_v<T, zigzag::vortex::Absent>) {
+          return std::string{zigzag::vortex::absentText};
         } else {
           return std::to_string(v);
         }

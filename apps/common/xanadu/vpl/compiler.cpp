@@ -230,136 +230,6 @@ void formatASTNode(std::ostringstream &oss, const AstNode &node,
 
 } // namespace
 
-std::string_view
-VPLCompiler::opcodeMnemonic(zigzag::vortex::OpcodeKind kind) noexcept {
-  switch (kind) {
-  case OpcodeKind::Add:
-    return "ADD";
-  case OpcodeKind::Sub:
-    return "SUB";
-  case OpcodeKind::Mul:
-    return "MUL";
-  case OpcodeKind::Div:
-    return "DIV";
-  case OpcodeKind::DivMod:
-    return "DIVMOD";
-  case OpcodeKind::Mod:
-    return "MOD";
-  case OpcodeKind::Neg:
-    return "NEG";
-  case OpcodeKind::Eq:
-    return "EQ";
-  case OpcodeKind::Neq:
-    return "NEQ";
-  case OpcodeKind::Lt:
-    return "LT";
-  case OpcodeKind::Lte:
-    return "LTE";
-  case OpcodeKind::Gt:
-    return "GT";
-  case OpcodeKind::Gte:
-    return "GTE";
-  case OpcodeKind::And:
-    return "AND";
-  case OpcodeKind::Or:
-    return "OR";
-  case OpcodeKind::Not:
-    return "NOT";
-  case OpcodeKind::Link:
-    return "LINK";
-  case OpcodeKind::Break:
-    return "BREAK";
-  case OpcodeKind::New:
-    return "NEW";
-  case OpcodeKind::Value:
-    return "VALUE";
-  case OpcodeKind::Splice:
-    return "SPLICE";
-  case OpcodeKind::Clone:
-    return "CLONE";
-  case OpcodeKind::Jump:
-    return "JUMP";
-  case OpcodeKind::Branch:
-    return "BRANCH";
-  case OpcodeKind::Call:
-    return "CALL";
-  case OpcodeKind::Return:
-    return "RETURN";
-  case OpcodeKind::Halt:
-    return "HALT";
-  case OpcodeKind::Nop:
-    return "NOP";
-  case OpcodeKind::Bind:
-    return "BIND";
-  case OpcodeKind::Resolve:
-    return "RESOLVE";
-  case OpcodeKind::Assert:
-    return "ASSERT";
-  case OpcodeKind::Abs:
-    return "ABS";
-  case OpcodeKind::Min:
-    return "MIN";
-  case OpcodeKind::Max:
-    return "MAX";
-  case OpcodeKind::Clamp:
-    return "CLAMP";
-  case OpcodeKind::Trim:
-    return "TRIM";
-  case OpcodeKind::ToLower:
-    return "TOLOWER";
-  case OpcodeKind::ToUpper:
-    return "TOUPPER";
-  case OpcodeKind::Unify:
-    return "UNIFY";
-  case OpcodeKind::IsVar:
-    return "ISVAR";
-  case OpcodeKind::MakeVar:
-    return "MAKEVAR";
-  case OpcodeKind::MakeTerm:
-    return "MAKETERM";
-  case OpcodeKind::Deref:
-    return "DEREF";
-  case OpcodeKind::Choice:
-    return "CHOICE";
-  case OpcodeKind::ScopedChoice:
-    return "SCOPEDCHOICE";
-  case OpcodeKind::VqlFieldProbe:
-    return "VQLFIELDPROBE";
-  case OpcodeKind::Fail:
-    return "FAIL";
-  case OpcodeKind::Cut:
-    return "CUT";
-  case OpcodeKind::ChoiceDepth:
-    return "CHOICEDEPTH";
-  case OpcodeKind::Linked:
-    return "LINKED";
-  case OpcodeKind::Find:
-    return "FIND";
-  case OpcodeKind::FieldSet:
-    return "SET";
-  case OpcodeKind::RunCall:
-    return "RUNCALL";
-  case OpcodeKind::RunResume:
-    return "RUNRESUME";
-  case OpcodeKind::RelationNext:
-    return "RELATIONNEXT";
-  case OpcodeKind::DimByName:
-    return "DIMBYNAME";
-  case OpcodeKind::Hypertime:
-    return "HYPERTIME";
-  case OpcodeKind::Pow:
-    return "POW";
-  case OpcodeKind::SameCell:
-    return "SAMECELL";
-  case OpcodeKind::PinHistorical:
-    return "PINHISTORICAL";
-  case OpcodeKind::CheckClosureCall:
-    return "CHECK_CLOSURE_CALL";
-  default:
-    return "UNKNOWN";
-  }
-}
-
 VPLCompiler::VPLCompiler(zigzag::vortex::VortexCore &core,
                          zigzag::vortex::VortexVM &vm)
     : core_(core), vm_(vm) {}
@@ -427,26 +297,7 @@ CellRef VPLCompiler::emitInputConstant(CellRef op, const CellValue &val) {
 }
 
 DimRef VPLCompiler::resolveDimension(std::string_view name) {
-  const auto &dims = core_.dims();
-  if (name == "d.stores") return dims.stores;
-  if (name == "d.name") return dims.name;
-  if (name == "d.role") return dims.role;
-  if (name == "d.clone") return dims.clone;
-  if (name == "d.dims") return dims.dims;
-  if (name == "d.grab") return dims.grab;
-  if (name == "d.step") return dims.step;
-  if (name == "d.spin") return dims.spin;
-  if (name == "d.stack") return dims.stack;
-  if (name == "d.contract") return dims.contract;
-  if (name == "d.cursors") return dims.cursors;
-  if (name == "d.cache") return dims.cache;
-  if (name == "d.vars") return dims.vars;
-  if (name == "d.values") return dims.values;
-  if (name == "d.pinning-cursors") return dims.pinningCursors;
-  if (name == "d.stdlib") return dims.stdlib;
-  if (name == "d.clause") return dims.clause;
-
-  return core_.findOrMintDimension(name);
+  return core_.resolveDimension(name);
 }
 
 std::optional<CellValue>
@@ -567,10 +418,12 @@ VPLCompiler::tryFoldConstant(const AstNode &node) const {
     case TokenKind::Floor:
       return isFloat ? CellValue(std::min(toD(*lVal), toD(*rVal)))
                      : CellValue(std::min(toI(*lVal), toI(*rVal)));
+    // Two numbers are equal by value, as the emitted comparison does: the int
+    // 2 and the double 2.0 are one number.
     case TokenKind::Equal:
-      return CellValue(*lVal == *rVal);
+      return CellValue(toD(*lVal) == toD(*rVal));
     case TokenKind::NotEqual:
-      return CellValue(*lVal != *rVal);
+      return CellValue(toD(*lVal) != toD(*rVal));
     case TokenKind::LessThan:
       return CellValue(toD(*lVal) < toD(*rVal));
     case TokenKind::LessEqual:
@@ -666,12 +519,17 @@ std::optional<CellRef> VPLCompiler::compileProgram(const Program &prog) {
     lastResultCells_.push_back(*lastRes);
     lastResultAxes_.clear();
     lastResultReversed_.clear();
+    lastResultBounds_.clear();
     if (const auto axes = rankAxes_.find(*lastRes); axes != rankAxes_.end()) {
       lastResultAxes_ = axes->second;
     }
     if (const auto flags = rankReversed_.find(*lastRes);
         flags != rankReversed_.end()) {
       lastResultReversed_ = flags->second;
+    }
+    if (const auto stops = rankBounds_.find(*lastRes);
+        stops != rankBounds_.end()) {
+      lastResultBounds_ = stops->second;
     }
     lastResultDependencies_ = rankDependenciesOf(*lastRes);
     recordResultFacts(*lastRes);
@@ -756,6 +614,12 @@ VPLCompiler::compileIdentifier(const IdentifierExpr &expr) {
       } else {
         rankReversed_.erase(*it->second);
       }
+      if (const auto stops = varBounds_.find(expr.name());
+          stops != varBounds_.end()) {
+        rankBounds_[*it->second] = stops->second;
+      } else {
+        rankBounds_.erase(*it->second);
+      }
       if (varEnclosed_.contains(expr.name())) {
         enclosedCells_.insert(*it->second);
       }
@@ -801,6 +665,16 @@ std::optional<CellRef> VPLCompiler::compileAssign(const AssignExpr &expr) {
       flags != rankReversed_.end()) {
     bindingReversed = flags->second;
   }
+  AxisBounds bindingBounds;
+  if (const auto stops = rankBounds_.find(*valCell);
+      stops != rankBounds_.end()) {
+    bindingBounds = stops->second;
+  }
+  if (bindingBounds.empty()) {
+    varBounds_.erase(expr.target());
+  } else {
+    varBounds_[expr.target()] = bindingBounds;
+  }
   if (bindingAxes.empty()) {
     varAxes_.erase(expr.target());
   } else {
@@ -829,6 +703,7 @@ std::optional<CellRef> VPLCompiler::compileAssign(const AssignExpr &expr) {
       .cell            = *valCell,
       .axes            = bindingAxes,
       .reversed        = std::move(bindingReversed),
+      .bounds          = std::move(bindingBounds),
       .dependencies    = rankDependenciesOf(*valCell),
       .enclosed        = enclosed,
       .dimensionValues = std::move(dimensionValues),
@@ -936,36 +811,41 @@ std::optional<CellRef> VPLCompiler::compileMonadic(const MonadicExpr &expr) {
     // Identity
     return rCell;
 
+  // A scalar operand only: a rank, an empty one included, took the
+  // elementwise walk above, so Neg, Abs and Not always carry their input.
   case TokenKind::Minus: {
+    LowerContext guardCtx(*this);
+    lower::assertNumeric(guardCtx, *rCell, "#NEG_NUMBER",
+                         lower::textArithmeticMessage(TokenKind::Minus));
     CellRef op  = emitOp(OpcodeKind::Neg, "#NEG");
     CellRef out = core_.arena().makeCell();
-    if (rCell) emitInput(op, *rCell);
+    emitInput(op, *rCell);
     emitOutput(op, out);
     return out;
   }
   case TokenKind::Magnitude: {
+    LowerContext guardCtx(*this);
+    lower::assertNumeric(guardCtx, *rCell, "#ABS_NUMBER",
+                         lower::textArithmeticMessage(TokenKind::Magnitude));
     CellRef op  = emitOp(OpcodeKind::Abs, "#ABS");
     CellRef out = core_.arena().makeCell();
-    if (rCell) emitInput(op, *rCell);
+    emitInput(op, *rCell);
     emitOutput(op, out);
     return out;
   }
   case TokenKind::Not: {
     CellRef op  = emitOp(OpcodeKind::Not, "#NOT");
     CellRef out = core_.arena().makeCell();
-    if (rCell) emitInput(op, *rCell);
+    emitInput(op, *rCell);
     emitOutput(op, out);
     return out;
   }
   case TokenKind::Divide: {
-    // Reciprocal: 1.0 / rCell
-    CellRef one = emitConstant(1.0);
-    CellRef op  = emitOp(OpcodeKind::Div, "#RECIPROCAL");
-    emitInput(op, one);
-    if (rCell) emitInput(op, *rCell);
-    CellRef out = core_.arena().makeCell();
-    emitOutput(op, out);
-    return out;
+    // Reciprocal on doubles, refusing a zero and text as the dyadic form does.
+    LowerContext scalarCtx(*this);
+    lower::assertNumeric(scalarCtx, *rCell, "#RECIPROCAL_NUMBER",
+                         lower::textArithmeticMessage(TokenKind::Divide));
+    return lower::emitReciprocal(scalarCtx, *rCell);
   }
   default:
     lower::refuse(lower::msg::monadicUnsupported);
@@ -1006,6 +886,16 @@ CellRef VPLCompiler::compileDyadic(const DyadicExpr &expr) {
   const auto rCell = compileNode(*expr.right());
   if (!lCell || !rCell)
     throw std::invalid_argument("VPL dyadic operands must compile to values");
+
+  // A text literal is no operand of arithmetic: the VM would read "x" as 0.
+  if (!expr.hasCustomVerb() && lower::isArithmeticVerb(expr.verb())) {
+    for (const auto *side : {expr.left().get(), expr.right().get()}) {
+      if (const auto *scalar = dynamic_cast<const ScalarExpr *>(side);
+          scalar != nullptr && scalar->isString()) {
+        lower::refuse(lower::textArithmeticMessage(expr.verb()));
+      }
+    }
+  }
 
   if (expr.hasCustomVerb()) {
     const AstNode *custom = expr.customVerb().get();
@@ -1064,22 +954,18 @@ CellRef VPLCompiler::compileDyadic(const DyadicExpr &expr) {
       return lower::lowerDyadicArithmeticOnRank(ctx, expr, *lCell, *rCell);
     default:
       // No card owns this verb on ranks (Where, Tally, Hypertime, ...):
-      // keep today's refusal.
-      lower::refuse(lower::msg::dyadicOnRank);
+      // keep today's refusal, naming the verb.
+      lower::refuse(lower::namedRefusal(lower::msg::dyadicOnRank,
+                                        tokenKindToString(expr.verb())));
     }
   }
 
   const auto scalarVerb = lower::scalarDyadicVerb(expr.verb());
-  if (!scalarVerb) lower::refuse(lower::msg::dyadicUnsupported);
-  const OpcodeKind kind    = scalarVerb->opcode;
-  const std::string_view l = scalarVerb->label;
-
-  CellRef op = emitOp(kind, l);
-  if (lCell) emitInput(op, *lCell);
-  if (rCell) emitInput(op, *rCell);
-  CellRef out = core_.arena().makeCell();
-  emitOutput(op, out);
-  return out;
+  if (!scalarVerb) {
+    lower::refuse(lower::namedRefusal(lower::msg::dyadicUnsupported,
+                                      tokenKindToString(expr.verb())));
+  }
+  return lower::emitScalarDyadic(ctx, expr.verb(), *scalarVerb, *lCell, *rCell);
 }
 
 CellRef VPLCompiler::compileAdverb(const AdverbExpr &expr) {
@@ -1110,13 +996,23 @@ CellRef VPLCompiler::linkAsExecutable(CellRef entryOp) {
   return vm_.spawnCursor(entryOp, "main");
 }
 
-void VPLCompiler::linkAsLibrary(CellRef entryOp, std::string_view moduleName,
-                                std::string_view symbolName) {
-  core_.exportSymbol(core_.getOrCreateModule(moduleName), symbolName, entryOp);
-}
-
 CompilationResult VPLCompiler::compile(const Program &program,
                                        const CompilationOptions &options) {
+  // The module and payload dimensions are minted before the compilation's
+  // mark, which a refusal releases and so would un-name them (§6.2).
+  std::optional<ViewPayloadDimensions> viewFields;
+  if (options.module) {
+    if (const auto dims = zigzag::vortex::abi::ensureModuleDimensions(core_);
+        !dims)
+      return CompilationResult{
+          .success          = false,
+          .entryOpcode      = std::nullopt,
+          .errorMessage     = "Compilation error: " + dims.error().message,
+          .generatedOpcodes = {},
+          .disassembly      = "",
+      };
+    viewFields = ensureViewPayloadDimensions(core_);
+  }
   zigzag::vortex::AssemblyTransaction transaction(vm_);
   entryOp_.reset();
   currentOp_.reset();
@@ -1124,8 +1020,10 @@ CompilationResult VPLCompiler::compile(const Program &program,
   varBindings_.clear();
   varAxes_.clear();
   varReversed_.clear();
+  varBounds_.clear();
   rankAxes_.clear();
   rankReversed_.clear();
+  rankBounds_.clear();
   rankDependencies_.clear();
   cellDependencies_.clear();
   assignedBindings_.clear();
@@ -1139,6 +1037,7 @@ CompilationResult VPLCompiler::compile(const Program &program,
   lastResultCells_.clear();
   lastResultAxes_.clear();
   lastResultReversed_.clear();
+  lastResultBounds_.clear();
   lastResultDependencies_.clear();
   optimize_ = options.optimize;
 
@@ -1184,6 +1083,12 @@ CompilationResult VPLCompiler::compile(const Program &program,
         rankReversed_[*cell] = binding.reversed();
         varReversed_[name]   = binding.reversed();
       }
+      // A stored bound is the bound cell itself, used as its own register as
+      // an origin is.
+      if (!binding.bounds().empty()) {
+        rankBounds_[*cell] = binding.bounds();
+        varBounds_[name]   = binding.bounds();
+      }
     }
     if (cell && binding.isEnclosed()) {
       enclosedCells_.insert(*cell);
@@ -1203,27 +1108,26 @@ CompilationResult VPLCompiler::compile(const Program &program,
           flags != rankReversed_.end()) {
         lastResultReversed_ = flags->second;
       }
+      if (const auto stops = rankBounds_.find(*resultCell);
+          stops != rankBounds_.end()) {
+        lastResultBounds_ = stops->second;
+      }
       lastResultDependencies_ = rankDependenciesOf(*resultCell);
       recordResultFacts(*resultCell);
     }
 
-    std::optional<CellRef> terminal;
+    // Halt is a 0-in/0-out terminal. The program's results travel in
+    // resultSlots, not through an operand wing on the Halt.
+    const CellRef haltOp                  = emitOp(OpcodeKind::Halt, "#HALT");
+    const std::optional<CellRef> terminal = haltOp;
     std::optional<CellRef> cursor;
-    if (options.targetLibrary) {
-      CellRef retOp = emitOp(OpcodeKind::Return, "#RETURN");
-      for (CellRef r : lastResultCells_) {
-        emitInput(retOp, r);
-      }
-      terminal = retOp;
-      linkAsLibrary(entryOp_.value(), options.moduleName, options.symbolName);
-    } else {
-      CellRef haltOp = emitOp(OpcodeKind::Halt, "#HALT");
-      for (CellRef r : lastResultCells_) {
-        emitInput(haltOp, r);
-      }
-      terminal = haltOp;
-      cursor   = linkAsExecutable(entryOp_.value());
-    }
+    // A module is read through the module ABI, so nothing links it off
+    // home: a link to home would put home in its closure (§6.4).
+    std::optional<zigzag::vortex::abi::ModuleBuilder> module;
+    if (options.module)
+      module = recordModule(*options.module, viewFields.value());
+    else
+      cursor = linkAsExecutable(entryOp_.value());
 
     std::string dis = disassemble(entryOp_);
     CompilationResult result{
@@ -1237,12 +1141,14 @@ CompilationResult VPLCompiler::compile(const Program &program,
         .resultSlots           = lastResultCells_,
         .resultAxes            = lastResultAxes_,
         .resultReversed        = lastResultReversed_,
+        .resultBounds          = lastResultBounds_,
         .resultDependencies    = lastResultDependencies_,
         .cellDependencies      = cellDependencies_,
         .assignedBindings      = assignedBindings_,
         .resultEnclosed        = lastResultEnclosed_,
         .resultPrint           = printRequested_,
         .resultDimensionValues = lastResultDimensionValues_,
+        .module                = std::move(module),
     };
     transaction.commit();
     return result;
@@ -1324,8 +1230,10 @@ std::string VPLCompiler::disassemble(std::optional<CellRef> entryOp,
       break;
     }
 
-    auto kindOpt          = vm_.getOpcodeKind(cur);
-    std::string_view mnem = kindOpt ? opcodeMnemonic(*kindOpt) : "UNKNOWN";
+    auto kindOpt                = vm_.getOpcodeKind(cur);
+    const std::string_view mnem = kindOpt
+                                      ? zigzag::vortex::opcodeMnemonic(*kindOpt)
+                                      : zigzag::vortex::unnamedOpcodeText;
 
     std::string label = core_.arena().textOf(cur);
 

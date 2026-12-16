@@ -5,6 +5,8 @@
 #include <future>
 #include <thread>
 
+#include "../support/scratch_dir.hpp"
+#include "common/xanadu/frontend_runner.hpp"
 #include "common/xanadu/resolver.hpp"
 #include "common/xanadu/store.hpp"
 #include "common/xanadu/user_permascroll.hpp"
@@ -24,7 +26,7 @@ protected:
   NodeId requester{peer.toString(), requesterKeys.publicKey.hex(), 1};
   NodeId worker{std::string(40, 'B'), workerKeys.publicKey.hex(), 3};
   std::filesystem::path directory =
-      std::filesystem::temp_directory_path() /
+      test_support::scratchRoot() /
       ("xanadu-mesh-jobs-" + workerKeys.publicKey.hex());
   std::shared_ptr<xanadu::DirectoryContentSource> source =
       std::make_shared<xanadu::DirectoryContentSource>();
@@ -76,6 +78,7 @@ protected:
     o.source             = source;
     o.seedRoot           = directory;
     o.budget             = limits;
+    o.sources            = xanadu::frontend_runner::sourceRoutes();
     o.permascroll        = std::make_shared<xanadu::UserPermascroll>();
     o.hashcashDifficulty = 4;
     o.delegation         = delegation();
@@ -230,6 +233,34 @@ TEST_F(
       xanadu::signMutableItem(grantSigningBuffer(changed), workerKeys);
   EXPECT_FALSE(
       verifyGrant(j, changed, worker, peer, delegation(), authorizer(), now));
+}
+
+TEST_F(MeshJobsTest, AWorkerRunsOnlyTheRoutesAndLimitsItWasGiven) {
+  // The job wire is unchanged; what a worker admits is its own options: the
+  // installed source routes and the syntax limits.
+  auto j = job(Frontend::Vpl, "1 + 2");
+  auto g = grant(j);
+  {
+    auto o    = options();
+    o.sources = {};
+    FutureScheduler scheduler(std::move(o));
+    auto accepted = scheduler.submit(j, g, peer, now);
+    ASSERT_TRUE(accepted) << accepted.error();
+    const auto settled = finish(scheduler, *accepted);
+    EXPECT_EQ(settled.state, FutureState::Failed);
+    EXPECT_EQ(settled.error, "No source route is installed for frontend 1");
+  }
+  {
+    auto o          = options();
+    o.syntax.tokens = 2;
+    FutureScheduler scheduler(std::move(o));
+    auto accepted = scheduler.submit(j, g, peer, now);
+    ASSERT_TRUE(accepted) << accepted.error();
+    const auto settled = finish(scheduler, *accepted);
+    EXPECT_EQ(settled.state, FutureState::Failed);
+    EXPECT_NE(settled.error.find("token budget"), std::string::npos)
+        << settled.error;
+  }
 }
 
 TEST_F(MeshJobsTest,

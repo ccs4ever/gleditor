@@ -141,12 +141,12 @@ ccache follows it, so without them every worktree gets a private cache.
 
 **Hard rules.**
 
-- Do not call the residual interpreter helpers left in `vql/vql_engine.cpp`, `vql/sort.cpp`,
-  `vql/dynamic_view.cpp`, `vql/version_value.cpp` and `vql/shape_eval.cpp` from any execution path.
-  These include `sortInto`, `findInDocuments`, `evaluatePerspectiveStep`, `traverseView`,
-  `projectDynamic`, `versionValue`, `evaluatePredicate` and `evaluateShapePredicate`. They are the
-  behavioural oracle; read them, do not call them. The same holds for pre-cutoff code read with
-  `git show e9090999^:<path>`.
+- The residual host interpreter (`executeBlock`, `executeScriptBody`, `evaluatePredicate`,
+  `evaluateShapePredicate`, `sortInto`, `traverseView`, `projectDynamic`, `versionValue` and the
+  rest of that chain) was deleted by the RESIDUAL card; `vql/sort.cpp`, `vql/dynamic_view.cpp`,
+  `vql/version_value.cpp` and `vql/shape_eval.cpp` no longer exist. Read the behaviour it had with
+  `git show 4bbaa050:<path>`; there is nothing left to call. The same holds for pre-cutoff code read
+  with `git show e9090999^:<path>`.
 - Lowering emits ordinary Vortex graph operations through the existing compiler helpers (`emitOp`,
   `emitOutput`, streams, frames, mutation groups). It never stores an AST or a callback for the VM.
 - The `OpcodeKind` enum is append-only. A new opcode, or a new C++ standard-library function, needs
@@ -374,6 +374,55 @@ rows to the owner (D4) and only then fans out.
   830/830 and `zigzag_test` 256/256, or higher after the merge; `make format-check` and `make lint`
   clean. `make test` swarm tests are run by the owner (they need `veth`).
 
+### ProgramArea dimensions
+
+`ProgramArea` (`vql/execution.cpp`) marks the arena before a compile and releases it after the run,
+unless something published names the program's cells. A dimension the run named is one such thing:
+shape rules and path steps hold a dimension's number on their `d.vql.dim` edge, and release would
+take the cell that number names.
+
+The first guard counted `ArenaManifold::dimensions()`, which is the arena's own `ensureDimension`
+table. The core files its dimensions as cells on the `d.dims` rank (`VortexCore::mintDimension`,
+`findOrMintDimension`), so any dimension minted that way was invisible to it: a plain read such as
+`##/+d.novel/value()` lost `d.novel` when its program was released. A narrow flag,
+`CompilationResult::mintedDimension`, covered only the two compiler sites that write a `d.vql.dim`
+edge.
+
+The general mechanism is that `ProgramArea` also counts the `d.dims` rank at construction and asks
+`mintedDimensions()` again after the run, so a mint by the compiler, by a run-time `DimByName` or by
+anything else on the core keeps the program, with the reason "the run named a dimension the session
+keeps". The flag and `dimensionForEdge` are gone. No `VortexCore`, `ArenaManifold` or reclaim
+semantics changed, and no opcode was added.
+
+Mint paths audited under `apps/common/xanadu/`:
+
+- VQL: `VQLCompiler::resolveDimension` (`vql/compiler.cpp`) is a delegating wrapper over
+  `VortexCore::resolveDimension`; the shape and path cells
+  (`view_cells.cpp`, `shape_cells.cpp`, `path_cells.cpp`) and the run-time `#VIEW_PIVOT_DIM`
+  `DimByName` (`compile_view_steps.cpp`) resolve through that same core function. All are inside
+  `ProgramArea`'s window and now covered.
+- VPL: `VPLCompiler::resolveDimension` delegates to the core too, and the VPL executor no longer
+  constructs a compiler just to resolve a name; its lowerings mint on the core, but the VPL
+  executor never marks or releases the arena, so nothing is dropped.
+- VLace: `makeDim` lowers to `DimByName` with the mint flag (`vlace/lower_xanadu.cpp`); it runs
+  under the caller's executor, so it is covered when that is VQL and unaffected otherwise.
+- VAgent: the turn's `release(m0)` (`vagent/executor.cpp`) can roll back a core mint, which is why
+  its dimensions are filed at genesis and `resolveDimension` refuses an unfiled name under a live
+  mark (`vagent/meta.cpp`, `vagent/genesis.cpp`). Not changed.
+- `VortexHost::resolveDimRef` and `MultiStoreCoordinator::resolveDimension` mint outside any
+  program mark. The latter delegates to `VortexCore::resolveDimension`, the one canonical
+  system-coordinate table plus mint-on-demand fallback.
+
+Card CTLTARGETS built (2026-12-03, `design/projects/vortex-export-relocation.md` option B, branch
+`ctltargets`): Jump, Branch, Call and Choice name their target as the opcode cell itself, as
+BranchFalseCell and ScopedChoice already did, so export relocates it through the existing operand
+wing with no special case and the four rows lost their `exportRefusal`. One table field,
+`controlTarget` (§11.11), replaced the hand-written lists. `opsSegmentFormatVersion` is 3 and every
+fixture was regenerated. Export now refuses by name a computed control target, a live return frame
+and a live choice point. No opcode, no `ArenaManifold` change, and the A-class handle refusals
+(ApplyPath, ShapeHolds, ShapeProject, ApplyShape) are untouched and await the owner's review after
+V6.
+
 ## 5. Owner decisions
 
 Decided on 2026-11-11:
@@ -488,6 +537,240 @@ nothing newly failing, 85 turned green against the baseline (33 since gate F, al
 VLace end-to-end, prelude and IO tests); `gleditor_test` and `zigzag_test` unchanged. The current
 failing list is `/data/git/gleditor-restore/.logs/w1/gate-g-xuzz-failed.txt`.
 
+Gates H to K (2026-11-18, after fifty-two commits of VQL, Prolog, VLace and VPL cards that landed
+while the coordinator was away, then reviewed by range and repaired): H at `207917d3` had
+`xuzz_test` 33 failures of 4468 (one real: the stale VLace phase test), I at the VQL and O2c repairs
+22 of 4584, J with the VLace and Prolog repairs 22 of 4616, K at `280dc9d5` with the VPL and core
+repairs 22 of 4648 (plus the timing-sensitive `ForeignRunDragCreatesAReaderOwnedStore`, which passes
+three of three alone). Nothing newly failing at any step; `gleditor_test` and `zigzag_test` show
+only their baseline failures. The 22 that remain are 11 Evidence and Subscription baseline failures
+and 11 VQL tests for unlowered forms that refuse by name (`find`, dynamic views, pivots, lens
+callbacks, shape assignments, user-defined function blocks). The current failing list is
+`/data/git/gleditor-restore/.logs/w1/gate-k-xuzz-failed.txt`.
+
+Gate L (2026-11-19, shared branch at `860cef27`, adding Q-FIND, Q-APPLYSHAPE-MULTI, VM-FRAME and
+Q-CORPUS): `xuzz_test` 18 failures of 4732, six fewer than gate K and nothing newly failing
+(`ChronofiladeBenchmarkTest.ScalabilityAndSpeedup` is timing and passes three of three alone). Seven
+VQL tests remain for unlowered forms (dynamic views, pivots, computed dimensions, lens callbacks,
+shape-valued functions); the rest are Evidence and Subscription baseline failures.
+
+Ruled by the owner on 2026-11-18 and 2026-11-19, after gate K:
+
+- **`find` as an anchor** lowers with `RelationNext` over a registered prose-hits provider
+  (manifold-cell text first, then document lines, per store); `find` as a path step stays refused.
+- **`VqlMaskProbe`** (appended after `ProjectTopology`): a read-only Bool opcode sharing
+  `VqlMaskLinks`'s planner; it skips the store-ref index link on a foreign owner unconditionally.
+  `{}` and `{*}` follow spec §4.8.1, not the pre-cutoff interpreter.
+- **VM-FRAME:** the frame opcodes journal per key instead of copying eleven tables; VLace's
+  `RunLimits` raises `maxBackingCells` to a large finite ceiling per run; the remaining whole-table
+  copies (`GroupBegin`, `GroupNext`, `RestoreBindings`) are counted and open.
+- **Core changes accepted without further review:** `promote` files minted dimensions on `d.dims`
+  and maps the store's own proxy home cell; `BoundDimensionMember` has `solitary` and
+  `boundAfterMark`.
+- **Shape values** live in a compile-time table keyed by handle cell, persisted by the session: a
+  deliberate exception to the cells-and-dimensions preference, to be moved to cells later.
+- **Approved next:** a read-only VM accessor for closure values (so closure-creating programs
+  release exactly) and, as its own pass, vagent arity-table entries for `ProjectTopology` and
+  `VqlMaskProbe`.
+
+Gate M (2026-11-19, shared branch at `6cec00bc`, adding Q-SHAPEVAR, O2d and Q-LENS): `xuzz_test` 14
+failures of 4790, nothing newly failing, 192 turned green against the baseline list. Three VQL tests
+remain (two pivot, one computed dimension); the rest are Evidence and Subscription baseline
+failures. Rulings with these cards:
+
+- **O2d:** `VortexVM::closureReferences` is a read-only, work-free accessor; a program that only
+  creates closures is released, and one whose result or session binding holds a closure it minted is
+  kept with a reason naming the holder. A session-level `let` closure stays in the arena (re-minting
+  its descriptor would be a core change, not taken). Open: the accessor is called once per result
+  cell naming an older closure, uncharged (memoise per object in `settle`).
+- **Q-LENS:** lenses live in the compile-time handle table beside shapes. A lens callback may not
+  capture variables (refused at bind by name), a lens may not be created inside a function body or
+  escape through a closure or a def result, a lens step takes no yield mode, a bare `%` put carries
+  no replacement and refuses, and a put with several replacements answers the source once per
+  replacement.
+
+Gate N (2026-11-19, shared branch at the Q-VIEW-B merge, adding VAGENT-ARITY, Q-VIEW-A and
+Q-VIEW-B): `xuzz_test` 11 failures of 4836, nothing newly failing; every remaining failure is an
+Evidence or Subscription baseline test, and no VQL test is red. Rulings with these cards:
+
+- **VAGENT-ARITY:** `ProjectTopology` and `VqlMaskProbe` are variadic (fixed head plus (dimension,
+  value) pairs, stride 2) and pure; arity refusals name the ordinal; 43 opcodes remain deliberately
+  absent from the table behind a named allow-list a new opcode must join.
+- **Q-VIEW-A:** pivot views lower through a `ViewHandle` entry in the compile-time table. The owner
+  ruled that an entry lives as long as its handle cell exists, until D4(b) replaces the table.
+  Handles carry a marker link on `d.vql.view`, so a handle from another engine or held after
+  `clearVariables()` refuses by name. A cell created through a view refuses any later step.
+- **Q-VIEW-B:** computed dimensions lower for a literal or a `./` path with plain dimension steps
+  and optional `value()` or `count()`; a path answering more than one cell fails at run time by
+  name.
+- **D4(b):** run-time views need handles as arena cells with run-time dispatch (approved). V0 showed
+  the rule fold works over existing opcodes but no opcode turns an Int64 into a cell reference; the
+  owner approved two pure opcodes, `CellOfInt` and `IntOfCell`, over host providers. A release epoch
+  on `ArenaManifold` (core) is approved to follow, to close the stale-source hole. Shapes and lenses
+  stay on the table; each move needs its own approval.
+
+Gate O (2026-11-19, shared branch after the V12 merge, adding CELLINT, EPOCH and V12): `xuzz_test`
+11 failures of 4917, nothing newly failing, no VQL test red; all 11 are the Evidence and
+Subscription baseline. Rulings with these cards:
+
+- **CELLINT:** `CellOfInt` and `IntOfCell` (appended after `VqlMaskProbe`) bridge Int64 ref-boxes
+  and cells. `CellOfInt` answers only a cell's birth number; any other number names no cell. Both
+  are mesh-impure (a cell number depends on the evaluating arena's snapshot), refused at seal and at
+  export for a constant operand, and refused by vagent by ordinal (no arity rows; owner approval for
+  vagent arity covered only `ProjectTopology` and `VqlMaskProbe`).
+- **EPOCH:** `ArenaManifold::releaseEpoch()` and `epochOfCell()`; an epoch is bumped by a truncating
+  release, `hydratePrefix` and arena assignment (strictly monotone). `discard()` truncates no cells
+  and does not bump. The VQL handle table drops an entry whose recorded epoch no longer matches.
+- **V12 (views as cells):** a view cell holds its rules on `d.vql.rule`; a handle carries source and
+  view Int64 boxes (`d.vql.view`, `d.vql.of`) and a witness rank `d.vql.epoch`. Steps on streams
+  that may hold handles run a two-branch guard over shared fold, wrap and resolve subroutines built
+  once per program (about 57 ops per step site, pinned at 60). Views over run-time sources work; the
+  view entries are gone from the compile-time table except `ComputedViewRules`, keyed by the view
+  cell. A stale or foreign handle refuses by name when a step on a constant handle is compiled,
+  including by literal id. Pivot and mask handles from another engine or after `clearVariables()`
+  step, since the handle carries its view and source. Open: no in-graph epoch read (the reviewer
+  argues no reachable program needs one); a handle copied by value without its witnesses is
+  unchecked; shapes and lenses remain on the table, each move needing its own approval.
+
+Gate P (2026-11-19, shared branch after the EPOCHREAD merge, adding VLACE-ISEOF and EPOCHREAD):
+`xuzz_test` 11 failures of 4963, nothing newly failing; all 11 are the Evidence and Subscription
+baseline. Rulings with these cards:
+
+- **VLACE-ISEOF:** `isEOF : IO Bool` is a host-stream peek in the IO trampoline (the VM has no
+  handle on the stream); it blocks like `getLine` on an interactive stream and leaves `getLine`'s
+  named end-of-input error intact. Naming the variable in type errors for `if not isEOF` and for an
+  IO variable passed where a Bool is expected was not done.
+- **EPOCHREAD:** `EpochOfCell` (appended after `IntOfCell`) reads the epoch of a cell; an absent
+  operand refuses by name. It is mesh-impure and vagent-refused by ordinal like the other two cell
+  number opcodes. The wrap step writes each handle's witness cells in the graph (source epoch, then
+  view epoch, on `d.vql.epoch`; new cells only), and the shared resolve routine refuses by name a
+  handle whose witness is missing, not an Int64, or no longer matches. The witness exemption for
+  handles minted by the running program is gone. Open: after an arena assignment every witnessed
+  handle refuses as reused (host and graph agree); copies made other than by `settle()` are
+  untested.
+
+Gate Q (2026-11-19, shared branch after the FRAME2 merge, adding SMALL1, RESIDUAL and FRAME2):
+`xuzz_test` 11 failures of 4976, nothing newly failing; all 11 are the Evidence and Subscription
+baseline. `gleditor_test` and `zigzag_test` show one failure each, as in every gate since K. Rulings
+with these cards:
+
+- **FRAME2:** `GroupBegin` and `GroupNext` journal per key (worst case 7 and 13 records);
+  `RestoreBindings` moves the old tables aside and swaps them back on failure. Behaviour is
+  identical on every success path and every failure before the first change; after a failure
+  injected after a change, hash iteration order may differ (documented in `table_undo.hpp`), and
+  `rollback()` is `noexcept` but allocates. The golden transcript
+  `tests/samples/vortex/group_opcode_transcript.txt` was captured from the unchanged code.
+- **RESIDUAL:** the pre-cutoff host interpreter in `vql/` is deleted (about 2,350 lines); it held a
+  known divergence from §4.8.1. Anything that cited it as an oracle reads
+  `git show 4bbaa050:<path>`.
+- **SMALL1:** `mesh::evaluate` of VQL source runs `project` in the evaluator's own arena; a sealed
+  artifact naming `ProjectTopology`, `CellOfInt`, `IntOfCell` or `EpochOfCell` is refused by name.
+
+SHAPECELLS (2026-11-20, branch `shapecells`, from `df0967b6`): the data half of V5, D1 to D5 of
+`vql-shape-dispatch-design.md`, plus P3. A shape value is now a handle that heads its rules as cells
+(`vql/shape_cells.hpp`, `compile_shape_cells.cpp`): the `d.vql.rule` rank a view uses, with kind,
+negation, direction and bidirectionality cells per rule and one of four target forms (a scalar on
+`d.vql.target`, a `d.vql.void` self-edge, a `d.vql.nested` shape cell, or a `$name` binder on
+`d.vql.to`). No flag says test or assignment, since the consumer chooses the reading (§8.7). A
+computed target is graph code emitted where the shape is made (`emitShapeTargetCapture`): one
+`IteratorNext` pair asserts exactly one value, a `VqlBoxScalar` copy is linked on, and an empty
+stream takes the void branch; this is why the copy is fresh and why a later rebinding cannot move
+it. Handle and nested shape cells carry an epoch witness (`staleShapeReason`, refreshed after
+`settle()` re-mints, as for views), and `shapeOfHandle` refuses a stale one by name. The ceilings
+4096 and 128 are `vql.shape.max_rules` and `vql.shape.max_depth` in `system://settings`; the
+engine's `ShapeLimits` default to `shape_limits.hpp` and `VortexHostConfig::fromStore` hands the
+stored values to its engine. `vquery`, the mesh evaluator and a bare `VQLEngine` have no settings
+store and keep the defaults, as the other VQL limits (`CompilationOptions::Limits`) always did.
+
+What stayed on the table, and why. The `Shape` alternative stays in `CompiledHandleTable`: the
+variant is shared with `LensPair` and `ComputedViewRules` (`ast.hpp:579`), the static lowerings take
+a `ShapeLiteral`, and a captured target exists only when the program runs, so a compile-time
+consumer cannot read it back. The visible cost is that `apply_shape` of a held shape with a computed
+target still evaluates the expression at the consumer (as before) while the cells hold the captured
+value; closing that is the consumer cards' (P1, P2 and the `apply_shape` reader). Static programs
+are pinned by an operand-shape hash of their disassembly in `vql_shape_cells_test.cpp`. W2 keeps its
+remainder: a handle with no witness is not refused here, only one whose witness is wrong. Q8 refuses
+at parse, not at mint, because the grammar had no node for a default in a shape and a node added
+only to be refused is dead weight. A computed target made where the one handle cell serves many
+turns or calls (a function body, an iterator or quantifier body, a rest group, an element-wise
+contract) is not captured: the rule carries a `d.vql.late` self-edge and no target, and this query's
+consumers (`apply_shape`, a predicate, `project`, a returned handle) read the expression where they
+stand, as they did before shapes were cells, so every form that compiled at `df0967b6` still does.
+The one remaining refusal is a later query naming such a handle, whose free names have no scope to
+be read in; and a target relative to the subject stays refused (Q9). A cell reader must refuse a
+late rule by name, not take it for presence-only. Reading a rank or a nested edge of cells it did
+not write uses `zigzag::rank` (ends at a dead end, a self-link, a ring closing on its start, or the
+traversal bound) and a seen-set across nested edges, so a hand-built cyclic shape is walked once
+(superseded by SHAPEWALK below: the nested edge is bounded by the depth ceiling instead). Path,
+functor and closure targets (`d.vql.via`, RP1) refuse by name. The price is cells: a one-rule shape
+is seven (handle, witness, five for the rule), and a rebound variable leaves them behind as it
+always left its cell, so three growth tests now bound that by the shape's own footprint, not by one
+scalar. The shape dimensions are named when the engine is made, as the marker was, so the first
+shape of a session keeps no program.
+
+Gate R (2026-11-20, shared branch at `7717d58e`, adding SHAPEPRED, SHAPECELLS and SHAPEDISPATCH):
+`xuzz_test` 11 failures of 5049, 73 more tests than gate Q and nothing newly failing; all 11 are the
+Evidence and Subscription baseline (EvidenceIrcController 1, EvidenceIrcTransport 2,
+EvidenceWorkflow 5, Subscription 3). `gleditor_test` and `zigzag_test` show one failure each
+(`UiWidgetTest`, `EvidencePanelTest`), as in every gate since K. The per-card counts were not
+recorded at their merges; the figures here are the gate's, and
+`ArrayfiladeBenchmarkTest. VQLPredicatePushdownPruning` is load-flaky and passes alone. Rulings with
+these cards:
+
+- **SHAPEPRED** (merge `df0967b6`): a shape handle is marked (a one-cell closed rank on
+  `d.vql.shape`), so a handle the table has no record of refuses by name in a bare or braced
+  predicate instead of reading as a value, and a shape used as a value (an operand, a builtin
+  argument, an anchor, a step, an `if` condition) refuses with "a shape value cannot be used as". A
+  shape named by a variable or returned by a definition lowers like the literal. The frame
+  eligibility widening on bare variables was removed.
+- **SHAPECELLS** (merge `eb529878`): the paragraph above. Rulings: Q5 capture by value at mint with
+  four conditions; Q8 refuses a `:=` default at parse; Q9 refuses a subject-relative target at mint;
+  the ceilings 4096 and 128 are settings; the compile-time table keeps its `Shape` alternative.
+- **SHAPEDISPATCH** (design merge `7717d58e`): no code. Fifth-round rulings: RP2 (the first-class
+  path handle) approved on all seven items and scheduled now; the computed guard loosened so
+  `def g($x) := {*, +d.tag: $x}; g(##)` works (built in `9d813896`); `walkShapes` takes standard
+  rank cycle protection; card RECLAIM defined (§7.4 of `vql-shape-dispatch-design.md`) because a
+  one-rule shape leaves seven cells per query that nothing reclaims.
+
+Measured on `shapewalk` merged with RP-PATH (`3ff3b5e1`): `xuzz_test` 5084 tests, 11 baseline
+failures plus load-flaky timing benchmarks that pass alone (Vortex `MemoizedVsUnmemoized...` fails
+about one run in three under load); `zigzag_test` 268 with 1 failure, `gleditor_test` 842 with 1.
+
+SHAPEWALK and RECLAIM stages R0 and R-E (2026-11-20, branch `shapewalk`, from `7717d58e`): the sixth
+and seventh rounds (§6.1.3 of the design), no core change. `walkShapes` drops its seen-set: a rule
+rank ends under `zigzag::rank`, and the nested edge is bounded by `vql.shape.max_depth` and refuses
+by name past it, so `staleShapeReason`, `hasLateRule` and `refreshShapeWitnesses` take the ceiling
+and report the refusal in their result. `registerShape` interns: a shape whose cells follow from its
+text alone (wildcard, pivot and dimension rules with no target, a literal target, or a nested shape
+that is itself so) answers the equal handle the session already holds, looked up in the handle table
+that exists rather than in a second index, when that handle's witness is present and still the
+cell's own epoch. A computed or late target, a name, a computed rule, a Binding mint and a view are
+not interned. The three growth tests are now footprint tests (a repeated query adds nothing to the
+cost of rebinding a scalar), and one honest rate test stays, named as awaiting R-C, for a stream of
+distinct shapes. R-C (a reachability copy from the session roots and an arena swap) is a later card,
+after P1b's walker and before RP2 reaches a user. Built since: see RECLAIM R-C below.
+
+Open after gate K: the VM frame opcodes copy their tables on every call and return, so rendering a
+lazy VLace list and long IO loops cost time quadratic in their length (needs a core change, awaiting
+approval); `mesh::evaluate` of VQL source runs `project` by the owner's ruling, and a sealed
+portable artifact refuses `ProjectTopology` by name at seal and at decode (pinned by
+`ProjectTopologyOpcodeTest.MeshEvaluateOfVqlSourceRunsProject` and
+`...ADecodedArtifactNamingItIsRefusedByName`). The two differ because VQL source is evaluated in the
+evaluator's own private arena, where the detached copies `copyTopology` mints are unobservable
+outside the run, while an artifact is bytes that must answer alike in any arena and memoise by
+content, which fresh cells on every run defeat. `CellOfInt`, `IntOfCell` and `EpochOfCell` are
+refused the same way, for the same portability reason. The residual shape interpreter
+(`vql/shape_eval.cpp`, since deleted) by code reading counted the store-ref index link on a
+foreign-owner proxy (`{}` is false, `{*}` is true through `dimensionsOf`), unlike the VM's
+`VqlMaskProbe`, but it is dead: `evaluateShapePredicate` is private, reached only from
+`evaluateFactor`, `evaluateTerm` and `evaluatePredicate`, whose roots (`executeBlock`,
+`executeScriptBody`, `evaluateBindings`) have no caller in `apps/`, `tests/` or `tools/`, and every
+public entry (`execute`, `tryExecute`, `evaluatePath`, `pollWatch`) compiles and runs on the VM. No
+query, host-API call or test reaches it, so the quirk is confirmed but moot; the residual
+interpreter was deleted as a whole (RESIDUAL card), not fixed in this file; closure-creating VQL
+queries keep their program; VLace has no `isEOF` form; nested enclose and an outer product with an
+empty operand refuse by name in VPL.
+
 **Model usage is a capacity limit too.** Eight mid-tier workers at once exhausted the five-hour
 usage limit twice, and four exhausted it again. By the owner's instruction (2026-11-12), run at most
 two agents at a time, workers and reviewers counted together.
@@ -556,6 +839,31 @@ O2 was split: O2a (cell-identity compare `SameCell`, arena space undo) is merged
 `PinHistorical`, program-cell release with copy-out, the `project` spike and the out-of-order
 release refusal.
 
+Ruled by the owner on 2026-11-18, after the work that landed while the coordinator was away
+(fifty-two commits, reviewed afterwards by range):
+
+- **Empty reduce (VPL):** `+/⍬` is 0 and `×/⍬` is 1; `⌈/` and `⌊/` of an empty rank refuse by name.
+- **Take is a view with a far-end bound:** `n ↑ A`, a negative drop and a take or drop of a reversed
+  rank are live views over A's cells with an optional per-axis bound (a stop cell); `graph_emit.hpp`
+  needed no change, `VplView` gained bounds. A bound is a fixed cell, so these fix their far end
+  when evaluated, while a positive `n ↓ A` on an unreversed rank grows with A. `n ↑ A` beyond the
+  length and a negative take refuse by name (no fill cells: a view mints nothing).
+- **VPL numeric repairs, in the lowering and not the VM:** `=`, `≠` and the grade tie-break compare
+  numbers by value (`2.0 = 2` is true) with a numeric guard so text does not coerce to 0; `÷` is
+  division on doubles and a zero divisor is a named failure; arithmetic on a text literal refuses at
+  compile time and on a non-numeric cell at run time. The VM's `Eq` is unchanged.
+- **Closure opcodes approved after the fact:** `CheckClosureCall`, `GroupBegin` and `GroupNext`, the
+  group frame ports, closure call modes, retained-group accounting and closure descriptor tag `/3`,
+  all from the closure-signature commits (named, variadic and lazy-default arguments).
+- **`Value` and `Splice`** refuse non-Int64 offsets and lengths by name instead of coercing.
+- **`wroteOlderCellSince` takes an optional second mark** (the program's own attach writes happen
+  after the first mark). Programs that compile a closure keep themselves (a named, documented limit
+  of about 142 cells per run) until a read-only VM accessor for closure values is approved.
+- **Versions that do not exist:** a pin at one yields nothing; `watch … since` refuses by name. A
+  path-step pin answers "reachable at that version" by walking the pinned fold.
+- **Arena mark order:** the approval of refusing out-of-order release by name covers `Mark::serial`
+  and the typed `MarkResult`.
+
 New cards from these rulings:
 
 | Card     | What                                                                                                                                                                                             | After |
@@ -564,6 +872,147 @@ New cards from these rulings:
 | L-RENDER | Rendering a long VLace list: one VM run per element, and the runs' backing cells accumulate until the frame limit refuses (found in L3's fix round; 100,000 elements fail cleanly after minutes) | L3    |
 | V4b      | Bounded views: a stop cell on reversed axes, honoured by every walker and by read-back                                                                                                           | O2    |
 | O2       | Cell-identity compare, `PinHistorical`, arena space undo, program-cell release, project                                                                                                          | O1    |
+
+RP-PATH (2026-11-20, branch `rppath`, from `7717d58e`): steps 1 to 3 of the shortest order to RP2
+(`vql-shape-dispatch-design.md` §4.3), data half and standalone walker only.
+`vql/path_cells.{hpp,cpp}` add the `d.vql.path` and `d.vql.step` and `d.vql.clamp` constants
+(direction, bidirectionality and the witness reuse the shape rule's dimensions; a step has no
+negation and its text is its dimension), `mintPath` (refuses a `$name`, anything beyond signed steps
+and literal clamps, and more steps than `vql.path.max_steps`, before minting a cell), `readPath`
+with rank cycle protection and a stale-witness refusal, `walkPath` (a bounded C++ walker over the
+same linked reads as `RankBegin`, charged to the arena's work budget, returning every cell reached)
+and `pathTargetMatches` (Q10: several refuse by name; Q11: by value). The ceiling is
+`ShapeLimits::maxPathSteps`, plumbed from `VortexHostConfig::fromStore`. No opcode, no VM change,
+and neither `compile_functor.cpp` refusal is lifted. Next RP2 card: the `ApplyPath` opcode over
+`walkPath`, the path handle kind, lifting the two refusals for the closed subset, and sharing by box
+and recorded epoch.
+
+RP2 (2026-12-01, branch `rp2`, from `588b4014`): the first-class path handle, items 1 to 7 of
+`vql-shape-dispatch-design.md` §8.10. A path value is the path cell itself (marker, epoch witness
+and step rank from RP-PATH); `HandleKind::PathHandle` joins `handleKindOf`, and a bare variable
+holding one is applied with `ApplyPath`, **opcode 100** (appended after `EpochOfCell`, 99; every
+earlier number is unchanged, and the decode ceilings of the VM, the mesh and vagent moved to it).
+`ApplyPath` is a stream opcode over `walkPath` (inputs: subject stream, handle number, the compiled
+step ceiling; output: the reached cells), charged to the arena's work budget per link read, and it
+refuses by name a number that names no live path, a missing or stale witness, and a path over the
+ceiling. It is classified **not mesh-pure** and **not exportable**: the handle is a cell number of
+the evaluating session's arena, so the same bytes would name another cell elsewhere, and a run-time
+handle has no sealed form before V6; both refuse by name. Vagent has no arity row (refused by
+ordinal, as `CellOfInt` is) because it neither mints nor applies a handle. A closed functor is
+returned with `return $p` (minted under the ceiling; a free variable refuses by name), is held in a
+session variable, and is passed to a def by expanding its steps (the copy case, so no handle number
+is baked into a frame). `settle()` carries a returned path out of the released program and
+`refreshPathWitnesses` rewrites its epoch scalar, as for shapes; a handle the session already holds
+is shared as is. Wiring a path as a shape target (`d.vql.via`) was not built here; P1 below did it.
+The two `compile_functor.cpp` refusals gate version-pinned and master-dereferenced functor anchors,
+which have no meaning for a path, so they stay, reworded; the run-time cases §8.10 describes were
+the refusals at `return $functor` and at applying a bound variable, which are lifted. `equalByValue`
+is now one exported function (`vortex_comparison.hpp`). Path handles grew the arena by a fixed
+number of cells each until RECLAIM R-C (below); the rate test now names the trigger it holds below,
+and a footprint test holds the bound above it.
+
+RECLAIM R-C (2026-12-02, branch `reclaim`, from `0a414d11`): the arena of a VQL session is collected
+from its roots at a query boundary, as `vql-shape-dispatch-design.md` §7.4 specifies (status
+paragraph of 2026-12-02 there: roots, the floor, refusals, epochs, trigger, measurements and the
+open questions). `ArenaManifold::reclaim` copies what the roots reach into fresh storage and swaps
+it in, refused while a mark is outstanding; `VQLEngine::reclaim` re-keys the handle table,
+variables, mounts and witnesses and rewrites a view handle's boxes; the trigger is the setting
+`vql.reclaim.trigger_cells`. No opcode, dimension, `CompactOpNode` or VM change was made. The arena
+footprint of a session is now a function of its live set (new tests `arena_reclaim_test.cpp`,
+`vql_reclaim_test.cpp`, and the shape and path footprint tests).
+
+RECLAIM R-C rulings (2026-12-02, branch `reclaim`, merged with `shapeholds`): collection stays on by
+default with the trigger 16384, and hosts must bind, pass as context, register or raise (rule in
+§7.4 and on `VQLEngine::beginQuery`); context cells of a query are pinned, not rooted; the exception
+after the swap is accepted as is; new card, host root registration (`VQLEngine::registerRoot`,
+`unregisterRoot`, `rootCell`; renumbered and read back through the id, `Died` by name); and the
+settle check compares size and release epoch, option (c), approved. Details, tests and counts in
+§7.4. The incremental collector and write barrier remain a later card only if measurements call for
+it.
+
+P1 ShapeHolds (2026-12-02, branch `shapeholds`, from `0a414d11`): the opcode and the `d.vql.via`
+wiring, §9 of `vql-shape-dispatch-design.md`. **Opcode 101**, appended after `ApplyPath` (100); the
+decode ceilings of the VM, the mesh and vagent moved to it.
+`ShapeHolds(candidate, handle, max_rules, max_depth, max_path_steps) -> Bool` folds a shape handle's
+rule rank as the compiled predicate does (`vql/shape_holds.cpp`): scalar targets by value,
+`d.vql.void` never matching, a binder a presence test, nested shapes recursively, wildcard and exact
+forms through the mask planner `VqlMaskProbe` shares (`planMaskRemovalsFor`, split out of
+`planMaskRemovals`), and a `d.vql.via` target by `walkPath` from the candidate, one cell reached
+compared by value. Epoch witnesses are checked at specialise time, at run time (shape, nested shapes
+and path targets) and refreshed at settle copy-out. Classified not mesh-pure and not exportable,
+both refusing by name; no vagent arity row. Path targets (inline functor, `let`-bound functor, held
+path value) now mint instead of refusing; a free variable and a closure stay refused. A held shape
+with a path target is tested by a bare `[$s]` predicate and refused by name by every static
+consumer. The rule owns a copy of the path rather than sharing it by a box (a deviation from §8.10's
+"share where possible"; owner question recorded in §9). Tests:
+`tests/xuzz/vql_shape_holds_test.cpp`.
+
+S1 spike for shape dispatch (2026-12-02, §7.5 of `vql-shape-dispatch-design.md`, branch `spike-s1`):
+a Vortex interpreter for the shape predicate agrees with `ShapeHolds` where it answers, serves none
+of what `ShapeHolds` refuses, and costs about 30x per rule, 71 cells and 1.9k fuel per call. Owner
+rulings: `ShapeHolds` is the only run-time shape predicate and `std:shape` (P5) holds thin wrappers
+that call it, never re-implementing the fold; pivot, computed and late rules stay refused as
+predicates (computed waits for V6 lens closures); a `d.vql.dim` rule-to-dimension edge is approved
+as its own later card; the prototype is dropped, not kept as an oracle.
+
+`d.vql.dim` edge (2026-12-02, branch `vqldim`, from `af153085`, §7.5.9 of
+`vql-shape-dispatch-design.md`): each dimension or nested shape rule and each path step now names
+its dimension cell on `d.vql.dim`, so `ShapeHolds` and `walkPath` follow one link instead of
+searching the `d.dims` rank by text. The edge is an Int64 box per rule, not a link to the dimension,
+because a link evicts and a dimension has one neighbour a side. A missing or wrong edge refuses by
+name (W2's ruling), never a search; reclamation reaches and rewrites the boxes; a dimension minted
+by a compile keeps its program (`CompilationResult::mintedDimension`). 4096 rules over 4096
+dimensions fell from 536 ms to 4.3 ms, a 64-rule shape beside 4096 unrelated dimensions from 13.5 ms
+to 52 µs; fuel is unchanged. No opcode, VM or `CompactOpNode` change. Tests:
+`tests/xuzz/vql_dim_edge_test.cpp`.
+
+Handle refusal (2026-12-02, branch `handlerefuse`, from `f7cc4d60`), owner-approved: wherever a
+shape or path handle is expected, an operand that is not a marked handle of that kind is refused by
+name and never read as a plain value (`ShapeHolds`, `ApplyPath`, and the compile-time consumers).
+The bare `[$s]` predicate is ambiguous by grammar and unchanged; see §10 of the design.
+
+Owner rulings after the probe and S1 (2026-12-02, §11 of `vql-shape-dispatch-design.md`): S2 cost
+ratio fixed before it runs, median overhead at most 0.25 and worst case at most 1.0, excluding rule
+counts over 10x the subject's cells, fuel primary with a wall-time check, same bounds for
+`apply_shape` (§11.1). Bare `[$s]` stale number accepted as a host-rule breach, undetected;
+epoch-qualified handles recorded as a possible later core card, not approved (§11.2). Probe issue H:
+`ShapeHolds` will charge one VM cycle per rule read, core change approved, card not started; an
+arena work limit refused (§11.3). Cards approved, not started: `ProgramArea::mintedDimensions`
+ignoring core dimensions in general (confirm, fix); suspected quadratic arena growth with deep
+composed nests (diagnose, a diagnosis is running) (§11.4).
+
+Card P4 built (2026-12-03, §11.7 of `vql-shape-dispatch-design.md`, branch `p4arity`): vagent arity
+rows for `ApplyPath` (3 inputs, 1 output) and `ShapeHolds` (5 inputs, 1 output), both fixed. No
+opcode, VM or behaviour change; the earlier "vagent has no arity row" statements above are
+superseded. `ShapeProject` (P2) is unbuilt and owes its row. A new test,
+`tests/xuzz/opcode_tables_agree_test.cpp`, checks every opcode name table against the top ordinal.
+
+Card APPLYOP built (2026-12-03, §11.8 of `vql-shape-dispatch-design.md`, branch `applyop`): opcode
+102 `ApplyShape` applies a held shape handle at run time (mask folded from the rule rank, scalar
+targets boxed per subject, path targets exactly one cell, reciprocal check, one savepoint, one cycle
+per rule read). `apply_shape` lowers to it where the static lowering cannot read the handle. S2
+against the real opcode: cycles median 0.053, worst 0.378, inside the owner's bound. P2 is next.
+
+Card P2 built (2026-12-03, §11.9 of `vql-shape-dispatch-design.md`, branch `p2project`, commit
+`bb7dfc35`): opcode 103 `ShapeProject` projects a held shape handle at run time (rule rank folded to
+the `EdgeSelection` `compileProject` folds, the unchanged `copyTopology`; masks only, targets
+refused by name by both paths). On the owner's condition, `ProjectTopology` and `ShapeProject` now
+charge one cycle per cell copied (`copyTopology`'s charge callback, asked before anything is
+minted), so existing `project` cycle counts rise by the copy size and no test or limit changed.
+vagent: arity row 5 in, 1 out, not impure (as `ProjectTopology`); the ceiling is 103. S2 against the
+real opcode: cycles median 0.019, worst 3.04 (4096 rules over 1,041 cells, down from 13.3 and
+accepted by the owner on this charge), next worst 0.765; fuel worst 0.130; wall worst 0.30.
+`project` with a target filter is not built (P2's design does not cover it).
+
+Card COMPUTEDVAL built (2026-12-03, §11.10 of `vql-shape-dispatch-design.md`, branch `computedval`):
+the owner-approved route (a) of §8. A computed shape rule `+d.x := expr` that reads no candidate is
+evaluated once where the shape is minted and stored as an ordinary `d.vql.target` scalar, so
+`ShapeHolds`, `ApplyShape` and `ShapeProject` read it as a literal's (the last refuses it as any
+target). Zero or several values, a non-scalar, a handle, a shape or closure value and an unbound
+name refuse by name; a rule that reads the candidate, or is made in a loop or function body, stays a
+dynamic-view rule and every shape reader refuses it with "per-candidate computed rules need route
+(b)". Route (b), closure re-entry, is not approved and not built. No opcode, VM, `ArenaManifold` or
+opcode-table change. Tests: `tests/xuzz/vql_computed_shape_test.cpp`.
 
 ## 5a. Original decision table (before W0)
 
@@ -574,3 +1023,241 @@ New cards from these rulings:
 | D3  | W1     | Compile-time refusals reach callers as `std::invalid_argument` (`vql_engine.cpp:174`); 3 tests expect `std::runtime_error` | Throw a `QueryRefusal` that derives from `std::runtime_error` for "unsupported or unknown" (runtime-shaped) refusals, and keep `invalid_argument` for malformed source. |
 | D4  | W2/W3  | New opcodes or stdlib found by the spikes                                                                                  | Approve each separately, as per standing practice.                                                                                                                      |
 | D5  | W0.1   | Land the OpenSSL port on `main` first and merge it in, or on this branch                                                   | `main` first, since `main` is equally broken.                                                                                                                           |
+
+`std:shape` (P5) built (2026-12-02, §11.5 of `vql-shape-dispatch-design.md`, branch `stdshape`,
+commit `c9f6ceb9`): two Vortex wrappers over `ShapeHolds`, `std:shape/holds` (candidate number,
+handle, three ceilings, answers Bool) and `std:shape/first` (anchor number, dimension, direction,
+handle, three ceilings, answers `found` and a cell number). No opcode, VM or host change; the handle
+and ceilings pass straight into the opcode, so the witness checks, the unmarked-number refusal and
+the per-rule cycle charge apply unchanged. Tests: `tests/xuzz/vql_std_shape_test.cpp`.
+
+Card APPLYSHAPE built (2026-12-02, §11.6 of `vql-shape-dispatch-design.md`, branch `applyshape`):
+`apply_shape` assigns a held handle's path targets by `ApplyPath` per subject (exactly one cell),
+and a handle with a path target or a `d.vql.nested` box is tested by `ShapeHolds` as a predicate or
+a braced rule's target, which lifts the deep-composed-nest refusal. `project` of a target stays
+refused by name. No opcode, VM or core change. Waiting on the opcode decision: run-time
+`apply_shape` mutation (§11.6 lists what it must cover) and P2.
+
+Card OPDESC built (2026-12-03, §11.11 of `vql-shape-dispatch-design.md`, branch `opdesc`): one
+descriptor table in `vortex/opcode_table.hpp` (a `-Wswitch`-checked switch, one row per opcode) now
+holds name, operand counts, purity, mesh and export status, stream flag and the refusal texts. The
+VM decode and operand checks, mesh, export, stdlib raw calls and vagent derive from it, VQL and VPL
+print its one UPPER_SNAKE mnemonic, and the "fill the mnemonic gaps" card is absorbed. User-visible
+text changes are the disassembly mnemonics. Runs before V6 item 3: ApplyLens is a row plus its VM
+body.
+
+Route (b) refused (2026-12-03, owner ruling, §8.3.1 of `vql-shape-dispatch-design.md`, branch
+`routeb`): the use-case spike found no compelling case, so closure re-entry per candidate is not
+built and the refusal wording stays. Revisit only for a concrete workflow that the cheaper
+alternatives do not serve; each of them (repeated-binder equality in `ShapeHolds`, targets in
+`project`, a documented two-step query) needs its own approval.
+
+Card V6-1 built (2026-12-03, §11.12 of `vql-shape-dispatch-design.md`, branch `v6desc`): a closure
+can be assembled as session-owned cells outside the program area (`vortex/held_closure.{hpp,cpp}`,
+capture then assemble, by value, one `d.vortex.held` epoch box on the root), survives its program's
+release and is called by the unchanged `ApplyClosure`. Export refuses a session that holds one;
+`ApplyClosure` and `CheckClosureCall` already refuse the mesh. Settle shares it by number, reclaim
+declines by name while a root reaches it. No opcode, no `ArenaManifold` link-semantics change, no
+lens refusal lifted. Waiting on item 2 (copy-out, settle and reclaim carry a held closure, with a
+witness each) and then item 3 (`ApplyLens`, opcode 104).
+
+Card V6-2 built (2026-12-03, §11.13 of `vql-shape-dispatch-design.md`, branch `v6settle`): settle
+captures a closure result or binding before the release and assembles it after, so a closure no
+longer retains its program (148 cells to 112 on the measured query); reclaim moves a held closure by
+capture, collection and assembly, with the witness rebuilt; a stale held closure refuses by name on
+`ApplyClosure`, `CheckClosureCall` and capture. Nested closures stay refused by name. No opcode, no
+link-semantics change, route (b) and export relocation untouched. Waiting on item 3 (`ApplyLens`,
+opcode 104).
+
+Card V6-3 built (2026-12-03, §11.14 of `vql-shape-dispatch-design.md`, branch `applylens`): opcode
+104 `APPLY_LENS` applies a held lens at run time; a lens is a held get closure plus a lens record
+that reaches the put closure, carried by the unchanged settle and reclaim through the held-closure
+image. A lens with captured variables, or made in a def or closure body, is now a run-time value;
+lenses the static path handled stay static. V6 (lens closures) is complete. Not built, not approved:
+route (b), export of shape or path handles, nested closures.
+
+Card JUMPIND built (2026-12-03, section 12 of `vortex-export-relocation.md`, branch `jumpind`): one
+new opcode, `JumpIndirect` (105), jumps to the instruction a reference cell names, so `std:goal`
+continuations are references and the VM's Int64 control-target reader is deleted; Call's return
+frame is a reference too. vicon entry and return use `Call` and `Return`. Export and held-closure
+capture relocate the references. VAgent's `RunCall` and `RunResume` fail targets still read Int64
+and wait for the owner. No format change, no link-semantics change, the A-class refusals and route
+(b) untouched.
+
+Card C0 built (2026-12-03, section 13.11 of `vortex-export-relocation.md`, branch `c0boxes`):
+`exportProgram` now relocates the `d.vql.dim` and `d.vql.nested` Int64 boxes by declaration (one
+table in `program_export.cpp` that card C6 deletes) and refuses a stale or late shape and a stale
+path anywhere in the arena, by name. A new test showed the gap first: the unfixed export wrote boxes
+naming the wrong cells. No opcode, format or link-semantics change; C1, C2, C3 and C5 untouched.
+Dynamic view handles' own source and view boxes are not relocated yet and are not in the card.
+
+Card PROMOTEFIX built (2026-12-03, section 14 of `vortex-export-relocation.md`, branch
+`promotefix`): `promoteAndAttachToStore`, which the zigzag palette calls, persisted programs whose
+operand slots held raw arena numbers and whose operand cells were never minted, so a reloaded
+program failed to run. It now shares `exportProgram`'s relocation walk
+(`collectProgramRelocations`), so there is one relocation map for both roads; the `JumpIndirect`
+refusal is lifted. No opcode, no format change, no link-semantics change, the A-class refusals
+untouched. The Int64 wing slots stay for cards C1 and C6.
+
+Card RUNCALLREF built (2026-12-03, section 15 of `vortex-export-relocation.md`, branch
+`runcallref`): `RunCall` and `RunResume` take their head, fail target and args rank as cells; a head
+chosen at run time is a reference from the existing `CellOfInt`. The opcode table describes them
+(`controlTarget` for the fail targets, new `headOperand` and `dimensionOperand`), and export moved
+its dimension-operand list into the table and follows a run into its callee. Dynamic-head export is
+refused by name; the entry dimension and the Code value stay numbers. No new opcode, no format or
+link-semantics change, promote, the A-class refusals and route (b) untouched.
+
+Cards C1 and C6 built (2026-12-03, section 16 of `vortex-export-relocation.md`, branch
+`handlerefs`): the four handle opcodes take the handle cell itself through a table field
+(`handleOperand`), and the shape, path and nested boxes are `OpHandle` reference cells that reclaim,
+copy-out, export and promote carry through the one relocation map; C0's box declaration and
+reclaim's hand-written box rewriting are deleted. Format version 4. Not built: the dynamic view
+handles' own boxes, which need a run-time reference-minting opcode (a new opcode, awaiting
+approval). C2, C3 and C5 untouched.
+
+Card C2 built (2026-12-03, section 17 of `vortex-export-relocation.md`, branch `c2lift`): the four
+handle rows (`ApplyPath`, `ShapeHolds`, `ApplyShape`, `ShapeProject`) lose their `exportRefusal`,
+and capture of them in a held closure keeps refusing through a new `captureRefusal` table field, so
+C5's ground stays refused by name. A computed handle stays refused by name. Tests export and promote
+each opcode over a plain, a nested and a path-step shape, reload and run. They found two gaps, both
+pinned as refusals by name and not built: an exported shape's epoch witness is stale in a reloaded
+arena (C3), and a promoted program's `d.vql.*` dimensions are not on the reloaded core's rank. C3
+and C5 untouched.
+
+Card C3 built (2026-12-03, section 18 of `vortex-export-relocation.md`, branch `c2lift`): options 0
+and 1 of the owner's ruling. A base cell is fresh by definition and the witness is one arena
+facility (`mintWitness`, `refreshWitness`, `witnessHolds`, `freshness`) read by shapes, paths,
+dynamic view handles, held closures and the VQL session tables; the per-site epoch comparisons are
+deleted, and `epochOfCell` now answers 0 for a base cell as its header said. The four C2 shape and
+path round trips are equalities, and a stale handle still refuses by name. Not built: the in-graph
+dynamic-view comparison (needs an opcode) and C2's promote gap. No format change. C4 and C5
+untouched.
+
+Card C4 built (2026-12-04, section 19 of `vortex-export-relocation.md`, branch `c4roundtrip`): one
+table-driven test, `opcode_roundtrip_test.cpp`, gives every one of the 108 rows a minimal program
+and runs it live, exported and promoted (each saved, reloaded, run and compared), and refuses
+`ApplyLens` by its row's text. It found, and pins by name without fixing: `CellOfInt` and
+`EpochOfCell` refuse at export though their rows say exportable; `Find`, `FieldSet`, `Linked` and
+`ProjectTopology` read a number (a term's cell, a dimension) that export leaves unrelocated and
+answer differently after a reload; and promote refuses the closure trio after a reload ("unknown
+record role"), besides the four handle opcodes of section 17. Seven rows are covered only as a
+refusal for want of a program. No production code changed. C5 untouched.
+
+Card C5 built (2026-12-04, section 20 of `vortex-export-relocation.md`, branch `c5held`): a held
+closure exports. The arena-wide refusal is replaced by a stale-witness refusal (a loaded arena's
+cells are base cells and fresh by definition, so nothing is re-minted), and `ApplyLens` loses its
+`exportRefusal`, so no row refuses export. The closure trio's promote failure ("unknown record
+role") was `ArenaManifold::promote` respooling a typed scalar's text and dropping the record's role;
+a labelled scalar now keeps its text and gets its value in a second pass. Capture of the four handle
+opcodes stays refused by name (a closure image has no shape image). No format change.
+
+Card "promote dimensions" built (2026-12-04, section 21 of `vortex-export-relocation.md`, branch
+`promotedims`): `ArenaManifold::promote` already filed each dimension a written link runs along onto
+the destination's `d.dims` rank, and now re-finds one that is already on the rank by name instead of
+minting a second cell for it. The four shape and path opcodes and `ApplyLens` run after a promoted
+reload as they ran where they were built; their pins in `opcode_roundtrip_test.cpp` and
+`handle_export_run_test.cpp` are equalities. No format change.
+
+Card tablefix built (2026-12-04, section 22 of `vortex-export-relocation.md`, branch `tablefix`):
+`Linked`'s two dimension operands relocate (the table's `dimensionOperand` became a bounded list),
+so its two round-trip pins are equalities. `CellOfInt` and `EpochOfCell` carry their real refusal in
+the table (`exportRefusal` plus `computedOperand`: refused for a constant operand only, a computed
+one exports), and the hand-written text is gone. vagent `validate` accepts `CellOfInt` over a
+computed operand, so a dynamic `run` body validates; a constant stays refused. No format change.
+
+Card slotaccess built (2026-12-04, section 11 of `vortex-operand-references.md`, branch
+`slotaccess`; stages 0 and 1 of that plan, approved by the owner the same day). Stage 0 added
+`VortexBenchmarkTest.OperandFetchThroughput` and recorded `tools/vql-rank-benchmark`. Stage 1 added
+one slot accessor pair (`slotTarget`, `makeSlot`) and `VortexCore::wingSlots`, and routed `wingOf`,
+the export wing loop, VAgent's slot readers and writers and five test lines through them; wingOf's
+"the slot is itself the operand" guess is now one named function, `slotIsOperand`. Evidence for the
+guess: across `xuzz_test`, `zigzag_test` and `gleditor_test` only two hand-wired tests in
+`transport_and_or_parallel_test.cpp` reach it, none through a compiler or builder, and the guess is
+pinned by a test. The fallback is not dropped (a separate approval). Stage 1 is faster, not neutral:
+the old `.value_or(masterOf(slot))` walked the clone rank for every slot (operand fetch 28 to 39 %
+quicker, rank benchmark 7 to 8 %, interleaved A/B under load). `Linked`'s row said `exactly(4)`
+while a filtered step carries six; it is now `pairsAfter(4)` and vagent `validate` accepts the
+filtered form. No format change, no stage 2 work.
+
+On the "28 unaccounted tests" of the last gate (5446 passed of 5485 with 11 failed): they are 28
+`GTEST_SKIP`s, not disabled tests (those are 13 more, `DISABLED_*` profile tests, which gtest does
+not count as run). All 28 skip for the environment: 12 swarm and mutable-name tests ("no peer to
+talk to; run tools/swarm-netns-test.sh"), 9 `PgBackendTest` (`GLEDITOR_PG_TEST_CONNINFO` unset), 4
+`PublicationOutboxNetworkTest` and 1 `MeshCheckpointNetworkTest` ("run make test/swarm" or
+"test/publication-swarm"), 1 `SqliteBackendTest.ColumnProvenanceWhenAvailable` (sqlite built without
+column metadata) and 1 `VortexClosureProfileTest` (set `GLEDITOR_CLOSURE_PROFILE=1`). A tree where
+`xudu-dump` is not built skips 10 more `XuduDumpTest`s; the gate had it built.
+
+Card view-handle built (2026-12-04, section 23 of `vortex-export-relocation.md`, branch `viewrefs`):
+dynamic view handles' source and view boxes are `OpHandle` reference cells made by the new
+`MakeReference` and read by `CellOfReference`, and the view's in-graph freshness check is the arena
+rule through `FreshnessOfCell`. `handleParts`, `staleHandleReason`, the Int64 view boxes and the
+hand-written view-box rewrites in `reclaim.cpp` and `execution.cpp` are deleted. Ordinals 106 to 108
+are appended, so no format change.
+
+Card shape capture built (2026-12-04, section 24 of `vortex-export-relocation.md`, branch
+`shapecapture`): a held closure's body may apply `ApplyPath`, `ShapeHolds`, `ApplyShape` and
+`ShapeProject`. The image copies the shape or path with the rules, boxes, nested shapes and path
+steps it owns, by value (the route (a) ruling), and gives the copy a witness of its own; capture
+refuses a stale source by the arena's `freshness()`. The four `captureRefusal` rows are lifted and
+no row sets the field now. Nested closures stay refused. No format change.
+
+Card viewdims built (2026-12-08, section 25 of `vortex-export-relocation.md`, branch `viewdims`): a
+dimension operand computed by an instruction of the same program is accepted by the shared
+relocation map (a constant is still relocated by name), so a dimension step through a dynamic view
+exports and promotes; `emitViewStep` compares a computed rule's view by `SameCell` against a
+reference to the program's own view cell instead of a constant cell number. No format change.
+
+Card N1 built (2026-12-08, `vortex-nested-closures.md` section 14, branch `n1nested`): a held
+closure may hold closures. `HeldClosureNode` is the sixth `HeldNode` alternative, memoised by source
+cell with the other kinds, assembled inner first with a witness box of its own; the lens put is a
+node of the same image, so the node limit is one total; a cycle is refused by name at capture by an
+iterative three-colour pass; capture, assembly and destruction are iterative and a chain of 1,000
+nested closures runs on a 128 KiB stack. The limit is the new setting `vql.held_closure.max_nodes`
+(`ShapeLimits::heldClosureNodes`). A5 (owner, 2026-12-08, option 3 of section 13.7) scopes the
+closure-creation cap to the program: `QueryExecutor::execute` begins a program, and settle and
+reclaim assemblies spend nothing. N0's pins on reading B and on the reclaim decline are flipped; the
+currying pin is kept. No opcode, dimension or format change, no fixture regenerated. N2 and N3 stay
+separate, unapproved cards.
+
+Card vqlcapture built (2026-12-08, section 26 of `vortex-export-relocation.md`, branch
+`vqlcapture`): a VQL lambda that names a shape, a path value or a static lens variable binds it in
+the body as the handle's own cell instead of capturing it as a stream, so `ApplyPath`, `ShapeHolds`,
+`ApplyShape` and `ShapeProject` are emitted in the lambda body with the handle as the operand cell,
+and settle, export and promote carry it. A shape literal in the body stays a static expansion. No
+core change and no format change.
+
+Card N2 built (2026-12-08, `vortex-nested-closures.md` section 15, branch `n2joint`, owner approval
+A2): settle and reclaim capture all their roots into one image through the one memo
+(`captureClosures`, `assembleClosures`), so a bound `$f` and the `$g` that captured it stay one
+closure across a hold and across reclaim, and the left fold with every intermediate bound is linear
+(170 cells per step; 2.2 million cells at 160 steps became 27,284). A root is a node of the image;
+each root is refused or held on its own; the node limit is per root, counting only the nodes it
+adds. No opcode, dimension or format change, no fixture regenerated. N3 stays a separate card.
+
+Card slotrefs built (2026-12-09, section 12 of `vortex-operand-references.md` and section 28 of
+`vortex-export-relocation.md`, branch `slotrefs`; stage 2, approved 2026-12-08): operand slots are
+`OpHandle` reference cells, the `slotIsOperand` fallback is deleted, promote callers vouch
+`referenceHandles(arena)`, export writes two operations per slot, `Find`, `FieldSet` and
+`ProjectTopology` relocate through the table and their C4 pins are equalities. Ops format 5, fixtures
+regenerated, operand fetch about 13 % faster. Stage 3 (P16 and `restateRefSlots` for slots) and stage
+4 (other integer references) remain.
+
+
+Card N3 built (2026-12-09, `vortex-nested-closures.md` section 16, branch `n3uses`, owner approval
+A3): a closure captured from one an earlier query already held, below the program's mark (settle) or
+the reclaim floor, is named in the image (`HeldExternalClosure`) instead of copied, so it stays the
+same closure across queries and across reclaim. The new dimension `d.vortex.uses` files, from the
+holder's root, a reference cell naming the held closure and a box with the epoch it was taken in;
+`heldClosureStaleReason` checks the rank where the holder is applied, exported or captured, and
+refuses a released reference by name. A step-by-step fold leaves 172 cells per step, where it left
+1,783 at 10 steps and 13,683 at 80. Export and promote needed no change; the dimension is named with
+`d.vortex.held`; no opcode or format change, no fixture regenerated.
+
+Card lambdaweave built (2026-12-09, section 27 of `vortex-export-relocation.md`, branch
+`lambdaweave`, owner ruling of the same day): a lens write may stand in a VQL lambda body, as a
+`{ weave $x/$l%$v }` block or the bare path `$x/$l%$v`. The only change is in the closure syntax
+scan, which no longer refuses an effect clause or a creation in a value lambda (a `def` frame still
+does). The write goes to the applier's arena and mints no operation; held, exported and promoted
+closures carry it, and a shared captured lens stays one closure. No VM, arena, opcode or format
+change, no fixture regenerated.

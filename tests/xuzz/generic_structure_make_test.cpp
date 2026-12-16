@@ -17,6 +17,7 @@
 #include <string_view>
 #include <vector>
 
+#include "../support/scratch_dir.hpp"
 #include "common/xanadu/binary_ops.hpp"
 #include "common/xanadu/compact_op.hpp"
 #include "common/xanadu/focus_target.hpp"
@@ -37,7 +38,7 @@ using namespace xanadu;
 struct ScopedTempDir {
   fs::path path;
   explicit ScopedTempDir(const std::string &name)
-      : path(fs::temp_directory_path() / name) {
+      : path(test_support::scratchRoot() / name) {
     fs::remove_all(path);
     fs::create_directories(path);
   }

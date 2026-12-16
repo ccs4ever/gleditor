@@ -2,10 +2,7 @@
 
 #include "common/xanadu/bencode.hpp"
 #include "common/xanadu/provenance.hpp"
-#include "common/xanadu/vlace/lexer.hpp"
-#include "common/xanadu/vpl/lexer.hpp"
-#include "common/xanadu/vprolog/lexer.hpp"
-#include "common/xanadu/vql/lexer.hpp"
+
 #include <bit>
 #include <charconv>
 #include <cmath>
@@ -14,90 +11,28 @@
 #include <set>
 #include <stdexcept>
 #include <tuple>
-#include <unordered_map>
 #include <unordered_set>
 
-#include "common/xanadu/relocation_marks.hpp"
-#include "common/xanadu/vlace/compiler.hpp"
-#include "common/xanadu/vlace/parser.hpp"
-#include "common/xanadu/vlace/types.hpp"
-#include "common/xanadu/vpl/execution.hpp"
-#include "common/xanadu/vprolog/compiler.hpp"
-#include "common/xanadu/vprolog/parser.hpp"
-#include "common/xanadu/vql/execution.hpp"
-#include "common/xanadu/vql/vql_engine.hpp"
-
 namespace zigzag::vortex::mesh {
-namespace vpl     = xanadu::vpl;
-namespace vql     = xanadu::vql;
-namespace vprolog = xanadu::vprolog;
-namespace vlace   = xanadu::vlace;
 namespace {
 
-template <class Lexer>
-std::expected<void, std::string> checkTokens(std::string_view source,
+// The bytes and zero checks are the core's; a source route's token count is
+// its own front end's (SourceFrontend::checkSyntax), so the runtime includes
+// no tokenizer.
+std::expected<void, std::string> checkSource(const SourceRoutes &routes,
+                                             Frontend frontend,
+                                             std::string_view source,
                                              SyntaxLimits limits) {
-  Lexer lexer(source);
-  std::vector<char> brackets;
-  for (std::size_t count = 0;; ++count) {
-    auto token = lexer.nextToken();
-    using Kind = decltype(token.kind);
-    if (token.kind == Kind::EndOfFile) break;
-    if (token.kind == Kind::Error)
-      return std::unexpected("Invalid source token");
-    if (count >= limits.tokens)
-      return std::unexpected("Source token budget exhausted");
-    std::optional<char> delimiter;
-    if constexpr (requires { Kind::OpenParen; }) {
-      if (token.kind == Kind::OpenParen) delimiter = '(';
-      if (token.kind == Kind::CloseParen) delimiter = ')';
-      if (token.kind == Kind::OpenBracket) delimiter = '[';
-      if (token.kind == Kind::CloseBracket) delimiter = ']';
-      if (token.kind == Kind::OpenBrace) delimiter = '{';
-      if (token.kind == Kind::CloseBrace) delimiter = '}';
-    } else {
-      if (token.kind == Kind::LParen) delimiter = '(';
-      if (token.kind == Kind::RParen) delimiter = ')';
-      if (token.kind == Kind::LBracket) delimiter = '[';
-      if (token.kind == Kind::RBracket) delimiter = ']';
-    }
-    if (!delimiter) continue;
-    if (*delimiter == '(' || *delimiter == '[' || *delimiter == '{') {
-      brackets.push_back(*delimiter);
-      if (brackets.size() > limits.nesting)
-        return std::unexpected("Source nesting budget exhausted");
-    } else {
-      const char opening = *delimiter == ')'   ? '('
-                           : *delimiter == ']' ? '['
-                                               : '{';
-      if (brackets.empty() || brackets.back() != opening)
-        return std::unexpected("Unbalanced source delimiters");
-      brackets.pop_back();
-    }
-  }
-  if (!brackets.empty()) return std::unexpected("Unbalanced source delimiters");
-  return {};
-}
-
-std::expected<void, std::string>
-checkSource(Frontend frontend, std::string_view source, SyntaxLimits limits) {
-  if (source.size() > limits.bytes || !limits.tokens || !limits.nesting)
+  const bool artifact = frontend == Frontend::Vortex;
+  if (source.size() > limits.bytes || !limits.nesting ||
+      !(artifact ? limits.artifactNodes : limits.tokens))
     return std::unexpected("Source parsing budget exhausted");
-  // Use the language lexers so budget checks preserve normal quoting,
-  // comments and operator spellings at the distributed boundary.
-  switch (frontend) {
-  case Frontend::Vpl:
-    return checkTokens<vpl::Lexer>(source, limits);
-  case Frontend::Vquery:
-    return checkTokens<vql::Lexer>(source, limits);
-  case Frontend::Vprolog:
-    return checkTokens<vprolog::Lexer>(source, limits);
-  case Frontend::Vlace:
-    return checkTokens<vlace::Lexer>(source, limits);
-  case Frontend::Vortex:
-    return {};
-  }
-  return std::unexpected("Unknown frontend");
+  if (artifact) return {};
+  const auto *route = routes.find(frontend);
+  if (!route)
+    return std::unexpected("No source route is installed for frontend " +
+                           std::to_string(static_cast<int>(frontend)));
+  return route->checkSyntax(source, limits);
 }
 
 using Wire = xanadu::bencode::Value;
@@ -105,12 +40,12 @@ using Wire = xanadu::bencode::Value;
 // The decoder is recursive; scan its complete token/depth cost without
 // allocating a Value tree first. Byte strings are skipped as opaque payloads.
 void artifactPreflight(std::string_view bytes, SyntaxLimits limits) {
-  if (bytes.size() > limits.bytes || !limits.tokens || !limits.nesting)
+  if (bytes.size() > limits.bytes || !limits.artifactNodes || !limits.nesting)
     throw std::runtime_error("Vortex artifact decode budget exhausted");
   const auto tokenLimit =
-      limits.tokens > std::numeric_limits<std::size_t>::max() / 32
+      limits.artifactNodes > std::numeric_limits<std::size_t>::max() / 32
           ? std::numeric_limits<std::size_t>::max()
-          : limits.tokens * 32;
+          : limits.artifactNodes * 32;
   std::size_t tokens = 0, depth = 0;
   for (std::size_t at = 0; at < bytes.size();) {
     if (++tokens > tokenLimit)
@@ -180,139 +115,16 @@ std::vector<std::size_t> ordinals(const Wire &value) {
   return result;
 }
 
-// This explicit allowlist is the closed VM instruction set, whose effects are
-// limited to its private arena. No stdlib/native callback or runIO descriptor
-// can be installed through this artifact format.
-bool pureOpcode(OpcodeKind opcode) {
-  switch (opcode) {
-  case OpcodeKind::Add:
-  case OpcodeKind::Sub:
-  case OpcodeKind::Mul:
-  case OpcodeKind::Div:
-  case OpcodeKind::DivMod:
-  case OpcodeKind::Mod:
-  case OpcodeKind::Neg:
-  case OpcodeKind::Eq:
-  case OpcodeKind::Neq:
-  case OpcodeKind::Lt:
-  case OpcodeKind::Lte:
-  case OpcodeKind::Gt:
-  case OpcodeKind::Gte:
-  case OpcodeKind::VqlCompare:
-  case OpcodeKind::VqlString:
-  case OpcodeKind::VqlAdd:
-  case OpcodeKind::VqlBoxScalar:
-  case OpcodeKind::ProbeLink:
-  case OpcodeKind::And:
-  case OpcodeKind::Or:
-  case OpcodeKind::Not:
-  case OpcodeKind::Link:
-  case OpcodeKind::Break:
-  case OpcodeKind::New:
-  case OpcodeKind::Value:
-  case OpcodeKind::Splice:
-  case OpcodeKind::Clone:
-  case OpcodeKind::Jump:
-  case OpcodeKind::Branch:
-  case OpcodeKind::Call:
-  case OpcodeKind::Return:
-  case OpcodeKind::Halt:
-  case OpcodeKind::Nop:
-  case OpcodeKind::Bind:
-  case OpcodeKind::Resolve:
-  case OpcodeKind::Assert:
-  case OpcodeKind::Abs:
-  case OpcodeKind::Min:
-  case OpcodeKind::Max:
-  case OpcodeKind::Clamp:
-  case OpcodeKind::Trim:
-  case OpcodeKind::ToLower:
-  case OpcodeKind::ToUpper:
-  case OpcodeKind::StrLen:
-  case OpcodeKind::ByteAt:
-  case OpcodeKind::StrSlice:
-  case OpcodeKind::IntToStr:
-  case OpcodeKind::StrToInt:
-  case OpcodeKind::Unify:
-  case OpcodeKind::IsVar:
-  case OpcodeKind::MakeVar:
-  case OpcodeKind::MakeTerm:
-  case OpcodeKind::Deref:
-  case OpcodeKind::Choice:
-  case OpcodeKind::Fail:
-  case OpcodeKind::Cut:
-  case OpcodeKind::MatchContract:
-  case OpcodeKind::RequireContract:
-  case OpcodeKind::CopyCellRefs:
-  case OpcodeKind::ClearCellRefs:
-  case OpcodeKind::BranchFalseCell:
-  case OpcodeKind::Linked:
-  case OpcodeKind::Find:
-  case OpcodeKind::FieldSet:
-  case OpcodeKind::RunCall:
-  case OpcodeKind::RunResume:
-  case OpcodeKind::ScanPush:
-  case OpcodeKind::ScanPop:
-  case OpcodeKind::ScanTab:
-  case OpcodeKind::ScanMove:
-  case OpcodeKind::ScanMatch:
-  case OpcodeKind::ScanMany:
-  case OpcodeKind::ScanUpto:
-  case OpcodeKind::ScanAny:
-  case OpcodeKind::ScanFind:
-  case OpcodeKind::ScanPos:
-  case OpcodeKind::ScanSubject:
-  // Pow is a function of its operands alone.
-  case OpcodeKind::Pow:
-  // SameCell reads the VM's cell references but writes only its output.
-  case OpcodeKind::SameCell:
-    return true;
-  case OpcodeKind::StreamClear:
-  case OpcodeKind::StreamAppend:
-  case OpcodeKind::StreamBegin:
-  case OpcodeKind::StreamReverseBegin:
-  case OpcodeKind::RankBegin:
-  case OpcodeKind::IteratorNext:
-  case OpcodeKind::PinHistorical:
-    return false;
-  case OpcodeKind::ResumeInit:
-  case OpcodeKind::ResumeSet:
-    return false;
-  case OpcodeKind::VqlFieldProbe:
-  case OpcodeKind::VqlMaskLinks:
-  case OpcodeKind::ScopedChoice:
-  case OpcodeKind::ChoiceDepth:
-  case OpcodeKind::InvokeFrame:
-  case OpcodeKind::ReturnFrame:
-  case OpcodeKind::PushGuard:
-  case OpcodeKind::PopGuard:
-  case OpcodeKind::CheckGuards:
-  case OpcodeKind::OpenGuardScope:
-  case OpcodeKind::CloseGuardScope:
-  case OpcodeKind::BeginMutationGroup:
-  case OpcodeKind::EndMutationGroup:
-  case OpcodeKind::CreateClosure:
-  case OpcodeKind::ApplyClosure:
-  case OpcodeKind::CheckClosureCall:
-  case OpcodeKind::RestoreBindings:
-  case OpcodeKind::CurrentTimestamp:
-  // RelationNext asks a host-registered provider that a shipped artifact
-  // does not carry; Hypertime reads the evaluating arena's position;
-  // DimByName reads the arena's dimension table and, when its mint flag is
-  // set (a run-time value, so never provably clear), writes to it.
-  case OpcodeKind::RelationNext:
-  case OpcodeKind::DimByName:
-  case OpcodeKind::Hypertime:
-    return false;
-  }
-  return false;
-}
+// The closed VM instruction set whose effects are limited to its private arena
+// is the table's meshRunnable rows. No stdlib/native callback or runIO
+// descriptor can be installed through this artifact format.
+bool pureOpcode(OpcodeKind opcode) { return opcodeInfo(opcode).meshRunnable; }
 
 void validateProgram(const VortexProgram &program, SyntaxLimits limits) {
-  if (program.cells.empty() || program.cells.size() > limits.tokens ||
+  if (program.cells.empty() || program.cells.size() > limits.artifactNodes ||
       program.instructions.empty() ||
-      program.instructions.size() > limits.tokens ||
-      program.outputs.size() > limits.tokens)
+      program.instructions.size() > limits.artifactNodes ||
+      program.outputs.size() > limits.artifactNodes)
     throw std::runtime_error(
         "Vortex artifact cell/instruction budget exhausted");
   const auto cellIndex = [&](std::size_t cell) {
@@ -327,7 +139,7 @@ void validateProgram(const VortexProgram &program, SyntaxLimits limits) {
   std::set<std::size_t> instructions;
   std::size_t edges = 0;
   const auto charge = [&] {
-    if (++edges > limits.tokens)
+    if (++edges > limits.artifactNodes)
       throw std::runtime_error("Vortex artifact edge budget exhausted");
   };
   for (const auto &instruction : program.instructions) {
@@ -338,27 +150,11 @@ void validateProgram(const VortexProgram &program, SyntaxLimits limits) {
             program.cells[instruction.cell].value))
       throw std::runtime_error(
           "Vortex instruction cell cannot alias a reference/dimension");
-    if (instruction.opcode == OpcodeKind::PushGuard ||
-        instruction.opcode == OpcodeKind::PopGuard ||
-        instruction.opcode == OpcodeKind::CheckGuards ||
-        instruction.opcode == OpcodeKind::OpenGuardScope ||
-        instruction.opcode == OpcodeKind::CloseGuardScope ||
-        instruction.opcode == OpcodeKind::BeginMutationGroup ||
-        instruction.opcode == OpcodeKind::EndMutationGroup)
-      throw std::runtime_error(
-          "Vortex mesh does not support runtime contract guards/groups");
-    if (instruction.opcode == OpcodeKind::InvokeFrame ||
-        instruction.opcode == OpcodeKind::ReturnFrame)
-      throw std::runtime_error(
-          "Vortex mesh does not support activation-frame descriptors");
-    if (instruction.opcode == OpcodeKind::CreateClosure ||
-        instruction.opcode == OpcodeKind::ApplyClosure ||
-        instruction.opcode == OpcodeKind::CheckClosureCall ||
-        instruction.opcode == OpcodeKind::RestoreBindings)
-      throw std::runtime_error("Vortex mesh does not support runtime closures");
-    if (instruction.opcode == OpcodeKind::VqlMaskLinks)
-      throw std::runtime_error(
-          "Vortex mesh does not support shape projection mutations");
+    // The table names why each non-runnable opcode is refused, so the message
+    // and the allowlist cannot disagree.
+    if (const auto &row = opcodeInfo(instruction.opcode);
+        !row.meshRunnable && row.meshRefusal)
+      throw std::runtime_error(std::string{*row.meshRefusal});
     if (!pureOpcode(instruction.opcode) ||
         !instructions.insert(instruction.cell).second)
       throw std::runtime_error(
@@ -379,12 +175,15 @@ void validateProgram(const VortexProgram &program, SyntaxLimits limits) {
     if (instruction.next && !instructions.contains(*instruction.next))
       throw std::runtime_error(
           "Vortex artifact successor is not an instruction");
-    std::optional<std::size_t> target;
-    if (instruction.opcode == OpcodeKind::Jump ||
-        instruction.opcode == OpcodeKind::Call ||
-        instruction.opcode == OpcodeKind::Choice)
-      target = 0;
-    if (instruction.opcode == OpcodeKind::Branch) target = 1;
+    // The table says which operand is the control target; the artifact names
+    // it as an artifact-local reference, which hydration turns into the
+    // instruction cell itself.
+    // A reference-cell target (JumpIndirect) is a mesh refusal already.
+    const auto controlTarget = controlTargetOf(instruction.opcode);
+    const std::optional<std::size_t> target =
+        controlTarget && !controlTarget->viaReference
+            ? std::optional<std::size_t>{controlTarget->operand}
+            : std::nullopt;
     if (target) {
       if (instruction.inputs.size() <= *target)
         throw std::runtime_error(
@@ -456,6 +255,13 @@ Wire programWire(const VortexProgram &program) {
             else if constexpr (std::same_as<Type, bool>)
               return Wire::list(
                   {Wire::string("bool"), Wire::integer(literal ? 1 : 0)});
+            else if constexpr (std::same_as<Type, CellReference>)
+              throw std::invalid_argument(
+                  "a mesh program names a cell with VortexReference, not a "
+                  "reference value");
+            else if constexpr (std::same_as<Type, Absent>)
+              throw std::invalid_argument(
+                  "a mesh program carries no absent value");
             else
               return Wire::list({Wire::string("int"), Wire::integer(literal)});
           },
@@ -507,7 +313,8 @@ VortexProgram decodeProgram(std::string_view bytes, SyntaxLimits limits) {
   dictionary(value, 4);
   const auto &cells        = required(value, "cells").asList();
   const auto &instructions = required(value, "instructions").asList();
-  if (cells.size() > limits.tokens || instructions.size() > limits.tokens)
+  if (cells.size() > limits.artifactNodes ||
+      instructions.size() > limits.artifactNodes)
     throw std::runtime_error(
         "Vortex artifact cell/instruction budget exhausted");
   VortexProgram program;
@@ -561,14 +368,14 @@ VortexProgram decodeProgram(std::string_view bytes, SyntaxLimits limits) {
   }
   for (const auto &item : instructions) {
     dictionary(item, 5);
-    const auto opcode = required(item, "opcode").asInteger();
-    if (!isRegistrableOpcode(opcode))
-      throw std::runtime_error("Unknown Vortex artifact opcode");
+    const auto opcode  = required(item, "opcode").asInteger();
+    const auto decoded = opcodeKindAt(opcode);
+    if (!decoded) throw std::runtime_error("Unknown Vortex artifact opcode");
     const auto &next = required(item, "next").asList();
     if (next.size() > 1)
       throw std::runtime_error("Invalid Vortex artifact successor");
     program.instructions.push_back(
-        {ordinal(required(item, "cell")), static_cast<OpcodeKind>(opcode),
+        {ordinal(required(item, "cell")), *decoded,
          ordinals(required(item, "inputs")),
          ordinals(required(item, "outputs")),
          next.empty() ? std::nullopt
@@ -588,34 +395,8 @@ VortexProgram decodeProgram(std::string_view bytes, SyntaxLimits limits) {
 }
 
 CellRef scalar(ArenaManifold &arena, const CellValue &value) {
-  return std::visit(
-      [&](const auto &v) {
-        if constexpr (std::same_as<std::remove_cvref_t<decltype(v)>,
-                                   std::string>)
-          return arena.makeCell(v);
-        else
-          return arena.makeScalarCell(v);
-      },
-      value);
+  return makeValueCell(arena, value);
 }
-
-struct ResultBuilder {
-  ArenaManifold &arena;
-  DimRef items{arena.makeCell("d.mesh.items")};
-  DimRef value{arena.makeCell("d.mesh.value")};
-  DimRef arguments{arena.makeCell("d.mesh.arguments")};
-  DimRef next{arena.makeCell("d.mesh.next")};
-
-  void link(CellRef from, DimRef dim, CellRef to) {
-    expectWritten(arena.link(from, dim, DimVector::POS, to));
-  }
-  void append(CellRef &tail, CellRef cell) {
-    auto record = arena.makeCell();
-    link(tail, items, record);
-    link(record, value, cell);
-    tail = record;
-  }
-};
 
 // Refuse undefined integer arithmetic before entering the existing VM. The
 // VM also accepts numeric text/bools, so match its conversions at this
@@ -626,9 +407,13 @@ void checkArithmetic(WorkerContext &context, CellRef instruction,
   std::vector<CellValue> values;
   for (auto input : inputs)
     values.push_back(context.core.render(input).value());
-  const auto integer = [](const CellValue &value) -> std::int64_t {
+  // Overflow is the only thing asked here, so a value with no integer reading
+  // (text, which the VM refuses as an operand when the opcode runs) has
+  // nothing to check; it is not read as 0.
+  const auto integer =
+      [](const CellValue &value) -> std::optional<std::int64_t> {
     return std::visit(
-        [](const auto &v) -> std::int64_t {
+        [](const auto &v) -> std::optional<std::int64_t> {
           using Type = std::remove_cvref_t<decltype(v)>;
           if constexpr (std::same_as<Type, double>) {
             if (!std::isfinite(v) || v < -9223372036854775808.0 ||
@@ -637,11 +422,11 @@ void checkArithmetic(WorkerContext &context, CellRef instruction,
                   "Vortex artifact integer conversion overflow");
             return static_cast<std::int64_t>(v);
           } else if constexpr (std::same_as<Type, std::string>) {
-            try {
-              return std::stoll(v);
-            } catch (...) {
-              return 0;
-            }
+            return std::nullopt;
+          } else if constexpr (std::same_as<Type, CellReference>) {
+            return static_cast<std::int64_t>(v.cell);
+          } else if constexpr (std::same_as<Type, Absent>) {
+            throw std::runtime_error("Vortex artifact absent operand");
           } else
             return static_cast<std::int64_t>(v);
         },
@@ -678,7 +463,9 @@ void checkArithmetic(WorkerContext &context, CellRef instruction,
   if (realArithmetic && opcode != OpcodeKind::DivMod &&
       opcode != OpcodeKind::Mod)
     return;
-  const auto left = integer(values[0]), right = integer(values[1]);
+  const auto leftRead = integer(values[0]), rightRead = integer(values[1]);
+  if (!leftRead || !rightRead) return;
+  const auto left = *leftRead, right = *rightRead;
   std::int64_t result{};
   bool overflow = false;
   switch (opcode) {
@@ -711,12 +498,8 @@ void executeProgram(ResultBuilder &builder, WorkerContext &context,
   const auto dimension = [&](const std::string &name) -> DimRef {
     if (auto existing = dimensions.find(name); existing != dimensions.end())
       return existing->second;
-    const auto existing =
-        xanadu::findDimensionByName(arena, name, &context.core);
-    const auto result = existing ? *existing
-                        : name == xanadu::cellRelocationDimension
-                            ? context.core.findOrMintDimension(name)
-                            : arena.makeCell(name);
+    const auto existing = arena.dimensionNamed(name);
+    const auto result   = existing ? *existing : arena.makeCell(name);
     dimensions.emplace(name, result);
     return result;
   };
@@ -729,12 +512,12 @@ void executeProgram(ResultBuilder &builder, WorkerContext &context,
     else
       cells.push_back(arena.makeCell());
   }
-  std::vector<CellRef> references;
+  std::vector<std::pair<CellRef, CellRef>> references;
   for (std::size_t i = 0; i < cells.size(); ++i) {
     if (auto ref = std::get_if<VortexReference>(&program.cells[i].value)) {
       expectWritten(arena.setValueBits(cells[i], xanadu::ValueKind::Int64,
                                        cells[ref->cell]));
-      references.push_back(cells[i]);
+      references.emplace_back(cells[i], cells[ref->cell]);
     }
   }
   using Edge = std::tuple<CellRef, DimRef, DimVector>;
@@ -765,9 +548,18 @@ void executeProgram(ResultBuilder &builder, WorkerContext &context,
     expectWritten(arena.link(std::get<0>(key), std::get<1>(key),
                              std::get<2>(key), target));
   for (const auto &instruction : program.instructions) {
-    const auto op = cells[instruction.cell];
-    for (auto input : instruction.inputs) {
-      context.core.bindInput(op, cells[input]);
+    const auto op            = cells[instruction.cell];
+    const auto controlTarget = controlTargetOf(instruction.opcode);
+    for (std::size_t at = 0; at < instruction.inputs.size(); ++at) {
+      const auto input = instruction.inputs[at];
+      // A control target is the instruction cell, not the reference cell that
+      // names it, so the VM finds the opcode where the wing points.
+      const auto *named =
+          controlTarget && controlTarget->operand == at
+              ? std::get_if<VortexReference>(&program.cells[input].value)
+              : nullptr;
+      const auto operand = named ? cells[named->cell] : cells[input];
+      context.core.bindInput(op, operand);
     }
     for (auto output : instruction.outputs) {
       context.core.bindOutput(op, cells[output]);
@@ -810,179 +602,86 @@ void executeProgram(ResultBuilder &builder, WorkerContext &context,
   // Execution uses local numeric operands. Publication uses typed handles so
   // every reference is relocated again by the receiver rather than mistaken
   // for a portable integer literal.
-  for (const auto cell : references) {
-    const auto target = arena.asInt64(cell);
-    if (!target || *target < 0 ||
-        static_cast<std::uint64_t>(*target) >
-            std::numeric_limits<CellRef>::max() ||
-        !arena.contains(static_cast<CellRef>(*target)))
+  for (const auto &[cell, originalTarget] : references) {
+    (void)originalTarget;
+    // Only a reference the artifact carried as a number is re-kinded here:
+    // operand slots are reference cells already, and publication follows them
+    // by what they name.
+    const auto target = cellNumber(arena, cell);
+    if (!target || !arena.contains(*target))
       throw std::runtime_error(
           "Vortex artifact reference operand lost its target");
     expectWritten(arena.setValueBits(cell, xanadu::ValueKind::OpHandle,
-                                     static_cast<CellRef>(*target)));
-    xanadu::markCellRelocation(arena, context.core, cell);
+                                     static_cast<std::uint64_t>(*target)));
   }
 }
 
-std::optional<CellRef> vplCell(ResultBuilder &builder, const vpl::VplView &view,
-                               CellRef metadata, std::size_t depth = 0) {
-  auto &arena = builder.arena;
-  arena.consumeWork();
-  if (depth >= 64)
-    throw std::runtime_error("VPL enclosure nesting budget exhausted");
-  if (view.isEnclosed()) {
-    if (!view.enclosedView())
-      throw std::runtime_error("VPL enclosure has no value");
-    auto box      = arena.makeCell("vpl:enclosed");
-    auto enclosed = arena.makeCell("d.mesh.enclosed");
-    auto nested   = arena.makeCell("vpl:view");
-    builder.link(box, enclosed, nested);
-    auto value = vplCell(builder, *view.enclosedView(), nested, depth + 1);
-    if (value) builder.link(nested, builder.value, *value);
-    return box;
-  }
-  // The wire carries an origin, directions and extents and no reversed flag,
-  // so a reversed view is exported as the unreversed walk that reads the same
-  // cells in the same order (origin at the far end, axis flipped). A ragged
-  // array may have none; that is refused by name rather than exported wrong.
-  std::optional<vpl::VplView> walked;
-  if (!view.reversed().empty()) {
-    walked = view.walkable(arena);
-    if (!walked)
-      throw std::runtime_error(
-          "VPL mesh export of a reversed ragged array is unsupported");
-  }
-  const vpl::VplView &shown = walked ? *walked : view;
-  if (!shown.axes().empty()) {
-    auto axes        = arena.makeCell("d.mesh.axes");
-    auto dimension   = arena.makeCell("d.mesh.axis");
-    auto extent      = arena.makeCell("d.mesh.extent");
-    auto direction   = arena.makeCell("d.mesh.direction");
-    CellRef axisTail = metadata;
-    for (std::size_t i = 0; i < shown.axes().size(); ++i) {
-      auto axis = arena.makeCell();
-      builder.link(axisTail, axes, axis);
-      builder.link(axis, dimension, shown.axes()[i].dim);
-      builder.link(axis, direction,
-                   arena.makeScalarCell(shown.axes()[i].dir == DimVector::POS));
-      if (i < shown.extents().size())
-        builder.link(axis, extent,
-                     arena.makeScalarCell(
-                         static_cast<std::int64_t>(shown.extents()[i])));
-      axisTail = axis;
-    }
-  }
-  if (shown.isScalar()) {
-    if (shown.isString()) return arena.makeCell(shown.scalarString());
-    if (shown.isFloat()) return arena.makeScalarCell(shown.scalarFloat());
-    return arena.makeScalarCell(shown.scalarInt());
-  }
-  return shown.origin();
-}
-
-// Resolution rolls the arena back after each solution, so retaining a CellRef
-// from the callback would retain a dangling name. Capture values before undo.
-struct LogicValue {
-  CellValue value;
-  std::vector<LogicValue> arguments;
-};
-LogicValue captureLogic(vprolog::Compiler &compiler, CellRef ref,
-                        std::unordered_set<CellRef> &active, std::size_t &cells,
-                        std::size_t limit) {
-  auto &arena = compiler.core().arena();
-  arena.consumeWork();
-  if (++cells > limit || active.size() >= 512)
-    throw std::runtime_error("Prolog result cell budget exhausted");
-  const auto dereferenced = compiler.stdlib().deref(ref);
-  if (!dereferenced) {
-    throw std::runtime_error("Prolog result refers to an invalid cell");
-  }
-  ref = *dereferenced;
-  if (!active.insert(ref).second)
-    throw std::runtime_error("Cyclic Prolog result is not portable");
-  LogicValue result{.value     = compiler.core().render(ref).value(),
-                    .arguments = {}};
-  const auto args = compiler.stdlib().argumentsOf(ref);
-  if (!args.empty()) {
-    const auto functor = compiler.stdlib().functorOf(ref);
-    if (!functor) {
-      throw std::runtime_error("Prolog result has an invalid functor cell");
-    }
-    result.value = *functor;
-    for (auto arg : args)
-      result.arguments.push_back(
-          captureLogic(compiler, arg, active, cells, limit));
-  }
-  active.erase(ref);
-  return result;
-}
-CellRef materializeLogic(ResultBuilder &builder, const LogicValue &v) {
-  auto root    = scalar(builder.arena, v.value);
-  CellRef tail = root;
-  for (const auto &arg : v.arguments) {
-    auto record = builder.arena.makeCell();
-    builder.link(tail, builder.arguments, record);
-    builder.link(record, builder.value, materializeLogic(builder, arg));
-    tail = record;
-  }
-  return root;
-}
-
-CellRef materializeLace(ResultBuilder &builder, vlace::Compiler &compiler,
-                        vlace::ValuePtr raw,
-                        std::unordered_map<const vlace::Value *, CellRef> &seen,
-                        std::size_t depth = 0) {
-  builder.arena.consumeWork();
-  if (depth >= 512)
-    throw std::runtime_error("Vlace result nesting budget exhausted");
-  auto forced = compiler.forceValue(std::move(raw));
-  if (!forced) throw std::runtime_error(forced.error().detail);
-  const auto &v = *forced;
-  if (!v) throw std::runtime_error("Empty Vlace result");
-  if (auto found = seen.find(v.get()); found != seen.end())
-    return found->second;
-  using Kind = vlace::Value::Kind;
-  switch (v->kind) {
-  case Kind::Int:
-    return builder.arena.makeScalarCell(v->i);
-  case Kind::Float:
-    return builder.arena.makeScalarCell(v->f);
-  case Kind::Str:
-    return builder.arena.makeCell(v->s);
-  case Kind::Bool:
-    return builder.arena.makeScalarCell(v->b);
-  case Kind::Ctor: {
-    if (v->args.size() != v->ctorArity || v->tag.starts_with("IO."))
-      throw std::runtime_error(
-          "Effect or partial constructor is not a portable result");
-    auto root = builder.arena.makeCell(v->tag);
-    seen.emplace(v.get(), root);
-    if ((v->tag == "Cell" || v->tag == "Dim") && v->args.size() == 1) {
-      auto ref = compiler.forceValue(v->args.front());
-      if (!ref || (*ref)->kind != Kind::Int || (*ref)->i < 0 ||
-          static_cast<std::uint64_t>((*ref)->i) >
-              std::numeric_limits<CellRef>::max() ||
-          !builder.arena.contains(static_cast<CellRef>((*ref)->i)))
-        throw std::runtime_error("Invalid Vlace cell capability in result");
-      builder.link(root, builder.value, static_cast<CellRef>((*ref)->i));
-      return root;
-    }
-    CellRef tail = root;
-    for (const auto &arg : v->args) {
-      auto record = builder.arena.makeCell();
-      builder.link(tail, builder.arguments, record);
-      builder.link(record, builder.value,
-                   materializeLace(builder, compiler, arg, seen, depth + 1));
-      tail = record;
-    }
-    return root;
-  }
-  default:
-    throw std::runtime_error(
-        "Function or native value is not a portable result");
-  }
-}
 } // namespace
+
+SyntaxLimits syntaxLimitsFor(const RuntimeLimits &limits) {
+  return {.artifactNodes = limits.meshMaxArtifactNodes};
+}
+
+ResultBuilder::ResultBuilder(ArenaManifold &arena, CellRef root)
+    : arena_(arena), root_(root), items_(arena.makeCell("d.mesh.items")),
+      value_(arena.makeCell("d.mesh.value")),
+      count_(arena.makeCell("d.mesh.count")),
+      relocation_(arena.makeCell("d.mesh.relocation")),
+      arguments_(arena.makeCell("d.mesh.arguments")),
+      next_(arena.makeCell("d.mesh.next")) {}
+
+void ResultBuilder::link(CellRef from, DimRef dim, CellRef to) {
+  expectWritten(arena_.link(from, dim, DimVector::POS, to));
+}
+void ResultBuilder::linkValue(CellRef from, CellRef target) {
+  if (!arena_.contains(target))
+    throw std::runtime_error("Result value target is absent");
+  arena_.consumeWork();
+  const auto wrapper = arena_.makeCell();
+  arena_.consumeWork();
+  const auto marker = arena_.makeCell("cell");
+  arena_.consumeWork();
+  expectWritten(
+      arena_.setValueBits(wrapper, xanadu::ValueKind::OpHandle, target));
+  link(wrapper, relocation_, marker);
+  link(from, value_, wrapper);
+}
+void ResultBuilder::append(CellRef &tail, CellRef cell) {
+  if (itemCount_ >=
+      static_cast<std::size_t>(std::numeric_limits<std::int64_t>::max()))
+    throw std::runtime_error("Result item count is not representable");
+  appendToRank(tail, cell);
+  ++itemCount_;
+}
+void ResultBuilder::appendNested(CellRef &tail, CellRef cell) {
+  appendToRank(tail, cell);
+}
+void ResultBuilder::finish() {
+  const auto countCell =
+      arena_.makeScalarCell(static_cast<std::int64_t>(itemCount_));
+  link(root_, count_, countCell);
+}
+void ResultBuilder::appendToRank(CellRef &tail, CellRef cell) {
+  auto record = arena_.makeCell();
+  link(tail, items_, record);
+  linkValue(record, cell);
+  tail = record;
+}
+
+SourceRoutes *
+SourceRoutes::install(Frontend frontend,
+                      std::shared_ptr<const SourceFrontend> route) {
+  if (frontend == Frontend::Vortex)
+    throw std::invalid_argument(
+        "the sealed-artifact route is the mesh core's own");
+  if (!route) throw std::invalid_argument("a source route is required");
+  routes_.insert_or_assign(frontend, std::move(route));
+  return this;
+}
+const SourceFrontend *SourceRoutes::find(Frontend frontend) const {
+  const auto found = routes_.find(frontend);
+  return found == routes_.end() ? nullptr : found->second.get();
+}
 
 std::expected<std::string, std::string>
 sealVortexProgram(const VortexProgram &program, SyntaxLimits limits) {
@@ -1003,14 +702,14 @@ sealVortexProgram(const VortexProgram &program, SyntaxLimits limits) {
 }
 
 std::expected<EvaluatedValue, std::string>
-evaluate(Frontend frontend, std::string_view source, EvaluationBudget budget,
-         const Manifold *snapshot, const xanadu::SpanReader *reader,
-         SyntaxLimits syntax) {
+evaluate(const SourceRoutes &routes, Frontend frontend, std::string_view source,
+         EvaluationBudget budget, const Manifold *snapshot,
+         const xanadu::SpanReader *reader, SyntaxLimits syntax) {
   if (!budget.maxCycles || !budget.maxCells || !budget.maxSolutions ||
       !budget.maxOutputBytes || budget.maxCells >= ephemeralBit)
     return std::unexpected(
         "Evaluation budgets must be positive and representable");
-  if (auto valid = checkSource(frontend, source, syntax); !valid)
+  if (auto valid = checkSource(routes, frontend, source, syntax); !valid)
     return std::unexpected(valid.error());
   try {
     auto context = std::make_unique<WorkerContext>(snapshot, reader);
@@ -1020,103 +719,19 @@ evaluate(Frontend frontend, std::string_view source, EvaluationBudget budget,
           "Evaluation cell budget is smaller than runtime genesis");
     arena.setExecutionLimits(static_cast<std::uint32_t>(budget.maxCells),
                              budget.maxCycles, budget.maxOutputBytes);
-    ResultBuilder builder{arena};
-    auto root    = arena.makeCell("mesh:result");
+    auto root = arena.makeCell("mesh:result/v2");
+    ResultBuilder builder{arena, root};
     CellRef tail = root;
-    switch (frontend) {
-    case Frontend::Vpl: {
-      vpl::Executor executor(context->core, context->vm);
-      auto execution = executor.execute(source, budget.maxCycles);
-      if (!execution) throw std::runtime_error(execution.error().message);
-      if (auto value = vplCell(builder, execution->view, root))
-        builder.append(tail, *value);
-      break;
-    }
-    case Frontend::Vquery: {
-      vql::VQLEngine engine(context->core);
-      vql::QueryExecutor executor(engine, context->vm,
-                                  {.mode      = vql::QueryExecutionMode::Vortex,
-                                   .maxCycles = budget.maxCycles});
-      const auto execution = executor.execute(source);
-      if (!execution) throw std::runtime_error(execution.error().message);
-      for (auto value : *execution) builder.append(tail, value);
-      break;
-    }
-    case Frontend::Vprolog: {
-      vprolog::Parser parser(source);
-      auto program = parser.parseProgram();
-      vprolog::Compiler compiler(context->core);
-      compiler.compileProgram(program);
-      struct Binding {
-        std::string name;
-        LogicValue value;
-      };
-      std::vector<std::vector<Binding>> solutions;
-      std::size_t capturedCells = 0;
-      bool queried              = false;
-      for (const auto &clause : program.clauses) {
-        if (!clause.isQuery) continue;
-        queried    = true;
-        auto query = compiler.compileQuery(clause);
-        compiler.stdlib().setLogicCycleBudget(budget.maxCycles);
-        compiler.stdlib().solve(
-            query.goals,
-            [&](const LogicSolution &solution) {
-              if (solutions.size() >= budget.maxSolutions)
-                throw std::runtime_error("Prolog solution budget exhausted");
-              auto &row = solutions.emplace_back();
-              for (const auto &[name, ref] : query.variables) {
-                std::unordered_set<CellRef> active;
-                const auto bound = solution.varMap.find(ref);
-                row.push_back({name, captureLogic(compiler,
-                                                  bound == solution.varMap.end()
-                                                      ? ref
-                                                      : bound->second,
-                                                  active, capturedCells,
-                                                  budget.maxCells)});
-              }
-              return true;
-            },
-            compiler.customPredicates(), budget.maxSolutions + 1);
-      }
-      if (!queried)
-        throw std::runtime_error(
-            "Prolog remote program requires an explicit query");
-      for (const auto &row : solutions) {
-        auto solution       = arena.makeCell("solution");
-        CellRef bindingTail = solution;
-        for (const auto &binding : row) {
-          auto record = arena.makeCell(binding.name);
-          builder.append(bindingTail, record);
-          builder.link(record, builder.value,
-                       materializeLogic(builder, binding.value));
-        }
-        builder.append(tail, solution);
-      }
-      break;
-    }
-    case Frontend::Vlace: {
-      vlace::Parser parser(source);
-      auto program = parser.parseProgram();
-      if (!program) throw std::runtime_error(program.error().detail);
-      vlace::TypeChecker checker;
-      auto type = checker.checkProgram(*program);
-      if (!type) throw std::runtime_error(type.error().detail);
-      vlace::Compiler compiler(context->core, context->vm);
-      auto value = compiler.evaluateProgram(*program);
-      if (!value) throw std::runtime_error(value.error().detail);
-      std::unordered_map<const vlace::Value *, CellRef> seen;
-      builder.append(tail, materializeLace(builder, compiler, *value, seen));
-      break;
-    }
-    case Frontend::Vortex: {
-      auto artifactLimits   = syntax;
-      artifactLimits.tokens = std::min(artifactLimits.tokens, budget.maxCells);
-      auto program          = decodeProgram(source, artifactLimits);
+    if (frontend == Frontend::Vortex) {
+      auto artifactLimits = syntax;
+      artifactLimits.artifactNodes =
+          std::min(artifactLimits.artifactNodes, budget.maxCells);
+      auto program = decodeProgram(source, artifactLimits);
       executeProgram(builder, *context, program, tail, budget);
-      break;
+    } else {
+      routes.find(frontend)->evaluate(*context, builder, tail, source, budget);
     }
-    }
+    builder.finish();
     // Count the complete graph, including base spans and dimension labels,
     // before exposing an answer. Scratch limits alone do not cover quotations.
     std::unordered_set<CellRef> visited;
@@ -1150,5 +765,13 @@ evaluate(Frontend frontend, std::string_view source, EvaluationBudget budget,
   } catch (const std::exception &error) {
     return std::unexpected(std::string(error.what()));
   }
+}
+
+std::expected<EvaluatedValue, std::string>
+evaluateArtifact(std::string_view bytes, EvaluationBudget budget,
+                 const Manifold *snapshot, const xanadu::SpanReader *reader,
+                 SyntaxLimits syntax) {
+  return evaluate(SourceRoutes{}, Frontend::Vortex, bytes, budget, snapshot,
+                  reader, syntax);
 }
 } // namespace zigzag::vortex::mesh

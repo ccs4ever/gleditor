@@ -6,6 +6,7 @@
 #include <format>
 #include <fstream>
 #include <optional>
+#include <ranges>
 #include <sstream>
 #include <string>
 #include <string_view>
@@ -16,6 +17,7 @@
 #include "common/xanadu/vagent/decls.hpp"
 #include "common/xanadu/vagent/frontend.hpp"
 #include "common/xanadu/vagent/meta.hpp"
+#include "common/xanadu/vagent/module.hpp"
 #include "common/xanadu/vagent/records.hpp"
 #include "common/xanadu/vortex/vortex_stdlib.hpp"
 #include "common/xanadu/zigzag/cell_views.hpp"
@@ -24,6 +26,8 @@
 namespace xanadu::vagent {
 
 namespace {
+
+constexpr std::string_view kCheckerModule = "std:compiler:checker";
 
 using zigzag::CellRef;
 using zigzag::noCell;
@@ -54,42 +58,42 @@ std::expected<std::string, std::string> loadCheckerSource() {
   return cached;
 }
 
+/// The checker's declaration table. lowerProgram leaves a module's table
+/// as a free cell named by its path; ensureCheckerR1Head parks it on
+/// core.home()'s d.lineage rank (which promote() skips). A checker module
+/// registered on d.stdlib answers through its declarations payload.
+std::optional<CellRef> findCheckerModule(zigzag::ArenaManifold &arena,
+                                         zigzag::vortex::VortexCore &core) {
+  if (core.home() == noCell) return std::nullopt;
+  if (const auto lineageDim = core.findDimension("d.lineage"))
+    for (const CellRef table :
+         zigzag::rankAfter(arena, core.home(), *lineageDim))
+      if (arena.textOf(table) == kCheckerModule) return table;
+  const auto &dims = core.dims();
+  if (dims.stdlib == noCell) return std::nullopt;
+  for (const CellRef mod : zigzag::rankAfter(arena, core.home(), dims.stdlib))
+    if (arena.textOf(mod) == kCheckerModule)
+      if (const auto table = declarationTable(arena, core, mod)) return table;
+  return std::nullopt;
+}
+
 std::optional<CellRef> findCheckerSym(zigzag::ArenaManifold &arena,
                                       zigzag::vortex::VortexCore &core,
                                       std::string_view symName) {
   const auto &dims      = core.dims();
   const auto lineageDim = core.findDimension("d.lineage");
-  if (core.home() == noCell || dims.stdlib == noCell) return std::nullopt;
-  for (const CellRef mod : zigzag::rankAfter(arena, core.home(), dims.stdlib)) {
-    if (arena.textOf(mod) != "std:compiler:checker") continue;
-    for (const CellRef sym : zigzag::rankAfter(arena, mod, dims.vars)) {
-      if (arena.textOf(sym) != symName) continue;
-      if (const auto head = arena.linked(sym, dims.values, Posward);
-          head && arena.contains(*head)) {
-        return *head;
-      }
-      if (lineageDim) {
-        if (const auto head = arena.linked(sym, *lineageDim, Posward);
-            head && arena.contains(*head)) {
-          return *head;
-        }
-      }
-    }
-  }
+  const auto table      = findCheckerModule(arena, core);
+  if (!table) return std::nullopt;
+  const auto sym = declarationNamed(arena, core, *table, symName);
+  if (!sym) return std::nullopt;
+  if (const auto head = arena.linked(*sym, dims.values, Posward);
+      head && arena.contains(*head))
+    return *head;
+  if (lineageDim)
+    if (const auto head = arena.linked(*sym, *lineageDim, Posward);
+        head && arena.contains(*head))
+      return *head;
   return std::nullopt;
-}
-
-bool stdlibImagePresent(zigzag::ArenaManifold &arena,
-                        zigzag::vortex::VortexCore &core) {
-  const auto &dims = core.dims();
-  if (core.home() == noCell || dims.vars == noCell) return false;
-  for (const CellRef key : zigzag::rankAfter(arena, core.home(), dims.vars)) {
-    if (arena.textOf(key) == "stdlib.image" &&
-        arena.linked(key, dims.values, Posward)) {
-      return true;
-    }
-  }
-  return false;
 }
 
 struct ScopedHostOp {
@@ -98,7 +102,7 @@ struct ScopedHostOp {
 
   void activate(zigzag::vortex::VortexCore &core, zigzag::vortex::VortexVM &v) {
     if (vm != nullptr) return;
-    stdlib.emplace(core, v, VortexStdLib::Bootstrap::Automatic);
+    stdlib.emplace(core, v);
     vm = &v;
     vm->setHostOpHandler(
         [this](CellRef op, const std::vector<CellValue> &inputs) {
@@ -159,7 +163,7 @@ struct SavedHomeImageRecords {
       const auto curRec = varsRecord(arena, core, core.home(), key, false);
       if (!curRec) return;
       if (!prevRec) {
-        unlinkRank(arena, *curRec, dims.vars);
+        unlinkRank(arena, *curRec, recordKeyDim(core));
         return;
       }
       if (arena.linked(*curRec, dims.values, Posward)) {
@@ -200,7 +204,8 @@ struct ScopedCheckerCleanup {
     if (!lineageDim) return;
     const auto &dims = core.dims();
     bool anyUnparked = false;
-    for (const CellRef sym : zigzag::rankAfter(arena, mod, dims.vars)) {
+    for (const CellRef sym :
+         zigzag::rankAfter(arena, mod, declarationDim(core))) {
       if (isCheckerProbeSym(arena.textOf(sym))) continue;
       if (arena.linked(sym, dims.values, Posward)) continue;
       if (const auto val = arena.linked(sym, *lineageDim, Posward)) {
@@ -220,7 +225,7 @@ struct ScopedCheckerCleanup {
       const auto &dims      = core.dims();
       const auto lineageDim = core.findOrMintDimension("d.lineage");
       for (const CellRef sym :
-           zigzag::rankAfter(arena, checkerMod, dims.vars)) {
+           zigzag::rankAfter(arena, checkerMod, declarationDim(core))) {
         if (isCheckerProbeSym(arena.textOf(sym))) continue;
         if (const auto val = arena.linked(sym, dims.values, Posward)) {
           zigzag::expectWritten(arena.unlink(sym, dims.values, Posward));
@@ -252,16 +257,6 @@ struct CheckerEnsureResult {
   bool freshlyLowered{false};
 };
 
-std::optional<CellRef> findCheckerModule(zigzag::ArenaManifold &arena,
-                                         zigzag::vortex::VortexCore &core) {
-  const auto &dims = core.dims();
-  if (core.home() == noCell || dims.stdlib == noCell) return std::nullopt;
-  for (const CellRef mod : zigzag::rankAfter(arena, core.home(), dims.stdlib)) {
-    if (arena.textOf(mod) == "std:compiler:checker") return mod;
-  }
-  return std::nullopt;
-}
-
 bool isLiveCheckerHead(const zigzag::ArenaManifold &arena,
                        const zigzag::vortex::VortexCore &core,
                        const zigzag::vortex::VortexVM &vm, CellRef head) {
@@ -287,12 +282,13 @@ ensureCheckerR1Head(zigzag::ArenaManifold &arena,
       };
     }
   }
-  // If a stale std:compiler:checker shell remains on core.home() + d.stdlib
+  // If a stale std:compiler:checker table remains parked on core.home()
   // (for example, promoted across a P16 turn boundary without its opcodes
   // registered in this VM's opcodeMap_), unlink it before re-lowering so
-  // getOrCreateModule("std:compiler:checker") builds a fresh live module.
+  // the fresh table is the one findCheckerModule finds.
   if (const auto staleMod = findCheckerModule(arena, core)) {
-    unlinkRank(arena, *staleMod, core.dims().stdlib);
+    if (const auto lineageDim = core.findDimension("d.lineage"))
+      unlinkRank(arena, *staleMod, *lineageDim);
   }
   const auto source = loadCheckerSource();
   if (!source) return std::unexpected(source.error());
@@ -331,18 +327,17 @@ ensureCheckerR1Head(zigzag::ArenaManifold &arena,
         std::format("checker.vagent stubbed defs: {}", names));
   }
 
+  // Park the lowered table on core.home() + d.lineage, where
+  // findCheckerModule finds it and promote() does not walk.
+  {
+    const DimRef lineageDim = core.findOrMintDimension("d.lineage");
+    zigzag::expectWritten(arena.link(
+        zigzag::rankTail(arena, core.home(), lineageDim), lineageDim, Posward,
+        image->declarations));
+  }
   if (const auto head = findCheckerSym(arena, core, "check_r1")) {
-    // Park AstChecker's directory off core.home() + d.dirs onto d.lineage
-    // (which promote() skips); symbol def bodies are parked on d.lineage by
+    // Symbol def bodies are parked on d.lineage (which promote() skips) by
     // ScopedCheckerCleanup after check_r1 finishes executing.
-    const auto lineageDim = core.findOrMintDimension("d.lineage");
-    const auto dirsDim    = core.findOrMintDimension("d.dirs");
-    if (image->directory != noCell && arena.contains(image->directory)) {
-      unlinkRank(arena, image->directory, dirsDim);
-      zigzag::expectWritten(
-          arena.link(zigzag::rankTail(arena, core.home(), lineageDim),
-                     lineageDim, Posward, image->directory));
-    }
     return CheckerEnsureResult{
         .head           = *head,
         .mod            = findCheckerModule(arena, core).value_or(noCell),
@@ -374,8 +369,9 @@ InlangCheckResult runInlangChecker(zigzag::ArenaManifold &arena,
   // unset. Wire a scoped VortexStdLib + HostOpHandler when absent, without
   // overwriting an active WorkerContext handler or double-bootstrapping.
   ScopedHostOp hostOpGuard;
-  const bool hadStdlib = stdlibImagePresent(arena, core);
-  if (!hadStdlib && arena.liveMarks() == 0) {
+  // The stdlib bootstraps with whoever installs the handler, so an installed
+  // handler means std:zigzag is live and must survive this pass untouched.
+  if (!vm.hasHostOpHandler() && arena.liveMarks() == 0) {
     hostOpGuard.activate(core, vm);
   }
 
@@ -398,21 +394,6 @@ InlangCheckResult runInlangChecker(zigzag::ArenaManifold &arena,
     checkerCleanup.unparkModuleSymbols(ensured->mod);
   }
 
-  if (hadStdlib && hostOpGuard.vm == nullptr && arena.liveMarks() == 0) {
-    bool hostOpActive = false;
-    if (const auto probeHead = findCheckerSym(arena, core, "r1_probe_host");
-        probeHead && isLiveCheckerHead(arena, core, vm, *probeHead)) {
-      const auto probe = meta.runFragment(*probeHead, {});
-      hostOpActive     = probe.refusal == MetaRunOutcome::Refusal::None &&
-                     probe.produced && probe.result.has_value() &&
-                     std::holds_alternative<std::int64_t>(*probe.result) &&
-                     std::get<std::int64_t>(*probe.result) > 0;
-    }
-    if (!hostOpActive) {
-      hostOpGuard.activate(core, vm);
-    }
-  }
-
   const bool hasParams =
       params.has_value() && *params != noCell && arena.contains(*params);
   const CellRef paramsArg = hasParams ? *params : r1Root;
@@ -420,8 +401,8 @@ InlangCheckResult runInlangChecker(zigzag::ArenaManifold &arena,
   constexpr std::size_t kCheckCycleBudget = 10'000'000;
   const auto outcome =
       meta.runFragment(head,
-                       {CellValue{static_cast<std::int64_t>(r1Root)},
-                        CellValue{static_cast<std::int64_t>(paramsArg)},
+                       {CellValue{zigzag::vortex::CellReference{r1Root}},
+                        CellValue{zigzag::vortex::CellReference{paramsArg}},
                         CellValue{static_cast<std::int64_t>(hasParams ? 1 : 0)},
                         CellValue{importStdMeta}},
                        std::nullopt, kCheckCycleBudget);
@@ -436,12 +417,14 @@ InlangCheckResult runInlangChecker(zigzag::ArenaManifold &arena,
     return result;
   }
 
-  const auto *reportPos = std::get_if<std::int64_t>(&*outcome.result);
-  if (!reportPos) {
+  // The report is a cell, so it arrives as a reference value.
+  const auto *reportRef =
+      std::get_if<zigzag::vortex::CellReference>(&*outcome.result);
+  if (!reportRef) {
     result.error = "checker.vagent returned non-cell report";
     return result;
   }
-  const auto reportCell = static_cast<CellRef>(*reportPos);
+  const auto reportCell = reportRef->cell;
   if (!arena.contains(reportCell)) {
     result.error = "checker.vagent returned invalid report cell";
     return result;
