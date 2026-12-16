@@ -35,6 +35,12 @@ Lowered<Operand> lowerCtorExpr(LowerContext &ctx, const ECtor &e,
   return lowerCtor(ctx, e, loc);                                // L3
 }
 
+/// A value in weak head normal form: forced unless lowering already knows it.
+Lowered<Operand> toWhnf(LowerContext &ctx, Operand value, SourceLocation loc) {
+  if (value.state == Evaluation::Whnf) return value;
+  return forceOperand(ctx, value, loc); // L2
+}
+
 } // namespace
 
 Lowered<Operand> lowerExpr(LowerContext &ctx, const ExprNode &e) {
@@ -88,7 +94,9 @@ Lowered<std::optional<Operand>> lowerExprTail(LowerContext &ctx,
   // ordinary (non-ending) tail outcome.
   auto value = lowerExpr(ctx, e);
   if (!value) return std::unexpected(value.error());
-  return std::optional<Operand>{*value};
+  auto whnf = toWhnf(ctx, *value, loc);
+  if (!whnf) return std::unexpected(whnf.error());
+  return std::optional<Operand>{*whnf};
 }
 
 Lowered<void> lowerPattern(LowerContext &ctx, const PatternNode &p,
