@@ -155,6 +155,21 @@ struct EmitterState {
   // reference cell that names it, so Branch/Jump/Choice need no number.
   CellRef refCell(CellRef target) { return target; }
 
+  // A value that names a cell is a typed reference cell, as compiler.cpp's
+  // reference() mints it: reading the slot as a value gives the reference.
+  CellRef refValue(CellRef target) {
+    return track(zigzag::vortex::makeReferenceCell(
+        arena, zigzag::vortex::CellReference{target}));
+  }
+
+  // An operand that a cell-taking op reads is the cell itself: a reference
+  // literal in the slot would name the reference cell, so it unwraps to its
+  // target. A computed slot stays as it is; the VM publishes what it names.
+  CellRef operandCell(CellRef slot) {
+    if (const auto target = core.referenceTarget(slot)) return *target;
+    return slot;
+  }
+
   // The host-call form compiler.cpp's hostCall emits: a Nop whose
   // content is the `#`-dispatch label, argument cells on the input
   // wing in order, the result on the output wing.
@@ -331,8 +346,7 @@ CellRef emitLiteral(EmitterState &s, const ManifestExpr &e, std::string &err) {
   // `none` is the canonical empty-Option term — a cell holding the
   // noneCell ref, not a "none" text cell (compiler.cpp's optNoneCell).
   if (t == "none")
-    return s.track(
-        s.arena.makeScalarCell(static_cast<std::int64_t>(s.core.noneCell())));
+    return s.refValue(s.core.noneCell());
   if (t.size() >= 2 && t.front() == '"' && t.back() == '"')
     return s.track(textCell(s.arena, t.substr(1, t.size() - 2)));
   // Integer digits only — the .vagent lexer has no float literal kind.
@@ -370,10 +384,12 @@ std::string spillName(std::size_t site, std::size_t index) {
 // so the fragment specs impure — pure=0 is always valid.
 CellRef emitCallOps(EmitterState &s, CellRef box, CellRef argsRankRef,
                     std::size_t spillMark) {
-  const auto failRef =
-      s.track(s.arena.makeScalarCell(static_cast<std::int64_t>(s.failOp())));
-  const auto entryDim = s.track(s.arena.makeScalarCell(
-      static_cast<std::int64_t>(s.core.findOrMintDimension("d.entry"))));
+  // RunCall/RunResume read head, fail target and args rank as the cells
+  // themselves and the entry dimension as its dimension cell.
+  const auto failRef  = s.refCell(s.failOp());
+  const auto entryDim = s.core.findOrMintDimension("d.entry");
+  box                 = s.operandCell(box);
+  argsRankRef         = s.operandCell(argsRankRef);
 
   // Spill saves — the pre-callsite value cells in mint order, ahead of
   // RunCall in the spin chain.
@@ -432,11 +448,7 @@ CellRef emitUserCall(EmitterState &s, std::string_view name,
       zigzag::expectWritten(
           s.arena.link(args[i - 1], s.core.dims().step, Posward, args[i]));
   }
-  const auto box =
-      s.track(s.arena.makeScalarCell(static_cast<std::int64_t>(head)));
-  const auto argsRankRef =
-      s.track(s.arena.makeScalarCell(static_cast<std::int64_t>(argsRank)));
-  return emitCallOps(s, box, argsRankRef, spillMark);
+  return emitCallOps(s, head, argsRank, spillMark);
 }
 
 // `run(operand)` / `run(operand, [args…])` — §6.2's dynamic call:
@@ -458,8 +470,7 @@ CellRef emitRunCall(EmitterState &s, const ManifestExpr &e,
     argsRankRef = args[1]; // emitList's reference(head) — the rank ref
   } else if (args.size() == 1) {
     const auto argsRank = s.track(s.arena.makeCell());
-    argsRankRef =
-        s.track(s.arena.makeScalarCell(static_cast<std::int64_t>(argsRank)));
+    argsRankRef = argsRank;
   } else {
     err = "'run' takes an operand and an optional args list";
     return noCell;
@@ -817,26 +828,17 @@ CellRef emitCall(EmitterState &s, const ExprParse &p, const ManifestExpr &e,
     const CellRef sliceIn[3] = {args[0], adjStart, args[2]};
     return opN(OpcodeKind::StrSlice, sliceIn);
   }
-  // `make_cell(v)` — opaque-impure cell mint: New off home's +d.step
-  // then Value writes v at the (0,-1) coordinate; the result is the
-  // int64(fresh) ref-box, matching emitBuiltinCall's arm.
+  // `make_cell(v)` — opaque-impure cell mint. vql refuses a New whose
+  // output is pre-bound in a run-reachable fragment (a re-run would reuse
+  // the creation output), so the mint goes through the host verbs: the
+  // `#ZZ_MAKE_CELL` call answers a reference to a fresh cell each run and
+  // `#ZZ_SET_VALUE` writes v there. The result is that reference.
   if (name == "make_cell") {
     if (!need(1)) return noCell;
-    const auto val   = args[0];
-    const auto fresh = s.track(s.arena.makeCell());
-    const auto newOp = s.mintOp(OpcodeKind::New);
-    s.bindIn(newOp, scalar(static_cast<std::int64_t>(s.core.home())));
-    s.bindIn(newOp, scalar(static_cast<std::int64_t>(s.core.dims().step)));
-    s.bindIn(newOp, scalar(0));
-    s.bindIn(newOp, scalar(1));
-    s.bindOut(newOp, fresh);
-    const auto writeOp = s.mintOp(OpcodeKind::Value);
-    s.bindIn(writeOp, fresh);
-    s.bindIn(writeOp, scalar(0));
-    s.bindIn(writeOp, scalar(-1));
-    s.bindIn(writeOp, val);
-    s.bindOut(writeOp, s.track(s.arena.makeCell()));
-    return s.track(s.arena.makeScalarCell(static_cast<std::int64_t>(fresh)));
+    const auto made          = s.hostCall("#ZZ_MAKE_CELL", {});
+    const CellRef setIn[2]   = {made, args[0]};
+    s.hostCall("#ZZ_SET_VALUE", setIn);
+    return made;
   }
   // `program()`/`agent_cell()` — ref-boxes naming the bind-set roots;
   // an unbound root degrades to home like compiler.cpp's fallback.
@@ -844,7 +846,7 @@ CellRef emitCall(EmitterState &s, const ExprParse &p, const ManifestExpr &e,
     if (!need(0)) return noCell;
     auto root = name == "program" ? s.programRoot : s.agentRoot;
     if (root == noCell) root = s.core.home();
-    return s.track(s.arena.makeScalarCell(static_cast<std::int64_t>(root)));
+    return s.refValue(root);
   }
   // `boot_writer()`/`boot_linker()` — the staged bootstrap pair heads,
   // minted once and filed on the program root's vars by the runtime.
@@ -856,9 +858,9 @@ CellRef emitCall(EmitterState &s, const ExprParse &p, const ManifestExpr &e,
       return noCell;
     }
     const auto head = name == "boot_writer" ? boot->writer : boot->linker;
-    return s.track(s.arena.makeScalarCell(static_cast<std::int64_t>(head)));
+    return s.refValue(head);
   }
-  // Scan builtins — arg + fail-ref → scan op, the emitBuiltinCall scan
+  // Scan builtins — arg + the Fail op itself as target → scan op, the emitBuiltinCall scan
   // arms. tab/move write the cursor (impure via kImpure); the query
   // scans only read the rank.
   static constexpr std::pair<std::string_view, OpcodeKind> kScanOps[] = {
@@ -873,8 +875,7 @@ CellRef emitCall(EmitterState &s, const ExprParse &p, const ManifestExpr &e,
       const auto out = s.track(s.arena.makeCell());
       const auto op  = s.mintOp(k);
       s.bindIn(op, args[0]);
-      s.bindIn(op, s.track(s.arena.makeScalarCell(
-                       static_cast<std::int64_t>(s.failOp()))));
+      s.bindIn(op, s.refCell(s.failOp()));
       s.bindOut(op, out);
       return out;
     }
@@ -892,8 +893,7 @@ CellRef emitCall(EmitterState &s, const ExprParse &p, const ManifestExpr &e,
     const auto op =
         s.mintOp(name == "pos" ? OpcodeKind::ScanPos : OpcodeKind::ScanSubject);
     if (!args.empty()) s.bindIn(op, args[0]);
-    s.bindIn(op, s.track(s.arena.makeScalarCell(
-                     static_cast<std::int64_t>(s.failOp()))));
+    s.bindIn(op, s.refCell(s.failOp()));
     s.bindOut(op, out);
     return out;
   }
@@ -1134,10 +1134,10 @@ CellRef emitCellsPath(EmitterState &s, const ManifestExpr &e,
   // compiler.cpp's canonical zero/minusOne/true literals.
   const auto zero      = s.track(s.arena.makeScalarCell(std::int64_t{0}));
   const auto minusOne  = s.track(s.arena.makeScalarCell(std::int64_t{-1}));
-  const auto yes       = s.track(s.arena.makeScalarCell(std::int64_t{1}));
+  // New's append flag is the Bool true compiler.cpp's literalCell binds.
+  const auto yes       = s.track(s.arena.makeScalarCell(true));
   const auto dimScalar = [&](std::string_view name) {
-    return s.track(s.arena.makeScalarCell(
-        static_cast<std::int64_t>(s.core.findOrMintDimension(name))));
+    return s.core.findOrMintDimension(name);
   };
   const auto signScalar = [&](bool neg) {
     return s.track(
@@ -1157,8 +1157,7 @@ CellRef emitCellsPath(EmitterState &s, const ManifestExpr &e,
       s.bindIn(op, subject);
       s.bindIn(op, dimScalar(step.dim));
       s.bindIn(op, signScalar(step.neg));
-      s.bindIn(op, s.track(s.arena.makeScalarCell(follow ? std::int64_t{1}
-                                                         : std::int64_t{0})));
+      s.bindIn(op, s.track(s.arena.makeScalarCell(follow)));
       if (step.hasFilter) {
         s.bindIn(op, dimScalar(step.filterDim));
         s.bindIn(op, signScalar(step.filterNeg));
@@ -1211,13 +1210,11 @@ CellRef emitCellsPath(EmitterState &s, const ManifestExpr &e,
       s.bindOut(read, s.track(s.arena.makeCell()));
       elements.push_back(box);
     } else {
-      elements.push_back(
-          s.track(s.arena.makeScalarCell(static_cast<std::int64_t>(subject))));
+      elements.push_back(s.refValue(subject));
     }
   } else {
     for (const auto cell : created.back())
-      elements.push_back(
-          s.track(s.arena.makeScalarCell(static_cast<std::int64_t>(cell))));
+      elements.push_back(s.refValue(cell));
   }
   const auto head = s.track(s.arena.makeCell());
   CellRef tail    = head;
@@ -1235,8 +1232,7 @@ CellRef emitCellsPath(EmitterState &s, const ManifestExpr &e,
 CellRef emitList(EmitterState &s, const ExprParse &p, const ManifestExpr &e,
                  std::string &err) {
   if (e.args.empty()) {
-    return s.track(s.arena.makeScalarCell(
-        static_cast<std::int64_t>(s.core.emptyListCell())));
+    return s.refValue(s.core.emptyListCell());
   }
   std::vector<CellRef> elems;
   elems.reserve(e.args.size());
@@ -1252,7 +1248,7 @@ CellRef emitList(EmitterState &s, const ExprParse &p, const ManifestExpr &e,
   link(head, s.core.dims().grab, elems.front());
   for (std::size_t i = 1; i < elems.size(); ++i)
     link(elems[i - 1], s.core.dims().step, elems[i]);
-  return s.track(s.arena.makeScalarCell(static_cast<std::int64_t>(head)));
+  return s.refValue(head);
 }
 
 // ManifestExpr → the typed Expr marshalTermExpr consumes. Only the
@@ -1362,7 +1358,7 @@ CellRef emitExprNode(EmitterState &s, const ExprParse &p, const ManifestExpr &e,
     // recordCells_ arm emits literalCell(int64(term)), not the term
     // itself; the term stays tracked so the refs wing covers it.
     const auto term = s.track(*marshaled);
-    return s.track(s.arena.makeScalarCell(static_cast<std::int64_t>(term)));
+    return s.refValue(term);
   }
   case ManifestExprKind::Call:
     return emitCall(s, p, e, err);
@@ -1500,8 +1496,7 @@ CellRef emitSafeNav(EmitterState &s, const ExprParse &p, const ManifestExpr &e,
   const auto result = s.track(s.arena.makeCell());
   const auto zero   = s.track(s.arena.makeScalarCell(std::int64_t{0}));
   const auto minus1 = s.track(s.arena.makeScalarCell(std::int64_t{-1}));
-  const auto none   = s.track(
-      s.arena.makeScalarCell(static_cast<std::int64_t>(s.core.noneCell())));
+  const auto none   = s.refValue(s.core.noneCell());
 
   const CellRef isSomeArg[] = {base};
   const auto isSome         = s.hostCall("#OPT_IS_SOME", isSomeArg);

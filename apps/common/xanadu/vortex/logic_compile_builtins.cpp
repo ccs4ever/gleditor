@@ -9,6 +9,7 @@
  * (`E = 1+2, X is E`) takes the slow path through the internal `'$eval'/2`
  * clause predicate, which walks the term and calls back into `is`.
  */
+#include <algorithm>
 #include <array>
 #include <cstdint>
 #include <optional>
@@ -22,6 +23,8 @@ namespace zigzag::vortex::logic {
 namespace {
 
 constexpr std::string_view kNegation       = "\\+";
+/// `not/1`, the older spelling of `\\+/1`.
+constexpr std::string_view kNegationWord   = "not";
 constexpr std::string_view kNotUnifiable   = "\\=";
 constexpr std::string_view kIs             = "is";
 constexpr std::string_view kConjunction    = ",";
@@ -348,6 +351,38 @@ void emitTypeTest(CompileContext &ctx, FrameScope &scope, Chain &chain,
                      : unbound);
 }
 
+// The variables of @p term, each once, depth first.
+void collectTermVariables(CompileContext &ctx, CellRef term,
+                          std::vector<CellRef> &out) {
+  if (ctx.stdlib.isVar(term)) {
+    if (!std::ranges::contains(out, term)) out.push_back(term);
+    return;
+  }
+  for (const CellRef argument : ctx.stdlib.argumentsOf(term))
+    collectTermVariables(ctx, argument, out);
+}
+
+// `not G` is the checked negation: every variable of G must be bound when it
+// runs, since with one unbound the answer depends on which bindings happen to
+// exist rather than on G. `\+ G` keeps Prolog's meaning, where a variable
+// local to G (`\+ \+ p(X)`, `\+ (p(Y), Y > X)`) is the point.
+void emitFlounderGuard(CompileContext &ctx, FrameScope &scope, Chain &chain,
+                       CellRef goal) {
+  std::vector<CellRef> variables;
+  collectTermVariables(ctx, goal, variables);
+  for (const CellRef variable : variables) {
+    const CellRef slot    = variableSlot(ctx, scope, chain, variable);
+    const CellRef bound   = op1(ctx, scope, chain, OpcodeKind::Deref, slot);
+    const CellRef unbound = op1(ctx, scope, chain, OpcodeKind::IsVar, bound);
+    const Label ok        = newLabel(ctx);
+    emitBranchUnless(ctx, chain, unbound, ok);
+    emitRaise(ctx, chain,
+              "floundered negation: " + render(ctx, variable) +
+                  " is unbound in not(" + render(ctx, goal) + ")");
+    placeLabel(ctx, chain, ok);
+  }
+}
+
 // `\+ G` and `\=` share the shape: push a CONT choice, run a test that FAILS
 // when the goal does not hold (backtracking into CONT, which rolls the test's
 // bindings back and continues), and when the test succeeds cut CONT away and
@@ -367,11 +402,15 @@ void emitNegated(CompileContext &ctx, FrameScope &scope, Chain &chain,
 
 } // namespace
 
+static bool isNegation(std::string_view name) {
+  return name == kNegation || name == kNegationWord;
+}
+
 bool isControlBuiltin(const PredicateKey &key) {
   if (key.arity == kNoArguments)
     return key.name == kTrue || key.name == kFail || key.name == kCut;
   if (key.arity == kUnary)
-    return key.name == kNegation || key.name == kNumberTest ||
+    return isNegation(key.name) || key.name == kNumberTest ||
            key.name == kInternalVarTest || key.name == kRaise ||
            key.name == kVarTest || key.name == kNonvarTest;
   if (key.arity == kBinary)
@@ -393,7 +432,7 @@ void emitControlBuiltin(CompileContext &ctx, FrameScope &scope, Chain &chain,
     return;
   }
   const auto args = ctx.stdlib.argumentsOf(goal);
-  if (key.arity == kUnary && key.name != kNegation) {
+  if (key.arity == kUnary && !isNegation(key.name)) {
     emitTypeTest(ctx, scope, chain, key, args[0]);
     return;
   }
@@ -405,7 +444,8 @@ void emitControlBuiltin(CompileContext &ctx, FrameScope &scope, Chain &chain,
     // failed, which made every negated conjunction succeed.
     emitGoal(ctx, scope, chain, args[0]);
     emitGoal(ctx, scope, chain, args[1]);
-  } else if (key.name == kNegation) {
+  } else if (isNegation(key.name)) {
+    if (key.name == kNegationWord) emitFlounderGuard(ctx, scope, chain, args[0]);
     emitNegated(ctx, scope, chain,
                 [&] { emitGoal(ctx, scope, chain, args[0]); });
   } else if (key.name == kNotUnifiable) {

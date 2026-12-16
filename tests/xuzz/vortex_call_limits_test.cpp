@@ -182,13 +182,15 @@ std::optional<std::int64_t> settingDefault(const std::string_view name) {
 }
 
 TEST(VortexCallLimitsTest,
-     TheFourteenLimitsAreSettingsSeededWithTheirDefaults) {
+     TheFifteenLimitsAreSettingsSeededWithTheirDefaults) {
   namespace keys = xanadu::settings;
   const RuntimeLimits limits;
   const auto expect = [](const std::string_view key, const auto value) {
     EXPECT_EQ(settingDefault(key), static_cast<std::int64_t>(value)) << key;
   };
   expect(keys::kVortexModuleMaxClosureCells, limits.moduleMaxClosureCells);
+  expect(keys::kVortexModuleMaxCompilerClosureCells,
+         limits.moduleMaxCompilerClosureCells);
   expect(keys::kVortexModuleMaxManifestBytes, limits.moduleMaxManifestBytes);
   expect(keys::kVortexModuleMaxDescriptorRecords,
          limits.moduleMaxDescriptorRecords);

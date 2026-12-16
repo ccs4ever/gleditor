@@ -166,9 +166,10 @@ std::vector<CellValue> VortexStdLib::call(CellRef fnOp,
     if (opName == "#ZZ_TEXT_OF") {
       CellRef cell =
           args.empty() ? noCell : cellArg(args, 0);
-      auto text = zzTextOf(cell);
-      if (text) return {*text};
-      return {};
+      // text_of is Str-typed: a cell that is not there has no text, which
+      // reads as the empty string rather than the Opt-none an untyped
+      // host op answers, so a Str slot never receives a reference.
+      return {zzTextOf(cell).value_or(std::string{})};
     }
     if (opName == "#ZZ_SET_TEXT") {
       CellRef cell =

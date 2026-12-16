@@ -1169,12 +1169,12 @@ Ty Gen::binary(const EBinary &b, CellRef out, SourceLocation loc) {
 
     const Ty rt = expr(*b.right, out);
 
-    // Unlink cursor and restore saved
+    // Unlink the cursor from the frame (it hangs posward of it, so its own
+    // link is negward) and from the subject, then restore the saved scan.
     emit(OpcodeKind::Break, "cunc",
-         {S(curCursor), S(dims_.scan)}, {});
+         {S(curCursor), S(dims_.scan), S(negOne_)}, {});
     emit(OpcodeKind::Break, "cung",
-         {S(curCursor), S(core_.dims().grab)},
-         {});
+         {S(curCursor), S(core_.dims().grab), S(one_)}, {});
     mov(S(scanSubjG_), S(savedSubj));
     mov(S(scanPosG_), S(savedPos));
     mov(S(scanLenG_), S(savedLen));
@@ -1183,10 +1183,9 @@ Ty Gen::binary(const EBinary &b, CellRef out, SourceLocation loc) {
 
     place(scanFail);
     emit(OpcodeKind::Break, "cuncF",
-         {S(curCursor), S(dims_.scan)}, {});
+         {S(curCursor), S(dims_.scan), S(negOne_)}, {});
     emit(OpcodeKind::Break, "cungF",
-         {S(curCursor), S(core_.dims().grab)},
-         {});
+         {S(curCursor), S(core_.dims().grab), S(one_)}, {});
     mov(S(scanSubjG_), S(savedSubj));
     mov(S(scanPosG_), S(savedPos));
     mov(S(scanLenG_), S(savedLen));

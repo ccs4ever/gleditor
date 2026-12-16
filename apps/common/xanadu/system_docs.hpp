@@ -287,6 +287,8 @@ inline constexpr std::int64_t kVortexLogicMaxCyclesDefault = 10'000'000;
 // zigzag::vortex::RuntimeLimits (vortex/runtime_limits.hpp).
 inline constexpr std::string_view kVortexModuleMaxClosureCells =
     "vortex.module.max_closure_cells";
+inline constexpr std::string_view kVortexModuleMaxCompilerClosureCells =
+    "vortex.module.max_compiler_closure_cells";
 inline constexpr std::string_view kVortexModuleMaxManifestBytes =
     "vortex.module.max_manifest_bytes";
 inline constexpr std::string_view kVortexModuleMaxDescriptorRecords =

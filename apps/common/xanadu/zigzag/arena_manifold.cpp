@@ -3608,6 +3608,32 @@ promote(xanadu::Store &store, const xanadu::MicroversionId &parent,
   // a refusal leaves the store exactly as it was.
   std::unordered_map<CellRef, CellRef> real;
   real.reserve(order.size());
+  std::vector<std::pair<CellRef, std::uint64_t>> labelled;
+  Promoted out{.version = parent, .cells = {}};
+  // An absent cell's marker must be a dimension of the destination, so the
+  // destination needs a real d.dims rank before the first cell written here
+  // becomes home/d.dims by R5's first-two-cells rule. A fresh destination gets
+  // sliceGenesis; one that already has a home (its first cell) gets the d.dims
+  // cell and its self-link.
+  // A dimension carried by name is filed on that rank too, so it needs the
+  // same seeding: minted first into an empty store it would itself become
+  // home or d.dims.
+  if ((!absentCells.empty() || !foreignDimensions.empty()) &&
+      !store.dimsDimension()) {
+    if (!store.homeCell()) {
+      out.version = store.sliceGenesis(out.version);
+    } else {
+      const auto withDims = store.makeCell(out.version, "d.dims");
+      const auto dims     = store.cellRefOf(withDims);
+      if (!dims) {
+        throw std::logic_error(
+            "promote: minting the d.dims cell yielded no cell");
+      }
+      out.version = store.setLink(withDims, *store.homeCell(), *dims,
+                                  DimVector::POS, *dims);
+      zigzag::DimensionRegistry::instance().registerDim(store, "d.dims", *dims);
+    }
+  }
   // A dimension the evaluation minted may already be on the destination's
   // d.dims rank, filed by an earlier promotion of a program built over the
   // store as it was before. A dimension is named once on the rank, so it is
@@ -3633,7 +3659,7 @@ promote(xanadu::Store &store, const xanadu::MicroversionId &parent,
     const auto rankHead = store.dimsDimension();
     const auto home     = store.homeCell();
     if (!carried.empty() && rankHead && home) {
-      const auto filed = store.rebuildManifold(parent);
+      const auto filed = store.rebuildManifold(out.version);
       if (filed.contains(*home) && filed.contains(*rankHead)) {
         for (const CellRef arena : carried) {
           const auto name = from.textOf(arena);
@@ -3648,28 +3674,6 @@ promote(xanadu::Store &store, const xanadu::MicroversionId &parent,
           }
         }
       }
-    }
-  }
-  std::vector<std::pair<CellRef, std::uint64_t>> labelled;
-  Promoted out{.version = parent, .cells = {}};
-  // An absent cell's marker must be a dimension of the destination, so the
-  // destination needs a real d.dims rank before the first cell written here
-  // becomes home/d.dims by R5's first-two-cells rule. A fresh destination gets
-  // sliceGenesis; one that already has a home (its first cell) gets the d.dims
-  // cell and its self-link.
-  if (!absentCells.empty() && !store.dimsDimension()) {
-    if (!store.homeCell()) {
-      out.version = store.sliceGenesis(out.version);
-    } else {
-      const auto withDims = store.makeCell(out.version, "d.dims");
-      const auto dims     = store.cellRefOf(withDims);
-      if (!dims) {
-        throw std::logic_error(
-            "promote: minting the d.dims cell yielded no cell");
-      }
-      out.version = store.setLink(withDims, *store.homeCell(), *dims,
-                                  DimVector::POS, *dims);
-      zigzag::DimensionRegistry::instance().registerDim(store, "d.dims", *dims);
     }
   }
   std::optional<CellRef> destinationHome;

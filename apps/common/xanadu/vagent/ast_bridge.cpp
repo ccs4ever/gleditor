@@ -462,6 +462,15 @@ std::expected<runtime::ExprPtr, Diagnostic> lowerExpr(const Expr &expr) {
     return std::make_unique<runtime::Expr>(
         runtime::EUnary{*op, std::move(*operand)}, expr.loc);
   }
+  case ExprKind::HardUnwrap:
+  case ExprKind::SoftUnwrap: {
+    // The runtime has no optional type: a place that is empty fails when it
+    // is read, which is what either unwrap asks of its operand.
+    if (expr.children.empty())
+      return std::unexpected(Diagnostic{DiagnosticCode::Syntax,
+                                        "missing unwrap operand", expr.loc});
+    return lowerExpr(*expr.children[0]);
+  }
   case ExprKind::Binary: {
     auto op = toRuntimeBinaryOp(expr.text);
     if (!op)
@@ -974,7 +983,6 @@ std::expected<runtime::ExprPtr, Diagnostic> lowerExpr(const Expr &expr) {
   case ExprKind::Coalesce:
   case ExprKind::Code:
   case ExprKind::CtorPattern:
-  case ExprKind::HardUnwrap:
   case ExprKind::ListPattern:
   case ExprKind::Map:
   case ExprKind::Match:
@@ -982,7 +990,6 @@ std::expected<runtime::ExprPtr, Diagnostic> lowerExpr(const Expr &expr) {
   case ExprKind::MicroVersionLiteral:
   case ExprKind::RecordPattern:
   case ExprKind::SafeNav:
-  case ExprKind::SoftUnwrap:
   case ExprKind::Splice:
   case ExprKind::Static:
   case ExprKind::Tuple:

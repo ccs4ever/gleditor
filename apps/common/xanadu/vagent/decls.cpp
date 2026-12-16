@@ -719,18 +719,20 @@ struct Lowerer {
       // call — merges this payload's rank into the holder's, and the
       // next call's rankTail then rewrites an earlier payload's arg
       // edge. The wrapper keeps each payload's chain private, and the
-      // arg rides its Int64 content rather than a +d.values edge:
+      // arg rides its reference content rather than a +d.values edge:
       // +d.values is functional on *both* ends, so a second wrapper
       // naming the same shared arg would displace the first wrapper's
       // negward slot and clear its posward edge. evalMetaArg
-      // dereferences kind=="cellref" through asInt64.
+      // dereferences kind=="cellref" through the wrapper's reference.
       const auto linkArg = [&](CellRef argCell) {
         if (argCell == noCell) return;
-        const auto wrap = arena.makeCell();
+        // The wrapper is a reference to the arg, so promotion carries it to
+        // the arg's persistent twin as it does any other reference.
+        const auto wrap = zigzag::vortex::makeReferenceCell(
+            arena, zigzag::vortex::CellReference{argCell});
         if (const auto rec = varsRecord(arena, core, wrap, "kind", true))
           zigzag::expectWritten(arena.link(*rec, dims().values, DimVector::POS,
                                            arena.makeCell("cellref")));
-        writeInt(arena, wrap, static_cast<std::int64_t>(argCell));
         zigzag::expectWritten(
             arena.link(zigzag::rankTail(arena, payload, dims().step),
                        dims().step, DimVector::POS, wrap));
@@ -757,7 +759,10 @@ struct Lowerer {
           auto obj = compileFragment(child, context, compiler);
           if (!obj) return std::unexpected(obj.error());
           image.heads.push_back(obj->head);
-          linkArg(arena.makeScalarCell(static_cast<std::int64_t>(obj->head)));
+          // A Code value is a reference to its head, the way the compiler's
+          // own code literal is: a meta verb takes a cell, never a number.
+          linkArg(zigzag::vortex::makeReferenceCell(
+              arena, zigzag::vortex::CellReference{obj->head}));
         } else if (child.kind == ExprKind::List) {
           const auto listCell = arena.makeCell("List");
           if (const auto rec = varsRecord(arena, core, listCell, "kind", true))

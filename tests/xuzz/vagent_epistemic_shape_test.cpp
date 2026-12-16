@@ -399,9 +399,12 @@ TEST(EpistemicShapeTest, TheSavedHeaderIsComparedAndNotCopied) {
     // The header, then the audience record and the clock lineage the saved
     // agent's bind wrote, which are carried (I3-3a2, I3-3b2).
     ASSERT_EQ(rank.size(), 3U);
-    // The program's own instantiation made it: the same cell a fresh launch
-    // gets, not a clone of the saved one.
-    EXPECT_EQ(rank.front(), programsOwn);
+    // The program's own instantiation made it, not a clone of the saved one:
+    // it comes before the records the resume carried. A resumed arena's base
+    // is the checkpoint, not the program's store, so the arena mints the VM's
+    // own dimensions first and its cells do not line up with a fresh launch's.
+    EXPECT_LT(rank.front(), rank[1]);
+    EXPECT_LT(rank.front(), rank.back());
     EXPECT_EQ(ctx.arena.textOf(rank.front()), kShapeHeaderName);
     EXPECT_EQ(ctx.arena.textOf(rank[1]), kAudienceRecordName);
     EXPECT_EQ(ctx.arena.textOf(rank.back()), kLineageRecordName);

@@ -905,6 +905,10 @@ private:
   void buildGCModule(abi::ModuleInstaller &mod);
   void buildNavModule(abi::ModuleInstaller &mod);
   void buildShapeModule(abi::ModuleInstaller &mod);
+  void buildEnvModule(abi::ModuleInstaller &mod);
+  void buildIoModule(abi::ModuleInstaller &mod);
+  void buildMapModule(abi::ModuleInstaller &mod);
+  void buildHypertimeModule(abi::ModuleInstaller &mod);
 
   VortexCore &core_;
   VortexVM &vm_;

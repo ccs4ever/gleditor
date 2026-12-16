@@ -1267,7 +1267,8 @@ struct Context::Impl : std::enable_shared_from_this<Context::Impl> {
     const ClosureWalkRequest request{.module     = module,
                                      .home       = core().home(),
                                      .dimensions = dims,
-                                     .maxCells = limits.moduleMaxClosureCells};
+                                     .maxCells   = limits.closureCellsFor(
+                                         arena().textOf(module))};
     if (const auto closure = walkModuleClosure(arena(), nullptr, request)) {
       const auto at = std::ranges::find(closure->digestSet, cell);
       if (at != closure->digestSet.end())
@@ -2896,7 +2897,8 @@ const BaseRanges *Context::Impl::baseRanges() {
                             {.module     = module,
                              .home       = home,
                              .dimensions = dimensions,
-                             .maxCells   = limits.moduleMaxClosureCells});
+                             .maxCells   = limits.closureCellsFor(
+                                 source.textOf(module, *base->reader))});
       if (!closure || !closure->recordedId) continue;
       auto cells = closure->copySet;
       std::ranges::sort(cells);
@@ -3053,7 +3055,8 @@ Result<std::shared_ptr<InstanceBody>> Context::Impl::instantiateBody(
   const ClosureWalkRequest request{.module     = entry.module,
                                    .home       = core().home(),
                                    .dimensions = dimensions,
-                                   .maxCells   = limits.moduleMaxClosureCells};
+                                   .maxCells   = limits.closureCellsFor(
+                                       arena().textOf(entry.module))};
   if (walk) {
     auto closure = walkModuleClosure(arena(), nullptr, request);
     if (!closure) return std::unexpected(std::move(closure.error()));
@@ -3432,8 +3435,8 @@ Result<OwnedValue> Context::readExport(CallScope &scope,
     const ClosureWalkRequest request{.module     = module.module,
                                      .home       = impl.core().home(),
                                      .dimensions = dimensions,
-                                     .maxCells =
-                                         impl.limits.moduleMaxClosureCells};
+                                     .maxCells   = impl.limits.closureCellsFor(
+                                         impl.arena().textOf(module.module))};
     const std::array<CellRef, 1> roots{entry};
     auto tree = walkPartialClosure(impl.arena(), nullptr, request, roots);
     if (!tree) return std::unexpected(std::move(tree.error()));
@@ -3871,8 +3874,8 @@ namespace {
   const ClosureWalkRequest request{.module     = module,
                                    .home       = core.home(),
                                    .dimensions = dimensions,
-                                   .maxCells =
-                                       impl.limits.moduleMaxClosureCells};
+                                   .maxCells   = impl.limits.closureCellsFor(
+                                       core.arena().textOf(module))};
   const FrameVerifyNames names{
       .exportOf =
           [&](const CellRef frame) {
@@ -3993,7 +3996,8 @@ Result<ModuleHandle> ModuleBuilder::finish(Context &context,
                           {.module     = built->module,
                            .home       = source.home(),
                            .dimensions = sourceDims,
-                           .maxCells   = impl.limits.moduleMaxClosureCells});
+                           .maxCells   = impl.limits.closureCellsFor(
+                               source.arena().textOf(built->module))});
     if (!closure) return std::unexpected(std::move(closure.error()));
 
     CellRef module = built->module;
@@ -4038,7 +4042,8 @@ Result<ModuleHandle> ModuleBuilder::finish(Context &context,
                           {.module     = module,
                            .home       = impl.core().home(),
                            .dimensions = dimensionRank(impl.core()),
-                           .maxCells   = impl.limits.moduleMaxClosureCells});
+                           .maxCells   = impl.limits.closureCellsFor(
+                               impl.arena().textOf(module))});
     if (!here) return std::unexpected(std::move(here.error()));
     if (here->id != built->id)
       return std::unexpected(fault(FaultKind::IdentityMismatch,
@@ -4126,7 +4131,8 @@ Context::verifyAndLink(const PackageView &package,
                           {.module     = module,
                            .home       = impl.core().home(),
                            .dimensions = dimensionRank(impl.core()),
-                           .maxCells   = impl.limits.moduleMaxClosureCells});
+                           .maxCells   = impl.limits.closureCellsFor(
+                               impl.arena().textOf(module))});
     if (!here) return std::unexpected(std::move(here.error()));
     if (here->id != closure.id)
       return std::unexpected(fault(FaultKind::IdentityMismatch,
@@ -4373,6 +4379,8 @@ Runtime::create(const RuntimeOptions &options) noexcept {
     const RuntimeLimits &l                                = options.limits;
     const std::pair<const char *, std::uint64_t> fields[] = {
         {"vortex.module.max_closure_cells", l.moduleMaxClosureCells},
+        {"vortex.module.max_compiler_closure_cells",
+         l.moduleMaxCompilerClosureCells},
         {"vortex.module.max_manifest_bytes", l.moduleMaxManifestBytes},
         {"vortex.module.max_descriptor_records", l.moduleMaxDescriptorRecords},
         {"vortex.module.max_dependencies", l.moduleMaxDependencies},

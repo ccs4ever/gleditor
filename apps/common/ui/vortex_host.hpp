@@ -97,7 +97,7 @@ struct VortexHostConfig {
   /// (`vql.shape.max_rules`, `vql.shape.max_depth`, `vql.path.max_steps`).
   zigzag::vortex::ShapeLimits shapeLimits{};
 
-  /// The module ABI's fourteen limits (`vortex.module.*`, `vortex.abi.*`,
+  /// The module ABI's fifteen limits (`vortex.module.*`, `vortex.abi.*`,
   /// `vortex.call.*`, `vortex.goal.max_iterations`,
   /// `vortex.mesh.max_artifact_nodes`). The host applies the two its stdlib
   /// reads, call cycles and goal iterations, to every context it holds.

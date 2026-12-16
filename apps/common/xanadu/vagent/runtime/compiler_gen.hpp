@@ -690,7 +690,7 @@ private:
   /// With @p hop, @p ref is a handle and `out` is pointed where it points;
   /// otherwise @p ref is read as a value (through a handle if it is one).
   void pointOp(CellRef out, CellRef ref, bool hop = false) {
-    const CellRef op = mkOp(OpcodeKind::Point, "pt");
+    const CellRef op = mkOp(OpcodeKind::Point);
     std::vector<Poke> pk;
     if (hop) {
       linkSlot(op, true, ref);
@@ -710,7 +710,7 @@ private:
   /// is the pipeline of the `Point`, so it costs one cycle.
   void pointAtLink(CellRef out, Opd owner, DimRef dim, bool negward = false) {
     std::vector<Poke> pk;
-    const CellRef lk = mkOp(OpcodeKind::Link, "pl");
+    const CellRef lk = mkOp(OpcodeKind::Link);
     const CellRef p  = transient();
     addSlot(lk, owner, true, &pk);
     addSlot(lk, S(dim), true, &pk);
@@ -751,7 +751,7 @@ private:
     append(op);
     for (const auto &[handle, sc] : after) store(handle, sc);
     if (published)
-      emit(OpcodeKind::IntOfCell, "num", {S(pubTmp_)}, {*published});
+      emit(OpcodeKind::IntOfCell, {}, {S(pubTmp_)}, {*published});
     return op;
   }
 
@@ -794,7 +794,7 @@ private:
     kill();
   }
   void branch(Opd cond, CellRef target) {
-    emit(OpcodeKind::Branch, "br", {cond, S(opref(target))});
+    emit(OpcodeKind::Branch, {}, {cond, S(opref(target))});
   }
   void failNow() {
     emit(OpcodeKind::Fail, "fail", {});
@@ -812,7 +812,7 @@ private:
   /// The result is a fresh register holding the neighbour's ref, or 0.
   CellRef rd(Opd owner, DimRef dim, bool negward = false) {
     const CellRef p  = transient();
-    const CellRef lk = mkOp(OpcodeKind::Link, "rd");
+    const CellRef lk = mkOp(OpcodeKind::Link);
     std::vector<Poke> pk;
     addSlot(lk, owner, true, &pk);
     addSlot(lk, S(dim), true, &pk);
@@ -827,10 +827,10 @@ private:
     const CellRef r    = transient();
     const CellRef none = newLabel();
     const CellRef t    = transient();
-    emit(OpcodeKind::Value, "rd0", {S(r), S(zero_), S(negOne_), S(zero_)});
-    emit(OpcodeKind::Not, "rd?", {S(p)}, {t});
+    emit(OpcodeKind::Value, {}, {S(r), S(zero_), S(negOne_), S(zero_)});
+    emit(OpcodeKind::Not, {}, {S(p)}, {t});
     branch(S(t), none);
-    emit(OpcodeKind::Value, "rd", {S(r), S(zero_), S(negOne_), S(p)});
+    emit(OpcodeKind::Value, {}, {S(r), S(zero_), S(negOne_), S(p)});
     place(none);
     return r;
   }
@@ -957,16 +957,24 @@ private:
     branch(S(t), label);
   }
 
-  /// `out := x renders as a non-empty string`. A typed value would have to be
-  /// both above and below 0 to pass: `Gt` and `Lt` compare a number against
-  /// text by `toDouble`, which reads both bounds as 0. No UTF-8 text starts
-  /// with 0xFF; one that does only takes the slower road in `textEq`.
+  /// `out := x is text`: not a number, a truth value or absent. Each test
+  /// reads the value's own type, so none faults the way ordering a number
+  /// against a string does.
   void isText(Opd x, CellRef out) {
-    const CellRef no = newLabel();
-    emit(OpcodeKind::Gt, "str?", {x, S(cStr(""))}, {out});
-    branchIfZero(out, no);
-    emit(OpcodeKind::Lt, "str?", {x, S(cStr("\xff"))}, {out});
+    const CellRef no = newLabel(), done = newLabel();
+    emit(OpcodeKind::IsNumber, {}, {x}, {out});
+    branch(S(out), no);
+    emit(OpcodeKind::Eq, {}, {x, S(true_)}, {out});
+    branch(S(out), no);
+    emit(OpcodeKind::Eq, {}, {x, S(false_)}, {out});
+    branch(S(out), no);
+    emit(OpcodeKind::IsAbsent, {}, {x}, {out});
+    branch(S(out), no);
+    movC(out, true_);
+    jump(done);
     place(no);
+    movC(out, false_);
+    place(done);
   }
 
   /// `out := a and b hold the same text`, for the text identities generated

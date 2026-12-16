@@ -25,6 +25,7 @@
 
 #include "common/ui/vortex_stdlib_ui.hpp"
 #include "common/xanadu/identity/standard_crypto_engine.hpp"
+#include "common/xanadu/relocation_marks.hpp"
 #include "common/xanadu/session_container.hpp"
 #include "common/xanadu/system_docs.hpp"
 #include "common/xanadu/user_permascroll.hpp"
@@ -153,6 +154,8 @@ VortexHostConfig VortexHostConfig::fromStore(const xanadu::Store &store) {
   auto &abi      = cfg.runtimeLimits;
   namespace keys = xanadu::settings;
   limit(keys::kVortexModuleMaxClosureCells, abi.moduleMaxClosureCells);
+  limit(keys::kVortexModuleMaxCompilerClosureCells,
+        abi.moduleMaxCompilerClosureCells);
   limit(keys::kVortexModuleMaxManifestBytes, abi.moduleMaxManifestBytes);
   limit(keys::kVortexModuleMaxDescriptorRecords,
         abi.moduleMaxDescriptorRecords);

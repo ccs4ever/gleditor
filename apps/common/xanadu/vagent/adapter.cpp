@@ -398,7 +398,7 @@ VagentAdapter::genesis(const mesh::ActorGenesis &genesis,
       // The agent's own declaration table, through the ownModule record
       // the runner filed — the table the turn's bind mint resolves bare
       // names in.
-      if (const auto table = ownDeclarations(arena, core, core.home()))
+      if (const auto table = agentDeclarations(arena, core, self))
         roots.ownModule = *table;
       if (const auto rec =
               varsRecord(arena, core, programRoot, "imageRecord", false))

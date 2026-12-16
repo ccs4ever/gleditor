@@ -993,9 +993,12 @@ executeReconcile(const zigzag::ArenaManifold &fromArena,
             zigzag::vortex::ContractViolationKind::None) {
           if (toContext.vm.backtrack(cursor)) continue;
         }
+        // Any exhausted budget (cycles, scratch bytes, cells) is fuel: the
+        // handler ran out of an allowance, it did not fail a statement.
         failure = result.errorMessage == kVmMaxCycles
                       ? std::string(kFailCycles)
-                      : std::string(kFailStatement);
+                  : result.budgetExhausted() ? std::string(kFailFuel)
+                                             : std::string(kFailStatement);
         break;
       }
       if (!failure) {

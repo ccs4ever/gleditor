@@ -107,7 +107,8 @@ TEST(VAgentPatternMatchTest, GuardedArmsComposeWithCtorPatterns) {
   ASSERT_TRUE(produced(map));
   const auto root = ctx.core.render(map.result);
   ASSERT_TRUE(root.has_value());
-  ASSERT_TRUE(std::holds_alternative<std::int64_t>(*root));
+  // A compound value renders as a typed reference to its root cell.
+  ASSERT_TRUE(std::holds_alternative<zigzag::vortex::CellReference>(*root));
   const CompilerBindings bindings{
       {"m", {map.result, Type{"Map", {Type{"Int", {}}, Type{"Int", {}}}}}}};
 

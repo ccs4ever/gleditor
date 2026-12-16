@@ -97,7 +97,7 @@ eventSymbolNamed(zigzag::ArenaManifold &arena, zigzag::vortex::VortexCore &core,
 [[nodiscard]] std::vector<CellRef>
 eventSymbolsNamed(zigzag::ArenaManifold &arena,
                   zigzag::vortex::VortexCore &core, CellRef programRoot,
-                  std::string_view name) {
+                  CellRef agent, std::string_view name) {
   // Symbols live on each module's declaration table, the agent's own table
   // first: the instance image's, which the published module at the same path
   // only templates.
@@ -106,15 +106,32 @@ eventSymbolsNamed(zigzag::ArenaManifold &arena,
     if (const auto sym = declarationNamed(arena, core, table, name))
       if (std::ranges::find(out, *sym) == out.end()) out.push_back(*sym);
   };
-  const auto own       = ownDeclarations(arena, core, programRoot);
-  const auto ownModule = ownModuleOf(arena, core, programRoot);
+  const auto own       = agent != noCell
+                             ? agentDeclarations(arena, core, agent)
+                             : ownDeclarations(arena, core, programRoot);
+  const auto ownModule = agent != noCell ? agentModuleOf(arena, core, agent)
+                                         : ownModuleOf(arena, core, programRoot);
   if (own) add(*own);
+  // Every other module whose agent shares this context: each directory's
+  // module stamp names its instance table.
+  const auto dirs   = core.findOrMintDimension("d.dirs");
+  const auto agents = core.findOrMintDimension("d.agents");
+  std::vector<std::string> instancePaths;
+  if (ownModule) instancePaths.emplace_back(arena.textOf(*ownModule));
+  for (const CellRef dir : zigzag::rankAfter(arena, core.home(), dirs))
+    if (const auto head = arena.linked(dir, agents, DimVector::POS))
+      if (const auto module = agentModuleOf(arena, core, *head)) {
+        instancePaths.emplace_back(arena.textOf(*module));
+        if (const auto table = declarationTable(arena, core, *module))
+          add(*table);
+      }
   for (const CellRef module :
        zigzag::rankAfter(arena, programRoot, core.dims().stdlib)) {
-    // The published generation of the agent's own module is a template:
-    // its clauses are the instance table's, so it contributes none.
-    if (ownModule && (module == *ownModule ||
-                      arena.textOf(module) == arena.textOf(*ownModule)))
+    // The published generation of a module whose agent runs in this
+    // context is a template: its clauses are the instance table's, so it
+    // contributes none.
+    if ((ownModule && module == *ownModule) ||
+        std::ranges::contains(instancePaths, std::string(arena.textOf(module))))
       continue;
     if (const auto table = declarationTable(arena, core, module);
         table && (!own || *table != *own))
@@ -293,9 +310,10 @@ VagentExecutor::operator()(const ActorExecution &exec, WorkerContext &ctx) {
       agent) {
     if (auto minted = mintMetaBindSet(arena, core, programRoot, *agent)) {
       binds = std::move(*minted);
-      // The agent's own declaration table, through the ownModule record
-      // the runner filed: the table graft/learn resolve bare names in.
-      if (const auto table = ownDeclarations(arena, core, programRoot))
+      // The agent's own declaration table: its directory's module stamp,
+      // else the home ownModule record the runner filed. The table
+      // graft/learn and bare names resolve in.
+      if (const auto table = agentDeclarations(arena, core, *agent))
         binds.ownModule = *table;
     }
   }
@@ -2358,7 +2376,8 @@ VagentExecutor::operator()(const ActorExecution &exec, WorkerContext &ctx) {
   // fields then, and its guard arity-refuses — which reads as a
   // failed `where`, not a turn fault.
   auto dispatchEvent = [&](std::string_view name, CellRef seen) -> bool {
-    const auto eventSyms = eventSymbolsNamed(arena, core, programRoot, name);
+    const auto eventSyms = eventSymbolsNamed(arena, core, programRoot,
+                                               binds.agentCell, name);
     if (eventSyms.empty()) return true;
     eventConsumed = false;
     CellRef payload{noCell};

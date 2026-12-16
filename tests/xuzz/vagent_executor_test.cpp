@@ -32,6 +32,7 @@
 #include "../../apps/common/xanadu/vagent/staged_driver.hpp"
 #include "../../apps/common/xanadu/vagent/step_marks.hpp"
 #include "../../apps/common/xanadu/vagent/term_args.hpp"
+#include "../support/fragment_descriptor.hpp"
 #include "../support/vagent_image.hpp"
 
 namespace {
@@ -46,6 +47,24 @@ using zigzag::vortex::WorkerContext;
 using zigzag::vortex::mesh::ActorExecution;
 using zigzag::vortex::mesh::ActorGrant;
 using zigzag::vortex::mesh::ActorMessage;
+
+/// @p term's argument values in order, read through vql's term layout.
+[[nodiscard]] std::vector<CellRef> termArgValues(zigzag::vortex::VortexCore &core,
+                                                 CellRef term) {
+  std::vector<CellRef> out;
+  for (const auto &arg : xanadu::vagent::termArgs(core, term))
+    out.push_back(arg.value);
+  return out;
+}
+
+/// The cell a value cell names: its typed reference, or, for a slot a host
+/// wrote as a number, that number.
+[[nodiscard]] std::optional<CellRef> namedCell(const zigzag::ArenaManifold &arena,
+                                               CellRef value) {
+  if (const auto ref = arena.handleTarget(value)) return *ref;
+  if (const auto pos = arena.asInt64(value)) return static_cast<CellRef>(*pos);
+  return std::nullopt;
+}
 
 struct ExecutorHarness {
   WorkerContext ctx;
@@ -292,28 +311,30 @@ TEST(VagentExecutorTest, MapMethodCallInSpineBodyIsNotACapabilityCall) {
   auto &arena = h.ctx.arena;
 
   const auto step   = h.ctx.core.dims().step;
+  // Declared symbols ride the declaration table's +d.decl rank; the
+  // handler's clause hangs on the event symbol's +d.clause.
   const auto clause = [&]() -> CellRef {
-    for (const CellRef module :
-         zigzag::rankAfter(arena, h.ctx.core.home(), h.ctx.core.dims().stdlib))
-      for (const CellRef sym :
-           zigzag::rankAfter(arena, module, h.ctx.core.dims().vars))
-        if (arena.textOf(sym) == "Tick")
-          return *zigzag::rankAfter(arena, sym, h.ctx.core.dims().clause)
-                      .begin();
+    for (const CellRef sym : zigzag::rankAfter(
+             arena, image->declarations, declarationDim(h.ctx.core)))
+      if (arena.textOf(sym) == "Tick")
+        for (const CellRef c :
+             zigzag::rankAfter(arena, sym, h.ctx.core.dims().clause))
+          return c;
     return zigzag::noCell;
   }();
   ASSERT_NE(clause, zigzag::noCell);
   const auto spine =
       zigzag::rankAfter(arena, clause, step) | std::ranges::to<std::vector>();
 
-  const auto verbDim = h.ctx.core.findOrMintDimension("d.verb");
-  std::vector<std::string> verbs;
+  // A step's verb is the dimension its host-verb mark rides.
+  const auto marks = StepMarks::resolve(h.ctx.core);
+  std::vector<HostVerb> verbs;
   for (const CellRef member : spine)
-    if (const auto verb = arena.linked(member, verbDim, DimVector::POS))
-      verbs.push_back(arena.textOf(*verb));
-  EXPECT_THAT(verbs, ::testing::Not(::testing::Contains("capcall")));
-  EXPECT_THAT(verbs, ::testing::Not(::testing::Contains("effectcall")));
-  EXPECT_THAT(verbs, ::testing::Contains("believe"));
+    if (const auto verb = marks.verbOf(arena, member)) verbs.push_back(*verb);
+  EXPECT_THAT(verbs, ::testing::Not(::testing::Contains(HostVerb::CapCall)));
+  EXPECT_THAT(verbs,
+              ::testing::Not(::testing::Contains(HostVerb::EffectCall)));
+  EXPECT_THAT(verbs, ::testing::Contains(HostVerb::Believe));
 }
 
 // -- §6.3-amended selection: virtual weight-order, where fuel, tried ----------
@@ -589,15 +610,13 @@ TEST(VagentExecutorTest, SpineLetFlowsIntoEmitField) {
     if (!rec) return {"<no-payload>"};
     const auto ps =
         arena.linked(*rec, h.ctx.core.dims().values, DimVector::POS);
-    if (!ps || !arena.asInt64(*ps)) return {"<no-payload-ref>"};
-    const auto payload = static_cast<CellRef>(*arena.asInt64(*ps));
+    if (!ps || !namedCell(arena, *ps)) return {"<no-payload-ref>"};
+    const auto payload = *namedCell(arena, *ps);
     const auto fields =
-        zigzag::rankAfter(arena, payload, h.ctx.core.dims().step) |
-        std::ranges::to<std::vector>();
+        h.ctx.core.vlog().argumentsOf(payload);
     if (fields.empty()) return {"<no-fields>"};
-    const auto fn =
-        arena.linked(fields[0], h.ctx.core.dims().name, DimVector::POS);
-    if (fn && arena.textOf(*fn) != "v") return {"<wrong-field>"};
+    const auto fn = h.ctx.core.vlog().fieldNameOf(fields[0]);
+    if (fn && *fn != "v") return {"<wrong-field>"};
     // factValue's read order — typed bits before the text channel — so a
     // spine-let cell (Int bits, no text) reports its value like a literal.
     if (const auto n = arena.asInt64(fields[0])) return std::to_string(*n);
@@ -639,11 +658,10 @@ TEST(VagentExecutorTest, SpineLetFlowsIntoComputedEmitField) {
   const auto rec = varsRecord(arena, h.ctx.core, entries[0], "payload", false);
   ASSERT_TRUE(rec);
   const auto ps = arena.linked(*rec, h.ctx.core.dims().values, DimVector::POS);
-  ASSERT_TRUE(ps && arena.asInt64(*ps));
-  const auto payload = static_cast<CellRef>(*arena.asInt64(*ps));
+  ASSERT_TRUE(ps && namedCell(arena, *ps));
+  const auto payload = *namedCell(arena, *ps);
   const auto fields =
-      zigzag::rankAfter(arena, payload, h.ctx.core.dims().step) |
-      std::ranges::to<std::vector>();
+      h.ctx.core.vlog().argumentsOf(payload);
   ASSERT_FALSE(fields.empty());
   EXPECT_EQ(arena.asInt64(fields[0]).value_or(-1), 6);
 }
@@ -671,11 +689,10 @@ TEST(VagentExecutorTest, ComputedEmitFieldsHoistIndependently) {
   const auto rec = varsRecord(arena, h.ctx.core, entries[0], "payload", false);
   ASSERT_TRUE(rec);
   const auto ps = arena.linked(*rec, h.ctx.core.dims().values, DimVector::POS);
-  ASSERT_TRUE(ps && arena.asInt64(*ps));
-  const auto payload = static_cast<CellRef>(*arena.asInt64(*ps));
+  ASSERT_TRUE(ps && namedCell(arena, *ps));
+  const auto payload = *namedCell(arena, *ps);
   const auto fields =
-      zigzag::rankAfter(arena, payload, h.ctx.core.dims().step) |
-      std::ranges::to<std::vector>();
+      h.ctx.core.vlog().argumentsOf(payload);
   ASSERT_EQ(fields.size(), 3u);
   EXPECT_EQ(arena.asInt64(fields[0]).value_or(-1), 6);
   EXPECT_EQ(arena.asInt64(fields[1]).value_or(-1), 10);
@@ -707,11 +724,10 @@ TEST(VagentExecutorTest, GuardedComputedEmitFieldHoists) {
   const auto rec = varsRecord(arena, h.ctx.core, entries[0], "payload", false);
   ASSERT_TRUE(rec);
   const auto ps = arena.linked(*rec, h.ctx.core.dims().values, DimVector::POS);
-  ASSERT_TRUE(ps && arena.asInt64(*ps));
-  const auto payload = static_cast<CellRef>(*arena.asInt64(*ps));
+  ASSERT_TRUE(ps && namedCell(arena, *ps));
+  const auto payload = *namedCell(arena, *ps);
   const auto fields =
-      zigzag::rankAfter(arena, payload, h.ctx.core.dims().step) |
-      std::ranges::to<std::vector>();
+      h.ctx.core.vlog().argumentsOf(payload);
   ASSERT_FALSE(fields.empty());
   EXPECT_EQ(arena.asInt64(fields[0]).value_or(-1), 6);
 }
@@ -1737,6 +1753,8 @@ TEST(VagentExecutorTest, StdMetaEmitNodeEmitsLitIntFragment) {
     const auto val =
         arena.linked(*rec, h.ctx.core.dims().values, DimVector::POS);
     if (!val) return noCell;
+    // A cell value is a typed reference to its cell.
+    if (const auto ref = arena.handleTarget(*val)) return *ref;
     const auto pos = arena.asInt64(*val);
     return pos ? static_cast<CellRef>(*pos) : noCell;
   };
@@ -1943,6 +1961,8 @@ TEST(VagentExecutorTest, StdMetaEmitNodeDispatchesLitKinds) {
     const auto val =
         arena.linked(*rec, h.ctx.core.dims().values, DimVector::POS);
     if (!val) return noCell;
+    // A cell value is a typed reference to its cell.
+    if (const auto ref = arena.handleTarget(*val)) return *ref;
     const auto pos = arena.asInt64(*val);
     return pos ? static_cast<CellRef>(*pos) : noCell;
   };
@@ -2184,6 +2204,8 @@ TEST(VagentExecutorTest, StdMetaEmitNodeEmitsBinaryFragment) {
     const auto val =
         arena.linked(*rec, h.ctx.core.dims().values, DimVector::POS);
     if (!val) return noCell;
+    // A cell value is a typed reference to its cell.
+    if (const auto ref = arena.handleTarget(*val)) return *ref;
     const auto pos = arena.asInt64(*val);
     return pos ? static_cast<CellRef>(*pos) : noCell;
   };
@@ -2307,9 +2329,9 @@ TEST(VagentExecutorTest, StdMetaCellChannelProbe) {
   const auto xval =
       arena.linked(*xrec, h.ctx.core.dims().values, DimVector::POS);
   ASSERT_TRUE(xval);
-  const auto xpos = arena.asInt64(*xval);
+  const auto xpos = namedCell(arena, *xval);
   ASSERT_TRUE(xpos);
-  const CellRef xcell = static_cast<CellRef>(*xpos);
+  const CellRef xcell = *xpos;
   ASSERT_NE(xcell, h.ctx.core.noneCell());
   const auto xrender = h.ctx.core.render(xcell);
   ASSERT_TRUE(xrender.has_value());
@@ -2946,7 +2968,7 @@ TEST(VagentExecutorTest, StdMetaEmitExprRecursiveBinary) {
   ASSERT_TRUE(iholder.has_value());
   ASSERT_TRUE(h.ctx.core
                   .writeValue(*iholder, 0, std::nullopt,
-                              CellValue{static_cast<std::int64_t>(*r1Root)})
+                              CellValue{zigzag::vortex::CellReference{*r1Root}})
                   .has_value());
   const auto reloc = h.ctx.core.findOrMintDimension("d.mesh.relocation");
   if (!h.ctx.arena.linked(*iholder, reloc, DimVector::POS))
@@ -2989,6 +3011,8 @@ TEST(VagentExecutorTest, StdMetaEmitExprRecursiveBinary) {
     const auto val =
         arena.linked(*rec, h.ctx.core.dims().values, DimVector::POS);
     if (!val) return noCell;
+    // A cell value is a typed reference to its cell.
+    if (const auto ref = arena.handleTarget(*val)) return *ref;
     const auto pos = arena.asInt64(*val);
     return pos ? static_cast<CellRef>(*pos) : noCell;
   };
@@ -3077,7 +3101,7 @@ TEST(VagentExecutorTest, StdMetaExprEmitterModuleCompilesRealAst) {
   ASSERT_TRUE(iholder.has_value());
   ASSERT_TRUE(h.ctx.core
                   .writeValue(*iholder, 0, std::nullopt,
-                              CellValue{static_cast<std::int64_t>(*r1Root)})
+                              CellValue{zigzag::vortex::CellReference{*r1Root}})
                   .has_value());
   const auto reloc = h.ctx.core.findOrMintDimension("d.mesh.relocation");
   if (!h.ctx.arena.linked(*iholder, reloc, DimVector::POS))
@@ -3105,6 +3129,8 @@ TEST(VagentExecutorTest, StdMetaExprEmitterModuleCompilesRealAst) {
     const auto val =
         arena.linked(*rec, h.ctx.core.dims().values, DimVector::POS);
     if (!val) return noCell;
+    // A cell value is a typed reference to its cell.
+    if (const auto ref = arena.handleTarget(*val)) return *ref;
     const auto pos = arena.asInt64(*val);
     return pos ? static_cast<CellRef>(*pos) : noCell;
   };
@@ -3187,7 +3213,7 @@ TEST(VagentExecutorTest, StdMetaExprEmitterIfSelectsElseBranch) {
   ASSERT_TRUE(iholder.has_value());
   ASSERT_TRUE(h.ctx.core
                   .writeValue(*iholder, 0, std::nullopt,
-                              CellValue{static_cast<std::int64_t>(*r1Root)})
+                              CellValue{zigzag::vortex::CellReference{*r1Root}})
                   .has_value());
   const auto reloc = h.ctx.core.findOrMintDimension("d.mesh.relocation");
   if (!h.ctx.arena.linked(*iholder, reloc, DimVector::POS))
@@ -3215,6 +3241,8 @@ TEST(VagentExecutorTest, StdMetaExprEmitterIfSelectsElseBranch) {
     const auto val =
         arena.linked(*rec, h.ctx.core.dims().values, DimVector::POS);
     if (!val) return noCell;
+    // A cell value is a typed reference to its cell.
+    if (const auto ref = arena.handleTarget(*val)) return *ref;
     const auto pos = arena.asInt64(*val);
     return pos ? static_cast<CellRef>(*pos) : noCell;
   };
@@ -3271,50 +3299,40 @@ TEST(VagentExecutorTest, StdMetaExprEmitterVariableArityBuiltins) {
       const auto nameCell = h.ctx.arena.linked(node, dims.name, Posward);
       const auto name =
           nameCell ? h.ctx.arena.textOf(*nameCell) : std::string{};
-      // `n` stands in for an Opt's none arm: #OPT_COALESCE reads the
-      // operand's rendered int64 and compares it to noneCell, so the
-      // bound cell must carry that ref as its payload.
-      const std::int64_t noneV =
-          static_cast<std::int64_t>(h.ctx.core.noneCell());
+      // `n` stands in for an Opt's none arm: it binds a reference to
+      // noneCell, which #OPT_IS_SOME and #OPT_COALESCE compare against.
       if (name == "t") {
         // `t` stands in for a term/record cell: the ident binds a
-        // ref-box scalar holding int64(termCell), so `t.x` lowers to
+        // reference to the term cell, so `t.x` lowers to
         // Find(termCell,"x") walking term's +d.step members for the
         // +d.name-matched member's rendered value. Members cover an
         // Int (x=42), a Str (y="hi"), a nested term reached through a
         // ref-box member (sub → a cell whose own +d.step holds
         // name="deep"), and leave "missing" absent so Find's false
         // no-member channel is exercised too.
-        const auto term = h.ctx.arena.makeCell("Term");
-        const auto sub  = h.ctx.arena.makeCell("Sub");
-        const auto memX = h.ctx.arena.makeScalarCell(std::int64_t{42});
-        const auto memY = h.ctx.arena.makeCell("hi");
-        const auto memS =
-            h.ctx.arena.makeScalarCell(static_cast<std::int64_t>(sub));
-        const auto memN = h.ctx.arena.makeCell("deep");
-        zigzag::expectWritten(h.ctx.arena.link(memX, dims.name, Posward,
-                                               h.ctx.arena.makeCell("x")));
-        zigzag::expectWritten(h.ctx.arena.link(memY, dims.name, Posward,
-                                               h.ctx.arena.makeCell("y")));
-        zigzag::expectWritten(h.ctx.arena.link(memS, dims.name, Posward,
-                                               h.ctx.arena.makeCell("sub")));
-        zigzag::expectWritten(h.ctx.arena.link(memN, dims.name, Posward,
-                                               h.ctx.arena.makeCell("name")));
-        for (const auto m : {memX, memY, memS})
-          zigzag::expectWritten(
-              h.ctx.arena.link(zigzag::rankTail(h.ctx.arena, term, dims.step),
-                               dims.step, Posward, m));
-        zigzag::expectWritten(
-            h.ctx.arena.link(zigzag::rankTail(h.ctx.arena, sub, dims.step),
-                             dims.step, Posward, memN));
+        xanadu::vagent::TermBuilder subBuilder{h.ctx.core, "Sub"};
+        subBuilder.field("name", h.ctx.arena.makeCell("deep"));
+        const auto sub = subBuilder.build();
+        xanadu::vagent::TermBuilder termBuilder{h.ctx.core, "Term"};
+        termBuilder.field("x", h.ctx.arena.makeScalarCell(std::int64_t{42}));
+        termBuilder.field("y", h.ctx.arena.makeCell("hi"));
+        termBuilder.field("sub",
+                          zigzag::vortex::makeReferenceCell(
+                              h.ctx.arena, zigzag::vortex::CellReference{sub}));
+        const auto term = termBuilder.build();
         zigzag::expectWritten(h.ctx.arena.link(
             node, dims.grab, Posward,
-            h.ctx.arena.makeScalarCell(static_cast<std::int64_t>(term))));
+            zigzag::vortex::makeReferenceCell(
+                h.ctx.arena, zigzag::vortex::CellReference{term})));
+      } else if (name == "n") {
+        // none is a reference to the canonical none cell.
+        zigzag::expectWritten(h.ctx.arena.link(
+            node, dims.grab, Posward,
+            zigzag::vortex::makeReferenceCell(
+                h.ctx.arena,
+                zigzag::vortex::CellReference{h.ctx.core.noneCell()})));
       } else {
-        const std::int64_t v = name == "x"   ? 5
-                               : name == "y" ? 8
-                               : name == "n" ? noneV
-                                             : 0;
+        const std::int64_t v = name == "x" ? 5 : name == "y" ? 8 : 0;
         zigzag::expectWritten(h.ctx.arena.link(node, dims.grab, Posward,
                                                h.ctx.arena.makeScalarCell(v)));
       }
@@ -3361,7 +3379,7 @@ TEST(VagentExecutorTest, StdMetaExprEmitterVariableArityBuiltins) {
     }
     if (!h.ctx.core
              .writeValue(*iholder, 0, std::nullopt,
-                         CellValue{static_cast<std::int64_t>(*root)})
+                         CellValue{zigzag::vortex::CellReference{*root}})
              .has_value()) {
       ro.error = "writeValue failed";
       return ro;
@@ -3391,6 +3409,8 @@ TEST(VagentExecutorTest, StdMetaExprEmitterVariableArityBuiltins) {
       const auto val =
           arena.linked(*rec, h.ctx.core.dims().values, DimVector::POS);
       if (!val) return noCell;
+      // A cell value is a typed reference to its cell.
+      if (const auto ref = arena.handleTarget(*val)) return *ref;
       const auto pos = arena.asInt64(*val);
       return pos ? static_cast<CellRef>(*pos) : noCell;
     };
@@ -3430,7 +3450,7 @@ TEST(VagentExecutorTest, StdMetaExprEmitterVariableArityBuiltins) {
     EXPECT_EQ(ro.optrace, ops) << src;
     ASSERT_TRUE(ro.result.has_value()) << src;
     const auto *n = std::get_if<std::int64_t>(&*ro.result);
-    ASSERT_NE(n, nullptr) << src << " expected int result";
+    ASSERT_NE(n, nullptr) << src << " expected int result, got variant " << ro.result->index();
     EXPECT_EQ(*n, want) << src;
   };
   const auto expectStr = [&](const char *src, const char *ops,
@@ -3440,11 +3460,11 @@ TEST(VagentExecutorTest, StdMetaExprEmitterVariableArityBuiltins) {
     EXPECT_EQ(ro.optrace, ops) << src;
     ASSERT_TRUE(ro.result.has_value()) << src;
     const auto *s = std::get_if<std::string>(&*ro.result);
-    ASSERT_NE(s, nullptr) << src << " expected string result";
+    ASSERT_NE(s, nullptr) << src << " expected string result, got variant " << ro.result->index();
     EXPECT_EQ(*s, want) << src;
   };
   // A host call that yields a List<Int> — #RANGE_LIST — returns the list
-  // head as an int64 cell ref, so the elements are read back off the
+  // head as a typed cell reference, so the elements are read back off the
   // step-dim rank rather than compared as a scalar.
   const auto expectList = [&](const char *src, const char *ops,
                               const std::vector<std::int64_t> &want) {
@@ -3452,12 +3472,12 @@ TEST(VagentExecutorTest, StdMetaExprEmitterVariableArityBuiltins) {
     ASSERT_TRUE(ro.error.empty()) << src << ": " << ro.error;
     EXPECT_EQ(ro.optrace, ops) << src;
     ASSERT_TRUE(ro.result.has_value()) << src;
-    const auto *head = std::get_if<std::int64_t>(&*ro.result);
+    const auto *head =
+        std::get_if<zigzag::vortex::CellReference>(&*ro.result);
     ASSERT_NE(head, nullptr) << src << " expected list ref result";
     const auto step = h.ctx.core.dims().step;
     std::vector<std::int64_t> got;
-    for (const CellRef cell :
-         zigzag::rank(h.ctx.arena, static_cast<CellRef>(*head), step)) {
+    for (const CellRef cell : zigzag::rank(h.ctx.arena, head->cell, step)) {
       const auto v = h.ctx.core.render(cell);
       ASSERT_TRUE(v.has_value()) << src << " unrenderable list element";
       const auto *iv = std::get_if<std::int64_t>(&*v);
@@ -3472,8 +3492,17 @@ TEST(VagentExecutorTest, StdMetaExprEmitterVariableArityBuiltins) {
     EXPECT_EQ(ro.optrace, ops) << src;
     ASSERT_TRUE(ro.result.has_value()) << src;
     const auto *b = std::get_if<bool>(&*ro.result);
-    ASSERT_NE(b, nullptr) << src << " expected bool result";
+    ASSERT_NE(b, nullptr) << src << " expected bool result, got variant " << ro.result->index();
     EXPECT_EQ(*b, want) << src;
+  };
+  // A read that finds nothing answers absent rather than a false flag.
+  const auto expectAbsent = [&](const char *src, const char *ops) {
+    const auto ro = runOne(src);
+    ASSERT_TRUE(ro.error.empty()) << src << ": " << ro.error;
+    EXPECT_EQ(ro.optrace, ops) << src;
+    ASSERT_TRUE(ro.result.has_value()) << src;
+    EXPECT_TRUE(std::holds_alternative<zigzag::vortex::Absent>(*ro.result))
+        << src << " expected absent, got variant " << ro.result->index();
   };
   const auto expectDouble = [&](const char *src, const char *ops, double want) {
     const auto ro = runOne(src);
@@ -3565,11 +3594,11 @@ TEST(VagentExecutorTest, StdMetaExprEmitterVariableArityBuiltins) {
   // Eager folds the probe like `if` folds its condition. `t` binds a
   // term with x=42/y="hi"/sub members, so the some arm reads real
   // fields; `n` binds noneCell so the none arm flows through ??. A
-  // missing member still reads false, and nested `?.` recurses through
+  // missing member reads absent, and nested `?.` recurses through
   // emit_expr's base walk.
   expectInt("t?.x", "#OPT_IS_SOME;#OPT_UNWRAP;Find;", 42);
   expectStr("t?.y", "#OPT_IS_SOME;#OPT_UNWRAP;Find;", "hi");
-  expectBool("t?.missing", "#OPT_IS_SOME;#OPT_UNWRAP;Find;", false);
+  expectAbsent("t?.missing", "#OPT_IS_SOME;#OPT_UNWRAP;Find;");
   expectStr("t?.sub?.name",
             "#OPT_IS_SOME;#OPT_UNWRAP;Find;#OPT_IS_SOME;#OPT_UNWRAP;Find;",
             "deep");
@@ -3598,7 +3627,7 @@ TEST(VagentExecutorTest, StdMetaExprEmitterVariableArityBuiltins) {
   // `base.name` lowers to Find(subject, name): the subject operand's
   // int names a term cell and the op walks its +d.step rank for the
   // +d.name-matched member, yielding the member's rendered value — a
-  // missing member reads Find's false channel rather than faulting.
+  // missing member reads absent rather than faulting.
   // `t` binds a ref-box to a term carrying x=42, y="hi", and a nested
   // sub-term reached through a ref-box member, so scalar, string,
   // missing, and nested projection are all exercised. The member name
@@ -3607,7 +3636,7 @@ TEST(VagentExecutorTest, StdMetaExprEmitterVariableArityBuiltins) {
   expectInt("t.x", "Find;", 42);
   expectStr("t.y", "Find;", "hi");
   expectStr("t.sub.name", "Find;Find;", "deep");
-  expectBool("t.missing", "Find;", false);
+  expectAbsent("t.missing", "Find;");
 }
 
 TEST(VagentExecutorTest, StdMetaExprEmitterBlockExpressions) {
@@ -3681,7 +3710,7 @@ TEST(VagentExecutorTest, StdMetaExprEmitterBlockExpressions) {
     }
     if (!h.ctx.core
              .writeValue(*iholder, 0, std::nullopt,
-                         CellValue{static_cast<std::int64_t>(*root)})
+                         CellValue{zigzag::vortex::CellReference{*root}})
              .has_value()) {
       ro.error = "writeValue failed";
       return ro;
@@ -3711,6 +3740,8 @@ TEST(VagentExecutorTest, StdMetaExprEmitterBlockExpressions) {
       const auto val =
           arena.linked(*rec, h.ctx.core.dims().values, DimVector::POS);
       if (!val) return noCell;
+      // A cell value is a typed reference to its cell.
+      if (const auto ref = arena.handleTarget(*val)) return *ref;
       const auto pos = arena.asInt64(*val);
       return pos ? static_cast<CellRef>(*pos) : noCell;
     };
@@ -3750,7 +3781,7 @@ TEST(VagentExecutorTest, StdMetaExprEmitterBlockExpressions) {
     EXPECT_EQ(ro.optrace, ops) << src << " dbg=" << ro.dbg;
     ASSERT_TRUE(ro.result.has_value()) << src;
     const auto *n = std::get_if<std::int64_t>(&*ro.result);
-    ASSERT_NE(n, nullptr) << src << " expected int result";
+    ASSERT_NE(n, nullptr) << src << " expected int result, got variant " << ro.result->index();
     EXPECT_EQ(*n, want) << src << " dbg=" << ro.dbg;
   };
 
@@ -3835,7 +3866,7 @@ TEST(VagentExecutorTest, StdMetaExprEmitterParametricFragment) {
   ASSERT_TRUE(iholder.has_value());
   ASSERT_TRUE(h.ctx.core
                   .writeValue(*iholder, 0, std::nullopt,
-                              CellValue{static_cast<std::int64_t>(*root)})
+                              CellValue{zigzag::vortex::CellReference{*root}})
                   .has_value());
   if (!h.ctx.arena.linked(*iholder, reloc, DimVector::POS))
     zigzag::expectWritten(h.ctx.arena.link(*iholder, reloc, DimVector::POS,
@@ -3851,6 +3882,8 @@ TEST(VagentExecutorTest, StdMetaExprEmitterParametricFragment) {
     const auto val =
         arena.linked(*rec, h.ctx.core.dims().values, DimVector::POS);
     if (!val) return noCell;
+    // A cell value is a typed reference to its cell.
+    if (const auto ref = arena.handleTarget(*val)) return *ref;
     const auto pos = arena.asInt64(*val);
     return pos ? static_cast<CellRef>(*pos) : noCell;
   };
@@ -3937,7 +3970,7 @@ TEST(VagentExecutorTest, StdMetaExprEmitterParametricCallIdents) {
   ASSERT_TRUE(iholder.has_value());
   ASSERT_TRUE(h.ctx.core
                   .writeValue(*iholder, 0, std::nullopt,
-                              CellValue{static_cast<std::int64_t>(*root)})
+                              CellValue{zigzag::vortex::CellReference{*root}})
                   .has_value());
   if (!h.ctx.arena.linked(*iholder, reloc, DimVector::POS))
     zigzag::expectWritten(h.ctx.arena.link(*iholder, reloc, DimVector::POS,
@@ -3953,6 +3986,8 @@ TEST(VagentExecutorTest, StdMetaExprEmitterParametricCallIdents) {
     const auto val =
         arena.linked(*rec, h.ctx.core.dims().values, DimVector::POS);
     if (!val) return noCell;
+    // A cell value is a typed reference to its cell.
+    if (const auto ref = arena.handleTarget(*val)) return *ref;
     const auto pos = arena.asInt64(*val);
     return pos ? static_cast<CellRef>(*pos) : noCell;
   };
@@ -4038,7 +4073,7 @@ TEST(VagentExecutorTest, StdMetaExprEmitterParametricBoolResult) {
   ASSERT_TRUE(iholder.has_value());
   ASSERT_TRUE(h.ctx.core
                   .writeValue(*iholder, 0, std::nullopt,
-                              CellValue{static_cast<std::int64_t>(*root)})
+                              CellValue{zigzag::vortex::CellReference{*root}})
                   .has_value());
   if (!h.ctx.arena.linked(*iholder, reloc, DimVector::POS))
     zigzag::expectWritten(h.ctx.arena.link(*iholder, reloc, DimVector::POS,
@@ -4054,6 +4089,8 @@ TEST(VagentExecutorTest, StdMetaExprEmitterParametricBoolResult) {
     const auto val =
         arena.linked(*rec, h.ctx.core.dims().values, DimVector::POS);
     if (!val) return noCell;
+    // A cell value is a typed reference to its cell.
+    if (const auto ref = arena.handleTarget(*val)) return *ref;
     const auto pos = arena.asInt64(*val);
     return pos ? static_cast<CellRef>(*pos) : noCell;
   };
@@ -4142,7 +4179,7 @@ TEST(VagentExecutorTest, StdMetaExprEmitterParametricBlock) {
   ASSERT_TRUE(iholder.has_value());
   ASSERT_TRUE(h.ctx.core
                   .writeValue(*iholder, 0, std::nullopt,
-                              CellValue{static_cast<std::int64_t>(*root)})
+                              CellValue{zigzag::vortex::CellReference{*root}})
                   .has_value());
   if (!h.ctx.arena.linked(*iholder, reloc, DimVector::POS))
     zigzag::expectWritten(h.ctx.arena.link(*iholder, reloc, DimVector::POS,
@@ -4158,6 +4195,8 @@ TEST(VagentExecutorTest, StdMetaExprEmitterParametricBlock) {
     const auto val =
         arena.linked(*rec, h.ctx.core.dims().values, DimVector::POS);
     if (!val) return noCell;
+    // A cell value is a typed reference to its cell.
+    if (const auto ref = arena.handleTarget(*val)) return *ref;
     const auto pos = arena.asInt64(*val);
     return pos ? static_cast<CellRef>(*pos) : noCell;
   };
@@ -4243,6 +4282,8 @@ TEST(VagentExecutorTest, StdMetaExprEmitterParametricIf) {
     const auto val =
         arena.linked(*rec, h.ctx.core.dims().values, DimVector::POS);
     if (!val) return noCell;
+    // A cell value is a typed reference to its cell.
+    if (const auto ref = arena.handleTarget(*val)) return *ref;
     const auto pos = arena.asInt64(*val);
     return pos ? static_cast<CellRef>(*pos) : noCell;
   };
@@ -4269,7 +4310,7 @@ TEST(VagentExecutorTest, StdMetaExprEmitterParametricIf) {
     ASSERT_TRUE(iholder.has_value());
     ASSERT_TRUE(h.ctx.core
                     .writeValue(*iholder, 0, std::nullopt,
-                                CellValue{static_cast<std::int64_t>(*root)})
+                                CellValue{zigzag::vortex::CellReference{*root}})
                     .has_value());
     if (!arena.linked(*iholder, reloc, DimVector::POS))
       zigzag::expectWritten(
@@ -4295,7 +4336,7 @@ TEST(VagentExecutorTest, StdMetaExprEmitterParametricIf) {
         << src << " " << out.detail;
     ASSERT_TRUE(out.result.has_value()) << src;
     const auto *n = std::get_if<std::int64_t>(&*out.result);
-    ASSERT_NE(n, nullptr) << src << " expected int result";
+    ASSERT_NE(n, nullptr) << src << " expected int result, got variant " << out.result->index();
     EXPECT_EQ(*n, want) << src;
   };
 
@@ -4359,39 +4400,30 @@ TEST(VagentExecutorTest, StdMetaExprEmitterParametricSafenav) {
       const auto nameCell = h.ctx.arena.linked(node, dims.name, Posward);
       const auto name =
           nameCell ? h.ctx.arena.textOf(*nameCell) : std::string{};
-      const std::int64_t noneV =
-          static_cast<std::int64_t>(h.ctx.core.noneCell());
       if (name == "t") {
-        const auto term = h.ctx.arena.makeCell("Term");
-        const auto sub  = h.ctx.arena.makeCell("Sub");
-        const auto memX = h.ctx.arena.makeScalarCell(std::int64_t{42});
-        const auto memY = h.ctx.arena.makeCell("hi");
-        const auto memS =
-            h.ctx.arena.makeScalarCell(static_cast<std::int64_t>(sub));
-        const auto memN = h.ctx.arena.makeCell("deep");
-        zigzag::expectWritten(h.ctx.arena.link(memX, dims.name, Posward,
-                                               h.ctx.arena.makeCell("x")));
-        zigzag::expectWritten(h.ctx.arena.link(memY, dims.name, Posward,
-                                               h.ctx.arena.makeCell("y")));
-        zigzag::expectWritten(h.ctx.arena.link(memS, dims.name, Posward,
-                                               h.ctx.arena.makeCell("sub")));
-        zigzag::expectWritten(h.ctx.arena.link(memN, dims.name, Posward,
-                                               h.ctx.arena.makeCell("name")));
-        for (const auto m : {memX, memY, memS})
-          zigzag::expectWritten(
-              h.ctx.arena.link(zigzag::rankTail(h.ctx.arena, term, dims.step),
-                               dims.step, Posward, m));
-        zigzag::expectWritten(
-            h.ctx.arena.link(zigzag::rankTail(h.ctx.arena, sub, dims.step),
-                             dims.step, Posward, memN));
+        xanadu::vagent::TermBuilder subBuilder{h.ctx.core, "Sub"};
+        subBuilder.field("name", h.ctx.arena.makeCell("deep"));
+        const auto sub = subBuilder.build();
+        xanadu::vagent::TermBuilder termBuilder{h.ctx.core, "Term"};
+        termBuilder.field("x", h.ctx.arena.makeScalarCell(std::int64_t{42}));
+        termBuilder.field("y", h.ctx.arena.makeCell("hi"));
+        termBuilder.field("sub",
+                          zigzag::vortex::makeReferenceCell(
+                              h.ctx.arena, zigzag::vortex::CellReference{sub}));
+        const auto term = termBuilder.build();
         zigzag::expectWritten(h.ctx.arena.link(
             node, dims.grab, Posward,
-            h.ctx.arena.makeScalarCell(static_cast<std::int64_t>(term))));
+            zigzag::vortex::makeReferenceCell(
+                h.ctx.arena, zigzag::vortex::CellReference{term})));
+      } else if (name == "n") {
+        // none is a reference to the canonical none cell.
+        zigzag::expectWritten(h.ctx.arena.link(
+            node, dims.grab, Posward,
+            zigzag::vortex::makeReferenceCell(
+                h.ctx.arena,
+                zigzag::vortex::CellReference{h.ctx.core.noneCell()})));
       } else {
-        const std::int64_t v = name == "x"   ? 5
-                               : name == "y" ? 8
-                               : name == "n" ? noneV
-                                             : 0;
+        const std::int64_t v = name == "x" ? 5 : name == "y" ? 8 : 0;
         zigzag::expectWritten(h.ctx.arena.link(node, dims.grab, Posward,
                                                h.ctx.arena.makeScalarCell(v)));
       }
@@ -4416,6 +4448,8 @@ TEST(VagentExecutorTest, StdMetaExprEmitterParametricSafenav) {
     const auto val =
         arena.linked(*rec, h.ctx.core.dims().values, DimVector::POS);
     if (!val) return noCell;
+    // A cell value is a typed reference to its cell.
+    if (const auto ref = arena.handleTarget(*val)) return *ref;
     const auto pos = arena.asInt64(*val);
     return pos ? static_cast<CellRef>(*pos) : noCell;
   };
@@ -4452,7 +4486,7 @@ TEST(VagentExecutorTest, StdMetaExprEmitterParametricSafenav) {
     }
     if (!h.ctx.core
              .writeValue(*iholder, 0, std::nullopt,
-                         CellValue{static_cast<std::int64_t>(*root)})
+                         CellValue{zigzag::vortex::CellReference{*root}})
              .has_value()) {
       ADD_FAILURE() << src << ": in_node write failed";
       return;
@@ -4495,7 +4529,7 @@ TEST(VagentExecutorTest, StdMetaExprEmitterParametricSafenav) {
   };
 
   // Some path on a real term: `t?.x`/`t?.y` Find their members and
-  // `t?.missing` reads Find's false no-member channel — all through the
+  // `t?.missing` reads absent — all through the
   // #OPT_IS_SOME→#OPT_UNWRAP→Find some arm. None path: `n?.x` folds
   // to noneCell through the op-less else arm's Value copy.
   check("t?.x", "#OPT_IS_SOME;#OPT_UNWRAP;Find;", [](const CellValue &v) {
@@ -4509,21 +4543,19 @@ TEST(VagentExecutorTest, StdMetaExprEmitterParametricSafenav) {
     EXPECT_EQ(*s, "hi");
   });
   check("t?.missing", "#OPT_IS_SOME;#OPT_UNWRAP;Find;", [](const CellValue &v) {
-    const auto *b = std::get_if<bool>(&v);
-    ASSERT_NE(b, nullptr) << "expected bool result";
-    EXPECT_FALSE(*b);
+    EXPECT_TRUE(std::holds_alternative<zigzag::vortex::Absent>(v))
+        << "expected absent result";
   });
   check("n?.x", "#OPT_IS_SOME;#OPT_UNWRAP;Find;", [&](const CellValue &v) {
-    const auto *n = std::get_if<std::int64_t>(&v);
-    ASSERT_NE(n, nullptr) << "expected int64 noneCell ref";
-    EXPECT_EQ(*n, static_cast<std::int64_t>(h.ctx.core.noneCell()));
+    const auto *n = std::get_if<zigzag::vortex::CellReference>(&v);
+    ASSERT_NE(n, nullptr) << "expected a noneCell reference";
+    EXPECT_EQ(n->cell, h.ctx.core.noneCell());
   });
   // A scalar some base Finds nothing: `x?.f` unwraps 5 then Find(5,"f")
-  // hits the unbound-subject false channel.
+  // reads absent.
   check("x?.f", "#OPT_IS_SOME;#OPT_UNWRAP;Find;", [](const CellValue &v) {
-    const auto *b = std::get_if<bool>(&v);
-    ASSERT_NE(b, nullptr) << "expected bool result";
-    EXPECT_FALSE(*b);
+    EXPECT_TRUE(std::holds_alternative<zigzag::vortex::Absent>(v))
+        << "expected absent result";
   });
 
   EXPECT_EQ(arena.outstandingMarks(), 0u);
@@ -4584,6 +4616,8 @@ TEST(VagentExecutorTest, StdMetaExprEmitterParametricUnwrapSoft) {
     const auto val =
         arena.linked(*rec, h.ctx.core.dims().values, DimVector::POS);
     if (!val) return noCell;
+    // A cell value is a typed reference to its cell.
+    if (const auto ref = arena.handleTarget(*val)) return *ref;
     const auto pos = arena.asInt64(*val);
     return pos ? static_cast<CellRef>(*pos) : noCell;
   };
@@ -4618,7 +4652,7 @@ TEST(VagentExecutorTest, StdMetaExprEmitterParametricUnwrapSoft) {
     }
     if (!h.ctx.core
              .writeValue(*iholder, 0, std::nullopt,
-                         CellValue{static_cast<std::int64_t>(*root)})
+                         CellValue{zigzag::vortex::CellReference{*root}})
              .has_value()) {
       ADD_FAILURE() << src << ": in_node write failed";
       return {};
@@ -4664,7 +4698,7 @@ TEST(VagentExecutorTest, StdMetaExprEmitterParametricUnwrapSoft) {
         << src << " " << out.detail;
     ASSERT_TRUE(out.result.has_value()) << src;
     const auto *v = std::get_if<std::int64_t>(&*out.result);
-    ASSERT_NE(v, nullptr) << src << " expected int result";
+    ASSERT_NE(v, nullptr) << src << " expected int result, got variant " << out.result->index();
     EXPECT_EQ(*v, 5) << src;
   }
   // None path: `n?` and the `none` literal both fold isSome to false, so
@@ -4734,6 +4768,8 @@ TEST(VagentExecutorTest, StdMetaExprEmitterParametricAlternation) {
     const auto val =
         arena.linked(*rec, h.ctx.core.dims().values, DimVector::POS);
     if (!val) return noCell;
+    // A cell value is a typed reference to its cell.
+    if (const auto ref = arena.handleTarget(*val)) return *ref;
     const auto pos = arena.asInt64(*val);
     return pos ? static_cast<CellRef>(*pos) : noCell;
   };
@@ -4767,7 +4803,7 @@ TEST(VagentExecutorTest, StdMetaExprEmitterParametricAlternation) {
     }
     if (!h.ctx.core
              .writeValue(*iholder, 0, std::nullopt,
-                         CellValue{static_cast<std::int64_t>(*root)})
+                         CellValue{zigzag::vortex::CellReference{*root}})
              .has_value()) {
       ADD_FAILURE() << src << ": in_node write failed";
       return {};
@@ -4888,6 +4924,8 @@ TEST(VagentExecutorTest, StdMetaExprEmitterParametricNested) {
     const auto val =
         arena.linked(*rec, h.ctx.core.dims().values, DimVector::POS);
     if (!val) return noCell;
+    // A cell value is a typed reference to its cell.
+    if (const auto ref = arena.handleTarget(*val)) return *ref;
     const auto pos = arena.asInt64(*val);
     return pos ? static_cast<CellRef>(*pos) : noCell;
   };
@@ -4921,7 +4959,7 @@ TEST(VagentExecutorTest, StdMetaExprEmitterParametricNested) {
     }
     if (!h.ctx.core
              .writeValue(*iholder, 0, std::nullopt,
-                         CellValue{static_cast<std::int64_t>(*root)})
+                         CellValue{zigzag::vortex::CellReference{*root}})
              .has_value()) {
       ADD_FAILURE() << src << ": in_node write failed";
       return {};
@@ -5043,6 +5081,8 @@ TEST(VagentExecutorTest, StdMetaExprEmitterParametricAlternationBacktrack) {
     const auto val =
         arena.linked(*rec, h.ctx.core.dims().values, DimVector::POS);
     if (!val) return noCell;
+    // A cell value is a typed reference to its cell.
+    if (const auto ref = arena.handleTarget(*val)) return *ref;
     const auto pos = arena.asInt64(*val);
     return pos ? static_cast<CellRef>(*pos) : noCell;
   };
@@ -5076,7 +5116,7 @@ TEST(VagentExecutorTest, StdMetaExprEmitterParametricAlternationBacktrack) {
     }
     if (!h.ctx.core
              .writeValue(*iholder, 0, std::nullopt,
-                         CellValue{static_cast<std::int64_t>(*root)})
+                         CellValue{zigzag::vortex::CellReference{*root}})
              .has_value()) {
       ADD_FAILURE() << src << ": in_node write failed";
       return {};
@@ -5185,6 +5225,8 @@ TEST(VagentExecutorTest, StdMetaExprEmitterParametricConjunction) {
     const auto val =
         arena.linked(*rec, h.ctx.core.dims().values, DimVector::POS);
     if (!val) return noCell;
+    // A cell value is a typed reference to its cell.
+    if (const auto ref = arena.handleTarget(*val)) return *ref;
     const auto pos = arena.asInt64(*val);
     return pos ? static_cast<CellRef>(*pos) : noCell;
   };
@@ -5218,7 +5260,7 @@ TEST(VagentExecutorTest, StdMetaExprEmitterParametricConjunction) {
     }
     if (!h.ctx.core
              .writeValue(*iholder, 0, std::nullopt,
-                         CellValue{static_cast<std::int64_t>(*root)})
+                         CellValue{zigzag::vortex::CellReference{*root}})
              .has_value()) {
       ADD_FAILURE() << src << ": in_node write failed";
       return {};
@@ -5334,6 +5376,8 @@ TEST(VagentExecutorTest, StdMetaExprEmitterParametricComparisons) {
     const auto val =
         arena.linked(*rec, h.ctx.core.dims().values, DimVector::POS);
     if (!val) return noCell;
+    // A cell value is a typed reference to its cell.
+    if (const auto ref = arena.handleTarget(*val)) return *ref;
     const auto pos = arena.asInt64(*val);
     return pos ? static_cast<CellRef>(*pos) : noCell;
   };
@@ -5366,7 +5410,7 @@ TEST(VagentExecutorTest, StdMetaExprEmitterParametricComparisons) {
     }
     if (!h.ctx.core
              .writeValue(*iholder, 0, std::nullopt,
-                         CellValue{static_cast<std::int64_t>(*root)})
+                         CellValue{zigzag::vortex::CellReference{*root}})
              .has_value()) {
       ADD_FAILURE() << src << ": in_node write failed";
       return {};
@@ -5506,6 +5550,8 @@ TEST(VagentExecutorTest, StdMetaExprEmitterParametricNotCmp) {
     const auto val =
         arena.linked(*rec, h.ctx.core.dims().values, DimVector::POS);
     if (!val) return noCell;
+    // A cell value is a typed reference to its cell.
+    if (const auto ref = arena.handleTarget(*val)) return *ref;
     const auto pos = arena.asInt64(*val);
     return pos ? static_cast<CellRef>(*pos) : noCell;
   };
@@ -5538,7 +5584,7 @@ TEST(VagentExecutorTest, StdMetaExprEmitterParametricNotCmp) {
     }
     if (!h.ctx.core
              .writeValue(*iholder, 0, std::nullopt,
-                         CellValue{static_cast<std::int64_t>(*root)})
+                         CellValue{zigzag::vortex::CellReference{*root}})
              .has_value()) {
       ADD_FAILURE() << src << ": in_node write failed";
       return {};
@@ -5681,6 +5727,8 @@ TEST(VagentExecutorTest, StdMetaExprEmitterParametricNestedComparisons) {
     const auto val =
         arena.linked(*rec, h.ctx.core.dims().values, DimVector::POS);
     if (!val) return noCell;
+    // A cell value is a typed reference to its cell.
+    if (const auto ref = arena.handleTarget(*val)) return *ref;
     const auto pos = arena.asInt64(*val);
     return pos ? static_cast<CellRef>(*pos) : noCell;
   };
@@ -5697,7 +5745,7 @@ TEST(VagentExecutorTest, StdMetaExprEmitterParametricNestedComparisons) {
     ASSERT_TRUE(iholder.has_value());
     ASSERT_TRUE(h.ctx.core
                     .writeValue(*iholder, 0, std::nullopt,
-                                CellValue{static_cast<std::int64_t>(*root)})
+                                CellValue{zigzag::vortex::CellReference{*root}})
                     .has_value());
     if (!arena.linked(*iholder, reloc, DimVector::POS))
       zigzag::expectWritten(
@@ -5800,6 +5848,8 @@ TEST(VagentExecutorTest, StdMetaExprEmitterParametricScan) {
     const auto val =
         arena.linked(*rec, h.ctx.core.dims().values, DimVector::POS);
     if (!val) return noCell;
+    // A cell value is a typed reference to its cell.
+    if (const auto ref = arena.handleTarget(*val)) return *ref;
     const auto pos = arena.asInt64(*val);
     return pos ? static_cast<CellRef>(*pos) : noCell;
   };
@@ -5832,7 +5882,7 @@ TEST(VagentExecutorTest, StdMetaExprEmitterParametricScan) {
     }
     if (!h.ctx.core
              .writeValue(*iholder, 0, std::nullopt,
-                         CellValue{static_cast<std::int64_t>(*root)})
+                         CellValue{zigzag::vortex::CellReference{*root}})
              .has_value()) {
       ADD_FAILURE() << src << ": in_node write failed";
       return {};
@@ -5973,22 +6023,19 @@ TEST(VagentExecutorTest, StdMetaExprEmitterTypeDirectedIndexAndBoolGate) {
   const auto hasNamedOp = [&](CellRef head, std::string_view label) {
     for (const CellRef m :
          stepChain(arena, head, binds->dims.recipe, dims.step)) {
-      const auto pos = arena.asInt64(m);
-      if (!pos || *pos == 1 || *pos == -1) continue;
-      const CellRef op = static_cast<CellRef>(*pos);
-      if (!arena.contains(op)) continue;
-      if (arena.textOf(op) == label) return true;
+      // A member naming a cell is a reference cell.
+      const auto target = arena.handleTarget(m);
+      if (!target || !arena.contains(*target)) continue;
+      if (arena.textOf(*target) == label) return true;
     }
     return false;
   };
   const auto hasOpcode = [&](CellRef head, OpcodeKind kind) {
     for (const CellRef m :
          stepChain(arena, head, binds->dims.recipe, dims.step)) {
-      const auto pos = arena.asInt64(m);
-      if (!pos || *pos == 1 || *pos == -1) continue;
-      const CellRef op = static_cast<CellRef>(*pos);
-      if (!arena.contains(op)) continue;
-      if (const auto k = arena.asInt64(op);
+      const auto target = arena.handleTarget(m);
+      if (!target || !arena.contains(*target)) continue;
+      if (const auto k = arena.asInt64(*target);
           k && *k == static_cast<std::int64_t>(kind)) {
         return true;
       }
@@ -5998,7 +6045,8 @@ TEST(VagentExecutorTest, StdMetaExprEmitterTypeDirectedIndexAndBoolGate) {
   const auto descResultType = [&](CellRef head) -> std::string {
     const auto desc = arena.linked(head, dims.values, Posward);
     if (!desc) return {};
-    const auto rec = varsRecord(arena, core, *desc, "result", false);
+    const auto rec =
+        xanadu::vagent::test::descriptorRecord(core, *desc, "result");
     if (!rec) return {};
     const auto rtCell = arena.linked(*rec, dims.name, Posward);
     return rtCell ? std::string(arena.textOf(*rtCell)) : std::string{};
@@ -6006,10 +6054,13 @@ TEST(VagentExecutorTest, StdMetaExprEmitterTypeDirectedIndexAndBoolGate) {
   const auto descInt = [&](CellRef head, std::string_view key) -> std::int64_t {
     const auto desc = arena.linked(head, dims.values, Posward);
     if (!desc) return -1;
-    const auto rec = varsRecord(arena, core, *desc, key, false);
+    const auto rec = xanadu::vagent::test::descriptorRecord(core, *desc, key);
     if (!rec) return -1;
     const auto val = arena.linked(*rec, dims.values, Posward);
-    return val ? arena.asInt64(*val).value_or(-1) : -1;
+    if (!val) return -1;
+    // pure and closed are flags; arity is a count.
+    if (const auto flag = arena.asBool(*val)) return *flag ? 1 : 0;
+    return arena.asInt64(*val).value_or(-1);
   };
 
   // 1. Type-directed `index`: Str -> StrSlice, List<Int> -> #RANK_AT /
@@ -6089,8 +6140,11 @@ TEST(VagentExecutorTest, StdMetaExprEmitterTypeDirectedIndexAndBoolGate) {
     auto out = meta.runFragment(*em.head, {});
     EXPECT_TRUE(out.produced);
     ASSERT_TRUE(out.result.has_value());
-    const auto listHead =
-        static_cast<CellRef>(std::get<std::int64_t>(*out.result));
+    // A List value is a reference to its rank head.
+    const auto *const listRef =
+        std::get_if<zigzag::vortex::CellReference>(&*out.result);
+    ASSERT_NE(listRef, nullptr) << "got variant " << out.result->index();
+    const auto listHead = listRef->cell;
     const auto elems = zigzag::rank(arena, listHead, dims.step) |
                        std::ranges::to<std::vector>();
     ASSERT_EQ(elems.size(), 2u);
@@ -6192,6 +6246,11 @@ TEST(VagentExecutorTest, StdMetaExprEmitterStage5AggregatesControlAndMeta) {
   auto &core       = ctx.core;
   auto &vm         = ctx.vm;
   const auto &dims = core.dims();
+  const auto intOf = [](const auto &v) -> std::int64_t {
+    if (const auto *p = std::get_if<std::int64_t>(&v)) return *p;
+    ADD_FAILURE() << "expected Int, got variant " << v.index();
+    return -999;
+  };
 
   const CellRef progRoot  = core.home();
   const CellRef agentCell = arena.makeCell();
@@ -6223,7 +6282,7 @@ TEST(VagentExecutorTest, StdMetaExprEmitterStage5AggregatesControlAndMeta) {
 
     auto out = meta.runFragment(subHead, {std::int64_t{3}, std::int64_t{4}});
     EXPECT_TRUE(out.produced);
-    EXPECT_EQ(std::get<std::int64_t>(*out.result), 34);
+    EXPECT_EQ(intOf(*out.result), 34);
   }
   {
     const CellRef pH = makeParam("h", "Cell");
@@ -6235,10 +6294,12 @@ TEST(VagentExecutorTest, StdMetaExprEmitterStage5AggregatesControlAndMeta) {
     ASSERT_TRUE(em.ok) << em.error;
     std::ignore = meta.drainPendingRegisters();
 
-    auto out = meta.runFragment(*em.head, {static_cast<std::int64_t>(subHead)});
-    EXPECT_TRUE(out.produced);
+    // h is Cell-typed: the argument is a reference to the sub head.
+    auto out = meta.runFragment(*em.head,
+                                {zigzag::vortex::CellReference{subHead}});
+    EXPECT_TRUE(out.produced) << out.detail;
     ASSERT_TRUE(out.result.has_value());
-    EXPECT_EQ(std::get<std::int64_t>(*out.result), 34);
+    EXPECT_EQ(intOf(*out.result), 34);
   }
 
   // 2. `while` loop + `let` + `assign`.
@@ -6258,7 +6319,7 @@ TEST(VagentExecutorTest, StdMetaExprEmitterStage5AggregatesControlAndMeta) {
     auto out = meta.runFragment(*em.head, {std::int64_t{5}});
     EXPECT_TRUE(out.produced);
     ASSERT_TRUE(out.result.has_value());
-    EXPECT_EQ(std::get<std::int64_t>(*out.result), 15);
+    EXPECT_EQ(intOf(*out.result), 15);
   }
 
   // 3. Aggregates: tuple, map + map assign, record + match.
@@ -6283,7 +6344,7 @@ TEST(VagentExecutorTest, StdMetaExprEmitterStage5AggregatesControlAndMeta) {
     EXPECT_TRUE(out.produced);
     ASSERT_TRUE(out.result.has_value());
     // 99 + 20 + 12 + 7 = 138
-    EXPECT_EQ(std::get<std::int64_t>(*out.result), 138);
+    EXPECT_EQ(intOf(*out.result), 138);
   }
 
   // 4. `match` with literal, `where` guard, `Some`/`none`, and list spread.
@@ -6300,13 +6361,13 @@ TEST(VagentExecutorTest, StdMetaExprEmitterStage5AggregatesControlAndMeta) {
     ASSERT_TRUE(em.ok) << em.error;
     std::ignore = meta.drainPendingRegisters();
 
-    EXPECT_EQ(std::get<std::int64_t>(
+    EXPECT_EQ(intOf(
                   *meta.runFragment(*em.head, {std::int64_t{1}}).result),
               100);
-    EXPECT_EQ(std::get<std::int64_t>(
+    EXPECT_EQ(intOf(
                   *meta.runFragment(*em.head, {std::int64_t{7}}).result),
               14);
-    EXPECT_EQ(std::get<std::int64_t>(
+    EXPECT_EQ(intOf(
                   *meta.runFragment(*em.head, {std::int64_t{3}}).result),
               0);
   }
@@ -6329,7 +6390,7 @@ TEST(VagentExecutorTest, StdMetaExprEmitterStage5AggregatesControlAndMeta) {
     EXPECT_TRUE(out.produced);
     ASSERT_TRUE(out.result.has_value());
     // (10 + 20) + (41 + 1) + (-1) = 71
-    EXPECT_EQ(std::get<std::int64_t>(*out.result), 71);
+    EXPECT_EQ(intOf(*out.result), 71);
   }
 
   // 5. `cells` literal path anchored at home (`List<Cell>` indexed at 1).
@@ -6345,7 +6406,9 @@ TEST(VagentExecutorTest, StdMetaExprEmitterStage5AggregatesControlAndMeta) {
     auto out = meta.runFragment(*em.head, {});
     EXPECT_TRUE(out.produced);
     ASSERT_TRUE(out.result.has_value());
-    const auto got = static_cast<CellRef>(std::get<std::int64_t>(*out.result));
+    const auto *gotRef = std::get_if<zigzag::vortex::CellReference>(&*out.result);
+    ASSERT_NE(gotRef, nullptr) << "got variant " << out.result->index();
+    const CellRef got = gotRef->cell;
     EXPECT_NE(got, noCell);
     EXPECT_EQ(got, *arena.linked(core.home(), dims.stdlib, Posward));
   }
@@ -7179,14 +7242,13 @@ TEST(VagentExecutorTest, MemberDefValuePositionMarshalsArgs) {
   EXPECT_EQ(h.varInt(image->agentCell, "doubled"), 42);
 }
 
-TEST(VagentExecutorTest, MemberDefValuePositionBindsRefTailWithRelocationMark) {
+TEST(VagentExecutorTest, MemberDefValuePositionBindsRefTailAsReference) {
   ExecutorHarness h;
   VagentExecutor exec;
   // A spine `def` returning a ref-carrying type (Cell) bound via
-  // value-position must run storeVarRef: the int64 tail is a cell
-  // position, and the scalar storeVar path would drop its relocation
-  // mark, dead-reading the field on the next arena fold. The tail's
-  // producing head carries the declared result type refTypedResult reads.
+  // value-position stores the tail as a typed reference, so the field
+  // survives the next arena fold. The tail's producing head carries the
+  // declared result type refTypedResult reads.
   const auto image = h.lower("module demo\n"
                              "import std:meta\n"
                              "import std:zigzag as zz\n"
@@ -7241,14 +7303,13 @@ TEST(VagentExecutorTest, MemberDefValuePositionBindsRefTailWithRelocationMark) {
   const auto outHolder = slotOf("out");
   ASSERT_NE(srcHolder, zigzag::noCell);
   ASSERT_NE(outHolder, zigzag::noCell);
-  const auto relocDim = xanadu::findDimensionByName(
-      arena, xanadu::cellRelocationDimension, &core);
-  ASSERT_TRUE(relocDim);
-  EXPECT_TRUE(arena.linked(outHolder, *relocDim, DimVector::POS).has_value())
-      << "the ref-typed value-position bind dropped its relocation mark";
-  EXPECT_EQ(
-      xanadu::relocationTarget(arena, outHolder).value_or(zigzag::noCell),
-      xanadu::relocationTarget(arena, srcHolder).value_or(zigzag::noCell));
+  // A holder naming a cell is a typed reference cell, which promote
+  // relocates by what it names, so no relocation mark rides beside it.
+  const auto outTarget = arena.handleTarget(outHolder);
+  ASSERT_TRUE(outTarget)
+      << "the ref-typed value-position bind stored no cell reference";
+  EXPECT_EQ(outTarget, arena.handleTarget(srcHolder));
+  EXPECT_NE(*outTarget, image->agentCell);
 }
 
 TEST(VagentExecutorTest, MemberAnswerHostVerbBodyRefusesNotSpines) {
@@ -7803,10 +7864,9 @@ TEST(VagentExecutorTest, TellComputedTermArgHoists) {
   const auto rec = varsRecord(arena, h.ctx.core, entries[0], "payload", false);
   ASSERT_TRUE(rec);
   const auto ps = arena.linked(*rec, h.ctx.core.dims().values, DimVector::POS);
-  ASSERT_TRUE(ps && arena.asInt64(*ps));
-  const auto payload = static_cast<CellRef>(*arena.asInt64(*ps));
-  const auto args = zigzag::rankAfter(arena, payload, h.ctx.core.dims().step) |
-                    std::ranges::to<std::vector>();
+  ASSERT_TRUE(ps && namedCell(arena, *ps));
+  const auto payload = *namedCell(arena, *ps);
+  const auto args = h.ctx.core.vlog().argumentsOf(payload);
   ASSERT_EQ(args.size(), 2u);
   EXPECT_EQ(arena.textOf(args[0]), "left");
   EXPECT_EQ(arena.asInt64(args[1]).value_or(-1), 6);
@@ -7856,11 +7916,10 @@ TEST(VagentExecutorTest, BelieveComputedTermArgHoists) {
   MetaRuntime meta(h.ctx.core, h.ctx.vm, *binds);
   const auto facts = meta.beliefsOf("reading");
   ASSERT_EQ(facts.size(), 1u);
-  const auto grab =
+  const auto term =
       arena.linked(facts[0], h.ctx.core.dims().grab, DimVector::POS);
-  ASSERT_TRUE(grab.has_value());
-  const auto args = zigzag::rankAfter(arena, *grab, h.ctx.core.dims().step) |
-                    std::ranges::to<std::vector>();
+  ASSERT_TRUE(term.has_value());
+  const auto args = termArgValues(h.ctx.core, *term);
   ASSERT_EQ(args.size(), 2u);
   EXPECT_EQ(arena.textOf(args[0]), "left");
   EXPECT_EQ(arena.asInt64(args[1]).value_or(-1), 6);
@@ -7888,18 +7947,17 @@ TEST(VagentExecutorTest, BelieveNestedComputedTermArgHoists) {
   MetaRuntime meta(h.ctx.core, h.ctx.vm, *binds);
   const auto facts = meta.beliefsOf("seen");
   ASSERT_EQ(facts.size(), 1u);
-  const auto grab =
+  const auto term =
       arena.linked(facts[0], h.ctx.core.dims().grab, DimVector::POS);
-  ASSERT_TRUE(grab.has_value());
-  const auto args = zigzag::rankAfter(arena, *grab, h.ctx.core.dims().step) |
-                    std::ranges::to<std::vector>();
-  // +d.step is one dimension, so the nested Point record can't keep its
-  // own arg rank — its head cell and field values splice into seen's
-  // rank as apparent siblings: [Point, x=6]. The head carries the
-  // +d.marshal "record" marker; the value is the computed 6.
-  ASSERT_EQ(args.size(), 2u);
+  ASSERT_TRUE(term.has_value());
+  const auto args = termArgValues(h.ctx.core, *term);
+  // vql's terms keep each argument on its own position, so the nested
+  // Point record is one argument with its own x field: the computed 6.
+  ASSERT_EQ(args.size(), 1u);
   EXPECT_EQ(arena.textOf(args[0]), "Point");
-  EXPECT_EQ(arena.asInt64(args[1]).value_or(-1), 6);
+  const auto x = xanadu::vagent::termField(h.ctx.core, args[0], "x");
+  ASSERT_TRUE(x.has_value());
+  EXPECT_EQ(arena.asInt64(*x).value_or(-1), 6);
 }
 
 TEST(VagentExecutorTest, ReviseComputedTermArgHoists) {
@@ -7924,11 +7982,10 @@ TEST(VagentExecutorTest, ReviseComputedTermArgHoists) {
   MetaRuntime meta(h.ctx.core, h.ctx.vm, *binds);
   const auto facts = meta.beliefsOf("seen");
   ASSERT_EQ(facts.size(), 1u);
-  const auto grab =
+  const auto term =
       arena.linked(facts[0], h.ctx.core.dims().grab, DimVector::POS);
-  ASSERT_TRUE(grab.has_value());
-  const auto args = zigzag::rankAfter(arena, *grab, h.ctx.core.dims().step) |
-                    std::ranges::to<std::vector>();
+  ASSERT_TRUE(term.has_value());
+  const auto args = termArgValues(h.ctx.core, *term);
   ASSERT_EQ(args.size(), 1u);
   EXPECT_EQ(arena.asInt64(args[0]).value_or(-1), 6);
 }
@@ -7961,14 +8018,12 @@ TEST(VagentExecutorTest, ComputedFactUnifiesAndEqualsLiteralPattern) {
   ASSERT_TRUE(factHead.has_value());
 
   // A ground level(N) pattern — the shape marshalPattern gives a
-  // literal arg (text cell; the fact side's scalar kind drives the
-  // value fallback either way).
+  // literal arg: the text and the typed Int bits together.
   const auto pattern = [&](std::string_view v) {
-    const auto head = arena.makeCell("level");
-    zigzag::expectWritten(
-        arena.link(zigzag::rankTail(arena, head, h.ctx.core.dims().step),
-                   h.ctx.core.dims().step, DimVector::POS, arena.makeCell(v)));
-    return head;
+    xanadu::vagent::TermBuilder builder{h.ctx.core, "level"};
+    builder.arg(xanadu::vagent::valueCell(
+        arena, CellValue{static_cast<std::int64_t>(std::stoll(std::string{v}))}));
+    return builder.build();
   };
   MetaRuntime::CaptureEnv env;
   EXPECT_TRUE(meta.matchInto(pattern("6"), *factHead, env));
@@ -8353,14 +8408,12 @@ TEST(VagentExecutorTest, BeliefAwaitComputedTermArgHoists) {
   ASSERT_EQ(parked.size(), 1u);
 
   const auto tell = [&](std::string_view qty) {
-    const auto term = arena.makeCell("price");
-    zigzag::expectWritten(arena.link(
-        zigzag::rankTail(arena, term, h.ctx.core.dims().step),
-        h.ctx.core.dims().step, DimVector::POS, arena.makeCell("oil")));
-    zigzag::expectWritten(
-        arena.link(zigzag::rankTail(arena, term, h.ctx.core.dims().step),
-                   h.ctx.core.dims().step, DimVector::POS,
-                   arena.makeCell(std::string{qty})));
+    xanadu::vagent::TermBuilder builder{h.ctx.core, "price"};
+    builder.arg(arena.makeCell("oil"));
+    builder.arg(xanadu::vagent::valueCell(
+        arena,
+        CellValue{static_cast<std::int64_t>(std::stoll(std::string{qty}))}));
+    const auto term = builder.build();
     exec.deliver(arena, h.ctx.core,
                  Delivery{.agent       = image->agentCell,
                           .kind        = "tell",
@@ -9670,9 +9723,7 @@ TEST(VagentExecutorTest, AskComputedTermArgHoists) {
   EXPECT_EQ(outbox[0].kind, "ask");
   EXPECT_EQ(outbox[0].payload, "stock");
   ASSERT_NE(outbox[0].payloadCell, zigzag::noCell);
-  const auto args =
-      zigzag::rankAfter(arena, outbox[0].payloadCell, h.ctx.core.dims().step) |
-      std::ranges::to<std::vector>();
+  const auto args = termArgValues(h.ctx.core, outbox[0].payloadCell);
   ASSERT_EQ(args.size(), 1u);
   EXPECT_EQ(arena.asInt64(args[0]).value_or(-1), 6);
 }
@@ -11530,7 +11581,7 @@ TEST(VagentExecutorTest, P13MakeCellAndHeadOfExecuteInTurn) {
   const auto res = h.ctx.vm.run(cursor);
   EXPECT_TRUE(res.success);
   const auto mintedCell =
-      static_cast<CellRef>(arena.asInt64(compiledCell->result).value_or(0));
+      namedCell(arena, compiledCell->result).value_or(zigzag::noCell);
   EXPECT_NE(mintedCell, zigzag::noCell);
   EXPECT_EQ(arena.asInt64(mintedCell).value_or(-1), 42);
 
@@ -11684,6 +11735,8 @@ TEST(VagentExecutorTest, StdMetaOpAuthoringVerbsLowerFromVagentSource) {
     const auto val =
         arena.linked(*rec, h.ctx.core.dims().values, DimVector::POS);
     if (!val) return noCell;
+    // A cell value is a typed reference to its cell.
+    if (const auto ref = arena.handleTarget(*val)) return *ref;
     const auto pos = arena.asInt64(*val);
     return pos ? static_cast<CellRef>(*pos) : noCell;
   };
@@ -11833,6 +11886,8 @@ TEST(VagentExecutorTest, StdMetaEmitConstFragmentFromVagent) {
     const auto val =
         arena.linked(*rec, h.ctx.core.dims().values, DimVector::POS);
     if (!val) return noCell;
+    // A cell value is a typed reference to its cell.
+    if (const auto ref = arena.handleTarget(*val)) return *ref;
     const auto pos = arena.asInt64(*val);
     return pos ? static_cast<CellRef>(*pos) : noCell;
   };
@@ -11980,6 +12035,8 @@ TEST(VagentExecutorTest, StdMetaEmitBinaryFragmentFromVagent) {
     const auto val =
         arena.linked(*rec, h.ctx.core.dims().values, DimVector::POS);
     if (!val) return noCell;
+    // A cell value is a typed reference to its cell.
+    if (const auto ref = arena.handleTarget(*val)) return *ref;
     const auto pos = arena.asInt64(*val);
     return pos ? static_cast<CellRef>(*pos) : noCell;
   };
@@ -12147,6 +12204,8 @@ TEST(VagentExecutorTest, StdMetaEmitParamFragmentFromVagent) {
     const auto val =
         arena.linked(*rec, h.ctx.core.dims().values, DimVector::POS);
     if (!val) return noCell;
+    // A cell value is a typed reference to its cell.
+    if (const auto ref = arena.handleTarget(*val)) return *ref;
     const auto pos = arena.asInt64(*val);
     return pos ? static_cast<CellRef>(*pos) : noCell;
   };
@@ -12280,6 +12339,8 @@ TEST(VagentExecutorTest, StdMetaEmitConstViaVagentDef) {
     const auto val =
         arena.linked(*rec, h.ctx.core.dims().values, DimVector::POS);
     if (!val) return noCell;
+    // A cell value is a typed reference to its cell.
+    if (const auto ref = arena.handleTarget(*val)) return *ref;
     const auto pos = arena.asInt64(*val);
     return pos ? static_cast<CellRef>(*pos) : noCell;
   };
@@ -12447,6 +12508,8 @@ TEST(VagentExecutorTest, StdMetaEmitCoalesceFragmentFromVagent) {
     const auto val =
         arena.linked(*rec, h.ctx.core.dims().values, DimVector::POS);
     if (!val) return noCell;
+    // A cell value is a typed reference to its cell.
+    if (const auto ref = arena.handleTarget(*val)) return *ref;
     const auto pos = arena.asInt64(*val);
     return pos ? static_cast<CellRef>(*pos) : noCell;
   };
@@ -13146,7 +13209,7 @@ TEST(VagentExecutorTest, R1ReaderDumpsVarsRecords) {
       "  on Probe {\n"
       "    agentc := agent_cell()\n"
       "    root := zz.follow(agentc, \"d.r1ast\")!\n"
-      "    vr := zz.follow(root, \"d.vars\")\n"
+      "    vr := zz.follow(root, \"d.record-key\")\n"
       "    while vr != none do {\n"
       "      vrec := vr!\n"
       "      vv := zz.follow(vrec, \"d.values\")\n"
@@ -13155,7 +13218,7 @@ TEST(VagentExecutorTest, R1ReaderDumpsVarsRecords) {
       "      seg := if iv != none then \"int:\" ++ int_to_str(iv!) else "
       "\"text:\" ++ zz.text_of(vc)\n"
       "      vout := vout ++ zz.text_of(vrec) ++ \"=\" ++ seg ++ \",\"\n"
-      "      vr := zz.follow(vrec, \"d.vars\")\n"
+      "      vr := zz.follow(vrec, \"d.record-key\")\n"
       "    }\n"
       "  }\n"
       "}");
@@ -13165,13 +13228,14 @@ TEST(VagentExecutorTest, R1ReaderDumpsVarsRecords) {
   ASSERT_TRUE(h.ctx.core.setLink(image->agentCell, dim, DimVector::POS, astRoot)
                   .has_value());
 
-  // C++ reference: same vars-rank walk, classifying int64 scalars from
+  // C++ reference: same record-key walk, classifying int64 scalars from
   // text the way zz.int_of/zz.text_of do.
-  auto &arena      = h.ctx.arena;
-  const auto &dims = h.ctx.core.dims();
+  auto &arena          = h.ctx.arena;
+  const auto &dims     = h.ctx.core.dims();
+  const auto recordKey = xanadu::vagent::recordKeyDim(h.ctx.core);
   std::string expected;
-  for (auto rec = arena.linked(astRoot, dims.vars, DimVector::POS); rec;
-       rec      = arena.linked(*rec, dims.vars, DimVector::POS)) {
+  for (auto rec = arena.linked(astRoot, recordKey, DimVector::POS); rec;
+       rec      = arena.linked(*rec, recordKey, DimVector::POS)) {
     expected += arena.textOf(*rec) + "=";
     const auto val = arena.linked(*rec, dims.values, DimVector::POS);
     if (!val) {
@@ -13268,7 +13332,7 @@ TEST(VagentExecutorTest, R1ReaderDumpsProgramFieldFaithful) {
       "      out := out ++ (if ty != none then \"|\" ++ zz.text_of(ty!) else "
       "\"\")\n"
       "      vark := \"\"\n"
-      "      vr := zz.follow(node, \"d.vars\")\n"
+      "      vr := zz.follow(node, \"d.record-key\")\n"
       "      while vr != none do {\n"
       "        vrec := vr!\n"
       "        vv := zz.follow(vrec, \"d.values\")\n"
@@ -13290,7 +13354,7 @@ TEST(VagentExecutorTest, R1ReaderDumpsProgramFieldFaithful) {
       "        zz.set_link(sn, \"d.step\", top)\n"
       "        zz.set_link(sn, \"d.values\", vc)\n"
       "        top := if vnm != none then sn else top\n"
-      "        vr := zz.follow(vrec, \"d.vars\")\n"
+      "        vr := zz.follow(vrec, \"d.record-key\")\n"
       "      }\n"
       "      out := out ++ \"[\" ++ vark ++ \"],\"\n"
       "      ck := zz.follow(node, \"d.grab\")\n"
@@ -13322,8 +13386,8 @@ TEST(VagentExecutorTest, R1ReaderDumpsProgramFieldFaithful) {
     if (const auto t = arena.linked(cell, dims.values, DimVector::POS))
       s += "|" + arena.textOf(*t);
     s += "[";
-    for (auto rec = arena.linked(cell, dims.vars, DimVector::POS); rec;
-         rec      = arena.linked(*rec, dims.vars, DimVector::POS)) {
+    for (auto rec = arena.linked(cell, recordKeyDim(h.ctx.core), DimVector::POS); rec;
+         rec      = arena.linked(*rec, recordKeyDim(h.ctx.core), DimVector::POS)) {
       s += arena.textOf(*rec) + "=";
       const auto val = arena.linked(*rec, dims.values, DimVector::POS);
       if (!val) {
@@ -13346,8 +13410,8 @@ TEST(VagentExecutorTest, R1ReaderDumpsProgramFieldFaithful) {
     // onto the same stack during the vars scan — they sit below the spine
     // children, so they pop after, in reverse vars-rank order.
     std::vector<CellRef> varsubs;
-    for (auto rec = arena.linked(cell, dims.vars, DimVector::POS); rec;
-         rec      = arena.linked(*rec, dims.vars, DimVector::POS)) {
+    for (auto rec = arena.linked(cell, recordKeyDim(h.ctx.core), DimVector::POS); rec;
+         rec      = arena.linked(*rec, recordKeyDim(h.ctx.core), DimVector::POS)) {
       const auto val = arena.linked(*rec, dims.values, DimVector::POS);
       if (val && arena.linked(*val, dims.name, DimVector::POS))
         varsubs.push_back(*val);
@@ -13685,7 +13749,7 @@ TEST(VagentExecutorTest, ResolveIdentsPass) {
       "      if isi == true then {\n"
       "        out := out ++ piece\n"
       "      }\n"
-      "      vr := zz.follow(node, \"d.vars\")\n"
+      "      vr := zz.follow(node, \"d.record-key\")\n"
       "      while vr != none do {\n"
       "        vrec := vr!\n"
       "        vv := zz.follow(vrec, \"d.values\")\n"
@@ -13695,7 +13759,7 @@ TEST(VagentExecutorTest, ResolveIdentsPass) {
       "        zz.set_link(sn, \"d.step\", top)\n"
       "        zz.set_link(sn, \"d.values\", vc)\n"
       "        top := if vnm != none then sn else top\n"
-      "        vr := zz.follow(vrec, \"d.vars\")\n"
+      "        vr := zz.follow(vrec, \"d.record-key\")\n"
       "      }\n"
       "      ck := zz.follow(node, \"d.grab\")\n"
       "      while ck != none do {\n"
@@ -13747,8 +13811,8 @@ TEST(VagentExecutorTest, ResolveIdentsPass) {
       kids.push_back(*c);
     for (auto it = kids.rbegin(); it != kids.rend(); ++it) resolve(*it);
     std::vector<CellRef> varsubs;
-    for (auto rec = arena.linked(cell, dims.vars, DimVector::POS); rec;
-         rec      = arena.linked(*rec, dims.vars, DimVector::POS)) {
+    for (auto rec = arena.linked(cell, recordKeyDim(h.ctx.core), DimVector::POS); rec;
+         rec      = arena.linked(*rec, recordKeyDim(h.ctx.core), DimVector::POS)) {
       const auto val = arena.linked(*rec, dims.values, DimVector::POS);
       if (val && arena.linked(*val, dims.name, DimVector::POS))
         varsubs.push_back(*val);
@@ -13790,8 +13854,8 @@ TEST(VagentExecutorTest, VagentWritesVarsRecordsOntoAstNode) {
 
   // The write counterpart of the reader: .vagent mints vars records —
   // record text = key, +d.values -> value cell — and appends each onto
-  // the node's +d.vars rank by walking to the tail and linking
-  // tail.d.vars -> record, exactly as C++ varsRecord(mint) does. Records
+  // the node's +d.record-key rank by walking to the tail and linking
+  // tail.d.record-key -> record, exactly as C++ varsRecord(mint) does. Records
   // carry no +d.owner, so they are unscoped and match any owner on read.
   const auto image = h.lower("module writer\n"
                              "import std:meta\n"
@@ -13811,22 +13875,22 @@ TEST(VagentExecutorTest, VagentWritesVarsRecordsOntoAstNode) {
                              "    val := zz.make_cell(\"resolved:Int\")\n"
                              "    zz.set_link(rec, \"d.values\", val)\n"
                              "    tail := node\n"
-                             "    vr := zz.follow(node, \"d.vars\")\n"
+                             "    vr := zz.follow(node, \"d.record-key\")\n"
                              "    while vr != none do {\n"
                              "      tail := vr!\n"
-                             "      vr := zz.follow(vr!, \"d.vars\")\n"
+                             "      vr := zz.follow(vr!, \"d.record-key\")\n"
                              "    }\n"
-                             "    zz.set_link(tail, \"d.vars\", rec)\n"
+                             "    zz.set_link(tail, \"d.record-key\", rec)\n"
                              "    rec := zz.make_cell(\"note\")\n"
                              "    val := zz.make_cell(\"beta\")\n"
                              "    zz.set_link(rec, \"d.values\", val)\n"
                              "    tail := node\n"
-                             "    vr := zz.follow(node, \"d.vars\")\n"
+                             "    vr := zz.follow(node, \"d.record-key\")\n"
                              "    while vr != none do {\n"
                              "      tail := vr!\n"
-                             "      vr := zz.follow(vr!, \"d.vars\")\n"
+                             "      vr := zz.follow(vr!, \"d.record-key\")\n"
                              "    }\n"
-                             "    zz.set_link(tail, \"d.vars\", rec)\n"
+                             "    zz.set_link(tail, \"d.record-key\", rec)\n"
                              "  }\n"
                              "}");
   ASSERT_TRUE(image);
@@ -13889,7 +13953,7 @@ TEST(VagentExecutorTest, R1AccessorsViaMemberDefs) {
       "  def kind_of(c: Cell): Str { zz.text_of(c) }\n"
       "  def name_of(c: Cell): Opt<Cell> { zz.follow(c, \"d.name\") }\n"
       "  def dval_of(c: Cell): Opt<Cell> { zz.follow(c, \"d.values\") }\n"
-      "  def varr_of(c: Cell): Opt<Cell> { zz.follow(c, \"d.vars\") }\n"
+      "  def varr_of(c: Cell): Opt<Cell> { zz.follow(c, \"d.record-key\") }\n"
       "  def ival_of(c: Cell): Opt<Int> { zz.int_of(c) }\n"
       "  on Probe {\n"
       "    agentc := agent_cell()\n"
@@ -14107,11 +14171,13 @@ TEST(VagentExecutorTest, StdMetaHostVerbsExecuteAndDrainPendingRegisters) {
   const auto desc = arena.makeCell();
   zigzag::expectWritten(
       arena.link(head, h.ctx.core.dims().values, DimVector::POS, desc));
-  const auto resCell = arena.makeCell("result");
+  // The result record hangs on its own descriptor dimension, its type on
+  // +d.name.
+  const auto resCell = arena.makeCell();
   zigzag::expectWritten(
       arena.link(resCell, nameDim, DimVector::POS, arena.makeCell("()")));
-  zigzag::expectWritten(
-      arena.link(desc, h.ctx.core.dims().vars, DimVector::POS, resCell));
+  zigzag::expectWritten(arena.link(desc, h.ctx.core.dims().fragmentResult,
+                                   DimVector::POS, resCell));
 
   const auto litRec = arena.makeScalarCell(static_cast<std::int64_t>(retOp));
   zigzag::expectWritten(arena.link(head, recipeDim, DimVector::POS, litRec));
@@ -14122,14 +14188,11 @@ TEST(VagentExecutorTest, StdMetaHostVerbsExecuteAndDrainPendingRegisters) {
       arena.link(litRec, relocDim, DimVector::POS, arena.makeCell("cell")));
   zigzag::expectWritten(arena.link(head, refsDim, DimVector::POS, refRec));
 
-  // Deliver Probe event carrying head as parameter 'h'
-  const auto term  = arena.makeCell("Probe");
-  const auto field = arena.makeScalarCell(static_cast<std::int64_t>(head));
-  zigzag::expectWritten(arena.link(field, h.ctx.core.dims().name,
-                                   DimVector::POS, arena.makeCell("h")));
-  zigzag::expectWritten(
-      arena.link(zigzag::rankTail(arena, term, h.ctx.core.dims().step),
-                 h.ctx.core.dims().step, DimVector::POS, field));
+  // Deliver Probe event carrying a reference to head as parameter 'h'
+  const auto term = recordOf(
+      h.ctx, "Probe",
+      {{"h", zigzag::vortex::makeReferenceCell(
+                 arena, zigzag::vortex::CellReference{head})}});
 
   exec.deliver(arena, h.ctx.core,
                Delivery{.agent       = image->agentCell,
@@ -14248,18 +14311,14 @@ TEST(VagentExecutorTest, StagedCompilerBehaviorWalksAllEightStages) {
     }
   };
 
-  // A delivered CompileRequested carries `text` by name on the
-  // payload's +d.step rank — the mounted clause emits the lex
-  // StageRequest, then each pass agent's StageCompleted drives the
-  // orchestrator's next request, one turn per hop.
-  const auto term = arena.makeCell("CompileRequested");
-  const auto field =
-      arena.makeCell("agent A { let x := -1 + 2 cells\"d.step\" }");
-  zigzag::expectWritten(arena.link(field, h.ctx.core.dims().name,
-                                   DimVector::POS, arena.makeCell("text")));
-  zigzag::expectWritten(
-      arena.link(zigzag::rankTail(arena, term, h.ctx.core.dims().step),
-                 h.ctx.core.dims().step, DimVector::POS, field));
+  // A delivered CompileRequested carries `text` as a labelled term
+  // argument — the mounted clause emits the lex StageRequest, then each
+  // pass agent's StageCompleted drives the orchestrator's next request,
+  // one turn per hop.
+  xanadu::vagent::TermBuilder builder{h.ctx.core, "CompileRequested"};
+  builder.field("text",
+                arena.makeCell("agent A { let x := -1 + 2 cells\"d.step\" }"));
+  const auto term = builder.build();
   exec.deliver(arena, h.ctx.core,
                Delivery{.agent       = host,
                         .percept     = "CompileRequested",
@@ -14294,19 +14353,12 @@ TEST(VagentExecutorTest, StagedCompilerBehaviorWalksAllEightStages) {
   EXPECT_EQ(completed, 1u);
   // CompileCompleted.image carries the assembled frag manifest — the
   // assemble product's serialization, not a placeholder literal.
-  // Event fields marshal as +d.step children, each +d.name-labeled.
+  // Event fields marshal as labelled term arguments.
   {
-    const auto fields =
-        zigzag::rankAfter(arena, completedPayload, h.ctx.core.dims().step) |
-        std::ranges::to<std::vector>();
     std::string imageText;
-    for (const auto field : fields) {
-      const auto fname =
-          arena.linked(field, h.ctx.core.dims().name, DimVector::POS);
-      if (fname && arena.textOf(*fname) == "image") {
-        imageText = arena.textOf(field);
-      }
-    }
+    if (const auto image =
+            xanadu::vagent::termField(h.ctx.core, completedPayload, "image"))
+      imageText = arena.textOf(*image);
     EXPECT_EQ(imageText, "frag\t0\tdecl.agent\tA\t-\ntok\tOpenBrace\t{\n"
                          "stmt\tlet\tlet\t1\tx\t0\t:= - 1 + 2 d.step\n"
                          "tok\tAssign\t:=\n"
@@ -14418,13 +14470,9 @@ TEST(VagentExecutorTest, StagedCompilerBehaviorWalksAllEightStages) {
   // (checker.cpp's shadow refusal) and the unclosed `{` leaves the
   // shared bracket depth at 1. The orchestrator resets per
   // CompileRequested, so the walk repeats identically.
-  const auto term2  = arena.makeCell("CompileRequested");
-  const auto field2 = arena.makeCell("agent make_cell {");
-  zigzag::expectWritten(arena.link(field2, h.ctx.core.dims().name,
-                                   DimVector::POS, arena.makeCell("text")));
-  zigzag::expectWritten(
-      arena.link(zigzag::rankTail(arena, term2, h.ctx.core.dims().step),
-                 h.ctx.core.dims().step, DimVector::POS, field2));
+  xanadu::vagent::TermBuilder term2Builder{h.ctx.core, "CompileRequested"};
+  term2Builder.field("text", arena.makeCell("agent make_cell {"));
+  const auto term2 = term2Builder.build();
   exec.deliver(arena, h.ctx.core,
                Delivery{.agent       = host,
                         .percept     = "CompileRequested",
@@ -14468,13 +14516,9 @@ TEST(VagentExecutorTest, StagedCompilerBehaviorWalksAllEightStages) {
   // its `: Int` tail), resolve keys a second sym, the lowerer
   // canonicalizes it to decl.field, and the assembler numbers two
   // frags under image\t2.
-  const auto term3  = arena.makeCell("CompileRequested");
-  const auto field3 = arena.makeCell("agent A { var x: Int }");
-  zigzag::expectWritten(arena.link(field3, h.ctx.core.dims().name,
-                                   DimVector::POS, arena.makeCell("text")));
-  zigzag::expectWritten(
-      arena.link(zigzag::rankTail(arena, term3, h.ctx.core.dims().step),
-                 h.ctx.core.dims().step, DimVector::POS, field3));
+  xanadu::vagent::TermBuilder term3Builder{h.ctx.core, "CompileRequested"};
+  term3Builder.field("text", arena.makeCell("agent A { var x: Int }"));
+  const auto term3 = term3Builder.build();
   exec.deliver(arena, h.ctx.core,
                Delivery{.agent       = host,
                         .percept     = "CompileRequested",
@@ -14515,13 +14559,9 @@ TEST(VagentExecutorTest, StagedCompilerBehaviorWalksAllEightStages) {
   // depth is open. The packed per-kind counters catch what the old
   // shared counter missed: unbalanced_close on the `)` line, and the
   // `{`/`}` pair still balances so no EOF residue.
-  const auto term4  = arena.makeCell("CompileRequested");
-  const auto field4 = arena.makeCell("agent A { ) }");
-  zigzag::expectWritten(arena.link(field4, h.ctx.core.dims().name,
-                                   DimVector::POS, arena.makeCell("text")));
-  zigzag::expectWritten(
-      arena.link(zigzag::rankTail(arena, term4, h.ctx.core.dims().step),
-                 h.ctx.core.dims().step, DimVector::POS, field4));
+  xanadu::vagent::TermBuilder term4Builder{h.ctx.core, "CompileRequested"};
+  term4Builder.field("text", arena.makeCell("agent A { ) }"));
+  const auto term4 = term4Builder.build();
   exec.deliver(arena, h.ctx.core,
                Delivery{.agent       = host,
                         .percept     = "CompileRequested",
@@ -14548,13 +14588,9 @@ TEST(VagentExecutorTest, StagedCompilerBehaviorWalksAllEightStages) {
   // (Kept small: the lexer spends ~4 member calls per token against
   // the ~55-per-turn budget, so a richer multi-line source would fault
   // the lex stage itself.)
-  const auto term5  = arena.makeCell("CompileRequested");
-  const auto field5 = arena.makeCell("agent A\n{\nlet x\nvar y\n}");
-  zigzag::expectWritten(arena.link(field5, h.ctx.core.dims().name,
-                                   DimVector::POS, arena.makeCell("text")));
-  zigzag::expectWritten(
-      arena.link(zigzag::rankTail(arena, term5, h.ctx.core.dims().step),
-                 h.ctx.core.dims().step, DimVector::POS, field5));
+  xanadu::vagent::TermBuilder term5Builder{h.ctx.core, "CompileRequested"};
+  term5Builder.field("text", arena.makeCell("agent A\n{\nlet x\nvar y\n}"));
+  const auto term5 = term5Builder.build();
   exec.deliver(arena, h.ctx.core,
                Delivery{.agent       = host,
                         .percept     = "CompileRequested",
@@ -14613,13 +14649,9 @@ TEST(VagentExecutorTest, StagedCompilerBehaviorWalksAllEightStages) {
   // stack must hold two entries and frag 2's parent is frag 1, not
   // frag 0. Single-line and ten tokens, so every stage stays inside
   // the per-turn member-call budget.
-  const auto term6  = arena.makeCell("CompileRequested");
-  const auto field6 = arena.makeCell("agent A{agent B{var x}}");
-  zigzag::expectWritten(arena.link(field6, h.ctx.core.dims().name,
-                                   DimVector::POS, arena.makeCell("text")));
-  zigzag::expectWritten(
-      arena.link(zigzag::rankTail(arena, term6, h.ctx.core.dims().step),
-                 h.ctx.core.dims().step, DimVector::POS, field6));
+  xanadu::vagent::TermBuilder term6Builder{h.ctx.core, "CompileRequested"};
+  term6Builder.field("text", arena.makeCell("agent A{agent B{var x}}"));
+  const auto term6 = term6Builder.build();
   exec.deliver(arena, h.ctx.core,
                Delivery{.agent       = host,
                         .percept     = "CompileRequested",
@@ -14670,13 +14702,9 @@ TEST(VagentExecutorTest, StagedCompilerBehaviorWalksAllEightStages) {
   // the token texts through the Newline into "std:meta". The import
   // stays a `sym` record downstream (program structure, not a decl
   // the lowerer adjudicates) while `agent A` still becomes frag 0.
-  const auto term7  = arena.makeCell("CompileRequested");
-  const auto field7 = arena.makeCell("import std:meta\nagent A{}");
-  zigzag::expectWritten(arena.link(field7, h.ctx.core.dims().name,
-                                   DimVector::POS, arena.makeCell("text")));
-  zigzag::expectWritten(
-      arena.link(zigzag::rankTail(arena, term7, h.ctx.core.dims().step),
-                 h.ctx.core.dims().step, DimVector::POS, field7));
+  xanadu::vagent::TermBuilder term7Builder{h.ctx.core, "CompileRequested"};
+  term7Builder.field("text", arena.makeCell("import std:meta\nagent A{}"));
+  const auto term7 = term7Builder.build();
   exec.deliver(arena, h.ctx.core,
                Delivery{.agent       = host,
                         .percept     = "CompileRequested",
@@ -14721,13 +14749,9 @@ TEST(VagentExecutorTest, StagedCompilerBehaviorWalksAllEightStages) {
   // sig_scan must terminate the signature *before* the `stop` head or
   // it would swallow the statement into the sig text. Nine tokens,
   // single line, inside the lexer budget.
-  const auto term8  = arena.makeCell("CompileRequested");
-  const auto field8 = arena.makeCell("predicate p(x:Int) stop y");
-  zigzag::expectWritten(arena.link(field8, h.ctx.core.dims().name,
-                                   DimVector::POS, arena.makeCell("text")));
-  zigzag::expectWritten(
-      arena.link(zigzag::rankTail(arena, term8, h.ctx.core.dims().step),
-                 h.ctx.core.dims().step, DimVector::POS, field8));
+  xanadu::vagent::TermBuilder term8Builder{h.ctx.core, "CompileRequested"};
+  term8Builder.field("text", arena.makeCell("predicate p(x:Int) stop y"));
+  const auto term8 = term8Builder.build();
   exec.deliver(arena, h.ctx.core,
                Delivery{.agent       = host,
                         .percept     = "CompileRequested",
@@ -14772,13 +14796,9 @@ TEST(VagentExecutorTest, StagedCompilerBehaviorWalksAllEightStages) {
   // the scan's new brace terminator keeps `uses Foo }` from swallowing
   // the enclosing CloseBrace. decl.uses lowers and numbers frag 1
   // under agent A.
-  const auto term9  = arena.makeCell("CompileRequested");
-  const auto field9 = arena.makeCell("agent A{uses Foo,Bar}");
-  zigzag::expectWritten(arena.link(field9, h.ctx.core.dims().name,
-                                   DimVector::POS, arena.makeCell("text")));
-  zigzag::expectWritten(
-      arena.link(zigzag::rankTail(arena, term9, h.ctx.core.dims().step),
-                 h.ctx.core.dims().step, DimVector::POS, field9));
+  xanadu::vagent::TermBuilder term9Builder{h.ctx.core, "CompileRequested"};
+  term9Builder.field("text", arena.makeCell("agent A{uses Foo,Bar}"));
+  const auto term9 = term9Builder.build();
   exec.deliver(arena, h.ctx.core,
                Delivery{.agent       = host,
                         .percept     = "CompileRequested",
@@ -14812,13 +14832,9 @@ TEST(VagentExecutorTest, StagedCompilerBehaviorWalksAllEightStages) {
   // inside agent A's body is the behavior-use member — the lowerer
   // remaps on depth != "0" since decl.behavioruse was previously
   // unreachable. Eleven tokens across two lines.
-  const auto term10  = arena.makeCell("CompileRequested");
-  const auto field10 = arena.makeCell("behavior T{}\nagent A{behavior U}");
-  zigzag::expectWritten(arena.link(field10, h.ctx.core.dims().name,
-                                   DimVector::POS, arena.makeCell("text")));
-  zigzag::expectWritten(
-      arena.link(zigzag::rankTail(arena, term10, h.ctx.core.dims().step),
-                 h.ctx.core.dims().step, DimVector::POS, field10));
+  xanadu::vagent::TermBuilder term10Builder{h.ctx.core, "CompileRequested"};
+  term10Builder.field("text", arena.makeCell("behavior T{}\nagent A{behavior U}"));
+  const auto term10 = term10Builder.build();
   exec.deliver(arena, h.ctx.core,
                Delivery{.agent       = host,
                         .percept     = "CompileRequested",
@@ -14929,13 +14945,9 @@ TEST(VagentExecutorTest, StagedCompilerMaterializesLiveDef) {
   // `def f(){1}` through all eight stages, then the assembled manifest
   // feeds materializeFragment directly — the live-pipeline counterpart
   // of StagedMaterializeBuildsFragment's literal fixture.
-  const auto term  = arena.makeCell("CompileRequested");
-  const auto field = arena.makeCell("def f(){1}");
-  zigzag::expectWritten(arena.link(field, h.ctx.core.dims().name,
-                                   DimVector::POS, arena.makeCell("text")));
-  zigzag::expectWritten(
-      arena.link(zigzag::rankTail(arena, term, h.ctx.core.dims().step),
-                 h.ctx.core.dims().step, DimVector::POS, field));
+  xanadu::vagent::TermBuilder termBuilder{h.ctx.core, "CompileRequested"};
+  termBuilder.field("text", arena.makeCell("def f(){1}"));
+  const auto term = termBuilder.build();
   exec.deliver(arena, h.ctx.core,
                Delivery{.agent       = host,
                         .percept     = "CompileRequested",
@@ -14982,13 +14994,9 @@ TEST(VagentExecutorTest, StagedCompilerMaterializesLiveDef) {
   // with what the .vagent stages actually emit, not just the fixture.
   // Kept at twelve tokens: the lexer spends ~4 member calls per token
   // against the ~55-per-turn budget (see the mega-walk's fifth source).
-  const auto term2  = arena.makeCell("CompileRequested");
-  const auto field2 = arena.makeCell("def g(){let x:=1\nx}");
-  zigzag::expectWritten(arena.link(field2, h.ctx.core.dims().name,
-                                   DimVector::POS, arena.makeCell("text")));
-  zigzag::expectWritten(
-      arena.link(zigzag::rankTail(arena, term2, h.ctx.core.dims().step),
-                 h.ctx.core.dims().step, DimVector::POS, field2));
+  xanadu::vagent::TermBuilder term2Builder{h.ctx.core, "CompileRequested"};
+  term2Builder.field("text", arena.makeCell("def g(){let x:=1\nx}"));
+  const auto term2 = term2Builder.build();
   exec.deliver(arena, h.ctx.core,
                Delivery{.agent       = host,
                         .percept     = "CompileRequested",
@@ -15032,13 +15040,9 @@ TEST(VagentExecutorTest, StagedCompilerRefusesEmptySource) {
       h.lower(buffer.str() + "agent Host { behavior StagedCompiler }\n");
   ASSERT_TRUE(image);
 
-  const auto term  = arena.makeCell("CompileRequested");
-  const auto field = arena.makeCell("");
-  zigzag::expectWritten(arena.link(field, h.ctx.core.dims().name,
-                                   DimVector::POS, arena.makeCell("text")));
-  zigzag::expectWritten(
-      arena.link(zigzag::rankTail(arena, term, h.ctx.core.dims().step),
-                 h.ctx.core.dims().step, DimVector::POS, field));
+  xanadu::vagent::TermBuilder termBuilder{h.ctx.core, "CompileRequested"};
+  termBuilder.field("text", arena.makeCell(""));
+  const auto term = termBuilder.build();
   exec.deliver(arena, h.ctx.core,
                Delivery{.agent       = image->agentCell,
                         .percept     = "CompileRequested",
@@ -15695,8 +15699,9 @@ TEST(VagentExecutorTest, StagedMaterializeBuiltinCalls) {
 TEST(VagentExecutorTest, StagedMaterializeCellBuiltins) {
   // The cell-producing builtins: program()/agent_cell() ref-box the
   // bind-set roots, boot_writer() resolves through ensureBootstrapPair,
-  // and make_cell(v) mints New+Value off home's +d.step returning the
-  // int64(fresh) ref-box — `let c := make_cell(9); c` is the result.
+  // and make_cell(v) mints through #ZZ_MAKE_CELL/#ZZ_SET_VALUE, returning
+  // a reference to the fresh cell — `let c := make_cell(9); c` is the
+  // result.
   ExecutorHarness h;
   auto &arena     = h.ctx.arena;
   const auto host = h.lower("agent Host {}");
@@ -17113,13 +17118,18 @@ TEST(VagentExecutorTest, StagedMaterializeSafeNav) {
   ASSERT_EQ(t.refusal, MetaRunOutcome::Refusal::None) << t.detail;
   ASSERT_TRUE(t.produced);
   ASSERT_TRUE(t.result.has_value());
-  EXPECT_EQ(std::get<std::int64_t>(*t.result), 42);
+  const auto *const tInt = std::get_if<std::int64_t>(&*t.result);
+  ASSERT_NE(tInt, nullptr) << "got variant " << t.result->index();
+  EXPECT_EQ(*tInt, 42);
   const auto f = meta.runFragment(heads[1], {});
   ASSERT_EQ(f.refusal, MetaRunOutcome::Refusal::None) << f.detail;
   ASSERT_TRUE(f.produced);
   ASSERT_TRUE(f.result.has_value());
-  EXPECT_EQ(std::get<std::int64_t>(*f.result),
-            static_cast<std::int64_t>(h.ctx.core.noneCell()));
+  // none is a reference to the canonical none cell.
+  const auto *const fRef =
+      std::get_if<zigzag::vortex::CellReference>(&*f.result);
+  ASSERT_NE(fRef, nullptr) << "got variant " << f.result->index();
+  EXPECT_EQ(fRef->cell, h.ctx.core.noneCell());
 }
 
 TEST(VagentExecutorTest, StagedMaterializePostfixUnwraps) {
@@ -17346,10 +17356,15 @@ TEST(VagentExecutorTest, MemberDefSpineLetFeedsMetaVerbArg) {
                              "}");
   ASSERT_TRUE(image);
   ASSERT_TRUE(exec(h.execution("Boot"), h.ctx));
-  const auto minted = h.varInt(image->agentCell, "c");
-  ASSERT_TRUE(minted) << "make_cell result did not bind agent var c";
-  const auto content =
-      arena.asInt64(static_cast<CellRef>(*minted)).value_or(-999);
+  // make_cell answers a reference to the minted cell.
+  const auto rec = varsRecord(arena, h.ctx.core, image->agentCell, "c", false);
+  ASSERT_TRUE(rec) << "make_cell result did not bind agent var c";
+  const auto holder =
+      arena.linked(*rec, h.ctx.core.dims().values, DimVector::POS);
+  ASSERT_TRUE(holder);
+  const auto minted = arena.handleTarget(*holder);
+  ASSERT_TRUE(minted) << "agent var c holds no cell reference";
+  const auto content = arena.asInt64(*minted).value_or(-999);
   EXPECT_EQ(content, 5);
 }
 
@@ -17842,16 +17857,17 @@ agent Transport {
   EXPECT_EQ(*asStr.result, CellValue(std::string{"hi"}));
   EXPECT_EQ(asStr.resultCell, zigzag::noCell);
 
-  // A ref-typed result: `result` carries the produced cell's position as
-  // an int64 and `resultCell` names the same cell — a real arena cell the
+  // A ref-typed result: `result` carries a typed reference to the produced
+  // cell and `resultCell` names the same cell — a real arena cell the
   // caller can walk, not an opaque integer.
   const auto asList = driver.invoke("std:test:transport", "as_list", {});
   ASSERT_EQ(asList.refusal, StageInvoke::Refusal::None) << asList.detail;
   ASSERT_TRUE(asList.result.has_value());
-  const auto *listPos = std::get_if<std::int64_t>(&*asList.result);
-  ASSERT_NE(listPos, nullptr);
+  const auto *listRef =
+      std::get_if<zigzag::vortex::CellReference>(&*asList.result);
+  ASSERT_NE(listRef, nullptr);
   EXPECT_NE(asList.resultCell, zigzag::noCell);
-  EXPECT_EQ(asList.resultCell, static_cast<zigzag::CellRef>(*listPos));
+  EXPECT_EQ(asList.resultCell, listRef->cell);
   EXPECT_TRUE(arena.contains(asList.resultCell))
       << "structured result did not surface as a live arena cell";
 
@@ -17921,7 +17937,7 @@ agent Sequences {
   const auto outer = driver.sequenceElements(nested.resultCell);
   ASSERT_EQ(outer.size(), 2u);
   const auto innerHead = [&](std::size_t i) {
-    return static_cast<zigzag::CellRef>(arena.asInt64(outer.at(i)).value_or(0));
+    return namedCell(arena, outer.at(i)).value_or(zigzag::noCell);
   };
   EXPECT_EQ(intsOf(innerHead(0)), (std::vector<std::int64_t>{7}));
   EXPECT_EQ(intsOf(innerHead(1)), (std::vector<std::int64_t>{8, 9}));

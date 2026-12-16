@@ -156,8 +156,14 @@ StageInvoke StagedDriver::invoke(std::string_view module, std::string_view def,
   // `none` surfaces its noneCell sentinel, matching what the fragment
   // actually produced.
   if (outcome.result) {
-    if (const auto *i = std::get_if<std::int64_t>(&*outcome.result);
-        i && *i != 0 && meta.resultIsRefTyped(*head))
+    // A typed reference names its cell directly; an int64 result is the
+    // older position channel a host op may still write.
+    if (const auto *r = std::get_if<zigzag::vortex::CellReference>(
+            &*outcome.result);
+        r && meta.resultIsRefTyped(*head))
+      out.resultCell = r->cell;
+    else if (const auto *i = std::get_if<std::int64_t>(&*outcome.result);
+             i && *i != 0 && meta.resultIsRefTyped(*head))
       out.resultCell = static_cast<zigzag::CellRef>(*i);
   }
   return out;
@@ -728,13 +734,19 @@ StagedDriver::runExprParseStage(std::string_view def,
         std::format("{}: {}: no result cell", contextLabel, def));
 
   // (next position, subtree root): a Tuple's elements hold the position
-  // as an int64 and the root as a cell reference int64.
+  // as an int64 and the root as a cell reference.
   const auto elements = sequenceElements(run.resultCell);
   if (elements.size() != 2)
     return std::unexpected(
         std::format("{}: {} result is not a pair", contextLabel, def));
-  const auto pos  = arena.asInt64(elements[0]);
-  const auto root = arena.asInt64(elements[1]);
+  const auto pos = arena.asInt64(elements[0]);
+  // The root is a typed reference to the subtree; a position int64 is the
+  // older encoding.
+  std::optional<std::int64_t> root;
+  if (const auto ref = arena.handleTarget(elements[1]))
+    root = static_cast<std::int64_t>(*ref);
+  else
+    root = arena.asInt64(elements[1]);
   if (!pos || !root || *root == 0)
     return std::unexpected(
         std::format("{}: {} pair is malformed", contextLabel, def));

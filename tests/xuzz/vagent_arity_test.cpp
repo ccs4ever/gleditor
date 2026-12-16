@@ -98,6 +98,11 @@ TEST(VagentArityTest, TheBoundTablesCarryTheRowsArityStrideAndImpurity) {
     const auto in  = xanadu::vagent::vagentInputShape(row.kind);
     const auto out = xanadu::vagent::vagentOutputShape(row.kind);
     arity.insert(arity.end(), {ordinal, in.fixed, out.fixed});
+    // A `#`-labelled Nop is a host call: one (Nop, n, 1) row per admitted
+    // input count follows the bare row.
+    if (row.kind == OpcodeKind::Nop)
+      for (std::size_t n = 0; n <= xanadu::vagent::kHostCallMaxInputs; ++n)
+        arity.insert(arity.end(), {ordinal, static_cast<std::int64_t>(n), 1});
     if (in.variadic())
       strides.insert(
           strides.end(),
@@ -151,6 +156,12 @@ TEST(VagentArityTest, TheBoundTablesMatchTheCaptureTakenBeforeOaf2) {
       Triple{OpcodeKind::Return, 0, 0},
       Triple{OpcodeKind::Halt, 0, 0},
       Triple{OpcodeKind::Nop, 0, 0},
+      // The host-call wings the self-hosted compiler's `#` ops validate as.
+      Triple{OpcodeKind::Nop, 0, 1},
+      Triple{OpcodeKind::Nop, 1, 1},
+      Triple{OpcodeKind::Nop, 2, 1},
+      Triple{OpcodeKind::Nop, 3, 1},
+      Triple{OpcodeKind::Nop, 4, 1},
       Triple{OpcodeKind::Bind, 2, 1},
       Triple{OpcodeKind::Resolve, 1, 1},
       Triple{OpcodeKind::Assert, 1, 0},
@@ -182,16 +193,35 @@ TEST(VagentArityTest, TheBoundTablesMatchTheCaptureTakenBeforeOaf2) {
       Triple{OpcodeKind::ShapeHolds, 5, 1},
       Triple{OpcodeKind::ApplyShape, 5, 1},
       Triple{OpcodeKind::ShapeProject, 5, 1},
+      // Appended by the self-hosted compiler's string and scanning kinds.
+      Triple{OpcodeKind::StrLen, 1, 1},
+      Triple{OpcodeKind::ByteAt, 2, 1},
+      Triple{OpcodeKind::StrSlice, 3, 1},
+      Triple{OpcodeKind::IntToStr, 1, 1},
+      Triple{OpcodeKind::StrToInt, 1, 1},
+      Triple{OpcodeKind::ScanPush, 1, 1},
+      Triple{OpcodeKind::ScanPop, 1, 0},
+      Triple{OpcodeKind::ScanTab, 2, 1},
+      Triple{OpcodeKind::ScanMove, 2, 1},
+      Triple{OpcodeKind::ScanMatch, 2, 1},
+      Triple{OpcodeKind::ScanMany, 2, 1},
+      Triple{OpcodeKind::ScanUpto, 2, 1},
+      Triple{OpcodeKind::ScanAny, 2, 1},
+      Triple{OpcodeKind::ScanFind, 2, 1},
+      Triple{OpcodeKind::ScanPos, 1, 1},
+      Triple{OpcodeKind::ScanSubject, 1, 1},
   };
   constexpr std::array kVariadic{
       Triple{OpcodeKind::Linked, 2, 6},
       Triple{OpcodeKind::ProjectTopology, 2, 255},
       Triple{OpcodeKind::MaskProbe, 2, 255},
+      Triple{OpcodeKind::ScanPos, 1, 2},
   };
   constexpr std::array kImpure{
       OpcodeKind::Link,       OpcodeKind::Break,  OpcodeKind::New,
       OpcodeKind::Value,      OpcodeKind::Splice, OpcodeKind::FieldSet,
-      OpcodeKind::ApplyShape,
+      OpcodeKind::ApplyShape, OpcodeKind::ScanPush, OpcodeKind::ScanPop,
+      OpcodeKind::ScanTab,    OpcodeKind::ScanMove,
   };
   const auto flatten = [](const auto &triples) {
     std::vector<std::int64_t> values;
@@ -213,7 +243,9 @@ TEST(VagentArityTest, TheBoundTablesMatchTheCaptureTakenBeforeOaf2) {
       values.push_back(h.arena.asInt64(cell).value_or(-1));
     return values;
   };
-  EXPECT_EQ(h.arena.asInt64(binds.linkedCeiling), std::int64_t{112});
+  // 112 before the self-hosted compiler and the epistemic runtime appended
+  // their kinds.
+  EXPECT_EQ(h.arena.asInt64(binds.linkedCeiling), std::int64_t{133});
   EXPECT_EQ(ints(binds.arityTable), flatten(kArity));
   EXPECT_EQ(ints(binds.variadicKinds), flatten(kVariadic));
   EXPECT_EQ(ints(binds.impureKinds), impure);

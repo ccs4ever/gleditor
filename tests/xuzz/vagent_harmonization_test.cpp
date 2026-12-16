@@ -211,7 +211,8 @@ TEST(VAgentHarmonizationTest, DelimiterOrthogonalityTupleListRecord) {
     EXPECT_TRUE(h.produced(*statement));
     const auto value = h.result(*statement);
     ASSERT_TRUE(value.has_value());
-    EXPECT_TRUE(std::holds_alternative<std::int64_t>(*value));
+    // A compound value renders as a typed reference to its root cell.
+    EXPECT_TRUE(std::holds_alternative<zigzag::vortex::CellReference>(*value));
     EXPECT_EQ(h.vm.choiceDepth(), 0U);
     EXPECT_EQ(h.arena.outstandingMarks(), 0U);
   }

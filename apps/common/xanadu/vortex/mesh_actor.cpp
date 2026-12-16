@@ -595,7 +595,6 @@ MeshActorRuntime::receive(const xanadu::identity::Fingerprint &identity,
         (message.target && message.target->node != prior->second.destination)) {
       return std::unexpected(ActorError::NotAuthorized);
     }
-    prior->second.acknowledged = true;
     // The requester's window onto the outcome — the ack never
     // enqueues to the requesting actor's mailbox, so without the
     // hook a refused spawn leaves its staged deliveries parked
@@ -611,6 +610,8 @@ MeshActorRuntime::receive(const xanadu::identity::Fingerprint &identity,
                          std::expected<ActorPid, ActorError>{
                              std::unexpected(ActorError::Refused)});
     }
+    // Answered, so it no longer counts against the outstanding window.
+    deliveries_.erase(prior);
     reapStopped();
     return {};
   }

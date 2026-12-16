@@ -140,7 +140,8 @@ Result<xanadu::SessionPackage> buildModulePackage(const xanadu::Store &store,
                                             {.module     = module,
                                              .home       = fold.home(),
                                              .dimensions = dimensions,
-                                             .maxCells = limits.moduleMaxClosureCells});
+                                             .maxCells = limits.closureCellsFor(
+                                                 fold.textOf(module, store))});
   if (!closure) return std::unexpected(std::move(closure.error()));
   if (closure->recordedId && *closure->recordedId != closure->id)
     return std::unexpected(fault(FaultKind::IdentityMismatch,
@@ -464,7 +465,9 @@ loadModulePackage(const std::span<const std::uint8_t> bytes,
                                    {.module     = out.module,
                                     .home       = out.manifold.home(),
                                     .dimensions = out.dimensions,
-                                    .maxCells = limits.moduleMaxClosureCells});
+                                    .maxCells   = limits.closureCellsFor(
+                                        out.manifold.textOf(out.module,
+                                                            reader))});
   if (const auto &failed = reader.failed())
     return std::unexpected(packageFault(
         7, "the recompute read scroll " + std::to_string(failed->scroll) +

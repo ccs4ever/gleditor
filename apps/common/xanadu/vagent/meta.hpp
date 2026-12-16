@@ -250,7 +250,7 @@ struct MetaClosedReport {
 };
 
 /// The options §7.2's walk needs from the calling context: whether the
-/// graph is `run`-reachable (the Return-tail and bound-output-New checks)
+/// graph is `run`-reachable (the Return-tail check)
 /// and whether the fragment's descriptor flags it `pure` (the
 /// impure-kind-set check).
 struct MetaValidateOptions {
@@ -375,8 +375,8 @@ public:
 
   /// `validate(c)`: the §7.2 bounded well-formedness walk — op `int64`s
   /// decode in `[0, ceiling]` off the bound ceiling cell, wing arities
-  /// match the bound table, control-op targets resolve to ops, no
-  /// bound-output `New` in `run`-reachable graphs, `+d.spin` tails are
+  /// match the bound table, control-op targets resolve to ops, `+d.spin`
+  /// tails in `run`-reachable graphs are
   /// `Return`, and a `pure`-flagged graph holds no bound-impure op.
   /// Tag-cells on `d.validate` carry the pass serial off the agent
   /// cell's `d.vars` counter.

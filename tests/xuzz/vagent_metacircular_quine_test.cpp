@@ -36,6 +36,7 @@
 #include "common/xanadu/zigzag/arena_manifold.hpp"
 #include "common/xanadu/zigzag/cell_views.hpp"
 #include "common/xanadu/zigzag/manifold.hpp"
+#include "../support/fragment_descriptor.hpp"
 
 namespace {
 
@@ -535,7 +536,7 @@ FragmentStructure snapshotFragment(ArenaManifold &arena, VortexCore &core,
 
     const auto readDescRec =
         [&](std::string_view key) -> std::optional<CellRef> {
-      return varsRecord(arena, core, *desc, key, false);
+      return xanadu::vagent::test::descriptorRecord(core, *desc, key);
     };
 
     if (const auto rRec = readDescRec("result")) {
@@ -604,7 +605,9 @@ void expectFragmentsIsomorphic(const FragmentStructure &lhs,
 
   EXPECT_EQ(lhs.recipeTuples, rhs.recipeTuples);
 
-  EXPECT_GT(lhs.refCount, 0u);
+  // Only name-records ride +d.refs: a nameless ref is a typed reference
+  // cell that promote relocates by what it names, so a fragment with no
+  // labelled run/Code head carries an empty refs chain on both sides.
   EXPECT_EQ(lhs.refCount, rhs.refCount);
   ASSERT_EQ(lhs.refs.size(), rhs.refs.size());
   for (std::size_t i = 0; i < lhs.refs.size(); ++i) {

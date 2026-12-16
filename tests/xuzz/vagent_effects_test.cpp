@@ -62,7 +62,7 @@ struct Asm {
   CellRef failOpcode() { return c.vm.mintOpcode(OpcodeKind::Fail); }
   CellRef chain(std::vector<CellRef> ops) {
     const auto jump = c.vm.mintOpcode(OpcodeKind::Jump);
-    c.core.bindInput(jump, scalar(static_cast<std::int64_t>(halt)));
+    c.core.bindInput(jump, halt);
     ops.push_back(jump);
     for (std::size_t i = 0; i + 1 < ops.size(); ++i) {
       zigzag::expectWritten(c.arena.link(ops[i], c.core.dims().spin,

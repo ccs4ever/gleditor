@@ -532,6 +532,9 @@ TEST_F(VagentEpistemicResume, AFullEpistemicBudgetStillCheckpoints) {
     std::snprintf(digit, sizeof digit, "%02x", s + 16);
     const std::string principal = std::string(62, 'a') + digit;
     a.bind(principal);
+    // Each source's readings are stamped from when it starts, so they stay
+    // within max_age however long the sources before it took to ingest.
+    base = wallSeconds() - 0.01 * static_cast<double>(seq);
     bool refused = false;
     for (const auto *key : {"k1", "k2", "k3", "k4"})
       for (int i = 0; i < 5 && !refused; ++i) {

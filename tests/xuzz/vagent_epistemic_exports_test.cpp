@@ -5,6 +5,7 @@
 #include <string_view>
 #include <tuple>
 
+#include "common/xanadu/vortex/module_descriptor.hpp"
 #include "common/xanadu/vortex/module_loader.hpp"
 #include "common/xanadu/vortex/vortex_stdlib.hpp"
 
@@ -21,10 +22,11 @@ resolveStd(const zigzag::vortex::VortexCore &core, std::string_view qualified) {
   const auto module = abi::findModuleByPath(core, qualified.substr(0, slash));
   const auto dims   = abi::findModuleDimensions(core);
   if (!module || !dims) return std::nullopt;
-  const auto entry = abi::resolveExport(
+  const auto symbol = abi::resolveExport(
       core, *dims, *module, std::string(qualified.substr(slash + 1)));
-  if (!entry) return std::nullopt;
-  return *entry;
+  if (!symbol) return std::nullopt;
+  // The export is a symbol cell; the routine is the entry it names.
+  return abi::exportEntry(core, *symbol);
 }
 
 TEST(VagentEpistemicExports, SymbolsAreRealExecutableNumericGraphs) {

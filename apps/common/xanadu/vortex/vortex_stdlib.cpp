@@ -218,7 +218,7 @@ namespace {
 // bootstrap installs them and its idempotence check looks for them by path
 // and id. The UI, bridge and application catalogs are their hosts'
 // (common/ui/vortex_stdlib_ui, xuzz/xuzz_stdlib).
-constexpr std::array<InstallerModuleRow, 14> kInstallerModules{{
+constexpr std::array<InstallerModuleRow, 18> kInstallerModules{{
     {"std:memoize",
      "ec03481da472ab1b9ef25644ba7f98013e50b9bd1ff78d2635f62cee093f3998"},
     {"std:contract",
@@ -230,25 +230,34 @@ constexpr std::array<InstallerModuleRow, 14> kInstallerModules{{
     {"std:collections",
      "6ca33fdc07119fa3c19ca89de8325e9a2fb6f358a95de90cbf6f98765041b732"},
     {"std:math",
-     "d3a24e2f71264925b222f4e2f0b74770067746f2a312a92799e1eafb7aab353a"},
+     "1d0d30f135c126b7a8f05ec6ed7544715d24c0f02fddc4db196d014e33d608fd"},
     {"std:string",
      "07d9c61ebb80485938ec10beaab5e380118d91e0a77eed69e3c11dd45f94d542"},
     {"std:logic",
-     "dedfcdd06b4a64f2ab418ab916ad64fea35887ebef16d872151c3b3482fb8221"},
+     "9310071544e94ac2a1acf48108b7a6b2116010d26775a76378a50aeaf4789748"},
     // std:goal weaves in after std:logic because its generators call
     // std:logic's #Choice/#Fail plumbing (vicon spec section 7.1).
     {"std:goal",
-     "aa4f0a4f00e76e035c2bb3e44077029e55745dd16f2306d74c0f8f5aa4e37e3c"},
+     "af7101cd5d932f090a252a40bd9f77872fcb674d501ef8e5f428dd7759609093"},
     {"sys:array",
      "5073ee2f68dc2d8419def7cef779689ffaa1e1e9c0fd6188ac44c292b6819da8"},
     {"std:zigzag",
-     "3c583e97f884cd05e2f48e5ec29958f1df5037c7c1e0c95184ddf0b05cbfa104"},
+     "d9df08dda541e1653e9972133f1da570bbf36f9fb36730dd14ef83f3fa360155"},
     {"std:gc",
      "7aa624fef1cb1ade0933f06177a780562220805049bee9563cd6ab0ef22b56ee"},
     {"std:nav",
      "8e4119f3608f82f75be6e96308ebc046c407e96514dfa05a8b795bb4e56af56b"},
     {"std:shape",
      "d64b40cbdcc6f24e06842949b1a903e54e55748f46085b25784d46845ea42613"},
+    // The self-hosted compiler's host modules, appended so no earlier id moves.
+    {"std:env",
+     "bf6230ef31e69fecaf69d4d4a3775d207142c79e3ca098a4fe20c0d45be5655a"},
+    {"std:io",
+     "edf0b3f19e8e48fdd2b973d290effe667de28329bf5268cc86f8c9ae465e7a52"},
+    {"std:map",
+     "c6c4a40fc48f76f0999990f18f0f4ee32f0d27431decfa45db58391acd8fdc4b"},
+    {"std:hypertime",
+     "ee30107bd69c03a59fbb350a192f3df966e0974c0d8fb0f04fd33d08e7ee43e7"},
 }};
 
 } // namespace
@@ -300,6 +309,10 @@ void VortexStdLib::bootstrap() {
   buildGCModule(module("std:gc"));
   buildNavModule(module("std:nav"));
   buildShapeModule(module("std:shape"));
+  buildEnvModule(module("std:env"));
+  buildIoModule(module("std:io"));
+  buildMapModule(module("std:map"));
+  buildHypertimeModule(module("std:hypertime"));
   // Each module is written after its code and published in table order, so
   // the rank order is the table's. A base that already holds a module's
   // generation (a lineage whose image promote reached the rank) keeps it:
@@ -4964,6 +4977,185 @@ void VortexStdLib::ioEprint(std::string_view text) {
 }
 
 // -- Module 13: std:map (builder) ---------------------------------------------
+// std:env, std:io, std:map and std:hypertime export the host ops the
+// self-hosted compiler calls; each routine is a `#`-labelled Nop.
+void VortexStdLib::buildEnvModule(abi::ModuleInstaller &mod) {
+  // args: -> listHead (#ENV_ARGS)
+  {
+    CellRef out = core_.arena().makeCell();
+    CellRef op  = vm_.mintOpcode(OpcodeKind::Nop, "#ENV_ARGS");
+    core_.bindOutput(op, out);
+    routineBindings_[op] = {.inputParams = {}, .outputParams = {out}};
+    exportTo(mod, "args", op);
+  }
+  // get_var: key -> val (#ENV_GET_VAR)
+  {
+    CellRef key = core_.arena().makeCell();
+    CellRef out = core_.arena().makeCell();
+    CellRef op  = vm_.mintOpcode(OpcodeKind::Nop, "#ENV_GET_VAR");
+    core_.bindInput(op, key);
+    core_.bindOutput(op, out);
+    routineBindings_[op] = {.inputParams = {key}, .outputParams = {out}};
+    exportTo(mod, "get_var", op);
+  }
+}
+
+void VortexStdLib::buildIoModule(abi::ModuleInstaller &mod) {
+  // read_file: path -> content (#IO_READ_FILE)
+  {
+    CellRef path = core_.arena().makeCell();
+    CellRef out  = core_.arena().makeCell();
+    CellRef op   = vm_.mintOpcode(OpcodeKind::Nop, "#IO_READ_FILE");
+    core_.bindInput(op, path);
+    core_.bindOutput(op, out);
+    routineBindings_[op] = {.inputParams = {path}, .outputParams = {out}};
+    exportTo(mod, "read_file", op);
+  }
+  // read_stdin: -> content (#IO_READ_STDIN)
+  {
+    CellRef out = core_.arena().makeCell();
+    CellRef op  = vm_.mintOpcode(OpcodeKind::Nop, "#IO_READ_STDIN");
+    core_.bindOutput(op, out);
+    routineBindings_[op] = {.inputParams = {}, .outputParams = {out}};
+    exportTo(mod, "read_stdin", op);
+  }
+  // print: text -> (#IO_PRINT)
+  {
+    CellRef text = core_.arena().makeCell();
+    CellRef op   = vm_.mintOpcode(OpcodeKind::Nop, "#IO_PRINT");
+    core_.bindInput(op, text);
+    routineBindings_[op] = {.inputParams = {text}, .outputParams = {}};
+    exportTo(mod, "print", op);
+  }
+  // eprint: text -> (#IO_EPRINT)
+  {
+    CellRef text = core_.arena().makeCell();
+    CellRef op   = vm_.mintOpcode(OpcodeKind::Nop, "#IO_EPRINT");
+    core_.bindInput(op, text);
+    routineBindings_[op] = {.inputParams = {text}, .outputParams = {}};
+    exportTo(mod, "eprint", op);
+  }
+}
+
+void VortexStdLib::buildMapModule(abi::ModuleInstaller &mod) {
+  // create: -> mapRoot (#MAP_CREATE)
+  {
+    CellRef out = core_.arena().makeCell();
+    CellRef op  = vm_.mintOpcode(OpcodeKind::Nop, "#MAP_CREATE");
+    core_.bindOutput(op, out);
+    routineBindings_[op] = {.inputParams = {}, .outputParams = {out}};
+    exportTo(mod, "create", op);
+  }
+  // set: mapRoot, key, val, marks -> mapRoot (#MAP_SET)
+  {
+    CellRef root  = core_.arena().makeCell();
+    CellRef key   = core_.arena().makeCell();
+    CellRef val   = core_.arena().makeCell();
+    CellRef marks = core_.arena().makeCell();
+    CellRef out   = core_.arena().makeCell();
+    CellRef op    = vm_.mintOpcode(OpcodeKind::Nop, "#MAP_SET");
+    core_.bindInput(op, root);
+    core_.bindInput(op, key);
+    core_.bindInput(op, val);
+    core_.bindInput(op, marks);
+    core_.bindOutput(op, out);
+    routineBindings_[op] = {.inputParams  = {root, key, val, marks},
+                            .outputParams = {out}};
+    exportTo(mod, "set", op);
+  }
+  // get: mapRoot, key -> val (#MAP_GET)
+  {
+    CellRef root = core_.arena().makeCell();
+    CellRef key  = core_.arena().makeCell();
+    CellRef out  = core_.arena().makeCell();
+    CellRef op   = vm_.mintOpcode(OpcodeKind::Nop, "#MAP_GET");
+    core_.bindInput(op, root);
+    core_.bindInput(op, key);
+    core_.bindOutput(op, out);
+    routineBindings_[op] = {.inputParams = {root, key}, .outputParams = {out}};
+    exportTo(mod, "get", op);
+  }
+  // has: mapRoot, key -> bool (#MAP_HAS)
+  {
+    CellRef root = core_.arena().makeCell();
+    CellRef key  = core_.arena().makeCell();
+    CellRef out  = core_.arena().makeCell();
+    CellRef op   = vm_.mintOpcode(OpcodeKind::Nop, "#MAP_HAS");
+    core_.bindInput(op, root);
+    core_.bindInput(op, key);
+    core_.bindOutput(op, out);
+    routineBindings_[op] = {.inputParams = {root, key}, .outputParams = {out}};
+    exportTo(mod, "has", op);
+  }
+  // keys: mapRoot -> listHead (#MAP_KEYS)
+  {
+    CellRef root = core_.arena().makeCell();
+    CellRef out  = core_.arena().makeCell();
+    CellRef op   = vm_.mintOpcode(OpcodeKind::Nop, "#MAP_KEYS");
+    core_.bindInput(op, root);
+    core_.bindOutput(op, out);
+    routineBindings_[op] = {.inputParams = {root}, .outputParams = {out}};
+    exportTo(mod, "keys", op);
+  }
+  // len: mapRoot -> count (#MAP_LEN)
+  {
+    CellRef root = core_.arena().makeCell();
+    CellRef out  = core_.arena().makeCell();
+    CellRef op   = vm_.mintOpcode(OpcodeKind::Nop, "#MAP_LEN");
+    core_.bindInput(op, root);
+    core_.bindOutput(op, out);
+    routineBindings_[op] = {.inputParams = {root}, .outputParams = {out}};
+    exportTo(mod, "len", op);
+  }
+}
+
+void VortexStdLib::buildHypertimeModule(abi::ModuleInstaller &mod) {
+  const auto reg1 = [&](std::string_view name, std::string_view opcode) {
+    CellRef in0 = core_.arena().makeCell();
+    CellRef out = core_.arena().makeCell();
+    CellRef op  = vm_.mintOpcode(OpcodeKind::Nop, opcode);
+    core_.bindInput(op, in0);
+    core_.bindOutput(op, out);
+    routineBindings_[op] = {.inputParams = {in0}, .outputParams = {out}};
+    exportTo(mod, name, op);
+  };
+  const auto reg2 = [&](std::string_view name, std::string_view opcode) {
+    CellRef in0 = core_.arena().makeCell();
+    CellRef in1 = core_.arena().makeCell();
+    CellRef out = core_.arena().makeCell();
+    CellRef op  = vm_.mintOpcode(OpcodeKind::Nop, opcode);
+    core_.bindInput(op, in0);
+    core_.bindInput(op, in1);
+    core_.bindOutput(op, out);
+    routineBindings_[op] = {.inputParams = {in0, in1}, .outputParams = {out}};
+    exportTo(mod, name, op);
+  };
+  const auto reg0 = [&](std::string_view name, std::string_view opcode) {
+    CellRef out = core_.arena().makeCell();
+    CellRef op  = vm_.mintOpcode(OpcodeKind::Nop, opcode);
+    core_.bindOutput(op, out);
+    routineBindings_[op] = {.inputParams = {}, .outputParams = {out}};
+    exportTo(mod, name, op);
+  };
+
+  reg2("lca", "#HYPER_LCA");
+  reg1("path", "#HYPER_PATH");
+  reg2("is_ancestor_of", "#HYPER_IS_ANCESTOR_OF");
+  reg1("depth", "#HYPER_DEPTH");
+  reg2("jump_ancestor", "#HYPER_JUMP_ANCESTOR");
+  reg1("parent", "#HYPER_PARENT");
+  reg1("next", "#HYPER_NEXT");
+  reg1("children", "#HYPER_CHILDREN");
+  reg2("branch", "#HYPER_BRANCH");
+  reg1("branch_letters", "#HYPER_BRANCH_LETTERS");
+  reg0("latest", "#HYPER_LATEST");
+  reg0("head", "#HYPER_HEAD");
+  reg0("heads", "#HYPER_HEADS");
+  reg1("repoint_head", "#HYPER_REPOINT_HEAD");
+  reg1("to_str", "#HYPER_TO_STR");
+  reg1("parse", "#HYPER_PARSE");
+}
+
 // -- Module 14: std:hypertime -------------------------------------------------
 namespace {
 std::optional<MicroversionId> tryParseMv(std::string_view text) {

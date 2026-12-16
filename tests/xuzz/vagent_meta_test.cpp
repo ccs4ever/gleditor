@@ -762,19 +762,23 @@ TEST(VagentMetaTest, ValidateWalksOpGraph) {
   const auto bogus = h.arena.makeScalarCell(std::int64_t{9999});
   EXPECT_FALSE(h.rt().validate(bogus).ok);
 
-  // A bound-output New in a run-reachable graph fails.
+  // A bound-output New in a run-reachable graph is accepted: the VM
+  // refuses the one unsafe re-run itself.
   const auto alloc = h.vm.mintOpcode(OpcodeKind::New);
   const auto fin   = h.vm.mintOpcode(OpcodeKind::Return);
   zigzag::expectWritten(h.arena.link(alloc, h.core.dims().spin, Posward, fin));
   const auto cell = h.arena.makeCell();
-  const auto dim  = h.arena.makeScalarCell(std::int64_t{h.binds().dims.weight});
-  const auto pos  = h.arena.makeScalarCell(std::int64_t{1});
+  // vql's VM: the dimension operand is the dimension cell itself.
+  const CellRef dim = static_cast<CellRef>(h.binds().dims.weight);
+  const auto pos    = h.arena.makeScalarCell(std::int64_t{1});
   h.core.bindInput(alloc, cell);
   h.core.bindInput(alloc, dim);
   h.core.bindInput(alloc, pos);
+  h.core.bindInput(alloc, h.arena.makeScalarCell(false)); // no append
   const auto outSlot = h.arena.makeCell();
   h.core.bindOutput(alloc, outSlot);
-  EXPECT_FALSE(h.rt().validate(alloc).ok);
+  const auto allocReport = h.rt().validate(alloc);
+  EXPECT_TRUE(allocReport.ok) << allocReport.detail;
 
   // An impure op (New) under a pure-flagged descriptor fails.
   MetaValidateOptions pure{.runReachable = true, .expectPure = true};

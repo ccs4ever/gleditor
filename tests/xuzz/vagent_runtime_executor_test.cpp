@@ -200,7 +200,7 @@ struct Asm {
   CellRef linkTo(CellRef from, DimRef dim, CellRef to) {
     const auto op = c.vm.mintOpcode(OpcodeKind::Link);
     c.core.bindInput(op, from);
-    c.core.bindInput(op, scalar(static_cast<std::int64_t>(dim)));
+    c.core.bindInput(op, dim);
     c.core.bindInput(op, scalar(1));
     c.core.bindInput(op, to);
     return op;
@@ -210,7 +210,7 @@ struct Asm {
   // to it.
   CellRef chain(std::vector<CellRef> ops) {
     const auto jump = c.vm.mintOpcode(OpcodeKind::Jump);
-    c.core.bindInput(jump, scalar(static_cast<std::int64_t>(halt)));
+    c.core.bindInput(jump, halt);
     ops.push_back(jump);
     for (std::size_t i = 0; i + 1 < ops.size(); ++i) {
       zigzag::expectWritten(c.arena.link(ops[i], c.core.dims().spin,
@@ -377,7 +377,7 @@ protected:
         c.core.bindOutput(write, result);
         const auto sub  = a.chain({write});
         const auto call = c.vm.mintOpcode(OpcodeKind::Call);
-        c.core.bindInput(call, a.scalar(static_cast<std::int64_t>(sub)));
+        c.core.bindInput(call, sub);
         // Never reached: the subroutine halts instead of returning.
         const auto after = a.add(msgs);
         return CompiledAgent{

@@ -70,7 +70,14 @@ NamedModuleDimensions namedModuleDimensions(const VortexCore &core) {
 } // namespace
 
 Result<ModuleDimensions> ensureModuleDimensions(VortexCore &core) {
-  auto named          = namedModuleDimensions(core);
+  auto named = namedModuleDimensions(core);
+  // A base may already name them off this arena's own rank; finding one there
+  // mints nothing, so it needs no free mark.
+  if (const auto *base = core.arena().base()) {
+    for (std::size_t i = 0; i < kModuleDimensionNames.size(); ++i)
+      if (!named.dims[i])
+        named.dims[i] = base->dimensionNamed(kModuleDimensionNames[i]);
+  }
   const bool complete = std::ranges::all_of(
       named.dims, [](const auto &dim) { return dim.has_value(); });
   if (!complete && core.arena().outstandingMarks() != 0)
@@ -1159,7 +1166,10 @@ Result<BuiltModule> ModuleBuilder::build() {
   const auto dimensions = dimensionRank(*source_);
   auto closure          = walkModuleClosure(
       arena, nullptr,
-      {.module = module, .home = source_->home(), .dimensions = dimensions});
+      {.module     = module,
+       .home       = source_->home(),
+       .dimensions = dimensions,
+       .maxCells   = RuntimeLimits{}.closureCellsFor(path_)});
   if (!closure) return std::unexpected(closure.error());
   // The id row is written after the digest it records, and the digest does
   // not read it, so nothing is circular.

@@ -33,6 +33,7 @@
 #include "common/xanadu/zigzag/arena_manifold.hpp"
 #include "common/xanadu/zigzag/cell_views.hpp"
 #include "common/xanadu/zigzag/manifold.hpp"
+#include "../support/fragment_descriptor.hpp"
 
 namespace {
 
@@ -367,7 +368,7 @@ FragmentGraphSnapshot snapshotFragmentGraph(ArenaManifold &arena,
 
     const auto readDescRec =
         [&](std::string_view key) -> std::optional<CellRef> {
-      return varsRecord(arena, core, *desc, key, false);
+      return xanadu::vagent::test::descriptorRecord(core, *desc, key);
     };
 
     if (const auto rRec = readDescRec("result")) {

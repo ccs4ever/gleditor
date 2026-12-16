@@ -695,10 +695,10 @@ MetaValidateReport MetaRuntime::validate(CellRef graphRootCell,
                 .computedOperand;
         at && *at < inCells.size())
       mustBeComputed.emplace_back(inCells[*at], *ordinal);
-    if (options.runReachable &&
-        static_cast<OpcodeKind>(*ordinal) == OpcodeKind::New &&
-        !outCells.empty())
-      return {false, "validate: bound-output New in a run-reachable graph"};
+    // A New with a bound output is accepted, as metacircular's validator
+    // does: the compilers emit that shape for cell creation, and the VM
+    // itself refuses the one unsafe re-run (an append whose output is
+    // already linked) with "Compiled creation output was already used".
     // A Value op that copies into a cell the fragment's own recipe covers
     // writes nothing outside the fragment: the self-hosted emitter publishes
     // its result that way, so a pure fragment may still carry one.
@@ -3237,6 +3237,22 @@ bool MetaRuntime::bindOpInput(const CellRef op, const CellRef operand) {
         return true;
       }
     }
+    // The VM reads a dimension, the head a run goes to, a shape handle and
+    // RunCall's argument rank as cells, never through a value: a program
+    // that made a cell from one hands in a reference cell, so the slot
+    // binds what it names, as a control target does.
+    const auto slot = core_.inputsOf(op).size();
+    const auto &info = zigzag::vortex::opcodeInfo(*kind);
+    const bool cellSlot =
+        std::ranges::contains(info.dimensionOperands, slot) ||
+        info.headOperand == slot || info.handleOperand == slot ||
+        (*kind == OpcodeKind::RunCall && slot == 3);
+    if (cellSlot)
+      if (const auto named = arena().handleTarget(operand);
+          named && arena().contains(*named)) {
+        core_.bindInput(op, *named);
+        return true;
+      }
   }
   core_.bindInput(op, operand);
   return true;

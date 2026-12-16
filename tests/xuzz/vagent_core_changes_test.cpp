@@ -56,7 +56,7 @@ struct Harness {
 
   CellRef choiceOp(CellRef alt) {
     const CellRef op = vm.mintOpcode(OpcodeKind::Choice);
-    core.bindInput(op, arena.makeScalarCell(static_cast<std::int64_t>(alt)));
+    core.bindInput(op, alt);
     return op;
   }
 
@@ -84,9 +84,7 @@ struct Harness {
   CellRef intCell(std::int64_t v) { return arena.makeScalarCell(v); }
 
   // The value of a cell naming `target`, the form #Point reads.
-  CellRef refTo(CellRef target) {
-    return intCell(static_cast<std::int64_t>(target));
-  }
+  CellRef refTo(CellRef target) { return arena.makeReference(target).value(); }
 
   void runAll(CellRef cursor) {
     for (int i = 0; i < maxTestSteps; ++i) {
@@ -241,27 +239,35 @@ TEST(VagentCoreChanges, InnerDiscardKeepsTrailForTheOuterRelease) {
   EXPECT_EQ(arena.trailSize(), 0u);
 }
 
-TEST(VagentCoreChanges, HandleOperandIsFollowedOnInputButNotOnOutput) {
+// The VM reads one reference, an operand's slot, and does not follow a
+// second: a #Point that outputs into an operation's own input slot is how a
+// program makes that operation read a cell named at run time.
+TEST(VagentCoreChanges, PointRebindsAnOperandSlotAndLeavesItsTargetAlone) {
   Harness h;
-  const CellRef a      = h.intCell(40);
-  const CellRef b      = h.intCell(100);
-  const CellRef handle = h.arena.makeCell();
-  const CellRef two    = h.intCell(2);
-  const CellRef out1   = h.arena.makeCell();
-  const CellRef out2   = h.arena.makeCell();
+  const CellRef a    = h.intCell(40);
+  const CellRef b    = h.intCell(100);
+  const CellRef two  = h.intCell(2);
+  const CellRef out1 = h.arena.makeCell();
+  const CellRef out2 = h.arena.makeCell();
+
+  const CellRef add1  = h.op(OpcodeKind::Add, {h.arena.makeCell(), two}, {out1});
+  const CellRef add2  = h.op(OpcodeKind::Add, {h.arena.makeCell(), two}, {out2});
+  const CellRef slot1 = h.core.rawWingSlotsOf(add1).front();
+  const CellRef slot2 = h.core.rawWingSlotsOf(add2).front();
 
   const CellRef head = h.chain({
-      h.op(OpcodeKind::Point, {h.refTo(a)}, {handle}),
-      h.op(OpcodeKind::Add, {handle, two}, {out1}),
-      h.op(OpcodeKind::Point, {h.refTo(b)}, {handle}),
-      h.op(OpcodeKind::Add, {handle, two}, {out2}),
+      h.op(OpcodeKind::Point, {h.refTo(a)}, {slot1}),
+      add1,
+      h.op(OpcodeKind::Point, {h.refTo(b)}, {slot2}),
+      add2,
   });
   h.runAll(h.vm.spawnCursor(head));
 
   EXPECT_EQ(asInt(h.core.render(out1)), 42);
   EXPECT_EQ(asInt(h.core.render(out2)), 102);
-  // The second #Point rebound the handle rather than writing through it.
-  EXPECT_EQ(h.arena.handleTarget(handle), b);
+  // #Point rebound each slot rather than writing through it.
+  EXPECT_EQ(h.arena.handleTarget(slot1), a);
+  EXPECT_EQ(h.arena.handleTarget(slot2), b);
   EXPECT_EQ(h.arena.asInt64(a), 40);
   EXPECT_EQ(h.arena.asInt64(b), 100);
 }
@@ -276,34 +282,45 @@ TEST(VagentCoreChanges, HandleCellHasNoInt64ForOperandFallbackToMisread) {
   EXPECT_EQ(h.arena.handleTarget(handle), target);
 }
 
-TEST(VagentCoreChanges, HandleToRunTimeMintedCellWorksForValueLinkAndEq) {
+TEST(VagentCoreChanges, SlotsPointedAtARunTimeMintedCellWorkForValueLinkAndEq) {
   Harness h;
   const CellRef empty  = h.arena.makeCell();
   const CellRef minted = h.arena.makeCell();
-  const CellRef handle = h.arena.makeCell();
   const CellRef other  = h.arena.makeCell("other");
   const CellRef text   = h.arena.makeCell("hello");
   const CellRef zero   = h.intCell(0);
   const CellRef whole  = h.intCell(-1);
   const CellRef pos    = h.intCell(1);
   const DimRef dim     = h.arena.ensureDimension("d.test");
-  const CellRef dimRef = h.refTo(dim);
   const CellRef eqOut  = h.arena.makeCell();
 
   // Value on an empty cell with length 0 mints a cell and outputs its ref:
   // the compiler's alloc, and the only way to get a ref nobody wired in.
+  const CellRef value =
+      h.op(OpcodeKind::Value, {h.arena.makeCell(), zero, whole, text});
+  const CellRef link =
+      h.op(OpcodeKind::Link, {h.arena.makeCell(), dim, pos, other});
+  const CellRef eq = h.op(OpcodeKind::Eq, {h.arena.makeCell(), text}, {eqOut});
+  const auto slotOf = [&h](const CellRef op) {
+    return h.core.rawWingSlotsOf(op).front();
+  };
+
   const CellRef head = h.chain({
       h.op(OpcodeKind::Value, {empty, zero, zero}, {minted}),
-      h.op(OpcodeKind::Point, {minted}, {handle}),
-      h.op(OpcodeKind::Value, {handle, zero, whole, text}),
-      h.op(OpcodeKind::Link, {handle, dimRef, pos, other}),
-      h.op(OpcodeKind::Eq, {handle, text}, {eqOut}),
+      h.op(OpcodeKind::Point, {minted}, {slotOf(value)}),
+      value,
+      h.op(OpcodeKind::Point, {minted}, {slotOf(link)}),
+      link,
+      h.op(OpcodeKind::Point, {minted}, {slotOf(eq)}),
+      eq,
   });
   h.runAll(h.vm.spawnCursor(head));
 
-  const auto target = h.arena.handleTarget(handle);
+  const auto target = h.arena.handleTarget(slotOf(value));
   ASSERT_TRUE(target.has_value());
   EXPECT_NE(*target, empty);
+  EXPECT_EQ(h.arena.handleTarget(slotOf(link)), target);
+  EXPECT_EQ(h.arena.handleTarget(slotOf(eq)), target);
   EXPECT_TRUE(h.arena.contains(*target));
   EXPECT_EQ(h.arena.textOf(*target), "hello");
   EXPECT_EQ(h.arena.linked(*target, dim, false), other);

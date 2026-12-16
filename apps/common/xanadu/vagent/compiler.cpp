@@ -2455,6 +2455,16 @@ private:
     temps_.push_back(cell);
     return cell;
   }
+  // A write-only cell: an op's output nothing reads. Recorded like a
+  // temporary so reify twins it, but kept out of temps_ so no caller-save
+  // spill carries it. A spill's own #BIND result minted through
+  // temporary() joined the live set of every earlier callsite, doubling
+  // the spill code per call in a loop body.
+  CellRef sink() {
+    const auto cell = own(core_.arena().makeCell());
+    if (body_) body_->literals.push_back({cell, std::nullopt});
+    return cell;
+  }
   CellRef scalar(std::int64_t value) {
     const auto cell = own(core_.arena().makeScalarCell(value));
     recLiteral(cell, value);
@@ -2582,7 +2592,7 @@ private:
     const auto op = mint(OpcodeKind::Bind);
     bindIn(op, textCell(name));
     bindIn(op, value);
-    bindOut(op, temporary());
+    bindOut(op, sink());
     spin(op, jump(continuation));
     return op;
   }
