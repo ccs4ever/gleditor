@@ -73,7 +73,8 @@ TEST(VqlProgramReleaseRuntimeObjectTest,
   EXPECT_EQ(s.arena.asInt64(inner->front()), std::optional<std::int64_t>{7});
 }
 
-TEST(VqlProgramReleaseRuntimeObjectTest, ProjectCopiesARuntimeObjectAsANewIdentity) {
+TEST(VqlProgramReleaseRuntimeObjectTest,
+     ProjectCopiesARuntimeObjectAsANewIdentity) {
   Session s;
   ASSERT_TRUE(s.run(R"(let $f := \($x) $x; return $f)"));
   const auto projected = s.run("return project($f, {*})");
