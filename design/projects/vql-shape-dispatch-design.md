@@ -2727,7 +2727,7 @@ VM (`VortexVM::chargeCycle`, `vortex_vm.cpp`), and `run()` folds the surcharge i
 new refusal and no arena work limit was added. A step called directly, outside `run()`, has no
 budget and is counted but not stopped, as before. The figures before and after are in §2.6.7.
 
-### 11.4 Approved follow-up cards (status: H, the nested edge and P5 built, the rest not started)
+### 11.4 Approved follow-up cards (status: H, the nested edge and P5 built, SHAPEDEFAULT in progress, the rest not started)
 
 1. **`ProgramArea::mintedDimensions` and core dimensions.** It is suspected to ignore core
    dimensions in general, not only the shape dimension: confirm, then fix.
@@ -2775,6 +2775,10 @@ budget and is counted but not stopped, as before. The figures before and after a
    level. Held-only reclaim at depth 64 keeps 716 cells (the whole shared nest is alive, as it must
    be), where copying left 652. *Refused alternative:* keep copying by value and ask users to drop
    intermediate variables; it costs $O(n^2)$ cells and a lasting leak until they do.
+
+1. **Card SHAPEDEFAULT (§11.15): rulings final 2026-12-16, building on branch `shapedefault`.** A
+   shape-literal "only when absent" rule, `+d.x ?: v`; replaces Q8. Predicate and project refuse by
+   name; a default in a view is accepted as V1.
 
 ### 11.5 Card P5, `std:shape` built (2026-12-02, branch `stdshape`, commit `c9f6ceb9`)
 
@@ -3491,3 +3495,344 @@ keeps that program, as the first view does; later lenses are held and released.
 *Tests.* `tests/xuzz/vql_apply_lens_test.cpp`: the table row and mesh refusal; cycles; refusals;
 held capture and assembly of a lens; static versus opcode corpus; capture; closures; parameters;
 reclaim renumbering a held lens; stale lens; kept refusals.
+
+### 11.15 Card SHAPEDEFAULT, an "only when absent" rule in a shape literal (rulings final 2026-12-16, branch `shapedefault`, from `1e224788`)
+
+*Naming.* Cards in this file are an upper-case mnemonic after `Card` (`COMPUTEDVAL` §11.10, `APPLYOP`
+§11.8, `OPDESC` §11.11; `P5`, `RP1`, `V6-3` for numbered series). `SHAPEDEFAULT` follows `COMPUTEDVAL`:
+what the rule is, not where it lands. Section number 11.15 is the next free one after §11.14.
+
+*Purpose.* Let one shape literal say "link `+d.x` to this value, but only where the subject has no
+edge on `+d.x`", so a shape can fill in a missing field without clobbering a present one.
+*Owner rulings (final, 2026-12-16).* (1) Spelling **A**, `+d.x ?: v`; B (`?=`) and C (`default`) are
+refused alternatives; `+d.x: v` stays SET (overwrite). (2) A default may be **any closed expression**,
+captured by value at mint as COMPUTEDVAL captures; subject-relative and closure defaults refuse by
+name, as Q9 does. (3) **Collision checks count every default as if it applied**: the check is
+data-independent and decided without probing subjects, so a default colliding with a set or another
+default refuses whether or not the edge exists. This reverses the first draft's per-subject design,
+kept below as a refused alternative. (4) `{!*, +d.x ?: 5}` keeps an existing `+d.x`, as a set does
+(test 3b). (5a) A default in a predicate or match (`ShapeHolds`, static `[{...}]`) is **refused by
+name**. (5b) A default in a **view** is **accepted as reading V1** (last section); the new `default`
+kind text in `vortex/view_cells.hpp` is approved. (6) A later negation on a dimension drops an earlier
+default of either sign; an edge to an Absent-holding cell (the `d.absent` self-link) counts as an
+edge, so a default does not replace it. No other core, VM or opcode change is approved.
+
+
+*The ruling (owner, 2026-12-16), which **replaces Q8** (§5 l.748-750; §6.1 l.828; §8.7 "Q8, ruled
+2026-11-20: option (a)").* Q8 said a shape literal has no "apply only when absent" form. It now has
+one, as a rule of its own beside the set rule, never by overloading it:
+
+- `+d.x: v` keeps its meaning: **set**, overwriting any edge on that signed dimension.
+- The **default** rule links only when the subject has no edge on that signed dimension.
+- It is not spelled `:=`: `+d.x := expr` is a computed target in a held shape and a virtual dimension
+  in a view (spec l.1591), and `:=` after a target stays refused (`refuseShapeDefault`).
+- **Closed expressions only (ruling 2)**: any expression that is not relative to the subject (a
+  literal, `$name`, arithmetic, a call such as `now()`) is evaluated where the shape is made and its one
+  value captured, as COMPUTEDVAL captures (`4f57e83e`). A subject-relative or closure default refuses
+  by name, as Q9 does. Nothing waits on V6. For an inline `apply_shape($c, {...})` the value is
+  evaluated once per application and a fresh copy is minted for each subject that takes it, as
+  `emitExistingTargetClone` does for a set (`compile_projection.cpp:~333`); a set's inline target may
+  still be subject-relative, a default's may not.
+
+Q8's refused alternatives are re-read, not reversed. (b) "eager capture loses laziness and per-row
+context" is accepted for closed values: a closed value has no per-row context, and it is evaluated
+exactly when the plain rule's target would be (a set rule's target is always evaluated before the
+mask, `compile_projection.cpp:295-303`), so the only new cost is evaluating a default that goes
+unused. (c) "a lazy default is a code value per rule and waits on V6" stays refused: that is the
+contract default (`DestructureField::defaultValue`, spec l.2207, 2245-2249), and it keeps its `:=`.
+
+#### The spelling
+
+Surveyed: `token.hpp:20-45`, `lexer.cpp:391-405` (`:`, `::`, `:=`), `:477` (`?`), `parser.cpp:2018-2105`.
+`?` is `Question` and is consumed in three places only: a macro group's repetition (`parser.cpp:974`),
+a predicate test `? expr` (`:1442`, `:1502`) and an optional type `T?` (`:1869`). None can follow a
+dimension identifier in a shape rule, where today `+d.x ?` stops at "Expected '}'". `=>` already
+aliases `:` for a set (`:2087`). There is no `?=`, `??`, `?:` or `default` token or keyword. No shared
+shape-default vocabulary exists in VPL, vlace or vagent: they do not parse shape literals
+(`git grep DimensionShapeRule -- apps` finds only vql/ and `vagent/cell_path.cpp:59`, a read filter);
+vicon spells `default` as a bare identifier case arm (`vicon/parser.cpp:805`), a contextual precedent.
+
+| spelling         | reads as                    | token cost                                   | traps                                                                                          |
+| ---------------- | --------------------------- | -------------------------------------------- | ---------------------------------------------------------------------------------------------- |
+| A. `+d.x ?: v`   | the set `:` made conditional | none: `?` then `:`, adjacency checked in parser | lexes `?:=` as `?` `:=` and `?::` as `?` `::`: refuse both by name. No ternary exists in VQL, so no clash |
+| B. `+d.x ?= v`   | Make's `FOO ?= bar` (set only if unset) | none: `?` then `=`; `=` also starts `==` and `=>`, so adjacency needs care | sits beside the comparators and the `:=` family the owner wants kept apart; a set uses `:` not `=`, so the pair `: / ?=` is uneven |
+| C. `+d.x default v` | the word                  | none: contextual `Identifier "default"` after the dimension (a dimension is `d.x`, never bare) | longest; the only form with no sigil, so `{ +d.x default v }` scans as a name; reserves nothing |
+
+*Ruled 2026-12-16: A, `?:`.* It is the set rule's own separator with the conditional marker in front,
+so the pair is visibly one family (`+d.x: v` set, `+d.x ?: v` set-if-absent), and its prior art (Elvis
+"value or else") says the right thing. It needs no lexer token: the parser takes `Question` and
+requires the next token to be `Colon` with no gap (`current_.text` and the peeked text adjacent), so
+`+d.x ? : v` refuses. `=>` gets no default spelling. Refused: `:-` and `:+` (`+d.x :-1` is a negative literal today) and `??` (a future value-level
+coalesce would then make `+d.x: $a ?? 5` and `+d.x ?? 5` mean different things).
+
+*Refused alternatives (recorded, not reversed).* **B, `?=`**: Make's "set if unset" is familiar, but
+`=` also starts `==` and `=>`, so the parser would need an adjacency rule that A does not, and it sits
+beside the comparators and the `:=` family the owner keeps apart; the pair `:` / `?=` is uneven where
+`:` / `?:` is one family. **C, `default`**: no lexer cost (contextual, as `vicon/parser.cpp:805`), but
+it is the longest form and the only one with no sigil, so `{ +d.x default v }` scans as three names,
+and a future keyword would then be reserved by a shape-literal rule. Both stay refused unless the
+owner reopens the spelling.
+
+#### Change list
+
+*Parser and AST* (`apps/common/xanadu/vql/`)
+
+- `ast.hpp:157-182`: new `DimensionDefaultRule { direction, dimName, expr }`, a new `ShapeRule`
+  alternative, as `VirtualDimensionDefRule` is. Refused alternative: a `bool onlyIfAbsent` on
+  `DimensionShapeRule`: twelve `get_if<DimensionShapeRule>` sites (`compile_projection`,
+  `compile_semantic_shape`, `compile_shape_predicate`, `compile_dynamic_view`, `frame_eligibility:813`,
+  `compile_shape_cells`) would treat a default as a set without a compile error, the worst failure.
+  A new alternative reaches each site's existing "supports only wildcard and dimension rules" refusal.
+- `parser.cpp:parseShapeRule` (`:2018`, target branch `:2087-2090`, string-key branch `:2047-2050`):
+  `?:` after the dimension builds the new rule; `!`/`~` before it refuse "a default is one signed
+  dimension rule" (as `compile_semantic_shape.cpp:232` does for a set). `refuseShapeDefault` (`:2004`)
+  still runs after the value and its text stops saying defaults "belong to a contract" only: it names `?:`.
+- Audit list (every site of `VirtualDimensionDefRule`, the model): `functor_capture.cpp:45`,
+  `frame_eligibility.cpp:1255`, `compile_view_steps.cpp:419-519`, `compile_dynamic_view.cpp:165-539`
+  (a default in a view refuses by name: a view writes nothing), `compile_shape_cells.cpp:195`
+  (`hasComputedRule`, `ruleCount`, `nestingLevels`, `sameShape`), `projection_syntax.cpp`, `static_functor_program.cpp`.
+
+*Rule cell* (`vortex/shape_cells.hpp:76-78`, `shape_rules.cpp`, `compile_shape_cells.cpp`)
+
+- New kind `shapeKindDefault = "default"` beside `dim`, `wildcard`, `nested`, on the same `d.vql.kind`
+  edge (`linkKind`, `compile_shape_cells.cpp:327`). Otherwise a default is exactly a `dim` rule: the
+  `d.vql.dim` edge, `d.vql.neg`/`bidir`/`dir`, one scalar on `d.vql.target`. Refused alternative: a
+  marker edge on a `dim` rule (the `d.vql.void` pattern): every reader that has not learned it reads a
+  default as a set and writes. A new kind makes `readShapeRule` (`shape_rules.cpp:39-41`, "unknown
+  kind") refuse in an unmodified reader, so no reader can mistake it. No packed flag, no side table.
+- `fillShapeCells` (`:316-327`): a default is minted like a plain rule; `captureShapeTarget` (`:371`)
+  takes it with `TargetCapture::Default` (COMPUTEDVAL's `Computed` mode: empty refuses, messages name the rule). Literal: fresh scalar (`:386-399`).
+  Any closed expression (ruling 2): `emitShapeTargetCapture`, one value, copied; it is evaluated even
+  if no subject takes it (cost, below). Refusals by name, reusing existing
+  tests' wording (`relativeToSubject`, `:479-484`; closure, `:406-412`): subject-relative,
+  closure, functor/`d.vql.via` path ("a default is a value; a path is read per subject"), nested
+  shape or held shape handle, a `$name` holding a path or handle, zero values, several values.
+- `readShapeRule` accepts the kind and returns it; `foldShapeMask` (`shape_rules.cpp:128`) folds it as a
+  plain rule (it keeps its sign, so `{!*, +d.x ?: 5}` keeps an existing `+d.x`).
+
+*Static consumers* (existing opcodes only)
+
+- `compile_projection.cpp:285-340` (`$path{...}`, one owner, no collision check): for a default,
+  `ProbeLink(owner, dim, sign)` (the probe `compile_shape_predicate.cpp:411` emits), `emitCellPresence`
+  (`compile_stream.cpp:221`), `BranchFalseCell` to a `Nop` label placed after the `Link` (`:335`); the
+  box (`:326`) is emitted inside the branch, so an unused default mints no scalar. The probe follows the
+  `MaskLinks` at `:305`; that is sound because **a surviving default's own edge is never removed by the
+  mask** (fold invariant, below), so before and after the mask the probe answers alike.
+- `compile_semantic_shape.cpp`: fold at `:221-242` (rules below). **Single static subject**
+  (`:365-377`): no collision check exists on this path (one subject cannot collide with itself), so a
+  default is the same probe, presence test and branch as above, around its box and `Link`.
+- **Several or run-time subjects (`:380-510`), ruling 3.** A default is a rule like a set for every
+  check: it has a target stream over the whole subject stream (a fresh copy of its captured value per
+  subject) and takes part in the shared nested lockstep and the collision loops (`:462-480`) exactly as
+  a set does, **as if it applied to every subject**. The check never reads the arena for presence, so
+  it is the same whether or not an edge exists. Only the write differs: the write for a default probes
+  the subject (`ProbeLink`, the pre-state: the mask never removes a surviving default's own edge, fold
+  invariant below), tests presence and branches over the `Link` when the edge exists. A skipped row's
+  target scalar is an unlinked cell, which settle and reclaim already collect.
+  *Refused alternative (the first draft's per-subject design).* A claimant stream per default, built by
+  a filtering `emitMap` over the subjects, a target stream over claimants only, and a per-pair collision
+  lockstep over `(claimants_i, targets_i) x (claimants_j, targets_j)`, so that only claims that apply
+  are counted. It makes a refusal depend on data (a program that passed yesterday refuses when a subject
+  loses its edge), needs about 25 ops of program size per pair, and a second reader in `ShapeApply` with
+  `std::optional` target rows. The owner preferred refusals that do not depend on data.
+- The program text depends only on the AST.
+- `compile_semantic_shape.cpp:60-62`, `compile_projection.cpp` project path: refuse a default as any
+  target ("project accepts dimension masks; use apply_shape ..."). `compile_shape_predicate.cpp:61-71`
+  (`validateShape`) and the emission at `:78-87`: refuse "a default rule cannot be tested; a predicate
+  is read-only (spec 4.8.2)" (ruling 5a, last section).
+- *Fold invariant.* In the AST fold (`:221-242`) and in `foldShapeMask`/`planShapeApply`: a later rule
+  on the same signed edge replaces an earlier default, a wildcard drops pending defaults as it drops
+  assignments, and a **negated rule on a dimension (either sign) drops an earlier default on that
+  dimension**, which the sign-keyed `erase_if` (`:233`) would not do today. With that, every surviving
+  default's signed edge is kept by the mask (a default is itself a mask-keep rule, `shape_rules.cpp:122-132`),
+  so the pre-state probe and the post-mask state agree and "which subjects a default applies to" is
+  unambiguous. A default after a negation or a wildcard stands (`{!d.x, +d.x ?: 5}` keeps an existing
+  `+d.x`, drops `-d.x`).
+
+*Run-time readers* (`vortex/`)
+
+- `shape_apply.cpp:41-73`: a default pushes a `ShapeAssignment` with `mode = Default` (new enum `Mode
+  { Set, Default }`, plan data, not a cell). Fold across rules on one signed edge (`:62-64` today: "a
+  later rule replaces an earlier assignment"): set after default replaces it; default after set or
+  after a default is dropped (the edge will exist); default after `!d.x` or a wildcard stands; a `!d.x`
+  after a default of either sign drops it (fold invariant above). Target `Kind::Path` for a default is
+  unreachable (capture refuses it) and refused by name if met.
+- `vortex_apply_shape.cpp:164-204` (the resolve loop, before the first write): targets are minted for
+  every subject, and the collision check runs over all rows, defaults included, as for a set
+  (`reciprocalCollision` is unchanged). For a Default, the resolve loop also reads
+  `arena.linkedMinting(subject, dimension, direction)` (as `shape_holds.cpp:101-103` reads the absence
+  of `!d.x`) into a per-row "edge exists" flag, still in the pre-state; the write loop (`:242-248`)
+  skips flagged rows. **`linkedMinting`, not `linked`**: `arena_manifold.hpp:880-886` says `linked`
+  answers nullopt for a store-backed neighbour nobody proxied, so `linked` would report a loaded
+  store's cell "absent" and overwrite its real edge. An edge whose target cell holds Absent
+  (`holdsAbsent`, `arena_manifold.hpp:1003-1011`, the stored `d.absent` self-link) **is an edge**, as
+  `ShapeHolds` already counts it present; the default does not replace it (refused alternative: read
+  an Absent-valued neighbour as missing, which would unlink the marker and contradict the predicate
+  side's presence test).
+- A subject listed twice claims twice with two fresh partners and refuses as a set does, with or
+  without an existing edge (the check never reads presence).
+- `shape_holds.cpp:112-155`, `shape_project.cpp:37-40`: refuse a `default` kind by name ("a default rule
+  cannot be tested by ShapeHolds", "... project"), ahead of the target check. `shape_rules.cpp` takes
+  `consumer` for this.
+- *Rollback.* The opcode path keeps its `ArenaSavepoint` taken before the resolve loop (`:164`): the
+  probe is a read and a collision refusal returns before the mask and the writes. The static path
+  keeps its mutation group, and every probe, target and `Assert` precedes the first mask or `Link`, so
+  a refusal leaves the same "no partial effect" a set refusal does.
+
+*No VM, opcode, wire or table change.* Probe, presence and branch are existing opcodes (`PROBE_LINK` 61,
+`BRANCH_FALSE_CELL`, `NOP`; `opcode_table.hpp:1008`, `:932`); the run-time half is C++ in `vortex/`,
+where the other shape readers already live, so the AGENTS "why not Vortex" test is met by neighbour
+(`ApplyShape` is C++ by approval §11.8). **The shape-literal half needs no core approval; the view half's one `view_cells.hpp` kind text is approved (ruling 5b).** Appending
+no opcode leaves `opcode_tables_agree_test`, mesh purity (`kMeshApplyShape` already refuses), export
+(`kExportApplyShape`), the vagent arity rows (§11.7) and the on-disk formats untouched. A shape handle
+lives in the session arena, never in a sealed artifact or store, so no format version bumps; an older
+engine's reader refuses the unknown kind as "damaged", which is the no-shims rule working.
+Settle and reclaim (`ProgramArea::settle`, `reclaim`) copy kind text and the `target` edge generically.
+
+
+*Fuel and cost.* Static: a probe, a presence test, a branch and an append (about four to five ops, one
+cycle each) per default per subject, charged to the program. Collision: the same loops and cost as a set
+(`n x n` inner iterations in the lockstep path); no extra program size per pair. Opcode: zero extra
+cycles (one per rule read, §11.3); one `consumeWork` per default per subject for the probe, as
+`ShapeHolds` charges its absence reads; the collision check stays O(n) hash work. The value of a
+default is evaluated once at mint (even when no subject takes it) and copied per subject. A held
+default costs what a set rule costs in cells (one rule cell and a kind text, plus one scalar).
+Collision refusals stay a function of the program and the subjects' identities, never of their edges.
+
+#### Tests to add (headless, `xuzz_test`; names are `TEST_F` names)
+
+New file `tests/xuzz/vql_shape_default_test.cpp` (fixture as `vql_shape_cells_test.cpp`) unless noted.
+
+1. `AMaskDefaultLinksOnlyWhereNoEdgeExists`: `$owner{*, +d.x ?: 5}` over a subject without and with
+   a `d.x` edge; reverse sign `-d.x ?:`; the present edge and its back-link untouched, the absent one linked to a fresh scalar.
+1. `ApplyShapeDefaultLinksOnlyWhereNoEdgeExists`: `apply_shape` on one static subject, then on a
+   mixed stream of subjects (lockstep path): with edge skipped, without edge linked.
+1. (3b) `AnExactMaskDefaultKeepsAnExistingEdge` (ruling 4): `$c{!*, +d.x ?: 5}` and `apply_shape($c,
+   {!*, +d.x ?: 5})`, static and opcode, over a subject with `+d.x` and `-d.y`, and over one with only
+   `-d.y`: the first keeps `+d.x` untouched (same partner) and loses `-d.y`; the second ends with a fresh
+   `+d.x` 5 and no `-d.y`. Beside it `{!d.x, +d.x ?: 5}` (stands, keeps `+d.x`, drops `-d.x`),
+   `{+d.x ?: 5, !*}` (dropped by the wildcard) and `{-d.x ?: 5, !d.x}` (dropped by the negation, no refusal).
+1. (3c) `ADefaultCollisionIsDataIndependent` (ruling 3): subjects `a`, `b`, with `b` holding
+   `d.peer -> a`, rules `{ +d.x ?: 5, -d.x: ./+d.peer }` (the default's partner would differ from `b`'s
+   reverse claim on `a`'s `+d.x` slot). The refusal "shape assignment collision: incompatible
+   reciprocal targets" is **the same with and without** an existing `+d.x` on `a`, and the arena is as
+   before (no scalar linked, no mask applied, no cell left linked; rollback). The stream `[$a, $a]`
+   refuses with or without the edge. Each case runs through the static lockstep path and the opcode,
+   with the same refusal text (extends `TheOpcodeLeavesTheArenaAsTheStaticProgramDoes` style), plus a
+   default/default pair across two subjects (fresh partners, no collision) and a set/default pair on
+   one signed edge (default dropped by the fold, so no claim at all).
+1. `TheOpcodeDefaultMatchesTheStaticLowering`: add default entries to the corpus of
+   `VQLApplyShapeOpcodeTest.TheOpcodeLeavesTheArenaAsTheStaticProgramDoes`
+   (`vql_apply_shape_opcode_test.cpp:202`; its `Set` has `d.tag` on all four subjects and `d.ref` on two,
+   so `{ +d.tag ?: "x" }` and `{ +d.ref ?: "x" }` are the with/without/mixed cases, and a reverse set
+   against a default makes the data-independent collision case), plus the fold cases
+   `{ +d.mark: "x", +d.mark ?: "y" }`, `{ +d.mark ?: "y", +d.mark: "x" }`, `{ +d.mark ?: "x", *, ... }`.
+1. `ARunTimeDefaultReadsAStoreBackedSubjectsEdge`: the opcode on a subject whose edge is in a loaded
+   store; asserts the edge survives (guards `linked` vs `linkedMinting`).
+1. `ADefaultIsRefusedInAPredicate` (`vql_shape_holds_test.cpp` beside the other refusals): `ShapeHolds`
+   on a handle with a default refuses by name; static `[{ +d.x ?: 1 }]` and `any/all/none` likewise.
+1. `ADefaultIsRefusedByProject`: static `project($c, { +d.x ?: 1 })` and `ShapeProject`
+   (`vql_shape_project_opcode_test.cpp`) refuse by name, subject untouched.
+1. `AColonDefaultAfterADefaultTargetRefuses` (extends `ADefaultInAShapeRefusesByName`,
+   `vql_shape_cells_test.cpp:253`): `{ +d.tag ?: 5 := 6 }` refuses "':=' default" naming `d.tag`; also
+   `?:=` and `?::` refuse by name. **That test already pins `{ +d.tag: $t := 5 }` in a `let` and in a
+   bare `##{...}`**: the "untested" in the owner's note is not true on this tip; what is untested is a
+   `:=` after a *default* target.
+1. `APlainTargetOverwritesAnExistingEdgeThroughApplyShape`: `apply_shape($c, { +d.tag: "new" })`
+   (static) and the opcode on a handle, over a subject that has `d.tag`: old partner unlinked, new
+   fresh scalar linked. **Pinned today only on the `$path{...}` route**:
+   `vql_projection_targets_test.cpp:332` (`TypedCellGuardRollbackRestoresSourceAndAcceptsTypedCloneReplacement`)
+   and `vql_projection_frames_test.cpp:227` (the `replace` case, `:263-271`); neither goes through
+   `apply_shape`, and the opcode corpus never starts a subject with a `d.mark`.
+1. Refusals at mint (`vql_computed_shape_test.cpp` style, `refusal(...)`): `ASubjectRelativeDefaultRefuses`
+   (`./+d.y`, "relative to the subject"), `AClosureDefaultRefuses` (`\(x) x`), `APathDefaultRefuses`
+   (`/+d.fwd[1]`), `ANestedShapeDefaultRefuses`, `AnEmptyDefaultRefuses`, `ASeveralValuedDefaultRefuses`,
+   `ANegatedOrBidirectionalDefaultRefuses`, `ACloneDimensionDefaultRefuses`. An *expression* default is accepted:
+   `ADefaultMayBeAnyClosedExpression` (`$n + 1`, a call, a `$name` holding a scalar), captured once.
+1. `ADefaultIsCapturedByValueAtMint`: `let $n := 7; let $s := { +d.x ?: $n + 1 }`, edit `$n`, apply twice:
+   the captured 8 both times; reclaim and settle keep the `default` kind (`vql_reclaim_shapeholds_test.cpp`).
+1. `ADefaultInAViewReads...` (view V1, `vql_view_default_test.cpp`): absent yields a copy of the
+   captured value, present wins, a source edit flips it both ways, a later `!d.x` or `none` hides it,
+   `:=` on the same signed dimension refuses, `%` write and bidirectional step through a defaulted
+   dimension refuse by name, a handle from another compile resolves, reclaim keeps the kind, the
+   source and the view gain no cell on the dimension, an Absent-holding neighbour counts as an edge.
+1. Wire-up: `vortex_shape_vocabulary_test.cpp` pins `shapeKindDefault` and the view `default` kind;
+   `opcode_tables_agree_test` runs unchanged (no opcode added).
+
+#### Doc edits (this card's build)
+
+- `design/vql-query-language.md` **§4.8.1** (l.916): grammar line `DimensionDefaultRule ::= SignedDimension
+  "?:" ValueExpr` beside `DimensionShapeRule` (l.387); one paragraph: the default rule, closed values only,
+  evaluated where the shape is made, links only when the signed dimension has no edge, predicate- and
+  project-refused, and "never `:=`" (cross-ref l.1591 and contracts l.2207). Add the one-row table
+  "`{ +d.tag ?: 'x' }`: predicate refuses; mask: links `d.tag` only if absent".
+- **§4.8.3** (l.995): `apply_shape` and `$subject{...}` "apply supported assignments": add that a set
+  overwrites and a default does not; `project` refuses both; the existing-edge check reads through
+  store-backed neighbours, in the pre-state, before the mask. In the sentence at ~l.991-992 add that
+  reciprocal-collision checking counts every default as if it applied, so the check is data-independent.
+- `design/projects/vql-shape-dispatch-design.md` **§8.7** (l.2049): the "Default" reading (third) and the
+  "Q8, ruled 2026-11-20" paragraph gain "replaced 2026-12-16 by SHAPEDEFAULT": a fifth reading, the
+  shape-literal default, closed values only; the contract default is unchanged and still lazy.
+  **Q8** (l.748-750): keep the 2026-11-20 text struck as superseded and record the new ruling and
+  spelling. **§6.1** (l.828, Q8 row): "option (a) accepted" becomes "superseded by SHAPEDEFAULT
+  (2026-12-16)"; "a `:=` default there refuses" narrows to "a `:=` after a target refuses". §8.9's
+  refusal list keeps (b) and (c) with a pointer. Add this card as §11.15 and its status row to §11.4.
+- The view section of `design/vql-query-language.md` (virtual dimensions, ~l.1591): the default rule as
+  a read-time fallback, value captured at mint, `:=` on the same dimension refuses, `%` and
+  bidirectional steps refuse.
+
+#### Size, risks
+
+*Size.* About 14 source files, ~420 lines of C++ plus the view (~100), ~700 lines of tests, ~100 of docs.
+
+*Risks.* (1) `linked` vs `linkedMinting` (above); test 4 guards it. (2) An unused default is still
+evaluated and charged, and in the several-subject path a scalar is minted for a row that does not link
+(a closed value, no side effect beyond fuel and one orphan cell). (3) A default dropped silently after a
+set on one edge may surprise; the fold is pinned by tests 3. (4) Disassembly output changes for shapes
+with defaults only. (5) The negation-drops-default fold rule is new for defaults only; sets keep the
+sign-keyed fold. (6) A view default captures its value at mint while `:=` re-evaluates per step; the
+docs say so.
+
+*Open questions, all ruled 2026-12-16.* 1. Spelling A. 2. Any closed expression, by value. 3.
+Collision checks as if every default applied (data-independent). 4. `{!*, +d.x ?: 5}` keeps. 5a.
+Predicate refuses by name. 5b. View accepts, reading V1. 6. Later negation drops an earlier default of
+either sign; an Absent-holding neighbour is an edge.
+
+#### 5a. A default in a predicate (`[{ +d.x ?: v }]`, `ShapeHolds`): refused
+
+A predicate is a read-only test (spec ~l.993-994). The only readings that are read-only and not a second
+spelling of another rule (P1, "absent, or equals v") has a truth table the glyph does not suggest, and
+`none(...)` over it is a trap; the single-field case is `[all(d.x, . = v)]` today. Refused by name in
+`validateShape`, the static emission and `ShapeHolds`: "a default rule cannot be tested; a predicate is
+read-only (spec 4.8.2)". Revisit by owner ruling only (P1 would edit `ShapeHolds`' rule arm).
+
+#### 5b. A default in a view: reading V1, accepted
+
+*Facts.* A view is data: rule cells in source order on `d.vql.rule`, kinds `all|none|mask|pivot|computed`
+(`view_cells.hpp:5-11`, `:58-65`), a handle naming source and view, and an epoch witness rank (`:46-49`).
+Stepping a handle runs the fold routine (`compile_view_steps.cpp:~270-350`), then either the computed
+rule's expression or a `RankBegin` walk of the physical rank wrapping each neighbour in a handle. The
+virtual dimension is lazy, "nothing is cached and nothing is written" (spec ~l.1591-1596), and a `%`
+write to it is refused. R8: arena cells append no operation.
+
+*V1.* Stepping `+d.x` through the view walks the physical rank; if it yields no neighbour, the step
+yields a fresh copy of the captured value instead. Nothing is written to the source or the view (R8).
+Refused: **V2**, a minted edge (a write on view movement contradicts `view_cells.hpp:7-9`), and **V3**,
+a guarded `:=` (the computed rule takes only a literal or an `./` path and has no conditional).
+
+- *Laziness.* The probe runs on every step, so the default appears when the source's edge goes and
+  vanishes when it returns; the value is captured at mint (ruling 2), unlike `:=`.
+- *Witnesses.* The captured scalar hangs off the rule cell, a child of the view cell, so the handle's
+  witness covers it. Each step yields a copy, never the rule's own cell.
+- *Rule rank.* One new kind text `default` in `view_cells.hpp`, the same text as the held shape's
+  `shapeKindDefault`, with one scalar on the rule's target edge. Unlike `computed`, the value is data,
+  so a handle minted by another compile can answer it.
+- *Fold.* The default is a non-negated mask hit that records a flag and the target cell, as
+  `foldComputed` is recorded. A later `!d.x` or `none` hides it and clears the flag; a `:=` on the
+  same signed dimension is refused at compile. Bidirectional steps and `%` writes through a defaulted
+  dimension refuse by name.
+- *Absent.* A neighbour holding Absent is an edge, so the default does not replace it.
+
+*Core change (approved 2026-12-16):* the `default` kind text in `vortex/view_cells.hpp`; no VM, opcode,
+wire or table change. An older reader refuses the unknown kind (the no-shims rule).
+
