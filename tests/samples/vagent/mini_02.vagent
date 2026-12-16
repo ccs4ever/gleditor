@@ -1,11 +1,11 @@
 event Enable
 event Work
-predicate enabled()
 
 agent Switch {
+  var enabled: Bool := false
   var count: Int := 0
-  on Enable { believe enabled() }
+  on Enable { enabled := true }
   on Work {
-    if believes enabled() then count := count + 1
+    if enabled == true then count := count + 1
   }
 }

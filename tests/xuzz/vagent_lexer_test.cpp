@@ -18,16 +18,15 @@ std::vector<TokenKind> kinds(const std::vector<Token> &tokens) {
 }
 
 TEST(VagentLexerTest, ReservedAndContextualWordsStayDistinct) {
-  // `true` and `false` are ordinary names: vagent has no Boolean literals.
-  auto result = Lexer("agent emit by within none true false as holds module "
+  auto result = Lexer("agent emit by within true false none as holds module "
                       "parent outer occurrence preempts requires priority")
                     .tokenize();
   ASSERT_TRUE(result) << result.error().detail;
   ASSERT_EQ(result->size(), 17U);
-  for (std::size_t i = 0; i < 5; ++i) {
+  for (std::size_t i = 0; i < 7; ++i) {
     EXPECT_EQ((*result)[i].kind, TokenKind::Keyword) << (*result)[i].text;
   }
-  for (std::size_t i = 5; i + 1 < result->size(); ++i) {
+  for (std::size_t i = 7; i + 1 < result->size(); ++i) {
     EXPECT_EQ((*result)[i].kind, TokenKind::Identifier) << (*result)[i].text;
   }
   EXPECT_EQ(result->back().kind, TokenKind::EndOfFile);
@@ -35,17 +34,20 @@ TEST(VagentLexerTest, ReservedAndContextualWordsStayDistinct) {
 
 TEST(VagentLexerTest, EveryReservedWordInTheSpecificationIsClassified) {
   constexpr std::string_view words[] = {
-      "achieve",   "adopt",     "agent",    "answer",  "ask",        "await",
-      "behavior",  "believe",   "believes", "by",      "capacity",   "case",
-      "consume",   "def",       "default",  "do",      "drop",       "effect",
-      "else",      "emit",      "event",    "extends", "fail",       "findall",
-      "for",       "forget",    "goal",     "if",      "implements", "import",
-      "in",        "install",   "key",      "let",     "Map",        "match",
-      "mount",     "native",    "none",     "not",     "on",         "plan",
-      "predicate", "question",  "record",   "return",  "revise",     "self",
-      "skill",     "spawn",     "stop",     "tell",    "terminate",  "then",
-      "to",        "uninstall", "unmount",  "untell",  "uses",       "var",
-      "where",     "while",     "with",     "within",  "yield"};
+      "achieve",  "adopt",    "agent",     "and",     "answer",
+      "ask",      "await",    "behavior",  "believe", "believes",
+      "by",       "capacity", "case",      "consume", "def",
+      "default",  "do",       "drop",      "effect",  "else",
+      "emit",     "event",    "extends",   "fail",    "findall",
+      "for",      "forget",   "goal",      "if",      "implements",
+      "import",   "in",       "install",   "key",     "let",
+      "Map",      "match",    "mount",     "native",  "none",
+      "not",      "on",       "or",        "plan",    "predicate",
+      "question", "record",   "return",    "revise",  "self",
+      "skill",    "spawn",    "stop",      "tell",    "terminate",
+      "then",     "to",       "uninstall", "unmount", "untell",
+      "uses",     "var",      "where",     "while",   "with",
+      "within",   "yield"};
   for (const auto word : words) EXPECT_TRUE(isReservedWord(word)) << word;
   EXPECT_FALSE(isReservedWord("maintain"));
   EXPECT_FALSE(isReservedWord("ensures"));
@@ -268,26 +270,30 @@ TEST(VagentLexerTest, UnterminatedPrefixedStringIsLexicalError) {
 
 TEST(VagentLexerTest, TokenizesHarmonizedOperatorsAndKeywords) {
   auto result =
-      Lexer("... => @ ?target Map match with default case").tokenize();
+      Lexer("... => ?. ?? @ ?target .. Map match with default case").tokenize();
   ASSERT_TRUE(result) << result.error().detail;
   EXPECT_EQ(kinds(*result),
             (std::vector<TokenKind>{TokenKind::Ellipsis, TokenKind::FatArrow,
-                                    TokenKind::At, TokenKind::LogicVariable,
+                                    TokenKind::QuestionDot,
+                                    TokenKind::DoubleQuestion, TokenKind::At,
+                                    TokenKind::LogicVariable, TokenKind::DotDot,
                                     TokenKind::KwMap, TokenKind::KwMatch,
                                     TokenKind::KwWith, TokenKind::KwDefault,
                                     TokenKind::KwCase, TokenKind::EndOfFile}));
-  EXPECT_EQ((*result)[3].stringValue, "target");
-  EXPECT_EQ((*result)[3].text, "?target");
+  EXPECT_EQ((*result)[5].stringValue, "target");
+  EXPECT_EQ((*result)[5].text, "?target");
 }
 
-TEST(VagentLexerTest, RejectsEmptyValueOperators) {
-  auto coalesce = Lexer("a ?? b").tokenize();
-  ASSERT_FALSE(coalesce);
-  EXPECT_NE(coalesce.error().detail.find("'a | b'"), std::string::npos);
-
-  auto safeNav = Lexer("a?.b").tokenize();
-  ASSERT_FALSE(safeNav);
-  EXPECT_NE(safeNav.error().detail.find("'?.'"), std::string::npos);
+TEST(VagentLexerTest, DotDotDoesNotEatTheSpreadToken) {
+  // '..' is the closed-interval operator; '...' stays the spread token —
+  // the three-dot form wins on longest match, and '....' lexes as
+  // Ellipsis + Dot.
+  auto result = Lexer(".. ... ....").tokenize();
+  ASSERT_TRUE(result) << result.error().detail;
+  EXPECT_EQ(kinds(*result),
+            (std::vector<TokenKind>{TokenKind::DotDot, TokenKind::Ellipsis,
+                                    TokenKind::Ellipsis, TokenKind::Dot,
+                                    TokenKind::EndOfFile}));
 }
 
 TEST(VagentLexerTest, MicroVersionLiteralsValidation) {

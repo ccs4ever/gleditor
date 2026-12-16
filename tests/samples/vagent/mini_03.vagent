@@ -2,10 +2,10 @@ event Check
 
 agent Match(value: Int) {
   var first: Int := 0
-  var matched: Int := 0
+  var accepted: Bool := false
   on Check {
     let n := (1 | 2)
     first := n
-    matched := value == (1 | 2)
+    if value == (1 | 2) then accepted := true
   }
 }

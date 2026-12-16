@@ -14,6 +14,7 @@
 #include <vector>
 
 #include "common/xanadu/store.hpp"
+#include "common/xanadu/vortex/stdlib_image.hpp"
 #include "common/xanadu/vortex/stdlib_image_format.hpp"
 #include "common/xanadu/vortex/vortex_core.hpp"
 #include "common/xanadu/vortex/vortex_stdlib.hpp"
@@ -482,6 +483,79 @@ TEST(VortexStdLibTest, SpatialSymbolResolutionAndInvocation) {
   EXPECT_EQ(negRes[0], CellValue(static_cast<std::int64_t>(-42)));
 }
 
+TEST(VortexStdLibTest, BoolNotFlipsStrictlyAcrossPayloads) {
+  // The export must resolve identically through the checked-in stdlib
+  // image (the shipping path) and the C++ bootstrap (the stage-0
+  // fallback) — run the payload battery under both policies.
+  struct PolicyGuard {
+    ~PolicyGuard() { resetStdlibPolicyForTesting(); }
+  } guard;
+  const auto check = [] {
+    TestHarness h;
+    EXPECT_TRUE(h.stdlib.has("std:logic/bool_not"));
+
+    auto t = h.stdlib.call("std:logic/bool_not", {std::int64_t{1}});
+    ASSERT_EQ(t.size(), 1u);
+    EXPECT_EQ(t[0], CellValue(false));
+
+    auto f = h.stdlib.call("std:logic/bool_not", {CellValue{false}});
+    ASSERT_EQ(f.size(), 1u);
+    EXPECT_EQ(f[0], CellValue(true));
+
+    // Outside {0,1} the op refuses with an empty result — a string that
+    // toInt64 would coerce to 0 must not silently become `true`.
+    EXPECT_TRUE(h.stdlib.call("std:logic/bool_not", {std::int64_t{2}}).empty());
+    EXPECT_TRUE(
+        h.stdlib.call("std:logic/bool_not", {std::string{"x"}}).empty());
+  };
+
+  resetStdlibPolicyForTesting();
+  check();
+  setStdlibSource(StdlibMode::Cpp);
+  check();
+}
+
+TEST(VortexStdLibTest, BoolAndOrCombineStrictlyAcrossPayloads) {
+  // Same dual-surface contract as bool_not: the checked-in image and
+  // the C++ bootstrap must resolve and service the exports identically.
+  struct PolicyGuard {
+    ~PolicyGuard() { resetStdlibPolicyForTesting(); }
+  } guard;
+  const auto check = [] {
+    TestHarness h;
+    EXPECT_TRUE(h.stdlib.has("std:logic/bool_and"));
+    EXPECT_TRUE(h.stdlib.has("std:logic/bool_or"));
+
+    auto tt = h.stdlib.call("std:logic/bool_and", {true, true});
+    ASSERT_EQ(tt.size(), 1u);
+    EXPECT_EQ(tt[0], CellValue(true));
+    auto tf = h.stdlib.call("std:logic/bool_and", {true, false});
+    ASSERT_EQ(tf.size(), 1u);
+    EXPECT_EQ(tf[0], CellValue(false));
+    auto ot = h.stdlib.call("std:logic/bool_or", {false, true});
+    ASSERT_EQ(ot.size(), 1u);
+    EXPECT_EQ(ot[0], CellValue(true));
+    auto ff = h.stdlib.call("std:logic/bool_or", {false, false});
+    ASSERT_EQ(ff.size(), 1u);
+    EXPECT_EQ(ff[0], CellValue(false));
+
+    // int64{0,1} payloads combine like bools; anything outside the strict
+    // domain refuses empty rather than coercing.
+    auto mixed = h.stdlib.call("std:logic/bool_and", {std::int64_t{1}, true});
+    ASSERT_EQ(mixed.size(), 1u);
+    EXPECT_EQ(mixed[0], CellValue(true));
+    EXPECT_TRUE(
+        h.stdlib.call("std:logic/bool_and", {std::int64_t{2}, true}).empty());
+    EXPECT_TRUE(
+        h.stdlib.call("std:logic/bool_or", {std::string{"x"}, true}).empty());
+  };
+
+  resetStdlibPolicyForTesting();
+  check();
+  setStdlibSource(StdlibMode::Cpp);
+  check();
+}
+
 TEST(VortexStdLibTest, StringModuleOperations) {
   TestHarness h;
   EXPECT_TRUE(h.stdlib.has("std:string/to_lower"));
@@ -670,7 +744,15 @@ TEST(VortexStdLibTest, EmptyCollectionsAndInvalidReferencesStayDistinct) {
   const DimRef dim = h.core.dims().step;
   const DimRef out = h.arena.makeCell("d.empty.out");
 
-  EXPECT_EQ(h.stdlib.createList({}), std::nullopt);
+  // Empty input names the canonical empty-list cell — the same
+  // identity `[]` literals and empty rank tails use (plan Track 3A) —
+  // still distinct from the invalid noCell reference.
+  const auto emptyList = h.stdlib.createList({});
+  ASSERT_TRUE(emptyList.has_value());
+  EXPECT_EQ(*emptyList, h.core.emptyListCell());
+  EXPECT_NE(*emptyList, noCell);
+  EXPECT_EQ(h.stdlib.listLength(*emptyList), 0U);
+  EXPECT_TRUE(h.stdlib.listToVector(*emptyList).empty());
   EXPECT_EQ(h.stdlib.arrayIota(0), std::nullopt);
   EXPECT_THROW(h.stdlib.arrayIota(0, dim, noCell), std::invalid_argument);
   const auto emptyGrid = h.stdlib.createGrid(0, 3, dim, out);
@@ -1384,9 +1466,13 @@ TEST(VortexStdLibTest, HypertimeModuleOperations) {
   EXPECT_TRUE(h.stdlib.hyperIsAncestorOf("2", "2a4"));
   EXPECT_FALSE(h.stdlib.hyperIsAncestorOf("2a4", "2"));
 
-  EXPECT_EQ(h.stdlib.hyperDepth("2a2"), 4);
-  EXPECT_EQ(h.stdlib.hyperJumpAncestor("2a2", 2), "2");
-  EXPECT_EQ(h.stdlib.hyperLca("2a1", "2b1"), "2");
+  // lca/depth/jump_ancestor are store-validated: with no bound store a
+  // well-formed name has no topology here and the answer is none — never
+  // a name-arithmetic approximation that could fabricate foreign ancestry.
+  EXPECT_EQ(h.stdlib.hyperDepth("2a2"), std::nullopt);
+  EXPECT_EQ(h.stdlib.hyperJumpAncestor("2a2", 2), std::nullopt);
+  EXPECT_EQ(h.stdlib.hyperLca("2a1", "2b1"), std::nullopt);
+  EXPECT_EQ(h.stdlib.hyperChildren("2a2"), std::nullopt);
 
   std::vector<std::string> path = h.stdlib.hyperPath("2a1");
   ASSERT_EQ(path.size(), 3u);
@@ -1410,8 +1496,7 @@ TEST(VortexStdLibTest, HypertimeModuleOperations) {
 
   auto callLca = h.stdlib.call("std:hypertime/lca",
                                {std::string("2a1"), std::string("2b1")});
-  ASSERT_EQ(callLca.size(), 1u);
-  EXPECT_EQ(std::get<std::string>(callLca[0]), "2");
+  EXPECT_TRUE(callLca.empty());
 
   // Store-backed queries
   xanadu::Store store;
@@ -1430,6 +1515,38 @@ TEST(VortexStdLibTest, HypertimeModuleOperations) {
   auto promotedVer = h.stdlib.zzPromote(testCell, std::nullopt);
   EXPECT_TRUE(promotedVer.has_value());
   EXPECT_EQ(h.stdlib.hyperHead(), promotedVer);
+
+  // Store-membership validation: member versions resolve through the
+  // chronofilade; a well-formed name the store does not contain is none.
+  ASSERT_TRUE(promotedVer.has_value());
+  EXPECT_TRUE(h.stdlib.hyperDepth(*promotedVer).has_value());
+  EXPECT_TRUE(h.stdlib.hyperLca(*promotedVer, curHead).has_value());
+  const auto jumped = h.stdlib.hyperJumpAncestor(*promotedVer, 1);
+  EXPECT_TRUE(jumped.has_value());
+  EXPECT_NE(*jumped, *promotedVer);
+  // promote() writes a chain of ops, so curHead's children are the chain's
+  // first step — non-empty — while the promoted head is a membered leaf:
+  // has_value with an empty list, distinct from a non-member's none.
+  const auto headKids = h.stdlib.hyperChildren(curHead);
+  ASSERT_TRUE(headKids.has_value());
+  EXPECT_FALSE(headKids->empty());
+  const auto leafKids = h.stdlib.hyperChildren(*promotedVer);
+  ASSERT_TRUE(leafKids.has_value());
+  EXPECT_TRUE(leafKids->empty());
+
+  std::string foreign;
+  for (const char *candidate : {"2a2", "3a1", "4a1", "5a1", "9a9"}) {
+    if (!store.segmentedOps().contains(xanadu::MicroversionId::parse(
+            candidate))) {
+      foreign = candidate;
+      break;
+    }
+  }
+  ASSERT_FALSE(foreign.empty());
+  EXPECT_EQ(h.stdlib.hyperDepth(foreign), std::nullopt);
+  EXPECT_EQ(h.stdlib.hyperLca(foreign, *promotedVer), std::nullopt);
+  EXPECT_EQ(h.stdlib.hyperJumpAncestor(foreign, 1), std::nullopt);
+  EXPECT_EQ(h.stdlib.hyperChildren(foreign), std::nullopt);
 }
 
 } // namespace

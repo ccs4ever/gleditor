@@ -220,17 +220,33 @@ compileFragment(const Expr &literal, const FragmentContext &context,
         if (fields->contains(captured)) capFieldNames[alias] = captured;
     }
 
+    // §5.2's spine-let frame: a +d.step scalar segment resolves the
+    // body's accumulated top-level `let` bindings through the same
+    // bindings table — merged last so a spine-let shadows any same-named
+    // decl-level binding exactly as the source scope did.
+    std::optional<CompilerBindings> spineMerged;
+    if (context.spineFrame && context.spineFrame->bindings) {
+      spineMerged =
+          joined ? *joined
+                 : (context.bindings ? *context.bindings : CompilerBindings{});
+      for (const auto &[name, binding] : *context.spineFrame->bindings)
+        spineMerged->insert_or_assign(name, binding);
+    }
+
     // Emit the body through the scalar Emitter — parameters seeded as
     // name-keyed frame-bound locals, the Return tail and published
     // result/produced cells inside the usual choice wrapper.
     FragmentBodyRequest request{
         .body          = record->second.body.body.get(),
         .parameters    = effectiveParams,
-        .bindings      = joined ? &*joined : context.bindings,
+        .bindings      = spineMerged ? &*spineMerged
+                                     : (joined ? &*joined : context.bindings),
         .fragments     = &context,
         .use           = ResultUse::Value,
         .ownerFields   = fields,
         .capFieldNames = capFieldNames.empty() ? nullptr : &capFieldNames,
+        .condition     = info->second.condition,
+        .spine         = context.spineFrame,
     };
     auto body = compiler.compileFragmentBody(request);
     if (!body) return std::unexpected(body.error());

@@ -2,6 +2,7 @@
 
 #include "common/xanadu/scalar.hpp"
 #include "common/xanadu/vagent/records.hpp"
+#include "common/xanadu/vortex/stdlib_image_format.hpp"
 
 #include <algorithm>
 #include <bit>
@@ -22,9 +23,6 @@ namespace {
 
 // The generated vocabulary's linked ceiling: the last opcode whose ordinal a
 // content-decoded op may carry.
-constexpr std::int64_t kLinkedCeilingDefault =
-    static_cast<std::int64_t>(zigzag::vortex::kLastContentDecodableOpcode);
-
 /// The twelve apparatus dims §6.1's bind set carries, in file order.
 constexpr std::pair<const char *, DimRef MetaDimensions::*> kDimNames[] = {
     {"d.code", &MetaDimensions::code},
@@ -100,9 +98,10 @@ mintMetaBindSet(zigzag::ArenaManifold &arena, VortexCore &core,
   const auto mintInt = [&](std::int64_t value) {
     return arena.makeScalarCell(value);
   };
-  binds.validate.linkedCeiling = mintInt(kLinkedCeilingDefault);
-  binds.validate.arityTable    = arena.makeCell();
-  binds.validate.impureKinds   = arena.makeCell();
+  binds.validate.linkedCeiling =
+      mintInt(static_cast<std::int64_t>(kLastOpcodeKind));
+  binds.validate.arityTable  = arena.makeCell();
+  binds.validate.impureKinds = arena.makeCell();
 
   // Canonical wing arities, one (op, in, out) triple per kind on the
   // table cell's `+d.step` rank — the shapes the scalar compiler emits
@@ -162,11 +161,26 @@ mintMetaBindSet(zigzag::ArenaManifold &arena, VortexCore &core,
       {static_cast<std::int64_t>(OpcodeKind::ChoiceDepth), 0, 1},
       {static_cast<std::int64_t>(OpcodeKind::Halt), 0, 0},
       {static_cast<std::int64_t>(OpcodeKind::Nop), 0, 0},
-      // The ceiling scalar above is kLastContentDecodableOpcode (StrToInt).
+      // Labeled host-call Nops (#RANGE_LIST, #OPT_COALESCE, #MAP_*, …)
+      // are variable-arity per `#`-dispatch label — the table cannot key
+      // on content, so it licenses the input counts compiler.cpp's
+      // hostCall sites emit (0–4 args, one result slot). An unlabeled
+      // Nop with wings is meaningless either way; VortexStdLib::call
+      // refuses unknown labels at dispatch.
+      {static_cast<std::int64_t>(OpcodeKind::Nop), 0, 1},
+      {static_cast<std::int64_t>(OpcodeKind::Nop), 1, 1},
+      {static_cast<std::int64_t>(OpcodeKind::Nop), 2, 1},
+      {static_cast<std::int64_t>(OpcodeKind::Nop), 3, 1},
+      {static_cast<std::int64_t>(OpcodeKind::Nop), 4, 1},
+      // The ceiling scalar above is kLastOpcodeKind, the enum's last ordinal.
       // Host-state operations and closure operations remain absent from this
       // table; a kind absent here makes validation refuse it by name.
       {static_cast<std::int64_t>(OpcodeKind::Find), 2, 1},
       {static_cast<std::int64_t>(OpcodeKind::FieldSet), 3, 1},
+      // P39: #SET gained an optional marks operand — the 4-input shape
+      // licenses a relocation mark on the written payload; 3-input
+      // records minted before it stay valid (marks default to 0).
+      {static_cast<std::int64_t>(OpcodeKind::FieldSet), 4, 1},
       {static_cast<std::int64_t>(OpcodeKind::RunCall), 4, 0},
       {static_cast<std::int64_t>(OpcodeKind::RunResume), 2, 1},
       {static_cast<std::int64_t>(OpcodeKind::StrLen), 1, 1},
@@ -174,6 +188,22 @@ mintMetaBindSet(zigzag::ArenaManifold &arena, VortexCore &core,
       {static_cast<std::int64_t>(OpcodeKind::StrSlice), 3, 1},
       {static_cast<std::int64_t>(OpcodeKind::IntToStr), 1, 1},
       {static_cast<std::int64_t>(OpcodeKind::StrToInt), 1, 1},
+      // Goal-directed scan kinds (§6.1/§6.2) — appended after RunResume;
+      // shapes are the wings compiler.cpp's `?`/scan-builtin emission
+      // binds. ScanPos is variable-arity: `pos()` binds only the fail
+      // ref (1,1), `pos(n)` binds target+fail (2,1).
+      {static_cast<std::int64_t>(OpcodeKind::ScanPush), 1, 1},
+      {static_cast<std::int64_t>(OpcodeKind::ScanPop), 1, 0},
+      {static_cast<std::int64_t>(OpcodeKind::ScanTab), 2, 1},
+      {static_cast<std::int64_t>(OpcodeKind::ScanMove), 2, 1},
+      {static_cast<std::int64_t>(OpcodeKind::ScanMatch), 2, 1},
+      {static_cast<std::int64_t>(OpcodeKind::ScanMany), 2, 1},
+      {static_cast<std::int64_t>(OpcodeKind::ScanUpto), 2, 1},
+      {static_cast<std::int64_t>(OpcodeKind::ScanAny), 2, 1},
+      {static_cast<std::int64_t>(OpcodeKind::ScanFind), 2, 1},
+      {static_cast<std::int64_t>(OpcodeKind::ScanPos), 1, 1},
+      {static_cast<std::int64_t>(OpcodeKind::ScanPos), 2, 1},
+      {static_cast<std::int64_t>(OpcodeKind::ScanSubject), 1, 1},
   };
   const auto stepDim = core.dims().step;
   CellRef tableTail  = binds.validate.arityTable;
@@ -186,10 +216,13 @@ mintMetaBindSet(zigzag::ArenaManifold &arena, VortexCore &core,
 
   // The impure set: the structural write ops. `Linked` stays pure (it
   // is a query); `Clone` stays out — §11 refuses it as a reify palette
-  // op, not as an impurity.
+  // op, not as an impurity. ScanPush/ScanPop link and unlink the
+  // ambient scan rank; ScanTab/ScanMove writeValue the cursor cell —
+  // the query scan kinds only read the rank and stay pure.
   static constexpr OpcodeKind kImpure[] = {
-      OpcodeKind::Link,  OpcodeKind::Break,  OpcodeKind::New,
-      OpcodeKind::Value, OpcodeKind::Splice,
+      OpcodeKind::Link,    OpcodeKind::Break,   OpcodeKind::New,
+      OpcodeKind::Value,   OpcodeKind::Splice,  OpcodeKind::ScanPush,
+      OpcodeKind::ScanPop, OpcodeKind::ScanTab, OpcodeKind::ScanMove,
   };
   CellRef impureTail = binds.validate.impureKinds;
   for (const auto kind : kImpure) {
@@ -333,9 +366,10 @@ std::optional<CellRef> MetaRuntime::codeNamed(std::string_view label) const {
 bool MetaRuntime::isOpCell(CellRef cell) const {
   const auto ordinal = arena().asInt64(cell);
   if (!ordinal) return false;
-  const auto ceiling = arena()
-                           .asInt64(binds_.validate.linkedCeiling)
-                           .value_or(kLinkedCeilingDefault);
+  const auto ceiling =
+      arena()
+          .asInt64(binds_.validate.linkedCeiling)
+          .value_or(static_cast<std::int64_t>(kLastOpcodeKind));
   return *ordinal >= 0 && *ordinal <= ceiling;
 }
 
@@ -376,6 +410,19 @@ bool MetaRuntime::unlearned(std::string_view label) const {
          varsRecord(binds_.agentCell, std::format("unlearn:{}", label),
                     /*mint=*/false)
              .has_value();
+}
+
+void MetaRuntime::stampClauseOwner(CellRef clause) const {
+  if (binds_.agentCell == noCell) return;
+  auto &arena = core_.arena();
+  // Scalar-int64 content, never a direct cell edge — the same channel
+  // Lowerer::mintClause and mintHolder write, so dispatchEvent's
+  // clauseAgent reads learned/grafted clauses identically to declared
+  // `on` clauses. The dim mints on demand like holderDim() does.
+  const auto holder = core_.findOrMintDimension("d.holder");
+  zigzag::expectWritten(arena.link(
+      clause, holder, Posward,
+      arena.makeScalarCell(static_cast<std::int64_t>(binds_.agentCell))));
 }
 
 std::expected<std::int64_t, std::string> MetaRuntime::nextSerial() const {
@@ -528,8 +575,9 @@ MetaValidateReport MetaRuntime::validate(CellRef graphRootCell,
   const auto resolved = graphRoot(graphRootCell);
   const CellRef root  = resolved.value_or(graphRootCell);
 
-  const auto ceiling = arena.asInt64(binds_.validate.linkedCeiling)
-                           .value_or(kLinkedCeilingDefault);
+  const auto ceiling =
+      arena.asInt64(binds_.validate.linkedCeiling)
+          .value_or(static_cast<std::int64_t>(kLastOpcodeKind));
   if (!isOpCell(root)) return bad("validate: root is not an op cell");
 
   // Decode the bound arity table: `(op, in, out)` triples on `+d.step`.
@@ -691,6 +739,36 @@ MetaValidateReport MetaRuntime::validate(CellRef graphRootCell,
         return bad("validate: RunResume is missing its failure target");
       }
       break;
+    // The two-input scan ops bind (arg, fail-ref); ScanPos's fail ref is
+    // its last input on both arities; ScanSubject binds only the fail
+    // ref. ScanPush/ScanPop carry no failure target.
+    case OpcodeKind::ScanTab:
+    case OpcodeKind::ScanMove:
+    case OpcodeKind::ScanMatch:
+    case OpcodeKind::ScanMany:
+    case OpcodeKind::ScanUpto:
+    case OpcodeKind::ScanAny:
+    case OpcodeKind::ScanFind:
+      if (const auto t = target(1)) {
+        if (const auto fail = enqueue(*t)) return *fail;
+      } else {
+        return bad("validate: scan op is missing its failure target");
+      }
+      break;
+    case OpcodeKind::ScanPos:
+      if (const auto t = target(inCells.size() - 1)) {
+        if (const auto fail = enqueue(*t)) return *fail;
+      } else {
+        return bad("validate: ScanPos is missing its failure target");
+      }
+      break;
+    case OpcodeKind::ScanSubject:
+      if (const auto t = target(0)) {
+        if (const auto fail = enqueue(*t)) return *fail;
+      } else {
+        return bad("validate: ScanSubject is missing its failure target");
+      }
+      break;
     default:
       break;
     }
@@ -843,7 +921,8 @@ MetaRunOutcome MetaRuntime::runFragment(CellRef head,
   const auto spillResult   = core_.render(*resultCell);
   const auto spillProduced = core_.render(*producedCell);
 
-  const auto cur = cursor.value_or(vm_.spawnCursor(*entry));
+  const bool spawned = !cursor.has_value();
+  const auto cur     = cursor.value_or(vm_.spawnCursor(*entry));
   // The pre-run rank heads: a faulted run never reaches the Return that
   // would pop the frame, and the bound args outlive their use — both are
   // restored below so a caller-supplied cursor survives `run` unchanged.
@@ -870,8 +949,18 @@ MetaRunOutcome MetaRuntime::runFragment(CellRef head,
   // so the last argument sits innermost like a #BIND sequence's.
   for (std::size_t i = 0; i < args.size(); ++i) {
     const auto paramName = labelOf(params[i]).value_or(std::format("arg{}", i));
-    const auto variable  = arena.makeCell(paramName);
-    const auto value     = std::visit(
+    auto arg             = args[i];
+    // A Str param binds text, not the referent: Str scalars live in
+    // slots as int64 referents to their text cells while literals and
+    // C++-marshaled args arrive as text cells — without the deref the
+    // param's str ops read the referent's decimal rendering.
+    if (const auto typeCell = arena.linked(params[i], dims.values, Posward);
+        typeCell && arena.textOf(*typeCell) == "Str")
+      if (const auto n = std::get_if<std::int64_t>(&arg);
+          n && arena.contains(static_cast<CellRef>(*n)))
+        arg = CellValue{std::string{arena.textOf(static_cast<CellRef>(*n))}};
+    const auto variable = arena.makeCell(paramName);
+    const auto value    = std::visit(
         [&](const auto &v) -> CellRef {
           using T = std::decay_t<decltype(v)>;
           if constexpr (std::is_same_v<T, std::string>)
@@ -879,7 +968,7 @@ MetaRunOutcome MetaRuntime::runFragment(CellRef head,
           else
             return arena.makeScalarCell(v);
         },
-        args[i]);
+        arg);
     zigzag::expectWritten(arena.link(variable, dims.values, Posward, value));
     if (const auto head = arena.linked(cur, dims.vars, Posward))
       zigzag::expectWritten(arena.link(variable, dims.vars, Posward, *head));
@@ -903,15 +992,26 @@ MetaRunOutcome MetaRuntime::runFragment(CellRef head,
 
   vm_.setCursorOpcode(cur, *entry);
   zigzag::vortex::ExecutionResult outcome;
+  // Choicepoints a fragment leaves open (a goal-directed `|` or scan that
+  // succeeded keeps its alternative) belong to this run, not the shared
+  // VM: cut back to the entry depth so their arena marks release.
+  const auto choiceBarrier = vm_.choiceDepth();
   try {
     outcome = vm_.run(cur, maxCycles);
   } catch (...) {
     // A thrown fault (budget exhaustion, an arena invariant) must not
     // strand the pushed frame and bound args on a caller's cursor.
+    vm_.cut(choiceBarrier);
     restore();
+    if (spawned) vm_.disposeCursor(cur);
     throw;
   }
+  vm_.cut(choiceBarrier);
   restore();
+  // An internally spawned cursor is anonymous — nothing can name it
+  // after return, so leaving it on home+d.cursors would grow a dead
+  // twin per kernel-side run (guards, conditions, arm speculation).
+  if (spawned) vm_.disposeCursor(cur);
 
   const auto produced = arena.asBool(*producedCell).value_or(false);
   MetaRunOutcome report;
@@ -936,13 +1036,59 @@ MetaRunOutcome MetaRuntime::runFragment(CellRef head,
 
 namespace {
 
+/// cell → CellValue: typed bits first, then the text parse factValue
+/// already applies to marshaled literals. Shared by term equality and
+/// pattern unification so a bits-only scalar arg — a spine-let or
+/// computed temp, §5.5 — reads the same value its literal spelling
+/// would.
+CellValue cellFactValue(zigzag::ArenaManifold &arena, CellRef cell) {
+  if (const auto n = arena.asInt64(cell)) return CellValue{*n};
+  if (const auto d = arena.asDouble(cell)) return CellValue{*d};
+  if (const auto b = arena.asBool(cell)) return CellValue{*b};
+  const std::string text{arena.textOf(cell)};
+  if (!text.empty()) {
+    char *end    = nullptr;
+    errno        = 0;
+    const auto n = std::strtoll(text.c_str(), &end, 10);
+    if (errno == 0 && end == text.c_str() + text.size()) return CellValue{n};
+    const auto f = std::strtod(text.c_str(), &end);
+    if (errno == 0 && end == text.c_str() + text.size()) return CellValue{f};
+  }
+  if (text == "true" || text == "false") return CellValue{text == "true"};
+  return CellValue{text};
+}
+
+/// A cell carrying a typed scalar — the bits-only arm §5.5 gives
+/// computed/spine-let values. Compound heads and plain text stay
+/// ValueKind::None, so this is also the guard that keeps the value
+/// fallback below off functor-vs-scalar comparisons.
+bool isScalarKind(zigzag::ArenaManifold &arena, CellRef cell) {
+  switch (arena.valueKindOf(cell)) {
+  case xanadu::ValueKind::Int64:
+  case xanadu::ValueKind::Double:
+  case xanadu::ValueKind::Bool:
+    return true;
+  default:
+    return false;
+  }
+}
+
 /// `d.grab`-term equality: identical content plus pairwise `+d.step`
 /// children — atoms and functor trees alike. Unification over
 /// variable-bearing patterns is the inlined clause-walk's job (§3.8);
 /// the host verb stays on the decidable fragment.
 bool beliefTermEquals(zigzag::ArenaManifold &arena, DimRef step, CellRef a,
                       CellRef b) {
-  if (arena.textOf(a) != arena.textOf(b)) return false;
+  if (arena.textOf(a) != arena.textOf(b)) {
+    // A typed scalar arg marshals bits with no text (§5.5), so a
+    // spine-let or computed temp's cell has empty textOf where the
+    // matching literal carries "4". When a real scalar kind is present
+    // the pair is equal iff their factValue reads agree — `seen(_emit0
+    // → 4)` then equals `seen(4)`. Two ValueKind::None cells (compound
+    // heads, plain text) keep strict text identity.
+    if (!(isScalarKind(arena, a) || isScalarKind(arena, b))) return false;
+    return cellFactValue(arena, a) == cellFactValue(arena, b);
+  }
   const auto aChildren =
       std::ranges::to<std::vector>(zigzag::rankAfter(arena, a, step));
   const auto bChildren =
@@ -1013,25 +1159,12 @@ bool MetaRuntime::termUnifies(CellRef pattern, CellRef fact) const {
 }
 
 CellValue MetaRuntime::factValue(CellRef cell) const {
-  auto &arena = core_.arena();
-  if (const auto n = arena.asInt64(cell)) return CellValue{*n};
-  if (const auto d = arena.asDouble(cell)) return CellValue{*d};
-  if (const auto b = arena.asBool(cell)) return CellValue{*b};
   // Term args marshal flat on the +d.step chain — a leaf's own +d.step
   // edge is its *next sibling*, not a child, so "has step links" cannot
   // mark a cell compound. What a `?name` captures at an argument slot is
   // always the leaf value; a whole-term capture is the unification
   // caller's business (it holds the CellRef, not a CellValue).
-  const std::string text{arena.textOf(cell)};
-  if (!text.empty()) {
-    char *end    = nullptr;
-    errno        = 0;
-    const auto n = std::strtoll(text.c_str(), &end, 10);
-    if (errno == 0 && end == text.c_str() + text.size()) return CellValue{n};
-    const auto f = std::strtod(text.c_str(), &end);
-    if (errno == 0 && end == text.c_str() + text.size()) return CellValue{f};
-  }
-  return CellValue{text};
+  return cellFactValue(core_.arena(), cell);
 }
 
 bool MetaRuntime::unifyCollect(
@@ -1051,7 +1184,16 @@ bool MetaRuntime::unifyCollect(
     // an earlier conjunct's capture decides what the fact must be.
     return bound->second == factValue(fact);
   }
-  if (text != arena.textOf(fact)) return false;
+  if (text != arena.textOf(fact)) {
+    // Same bits-only scalar gap as beliefTermEquals: a computed or
+    // spine-let fact arg marshals with no text (§5.5), so a literal
+    // pattern arg's "6" never textOf-matches it. Compare by value when
+    // a typed scalar is present; ValueKind::None pairs keep strict
+    // text identity.
+    if (!(isScalarKind(arena, pattern) || isScalarKind(arena, fact)))
+      return false;
+    return cellFactValue(arena, pattern) == cellFactValue(arena, fact);
+  }
   const auto pChildren = std::ranges::to<std::vector>(
       zigzag::rankAfter(arena, pattern, core_.dims().step));
   const auto fChildren = std::ranges::to<std::vector>(
@@ -1270,6 +1412,17 @@ void MetaRuntime::stageBeliefTriggers(std::string_view predicate,
 // Selection — §6.3-amended virtual weight-order (actor-executor §3.4)
 // ---------------------------------------------------------------------------
 
+std::optional<CellRef> MetaRuntime::agentTypeCell() const {
+  if (binds_.agentCell == noCell) return std::nullopt;
+  // Resolve-only: the dims are filed by lowering and the executor's
+  // pre-mark block — a mint here could land under a live turn mark,
+  // the P17 desync findOrMintDimension warns about.
+  const auto dirs   = core_.findDimension("d.dirs");
+  const auto agents = core_.findDimension("d.agents");
+  if (!dirs || !agents) return std::nullopt;
+  return agentTypeCellOf(arena(), core_, *dirs, *agents, binds_.agentCell);
+}
+
 std::expected<std::optional<std::pair<CellRef, CellRef>>, std::string>
 MetaRuntime::selectClause(CellRef host,
                           const std::unordered_set<CellRef> &tried,
@@ -1288,10 +1441,29 @@ MetaRuntime::selectClause(CellRef host,
     CellRef owner;
     double weight;
   };
+  // +d.holder names a clause's owning agent — the mark mintClause
+  // stamps per clause, read through the same scalar-int64 channel
+  // mintHolder writes (records.hpp's clauseOwnerCell, the read
+  // dispatchEvent shares). The host symbol's first-writer-wins mark is
+  // the fallback for clauses minted before the per-clause stamp
+  // existed; a clause with neither mark keeps the legacy broadcast and
+  // selects for any bound agent.
+  const auto holderDim    = core_.findDimension("d.holder");
+  const auto receiverType = agentTypeCell();
   std::vector<Candidate> candidates;
-  for (const CellRef clause : clausesOf(host))
+  for (const CellRef clause : clausesOf(host)) {
+    // Isolate each declarer: a clause owned by a different agent type
+    // never selects for this agent — same-module multi-agent goals
+    // depend on it, while a spawned member still selects its own
+    // type's clauses.
+    if (holderDim)
+      if (const auto owner = clauseOwnerCell(arena, *holderDim, clause, host);
+          owner && *owner != binds_.agentCell &&
+          (!receiverType || *owner != *receiverType))
+        continue;
     candidates.push_back(
         Candidate{clause, noCell, weightOf(clause).value_or(0.0)});
+  }
   // §5.7's plan list is the agent's plans, then each mounted
   // behavior's in +d.behavior order — the descriptor's "plans" table
   // keys per-goal clause ranks, so a mounted behavior contributes
@@ -1881,6 +2053,21 @@ std::optional<std::string> MetaRuntime::resultTypeOf(CellRef head) const {
   return sig.resultType;
 }
 
+bool MetaRuntime::resultIsRefTyped(CellRef head) const {
+  const auto type = resultTypeOf(head);
+  if (!type) return false;
+  std::string_view inner{*type};
+  // `<any>` is the lowering's stamp for a thunk whose real type the
+  // checker did not thread through — unclassifiable Int64s take the
+  // scalar path, the same default as a descriptor-less head.
+  if (inner.empty() || inner == "<any>") return false;
+  if (inner.starts_with("Opt<") && inner.ends_with('>'))
+    inner = inner.substr(4, inner.size() - 5);
+  return inner != "Int" && inner != "Float" && inner != "Str" &&
+         inner != "Bool" && inner != "()" && inner != "Duration" &&
+         inner != "Time";
+}
+
 std::expected<CellRef, std::string>
 MetaRuntime::clauseHost(std::string_view name) const {
   // First-`:` split is a module arm only when the qualifier resolves;
@@ -1989,16 +2176,25 @@ MetaRuntime::MetaMutation MetaRuntime::graftable(CellRef head,
 MetaRuntime::MetaMutation MetaRuntime::learnGate(CellRef head,
                                                  bool pureRequired,
                                                  std::string_view role) const {
-  // No validate arm: the durable twin's gate is closedness, and a
-  // run-role record this session cannot resolve is §6.6's
-  // fail-until-resume class — admitted here, judged at genesis.
   if (const auto ok = headShape(head, pureRequired, role); !ok) return ok;
   if (installed(head))
     return std::unexpected(std::format(
         "learn {}: head is already installed — an installed head is "
         "consumed (M14)",
         role));
-  return learnable(head);
+  if (const auto ok = learnable(head); !ok) return ok;
+  // Structural validate arm (P8): rejects malformed op graphs, bad wing
+  // arities, bogus control targets, contract graphs, and impure ops smuggled
+  // behind a pure=1 descriptor. `runReachable` stays false so minimal
+  // non-Return store-fixture heads remain admissible; `validate` never
+  // inspects +d.refs run-role records, so §6.6 fail-until-resume graphs stay
+  // admitted here and judged at genesis.
+  const auto report =
+      validate(head, MetaValidateOptions{.runReachable = false,
+                                         .expectPure   = pureRequired});
+  if (!report.ok)
+    return std::unexpected(std::format("learn {}: {}", role, report.detail));
+  return {};
 }
 
 MetaRuntime::MetaSignature MetaRuntime::clauseFormals(CellRef host) const {
@@ -2118,6 +2314,7 @@ MetaRuntime::graftPlan(std::string_view goal, std::string_view name,
       arena.link(clause, core_.dims().grab, Posward, *testHead));
   zigzag::expectWritten(
       arena.link(clause, core_.dims().spin, Posward, *bodyHead));
+  stampClauseOwner(clause);
   zigzag::expectWritten(
       arena.link(zigzag::rankTail(arena, *host, core_.dims().clause),
                  core_.dims().clause, Posward, clause));
@@ -2173,6 +2370,7 @@ MetaRuntime::graftHandler(std::string_view event, std::string_view name,
   if (rec)
     zigzag::expectWritten(arena.link(*rec, core_.dims().values, Posward,
                                      arena.makeScalarCell(priority)));
+  stampClauseOwner(clause);
   zigzag::expectWritten(
       arena.link(zigzag::rankTail(arena, *host, core_.dims().clause),
                  core_.dims().clause, Posward, clause));
@@ -2266,12 +2464,16 @@ std::set<CellRef> MetaRuntime::programCells() const {
   const auto vocab  = programVocabulary(binds_, core_);
   std::size_t steps = 0;
   const auto bound  = arena().traversalBound();
+  // Only the immediate neighbour per dim: the BFS reaches the rest of a
+  // rank transitively, while expanding each cell to its whole rankAfter
+  // rescans every long chain (vars records, d.refs lists) from every cell
+  // on it — quadratic, and it ran on every verifyClosed.
   while (!frontier.empty() && steps++ < bound) {
     const auto cell = frontier.front();
     frontier.pop_front();
     for (const auto dim : vocab)
-      for (const auto next : zigzag::rankAfter(arena(), cell, dim))
-        if (program.insert(next).second) frontier.push_back(next);
+      if (const auto next = arena().linked(cell, dim, Posward))
+        if (program.insert(*next).second) frontier.push_back(*next);
   }
   return program;
 }
@@ -2467,6 +2669,7 @@ MetaRuntime::learnPlan(std::string_view goal, std::string_view alias,
       arena.link(clause, core_.dims().grab, Posward, testCopies->installed));
   zigzag::expectWritten(
       arena.link(clause, core_.dims().spin, Posward, bodyCopies->installed));
+  stampClauseOwner(clause);
   zigzag::expectWritten(
       arena.link(zigzag::rankTail(arena, *host, core_.dims().clause),
                  core_.dims().clause, Posward, clause));
@@ -2518,6 +2721,7 @@ MetaRuntime::learnHandler(std::string_view event, std::string_view alias,
   if (const auto rec = varsRecord(clause, "priority", /*mint=*/true))
     zigzag::expectWritten(arena.link(*rec, core_.dims().values, Posward,
                                      arena.makeScalarCell(priority)));
+  stampClauseOwner(clause);
   zigzag::expectWritten(
       arena.link(zigzag::rankTail(arena, *host, core_.dims().clause),
                  core_.dims().clause, Posward, clause));
@@ -3044,6 +3248,80 @@ bool MetaRuntime::setVar(CellRef owner, std::string_view key, CellRef val) {
   return arena().link(*rec, core_.dims().values, Posward, val).has_value();
 }
 
+std::optional<CellRef> MetaRuntime::linkOf(CellRef cell,
+                                           std::string_view dim) const {
+  const auto d = dimNamed(dim);
+  if (!d || !arena().contains(cell)) return std::nullopt;
+  return arena().linked(cell, *d, Posward);
+}
+
+std::vector<CellRef> MetaRuntime::linksOf(CellRef cell,
+                                          std::string_view dim) const {
+  std::vector<CellRef> out;
+  const auto d = dimNamed(dim);
+  if (!d || !arena().contains(cell)) return out;
+  for (const auto member : zigzag::rankAfter(arena(), cell, *d))
+    out.push_back(member);
+  return out;
+}
+
+CellRef MetaRuntime::linkOr(CellRef cell, std::string_view dim,
+                            CellRef fallback) const {
+  if (const auto l = linkOf(cell, dim)) return *l;
+  return arena().contains(fallback) ? fallback : core_.noneCell();
+}
+
+bool MetaRuntime::setLink(CellRef cell, std::string_view dim, CellRef val) {
+  const auto d = dimNamed(dim);
+  if (!d || !arena().contains(cell) || !arena().contains(val)) return false;
+  return arena().link(cell, *d, Posward, val).has_value();
+}
+
+bool MetaRuntime::appendLink(CellRef cell, std::string_view dim, CellRef val) {
+  const auto d = dimNamed(dim);
+  if (!d || !arena().contains(cell) || !arena().contains(val)) return false;
+  return arena()
+      .link(zigzag::rankTail(arena(), cell, *d), *d, Posward, val)
+      .has_value();
+}
+
+std::optional<CellRef> MetaRuntime::mintOpKind(const std::int64_t kind,
+                                               const std::string_view label) {
+  // isRegistrableOpcode bounds the persisted kind int; mintOpcode then
+  // registers the cell in this VM's opcodeMap_ — required for kinds
+  // above the content-decodable ceiling (the scan ops), which a bare
+  // scalar cell could never decode back.
+  if (!zigzag::vortex::isRegistrableOpcode(kind)) return std::nullopt;
+  return vm_.mintOpcode(static_cast<OpcodeKind>(kind), label);
+}
+
+std::optional<CellRef> MetaRuntime::mintOpNamed(const std::string_view name,
+                                                const std::string_view label) {
+  // A `#`-prefixed name is a stdlib host call, not an ABI opcode: the
+  // VM's Nop arm dispatches `#`-labels to the registered host-op
+  // handler, so mint Nop carrying the name as its dispatch label. This
+  // lets a single mint_op(name) cover both scalar opcodes and host
+  // calls; an explicit label arg keeps its own meaning and is not
+  // overridden by the `#` convention.
+  if (name.starts_with("#") && label.empty())
+    return mintOpKind(static_cast<std::int64_t>(OpcodeKind::Nop), name);
+  const auto kind = zigzag::vortex::stdlibImageOpcodeKind(name);
+  if (!kind) return std::nullopt;
+  return mintOpKind(*kind, label);
+}
+
+bool MetaRuntime::bindOpInput(const CellRef op, const CellRef operand) {
+  if (!arena().contains(op) || !arena().contains(operand)) return false;
+  core_.bindInput(op, operand);
+  return true;
+}
+
+bool MetaRuntime::bindOpOutput(const CellRef op, const CellRef target) {
+  if (!arena().contains(op) || !arena().contains(target)) return false;
+  core_.bindOutput(op, target);
+  return true;
+}
+
 std::expected<std::vector<CellRef>, std::string>
 MetaRuntime::collectCoveredOps(CellRef head) const {
   auto &arena      = core_.arena();
@@ -3164,6 +3442,21 @@ MetaRuntime::collectCoveredOps(CellRef head) const {
       break;
     case OpcodeKind::RunResume:
       if (const auto t = target(1)) enqueue(*t);
+      break;
+    case OpcodeKind::ScanTab:
+    case OpcodeKind::ScanMove:
+    case OpcodeKind::ScanMatch:
+    case OpcodeKind::ScanMany:
+    case OpcodeKind::ScanUpto:
+    case OpcodeKind::ScanAny:
+    case OpcodeKind::ScanFind:
+      if (const auto t = target(1)) enqueue(*t);
+      break;
+    case OpcodeKind::ScanPos:
+      if (const auto t = target(inCells.size() - 1)) enqueue(*t);
+      break;
+    case OpcodeKind::ScanSubject:
+      if (const auto t = target(0)) enqueue(*t);
       break;
     default:
       break;
@@ -3447,9 +3740,9 @@ std::size_t MetaRuntime::drainPendingRegisters() {
     const auto fail  = [&](std::string_view reason) {
       if (const auto rec =
               varsRecord(binds_.agentCell, std::format("fault:{}", label),
-                         /*mint=*/true)) {
+                          /*mint=*/true)) {
         zigzag::expectWritten(arena().link(*rec, core_.dims().values, Posward,
-                                           arena().makeCell(reason)));
+                                            arena().makeCell(reason)));
       }
     };
 

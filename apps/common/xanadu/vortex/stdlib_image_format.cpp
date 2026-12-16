@@ -142,6 +142,13 @@ static_assert([] {
 
 std::size_t stdlibImageOpcodeCount() noexcept { return kOpcodeAbi.size(); }
 
+std::optional<std::int64_t>
+stdlibImageOpcodeKind(const std::string_view label) noexcept {
+  for (const auto &[kind, name] : kOpcodeAbi)
+    if (name == label) return static_cast<std::int64_t>(kind);
+  return std::nullopt;
+}
+
 std::size_t stdlibImageVerbCount() noexcept {
   std::size_t count = 0;
   for (unsigned raw = 0; raw <= xanadu::structureVerbMask; ++raw)

@@ -99,6 +99,20 @@ varsRecord(zigzag::ArenaManifold &arena, VortexCore &core, CellRef owner,
   return record;
 }
 
+/// The var.slot marker has two faces. +d.name keeps the human-readable
+/// "var.slot" for arena inspection, but +d.name is single-edge: an
+/// emit-field marshal labels the resolved holder with the event's field
+/// name and would evict it — so the durable mark the storeVar checks
+/// read lives on d.varslot, a dimension field labels never touch.
+inline void markVarSlot(zigzag::ArenaManifold &arena, VortexCore &core,
+                        CellRef holder) {
+  zigzag::expectWritten(arena.link(holder, core.dims().name, Posward,
+                                   arena.makeCell("var.slot")));
+  zigzag::expectWritten(arena.link(holder,
+                                   core.findOrMintDimension("d.varslot"),
+                                   Posward, arena.makeCell("1")));
+}
+
 /// A patch record's field text/int: `descriptor` selects the `+d.values`
 /// descriptor's `d.vars` chain (target/verb/parent), false selects the
 /// patch cell's own (ordinal/alias/priority).
@@ -132,6 +146,74 @@ patchHeadNames(zigzag::ArenaManifold &arena, VortexCore &core, CellRef patch,
     names.emplace_back(name ? arena.textOf(*name) : std::string{});
   }
   return names;
+}
+
+/// A clause's `+d.holder` owner: the clause's own mark first, then the
+/// host symbol's first-writer mark — every writer (Lowerer::mintClause,
+/// Lowerer::mintHolder, MetaRuntime::stampClauseOwner) uses the same
+/// scalar-int64 channel. Nullopt is the legacy broadcast: an unmarked
+/// clause selects and runs for every bound agent.
+[[nodiscard]] inline std::optional<CellRef>
+clauseOwnerCell(zigzag::ArenaManifold &arena, DimRef holder, CellRef clause,
+                CellRef host) {
+  for (const CellRef cell : {clause, host}) {
+    if (const auto mark = arena.linked(cell, holder, Posward))
+      if (const auto n = arena.asInt64(*mark)) return static_cast<CellRef>(*n);
+  }
+  return std::nullopt;
+}
+
+/// The `+d.dirs` directory cell @p member sits on — the directory whose
+/// `+d.agents` rank holds it. Nullopt when the member is on no
+/// directory: hand-bound cells and images lowered before directories
+/// existed carry no module context to resolve.
+[[nodiscard]] inline std::optional<CellRef>
+memberDirectoryOf(zigzag::ArenaManifold &arena, VortexCore &core, DimRef dirs,
+                  DimRef agents, CellRef member) {
+  if (member == noCell) return std::nullopt;
+  for (const CellRef dir : zigzag::rankAfter(arena, core.home(), dirs))
+    for (const CellRef m : zigzag::rankAfter(arena, dir, agents))
+      if (m == member) return dir;
+  return std::nullopt;
+}
+
+/// The module cell @p member's directory declares. Each `lowerProgram`
+/// stamps its directory's `+d.name` with the `ownModule` cell, so the
+/// per-agent module resolution `binds.ownModule` and spawn placement
+/// need is one edge once the directory is known. Nullopt for members on
+/// no directory or directories minted before the stamp existed — the
+/// caller falls back to the first `+d.stdlib` member.
+[[nodiscard]] inline std::optional<CellRef>
+agentModuleCellOf(zigzag::ArenaManifold &arena, VortexCore &core, DimRef dirs,
+                  DimRef agents, CellRef member) {
+  const auto dir = memberDirectoryOf(arena, core, dirs, agents, member);
+  if (!dir) return std::nullopt;
+  return arena.linked(*dir, core.dims().name, Posward);
+}
+
+/// A member cell's agent *type*: the first same-named member of its own
+/// directory. Declared agents file during lowering and spawned
+/// incarnations append later on the same `+d.agents` rank, so the head
+/// of a name group is always the declaration every incarnation of that
+/// agent type shares. Clause `+d.holder` ownership names the declaring
+/// agent cell; an incarnation must match it through this type cell or
+/// its clauses would never run on a spawned member's turn.
+[[nodiscard]] inline std::optional<CellRef>
+agentTypeCellOf(zigzag::ArenaManifold &arena, VortexCore &core, DimRef dirs,
+                DimRef agents, CellRef member) {
+  if (member == noCell) return std::nullopt;
+  const auto nameEdge = arena.linked(member, core.dims().name, Posward);
+  if (!nameEdge) return std::nullopt;
+  const auto wanted = arena.textOf(*nameEdge);
+  // The member's own directory scopes the name match — a same-named
+  // agent in another module is a different type and must not answer.
+  const auto home = memberDirectoryOf(arena, core, dirs, agents, member);
+  if (!home) return std::nullopt;
+  for (const CellRef m : zigzag::rankAfter(arena, *home, agents)) {
+    const auto ne = arena.linked(m, core.dims().name, Posward);
+    if (ne && arena.textOf(*ne) == wanted) return m;
+  }
+  return member;
 }
 
 /// An int64 value write leaving content alone. Arena cells carry no

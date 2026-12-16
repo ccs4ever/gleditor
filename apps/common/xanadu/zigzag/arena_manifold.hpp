@@ -396,7 +396,7 @@ struct Promoted {
  */
 class ArenaManifold {
 public:
-  ArenaManifold() = default;
+  ArenaManifold()                                 = default;
   ArenaManifold(const ArenaManifold &)            = default;
   ArenaManifold &operator=(const ArenaManifold &) = default;
   ArenaManifold(ArenaManifold &&other) noexcept;
@@ -924,12 +924,10 @@ public:
   [[nodiscard]] std::expected<PrefixSnapshot, ArenaRefusal>
   exportPrefix(const Mark &m) const;
 
-  /// Hydrate only a mark-free arena with a parent's prefix snapshot,
-  /// rebuilding overlay_ from shadowed base cells and installing one floor
-  /// that carries the prefix mark's serial, so subsequent child branch writes
-  /// are trailed properly. That floor is the synthetic, evictable hydration
-  /// floor: liveMarks() does not count it. A refusal leaves this arena
-  /// unchanged.
+  /// Hydrate a mark-free arena with a parent's prefix snapshot, rebuilding
+  /// overlay_ from shadowed base cells and installing one synthetic, evictable
+  /// split floor on floors_ so subsequent child branch writes are trailed
+  /// properly. A refusal leaves this arena unchanged.
   ArenaResult hydratePrefix(const PrefixSnapshot &snapshot);
 
   /// Evict the oldest mark floor when a near-root choice point is stolen by
@@ -945,7 +943,6 @@ private:
                     charge) const;
 
   [[nodiscard]] bool hasUnsupportedUntrackedPrefixIdentity() const noexcept;
-
   [[nodiscard]] DimLink *existingLink(std::uint32_t dense, DimRef dim) noexcept;
   [[nodiscard]] DimLink *linkFor(std::uint32_t dense, DimRef dim);
   void setOneSide(std::uint32_t dense, DimRef dim, DimVector dir, CellRef to);

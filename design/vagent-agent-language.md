@@ -1,13 +1,13 @@
 # vagent: An Agent-Oriented Language over Vortex and the Spool-Mesh
 
-| field         | value                                                                                                                                                                                                                                                                   |
-| ------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| version       | 4.1 (see [Appendix](#appendix-versioning-and-change-history))                                                                                                                                                                                                           |
-| status        | Implementation in progress: source frontend, P1/P12/P13, and metacircular compiler pipeline (Stages 0–7) with 11 sovereign stdlib modules in `.vagent` verified; Vortex lowering and actor execution integration in progress. See [progress](vagent-implementation.md). |
-| compiles to   | Vortex opcode streams over an `ArenaManifold`, run one turn at a time by a Spool-Mesh actor executor                                                                                                                                                                    |
-| rests on      | Vortex ([runtime](vortex-hyperstructural-runtime.md)), Vlog ([logic](vlog-logic-extension.md)), vicon ([goals](vicon-goal-directed-language.md)), the Spool-Mesh actor runtime (`apps/common/xanadu/vortex/mesh_actor.hpp`)                                             |
-| prerequisites | Vlog §6 clause database (specified, unbuilt); vicon §6's scanning functions `tab`, `move`, `find`, `many`, `upto`, `match`, `any`, `bal` (specified; `std:goal` registers only `scan`, `subject` and `pos` today)                                                       |
-| changes       | new code (front end, loader, adapter) and twenty-seven approved changes to existing code: P1–P14 (core VM/actor runtime), P26–P30 & P36–P38 (metacircular extensions), and P31–P35 (language harmonization), all approved ([§11](#11-what-the-c-core-has-to-gain))      |
+| field         | value                                                                                                                                                                                                                                                                                                                                                                     |
+| ------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| version       | 4.0 (Harmonized & Metacircular; see [Appendix](#appendix-versioning-and-change-history))                                                                                                                                                                                                                                                                                  |
+| status        | Implementation in progress: the source frontend and scalar/fragment lowering (`compiler.cpp`, `decls.cpp`) are built and tested; the actor executor and adapter integration remain unbuilt, as do the phantom and deferred surfaces catalogued in §10. See [progress](vagent-implementation.md).                                                                          |
+| compiles to   | Vortex opcode streams over an `ArenaManifold`, run one turn at a time by a Spool-Mesh actor executor                                                                                                                                                                                                                                                                      |
+| rests on      | Vortex ([runtime](vortex-hyperstructural-runtime.md)), Vlog ([logic](vlog-logic-extension.md)), vicon ([goals](vicon-goal-directed-language.md)), the Spool-Mesh actor runtime (`apps/common/xanadu/vortex/mesh_actor.hpp`)                                                                                                                                               |
+| prerequisites | Vlog §6 clause database (specified, unbuilt). Scanning: the nine builtins `tab`, `move`, `find`, `many`, `upto`, `match`, `any`, `pos`, `subject` are compiler-lowered to `Scan*` opcodes today (§8.9); `tab_end` and `bal` are checker-admitted but compiler-refused (phantom). The runtime `std:goal` module exports only the `scan`, `subject` and `pos` host routines |
+| changes       | new code (front end, loader, adapter) and twenty-seven approved changes to existing code: P1–P14 (core VM/actor runtime), P26–P30 & P36–P38 (metacircular extensions), and P31–P35 (language harmonization), all approved ([§11](#11-what-the-c-core-has-to-gain))                                                                                                        |
 
 `vagent` is a front end for agent-oriented programs. It takes SARL's metamodel (agents, events,
 capacities, skills, behaviors, spaces, contexts, holons) and adds the parts of the BDI model SARL
@@ -73,56 +73,63 @@ approving an unsanctioned core change.
 
 The source frontend (`vagent/lexer`, `parser`, `checker`) and `apps/vagent` checking command are
 implemented and tested as an iteration; module loading and remaining static-checking gaps are
-tracked in [the progress record](vagent-implementation.md). Stages 0–7 of the metacircular compiler
-pipeline and eleven foundational stdlib modules are implemented in sovereign `.vagent`
-(`apps/common/xanadu/vagent/stdlib/*.vagent`). P1's opcode and P12/P13's core behaviors have focused
-runtime tests. "Built" in the table refers to the named mechanism in the tree.
+tracked in [the progress record](vagent-implementation.md). `compiler.cpp` and `decls.cpp` lower
+checked declarations into `OpcodeKind` programs — scalar expressions, fragments, host-step spines
+and the `Scan*`/`#MAP_*`/`#HYPER_*`/`#ZZ_*`/`#BOOL_*`/`#OPT_*` host ops — so the Vortex lowering
+half of the pipeline exists in-tree. The metacircular compiler pipeline's StagedCompiler and
+CompilerCoordinator stages are implemented in sovereign `.vagent`
+(`apps/common/xanadu/vagent/stdlib/*.vagent`); only `compiler` and `coordinator` carry live `on`
+handlers today — the other eleven modules are scaffold. What remains unbuilt is the actor executor
+and adapter that would run the lowered programs, plus the checker-admitted but compiler-refused
+surfaces this document marks "phantom" and the deferred §10 modules. P1's opcode and P12/P13's core
+behaviors have focused runtime tests. "Built" in the table refers to the named mechanism in the
+tree.
 
-| Concept                      | Mechanism                                                                                                     | State                                                                |
-| ---------------------------- | ------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------- |
-| Agent identity               | A stable agent name; `ActorPid` (`identity/identity_layout.hpp:304`) is only its current address              | name owed (V16); pid built                                           |
-| Agent state                  | Cells under one agent cell in the actor's `ArenaManifold` (`MeshActorRuntime::spawn`)                         | built (arena); layout owed by the compiler                           |
-| A turn per message           | `MeshActorRuntime::pumpOne` runs the executor on one mailbox message                                          | built                                                                |
-| A turn with no message       | A local wake that runs the executor without a mailbox entry                                                   | **approved**, P4                                                     |
-| Turn executor                | A `MeshActorRuntime::Executor` that decodes, dispatches, drains the outbox                                    | **owed** (adapter, §11.1)                                            |
-| Speculation in a turn        | `#Choice`/`#Fail`/`#Cut` over `mark`/`release`/`discard` (`VortexVM::step`)                                   | built                                                                |
-| Calls                        | `#Call`/`#Return` on the cursor's `+d.stack` (`VortexVM::step`)                                               | built                                                                |
-| Bounded statements           | A choice point per statement, cut to the depth recorded at its start                                          | P1 opcode built; vagent lowering owed                                |
-| Reversible assignment `<-`   | A `Value` write the arena trails under the live mark (`ArenaManifold::release`)                               | built in the arena; vagent's lowering owed                           |
-| Beliefs                      | Clauses on `d.clause` off predicate cells (Vlog §6.1); unification by `#Unify`                                | `#Unify` built; clause database a prerequisite; routines owed        |
-| Goals, plans, intentions     | Intention cells holding goal, plan name, step path, waits and frame                                           | owed in Vortex (`std:agent`)                                         |
-| Capacity dispatch            | A walk of the agent's `d.skill` rank comparing capacity names                                                 | owed in Vortex                                                       |
-| Messages                     | Outbox entries; the adapter calls `MeshActorRuntime::send` after the turn                                     | **owed** (adapter)                                                   |
-| Effects (device actions)     | Outbox entries; the adapter runs host bindings and reports completion as a host delivery                      | **owed** (adapter)                                                   |
-| Perception                   | Host drivers post percept events as host deliveries                                                           | **owed** (adapter)                                                   |
-| Spaces                       | A host agent holds a member rank and relays emissions                                                         | owed in Vortex; single-owner only (U-A2)                             |
-| Spawning a child             | `MeshActorRuntime::spawn` under a capability the adapter issues, carrying the agent's parameters              | runtime built; issuer and bridge **owed**                            |
-| Stopping an agent            | Mark stopped, notify monitors, free the actor's slots                                                         | **approved**, P7                                                     |
-| Child loss                   | `monitor` and `ActorDown` after suspicion, lease expiry and discovery evidence (`MeshActorRuntime::tick`)     | built; remote children only, minutes of latency (§5.4)               |
-| Timers and deadlines         | Deadlines stored in cells; the adapter derives its timer heap from them                                       | **owed** (adapter)                                                   |
-| Lease renewal                | Replace a live actor's grant in place                                                                         | **approved**, P6                                                     |
-| Checkpoint and migration     | `checkpointView`, `publishValue`, `resume` (`vortex/mesh_value.hpp`)                                          | built; migration changes the pid (§4.5)                              |
-| Long-lived agents            | Reaping deliveries and slots, sender floors, configurable value limits, fair pumping                          | **approved**, P2, P3, P5, P7, P8                                     |
-| Epistemic Ingestion          | `read_file`, `read_stdin`, `print`, `eprint` in `std:io`; `args`, `get_var` in `std:env`; no `write_file`     | **approved**, P26                                                    |
-| First-Class ZigZag           | `make_cell`, `text_of`, `set_text`, `set_value`, `resolve_dim`, `promote` in `std:zigzag`                     | **approved**, P27                                                    |
-| Metacircular Pipeline        | `behavior StagedCompiler` (synchronous) & `agent CompilerCoordinator` (Spool-Mesh swarm)                      | **approved**, P28; built in `.vagent`                                |
-| Dynamic Image Spawning       | `spawn image(root: CellRef \| MicroVersion, grant)` via `MeshActorRuntime::spawn`                             | **approved**, P29, P38                                               |
-| Algebraic Pattern Matching   | `match ... with`, `let Pattern := Expr else Block`, lowered to deterministic `#Equal`/`#Branch` trees         | **approved**, P30                                                    |
-| Universal 1-Based Indexing   | All sequences/lists/grids 1-based $[1, N]$; $N+1$ append; static `E101` on literal 0; negative indexing       | **approved**, P31                                                    |
-| No empty values              | No `Opt<T>`; a place initialised to `none` may be empty, and reading it fails while empty                     | **superseded** by 4.1 (P32)                                          |
-| Lexical Disambiguation       | `TokenKind::LogicVariable`, `Ellipsis`; structured `scan with` & inline `?`; `?.` and `??` are lexical errors | **approved**, P33                                                    |
-| Operator Hierarchy           | Banish `;` as disjunction; 3-tier evaluation (Sequencing, Goal-directed, Relational Horn queries)             | **approved**, P34                                                    |
-| Delimiter Orthogonality      | `(...)` tuples, `[...]` lists (spread `...`), `{...}` records/payloads/maps; `where` declaration guards       | **approved**, P35                                                    |
-| Multi-Arm Plan Guards        | `where =>`, `case =>`, `default =>` arms; intra-turn `m_arm`/`cp_arm` rollback; untried-arm scheduler loop    | **approved**, P36                                                    |
-| First-Class Tree-Backed Map  | 2-degree BST over orthogonal dimensions `d.left` & `d.right`; rotation-invariant `+d.step`; `Map<K, V>`       | **approved**, P37                                                    |
-| First-Class Hypertime        | `MicroVersion` literals `@<id>` (`@0`, `@HEAD`); `<=>` ordering; `std:hypertime` ($O(\log N)$ `lca`)          | **approved**, P38                                                    |
-| Swarm-wide spaces            | Hostless topic dissemination distinct from hosted relay                                                       | deferred, U-A4                                                       |
-| Busy-agent arena reclamation | Same-pid context replacement, distinct from checkpoint/migration                                              | deferred, U-A1; new runtime proposal needed                          |
-| Large event values           | Immutable content handle and bounded asynchronous resolver                                                    | deferred, U-A3; inline limits remain                                 |
-| StoreWriter                  | Scoped result publication to a user store                                                                     | unavailable initially; contract and R8 interpretation deferred, U-A9 |
-| Test harness                 | Scripted one-turn driver, manual clock and mock native effects (§11.3)                                        | specified; implementation owed                                       |
-| Captured replay              | Complete per-agent turn trace, distinct from crash recovery                                                   | deferred, U-A8                                                       |
-| Shared program               | Immutable base with private execution state                                                                   | deferred, U-A14; private program remains baseline                    |
+| Concept                      | Mechanism                                                                                                    | State                                                                |
+| ---------------------------- | ------------------------------------------------------------------------------------------------------------ | -------------------------------------------------------------------- |
+| Agent identity               | A stable agent name; `ActorPid` (`identity/identity_layout.hpp:304`) is only its current address             | name owed (V16); pid built                                           |
+| Agent state                  | Cells under one agent cell in the actor's `ArenaManifold` (`MeshActorRuntime::spawn`)                        | built (arena); layout owed by the compiler                           |
+| A turn per message           | `MeshActorRuntime::pumpOne` runs the executor on one mailbox message                                         | built                                                                |
+| A turn with no message       | A local wake that runs the executor without a mailbox entry                                                  | **approved**, P4                                                     |
+| Turn executor                | A `MeshActorRuntime::Executor` that decodes, dispatches, drains the outbox                                   | **owed** (adapter, §11.1)                                            |
+| Speculation in a turn        | `#Choice`/`#Fail`/`#Cut` over `mark`/`release`/`discard` (`VortexVM::step`)                                  | built                                                                |
+| Calls                        | `#Call`/`#Return` on the cursor's `+d.stack` (`VortexVM::step`)                                              | built                                                                |
+| Bounded statements           | A choice point per statement, cut to the depth recorded at its start                                         | P1 opcode built; vagent lowering owed                                |
+| Reversible assignment `<-`   | A `Value` write the arena trails under the live mark (`ArenaManifold::release`)                              | built in the arena; vagent's lowering owed                           |
+| Beliefs                      | Clauses on `d.clause` off predicate cells (Vlog §6.1); unification by `#Unify`                               | `#Unify` built; clause database a prerequisite; routines owed        |
+| Goals, plans, intentions     | Intention cells holding goal, plan name, step path, waits and frame                                          | owed in Vortex (`std:agent`)                                         |
+| Capacity dispatch            | A walk of the agent's `d.skill` rank comparing capacity names                                                | owed in Vortex                                                       |
+| Messages                     | Outbox entries; the adapter calls `MeshActorRuntime::send` after the turn                                    | **owed** (adapter)                                                   |
+| Effects (device actions)     | Outbox entries; the adapter runs host bindings and reports completion as a host delivery                     | **owed** (adapter)                                                   |
+| Perception                   | Host drivers post percept events as host deliveries                                                          | **owed** (adapter)                                                   |
+| Spaces                       | A host agent holds a member rank and relays emissions                                                        | owed in Vortex; single-owner only (U-A2)                             |
+| Spawning a child             | `MeshActorRuntime::spawn` under a capability the adapter issues, carrying the agent's parameters             | runtime built; issuer and bridge **owed**                            |
+| Stopping an agent            | Mark stopped, notify monitors, free the actor's slots                                                        | **approved**, P7                                                     |
+| Child loss                   | `monitor` and `ActorDown` after suspicion, lease expiry and discovery evidence (`MeshActorRuntime::tick`)    | built; remote children only, minutes of latency (§5.4)               |
+| Timers and deadlines         | Deadlines stored in cells; the adapter derives its timer heap from them                                      | **owed** (adapter)                                                   |
+| Lease renewal                | Replace a live actor's grant in place                                                                        | **approved**, P6                                                     |
+| Checkpoint and migration     | `checkpointView`, `publishValue`, `resume` (`vortex/mesh_value.hpp`)                                         | built; migration changes the pid (§4.5)                              |
+| Long-lived agents            | Reaping deliveries and slots, sender floors, configurable value limits, fair pumping                         | **approved**, P2, P3, P5, P7, P8                                     |
+| Epistemic Ingestion          | `read_file`, `read_stdin`, `print`, `eprint` in `std:io`; `args`, `get_var` in `std:env`; no `write_file`    | **approved**, P26                                                    |
+| First-Class ZigZag           | `make_cell`, `text_of`, `set_text`, `set_value`, `resolve_dim`, `promote` in `std:zigzag`                    | **approved**, P27                                                    |
+| Metacircular Pipeline        | `behavior StagedCompiler` (synchronous) & `agent CompilerCoordinator` (Spool-Mesh swarm)                     | **approved**, P28; built in `.vagent`                                |
+| Dynamic Image Spawning       | `spawn image(root: Cell \| MicroVersion, grant)` via `MeshActorRuntime::spawn`                               | **approved**, P29, P38                                               |
+| Algebraic Pattern Matching   | `match ... with`, `let Pattern := Expr else Block`, lowered to deterministic `#Equal`/`#Branch` trees        | **approved**, P30                                                    |
+| Universal 1-Based Indexing   | All sequences/lists/grids 1-based $[1, N]$; $N+1$ append; static `E101` on literal 0; negative indexing      | **approved**, P31                                                    |
+| Canonical `Opt<T>`           | Nominal `Opt<T>` (`Some(v)` / `none`); soft unwrap `opt?` (#Fail); hard unwrap `opt!`; safe nav `?.`, `??`   | **approved**, P32                                                    |
+| Lexical Disambiguation       | `TokenKind::LogicVariable`, `QuestionDot`, `DoubleQuestion`, `Ellipsis`; structured `scan with` & inline `?` | **approved**, P33                                                    |
+| Operator Hierarchy           | Banish `;` as disjunction; 4-tier evaluation (Sequencing, Boolean, Goal-directed, Relational Horn queries)   | **approved**, P34                                                    |
+| Delimiter Orthogonality      | `(...)` tuples, `[...]` lists (spread `...`), `{...}` records/payloads/maps; `where` declaration guards      | **approved**, P35                                                    |
+| Multi-Arm Plan Guards        | `where =>`, `case =>`, `default =>` arms; intra-turn `m_arm`/`cp_arm` rollback; untried-arm scheduler loop   | **approved**, P36                                                    |
+| First-Class Tree-Backed Map  | 2-degree BST over orthogonal dimensions `d.left` & `d.right`; rotation-invariant `+d.step`; `Map<K, V>`      | **approved**, P37                                                    |
+| First-Class Hypertime        | `MicroVersion` literals `@<id>` (`@0`, `@HEAD`); `<=>` ordering; `std:hypertime` ($O(\log N)$ `lca`)         | **approved**, P38                                                    |
+| Swarm-wide spaces            | Hostless topic dissemination distinct from hosted relay                                                      | deferred, U-A4                                                       |
+| Busy-agent arena reclamation | Same-pid context replacement, distinct from checkpoint/migration                                             | deferred, U-A1; new runtime proposal needed                          |
+| Large event values           | Immutable content handle and bounded asynchronous resolver                                                   | deferred, U-A3; inline limits remain                                 |
+| StoreWriter                  | Scoped result publication to a user store                                                                    | unavailable initially; contract and R8 interpretation deferred, U-A9 |
+| Test harness                 | Scripted one-turn driver, manual clock and mock native effects (§11.3)                                       | specified; implementation owed                                       |
+| Captured replay              | Complete per-agent turn trace, distinct from crash recovery                                                  | deferred, U-A8                                                       |
+| Shared program               | Immutable base with private execution state                                                                  | deferred, U-A14; private program remains baseline                    |
 
 In the VM vagent adds **one opcode** (P1) and changes two internal behaviours: P12 (the Dewey path
 is kept only when used) and P13 (clearing the trail on discarding the base mark); in the arena it
@@ -222,8 +229,10 @@ device.
 live mark. Icon's `every e1 do e2` drives `e1` by failing back into it, so every write `e2` makes is
 undone at the next resumption; vicon's compiler records the same for its loop flags
 (`vicon/compiler.cpp:12-22`). vagent has no `every`. It iterates with `for x in e do body` over a
-list, a range or a belief query, and with `while`, each iteration under its own choice point that is
-cut when the iteration succeeds (§9.1). *Price:* a generator cannot drive a loop that acts.
+list, a range, a map or — as designed — a belief query (the `for believes`/`findall` forms are
+checker-admitted but have no scalar lowering today; see §6.1), and with `while`, each iteration
+under its own choice point that is cut when the iteration succeeds (§9.1). *Price:* a generator
+cannot drive a loop that acts.
 
 **V8. Beliefs are a set of typed facts with provenance.** Every predicate is declared with typed
 arguments, optionally with key arguments. The belief base is a rank of predicate cells on
@@ -278,10 +287,12 @@ one mark per statement.
 **V14. The Three-Tier Evaluation Hierarchy (P34).** Expressions do not conflate procedural
 execution, backtracking search, and relational queries. Evaluation is partitioned into three
 orthogonal tiers: Tier 1 (Procedural sequencing via `;` and `\n` with `#CutChoiceDepth`), Tier 2
-(Goal-directed execution via `&` conjunction, `|` alternation, `not`, and `!` cut), and Tier 3
-(Relational belief queries via `believes (...)` over Horn clauses on `d.clause`). There is no
-Boolean tier: success and failure are the only truth (4.1). *Price:* Prolog's overload of semicolon
-for disjunction is banished, and so are `and`, `or` and `Bool`.
+(Pure Boolean logic via `and`, `or` producing 0 choice points; Bool-valued negation is the
+`bool_not` builtin), Tier 3 (Goal-directed execution via `&` conjunction, `|` alternation, and `not`
+negation→`Unit`; `!`-cut is descoped — prefix `!` is generation/unwrap), and Tier 4 (Relational
+belief queries via `believes (...)` over Horn clauses on `d.clause` — checker-admitted but
+compiler-refused today except the `holds believes … from self` maintain-goal form, §6.1). *Price:*
+Prolog's overload of semicolon for disjunction is banished.
 
 **V15. Delimiter orthogonality and unified declaration guards (P35).** Delimiters are partitioned
 strictly by grammatical and semantic role: `(...)` for heterogeneous fixed-arity tuples (e.g.
@@ -312,13 +323,14 @@ It NEVER denotes logical disjunction. Alternation in goal-directed search is `|`
 is no Boolean `or`. Choice points are automatically cut at statement boundaries (`#CutChoiceDepth`).
 *Price:* Prolog semicolon syntax is banished from plans and guards.
 
-**V19. No empty values and no sentinels (P32, superseded by 4.1).** There is no `Opt<T>`, no
-`Some(v)`, and no `opt?`, `opt!`, `?.` or `??`. A `var`, or an annotated plan `let`, initialised to
-`none` is a place that may be empty; reading it while it is empty fails, so `|` supplies a fallback
-(`current_target | "base_station"`) and `if place` tests it. Record and event fields are always
-present. Zero sentinels (`""`, `-1`) stay banished from the language and the standard library: a
-lookup with no answer fails. *Price:* a value cannot carry its own absence across a boundary; an API
-that may have no answer fails instead.
+**V19. Canonical nominal Option types and goal-directed unwrap (P32).** Absence is represented
+exclusively by canonical nominal type `Opt<T>` with constructors `Some(v)` and `none`. Zero
+sentinels (`""`, `-1`) are banished from the language and standard library. Postfix `opt?` provides
+goal-directed soft unwrapping, yielding $v$ on `Some(v)` or emitting VM `#Fail` on `none`
+(participating in backtracking and `else` recovery without faulting the turn). Postfix `opt!` /
+`opt.unwrap()` provides assertive hard unwrapping, raising `ContractViolation` on `none` — note only
+the postfix `opt!` spelling lowers today. Safe navigation `?.` and null coalescing `??` provide
+non-backtracking fallbacks. *Price:* implicit truthiness `if opt then` is rejected.
 
 **V20. Multi-arm plan guards with intra-turn speculation isolation (P36).** Plans may bundle
 multiple guarded arms under one declaration header: `where Expr => Block`,
@@ -333,14 +345,14 @@ before arm failure are cancelled; committed side effects cannot be rolled back.
 **V21. First-class hypertime literals and Spool-Mesh actor isolation (P38).** Nelsonian
 microversions are first-class `MicroVersion` literals (`@<id>`, `@0`, `@HEAD`, `@2a4`).
 Microversions are unforgeable primitive types, ordered by historical replay relation (`<=>`).
-Dynamic image spawning `spawn image(root, grant)` accepts both in-arena `CellRef` and sealed store
+Dynamic image spawning `spawn image(root, grant)` accepts both in-arena `Cell` and sealed store
 `MicroVersion`. Swarm workers exchange `MicroVersion` identities, strictly preserving Spool-Mesh
-actor memory isolation and preventing cross-arena `CellRef` leaks. `std:hypertime` provides
-$O(\log N)$ lowest common ancestor (`lca`) calculation via `Chronofilade`. *Price:* raw version
-strings cannot be passed without explicit `parse`. cells hold names. Each agent keeps a `$peers`
-table from name to current pid, filled when a spawn completes and updated from the sender name and
-pid that every envelope carries. *Price:* a table lookup per send, and after a migration, messages
-to the old pid fail until the sender learns the new one (§4.5).
+actor memory isolation and preventing cross-arena `Cell` leaks. `std:hypertime` provides $O(\log N)$
+lowest common ancestor (`lca`) calculation via `Chronofilade`. *Price:* raw version strings cannot
+be passed without explicit `parse`. cells hold names. Each agent keeps a `$peers` table from name to
+current pid, filled when a spawn completes and updated from the sender name and pid that every
+envelope carries. *Price:* a table lookup per send, and after a migration, messages to the old pid
+fail until the sender learns the new one (§4.5).
 
 ______________________________________________________________________
 
@@ -762,26 +774,46 @@ Every predicate is declared, with its key arguments first and marked `key` when 
 `revise`, `believes`, `tell`, `findall`, `await` and trigger against the declaration, and a `?v`
 takes the type of its argument position. Strings serve as atoms.
 
+Two reality checks apply to everything below (the marshal discipline of §8.6): the fact terms of
+`believe`/`forget`/`revise`/`tell`/`untell` marshal only **fully ground** terms — literals and
+nested ground `Term`/`Record` trees. `self`, logic variables, identifiers, fields and calls do not
+marshal, and a statement whose operands fail to marshal degrades to a silent stub segment that
+compiles but does nothing. So `believe at(self, 3.0, 4.0)` is the specified form; today only
+source-less or all-literal facts such as `believe ready()` or `tell supervisor available("bolt")`
+(peer a plain agent name, payload a ground term) lower. The query forms `believes`, `for believes`
+and `findall` are **checker-admitted but compiler-refused — phantom**: the parser and checker accept
+them, but the scalar lowering has no path for them. The one working belief-query form today is
+`holds believes p(…) [from self]` on a goal `maintain` clause's `holds` (§6.2), where `?var`
+arguments become unification wildcards.
+
 - `believe at(self, 3.0, 4.0)` adds the fact with source `self`. If new, it raises `+at`; if
   present, it only adds the source. For a keyed predicate, a source holds at most one fact per key:
   a later `believe` or `tell` from the same source with the same key replaces that source's earlier
   fact.
 - `forget at(self, ?x, ?y)` removes source `self` from every matching fact; a fact with no source
-  left is retracted and raises `-at`.
+  left is retracted and raises `-at`. **Marshal-refused today:** `forget` takes only ground terms —
+  the `?x`/`?y` pattern variables and the `self` source do not marshal (a different limit than the
+  `believes` phantom: this is the host-step term marshal, not missing query lowering). A ground
+  `forget available("bolt")` removes that fact's `self` source.
 - `revise at(w, 5.0, 6.0)` removes source `self` from every fact with key `w` (for an unkeyed
   predicate, from every fact of the predicate) and believes the new fact. Events are raised only if
   the set of facts changed. It is what a percept handler wants.
 - `believes at(who, ?x, ?y)` produces once per matching fact, in clause order, binding `x` and `y`.
   When sources disagree, every value is a fact and `believes` yields each; `believes t from self`
-  restricts to the agent's own.
-- `for believes at(who, ?x, ?y) do body` runs `body` once per matching fact.
-- `findall(?x, at(who, ?x, _))` is the list of bindings.
+  restricts to the agent's own. *(checker-admitted, compiler-refused — phantom; in condition
+  positions it refuses outright, and the scalar lowering has no `Believes`/`FindAll` path.)*
+- `for believes at(who, ?x, ?y) do body` runs `body` once per matching fact. *(checker-admitted,
+  compiler-refused — phantom.)*
+- `findall(?x, at(who, ?x, _))` is the list of bindings. *(checker-admitted, compiler-refused —
+  phantom.)*
 
 `findall` and `for believes` do not visit clauses by backtracking, because a result gathered inside
 a branch is truncated when the branch resumes (V7). They copy the predicate's clause list first,
 which gives Vlog's logical update view (Vlog §6.2). For each clause they copy the query term with
 fresh variables, take a choice point and unify; on failure the mark is released, on success it is
-cut, keeping that copy's bindings.
+cut, keeping that copy's bindings. **This clause-walk lowering is specified but not landed** — the
+`#Unify`/`#Choice`-per-clause walk described here has no implementation path yet; §9.1's rows for
+these constructs record the same gap.
 
 A fact is a clause cell with its head term on `+d.grab`, no body, and sources as a rank on
 `+d.source`, each its own peer cell. `tell` adds the sender as a source; `untell` removes it. The
@@ -795,6 +827,9 @@ An excerpt of §12.3's declarations:
 
 ```vagent
 goal Reach(location: Point) achieve {
+  // `succeed when believes …` is checker-admitted, compiler-refused — phantom
+  // (§6.1); the working belief-test form is `holds believes … from self`
+  // on a maintain goal's `holds`, shown on KeepCharged below.
   succeed when believes position(location)
 }
 goal KeepCharged(floor: Float) maintain {
@@ -818,17 +853,23 @@ A plan is named and bound to a goal. It may be declared with a single body or as
 plan** (P36) bundling multiple guarded alternatives under a single plan header:
 
 ```vagent
-// Single-arm plan
+// Single-arm plan — the `where believes …` guard is checker-admitted,
+// compiler-refused — phantom (§6.1); scalar guards over believed facts
+// have no lowering outside `holds believes … from self` on `maintain`.
 plan direct for Reach where believes battery(?level) & level > reserve_floor {
   follow([location])
 }
 
 // Multi-arm plan with where, case and default arms (P36)
 plan RouteCargo for DeliverPackage(?pkg, ?dest) {
-  where pkg.weight <= 5 and drone_available() => {
+  // `and` is Tier-2 Bool logic; `<=` yields the right operand's value, not a
+  // Bool — goal conjunction here is `&`. `emit …(args)` with a Call operand
+  // is refused outright, and `emit E{f: v}` field values must be literals or
+  // ground terms (§8.6 marshal discipline) — `pkg.id` does not marshal.
+  where pkg.weight <= 5 & drone_available() => {
     achieve FlyTo(dest)
   },
-  where pkg.weight > 5 and truck_available() => {
+  where pkg.weight > 5 & truck_available() => {
     achieve DriveTo(dest)
   },
   default => {
@@ -844,6 +885,10 @@ that arm's guard and body:
 
 ```vagent
 plan ProcessTokenPlan for ProcessToken(?tok) {
+  // `emit Name(arg)` with arguments is refused outright, and `emit E{…}`
+  // record values must be literals or ground terms — `t` does not marshal
+  // (§8.6 marshal discipline); `is_keyword(t)` is also an unqualified call
+  // the scalar lowering cannot resolve (§8.5).
   case Token { kind: Ident, text: ?t } where is_keyword(t) => {
     emit KeywordFound(t)
   },
@@ -996,8 +1041,8 @@ matching handlers run, as in SARL. An event no handler and no await matches is c
 | `achieve G(args)`                                            | the subgoal intention to end           | `SubgoalEnded`                                |
 | `achieve G(args) by a within d`                              | the delegate's outcome or refusal      | `outcome`, `refuse`, or the deadline          |
 | `x := ask a.q(args) within d`, `let x := ask …`              | the answer                             | the reply, or the deadline                    |
-| `await t where g within d`                                   | a fact matching term `t` and guard `g` | a belief event, or the deadline               |
-| `await E as e where g within d`                              | an event of type `E` passing `g`       | the dispatcher, or the deadline               |
+| `await t [g] within d`                                       | a fact matching term `t` and guard `g` | a belief event, or the deadline               |
+| `await E as e [g] within d`                                  | an event of type `E` passing `g`       | the dispatcher, or the deadline               |
 | `m(args)`, `x := m(args)`, `let x := m(args)`, `m` an effect | the host's result                      | `EffectDone`, `EffectFailed`, or the deadline |
 | `yield`                                                      | nothing; lets other work run           | its own ready mark                            |
 
@@ -1025,11 +1070,11 @@ and `await` retains the nearest-unmatched-`else` rule of §8.9. Suspension throu
 initializer containing an `if`/block, or inside an operand remains refused; extract the wait into
 its own permitted statement.
 
-`await t where g` tests the belief base first and succeeds at once if a fact matches `t` and passes
-`g`; otherwise it waits for a belief event that does. `await E as e where g` sees only events that
-arrive after the suspension. In both cases the matched event or bindings are copied into the
-intention's `waiting` at match time, so the resumed statement reads that copy, not the event cell
-that the matching turn unlinked or a fact retracted since.
+`await t [g]` tests the belief base first and succeeds at once if a fact matches `t` and passes `g`;
+otherwise it waits for a belief event that does. `await E as e [g]` sees only events that arrive
+after the suspension. In both cases the matched event or bindings are copied into the intention's
+`waiting` at match time, so the resumed statement reads that copy, not the event cell that the
+matching turn unlinked or a fact retracted since.
 
 The compiler accepts a suspension point only where V4 can describe the whole state: a statement of a
 plan body, or a statement in the `then`, `else` or `do` body of an `if`, `while` or `for` that is
@@ -1039,9 +1084,11 @@ list and index in the frame. A `for believes` loop may not contain a suspension 
 point inside an expression (an operand of `&`, `|`, a comparison or a call, such as `f(spectra(t))`)
 is a compile-time error, because choice points do not survive a turn (V2). The diagnostic should
 show how to extract the wait into its own plan statement and use its resulting local afterward. A
-belief loop that must wait can snapshot matching values into a list with `findall`, then iterate the
-list, or adopt one goal per item. These rewrites retain bounded statements; arbitrary suspension
-would need the separate continuation/undo design of U-A7.
+belief loop that must wait can snapshot matching values into a list and iterate the list, or adopt
+one goal per item. (The `for believes`/`findall` forms themselves are checker-admitted but
+compiler-refused — phantom, §6.1 — so this rewrite is doubly deferred until the query lowering
+lands.) These rewrites retain bounded statements; arbitrary suspension would need the separate
+continuation/undo design of U-A7.
 
 ### 6.7 Failure
 
@@ -1077,25 +1124,32 @@ ______________________________________________________________________
 
 ### 7.1 Performatives and questions
 
-| vagent form                               | Kind      | Receiver's default handling (`std:agent`)                                                                                                   | Reply awaited         |
-| ----------------------------------------- | --------- | ------------------------------------------------------------------------------------------------------------------------------------------- | --------------------- |
-| `emit E{...} [in s] [for r]`              | `event`   | user handlers and awaits for `E`                                                                                                            | no                    |
-| `tell a fact`                             | `tell`    | add the sender as a source of `fact`; `+` handlers if new                                                                                   | no                    |
-| `untell a fact`                           | `untell`  | remove the sender as a source of `fact`                                                                                                     | no                    |
-| `achieve G(args) by a within d`           | `achieve` | if `accepts(sender, goal_name)` succeeds, adopt `G` with the sender as delegator; else stage `refuse`; ignored if `$cancelled` holds its id | `outcome` or `refuse` |
-| (staged when a delegated wait ends early) | `cancel`  | drop the intention adopted for that correlation id; if none yet, remember the id in `$cancelled` for `send_retries × send_retry_interval`   | no                    |
-| (staged when a delegated intention ends)  | `outcome` | `{correlation, status, cause}`; resumes the delegating `achieve`; dropped if cancelled                                                      | no                    |
-| (staged by `accepts` failing)             | `refuse`  | `{correlation}`; fails the delegating `achieve` with cause `refused`                                                                        | no                    |
-| `stop a`                                  | `stop`    | accepted from the parent only: run `on Destroy`, then stop (§4.5)                                                                           | no                    |
-| `x := ask a.q(args) within d`             | `ask`     | run the receiver's `answer q`, read-only; its value is the turn result                                                                      | the answer            |
-| `spawn A(args) [in s]`                    | `spawn`   | local or remote actor spawn under delegated capability (P2)                                                                                 | no                    |
-| `spawn image(root, grant)`                | `spawn`   | dynamic image spawn from in-arena `CellRef` or store `MicroVersion` (P29, P38)                                                              | no                    |
+| vagent form                               | Kind      | Receiver's default handling (`std:agent`)                                                                                                                          | Reply awaited         |
+| ----------------------------------------- | --------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------ | --------------------- |
+| `emit E{...} [in s] [for r]`              | `event`   | user handlers and awaits for `E`                                                                                                                                   | no                    |
+| `tell a fact`                             | `tell`    | add the sender as a source of `fact`; `+` handlers if new                                                                                                          | no                    |
+| `untell a fact`                           | `untell`  | remove the sender as a source of `fact`                                                                                                                            | no                    |
+| `achieve G(args) by a within d`           | `achieve` | if `accepts(sender, goal_name)` succeeds, adopt `G` with the sender as delegator; else stage `refuse`; ignored if `$cancelled` holds its id                        | `outcome` or `refuse` |
+| (staged when a delegated wait ends early) | `cancel`  | drop the intention adopted for that correlation id; if none yet, remember the id in `$cancelled` for `send_retries × send_retry_interval`                          | no                    |
+| (staged when a delegated intention ends)  | `outcome` | `{correlation, status, cause}`; resumes the delegating `achieve`; dropped if cancelled                                                                             | no                    |
+| (staged by `accepts` failing)             | `refuse`  | `{correlation}`; fails the delegating `achieve` with cause `refused`                                                                                               | no                    |
+| `stop a`                                  | `stop`    | accepted from the parent only: run `on Destroy`, then stop (§4.5)                                                                                                  | no                    |
+| `x := ask a.q(args) within d`             | `ask`     | run the receiver's `answer q`, read-only; its value is the turn result                                                                                             | the answer            |
+| `spawn A(args) [in s]`                    | `spawn`   | local or remote actor spawn under delegated capability (P2); **today the call arguments are silently dropped** — only the agent name and `in` scope marshal (§8.6) | no                    |
+| `spawn image(root, grant)`                | `spawn`   | dynamic image spawn from in-arena `Cell` or store `MicroVersion` (P29, P38); **specified but unlowered** — see below                                               | no                    |
 
 Every `ActorSend` is answered by the runtime with an `ActorDeliverValue` carrying the receiver's
 turn result. For `ask` that result is the answer, or a typed fault. For other kinds the sender's
 adapter completes the reply without running user code; it still costs one short message turn (§15).
 
 #### Dynamic Image Spawning (`spawn image`, P29/P38)
+
+> **Specified but unlowered.** The pipeline below is design intent (P29/P38): the current lowering
+> reads only the callee identifier `"image"` and the `in` scope, records `name = "image"`, drops
+> `root`/`grant` and never maps the `as`/`with` clauses — there is no image-spawn path in
+> `decls.cpp`/`compiler.cpp` today. The examples are also expression-position uses
+> (`let pid := …!`), which the scalar preflight refuses; `spawn` lowers only as a hoisted statement
+> or `:=`/`let` RHS.
 
 In addition to static agent declarations, VAgent supports dynamic actor instantiation from an
 emitted code manifold:
@@ -1108,8 +1162,8 @@ let pid1 := spawn image(graphRoot, grant)!
 let pid2 := spawn image(@2a4, grant)!
 ```
 
-Dynamic image spawning accepts either an in-arena `CellRef` root or an immutable `MicroVersion`
-literal. When given an in-arena `CellRef`:
+Dynamic image spawning accepts either an in-arena `Cell` root or an immutable `MicroVersion`
+literal. When given an in-arena `Cell`:
 
 1. `MetaRuntime::validate` audits the opcode graph, ensuring band validity, slot arities, and jump
    bounds.
@@ -1125,7 +1179,7 @@ literal. When given an in-arena `CellRef`:
 When given a `MicroVersion` (e.g. `@2a4`), steps 1–4 are bypassed as the program is already sealed;
 the runtime anchors the rebuilt manifold directly from the store. This preserves strict Spool-Mesh
 actor isolation: distributed compiler swarms exchange unforgeable `MicroVersion` identities, never
-leaking ephemeral in-arena `CellRef` pointers across actors.
+leaking ephemeral in-arena `Cell` pointers across actors.
 
 A **question** is declared once, top-level, like a predicate: `question stock(item: Str): Int`. An
 `answer` in an agent or behavior implements a declared question with the same signature, and
@@ -1185,6 +1239,9 @@ through the adapter, which queues it as a host delivery and asks for a wake turn
 percepts into beliefs:
 
 ```vagent
+// `b.level` is a field read — it does not marshal, so this statement degrades to a
+// silent stub today (§8.6 marshal discipline); the ground-term form is
+// `revise battery(7)`.
 on Battery as b { revise battery(b.level) }
 ```
 
@@ -1240,17 +1297,18 @@ ______________________________________________________________________
 - Keywords. Reserved everywhere:
 
   ```text
-  achieve adopt agent answer ask await behavior believe believes by capacity case consume def
-  default do drop effect else emit event extends fail findall for forget goal if implements
-  import in install key let Map match mount native none not on plan predicate question record
-  return revise self skill spawn stop tell terminate then to uninstall unmount untell uses var
+  achieve adopt agent and answer ask await behavior believe believes by capacity case consume def
+  default do drop effect else emit event extends fail false findall for forget goal if implements
+  import in install key let Map match mount native none not on or plan predicate question record
+  return revise self skill spawn stop tell terminate then to true uninstall unmount untell uses var
   where while with within yield
   ```
 
   Contextual, reserved only in the position that uses them: `as`, `ensures`, `from`, `holds`,
   `inner`, `maintain`, `module`, `occurrence`, `outer`, `parent`, `perform`, `preempts`, `priority`,
-  `requires`, `succeed`, `when`. After `.`, in a field declaration and as a record-literal key, any
-  word is accepted, so `f.goal` and an event field named `to` work, and `import std:agent` parses.
+  `requires`, `succeed`, `when`, plus the prefix forms `splice`, `static` and the `scan … with`
+  opener (§8.9). After `.`, in a field declaration and as a record-literal key, any word is
+  accepted, so `f.goal` and an event field named `to` work, and `import std:agent` parses.
   Parameters and locals must be identifiers, because a parameter named with a keyword could never be
   read.
 
@@ -1259,28 +1317,47 @@ ______________________________________________________________________
 Evaluation in VAgent is governed by the **Three-Tier Evaluation Hierarchy** (P34), separating
 procedural control flow, goal-directed search, and relational Horn queries:
 
-| Tier       | Category                      | Operators             | Semantics & VM Lowering                                                                                                                               |
-| ---------- | ----------------------------- | --------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------- |
-| **Tier 1** | **Procedural Sequencing**     | `\n`, `;`             | Executes sequentially along `+d.spin`. Bounded by `#CutChoiceDepth`. Failure halts plan/handler.                                                      |
-| **Tier 2** | **Goal-Directed Execution**   | `&`, `\|`, `not`, `!` | `&` chains successes; `not` succeeds when its operand fails; `\|` introduces backtracking choice points (`#Choice`); `!` cuts choice points (`#Cut`). |
-| **Tier 3** | **Relational Belief Queries** | `believes (...)`      | Unification queries over `d.clause` ranks. Multi-predicate queries compose via Tier 2 `&` and `\|`.                                                   |
+| Tier       | Category                      | Operators        | Semantics & VM Lowering                                                                                                                                                                                                        |
+| :--------- | :---------------------------- | :--------------- | :----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **Tier 1** | **Procedural Sequencing**     | `\n`, `;`        | Executes sequentially along `+d.spin`. Bounded by `#CutChoiceDepth`. Failure halts plan/handler.                                                                                                                               |
+| **Tier 2** | **Pure Boolean Logic**        | `and`, `or`      | Operates on `Bool` values eagerly — both operands evaluate (`#BOOL_AND`/`#BOOL_OR`). Emits 0 choice points; never backtracks. Bool-valued negation is the `bool_not` builtin, not an operator.                                 |
+| **Tier 3** | **Goal-Directed Execution**   | `&`, `\|`, `not` | `&` chains successes; `\|` introduces backtracking choice points (`#Choice`); `not` is goal-directed negation yielding `Unit` (`#Fail`-driven). `!`-cut is descoped — prefix `!` is generation/unwrap, not a choice-point cut. |
+| **Tier 4** | **Relational Belief Queries** | `believes (...)` | Unification queries over `d.clause` ranks. Multi-predicate queries compose via Tier 3 `&` and `\|`. **Checker-admitted, compiler-refused — phantom** except `holds believes … from self` on `maintain` goals (§6.1).           |
 
 #### Tier Semantics and Options
 
 - `a < b` produces `b` or fails; `a == b` produces `b` or fails. Comparison does not chain: write
   `a < b & b < c`. `==` compares values of one static type; `1 == 1.0` is a type error.
-- There is no `Bool` type and no `true` or `false`. A condition, a guard, and an operand of `&`, `|`
-  or `not` test whether an expression succeeds; the value it produces is never inspected. A
-  yes-or-no fact is a nullary predicate (`predicate sealed()`), held with `believe`, dropped with
-  `forget` and tested with `believes sealed()` (§8.6). A `def` used as a test succeeds or fails:
-  `def big(x: Int) { x > 5 }`.
-- `not e` succeeds with `()` if `e` fails and fails if `e` succeeds. It binds looser than
-  comparison.
-- `&` is conjunction: `e1 & e2` evaluates `e2` for each result of `e1` until `e2` succeeds. `|` is
-  alternation. There is no `&&` or `||`. A comparison whose right operand is an alternation of
-  literals (`x == 1 | 2`, which parses as `(x == 1) | 2` and always succeeds) draws a warning
-  suggesting `x == (1 | 2)`.
-- `!e` generates the elements of a list or the characters of a string. `*e` is the size of `e`.
+- `true` and `false` are values of type `Bool`. In pure Boolean conditions (Tier 2), `and` and `or`
+  operate directly on `Bool` values without creating choice points; Bool-valued negation is the
+  `bool_not(b)` builtin. `not` is not a Bool operator — it is Tier-3 goal-directed negation yielding
+  `Unit`. In Tier 3 goal-directed expressions, a `Bool` operand whose outermost operator is not a
+  comparison gets an implicit truthiness gate at the consumption site: `if flag` behaves as
+  `if flag == true`, `flag & x` as `flag == true & x`, `flag | y` as `flag == true | y`, and
+  `not flag` as `not (flag == true)`. The gate applies only to `Bool` — `Int`, `Float`, and `Str`
+  keep their value semantics — and only at consumption: `let b := flag` still yields `false` as a
+  successful value. The same gate covers declaration-level conditions whose bodies emit as
+  condition-flagged fragments — clause `where` guards, handler `[guards]`, `await` guards, and goal
+  `succeed`/`drop`/`holds` conditions — so `where enabled` behaves as `where enabled == true`. Two
+  positions still require the explicit comparison: `match` arm guards (they lower as `left OP right`
+  and would misread a bare `Bool`) and method contracts (no gated emission path yet).
+- `&` is goal conjunction: `e1 & e2` evaluates `e2` for each result of `e1` until `e2` succeeds. `|`
+  is alternation (`#Choice`).
+- Postfix `opt?` is **goal-directed soft unwrapping** (P32): if `Some(v)`, yields $v$; if `none`,
+  emits VM `#Fail`, backtracking to the nearest choice point (`#Choice` / `|`) or recovering via
+  `else`. It never faults the turn.
+- Postfix `opt!` is **assertive hard unwrapping**: if `Some(v)`, yields $v$; if `none`, raises fatal
+  `ActorError::ContractViolation`, halting the turn. (`opt.unwrap()` has no lowering — only the
+  postfix `!` spelling works.)
+- Reading an `Opt<T>` value is **total**: an identifier or field of type `Opt<T>` always succeeds
+  and yields the `Opt` — `none` included. Presence must be tested explicitly with `x != none`, the
+  goal unwrap `x?`, or `match`; `if x` / `if not x` do not test presence (§8.7, §12.6).
+- Prefix `!e` is **force-unwrap**, distinct from both postfix unwraps and from the descoped `!`-cut.
+  On `Opt<T>` it force-unwraps to `T` — that arm lowers today. **Checker-admitted, compiler-refused
+  — phantom:** the `List<T>`/`Str` "generation" arms (type `T`/`Str`) have no scalar-lowering path;
+  the prefix `*` size operator is likewise checker-admitted but compiler-refused (§8.4).
+- Safe navigation `?.` propagates `none` on absent bases: `user?.address?.zip_code`.
+- Null coalescing `??` provides a fallback on `none`: `user?.nickname ?? "Anonymous"`.
 - A statement is bounded: its first result is taken and its choice points are cut (V13,
   `#CutChoiceDepth`). A failing statement fails its block. A block's value is its last statement's
   value, or `()`.
@@ -1347,7 +1424,11 @@ Reverse Index:    -N    -(N-1)  -(N-2)          -1
    is $L = end - start + 1$.
 
 1. **Scanning Position vs Subscript**: Inter-character scanning positions in string scanning span
-   $[1, N+1]$. `tab_end()` or `tab(subject().len() + 1)` replaces legacy Icon `tab(0)`.
+   $[1, N+1]$. `tab(0)` (or any non-positive target) wraps to the end position — the legacy Icon
+   `tab(0)` idiom — and `tab(str_len(subject()) + 1)` reaches it explicitly. `tab_end` is
+   checker-admitted but compiler-refused (phantom, §8.9); `subject().len()` is not a method — use
+   the `str_len` builtin. `byte_at(s, i)` is the deliberate 0-based exception to universal 1-based
+   indexing: it reads byte `i` in $[0, size)$ and yields `none` outside (§10.1).
 
 #### Positions and Assignment
 
@@ -1381,18 +1462,25 @@ speculative position is undone if control backtracks over it.
 Operator precedence is strictly ordered across 10 non-overlapping levels (P33, P34). Binary
 operators associate left unless marked.
 
-| Level | Category                 | Operators                        | Notes                                                                        |
-| ----- | ------------------------ | -------------------------------- | ---------------------------------------------------------------------------- |
-| 1     | Assignment (Lowest)      | `:=`, `<-`                       | right-associative                                                            |
-| 2     | Infix String Scanning    | `?`                              | above assignment, below choice; `s ? e1 & e2` parses as `s ? (e1 & e2)`      |
-| 3     | Alternation / Choice     | `\|`                             | introduces choice points (`#Choice`)                                         |
-| 4     | Goal Conjunction         | `&`                              | chains goal-directed successes                                               |
-| 5     | Equality & Comparison    | `==`, `!=`, `<`, `<=`, `>`, `>=` | non-associative; succeeds with the right operand or fails                    |
-| 6     | Range Construction       | `..`, `to` … `by`                | inclusive interval / loop range                                              |
-| 7     | Additive & Concatenation | `+`, `-`, `++`                   | `++` concatenates strings and lists                                          |
-| 8     | Multiplicative           | `*`, `/`, `%`                    | arithmetic                                                                   |
-| 9     | Unary                    | `-`, `not`, `!`, `*`             | `not` succeeds with `()` when its operand fails; `!e` generates; `*e` length |
-| 10    | Primary (Highest)        | call `()`, `[]`, `.`             | subscripting is 1-based $[1, N]$                                             |
+| Level | Category                 | Operators                           | Notes                                                                                                                                                                                                                                    |
+| ----- | ------------------------ | ----------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 1     | Assignment (Lowest)      | `:=`, `<-`                          | right-associative                                                                                                                                                                                                                        |
+| 2     | Infix String Scanning    | `?`                                 | above assignment, below choice; `s ? e1 & e2` parses as `s ? (e1 & e2)`                                                                                                                                                                  |
+| 3     | Alternation / Choice     | `\|`                                | introduces choice points (`#Choice`)                                                                                                                                                                                                     |
+| 4     | Goal Conjunction         | `&`                                 | chains goal-directed successes                                                                                                                                                                                                           |
+| 5     | Null Coalescing          | `??`                                | fallback if left is `none`                                                                                                                                                                                                               |
+| 6     | Logical Disjunction      | `or`                                | pure boolean value op, eager; 0 choice points                                                                                                                                                                                            |
+| 7     | Logical Conjunction      | `and`                               | pure boolean value op, eager; 0 choice points                                                                                                                                                                                            |
+| 8     | Equality & Comparison    | `==`, `!=`, `<`, `<=`, `>`, `>=`    | non-associative; compares static types                                                                                                                                                                                                   |
+| 9     | Range Construction       | `..`, `to` … `by`                   | inclusive interval / loop range                                                                                                                                                                                                          |
+| 10    | Additive & Concatenation | `+`, `-`, `++`                      | `++` concatenates strings and lists                                                                                                                                                                                                      |
+| 11    | Multiplicative           | `*`, `/`, `%`                       | arithmetic                                                                                                                                                                                                                               |
+| 12    | Unary & Unwrap           | `-`, `!`, `?` (postfix)             | prefix `-e` negation; prefix `!e` force-unwraps `Opt` only (List/Str generation is phantom); postfix `?` soft unwrap, `!` hard unwrap. `not` is **not** here — it binds at the comparison level (note below); prefix `*` size is phantom |
+| 13    | Primary (Highest)        | call `()`, `[]`, `.`, safe nav `?.` | subscripting is 1-based $[1, N]$                                                                                                                                                                                                         |
+
+`not` binds its operand at the **comparison level** (level 8), not at unary level: `not x == 2 | 3`
+parses as `(not (x == 2)) | 3`. The prefix `*` "size" operator is checker-admitted but
+compiler-refused (phantom); use `str_len`/`len`-style builtins or the map `len` method instead.
 
 Under this hierarchy, `s ? tab(a) & tab(b)` parses naturally as `s ? (tab(a) & tab(b))` without
 requiring manual parentheses. Choice points from generators are cut at statement boundaries
@@ -1420,6 +1508,11 @@ native skill ThrusterNav(max_speed: Float) implements Navigation
 behavior ObstacleAvoidance(threshold: Int) {
   uses Navigation
   on CollisionWarning as w where w.threat > threshold priority 1 {
+    // `stop_engines()` is an unqualified capacity-method call — the checker
+    // resolves it through `uses`, but scalar lowering refuses it (§8.5);
+    // `Navigation.stop_engines()` is the lowered form, and its args must be
+    // literals or named calls. `w.obstacle_id` is a field value that does
+    // not marshal — `emit` record fields take literals or ground terms only.
     stop_engines()
     emit ObstacleEvaded{obstacle: w.obstacle_id}
   }
@@ -1427,6 +1520,8 @@ behavior ObstacleAvoidance(threshold: Int) {
 
 agent PatrolDrone(threshold: Int, max_speed: Float) {
   uses Navigation
+  // `install ThrusterNav(max_speed)` marshals args like a call — `max_speed`
+  // is a variable and does not marshal (§8.6); literal args lower.
   install ThrusterNav(max_speed)
   behavior ObstacleAvoidance(threshold)
   var targets_seen: Int := 0
@@ -1436,9 +1531,12 @@ agent PatrolDrone(threshold: Int, max_speed: Float) {
 
   on TargetDetected where occurrence.distance < 50.0 {
     targets_seen := targets_seen + 1
+    // `occurrence.target_id` is a field value — does not marshal; the emit
+    // degrades to a silent stub (§8.6).
     emit TargetLogged{target: occurrence.target_id}
   }
   on +at(?who, ?x, ?y) where who == self {
+    // `x`/`y` are pattern-bound variables — do not marshal; silent stub.
     emit Relocated{x: x, y: y}
   }
 }
@@ -1446,9 +1544,14 @@ agent PatrolDrone(threshold: Int, max_speed: Float) {
 
 A handler binds the event as `occurrence`, or as the name after `as`, and reads fields by name.
 Declaration guards use `where` (P35). A belief handler's trigger is a term whose `?` variables bind
-the fact's arguments; it takes no `as`. Name resolution for a bare call: the agent's or behavior's
-own `def`s, then methods of used capacities (qualified as `Navigation.move(...)` when two define the
-name), then `std:agent` functions and capacities, which every agent uses without declaring them.
+the fact's arguments; it takes no `as`. The checker's name resolution for a bare call: the agent's
+or behavior's own `def`s, then methods of used capacities (qualified as `Navigation.move(...)` when
+two define the name), then `std:agent` functions and capacities, which every agent uses without
+declaring them. **The scalar lowering implements only the first and last steps** — it resolves calls
+against member `def`s and stdlib imports, so an unqualified capacity/effect/skill-method call
+type-checks but refuses at lowering (checker-admitted, compiler-refused — phantom). Capacity calls
+lower only in the qualified `Cap.m(...)` form, and only as a statement or `:=`/`let` RHS, with
+literal or named-call arguments (§8.6 marshal discipline).
 
 A `def` in an agent or behavior may leave out `: Type`. Its result type is then the type of the
 value its block produces, its last expression, together with the value of every `return`; these must
@@ -1463,25 +1566,40 @@ run when reached.
 
 ### 8.6 Actions
 
-| Form                                         | Value       | Notes                                                                                     |
-| -------------------------------------------- | ----------- | ----------------------------------------------------------------------------------------- |
-| `emit e [in s] [for r]`                      | `()`        | staged (V5); an event with no fields is written `Tick{}`; `r` is a name or a list         |
-| `tell a fact`, `untell a fact`               | `()`        | staged                                                                                    |
-| `believe fact`, `forget fact`, `revise fact` | `()`        | immediate in the arena; raise belief events (§6.1)                                        |
-| `spawn A(args) [in s]`                       | `Agent`     | staged; the name is known at once, the pid when the adapter spawns                        |
-| `spawn image(root, grant)`                   | `Agent`     | dynamic image spawn from in-arena `CellRef` or store `MicroVersion` (P29, P38)            |
-| `adopt G(args)`                              | `Intention` | does not wait                                                                             |
-| `achieve G(args) [by a within d] [else e]`   | `()`        | suspension point                                                                          |
-| `x := ask a.q(args) within d [else e]`       | the answer  | suspension point; `q` is a declared question                                              |
-| `await t [where g] within d [else e]`        | `()`        | suspension point; binds `t`'s variables (P35)                                             |
-| `await E as e [where g] within d [else e2]`  | `E`         | suspension point (P35)                                                                    |
-| `drop i`                                     | `()`        | ends an intention as dropped (§6.4); on an id that is not live, does nothing and succeeds |
-| `install S(args)`, `uninstall S`             | `()`        | §5.3                                                                                      |
-| `mount B(args)`, `unmount B`                 | `()`        | adds or removes a behavior instance                                                       |
-| `stop a`                                     | `()`        | staged `stop` to a child                                                                  |
-| `terminate`                                  | `()`        | after this turn, run `on Destroy` and stop                                                |
-| `return [e]`                                 | none        | leaves the method, answer or `def`                                                        |
-| `yield`, `consume`, `fail`                   |             | as §8.3                                                                                   |
+**Marshal discipline (current lowering).** Host-verb operands are marshaled into arena cells at
+compile time, and the marshalers accept only **literals, fully ground `Term`/`Record` trees, and
+named calls** — never variables, `self`, field reads, indexes, or computed expressions. Concretely:
+`emit E{…}` takes an event name, a record literal, or a **nullary** call; its `in`/`for` targets and
+record field values must be names or ground terms; `tell`/`untell`/`believe`/`forget`/`revise`/
+`await`-term operands are ground terms only; `adopt`/`achieve`/`install`/`mount` and qualified
+`Cap.m(...)` arguments are literals or named calls; every `within` deadline must be a `Duration`
+literal. `spawn` marshals only the agent name and `in` scope — **call arguments are silently
+dropped**. A statement whose operands fail to marshal degrades to a **silent stub segment**: the
+named head lands, the graph is empty, and no diagnostic is emitted. Unqualified
+capacity/effect/skill-method calls refuse at scalar lowering (§8.5), and `spawn`/verbs nested inside
+an expression are refused by preflight. Member `def`/`answer` bodies have no host-verb spine: verbs
+inside them emit unrecorded stubs. Where an example below uses a non-marshalable operand it is
+annotated; treat unannotated variable-bearing verb operands as stubbed.
+
+| Form                                         | Value       | Notes                                                                                                                                |
+| -------------------------------------------- | ----------- | ------------------------------------------------------------------------------------------------------------------------------------ |
+| `emit e [in s] [for r]`                      | `()`        | staged (V5); an event with no fields is written `Tick{}`; `r` is a name or a list; operands marshal per the note above               |
+| `tell a fact`, `untell a fact`               | `()`        | staged; fact must be a ground term                                                                                                   |
+| `believe fact`, `forget fact`, `revise fact` | `()`        | immediate in the arena; raise belief events (§6.1); fact must be a ground term — `?var` is marshal-refused                           |
+| `spawn A(args) [in s]`                       | `Agent`     | staged; the name is known at once, the pid when the adapter spawns; **args are dropped today**                                       |
+| `spawn image(root, grant)`                   | `Agent`     | dynamic image spawn from in-arena `Cell` or store `MicroVersion` (P29, P38); **specified but unlowered** (§7.1)                      |
+| `adopt G(args)`                              | `Intention` | does not wait; args marshal as literals or named calls only                                                                          |
+| `achieve G(args) [by a within d] [else e]`   | `()`        | suspension point; args marshal as literals or named calls; `within` must be a duration literal                                       |
+| `x := ask a.q(args) within d [else e]`       | the answer  | suspension point; `q` is a declared question; args are ground terms, `within` a duration literal                                     |
+| `await t [g] within d [else e]`              | `()`        | suspension point; binds `t`'s variables (P35); `t` is a ground term, `g` a `[…]`-bracketed pure guard, `within` a duration literal   |
+| `await E as e [g] within d [else e2]`        | `E`         | suspension point (P35)                                                                                                               |
+| `drop i`                                     | `()`        | ends an intention as dropped (§6.4); on an id that is not live, does nothing and succeeds; operand must be an `Intention`-typed name |
+| `install S(args)`, `uninstall S`             | `()`        | §5.3; args marshal as literals or named calls                                                                                        |
+| `mount B(args)`, `unmount B`                 | `()`        | adds or removes a behavior instance; args marshal as literals or named calls                                                         |
+| `stop a`                                     | `()`        | staged `stop` to a child                                                                                                             |
+| `terminate`                                  | `()`        | after this turn, run `on Destroy` and stop                                                                                           |
+| `return [e]`                                 | none        | leaves the method, answer or `def`                                                                                                   |
+| `yield`, `consume`, `fail`                   |             | as §8.3                                                                                                                              |
 
 If a spawn is refused, the adapter raises `SpawnFailed{child}` in a wake turn and fails deliveries
 staged to that name.
@@ -1499,6 +1617,18 @@ are copied when stored (V11) — except `Cell`, which is the one identity that i
 value refers to an existing arena cell rather than naming a new one. `==` and `!=` compare `Cell`
 operands by identity; ordered comparison is a type error. Types are checked statically, including
 belief terms against their predicates; locals are inferred.
+
+#### Nominal Generic Option (`Opt<T>`, P32)
+
+Absence is represented nominally by `Opt<T>` with constructors `Some(v)` and `none`. Zero sentinels
+(`""`, `-1`) are strictly banished from the standard library:
+
+- **Soft Unwrap (`opt?`)**: In goal-directed execution, yields $v$ if `Some(v)` or emits VM `#Fail`
+  if `none`, seamlessly participating in backtracking search or recovering via `else`.
+- **Hard Unwrap (`opt!`)**: In contract assertions, yields $v$ if `Some(v)` or raises
+  `ActorError::ContractViolation`, immediately halting the turn. (`opt.unwrap()` is not a lowering —
+  only postfix `!` works.)
+- **Safe Navigation (`?.`) & Null Coalescing (`??`)**: `user?.address?.zip_code ?? "Unknown"`.
 
 #### First-Class Tree-Backed `Map<K, V>` (P37)
 
@@ -1620,7 +1750,9 @@ PlanDecl      ::= 'plan' Ident 'for' GoalPattern PlanBody ;
 PlanBody      ::= SinglePlanBody | MultiArmPlanBody ;
 SinglePlanBody ::= [ 'where' Expr ] Block ;
 MultiArmPlanBody ::= '{' PlanArmList '}' ;
-PlanArmList   ::= ( PlanArm ( ',' | Sep )* )+ ;
+PlanArmList   ::= PlanArm { ( ',' | NEWLINE ) PlanArm } [ ',' ] ;
+                  -- arms separate on commas and newlines only; a ';' is not
+                  -- grammar here. 'default' must be the terminal arm.
 PlanArm       ::= GuardedArm | CaseArm | DefaultArm ;
 GuardedArm    ::= 'where' Expr '=>' ( Expr | Block ) ;
 CaseArm       ::= 'case' Pattern [ 'where' Expr ] '=>' ( Expr | Block ) ;
@@ -1641,32 +1773,45 @@ EffectRecovery ::= CallExpr 'else' Expr
                  | 'let' Ident [ ':' Type ] ':=' CallExpr 'else' Expr ;
 CallExpr      ::= Postfix '(' [ ArgList ] ')' ;
 
-Expr          ::= Assign { '&' Assign } ;
-Assign        ::= Scan [ ( ':=' | '<-' ) Assign ] ;
-Scan          ::= ToExpr [ '?' ToExpr ] ;
-ToExpr        ::= Alt [ 'to' Alt [ 'by' Alt ] ] ;
-Alt           ::= NotExpr { '|' NotExpr } ;
-NotExpr       ::= 'not' NotExpr | Cmp ;
-Cmp           ::= Concat [ CmpOp Concat ] ;
+Expr          ::= Assign ;                                   -- loosest binding first
+Assign        ::= Scan [ ( ':=' | '<-' ) Assign ] ;          -- level 1, right-associative
+Scan          ::= Choice [ '?' Choice ] ;                   -- level 2, non-associative
+Choice        ::= Conj { '|' Conj } ;                        -- level 3, alternation
+Conj          ::= Coal { '&' Coal } ;                        -- level 4, goal conjunction
+Coal          ::= Disj { '??' Disj } ;                       -- level 5, null coalescing
+Disj          ::= Conj2 { 'or' Conj2 } ;                     -- level 6, Bool or
+Conj2         ::= NotExpr { 'and' NotExpr } ;                -- level 7, Bool and
+NotExpr       ::= 'not' Cmp | Cmp ;                          -- operand binds at level 8
+Cmp           ::= Range [ CmpOp Range ] ;                   -- level 8, non-associative
 CmpOp         ::= '<' | '<=' | '>' | '>=' | '==' | '!=' ;
-Concat        ::= Add { '++' Add } ;
-Add           ::= Mul { ( '+' | '-' ) Mul } ;
-Mul           ::= Unary { ( '*' | '/' | '%' ) Unary } ;
-Unary         ::= ( '-' | '!' | '*' ) Unary | Postfix ;
-Postfix       ::= Primary { '(' [ ArgList ] ')' | '[' Expr ']' | '.' Word } ;
+Range         ::= Add [ ( 'to' Add [ 'by' Add ] | '..' Add ) ] ; -- level 9, non-associative
+Add           ::= Mul { ( '+' | '-' | '++' ) Mul } ;         -- level 10
+Mul           ::= Unary { ( '*' | '/' | '%' ) Unary } ;      -- level 11
+Unary         ::= ( '-' | '!' | '*' ) Unary | Postfix ;      -- operand minimum 13
+Postfix       ::= Primary { '(' [ ArgList ] ')' | '[' Expr ']' | '.' Word
+                | '?.' Word | '?' | '!' } ;
 Primary       ::= Ident | Literal | CellsLit | MicroVersionLiteral
                 | 'self' | 'parent' | 'inner' | 'outer' | 'occurrence'
                 | '(' [ ExprList ] ')' | Block | ListLit | RecordLit | MapLiteral
                 | MatchExpr
                 | 'scan' Expr 'with' Block
+                | 'splice' Postfix | 'static' Unary
                 | 'if' Expr 'then' Expr [ 'else' Expr ]
                 | 'while' Expr 'do' Expr
-                | 'for' ( Ident 'in' Expr | Pattern 'in' Expr | 'believes' Term ) 'do' Expr
+                | 'for' ( Ident 'in' Expr | '(' Ident ',' Ident ')' 'in' Expr
+                        | 'believes' Term ) 'do' Expr
                 | 'believes' Term [ 'from' Postfix ]
                 | 'findall' '(' TermArg ',' Term ')'
                 | Action ;
 
-MatchExpr     ::= 'match' Expr 'with' '{' ( MatchArm ( ',' | Sep )* )* '}' ;
+-- `for` binds exactly one name or the two-name destructuring `(k, v)`;
+-- `for believes` is checker-admitted but compiler-refused — phantom (§6.1).
+-- `believes`, `findall` and scalar belief queries in condition positions
+-- are likewise phantom; the only lowered query form is
+-- `holds believes … from self` on a `maintain` goal clause.
+
+MatchExpr     ::= 'match' Expr 'with' '{' Sep* ( MatchArm Sep* )+ '}' ;
+                  -- arms separate on ';' and NEWLINE only, never ','
 MatchArm      ::= Pattern [ 'where' Expr ] '=>' ( Expr | Block ) ;
 
 Pattern       ::= LiteralPattern
@@ -1682,20 +1827,26 @@ WildcardPattern ::= '_' ;
 VariablePattern ::= '?' Ident ;
 CtorPattern   ::= Ident [ '(' [ Pattern { ',' Pattern } ] ')' ] ;
 TuplePattern  ::= '(' [ Pattern { ',' Pattern } ] ')' ;
-ListPattern   ::= '[' [ Pattern { ',' Pattern } ] [ ( ',' | ',...' | '...' ) Pattern ] ']' ;
+ListPattern   ::= '[' [ Pattern { ',' Pattern } ] [ ',' ] [ '...' Pattern ] ']' ;
+                  -- the '...' spread element is unique and must be final;
+                  -- misuse is a Syntax diagnostic at parse time
 RecordPattern ::= Ident '{' [ FieldPattern { ',' FieldPattern } [ ',' ] ] '}' ;
 FieldPattern  ::= Ident ':' Pattern | VariablePattern ;
 
 Action        ::= 'emit' Postfix [ 'in' Postfix ] [ 'for' Postfix ]
                 | ( 'tell' | 'untell' ) Postfix Term
                 | ( 'believe' | 'forget' | 'revise' ) Term
-                | 'spawn' ( Ident '(' [ ArgList ] ')' [ 'in' Postfix ]
-                          | 'image' '(' Expr [ ',' Expr ] ')' [ 'as' Postfix ] [ 'with' Postfix ] )
+                | 'spawn' Ident [ '(' [ ArgList ] ')' ] [ 'in' Postfix ]
+                  -- `spawn image(root, grant) [as s] [with g]` is specified
+                  -- but NOT parsed: the parser reads only a named call plus
+                  -- optional 'in'; the as/with clauses and image semantics
+                  -- are aspirational (§7.1)
                 | 'adopt' GoalCall
                 | 'achieve' GoalCall [ 'by' Postfix 'within' Postfix ] [ 'else' Expr ]
                 | 'ask' Postfix 'within' Postfix [ 'else' Expr ]
-                | 'await' ( Term | Ident 'as' Ident ) [ 'where' Expr ] 'within' Postfix
+                | 'await' ( Term | Ident 'as' Ident ) [ '[' Expr ']' ] 'within' Postfix
                   [ 'else' Expr ]
+                  -- the guard is a '[' … ']' bracketed expression, not 'where'
                 | 'drop' Postfix | 'stop' Postfix | 'terminate'
                 | 'install' Ident [ '(' [ ArgList ] ')' ] | 'uninstall' Ident
                 | 'mount' Ident [ '(' [ ArgList ] ')' ] | 'unmount' Ident
@@ -1733,8 +1884,17 @@ Notes the grammar cannot carry:
   `subject()`. Archaic Icon `&pos` and `&subject` are banished.
 - **Universal 1-based indexing (P31).** Subscripting `arr[i]` expects $1 \le i \le N$. Subscript `0`
   is statically rejected via `E101`. Negative indexing computes $N + 1 + k$.
-- **No option operations (4.1).** There is no postfix `?` or `!`, and `?.` and `??` are lexical
-  errors. A place that may be empty fails when read empty; `|` supplies the fallback.
+- **Option operations (P32).** Postfix `?` is soft unwrap (`#Fail` on `none`). Postfix `!` is hard
+  unwrap (`ContractViolation` on `none`). Safe navigation `?.` and null coalescing `??` avoid
+  backtracking.
+- **`?` scan/unwrap disambiguation (landed, `parser.cpp` postfix loop).** A postfix `?` becomes soft
+  unwrap only when the following token cannot start an operand; a `?` followed by an
+  operand-starting token is the level-2 infix scan `s ? e`. Concretely `opt? - 1`, `opt? * 2`,
+  `opt? (e)`, `opt? !e` and `a?[1]` all parse as scans — `-`, `*`, `(`, `!` and `[` start operands —
+  while `opt? + 1` parses as `(opt?) + 1` only because `+` does not start an operand.
+  Unwrap-then-index therefore requires parentheses: `(opt?)[1]`, never `opt?[1]` (a scan whose right
+  side is the list literal `[1]`). `??` and `?.` lex as single tokens and are consumed before `?` is
+  ever considered.
 - **Action operands are postfix expressions**, so `emit E{...} & next()` is
   `(emit E{...}) & next()`, and an `in`, `for`, `by`, `within`, `from` or `else` after an action
   belongs to it.
@@ -1814,44 +1974,47 @@ ______________________________________________________________________
 
 The last column names what each construct needs beyond `link`, `value` and the existing opcodes.
 
-| Construct                               | Lowering                                                                                                                                                                         | Beyond link/value                   |
-| --------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------- |
-| a statement                             | `d := #ChoiceDepth`; `#Choice alt=SFAIL`; the expression; `#Cut d` on its first result. SFAIL: in a plan, `#Jump` to the plan-failure path; elsewhere `#Fail`                    | `#ChoiceDepth` (P1)                 |
-| `e1 & e2`, `e1 \| e2`, `to`             | vicon's lowering (vicon §4–§5)                                                                                                                                                   | none                                |
-| `if c then a [else b]`                  | fresh `d := #ChoiceDepth`; `#Choice alt=ELSE`; `c`; `#Cut d`; `a`; `#Jump END`; ELSE: `b`, or `()`                                                                               | `#ChoiceDepth`                      |
-| `while c do b`                          | LOOP: fresh `d`; `#Choice alt=DONE`; `c`; `#Cut d`; `b` as a statement; `#Jump LOOP`; DONE: `()`                                                                                 | `#ChoiceDepth`                      |
-| `for x in e do b`                       | bounded `e`; a counter or a walk along `+d.grab`/`+d.step` (§5.9); `b` as a statement per element                                                                                | none                                |
-| `for believes t do b`, `findall`        | copy the clause list; per clause: copy `t`, `#Choice`, `#Unify`, `#Cut` or `#Fail`                                                                                               | none                                |
-| local read, `let x := e`                | the activation frame's (or intention frame's) `d.vars` entry                                                                                                                     | none                                |
-| `let Pat := e else { b }`               | deterministic decision tree over `e`; binds pattern variables; on mismatch `#Jump` to `b` (P30)                                                                                  | none                                |
-| `match e with { p => b, ... }`          | deterministic decision tree (`#Equal`, `#Branch`); zero `#Choice`/`#Fail` opcodes; no trail destruction (P30)                                                                    | none                                |
-| field read; `:=`, `<-` on a field       | walk the owner's `d.vars`; `#Value` on the value cell (trailed when older than the mark)                                                                                         | none                                |
-| method, handler, answer, condition call | `#Call` (pushes the frame), arguments on the frame's `d.vars`, spill live temporaries, `#Nop` after; `#Return` pops; reload                                                      | none                                |
-| capacity call                           | dispatch walk (§5.3), then a method call                                                                                                                                         | none                                |
-| effect call                             | outbox entry (capacity, method, copied arguments, deadline); `waiting` set; the step returns                                                                                     | adapter: host binding               |
-| agent creation                          | `makeCell(type name)`; `setStateRoot`; reserved fields; parameters from the capability                                                                                           | `setStateRoot` (built)              |
-| `install S(args)`                       | skill frame; one instance per capacity on `d.skill` and on the frame's `d.clone` rank; capacity-name cell on `+d.capacity`                                                       | none                                |
-| `on E where g priority p { b }`         | handler cell on the event type's `d.clause` rank: `g` on `+d.grab`, `b` on `+d.spin`, priority on `d.vars` (§5.7, P35)                                                           | none                                |
-| `plan P for G { where g => b, ... }`    | contiguous `+d.clause` cells (`P`, `P$2`..`P$M`); intra-turn rollback with `m_arm`/`cp_arm`; on failure `vm.cut` before `arena.release` (P36)                                    | none                                |
-| `believe`, `forget`, `revise`           | clause or source add; key replacement; source removal and retraction with rank repair; belief event on `d.pending`                                                               | none                                |
-| `believes t`                            | clause walk with `#Unify`, one `#Choice` per clause                                                                                                                              | none                                |
-| `emit`, `tell`, `untell`, `stop`        | outbox entry with copied fields                                                                                                                                                  | adapter: `send`                     |
-| `spawn A(args)`                         | name from `$spawn_count`; outbox entry with parameters                                                                                                                           | adapter: issuer, `spawn`, `monitor` |
-| `spawn image(root, grant)`              | validate `root` via `MetaRuntime::validate`; `std:zigzag:promote` (for `CellRef`); anchor in runtime `ImageCache`; `MeshActorRuntime::spawn` with cooperative P4 wake (P29, P38) | adapter: image spawning             |
-| `adopt G(args)`                         | intention on `d.intention`, `ready` stamped                                                                                                                                      | adapter: wake                       |
-| `achieve G(args)` in a plan             | subgoal intention on the `d.subgoal` chain; `waiting` set; the step returns                                                                                                      | none                                |
-| `achieve … by a within d`, `ask`        | outbox entry; `waiting` set with deadline; the step returns                                                                                                                      | adapter: `send`, timers             |
-| `await`                                 | test the base (for a term); else `waiting` set with the pattern and deadline; the step returns                                                                                   | adapter: timers                     |
-| `drop i`                                | look `i` up; if live: unlink, drop subgoals, outbox `cancel` entries for delegations and effects                                                                                 | adapter: host `cancel`              |
-| `yield`                                 | `ready` stamped; the step returns                                                                                                                                                | adapter: wake                       |
-| `terminate`                             | `$terminating` set; the adapter runs `on Destroy` in a wake turn, then stops                                                                                                     | runtime: P7                         |
-| `requires`, `ensures`                   | the call site's `-d.contract`/`+d.contract` chains (Vortex §3)                                                                                                                   | none                                |
-| `e[i]` (1-based index)                  | test $1 \le i \le N$; if negative compute $N + 1 + k$; literal 0 rejected via `E101`; out-of-bounds emits `#Fail` (P31)                                                          | none                                |
-| `e[i] := v`                             | 1-based list update, or append if $i = N + 1$ (P31); for `Map<K, V>`, key insertion/update along `d.left`/`d.right` (P37)                                                        | none                                |
-| `scan s with { ... }`, `s ? e`          | sets scanner state (`subject()`, `pos() = 1`); evaluates scanner expressions; restores previous subject/pos (P33)                                                                | none                                |
-| `Map<K, V>` lookup / map literal        | 2-degree BST traversal along `d.left`/`d.right`; rotation-invariant in-order on `+d.step`; calls `consumeWork()` per step ($O(\log N)$) (P37)                                    | none                                |
-| `MicroVersion` literal `@<id>`          | validated hexadecimal microversion cell; $O(\log N)$ LCA, depth, jump via `Chronofilade` (P38)                                                                                   | none                                |
-| turn end                                | `clearChoicePoints()`; `discard(m0)`; unlink the cursor's scope; drain; derive                                                                                                   | adapter                             |
+| Construct                               | Lowering                                                                                                                                                                                                           | Beyond link/value                   |
+| --------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ----------------------------------- |
+| a statement                             | `d := #ChoiceDepth`; `#Choice alt=SFAIL`; the expression; `#Cut d` on its first result. SFAIL: in a plan, `#Jump` to the plan-failure path; elsewhere `#Fail`                                                      | `#ChoiceDepth` (P1)                 |
+| `e1 & e2`, `e1 \| e2`, `to`             | vicon's lowering (vicon §4–§5)                                                                                                                                                                                     | none                                |
+| `if c then a [else b]`                  | fresh `d := #ChoiceDepth`; `#Choice alt=ELSE`; `c`; `#Cut d`; `a`; `#Jump END`; ELSE: `b`, or `()`                                                                                                                 | `#ChoiceDepth`                      |
+| `while c do b`                          | LOOP: fresh `d`; `#Choice alt=DONE`; `c`; `#Cut d`; `b` as a statement; `#Jump LOOP`; DONE: `()`                                                                                                                   | `#ChoiceDepth`                      |
+| `for x in e do b`                       | bounded `e`; a counter or a walk along `+d.grab`/`+d.step` (§5.9); `b` as a statement per element                                                                                                                  | none                                |
+| `for believes t do b`, `findall`        | **phantom** — checker-admitted, no lowering path (§6.1); the clause-walk below is the specified design                                                                                                             | none                                |
+| local read, `let x := e`                | the activation frame's (or intention frame's) `d.vars` entry                                                                                                                                                       | none                                |
+| `let Pat := e else { b }`               | deterministic decision tree over `e`; binds pattern variables; on mismatch `#Jump` to `b` (P30)                                                                                                                    | none                                |
+| `match e with { p => b, ... }`          | deterministic decision tree (`#Equal`, `#Branch`); zero `#Choice`/`#Fail` opcodes; no trail destruction (P30)                                                                                                      | none                                |
+| field read; `:=`, `<-` on a field       | walk the owner's `d.vars`; `#Value` on the value cell (trailed when older than the mark)                                                                                                                           | none                                |
+| method, handler, answer, condition call | `#Call` (pushes the frame), arguments on the frame's `d.vars`, spill live temporaries, `#Nop` after; `#Return` pops; reload                                                                                        | none                                |
+| capacity call                           | dispatch walk (§5.3), then a method call                                                                                                                                                                           | none                                |
+| effect call                             | outbox entry (capacity, method, copied arguments, deadline); `waiting` set; the step returns                                                                                                                       | adapter: host binding               |
+| agent creation                          | `makeCell(type name)`; `setStateRoot`; reserved fields; parameters from the capability                                                                                                                             | `setStateRoot` (built)              |
+| `install S(args)`                       | skill frame; one instance per capacity on `d.skill` and on the frame's `d.clone` rank; capacity-name cell on `+d.capacity`                                                                                         | none                                |
+| `on E where g priority p { b }`         | handler cell on the event type's `d.clause` rank: `g` on `+d.grab`, `b` on `+d.spin`, priority on `d.vars` (§5.7, P35)                                                                                             | none                                |
+| `plan P for G { where g => b, ... }`    | contiguous `+d.clause` cells (`P`, `P$2`..`P$M`); intra-turn rollback with `m_arm`/`cp_arm`; on failure `vm.cut` before `arena.release` (P36)                                                                      | none                                |
+| `believe`, `forget`, `revise`           | clause or source add; key replacement; source removal and retraction with rank repair; belief event on `d.pending`. Operands marshal ground terms only — `?var`/`self`/fields/vars degrade to a silent stub (§8.6) | none                                |
+| `believes t`                            | **phantom** except `holds believes … from self` on `maintain` `holds` clauses (pattern-marshal + `holdsTest` head, `decls.cpp`); the general clause walk with `#Unify`, one `#Choice` per clause is unlowered      | none                                |
+| `emit`, `tell`, `untell`, `stop`        | outbox entry with copied fields; operands marshal per §8.6 (event name/record/nullary call; ground terms; plain-name peers/targets) — failures degrade to silent stubs                                             | adapter: `send`                     |
+| `spawn A(args)`                         | **today**: name cell + optional `in` scope only — call arguments are silently dropped (§8.6); specified: name from `$spawn_count`; outbox entry with parameters                                                    | adapter: issuer, `spawn`, `monitor` |
+| `spawn image(root, grant)`              | **specified but unlowered** (P29, P38): validate `root` via `MetaRuntime::validate`; `std:zigzag:promote` (for `Cell`); anchor in runtime `ImageCache`; `MeshActorRuntime::spawn` with cooperative P4 wake         | adapter: image spawning             |
+| `adopt G(args)`                         | intention on `d.intention`, `ready` stamped                                                                                                                                                                        | adapter: wake                       |
+| `achieve G(args)` in a plan             | subgoal intention on the `d.subgoal` chain; `waiting` set; the step returns                                                                                                                                        | none                                |
+| `achieve … by a within d`, `ask`        | outbox entry; `waiting` set with deadline; the step returns                                                                                                                                                        | adapter: `send`, timers             |
+| `await`                                 | test the base (for a term); else `waiting` set with the pattern and deadline; the step returns                                                                                                                     | adapter: timers                     |
+| `drop i`                                | look `i` up; if live: unlink, drop subgoals, outbox `cancel` entries for delegations and effects                                                                                                                   | adapter: host `cancel`              |
+| `yield`                                 | `ready` stamped; the step returns                                                                                                                                                                                  | adapter: wake                       |
+| `terminate`                             | `$terminating` set; the adapter runs `on Destroy` in a wake turn, then stops                                                                                                                                       | runtime: P7                         |
+| `requires`, `ensures`                   | the call site's `-d.contract`/`+d.contract` chains (Vortex §3)                                                                                                                                                     | none                                |
+| `e[i]` (1-based index)                  | test $1 \le i \le N$; if negative compute $N + 1 + k$; literal 0 rejected via `E101`; out-of-bounds emits `#Fail` (P31)                                                                                            | none                                |
+| `e[i] := v`                             | 1-based list update, or append if $i = N + 1$ (P31); for `Map<K, V>`, key insertion/update along `d.left`/`d.right` (P37)                                                                                          | none                                |
+| `opt?`                                  | soft unwrap: test for `Some(v)`; if `none`, emits `#Fail` (P32)                                                                                                                                                    | none                                |
+| `opt!`                                  | hard unwrap: test for `Some(v)`; if `none`, raises `ContractViolation` (P32)                                                                                                                                       | none                                |
+| `a ?. b`, `a ?? b`                      | safe navigation unwrap and null coalescing without choice points (P32)                                                                                                                                             | none                                |
+| `scan s with { ... }`, `s ? e`          | sets scanner state (`subject()`, `pos() = 1`); evaluates scanner expressions; restores previous subject/pos (P33)                                                                                                  | none                                |
+| `Map<K, V>` lookup / map literal        | 2-degree BST traversal along `d.left`/`d.right`; rotation-invariant in-order on `+d.step`; calls `consumeWork()` per step ($O(\log N)$) (P37)                                                                      | none                                |
+| `MicroVersion` literal `@<id>`          | validated hexadecimal microversion cell; $O(\log N)$ LCA, depth, jump via `Chronofilade` (P38)                                                                                                                     | none                                |
+| turn end                                | `clearChoicePoints()`; `discard(m0)`; unlink the cursor's scope; drain; derive                                                                                                                                     | adapter                             |
 
 ### 9.2 A handler, lowered
 
@@ -1876,7 +2039,8 @@ NEXT: (reached by Fail)            -- failure: the mark was released, writes und
 
 ### 9.3 Pattern matching, lowered (P30)
 
-`match expr with { pat1 => b1, pat2 => b2, _ => b_def }`:
+`match expr with { pat1 => b1; pat2 => b2; _ => b_def }` (arms separate on `;` or newlines, never
+commas — §8.9):
 
 Unlike relational unification (`believes`) or goal-directed alternation (`|`), pattern matching in
 VAgent is **strictly deterministic**:
@@ -1935,24 +2099,41 @@ artifact (§11.1), costing one copy per artifact and agent arena (§4.4). `std:a
 implicitly; other modules (`std:io`, `std:env`, `std:zigzag`, `std:map`, `std:hypertime`) are
 imported explicitly.
 
+> **Availability.** Signatures below are the checker-registered contract, not a lowering claim. The
+> scalar lowering resolves calls against member `def`s and stdlib imports; pseudo-capacities
+> (`Schedules`, `Clock`, `Accepts`, `Logging`) and several `std:agent` helpers are checker-admitted
+> but have no complete lowering path — treat them as deferred until §18's deferred-work list says
+> otherwise. `std:io` and `std:env` are likewise specified surfaces with no landed host bindings.
+> The compiler-lowered builtins today are the scan nine (§8.9), the
+> `#MAP_*`/`#HYPER_*`/`#ZZ_*`/`#BOOL_*`/`#OPT_*` host ops, and the scalar/string functions the
+> scalar emitter actually reaches — a `def` row existing in the checker is not evidence a call
+> lowers (§8.5). For the canonical stdlib vocabulary these signatures draw on — which names are
+> load-bearing, which are scaffold, and the review dispositions behind them — see
+> [vagent-stdlib-refactoring-plan.md](vagent-stdlib-refactoring-plan.md), especially its Appendix A,
+> and the review directory `design/projects/vagent-doc-alignment-review/`.
+
 ### 10.1 The `std:agent` package
 
-| Part         | Contents                                                                                                                                                                                                                                                                                                                                                                     |
-| ------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| genesis      | receives the fifteen dimensions of §5.1 from the adapter (V10); creates the reserved fields                                                                                                                                                                                                                                                                                  |
-| dispatcher   | handler merge (§5.7), the settle loop, `consume`, await matching and capture                                                                                                                                                                                                                                                                                                 |
-| deliberation | `adopt`, selection, `continue`, isolated reconsideration, multi-arm plan execution with `m_arm`/`cp_arm` rollback (P36), maintain intentions, restorers and back-off, `fail_step`                                                                                                                                                                                            |
-| beliefs      | set-with-sources assert, retract and keyed revise; clause walk; `findall`                                                                                                                                                                                                                                                                                                    |
-| relay        | the host's fan-out into hosted spaces                                                                                                                                                                                                                                                                                                                                        |
-| capacities   | `Schedules` (`after(d: Duration, e: Event): Timer`, `periodic(d: Duration, e: Event): Timer`, `cancel(t: Timer)`); `Clock` (`now(): Time`); `Accepts` (`accepts(sender: Agent, goal_name: Str)`); `Logging` (`info(m: Str)`, `debug(m: Str)`)                                                                                                                                |
-| functions    | `intentions(): [Intention]` (top-level only; a drop covers their subgoals), `is_maintain(i: Intention)` (succeeds or fails), `restorers(i: Intention): [Intention]`, `members(s: Space): [Agent]`, `children(): [Agent]`, `text(x): Str` (built into the checker for every type)                                                                                             |
-| events       | `Initialize`, `Destroy`, `GoalAchieved{intention, goal}`, `GoalFailed{intention, goal, cause}`, `GoalDropped{intention, goal}`, `PlanFailed{intention, plan, cause}`, `EffectFailed{capacity, method, cause}`, `ConditionFault{intention, cause}`, `ChildDown{child}`, `ChildStopping{child, cause}`, `SpawnFailed{child}`, `DeliveryFailed{to, kind, cause}`, `Moved{name}` |
+| Part         | Contents                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             |
+| ------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| genesis      | receives the fifteen dimensions of §5.1 from the adapter (V10); creates the reserved fields                                                                                                                                                                                                                                                                                                                                                                                                                                                          |
+| dispatcher   | handler merge (§5.7), the settle loop, `consume`, await matching and capture                                                                                                                                                                                                                                                                                                                                                                                                                                                                         |
+| deliberation | `adopt`, selection, `continue`, isolated reconsideration, multi-arm plan execution with `m_arm`/`cp_arm` rollback (P36), maintain intentions, restorers and back-off, `fail_step`                                                                                                                                                                                                                                                                                                                                                                    |
+| beliefs      | set-with-sources assert, retract and keyed revise; clause walk; `findall`                                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
+| relay        | the host's fan-out into hosted spaces                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                |
+| capacities   | `Schedules` (`after(d: Duration, e: Event): Timer`, `periodic(d: Duration, e: Event): Timer`, `cancel(t: Timer)`); `Clock` (`now(): Time`); `Accepts` (`accepts(sender: Agent, goal_name: Str)`); `Logging` (`info(m: Str)`, `debug(m: Str)`) — **pseudo-capacities: checker-registered, lowering deferred** (§10 note)                                                                                                                                                                                                                              |
+| functions    | `intentions(): [Intention]` (top-level only; a drop covers their subgoals), `is_maintain(i: Intention)` (succeeds or fails), `restorers(i: Intention): [Intention]`, `members(s: Space): [Agent]`, `children(): [Agent]`, `text(x): Str` (built into the checker for every type) — **helper functions: checker-registered, several lack lowering** (§10 note)                                                                                                                                                                                        |
+| scalar funcs | `abs(i: Int): Int`, `min(a: Int, b: Int): Int`, `max(a: Int, b: Int): Int`, `clamp(v: Int, lo: Int, hi: Int): Int`, `bool_not(b: Bool): Bool` (Bool-valued negation — `not` is the Tier-3 goal combinator, not this), `trim(s: Str): Str`, `to_lower(s: Str): Str`, `to_upper(s: Str): Str`, `str_len(s: Str): Int`, `byte_at(s: Str, i: Int): Opt<Int>` (`none` out of range; the deliberate 0-based exception, §8.3), `str_slice(s: Str, from: Int, to: Int): Str`, `int_to_str(i: Int): Str`, `str_to_int(s: Str): Opt<Int>` (`none` on no parse) |
+| events       | `Initialize`, `Destroy`, `GoalAchieved{intention, goal}`, `GoalFailed{intention, goal, cause}`, `GoalDropped{intention, goal}`, `PlanFailed{intention, plan, cause}`, `EffectFailed{capacity, method, cause}`, `ConditionFault{intention, cause}`, `ChildDown{child}`, `ChildStopping{child, cause}`, `SpawnFailed{child}`, `DeliveryFailed{to, kind, cause}`, `Moved{name}`                                                                                                                                                                         |
 
 A timer is an entry in `$timers`: id, due time, period, and a copied event. When it falls due, the
 adapter asks for a wake turn and the event is dispatched to the agent itself. `Logging` writes
 through the `vortex.agent` category, which P10 registers; it never logs event payloads.
 
 ### 10.2 The `std:io` module (P26)
+
+> **Deferred.** Checker-registered signatures below; no host bindings or lowering have landed —
+> calls refuse at scalar lowering today (§10 note).
 
 `std:io` provides read-only epistemic ingestion from the host environment and diagnostic printing:
 
@@ -1972,6 +2153,8 @@ def eprint(text: Str): ()
 
 ### 10.3 The `std:env` module (P26)
 
+> **Deferred.** Same status as `std:io` — signatures registered, no lowering.
+
 `std:env` inspects invocation parameters and host environment variables:
 
 ```vagent
@@ -1988,20 +2171,23 @@ def get_var(key: Str): Str
 without C++ sentinels:
 
 ```vagent
-def make_cell(text: Str): CellRef
-def text_of(cell: CellRef): Str
-def set_text(cell: CellRef, text: Str): ()
-def set_value(cell: CellRef, value: CellValue): ()
-def resolve_dim(name: Str): CellRef
-def promote(root: CellRef, budget: Int): Result<MicroVersion, ZigzagError>
+def make_cell(text: Str): Cell
+def text_of(cell: Cell): Str
+def set_text(cell: Cell, text: Str): ()
+def set_value(cell: Cell, value: CellValue): ()
+def resolve_dim(name: Str): Cell
+def promote(root: Cell, budget: Opt<Int>): Opt<MicroVersion>
 ```
 
 - `make_cell` allocates an isolated cell in the agent's arena.
 - `text_of` reads cell text directly without sentinel comparisons.
 - `set_text` and `set_value` update cell contents, automatically trailed within the active turn.
 - `resolve_dim` resolves a dimension name along `d.dims`, minting it if absent.
-- `promote` commits the manifold rooted at `root` into an immutable OSMIC store microversion,
-  supporting `extraRoots` and optional branch repointing (`repointCurrentVersion`).
+- `promote` commits the manifold rooted at `root` into an immutable OSMIC store microversion, or
+  yields `none` when the promote fails (no error value exists to carry); a `none` budget is
+  unbounded. The checker-registered signature is the two-argument form above; the `extraRoots` and
+  `repointCurrentVersion` options described here are aspirational extensions, not parameters the
+  signature admits today.
 
 ### 10.5 The `std:map` module (P37)
 
@@ -2009,9 +2195,9 @@ def promote(root: CellRef, budget: Int): Result<MicroVersion, ZigzagError>
 across orthogonal dimensions `d.left` and `d.right`, with invariant in-order rank on `+d.step`:
 
 ```vagent
-def get(map: Map<K, V>, key: K): V
-def set(map: Map<K, V>, key: K, val: V): Map<K, V>
-def has(map: Map<K, V>, key: K): ()
+def get(map: Map<K, V>, key: K): Opt<V>
+def set(map: Map<K, V>, key: K, val: V, marks: Int): Map<K, V>
+def has(map: Map<K, V>, key: K): Bool
 def keys(map: Map<K, V>): [K]
 def len(map: Map<K, V>): Int
 ```
@@ -2020,6 +2206,22 @@ def len(map: Map<K, V>): Int
   step, and fails on an absent key; `has` succeeds or fails.
 - `set` inserts or updates an entry while preserving 2-regularity
   ($pos(A, d) = B \iff neg(B, d) = A$) and in-order rank on `+d.step`.
+- **`marks` is a lowering-computed bitmask, not a user argument** — `m[k] := v` and `Map{…}`
+  literals lower to `std:map:set` with `marks` set per store: bit 0 (`mapSetMarkKey`) licenses the
+  key slot as a cell index, bit 1 (`mapSetMarkValue`) licenses the value slot. A bit is set iff that
+  operand's lowering yields a cell reference (a `Cell`-typed payload, `CellList`, `Record`,
+  `code"…"` fragment, or a cell-bearing `List`/`Opt`/`Tuple`/`Map`/ `Any`/`Bottom` channel);
+  definite scalars emit `marks = 0`. A licensed slot whose decoded payload is an *ephemeral* cell
+  index is stamped with a `d.mesh.relocation → "cell"` marker so a later `promote` harvests the
+  referent and `restate` rewrites the copied index to its persistent twin; overwriting the slot with
+  a scalar or non-relocatable payload clears a stale mark. The operation is idempotent — it never
+  mints a duplicate marker.
+- **Store/read contract**: a cell-backed `V` is stored **by root index** — the slot holds the
+  value's structure root, giving reference semantics (two handles to the same stored structure
+  alias). Scalar `K`/`V` take the generic `CellValue` path unchanged. `Map<K, V>` *type-checks* for
+  every `V` `validateType` admits, but a value whose lowering has not landed yet (the pending
+  `List`/`Opt`/`Tuple` constructions) refuses at store time — admission is not immediate
+  storability.
 - Subscript syntax `m[k]` and `m[k] := v` lowers directly to `std:map:get` and `std:map:set`.
 
 ### 10.6 The `std:hypertime` module (P38)
@@ -2051,6 +2253,13 @@ def parse(s: Str): MicroVersion
 - `is_ancestor_of` succeeds or fails; `jump_ancestor`, `parent`, `next` and `parse` fail when there
   is no such version.
 - `MicroVersion` literals `@<id>` are statically validated and unforgeable.
+- **Store membership.** `lca`, `depth`, `jump_ancestor`, and `children` answer only for versions the
+  bound store actually contains (`segmentedOps().indexOf`/`contains`); a well-formed name the store
+  does not hold — including a foreign store's version exchanged over the swarm — yields `none`,
+  never a name-prefix approximation that would fabricate ancestry. `children` returns `none` when no
+  store is bound or the version is not a member, and the empty list for a membered leaf. `parent`,
+  `next`, `branch`, `branch_letters`, `path`, `is_ancestor_of`, `to_str`, and `parse` remain pure
+  name arithmetic over `MicroversionId` — they say nothing about any particular store's topology.
 
 ### 10.7 Runtime settings
 
@@ -2202,7 +2411,7 @@ scanning in §12.3 is unavailable and a program parses with `std:string` functio
 **Test declarations are host-side initially.** Use a manual clock, in-memory transport,
 deterministic capability issuer and mock native bindings. A test can initialize an agent, deliver
 one input, execute exactly one turn, inspect state and staged output, and complete an effect later.
-Assert state by stable names and structural values, not allocation-dependent CellRefs. Expose the
+Assert state by stable names and structural values, not allocation-dependent Cells. Expose the
 staged outbox at the commit/drain boundary, preserving its exact order. Add a separate
 run-until-idle operation with a strict turn limit. Script all turn sources, times and mock outcomes
 for deterministic paired-run tests; do not require durable recording for them.
@@ -2221,6 +2430,14 @@ ______________________________________________________________________
 ## 12. Worked examples
 
 ### 12.1 Scatter and gather in a holon
+
+> **Implementation status.** Nearly every action in this listing is specified but not lowered:
+> `believes`/`findall`/`*e` are checker-admitted phantoms (§6.1, §8.4); `spawn` nested inside the
+> `for`/`++` expression is refused by preflight; every `emit`/`believe`/`forget` operand carrying
+> `t.query_id`, `q.query_id`, `r.hits`, `workers[i]` or `t.source` fails the §8.6 marshal and
+> degrades to a silent stub; `emit … for <expr>` accepts only a plain name. The declarations,
+> handlers' scalar guards and the `for i in 1 to partitions` skeleton do parse and check. Read it as
+> the target fan-out semantics.
 
 ```vagent
 module demo:search
@@ -2278,6 +2495,12 @@ be windowed. The `if` has no `else`: until every partition has reported, its con
 
 ### 12.2 Swapping a skill at run time
 
+> **Implementation status.** `send_payload` is an unqualified capacity-method call — the checker
+> resolves it through `uses Transport` but scalar lowering refuses it (§8.5); the `emit`s inside the
+> skill `def` bodies are member-`def` positions with no host-verb spine and their field operands
+> (`data`, `key_id`, `dest`) do not marshal anyway (§8.6); `install Sealed(key_id)` carries a
+> variable argument → stub. The declarations and the `sealed == false` guard check.
+
 ```vagent
 event Payload { data: Str }
 event SealedPayload { key_id: Str, data: Str }
@@ -2321,7 +2544,19 @@ emitting is staged messaging, not a device action.
 ### 12.3 A rover with goals, plans, effects and a reversible choice
 
 `mars:hardware` declares the geometry, the percepts, the capacities and their skills; the mission
-module only uses them. `tab`, `match` and `upto` are vicon §6's scanning functions, a prerequisite.
+module only uses them. `tab`, `match` and `upto` are among the nine compiler-lowered scan builtins
+(§8.9) — `import std:goal (tab, match, upto)` names the checker-visible spellings.
+
+> **Implementation status.** This example exercises several surfaces that are specified but not
+> lowered today: the `where believes … from self` plan guard and `succeed when believes …` are
+> checker-admitted/compiler-refused phantoms (§6.1); unqualified capacity calls (`follow`, `halt`,
+> `dock`, `spectra`, `drill_core`, `cost`, `direct`, `ridge`) type-check through `uses` but refuse
+> at scalar lowering — only qualified `Cap.m(…)` in statement/RHS position lowers, and only with
+> marshalable arguments; every `emit`/`revise`/`adopt`/`achieve` operand carrying a variable or
+> field read (`samples`, `m.target_id`, `location`, `reserve_floor`, `settle`, `b.level`, …)
+> degrades to a silent stub segment (§8.6); and `within` deadlines must be `Duration` literals, so
+> `within settle` does not marshal. Read the listings as the target semantics; the notes mark where
+> today's lowering diverges.
 
 ```vagent
 module mars:hardware
@@ -2383,9 +2618,11 @@ event Alive { samples: Int }
 
 goal Survey(target_id: Str, location: Point) perform
 goal Reach(location: Point) achieve {
+  // phantom: `succeed when believes …` is checker-admitted, compiler-refused (§6.1)
   succeed when believes position(location)
 }
 goal KeepCharged(floor: Float) maintain {
+  // the one lowered belief-query form: `holds believes … from self` (§6.2)
   holds believes battery(?level) from self & level > floor
 }
 
@@ -2394,56 +2631,78 @@ agent MarsSurveyor(hazard_limit: Int, reserve_floor: Float, leg_cost: Float, set
   uses Mobility, Science, Routes
   install Chassis()
   install Spectrometer()
-  install TerrainPlanner(leg_cost)
+  install TerrainPlanner(leg_cost)   // variable arg — marshalArg refuses; stub (§8.6)
   var budget: Float := 0.0
   var samples: Int := 0
   var charging: Intention := none
   var beat: Timer := none
 
   on Initialize { beat := Schedules.periodic(heartbeat, Heartbeat{}) }
+  // Schedules.* is checker-registered but has no lowering yet (§10.4) — stub.
   on Heartbeat { emit Alive{samples: samples} }
+  // `samples` is a variable — emit record fields marshal literals/ground
+  // terms only, so this degrades to a silent stub (§8.6).
 
   on Position as p { revise position(p.at) }
+  // `p.at` is a field read — does not marshal; silent stub (§8.6).
   on Battery as b {
-    revise battery(b.level)
-    if not charging then charging := adopt KeepCharged(reserve_floor)
+    revise battery(b.level)   // field read — silent stub (§8.6)
+    // `charging` is Opt<Intention>: reading it is total, so `not charging`
+    // would never fire. Presence is tested with `== none` / `!= none` (§8.2).
+    // `adopt KeepCharged(reserve_floor)` carries a variable arg — marshalArg
+    // refuses identifiers, so this degrades to a silent stub (§8.6).
+    if charging == none then charging := adopt KeepCharged(reserve_floor)
   }
 
   on HazardDetected as h where h.severity > hazard_limit {
-    halt()
+    halt()   // unqualified effect call — checker-admitted, compiler-refused (§8.5)
     for i in intentions() do
       if is_maintain(i) then { for r in restorers(i) do drop r } else drop i
-    emit EmergencyHalted{kind: h.kind}
+    // intentions()/is_maintain/restorers are std:agent helpers — deferred (§10.1)
+    emit EmergencyHalted{kind: h.kind}   // field read — silent stub (§8.6)
   }
 
   on MissionCommand as m { adopt Survey(m.target_id, m.location) }
+  // field-read args — marshalArg refuses; silent stub (§8.6)
 
   plan survey for Survey {
+    // `location`/`target_id` are variables — marshalArg refuses; silent stub.
     achieve Reach(location) else {
-      emit SurveyFailed{target_id: target_id, cause: cause}
+      emit SurveyFailed{target_id: target_id, cause: cause}  // vars — silent stub
       fail
     }
+    // spectra/drill_core are unqualified effect calls — phantom (§8.5);
+    // their args are variables too.
     let reading := spectra(target_id)
     let mineral := reading ? (tab(match("SPEC:")) & tab(upto(";")))
-    emit ScienceLog{target_id: target_id, mineral: mineral}
+    // the scan builtins tab/match/upto ARE compiler-lowered (§8.9)
+    emit ScienceLog{target_id: target_id, mineral: mineral}  // vars — silent stub
     drill_core(target_id)
     samples := samples + 1
-    emit SampleSecured{target_id: target_id, total: samples}
+    emit SampleSecured{target_id: target_id, total: samples}  // vars — silent stub
   }
 
   // Choose a route inside one statement: a failed arm restores budget.
+  // phantom: the `where believes … from self` plan guard has no lowering
+  // (§6.1); cost/direct/ridge are unqualified skill-capacity calls and
+  // `install TerrainPlanner(leg_cost)` above carries a variable arg — all
+  // stub or refuse (§8.5/§8.6).
   plan travel for Reach where believes position(?here) from self & believes battery(?level) from self {
     let route := (budget <- level - cost(direct(here, location))
                   & budget > reserve_floor & direct(here, location))
                | (budget <- level - cost(ridge(here, location))
                   & budget > reserve_floor & ridge(here, location))
-    follow(route)
+    follow(route)   // unqualified effect call + variable arg — phantom/stub (§8.5/§8.6)
+    // `location` is a variable and `settle` a non-literal Duration — the
+    // await term and `within` do not marshal; silent stub (§8.6).
     await position(location) within settle
   }
 
   plan recharge for KeepCharged {
-    dock()
-    await battery(?level) where level > floor within settle
+    dock()   // unqualified effect call — phantom (§8.5)
+    // await-term operands marshal ground terms only — `?level` refuses;
+    // the guard is a '[' … ']' bracket, and `within` needs a literal.
+    await battery(?level) [level > floor] within 30s
   }
 }
 ```
@@ -2486,6 +2745,15 @@ What happens:
    positions, which only P1 makes possible.
 
 ### 12.4 Delegation, questions and waiting for a told fact
+
+> **Implementation status.** As in §12.3, this listing is the target semantics. Every verb operand
+> below that names a variable or reads a field — `delivered(order_id)`, `spawn Warehouse(units)`,
+> `ask warehouse.stock(item)`, `achieve Fetch(…) by courier`, `await delivered(order_id)`, the
+> `emit Shortage{…}` fields, `adopt Handle(o.order_id, …)` — fails the §8.6 marshal or the
+> `Duration`-literal `within` rule and degrades to a silent stub (or, for `spawn`, silently drops
+> the arguments and spawns the agent without them). `tell`'s peer must be a plain agent name —
+> `parent` is a keyword binding, not an `Identifier` operand. Only the declarations, `answer`,
+> scalar `var`/comparison logic and the nullary `spawn Courier()` shape lower today.
 
 ```vagent
 module demo:depot
@@ -2664,7 +2932,7 @@ names this event; without it, the handler reads `occurrence.amount`. The paramet
 a field of the event, not an automatically imported local. `:=` is permitted here because each
 assignment is a bounded statement (§8.3). The local disappears after the turn; `total` survives it.
 
-#### A yes-or-no fact is a predicate: `believes`, guards, total `if`
+#### `Bool` truthiness at conditions: `if`, guards, total `if`
 
 ```vagent
 event Enable
@@ -2675,16 +2943,19 @@ agent Switch {
   var count: Int := 0
   on Enable { believe enabled() }
   on Work {
-    if believes enabled() then count := count + 1
+    if enabled then count := count + 1
   }
 }
 ```
 
 A `Work{}` before `Enable{}` leaves `count` at 0 and the handler succeeds. After enabling, it
 increments. `if` without `else` succeeds with `()` when its condition fails; it does not fail the
-handler. There is no `Bool` field to test: `believes enabled()` succeeds when the agent holds the
-fact and fails otherwise. To skip the whole handler instead, put `where believes enabled()`
-after `on Work`. Conditions and guards are pure; assignments belong in the body (§8.2).
+handler. A bare `Bool` test is gated by truthiness — `if enabled` behaves as `if enabled == true` —
+because a `false` value is a successful expression and would otherwise always take the then arm. The
+same gate applies to `not`, `&`, and `|` operands and to declaration-level conditions (`where`,
+handler `[guards]`, `await` guards, goal conditions); it does not apply in value positions, where
+`false` remains a legitimate result. `match` arm guards and method contracts still spell the
+comparison explicitly. Conditions and guards are pure; assignments belong in the body (§8.2).
 
 #### First result versus search: `|`, comparisons and parentheses
 
@@ -2801,8 +3072,9 @@ subject and position for that expression. `&` continues the scan after the prefi
 not string concatenation. A missing prefix or semicolon fails the expression and this handler,
 leaving the previous tag unchanged. This binary `?` differs from the `?value` binding in a belief
 term, which names a logic variable. Scanning inside a term argument needs parentheses (§8.9). The
-imported scanning functions are still the specified, unbuilt vicon prerequisite listed in §1; the
-example does not claim those registrations already exist.
+imported scanning functions `tab`, `match` and `upto` are compiler-lowered to `Scan*` opcodes today
+(§8.9); the runtime `std:goal` host module still exports only `scan`, `subject` and `pos`, so
+host-side scan support beyond those three is deferred (§10.1).
 
 #### A failing handler leaves nothing: `emit`, `fail`
 
@@ -2861,7 +3133,11 @@ event Clear { sensor: Str }
 agent Readings {
   var latest: Int := 0
   on Sample as s { revise reading(s.sensor, s.value) }
+  // field reads do not marshal — silent stub (§8.6); `on +reading(?…)`
+  // belief triggers marshal through the pattern path.
   on +reading(?sensor, ?value) { latest := value }
+  // `c.sensor` is a field read AND `?old` a logic variable — forget takes
+  // ground terms only, so this is marshal-refused → silent stub (§6.1, B2).
   on Clear as c { forget reading(c.sensor, ?old) }
 }
 ```
@@ -2869,9 +3145,10 @@ agent Readings {
 Deliver two samples for `"left"` with values 4, then 7: the agent's own fact for that key becomes
 `reading("left", 7)`, and `latest` becomes 7 through the belief event processed during settling.
 `?value` is a typed query binding; it is not a declaration of a new predicate. A pure query such as
-`believes reading("left", ?v)` succeeds with each matching fact and binds `v`; `believe` and
-`revise` are actions and cannot replace `believes` in a condition. `forget` removes only this
-agent's source from matching facts. `latest` is a field, so forgetting a fact does not reset it.
+`believes reading("left", ?v)` is checker-admitted but compiler-refused — phantom (§6.1); `believe`
+and `revise` are actions and cannot replace `believes` in a condition. `forget` removes only this
+agent's source from matching facts, and only for ground terms — the `?old` pattern form above is the
+specified semantics, not a lowered one. `latest` is a field, so forgetting a fact does not reset it.
 Other senders' assertions require separate source handling (§6.1).
 
 #### Adoption is not subgoal waiting: `adopt`, `achieve`, `perform`
@@ -2906,6 +3183,8 @@ that statement fail unless its `else` handles the failure (§6.6).
 predicate ready()
 event Start
 goal BecomeReady() achieve {
+  // phantom: `succeed when believes …` is checker-admitted, compiler-refused (§6.1);
+  // `believe ready()` in the plan below is a ground term and does lower.
   succeed when believes ready()
 }
 
@@ -2933,19 +3212,25 @@ goal Enough(minimum: Int) maintain {
 agent Maintain {
   var watch: Intention := none
   on Level as l {
-    revise level(l.value)
-    if not watch then watch := adopt Enough(3)
+    revise level(l.value)   // field read — silent stub (§8.6)
+    // `watch` is Opt<Intention>: reading it always succeeds (yielding the
+    // Opt, `none` included), so `not watch` would never fire. Presence is
+    // tested with `== none` (§8.2). `minimum` is a variable — the revise
+    // operand does not marshal → silent stub.
+    if watch == none then watch := adopt Enough(3)
   }
-  plan restore for Enough { revise level(minimum) }
+  plan restore for Enough { revise level(minimum) }   // var operand — stub (§8.6)
 }
 ```
 
 This is a belief-only simulation, not a device controller. The first sample installs one maintain
 intention after a level exists; later samples update its belief without repeatedly adopting it.
-`none` is absence, and reading `watch` succeeds only when an id is present, so `not watch` tests
-absence. If the self-sourced level falls below 3, settling adopts a restorer; its plan revises the
-level to 3. That satisfies the restorer, while the maintain intention stays alive to watch again. A
-failed or dropped restorer sets the maintain back-off rather than deleting the watcher (§6.3).
+`none` is absence; an `Opt` read is total, so absence is tested by `watch == none` (or `!= none` for
+presence), never by `not watch`. The `holds believes level(?value) from self` condition is the one
+belief-query form that lowers today (§6.2). If the self-sourced level falls below 3, settling adopts
+a restorer; its plan revises the level to 3. That satisfies the restorer, while the maintain
+intention stays alive to watch again. A failed or dropped restorer sets the maintain back-off rather
+than deleting the watcher (§6.3).
 
 #### A belief can already hold; an event must arrive later: `await`, `as`, `within`
 
@@ -2957,14 +3242,19 @@ goal WaitForFact(job_id: Str) perform
 goal WaitForEvent(job_id: Str) perform
 
 agent Waits {
+  // `r.job_id` is a field read — `believe` takes ground terms only → stub (§8.6)
   on Ready as r { believe ready(r.job_id) }
   on Start as s {
-    adopt WaitForFact(s.job_id)
+    adopt WaitForFact(s.job_id)   // var args — marshalArg refuses → stub (§8.6)
     adopt WaitForEvent(s.job_id)
   }
+  // `job_id` is a variable — the await term marshals ground terms only → stub
   plan fact for WaitForFact { await ready(job_id) within 2s }
   plan wait_event for WaitForEvent {
-    await Ready as r where r.job_id == job_id within 2s
+    // event-await carries no term to marshal; the bracket guard is a
+    // scalar Bool head (field/var reads are fine there) and `2s` is a
+    // literal — this form lowers.
+    await Ready as r [r.job_id == job_id] within 2s
   }
 }
 ```
@@ -2972,7 +3262,7 @@ agent Waits {
 Deliver `Ready{job_id: "a"}` before `Start{job_id: "a"}`. Once the fact plan reaches its wait, it
 succeeds from the belief already present. The event plan requires a new matching `Ready` after it
 suspends; the earlier event does not satisfy it. The `as r` binding belongs to the awaited event;
-its `where` guard also checks the intended job. A timeout fails that wait statement. A matching
+its `[…]` guard also checks the intended job. A timeout fails that wait statement. A matching
 event/binding is copied into waiting state, so resumption does not depend on the original event cell
 still being linked. No ordering between the two intentions is assumed beyond the language's
 ready-order and P4 service rules (§6.6).
@@ -2990,9 +3280,13 @@ agent Seller(units: Int) {
 agent Buyer {
   var seller: Agent := none
   var available: Int := -1
+  // `spawn Seller(7)` drops the argument silently (§8.6) — Seller is
+  // spawned with no `units` binding; `in inner` names the space.
   on Initialize { seller := spawn Seller(7) in inner }
   on Inspect { adopt InspectStock() }
   plan inspect for InspectStock {
+    // `seller` is an Opt<Agent> variable — `seller.stock` is a field
+    // callee, not the Identifier `ask` requires → refuses/stub (§8.6).
     available := ask seller.stock() within 1s else 0
   }
 }
@@ -3238,7 +3532,7 @@ agent Worker {
   plan compile for CompileUnit {
     // Ingestion and AST lowered into arena manifold; image promoted to store
     let image_root := parse_and_emit(source)
-    let Ok(?ver) := promote(image_root, none) else {
+    let Some(?ver) := promote(image_root, none) else {
       eprint("Promotion failed for " ++ path)
       fail
     }
@@ -3266,7 +3560,7 @@ agent CompilerCoordinator {
 
 Compilation occurs within isolated actor arenas. The worker compiles the ingested source string into
 an AST cell manifold, seals it into an immutable microversion via `promote`, and transmits the
-unforgeable `MicroVersion` literal `@<id>` back across the mesh. Zero raw `CellRef` pointers cross
+unforgeable `MicroVersion` literal `@<id>` back across the mesh. Zero raw `Cell` pointers cross
 actor boundaries, preserving Spool-Mesh share-nothing actor isolation.
 
 #### Multi-arm plan guards and pattern specialization (P36, P30)
@@ -3323,7 +3617,7 @@ event Lookup { name: Str }
 event Bind { name: Str, val: Int }
 
 agent SymbolTable {
-  var table: Map<Str, Int> := Map { "x" => 10, "y" => 20 }
+  var table: Map<Str, Int> := Map { "x": 10, "y": 20 }
 
   on Bind as b {
     table[b.name] := b.val
@@ -3387,7 +3681,7 @@ ______________________________________________________________________
 | `Initialize` as a first message, with gating                  | a held `ask` cannot be answered later and held messages are outside the checkpoint; parameters in the capability have no race                                 |
 | Renewal by checkpoint and `resume` on the same node           | refused as `WrongEpoch`; in-place renewal is P6                                                                                                               |
 | A priority mailbox                                            | needs a change to `enqueue` for an ordering handlers already have within a turn; reaction latency is U-A11                                                    |
-| Capacity or plan identity by `CellRef` or ordinal             | refs into the program drag it into checkpoints (V12) and change on `resume`; ordinals shift when behaviors are mounted                                        |
+| Capacity or plan identity by `Cell` or ordinal                | refs into the program drag it into checkpoints (V12) and change on `resume`; ordinals shift when behaviors are mounted                                        |
 | Sharing values by reference                                   | a second binding of a cell evicts the first; identities are names, values are copied (V11)                                                                    |
 | Arbitrary host filesystem writes (`no write_file`) (P26)      | violates Nelsonian persistence invariant (V9); primedia lives on permascroll, structure in Merkle spools, persistence exclusively via `std:zigzag:promote`    |
 | 0-based indexing for collections (P31)                        | violates 1-based domain $[1, N]$ shared across VQL, VPL, VProlog, and Vicon; out-of-range yields `#Fail`, 0 statically rejected via `E101`                    |
@@ -3397,8 +3691,8 @@ ______________________________________________________________________
 | Backtracking `#Choice`/`#Fail` for pattern matching (P30)     | pattern match failure must not corrupt the VM choice stack or undo preceding deterministic computations; lowered to deterministic decision trees              |
 | Cross-statement backtracking of side effects in plans (P36)   | commits at statement boundaries are final; intra-turn rollback is strictly isolated to the failing arm using `m_arm` and `cp_arm`                             |
 | Flat C++ `std::unordered_map` side tables for maps (P37)      | violates Nelsonian spatial transparency; maps must be represented as quotable ZigZag cell topologies over orthogonal dimensions `(d.left, d.right)`           |
-| Cross-arena ephemeral `CellRef` transmission (P28)            | breaks Spool-Mesh share-nothing actor isolation; actors exchange sealed `MicroVersion` literals, never raw vector pointers                                    |
-| Sentinel integer or string values in surface APIs (P27, P32)  | sentinels leak invalid data across boundaries; an API with no answer fails, and typed errors use `Result<T, E>`                                               |
+| Cross-arena ephemeral `Cell` transmission (P28)               | breaks Spool-Mesh share-nothing actor isolation; actors exchange sealed `MicroVersion` literals, never raw vector pointers                                    |
+| Sentinel integer or string values in surface APIs (P27, P32)  | sentinels leak invalid data across boundaries; APIs use nominal `Opt<T>` (`Some(v)` / `none`) and typed `Result<T, E>`                                        |
 | vicon's `Bind` for assignment and calls                       | it prepends to the cursor's scope and is never unbound, so scope grows for the agent's life and nested calls see the wrong continuation                       |
 | A call convention of `#Jump` beside `#Call`                   | two stack protocols on `+d.stack` would corrupt each other; `#Call`/`#Return` already push and pop frames and unwind on backtrack                             |
 | Forbidding recursion                                          | spilling live temporaries to activation frames makes recursion safe at the cost of a copy per call                                                            |

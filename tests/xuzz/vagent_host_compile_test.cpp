@@ -354,7 +354,7 @@ TEST(VagentHostCompileTest, Stage3ExitGateTwoTurnAgentCompileAndExecute) {
               "event Setup { params: Cell, src: Cell }\n"
               "goal Work() perform\n"
               "agent A {\n"
-              "  var compiled: Code<Cell> := none\n"
+              "  var compiled: Opt<Code<Cell>> := none\n"
               "  on Setup as ev {\n"
               "    compiled := compile_fragment(\"custom:plan1\", ev.params, "
               "\"()\", ev.src)\n"

@@ -83,6 +83,9 @@ TEST(VAgentCognitiveTest, ParseAllStdlibModulesToR1Ast) {
       "apps/common/xanadu/vagent/stdlib/decls.vagent",
       "apps/common/xanadu/vagent/stdlib/mind.vagent",
       "apps/common/xanadu/vagent/stdlib/arbitration.vagent",
+      "apps/common/xanadu/vagent/stdlib/compiler.vagent",
+      "apps/common/xanadu/vagent/stdlib/coordinator.vagent",
+      "apps/common/xanadu/vagent/stdlib/exprparse.vagent",
   };
 
   for (const auto &path : stdlibFiles) {

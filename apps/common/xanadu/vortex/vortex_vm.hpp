@@ -667,6 +667,11 @@ public:
   // -- Cursor Creation & Process Scheduler ------------------------------------
   CellRef spawnCursor(CellRef entryOpcode, std::string_view name = {});
   [[nodiscard]] std::vector<CellRef> activeCursors() const;
+  /// Unlink one cursor minted for speculative work: removes its
+  /// home+d.cursors rank member and its cursorPC_ entry so the tick
+  /// scheduler never steps it again. The cell itself stays — arena
+  /// reclamation owns dead cells, as with any discarded mint.
+  void disposeCursor(CellRef cursor);
   /// §5.2: unlink every home+d.cursors rank member other than @p keep — the
   /// dead twins earlier incarnations leave behind on a resumed image. Called
   /// at cursor spawn sites before further work can accrete another twin.
@@ -714,6 +719,17 @@ public:
   [[nodiscard]] std::optional<ChoicePoint> stealNearRootChoicePoint();
   VortexVM *
   setCutCallback(std::function<void(std::string_view deweyPrefix)> cb);
+
+  /// Track 4C/4E host-op interception: a `#`-labelled Nop is a stdlib
+  /// host function descriptor, not an inert marker. When a handler is
+  /// registered the step loop forwards the op cell and its rendered
+  /// inputs to it and writes the returned values onto the output wing —
+  /// the same contract `VortexStdLib::call(CellRef, args)` already
+  /// honours for module-resident ops. Without a handler the cell stays
+  /// a Nop (pre-interception behaviour).
+  using HostOpHandler = std::function<std::vector<CellValue>(
+      CellRef opcode, const std::vector<CellValue> &inputs)>;
+  VortexVM *setHostOpHandler(HostOpHandler handler);
 
   // -- Execution Lifecycle ----------------------------------------------------
   ExecutionResult step(CellRef cursor);
@@ -960,6 +976,7 @@ private:
   std::size_t oracleCursor_{0};
   std::uint64_t totalCycles_{0};
   std::function<void(std::string_view deweyPrefix)> cutCallback_;
+  HostOpHandler hostOp_;
 };
 
 } // namespace zigzag::vortex

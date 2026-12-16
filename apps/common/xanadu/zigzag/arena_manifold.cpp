@@ -1694,23 +1694,16 @@ OptionalCell ArenaManifold::linked(const CellRef from, const DimRef dim,
   if (!dense.has_value()) {
     return nullptr == base_ ? std::nullopt : base_->linked(from, dim, dir);
   }
-  const auto d = *dense;
-  if (isQuoteOccurrence(from)) {
-    // Only authored / materialized local edges exist in this presentation view
-    const auto &cell = slots_[d];
-    for (std::uint16_t i = 0; i < cell.linkCount; i++) {
-      const auto &edge = links_[static_cast<std::size_t>(cell.linkOffset) + i];
-      if (edge.dim == dim) {
-        return edge.neighbor(dir);
-      }
-    }
-    return std::nullopt;
-  }
-  if (isProxy(from)) {
+  const auto d     = *dense;
+  const auto &cell = slots_[d];
+  const auto isExternRef =
+      cell.valueKind == static_cast<std::uint8_t>(xanadu::ValueKind::ExternRef);
+  // Occurrences expose only their own presentation edges, even if their
+  // mutable value is ExternRef.
+  if (isExternRef && isEphemeral(from) && !isQuoteOccurrence(from)) {
     // Check if explicitly shadowed locally
     if (proxyShadowedEdges_.contains(
             ShadowEdgeKey{.dense = d, .dim = dim, .dir = dir})) {
-      const auto &cell = slots_[d];
       for (std::uint16_t i = 0; i < cell.linkCount; i++) {
         const auto &edge =
             links_[static_cast<std::size_t>(cell.linkOffset) + i];
@@ -1737,7 +1730,6 @@ OptionalCell ArenaManifold::linked(const CellRef from, const DimRef dim,
     }
     return std::nullopt;
   }
-  const auto &cell = slots_[d];
   for (std::uint16_t i = 0; i < cell.linkCount; i++) {
     const auto &edge = links_[static_cast<std::size_t>(cell.linkOffset) + i];
     if (edge.dim == dim) {
@@ -2548,6 +2540,13 @@ std::string toString(const MarkRefusal &refusal) {
 }
 
 MarkResult ArenaManifold::discard(const Mark &m) noexcept {
+  assert(!hasHydrationFloor_ || outstandingMarks_ > 1);
+  if (hasHydrationFloor_ && outstandingMarks_ == 1) {
+    return std::unexpected{
+        MarkRefusal{.reason      = MarkRefusal::Reason::NotOutstanding,
+                    .requested   = m.serial,
+                    .outstanding = std::nullopt}};
+  }
   if (const auto refusal = markOrderRefusal(m)) {
     return std::unexpected{*refusal};
   }
@@ -2566,6 +2565,13 @@ MarkResult ArenaManifold::discard(const Mark &m) noexcept {
 }
 
 MarkResult ArenaManifold::release(const Mark &m) noexcept {
+  assert(!hasHydrationFloor_ || outstandingMarks_ > 1);
+  if (hasHydrationFloor_ && outstandingMarks_ == 1) {
+    return std::unexpected{
+        MarkRefusal{.reason      = MarkRefusal::Reason::NotOutstanding,
+                    .requested   = m.serial,
+                    .outstanding = std::nullopt}};
+  }
   if (const auto refusal = markOrderRefusal(m)) {
     return std::unexpected{*refusal};
   }
@@ -2577,7 +2583,6 @@ MarkResult ArenaManifold::release(const Mark &m) noexcept {
     }
   }
   dimensionOrder_.resize(m.dimensionCount);
-
   for (std::size_t i = quoteSpaceOrder_.size(); i > m.quoteSpaceCount; i--) {
     quoteSpace_.erase(quoteSpaceOrder_[i - 1]);
   }

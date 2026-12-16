@@ -5,7 +5,7 @@ goal Enough(minimum: Int) maintain {
 }
 
 agent Maintain {
-  var watch: Intention := none
+  var watch: Opt<Intention> := none
   on Level as l {
     revise level(l.value)
     if not watch then watch := adopt Enough(3)

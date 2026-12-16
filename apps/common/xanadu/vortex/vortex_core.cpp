@@ -71,10 +71,11 @@ void VortexCore::initGenesis() {
   dims_.scan   = mintNamedDimension("d.scan", lastDim);
   dims_.stores = mintNamedDimension("d.stores", lastDim);
   dims_.role   = mintNamedDimension("d.role", lastDim);
+  dims_.left   = mintNamedDimension("d.left", lastDim);
+  dims_.right  = mintNamedDimension("d.right", lastDim);
+  dims_.height = mintNamedDimension("d.height", lastDim);
   dims_.runtimeObjectClaim =
       mintNamedDimension(zigzag::runtimeObjectClaimDimensionName, lastDim);
-  dims_.left  = mintNamedDimension("d.left", lastDim);
-  dims_.right = mintNamedDimension("d.right", lastDim);
 }
 
 CellRef VortexCore::mintDimension(std::string_view name) {
@@ -358,6 +359,27 @@ bool VortexCore::evaluateTruthiness(const CellValue &val) {
     return std::get<std::int64_t>(val) != 0;
   }
   return xanadu::evaluateStringTruthiness(std::get<std::string>(val));
+}
+
+CellRef VortexCore::noneCell() {
+  if (!noneCell_) {
+    // The payload is the ref, not the content — `?`/`??`/`is_some` and the
+    // `#`-host ops' empty arm all carry `int64(noneCell())`, so the cell
+    // only needs a stable identity. Naming it keeps a stray render
+    // legible in a dump.
+    noneCell_ = arena_.makeCell("none");
+  }
+  return *noneCell_;
+}
+
+CellRef VortexCore::emptyListCell() {
+  if (!emptyListCell_) {
+    // Same contract as noneCell(): the payload is the ref identity, and
+    // the cell must never gain links or content — rank ops treat it as
+    // the empty sequence before any shape walk.
+    emptyListCell_ = arena_.makeCell("[]");
+  }
+  return *emptyListCell_;
 }
 
 std::function<CellRef()> VortexCore::cloneGenerator(CellRef source) {

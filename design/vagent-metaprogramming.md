@@ -266,13 +266,15 @@ op backtracks *through* the `run` into the caller's choice structure (the stack-
 Suspending statements — `await`, `achieve`, `ask`, `yield`, effect calls — are refused inside
 `code"…"` because a fragment has no step path (V4); U-M6 records the continuation future. `adopt`,
 `emit`, `believe`, `install`, `graft`, `run` itself (a nested `run` pays a frame per level) and the
-other non-suspending actions are allowed and stay impure. `run` is *not* re-entrant on
-creation-bearing graphs: a fragment containing `cells"…%"` creations lowers to `New` with a
-statically bound output (`compiler.cpp:793-799`), and `New` refuses a second use in append form and
-re-links silently in non-append form (`vortex_vm.cpp:736-744`); the spill restores values, not
-links, so `validate` refuses bound-output `New`s in any repeatedly-executable fragment (§7.2).
-*Realist wins.* *Price:* a `run` costs a frame, O(arity) frame writes and a spill of two cells —
-same as a method call; recursion pays a frame per level and dies at fuel.
+other non-suspending actions are allowed and stay impure — though a *declared* `def`/`effect`/
+`answer` cannot yet carry such a body (the member-def path emits a silent stub head; §6.1's
+asymmetry note), so `graft_method` is the only route to a host-verb-carrying method today. `run` is
+*not* re-entrant on creation-bearing graphs: a fragment containing `cells"…%"` creations lowers to
+`New` with a statically bound output (`compiler.cpp:793-799`), and `New` refuses a second use in
+append form and re-links silently in non-append form (`vortex_vm.cpp:736-744`); the spill restores
+values, not links, so `validate` refuses bound-output `New`s in any repeatedly-executable fragment
+(§7.2). *Realist wins.* *Price:* a `run` costs a frame, O(arity) frame writes and a spill of two
+cells — same as a method call; recursion pays a frame per level and dies at fuel.
 
 **M7. Runtime mutation is ordinary structural ops on program cells, packaged as `std:meta` verbs —
 `run`, `reify`, `graft_*`, `prune`, `learn_*`, `unlearn` — under the existing purity and position
@@ -304,10 +306,17 @@ clause graphs as `Code<Cell>` (a `run` on them yields a `Cell` handle to the pro
 honest type at an unchecked boundary), and the wrapper heads carry
 `+d.entry → the wrapped graph's root op` like every head — they are session-side and unpromotable by
 construction, so the uniform head convention costs nothing. The memoization is *clause-side*: a
-`clause +d.code → +d.step` chain of memo **records**, each
-`{+d.values → the wrapper head, +d.name → the memo-kind label ("test"/"body") — a fresh text cell per record (the makeCell(name) precedent, vortex_stdlib.cpp:4051), since an interned label cell could hold only one `-d.name` edge and the second memo's would evict the first's, +d.grab → a fresh scalar key cell holding the attach cell's identifying label}`
-— the identifying label is the attach cell's `+d.name` text where it carries one; a label-less
-attach cell (a bare op under the op-or-head resolution rule §6.1 states) has no key to write, so its
+`clause +d.code → +d.step` chain of memo **records**, each a record of this shape:
+
+```text
+{+d.values → the wrapper head, +d.name → the memo-kind label ("test"/"body") — a fresh text cell
+per record (the makeCell(name) precedent, vortex_stdlib.cpp:4051), since an interned label cell
+could hold only one -d.name edge and the second memo's would evict the first's, +d.grab → a fresh
+scalar key cell holding the attach cell's identifying label}
+```
+
+The identifying label is the attach cell's `+d.name` text where it carries one; a label-less attach
+cell (a bare op under the op-or-head resolution rule §6.1 states) has no key to write, so its
 wrapper never memo-hits and is re-minted per call — and no memo record is appended for it either,
 since a keyless record could never hit — the key is *content* compared by value, never a link to the
 attach cell, because the attach cell's single `-d.name` slot could hold only one memo's key edge and
@@ -508,8 +517,14 @@ note: the scalar kernel lowers the *scalar subset only* —
 `{Integer, Float, String, Boolean, Unit, Identifier, Fail, Unary, Binary, Block, Let, If, Cells}`
 (the case labels `compiler.cpp:224-498`, refused at `:500-503`); fragments containing `believes`,
 `emit`, `adopt` or other actions lower through the same executor lowering the artifact itself uses,
-which vagent §11.1 owes. The scalar kernel is the shape proof, not the whole vehicle; §9's examples
-name which lowering each assumes.
+which vagent §11.1 owes. The belief-query names in that owed set are *phantoms* — a status distinct
+from merely-unimplemented lowering: `believes`, `findall`, `for believes` and scalar `believes`
+parse (`parser.cpp:1584–1627`) and are checker-admitted and typed (`checker.cpp:2960–2983`) but the
+scalar emitter refuses them outright (`ExprKind::ForBelieves`'s explicit `refuse`,
+`compiler.cpp:2218–2221`; preflight `:2127`, emit-path note `:3309`), so they need their `refuse`
+lifted *and* the §11.1 lowering, not the lowering alone — `design/vagent-stdlib-refactoring-plan.md`
+Appendix A's "belief names" row is the canonical statement. The scalar kernel is the shape proof,
+not the whole vehicle; §9's examples name which lowering each assumes.
 
 ### 4.2 Opcodes are int cells, and two caches watch them
 
@@ -1152,6 +1167,18 @@ cell itself* (`vortex_vm.cpp:50-67`); a bound ref-box resolves to the box, never
 plumbing that makes "the surgery is `Link`/`New`/`Value`/`Break`/`Splice`/`Linked` — all present"
 true of the composition, not just the primitives.
 
+One landed asymmetry the table's rows imply but today's lowering does not yet honor: host verbs are
+**clause-body-only**. `emitSpine` runs on the clause paths — `plan` and `on`/belief-trigger
+`handler` bodies through `lowerClauseBody` (`decls.cpp:1466–1467`; call sites `:2261`, `:2282`,
+`:2356`, `:2400`) and `Lifecycle` member bodies inside a `capacity` (`decls.cpp:2056–2057`) — but
+the `DeclKind::Method`/`DeclKind::Answer` path, which lowers every declared `def`/`effect`/`answer`,
+calls `emitDeclHead` with no `emitSpine` and no `bodyHasHostVerb` guard (`decls.cpp:1869–1904`), so
+such a body carrying a host verb (`believe`, `revise`, `forget`, `tell`, `await`, `achieve`,
+`adopt`, `untell` and `isHostVerb`'s kin) falls back to a stub head that `image.stubbed` never
+records (`decls.cpp:243` files only the no-host-verb gap) — a *silent* stub. `graft_method` and its
+`learn_method` twin are therefore today the only route to a host-verb-carrying method; declared
+`def` parity is owed with the same executor lowering (§4.1's scope note; vagent §11.1).
+
 `reify`'s mechanism is the **recipe**: the fragment emitter records on the head's `+d.recipe` chain
 a reconstruction template — the `(from, dim, dir, to)` link tuples, every field naming a source cell
 carrying that cell's ref position as `int64` content under the *same* marked carrier the ref-capture
@@ -1756,13 +1783,19 @@ and mint the installed clause's `+d.name` label itself as `patch:<n>`, `<n>` the
 rank position (§6.1's naming rule: the user `name` is an alias on the record, never the label).
 Patch and installed clause carry equal-text `patch:<n>` labels on their own `+d.name` label cells
 intentionally — the patch's label names the clause it installed, and the text sharing cannot collide
-because `plan_named`'s space is clause-rank cells, never patch records. The patch carries
-`{ordinal, target descriptor record, the user `name` alias, +d.patch-head→record chain, +d.name→label, priority for learn_handler}`
-— the alias present only where the verb takes a *user-alias* name (`learn_plan`, `learn_handler`;
-`learn_where`/`learn_body` take none and `learn_method`'s `name` is never an alias) — `d.patch-head`
-is a dedicated first-edge dimension rather than reusing `+d.step` or `+d.values` at the patch,
-matching the record-chain convention this document uses throughout — a chain's first edge and its
-step edges are different dims (`+d.refs`/`+d.step`, `+d.recipe`/`+d.step`, the memo chain's
+because `plan_named`'s space is clause-rank cells, never patch records. The patch carries a record
+of this shape:
+
+```text
+{ordinal, target descriptor record, the user name alias, +d.patch-head→record chain, +d.name→label,
+priority for learn_handler}
+```
+
+The `name` alias is present only where the verb takes a *user-alias* name (`learn_plan`,
+`learn_handler`; `learn_where`/`learn_body` take none and `learn_method`'s `name` is never an alias)
+— `d.patch-head` is a dedicated first-edge dimension rather than reusing `+d.step` or `+d.values` at
+the patch, matching the record-chain convention this document uses throughout — a chain's first edge
+and its step edges are different dims (`+d.refs`/`+d.step`, `+d.recipe`/`+d.step`, the memo chain's
 `+d.code`/`+d.step`); the top-level ranks themselves — `d.code`, `d.patch`, `d.synapse` on the agent
 cell, and each goal's/event type's `d.clause` — are *same-dim* chains per
 `insertIntoRank`/`rankTail` (`arena_manifold.cpp:1423-1439`, `cell_views.hpp:258`; the `addClause`
@@ -1853,64 +1886,64 @@ a REF-record (a `+d.name` there would make it a name-record and skip the marker 
 `cap$N` link or an unnamed slot landing on a *program-side* cell (an artifact-initial binding cell)
 carries none of the three, the refused class on every arm: arm (a) admits only state-side cells and
 arms (b)/(c) require the record. The user-level contract follows: a learnable fragment is
-*self-contained* — literals, its own `code` parameters instantiated, `believes`/ `findall` reads,
-`cells"##…"`/`$` paths onto state-side cells, captures of *declared fields and member vars* — whose
-cells hang on the agent's or member's `d.vars` and so are state-side (`vagent-agent-language.md`
-§4.3) — plus program calls bound by name. **Capturing a `let` local or a parameter makes a fragment
-un-learnable** — those cells are frame-bound (§5.3), orphaned per activation, and `learn` refuses
-them by binding class ahead of the sideness test: a live frame cell is not name-recordable, and one
-sitting behind a program-side anchor is not state-side under the transit clause either — so the
-`learn` refusal names them (§5.6's diagnostics). A capture whose declared type is or *contains*
-`Cell`/`Code` (`any`, lists, records) — or whose cell's content is a ref-box int naming a
-program-side cell — is likewise non-`closed`: a session handle cannot be durable, so a fragment
-closed over one is refused unless it is name-resolved (`d.name`/`code_named`) at emission. The
-closed walk is bounded by the *enumerable frontier* — `+d.refs` records (the one inventory, covering
-`+d.recipe` field cells through their `+d.ref` records), the emission's wing-dim `cap$N`
-capture-slot links, the `+d.recipe` ref-capture records whose endpoints are read off their paired
-slots' content (§6.1), and the head's own structural dims; an outside edge smuggled onto a
-non-op-graph dimension (`dimensionsOf` being C++-only, U-M7) evades it — as does an edge to a
-program cell reachable only through int64 content (control-flow targets are ints, invisible to the
-link walk, §6.4) — and both are named §11-door limitations, not soundness holes to claim closed.
-`learn` **re-verifies** closedness at accept time — it walks those records and links checking each
-endpoint is state-side or name-resolved under (b) or (c) — a `+d.refs` name-record (slot paired by
-`+d.ref`) or a `+d.name`-bearing `+d.recipe` record (the `+d.refFor`-paired ref-capture record for a
-slot, the `dim`-field member record for a tuple dim endpoint, §6.1) — because an emission flag can
-be forged and a `reflect`-spliced fragment can smuggle program structure — and `run` targets inside
-a learnable fragment must be *name-resolved* (a `run` of an opaque session `Code` handle is not
-durable either — the emitter name-records every statically-known `run` operand on a `run`-role
-record: a literal operand → the head's actual `+d.name` label — a `code"#label …"` literal's user
-label, else its `src:`; a `code_named(L)` operand with `L` a string literal → `L` verbatim — a name,
-not a call: the emitter resolves `L` through `code_named`'s two-space lookup at emission and writes
-`int64(head)` into the slot on a hit, while an `L` it cannot resolve — a qualified spelling like
-`demo:Forager.f` that no head label can carry, or a `reify:`/`d.code` label the emission set cannot
-yet contain — leaves the slot **unwritten** (its observable content is `None`; there is no sentinel
-and the §6.2 descriptor deref fails cleanly on it) while still recording `L`, so the session `run`
-refuses it at the descriptor check *until the record's genesis rebind fills the slot* (the genesis
-`int64(head)` write needs this static-slot reading — there is no per-`run` `code_named` evaluation
-to fail or mask it). The slot is **emission-fixed**: an `L` unresolved at emission stays refused for
-the rest of the incarnation even when a *later* `learn` registers that very label — `code_named(L)`
-would then resolve, but no in-session path writes the slot; only genesis's rebind fills it. The
-emitter warns at emission that the operand is unresolved and names both futures — it can fully
-classify only qualified misses (head → until-resume, head-less `def` → forever), since whether a
-later same-incarnation `learn` registers a verbatim label is not the emitter's to know — because the
-same descriptor refusal hides two different ones — **fail-until-resume** (the record rebinds at
-genesis if `L` lands on a head) versus **fail-forever** (the patch drops as unresolved). The
-qualified `L` is thereby the only route a `run`-role record has to the qualified resolution path;
-when the qualified name resolves head-less (a `def` symbol) the record stays unresolvable — the
-documented headless-`run` refusal, the patch dropping like an unresolved name. The corollary narrows
-who can succeed: the only qualified `run`-role record that *ever* binds is one naming a
-`learn_method`-installed — head-valued — symbol, so `code_named("demo:Forager.f")` spelled at a
-declared `def` is a guaranteed patch-drop, never a durable spelling. There is **no
-`plan_named`/`symbol_named` arm** — both builtins return `Cell` where `run` demands `Code<T>` and M3
-bars the silent `Cell`→`Code` upgrade, so such a `run` never typechecks and nothing is recorded —
-the head-less `def` symbol it would name is the headless-`run` refusal class (§6.2); a
-`reflect`-born operand is a session-side wrapper with no durable referent, and any operand reached
-through a non-syntactic path — a `let` alias, a computed argument — is opaque, so an opaque or
-`reflect`-born `run` target in a learnable fragment is a closedness refusal at emission). A
-non-`closed` fragment — e.g., a `reflect`-wrapped program-side graph — is refused, because linking
-it from `d.patch` would drag the program skeleton into every checkpoint. Such graphs can be
-`graft`ed for the session; making them durable requires `reify` into a closed copy first — and
-`reify` of non-literal graphs is deferred (§15), so the honest v1 rule is: **`learn` accepts
+*self-contained* — literals, its own `code` parameters instantiated, `believes`/ `findall` reads
+(checker-admitted, compiler-refused phantoms today — §4.1's scope note), `cells"##…"`/`$` paths onto
+state-side cells, captures of *declared fields and member vars* — whose cells hang on the agent's or
+member's `d.vars` and so are state-side (`vagent-agent-language.md` §4.3) — plus program calls bound
+by name. **Capturing a `let` local or a parameter makes a fragment un-learnable** — those cells are
+frame-bound (§5.3), orphaned per activation, and `learn` refuses them by binding class ahead of the
+sideness test: a live frame cell is not name-recordable, and one sitting behind a program-side
+anchor is not state-side under the transit clause either — so the `learn` refusal names them (§5.6's
+diagnostics). A capture whose declared type is or *contains* `Cell`/`Code` (`any`, `Opt`, lists,
+records) — or whose cell's content is a ref-box int naming a program-side cell — is likewise
+non-`closed`: a session handle cannot be durable, so a fragment closed over one is refused unless it
+is name-resolved (`d.name`/`code_named`) at emission. The closed walk is bounded by the *enumerable
+frontier* — `+d.refs` records (the one inventory, covering `+d.recipe` field cells through their
+`+d.ref` records), the emission's wing-dim `cap$N` capture-slot links, the `+d.recipe` ref-capture
+records whose endpoints are read off their paired slots' content (§6.1), and the head's own
+structural dims; an outside edge smuggled onto a non-op-graph dimension (`dimensionsOf` being
+C++-only, U-M7) evades it — as does an edge to a program cell reachable only through int64 content
+(control-flow targets are ints, invisible to the link walk, §6.4) — and both are named §11-door
+limitations, not soundness holes to claim closed. `learn` **re-verifies** closedness at accept time
+— it walks those records and links checking each endpoint is state-side or name-resolved under (b)
+or (c) — a `+d.refs` name-record (slot paired by `+d.ref`) or a `+d.name`-bearing `+d.recipe` record
+(the `+d.refFor`-paired ref-capture record for a slot, the `dim`-field member record for a tuple dim
+endpoint, §6.1) — because an emission flag can be forged and a `reflect`-spliced fragment can
+smuggle program structure — and `run` targets inside a learnable fragment must be *name-resolved* (a
+`run` of an opaque session `Code` handle is not durable either — the emitter name-records every
+statically-known `run` operand on a `run`-role record: a literal operand → the head's actual
+`+d.name` label — a `code"#label …"` literal's user label, else its `src:`; a `code_named(L)`
+operand with `L` a string literal → `L` verbatim — a name, not a call: the emitter resolves `L`
+through `code_named`'s two-space lookup at emission and writes `int64(head)` into the slot on a hit,
+while an `L` it cannot resolve — a qualified spelling like `demo:Forager.f` that no head label can
+carry, or a `reify:`/`d.code` label the emission set cannot yet contain — leaves the slot
+**unwritten** (its observable content is `None`; there is no sentinel and the §6.2 descriptor deref
+fails cleanly on it) while still recording `L`, so the session `run` refuses it at the descriptor
+check *until the record's genesis rebind fills the slot* (the genesis `int64(head)` write needs this
+static-slot reading — there is no per-`run` `code_named` evaluation to fail or mask it). The slot is
+**emission-fixed**: an `L` unresolved at emission stays refused for the rest of the incarnation even
+when a *later* `learn` registers that very label — `code_named(L)` would then resolve, but no
+in-session path writes the slot; only genesis's rebind fills it. The emitter warns at emission that
+the operand is unresolved and names both futures — it can fully classify only qualified misses (head
+→ until-resume, head-less `def` → forever), since whether a later same-incarnation `learn` registers
+a verbatim label is not the emitter's to know — because the same descriptor refusal hides two
+different ones — **fail-until-resume** (the record rebinds at genesis if `L` lands on a head) versus
+**fail-forever** (the patch drops as unresolved). The qualified `L` is thereby the only route a
+`run`-role record has to the qualified resolution path; when the qualified name resolves head-less
+(a `def` symbol) the record stays unresolvable — the documented headless-`run` refusal, the patch
+dropping like an unresolved name. The corollary narrows who can succeed: the only qualified
+`run`-role record that *ever* binds is one naming a `learn_method`-installed — head-valued — symbol,
+so `code_named("demo:Forager.f")` spelled at a declared `def` is a guaranteed patch-drop, never a
+durable spelling. There is **no `plan_named`/`symbol_named` arm** — both builtins return `Opt<Cell>`
+where `run` demands `Code<T>` and M3 bars the silent `Cell`→`Code` upgrade, so such a `run` never
+typechecks and nothing is recorded — the head-less `def` symbol it would name is the headless-`run`
+refusal class (§6.2); a `reflect`-born operand is a session-side wrapper with no durable referent,
+and any operand reached through a non-syntactic path — a `let` alias, a computed argument — is
+opaque, so an opaque or `reflect`-born `run` target in a learnable fragment is a closedness refusal
+at emission). A non-`closed` fragment — e.g., a `reflect`-wrapped program-side graph — is refused,
+because linking it from `d.patch` would drag the program skeleton into every checkpoint. Such graphs
+can be `graft`ed for the session; making them durable requires `reify` into a closed copy first —
+and `reify` of non-literal graphs is deferred (§15), so the honest v1 rule is: **`learn` accepts
 `code"…"`-born fragments and their `reify` descendants only.** The `closed` flag's provenance is the
 adapter's: `CompilerBinding` gains a state-side marker bit (§10.1) so emission knows which captured
 bindings name checkpointed cells.
@@ -2519,13 +2552,18 @@ Percepts already flow in as host deliveries and become beliefs through handlers
 ```vagent
 import std:meta
 
-// event PerceptPair declared per §7.5's handler convention
-on PerceptPair as p {
-  let lr := 0.1
-  let a := agent_cell()                       // this agent's cell, for the $ anchor
-  for s in cells"$a/+d.synapse" do {
-    // reinforce associations that already carry a weight; the rest are skipped
-    set_weight(s, weight_of(s) + lr) | ()
+event PerceptPair                             // §7.5's handler trigger, a TopDecl
+
+agent Hebbian {                               // `on` is a member declaration —
+  on PerceptPair as p {                       //   it cannot stand at top level
+    let lr := 0.1
+    let a := agent_cell()                     // this agent's cell, for the $ anchor
+    for s in cells"$a/+d.synapse" do {
+      // reinforce associations whose pattern matched this percept —
+      // weight_of yields Opt<Float>: `!= none` tests presence, `!` unwraps
+      let w := weight_of(s)
+      if w != none then set_weight(s, w! + lr)
+    }
   }
 }
 ```
@@ -2533,7 +2571,10 @@ on PerceptPair as p {
 All scalar writes, all trailed, all inside one turn. The synapse rank is an ordinary rank of
 junction cells; the walk is `Linked`; the update is the focus-slot `Value` sequence on a state-side
 scalar — `s` is a `Cell` handle, and `set_weight` writes *through* it per §6.1's idiom, not to the
-box.
+box. The `w != none`/`w!` pair is the `Opt` presence-test/unwrap idiom (`stdlib/fragment.vagent`'s
+`head != none`/`head!`): `[w]` would parse as a one-element list literal — always succeeding, its
+`else` arm dead — and `w + lr` on the un-unwrapped `Opt<Float>` fails the checker's arithmetic gate
+(`checker.cpp:2467–2469`).
 
 ### 8.4 Structural plasticity
 
@@ -2596,6 +2637,16 @@ and reinforcement-style weight updates — all of which run on §8.5's loop toda
 ______________________________________________________________________
 
 ## 9. Worked examples
+
+The examples assume the executor lowering §4.1's scope note describes — only §9.1 sits inside
+today's scalar subset. The belief-query names they use are *phantoms*, a status distinct from
+merely-unimplemented lowering: `believes` (in `where`/`if`/`code"…"` test position), `findall` and
+`for believes` parse (`parser.cpp:1584–1627`) and type (`checker.cpp:2960–2983`) but the scalar
+emitter refuses them outright (`compiler.cpp:2218–2221`; preflight `:2127`, emit-path note `:3309`)
+— checker-admitted, compiler-refused — so they need their `refuse` lifted *and* the §11.1 lowering,
+not the lowering alone. `design/vagent-stdlib-refactoring-plan.md` Appendix A's "belief names" row
+is the canonical statement. `believe` — the clause-body host verb §9.3 calls — is unaffected: it
+lowers through `emitSpine`, unlike its query sibling `believes`.
 
 ### 9.1 A parameterized fragment, spliced
 
@@ -2672,8 +2723,10 @@ agent Forager {
   }
 
   on Meal as m {   // it worked — strengthen
-    for c in clauses_of(symbol_named("demo", "Feed")) do
-      set_weight(c, weight_of(c) + 0.1 | 0.1)   // the alternative seeds the first record
+    for c in clauses_of(symbol_named("demo", "Feed")) do {
+      let w := weight_of(c)                 // Opt<Float> — `??` coalesces to Float:
+      set_weight(c, (w ?? 0.0) + 0.1)       //   seeds 0.1 on `none`, increments on Some
+    }
   }
 }
 ```
@@ -2693,11 +2746,11 @@ event WithinBudget { n: Int }                // emit target, §7.5 — the `n` f
 
 agent Waiter {
   def hold() { /* suspend until the wait elapses */ }
-  plan patient for Wait(w) where w < static (60 * 1000) {   // folded at compile time
+  plan patient for Wait(?w) where w < static (60 * 1000) {   // folded at compile time
     hold()
   }
 
-  plan timed for Wait(w) {
+  plan timed for Wait(?w) {
     let policy := code"limit: Int | limit - w"    // w captured here, at definition site
     if splice policy(static (60 * 1000)) > 0 then emit WithinBudget{n: w}
   }
@@ -2707,9 +2760,11 @@ agent Waiter {
 `static` runs `60 * 1000` in the compile arena; `splice` instantiates `policy` with the folded
 literal — both resolved before the artifact is sealed, nothing at run time. The fragment's free name
 `w` binds to `timed`'s plan parameter at the literal's own position — the `cap$0` rename binds it to
-that cell (§5.3) — and the splice produces an `Int`, which the `> 0` comparison tests. (The examples
-in §9.2–§9.4 assume the executor lowering for belief/action bodies — §4.1's scope note; only §9.1 is
-inside today's scalar subset.)
+that cell (§5.3) — and the splice produces an `Int`, so the `> 0` comparison satisfies the `Bool`
+rule rather than leaving a bare `Bool` in condition position. (The examples in §9.2–§9.4 assume the
+executor lowering for belief/action bodies — §4.1's scope note; only §9.1 is inside today's scalar
+subset, and the `believes`/`findall` reads above are the checker-admitted, compiler-refused phantoms
+the §9 preamble names.)
 
 ______________________________________________________________________
 
@@ -3649,7 +3704,7 @@ slot *content* — so they are unreached under the sealed image and classify sta
 and no agent-rooted second walk is owed; patch and installed clause carry equal-text `patch:<n>`
 labels on their own `+d.name` label cells; the patch-record field list scopes `alias` to the verbs
 that take a `name`; the §9.3 `on Meal` loop seeds a first weight — `set_weight` mints the keyed
-`d.vars` record on first write, the `if [w] … else` arm covering the disengaged read; and §10.2's
+`d.vars` record on first write, the `(w ?? 0.0)` coalesce covering the disengaged read; and §10.2's
 register gains the `documentId`-adoption arm as owed surface (v) beside the segment-apply seam —
 `historyFromSeal` mints `Store()` internally with no id parameter (`store.cpp:123`), the adopt arm
 unmechanized until an overload or a `restorePublication` seed lands.

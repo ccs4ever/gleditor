@@ -424,6 +424,7 @@ void Resolver::walk(Expr &expression, Scope &env, WalkContext context,
   case ExprKind::Float:
   case ExprKind::String:
   case ExprKind::Duration:
+  case ExprKind::Boolean:
   case ExprKind::None:
   case ExprKind::Unit:
   case ExprKind::Yield:
@@ -499,6 +500,10 @@ void Resolver::walk(Expr &expression, Scope &env, WalkContext context,
   case ExprKind::Record:
   case ExprKind::Tuple:
   case ExprKind::Map:
+  case ExprKind::SafeNav:
+  case ExprKind::Coalesce:
+  case ExprKind::SoftUnwrap:
+  case ExprKind::HardUnwrap:
   case ExprKind::TuplePattern:
   case ExprKind::ListPattern:
   case ExprKind::RecordPattern:
@@ -605,6 +610,10 @@ void Resolver::walk(Expr &expression, Scope &env, WalkContext context,
     auto local = copy(env, expression.loc);
     if (expression.binding && *expression.binding != "_")
       mint(local, *expression.binding, expression.loc);
+    // `for (k, v) in …` destructuring names bind in the loop scope only —
+    // the checker reads the same Expr::names for its key/value typing.
+    for (const auto &name : expression.names)
+      if (name != "_") mint(local, name, expression.loc);
     if (expression.children.size() > 1)
       walk(*expression.children[1], local, context, depth + 1);
     return;
@@ -841,6 +850,16 @@ void Resolver::declaration(Decl &decl, const Decl *owner, std::size_t depth) {
           mint(env, parameter.name, parameter.loc);
       }
       goalConditions(*target, owner);
+    }
+    // The structural GoalPattern's LogicVariable leaves are the plan's
+    // positional term bindings — they join this scope after the
+    // target/planBindings names so a pattern variable shadows a same-named
+    // goal parameter exactly where the pattern binds it. Pattern nodes
+    // the checker will reject (arity, constructor shape) still walk, so
+    // their leaves read as visited rather than unresolved.
+    if (decl.goalPattern) {
+      bindPattern(*decl.goalPattern, env, 1);
+      walk(*decl.goalPattern, env, operand, 1);
     }
     if (decl.guard) walk(*decl.guard, env, operand, 1);
     if (decl.body) walk(*decl.body, env, {owner, true}, 1);

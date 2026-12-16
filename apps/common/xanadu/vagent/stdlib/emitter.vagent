@@ -1,7 +1,14 @@
 module std:compiler:emitter
 
 import std:meta
+import std:zigzag as zz
 import std:compiler:ast
+import std:goal (tab, upto)
+
+// The staged-pipeline contract, re-declared module-locally — see
+// lexer.vagent for why the percept name is the cross-module channel.
+event StageRequest { stage: Str, module: Str, agent: Str, input: Opt<Cell> }
+event StageCompleted { stage: Str, product: Opt<Cell> }
 
 agent AstEmitter {
   var error_msg: Str := ""
@@ -10,161 +17,211 @@ agent AstEmitter {
   var instruction_count: Int := 0
   var entry_instruction: Int := 0
   var last_instruction: Int := 0
+  var emit_product_text: Str := ""
 
   // -------------------------------------------------------------------------
-  // Opcode Taxonomy (the 57 Vortex opcodes this emitter uses, numbered as
-  // OpcodeKind in vortex_vm.hpp)
+  // Opcode taxonomy (the fragment emitter subset of Vortex OpcodeKind)
   // -------------------------------------------------------------------------
 
+  // The #NAME vocabulary is the fragment DSL's own — invented, not a C++
+  // oracle — but the kind ordinals ARE the persisted OpcodeKind ints, so
+  // unknown names/kinds fail closed instead of colliding with #ADD.
   def opcode_kind(name: Str): Int {
-    if name == "#ADD" then 0
-    else if name == "#SUB" then 1
-    else if name == "#MUL" then 2
-    else if name == "#DIV" then 3
-    else if name == "#DIVMOD" then 4
-    else if name == "#MOD" then 5
-    else if name == "#NEG" then 6
-    else if name == "#EQ" then 7
-    else if name == "#NEQ" then 8
-    else if name == "#LT" then 9
-    else if name == "#LTE" then 10
-    else if name == "#GT" then 11
-    else if name == "#GTE" then 12
-    else if name == "#AND" then 13
-    else if name == "#OR" then 14
-    else if name == "#NOT" then 15
-    else if name == "#LINK" then 16
-    else if name == "#BREAK" then 17
-    else if name == "#NEW" then 18
-    else if name == "#VALUE" then 19
-    else if name == "#SPLICE" then 20
-    else if name == "#CLONE" then 21
-    else if name == "#JUMP" then 22
-    else if name == "#BRANCH" then 23
-    else if name == "#CALL" then 24
-    else if name == "#RETURN" then 25
-    else if name == "#HALT" then 26
-    else if name == "#NOP" then 27
-    else if name == "#BIND" then 28
-    else if name == "#RESOLVE" then 29
-    else if name == "#ASSERT" then 30
-    else if name == "#ABS" then 31
-    else if name == "#MIN" then 32
-    else if name == "#MAX" then 33
-    else if name == "#CLAMP" then 34
-    else if name == "#TRIM" then 35
-    else if name == "#TOLOWER" then 36
-    else if name == "#TOUPPER" then 37
-    else if name == "#STRLEN" then 93
-    else if name == "#BYTEAT" then 94
-    else if name == "#STRSLICE" then 95
-    else if name == "#INTTOSTR" then 96
-    else if name == "#STRTOINT" then 97
-    else if name == "#UNIFY" then 38
-    else if name == "#ISVAR" then 39
-    else if name == "#MAKEVAR" then 40
-    else if name == "#MAKETERM" then 41
-    else if name == "#DEREF" then 42
-    else if name == "#CHOICE" then 43
-    else if name == "#FAIL" then 44
-    else if name == "#CUT" then 45
-    else if name == "#CHOICEDEPTH" then 46
-    else if name == "#LINKED" then 81
-    else if name == "#FIND" then 82
-    else if name == "#FIELDSET" then 83
-    else if name == "#RUNCALL" then 84
-    else if name == "#RUNRESUME" then 85
-    else fail
+    match name with {
+      "#ADD" => 0
+      "#SUB" => 1
+      "#MUL" => 2
+      "#DIV" => 3
+      "#DIVMOD" => 4
+      "#MOD" => 5
+      "#NEG" => 6
+      "#EQ" => 7
+      "#NEQ" => 8
+      "#LT" => 9
+      "#LTE" => 10
+      "#GT" => 11
+      "#GTE" => 12
+      "#AND" => 13
+      "#OR" => 14
+      "#NOT" => 15
+      "#LINK" => 16
+      "#BREAK" => 17
+      "#NEW" => 18
+      "#VALUE" => 19
+      "#SPLICE" => 20
+      "#CLONE" => 21
+      "#JUMP" => 22
+      "#BRANCH" => 23
+      "#CALL" => 24
+      "#RETURN" => 25
+      "#HALT" => 26
+      "#NOP" => 27
+      "#BIND" => 28
+      "#RESOLVE" => 29
+      "#ASSERT" => 30
+      "#ABS" => 31
+      "#MIN" => 32
+      "#MAX" => 33
+      "#CLAMP" => 34
+      "#TRIM" => 35
+      "#TOLOWER" => 36
+      "#TOUPPER" => 37
+      "#STRLEN" => 93
+      "#BYTEAT" => 94
+      "#STRSLICE" => 95
+      "#INTTOSTR" => 96
+      "#STRTOINT" => 97
+      "#UNIFY" => 38
+      "#ISVAR" => 39
+      "#MAKEVAR" => 40
+      "#MAKETERM" => 41
+      "#DEREF" => 42
+      "#CHOICE" => 43
+      "#FAIL" => 44
+      "#CUT" => 45
+      "#CHOICEDEPTH" => 46
+      "#LINKED" => 81
+      "#FIND" => 82
+      "#FIELDSET" => 83
+      "#RUNCALL" => 84
+      "#RUNRESUME" => 85
+      "#SCAN_PUSH" => 98
+      "#SCAN_POP" => 99
+      "#SCAN_TAB" => 100
+      "#SCAN_MOVE" => 101
+      "#SCAN_MATCH" => 102
+      "#SCAN_MANY" => 103
+      "#SCAN_UPTO" => 104
+      "#SCAN_ANY" => 105
+      "#SCAN_FIND" => 106
+      "#SCAN_POS" => 107
+      "#SCAN_SUBJECT" => 108
+      _ => fail
+    }
   }
 
   def opcode_name(kind: Int): Str {
-    if kind == 0 then "#ADD"
-    else if kind == 1 then "#SUB"
-    else if kind == 2 then "#MUL"
-    else if kind == 3 then "#DIV"
-    else if kind == 4 then "#DIVMOD"
-    else if kind == 5 then "#MOD"
-    else if kind == 6 then "#NEG"
-    else if kind == 7 then "#EQ"
-    else if kind == 8 then "#NEQ"
-    else if kind == 9 then "#LT"
-    else if kind == 10 then "#LTE"
-    else if kind == 11 then "#GT"
-    else if kind == 12 then "#GTE"
-    else if kind == 13 then "#AND"
-    else if kind == 14 then "#OR"
-    else if kind == 15 then "#NOT"
-    else if kind == 16 then "#LINK"
-    else if kind == 17 then "#BREAK"
-    else if kind == 18 then "#NEW"
-    else if kind == 19 then "#VALUE"
-    else if kind == 20 then "#SPLICE"
-    else if kind == 21 then "#CLONE"
-    else if kind == 22 then "#JUMP"
-    else if kind == 23 then "#BRANCH"
-    else if kind == 24 then "#CALL"
-    else if kind == 25 then "#RETURN"
-    else if kind == 26 then "#HALT"
-    else if kind == 27 then "#NOP"
-    else if kind == 28 then "#BIND"
-    else if kind == 29 then "#RESOLVE"
-    else if kind == 30 then "#ASSERT"
-    else if kind == 31 then "#ABS"
-    else if kind == 32 then "#MIN"
-    else if kind == 33 then "#MAX"
-    else if kind == 34 then "#CLAMP"
-    else if kind == 35 then "#TRIM"
-    else if kind == 36 then "#TOLOWER"
-    else if kind == 37 then "#TOUPPER"
-    else if kind == 93 then "#STRLEN"
-    else if kind == 94 then "#BYTEAT"
-    else if kind == 95 then "#STRSLICE"
-    else if kind == 96 then "#INTTOSTR"
-    else if kind == 97 then "#STRTOINT"
-    else if kind == 38 then "#UNIFY"
-    else if kind == 39 then "#ISVAR"
-    else if kind == 40 then "#MAKEVAR"
-    else if kind == 41 then "#MAKETERM"
-    else if kind == 42 then "#DEREF"
-    else if kind == 43 then "#CHOICE"
-    else if kind == 44 then "#FAIL"
-    else if kind == 45 then "#CUT"
-    else if kind == 46 then "#CHOICEDEPTH"
-    else if kind == 81 then "#LINKED"
-    else if kind == 82 then "#FIND"
-    else if kind == 83 then "#FIELDSET"
-    else if kind == 84 then "#RUNCALL"
-    else if kind == 85 then "#RUNRESUME"
-    else fail
+    match kind with {
+      0 => "#ADD"
+      1 => "#SUB"
+      2 => "#MUL"
+      3 => "#DIV"
+      4 => "#DIVMOD"
+      5 => "#MOD"
+      6 => "#NEG"
+      7 => "#EQ"
+      8 => "#NEQ"
+      9 => "#LT"
+      10 => "#LTE"
+      11 => "#GT"
+      12 => "#GTE"
+      13 => "#AND"
+      14 => "#OR"
+      15 => "#NOT"
+      16 => "#LINK"
+      17 => "#BREAK"
+      18 => "#NEW"
+      19 => "#VALUE"
+      20 => "#SPLICE"
+      21 => "#CLONE"
+      22 => "#JUMP"
+      23 => "#BRANCH"
+      24 => "#CALL"
+      25 => "#RETURN"
+      26 => "#HALT"
+      27 => "#NOP"
+      28 => "#BIND"
+      29 => "#RESOLVE"
+      30 => "#ASSERT"
+      31 => "#ABS"
+      32 => "#MIN"
+      33 => "#MAX"
+      34 => "#CLAMP"
+      35 => "#TRIM"
+      36 => "#TOLOWER"
+      37 => "#TOUPPER"
+      93 => "#STRLEN"
+      94 => "#BYTEAT"
+      95 => "#STRSLICE"
+      96 => "#INTTOSTR"
+      97 => "#STRTOINT"
+      38 => "#UNIFY"
+      39 => "#ISVAR"
+      40 => "#MAKEVAR"
+      41 => "#MAKETERM"
+      42 => "#DEREF"
+      43 => "#CHOICE"
+      44 => "#FAIL"
+      45 => "#CUT"
+      46 => "#CHOICEDEPTH"
+      81 => "#LINKED"
+      82 => "#FIND"
+      83 => "#FIELDSET"
+      84 => "#RUNCALL"
+      85 => "#RUNRESUME"
+      98 => "#SCAN_PUSH"
+      99 => "#SCAN_POP"
+      100 => "#SCAN_TAB"
+      101 => "#SCAN_MOVE"
+      102 => "#SCAN_MATCH"
+      103 => "#SCAN_MANY"
+      104 => "#SCAN_UPTO"
+      105 => "#SCAN_ANY"
+      106 => "#SCAN_FIND"
+      107 => "#SCAN_POS"
+      108 => "#SCAN_SUBJECT"
+      _ => fail
+    }
   }
 
+  // The scalar binary ops that lower to one Vortex opcode — the domain of
+  // compiler.cpp's operation(): `++` reuses #ADD (string concat), `and`/
+  // `or` are #BOOL_* host calls and `&`/`|` are goal combinators, so none
+  // of those tags belong here.
   def emit_binary_opcode(tag: Str): Str {
-    if tag == "+" then "#ADD"
-    else if tag == "-" then "#SUB"
-    else if tag == "*" then "#MUL"
-    else if tag == "/" then "#DIV"
-    else if tag == "%" then "#MOD"
-    else if tag == "==" then "#EQ"
-    else if tag == "!=" then "#NEQ"
-    else if tag == "<" then "#LT"
-    else if tag == "<=" then "#LTE"
-    else if tag == ">" then "#GT"
-    else if tag == ">=" then "#GTE"
-    else if tag == "&" then "#AND"
-    else if tag == "|" then "#OR"
-    else if tag == "&&" then "#AND"
-    else if tag == "||" then "#OR"
-    else fail
+    match tag with {
+      "+" => "#ADD"
+      "++" => "#ADD"
+      "-" => "#SUB"
+      "*" => "#MUL"
+      "/" => "#DIV"
+      "%" => "#MOD"
+      "==" => "#EQ"
+      "!=" => "#NEQ"
+      "<" => "#LT"
+      "<=" => "#LTE"
+      ">" => "#GT"
+      ">=" => "#GTE"
+      _ => fail
+    }
   }
 
+  // Only `-` reaches a unary opcode in the real lowering (Neg); `not` is
+  // Scalar::Unit goal machinery, not a Not opcode — the arm stays for the
+  // enum's sake but unknown tags fail instead of silently meaning `not`.
   def emit_unary_opcode(tag: Str): Str {
-    if tag == "-" then "#NEG"
-    else "#NOT"
+    match tag with {
+      "-" => "#NEG"
+      "not" => "#NOT"
+      _ => fail
+    }
   }
 
-  def is_jump_opcode(kind: Int) { kind == (22 | 23) }
+  def is_jump_opcode(kind: Int): Bool {
+    match kind with {
+      22 => true
+      23 => true
+      _ => false
+    }
+  }
 
-  def is_terminal_opcode(kind: Int) { kind == (25 | 26) }
+  def is_terminal_opcode(kind: Int): Bool {
+    match kind with {
+      25 => true
+      26 => true
+      _ => false
+    }
+  }
 
   // -------------------------------------------------------------------------
   // Slot / Register Allocation
@@ -214,43 +271,193 @@ agent AstEmitter {
     out_slot
   }
 
+  // Opcode ints derive from opcode_kind — the name table is the single
+  // mapping; no hardcoded ordinals downstream of it.
   def emit_resolve_param(param_name: Str): Int {
     let out_slot := alloc_slot()
-    emit_instruction(29, out_slot) // 29 = #RESOLVE
+    emit_instruction(opcode_kind("#RESOLVE"), out_slot)
     out_slot
   }
 
   def emit_scan_success_cut(): Int {
     // Proposal P19: Emit #CUT on scan success to protect AST and bytecode allocations
-    emit_instruction(50, 0) // 50 = #CUT
+    emit_instruction(opcode_kind("#CUT"), 0)
   }
 
-  def emit_epilogue_and_return(result_slot: Int): Int {
+  def emit_epilogue_and_return(result_slot: Int, produced_flag: Bool): Int {
     let prod_slot := alloc_slot()
-    emit_instruction(19, prod_slot) // 19 = #VALUE sets produced
-    emit_instruction(25, result_slot) // 25 = #RETURN
+    emit_instruction(opcode_kind("#VALUE"), prod_slot)
+    emit_instruction(opcode_kind("#RETURN"), result_slot)
     result_slot
   }
 
   def emit_branch(cond_slot: Int, target_label: Int): Int {
-    emit_instruction(23, cond_slot) // 23 = #BRANCH
+    emit_instruction(opcode_kind("#BRANCH"), cond_slot)
   }
 
   def emit_jump(target_label: Int): Int {
-    emit_instruction(22, 0) // 22 = #JUMP
+    emit_instruction(opcode_kind("#JUMP"), 0)
   }
 
   def emit_member_find(subject_slot: Int, field_name: Str): Int {
     let out_slot := alloc_slot()
-    emit_instruction(53, out_slot) // 53 = #FIND
+    emit_instruction(opcode_kind("#FIND"), out_slot)
     out_slot
   }
 
   def emit_member_set(subject_slot: Int, field_name: Str, val_slot: Int): Int {
-    emit_instruction(54, val_slot) // 54 = #FIELDSET
+    emit_instruction(opcode_kind("#FIELDSET"), val_slot)
   }
 
-  def build_spec(spec: Cell): Cell {
+  def build_spec(spec: Cell): Opt<Cell> {
     build_fragment(spec)
+  }
+
+  // -------------------------------------------------------------------------
+  // Operator lowering on the checked stream — the flat "f1\tf2\tf3"
+  // records carry enough signal for the token→opcode boundary: the 11
+  // unambiguous binary operator kinds rewrite to
+  // `op\t<ordinal>\t<#NAME>\t<surface-text>` records via the module's
+  // emit_binary_opcode/opcode_kind chain, so decls/fragment see the
+  // persisted OpcodeKind vocabulary rather than surface syntax.
+  //
+  // `Minus` deliberately stays a `tok`: `-` is binary #SUB in
+  // `a - b` but unary #NEG in `-x`, and the flat stream has no
+  // expression context to tell them apart — emitting #SUB for both
+  // would be silently wrong bytecode. Word operators (`and`/`or`/
+  // `not`) and structural punctuation (`:=`, `->`, `?`, `&`, `|`, …)
+  // are not scalar binary ops and pass through untouched, as do
+  // `sym`/`err`/non-tok records. Every str_slice end stays <= str_len
+  // and each def body stays under the ~6 member-call-site budget —
+  // the per-line dispatch splits across defs like expand.vagent.
+  // -------------------------------------------------------------------------
+
+  // Field slicing is inlined as let scan expressions — the old
+  // token_line/line_f* member-call chain cost ~10 invocations per op
+  // line (line_f3 nested three reader defs), and a turn affords only
+  // ~55 member calls TOTAL. Per-line cost is now ~4 for plain toks,
+  // ~6 for operator toks (the opcode mapping calls stay — they are
+  // the semantic work, not mechanics).
+  def line_next(pos: Int, linelen: Int, len: Int): Int {
+    let np := pos + linelen + 1
+    if np > len then len else np
+  }
+
+  // The 11 punctuation kinds emit_binary_opcode covers unambiguously.
+  // Minus is excluded — see the section comment.
+  def is_binary_op_kind(kind: Str): Bool {
+    match kind with {
+      "Plus" => true
+      "Concat" => true
+      "Star" => true
+      "Slash" => true
+      "Percent" => true
+      "Equal" => true
+      "NotEqual" => true
+      "Less" => true
+      "LessEqual" => true
+      "Greater" => true
+      "GreaterEqual" => true
+      _ => false
+    }
+  }
+
+  // The op record carries the persisted ordinal alongside the name —
+  // opcode_kind is the single name→int mapping, int_to_str renders it.
+  def emit_op_rec(src: Str, pos: Int, len: Int, acc: Str, name: Str,
+                  text: Str): Str {
+    let k := opcode_kind(name)
+    emit_stream(src, pos, len,
+                acc ++ "op\t" ++ int_to_str(k) ++ "\t" ++ name ++ "\t" ++
+                    text ++ "\n",
+                true)
+  }
+
+  def emit_op(src: Str, pos: Int, len: Int, acc: Str, text: Str): Str {
+    emit_op_rec(src, pos, len, acc, emit_binary_opcode(text), text)
+  }
+
+  // `-` is the one ambiguous kind: #SUB binary, #NEG unary. The flat
+  // stream carries no expression tree, but operand-expected state is
+  // recoverable — after an operand (identifier/literal/close) `-` is
+  // binary, anywhere else unary. eo threads through emit_stream.
+  def emit_minus(src: Str, pos: Int, len: Int, acc: Str, text: Str,
+                 eo: Bool): Str {
+    if eo then {
+      emit_op_rec(src, pos, len, acc, "#NEG", text)
+    } else {
+      emit_op_rec(src, pos, len, acc, "#SUB", text)
+    }
+  }
+
+  // `tok\t<kind>\t<text>` — kind is field 2, surface text field 3;
+  // both extracted inline. The operand-expected update is an inline
+  // match (zero member calls): operand-yielding kinds end an
+  // operand-expecting run, every other kind expects one.
+  def emit_tok(src: Str, pos: Int, len: Int, acc: Str, line: Str,
+               eo: Bool): Str {
+    let f1 := line ? (tab(upto("\t")) | "")
+    let r1 := str_slice(line, str_len(f1) + 1, str_len(line))
+    let kind := r1 ? (tab(upto("\t")) | "")
+    let text := str_slice(r1, str_len(kind) + 1, str_len(r1))
+    if kind == "Minus" then {
+      emit_minus(src, pos, len, acc, text, eo)
+    } else {
+      if is_binary_op_kind(kind) then {
+        emit_op(src, pos, len, acc, text)
+      } else {
+        let eo2 := match kind with {
+          "Identifier" => false
+          "Integer" => false
+          "Float" => false
+          "String" => false
+          "CellsPath" => false
+          "CloseBrace" => false
+          "CloseParen" => false
+          "CloseBracket" => false
+          _ => true
+        }
+        emit_stream(src, pos, len, acc ++ line ++ "\n", eo2)
+      }
+    }
+  }
+
+  // The f1 dispatch is inlined here — it was a whole member call per
+  // line. Non-tok records are `sym` decl headers: a body follows, so
+  // the operand-expecting state resets to true.
+  def emit_stream(src: Str, pos: Int, len: Int, acc: Str,
+                  eo: Bool): Str {
+    if pos >= len then {
+      acc
+    } else {
+      let rest := str_slice(src, pos, len)
+      let line := rest ? (tab(upto("\n")) | "")
+      let next := line_next(pos, str_len(line), len)
+      let f1 := line ? (tab(upto("\t")) | "")
+      if f1 == "tok" then {
+        emit_tok(src, next, len, acc, line, eo)
+      } else {
+        emit_stream(src, next, len, acc ++ line ++ "\n", true)
+      }
+    }
+  }
+
+  // Stage-entry: the emit stage's real body — operator tokens lower to
+  // opcode records. emit_product_text keeps the serialization on the
+  // agent record for audit.
+  def run_stage(c: Cell): Cell {
+    let anchor := agent_cell()
+    let t := zz.text_of(c)
+    let acc := emit_stream(t, 0, str_len(t), "", true)
+    let cell := zz.make_cell(acc ++ "")
+    cell
+  }
+
+  on StageRequest as a where a.agent == "AstEmitter" {
+    let st := a.stage
+    let src := a.input ?? agent_cell()
+    let product := run_stage(src)
+    emit_product_text := zz.text_of(product)
+    emit StageCompleted{stage: st, product: product}
   }
 }

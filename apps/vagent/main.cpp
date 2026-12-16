@@ -145,6 +145,12 @@ bool runFile(std::string_view path, const std::vector<SendSpec> &sends,
     }
     return false;
   }
+  // A checked program can still lower with defs or vars stubbed — their
+  // types or forms are outside the lowering subset — and a stub runs as a
+  // silent no-op, so say so before the program starts.
+  for (const auto &name : image->stubbed)
+    std::cerr << path << ": warning: '" << name
+              << "' lowered as a stub and will not run as written\n";
   auto seeded = xanadu::vagent::seedProgramImage(lineage, compile.arena,
                                                  image->programRoot);
   if (!seeded) {

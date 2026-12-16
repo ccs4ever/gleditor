@@ -2,12 +2,12 @@ event Start
 event Cancel
 goal Count() perform
 agent Pauses {
-  var job: Intention := none
+  var job: Opt<Intention> := none
   var progress: Int := 0
   on Start { job := adopt Count() }
   on Cancel {
     if job then {
-      drop job
+      drop job!
       job := none
     }
   }

@@ -45,9 +45,12 @@ The harmonized language is governed by five architectural invariants:
    strictly and exclusively a procedural statement separator/terminator; it is permanently banned
    from denoting logical disjunction. Four orthogonal tiers govern evaluation:
    - *Tier 1*: Statement sequencing (`;`, `\n`).
-   - *Tier 2*: Pure Boolean logic (`not`, `and`, `or`).
-   - *Tier 3*: Goal-directed execution (`&` conjunction, `|` alternation, `!` cut).
-   - *Tier 4*: Relational belief queries (`believes (P(?x) & Q(?x))`).
+   - *Tier 2*: Pure Boolean logic (`and`, `or`; Bool-valued negation is the `bool_not` builtin).
+   - *Tier 3*: Goal-directed execution (`&` conjunction, `|` alternation, `not` negation→`Unit`;
+     `!`-cut is descoped — prefix `!` is generation/unwrap).
+   - *Tier 4*: Relational belief queries (`believes (P(?x) & Q(?x))` — checker-admitted but
+     compiler-refused phantom except `holds believes … from self` in goal `maintain` clauses,
+     §5.2–§5.3).
 1. **Orthogonal Delimiter Partitioning & Unified Matching (§6, P35)**: Square brackets `[...]` are
    freed from declaration headers: SARL's legacy `on Event [guard]` becomes `on Event where guard`
    (unifying with `plan for Goal where guard`). Delimiters are partitioned orthogonally: `(...)` for
@@ -126,9 +129,15 @@ A critical distinction exists between discrete element subscripting and continuo
 | **Element Subscript (`s[i]`)**  | $[1, N]$   | Addresses discrete characters/items     | `s[-1]` addresses element $N$; `s[0]` is invalid. |
 | **Scanning Position (`pos()`)** | $[1, N+1]$ | Addresses boundaries between characters | `tab(0)` is an Icon idiom meaning position $N+1$. |
 
-To eliminate confusion between the two models, scanning introduces explicit, readable position
-primitives: `tab_end()` (or `tab(subject().len() + 1)`) replaces `tab(0)`. Icon's archaic prefix `&`
-sigil is dropped entirely, exposing `pos()` and `subject()` as standard built-in functions.
+To eliminate confusion between the two models, scanning exposes `pos()` and `subject()` as standard
+built-in functions (exported by `std:goal` and lowered by the compiler), and Icon's archaic prefix
+`&` sigil is dropped entirely. The end-position idiom needs no new builtin: `tab(0)` already means
+position $N+1$ — `ScanTab` wraps non-positive targets to `len + 1 + target` (`vortex_vm.cpp`), so
+`tab(0)` yields the remainder of the subject. Two names to avoid: `tab_end()` (and `bal`) are
+**checker-admitted but compiler-refused phantoms** — the checker builtin table admits them under
+`import std:goal`, but the compiler's builtin table has no emit path for them and `std:goal` exports
+only `scan`, `subject`, and `pos` — and `subject().len()` is not valid (`Str` has no `.len()`
+method; `.len()` is `Map`-only, and the string-length builtin is `str_len(s)`).
 
 ### 2.5 Slices & Loop Ranges
 
@@ -163,8 +172,9 @@ ______________________________________________________________________
 
 - **Constructors**:
 
-  - `Some(v)`: Constructs a present option containing value $v$ (functor `"Some"` with 1-ary value
-    cell along `+d.step`).
+  - `Some(v)`: The present-option term (functor `"Some"` with 1-ary value cell along `+d.step`).
+    `Some`/`none` are *pattern* constructors — there is no `Some(v)` call form; a bare `T`
+    expression promotes to `Opt<T>` where expected (§3.4).
   - `none`: The lowercase keyword representing absence (0-ary unit term, zero-sentinel compliant).
 
 - **Subtype Promotion**: An expression of type $T$ implicitly promotes to `Opt<T>` where expected:
@@ -210,10 +220,11 @@ let target := current_target?  // If Some(v), yields v; if none, fails (#Fail)
 #### Assertive Force-Unwrapping (`opt!` / `opt.unwrap()`)
 
 When an invariant guarantees that an option must be present (for example, after an explicit
-`is_some()` check), the developer can force-unwrap using `opt!` or `opt.unwrap()`. Evaluating
-`none!` is a fatal programmer error that raises `ActorError::ContractViolation`, halting the turn.
-Where possible, pattern matching (`let Some(?x) := opt else { ... }`) or null-coalescing
-(`opt ?? default`) is preferred over force-unwrapping.
+`let Some(?x) := opt else { ... }` check), the developer can force-unwrap using `opt!` or
+`opt.unwrap()`. Evaluating `none!` is a fatal programmer error that raises
+`ActorError::ContractViolation`, halting the turn. Where possible, pattern matching
+(`let Some(?x) := opt else { ... }`) or null-coalescing (`opt ?? default`) is preferred over
+force-unwrapping.
 
 ### 3.3 Safe Navigation & Null Coalescing
 
@@ -237,9 +248,21 @@ optional fields and return values are harmonized to `Opt<T>`:
 
 ```vagent
 // stdlib/arbitration.vagent
+def tried_contains(tried: [Int], id: Int) : Bool {
+  for t in tried do {
+    if t == id then return true
+  }
+  return false
+}
+
 def next_available_plan(rules: [PlanRule], tried: [Int]) : Opt<PlanRule> {
   for r in rules do {
-    if not (tried.contains(r.id)) then return Some(r)
+    // `[T]` has no `.contains`/membership builtin today — `contains`/`has`
+    // are `Map`-only methods — so membership is an explicit `for` scan
+    // (a list-membership operation is future work). `return r` promotes
+    // `PlanRule` to `Opt<PlanRule>`; there is no `Some(v)` call form —
+    // `Some`/`none` are pattern constructors, `none` the only value literal.
+    if not tried_contains(tried, r.id) then return r
   }
   return none
 }
@@ -277,30 +300,41 @@ VAgent supports both a structured block form and a compact inline form for Icon 
 
 #### Form A: Structured Block Form (`scan subject with { ... }`)
 
-Recommended for multi-statement scanning workflows:
+Recommended for multi-statement scanning workflows. The block's value is its last expression's, and
+`let` bindings made inside are block-scoped — yield results as the tail expression and destructure
+them in the enclosing scope:
 
 ```vagent
-scan packet with {
+let (?id, ?payload) := scan packet with {
   tab(match("HEADER:"))
   let id := tab(upto(";"))
   move(1)
-  let payload := tab_end()
-  emit PacketParsed(id: id, body: payload)
-}
+  (id, tab(0))   // tab(0): the end-position idiom — yields the remainder
+} else { fail }
 ```
 
 The block pushes the scanning environment (initializing `subject()` to the packet text and `pos()`
 to 1), executes the statements, and restores the previous scanning environment upon exit via
 `#ScanPush` and `#ScanPop`. Inside the block, the current subject and cursor position are accessed
-via `subject()` and `pos()`. Icon's archaic prefix `&` sigil is completely omitted.
+via `subject()` and `pos()`. Icon's archaic prefix `&` sigil is completely omitted. Two
+restrictions: host verbs (`emit`, `tell`, `achieve`, …) lower only as top-level spine statements —
+they cannot appear inside the block — and `emit`/`tell` payloads currently marshal literals/terms
+only, so acting on scan results is spine work outside the block (implementation plan §6.4–§6.5).
+`tab_end()`/`bal` remain checker-admitted but compiler-refused phantoms (§2.4); `tab(0)` is the
+working end-position idiom.
 
 #### Form B: Inline Infix Form (`subject ? scan_expr`)
 
-Retained for compact scanner expressions:
+Retained for compact scanner expressions — **RULED: the `?` scan operator stays** (owner ruling,
+`vagent-stdlib-refactoring-plan.md` §9.1); both forms lower to the same `Binary "?"` node:
 
 ```vagent
 let id := packet ? (tab(match("ID:")) & tab(upto(";")))
 ```
+
+The converged call-site idiom for character-class tests — `def is_x(): Int { any(SET) }` with
+charset `var`s in `SCREAMING_CASE`, invoked as `c ? is_x()` — and the canonical builtin vocabulary
+are owned by `vagent-stdlib-refactoring-plan.md` §3/§9 and its Appendix A.
 
 ### 4.3 Operator Precedence Hierarchy
 
@@ -347,41 +381,48 @@ procedural statement separators. The semicolon NEVER denotes disjunction anywher
 
 ### 5.2 The Four-Tier Evaluation Hierarchy
 
-| Tier       | Category                      | Operators          | Semantics & VM Lowering                                                                                        |
-| :--------- | :---------------------------- | :----------------- | :------------------------------------------------------------------------------------------------------------- |
-| **Tier 1** | **Procedural Sequencing**     | `\n`, `;`          | Executes sequentially along `+d.spin`. Failure halts plan and triggers intention reconsideration.              |
-| **Tier 2** | **Pure Boolean Logic**        | `and`, `or`, `not` | Operates on `Bool` values with short-circuiting. Emits no choice points.                                       |
-| **Tier 3** | **Goal-Directed Execution**   | `&`, `\|`, `!`     | `&` chains successes; `\|` introduces backtracking choice points (`#Choice`); `!` cuts choice points (`#Cut`). |
-| **Tier 4** | **Relational Belief Queries** | `believes (...)`   | Unification queries over `d.clause` ranks. Multi-predicate queries compose via Tier 3 `&` and `\|`.            |
+| Tier       | Category                      | Operators                                      | Semantics & VM Lowering                                                                                                                                                                                                                                                      |
+| :--------- | :---------------------------- | :--------------------------------------------- | :--------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **Tier 1** | **Procedural Sequencing**     | `\n`, `;`                                      | Executes sequentially along `+d.spin`. Failure halts plan and triggers intention reconsideration.                                                                                                                                                                            |
+| **Tier 2** | **Pure Boolean Logic**        | `and`, `or`                                    | Operates on `Bool` values eagerly — both operands evaluate. Emits no choice points. Bool-valued negation is the `bool_not` builtin.                                                                                                                                          |
+| **Tier 3** | **Goal-Directed Execution**   | `&`, `\|`, `not`                               | `&` chains successes; `\|` introduces backtracking choice points (`#Choice`); `not` is goal-directed negation yielding `Unit`. `!`-cut is descoped — prefix `!` is generation/unwrap, not a cut.                                                                             |
+| **Tier 4** | **Relational Belief Queries** | `believes (...)`, `holds believes … from self` | Unification queries over `d.clause` ranks. **Landed form only**: `holds believes T [from self]` inside goal `maintain` clauses (`decls.cpp`). General `believes (...)`/`findall`/`for believes`/scalar `believes` are checker-admitted but compiler-refused phantoms (§5.3). |
 
 ### 5.3 Multi-Predicate Belief Queries
 
-In BDI plans, applicability conditions and queries use `&` for conjunction and `|` for disjunction:
+Tier-4 belief queries land only inside goal `maintain` clauses, as `holds believes Term [from self]`
+conjuncts. The monitor rung marshals each belief as a unification pattern over the agent's belief
+bank and ANDs the conjuncts under one substitution environment, so `?var`s captured by the patterns
+feed the scalar remainder:
 
 ```vagent
-plan EvacuatePlan for Evacuate(?zone)
-  where believes At(self, ?x, ?y) & believes Danger(?zone, ?x, ?y)
-{
-  emit SoundAlarm(zone)
-  achieve MoveToSafeZone(zone) within 60s
+goal BatteryOk() maintain {
+  holds believes BatteryLevel(?level) from self & level > 25
+}
+
+goal EvacuateReady() maintain {
+  holds believes At(self, ?x, ?y) from self
+    & holds believes Danger("sector-7", ?x, ?y) from self
 }
 ```
 
-Compound queries inside a single `believes` block use `&` to conjoin predicates, while commas (`,`)
-remain strictly argument separators inside terms:
+`from self` (or `from 0`) names the local bank; `from <peer>` refuses — a remote bank is unreachable
+within a turn. Commas (`,`) remain strictly argument separators inside terms.
 
-```vagent
-if believes (At(self, ?x, ?y) & Clear(?x, ?y)) then {
-  log("Position verified clear at " ++ int_to_str(?x) ++ "," ++ int_to_str(?y))
-}
-```
+**Phantom status**: the general expression forms — `believes (…)` in `plan … where` guards or `if`
+conditions, `findall`, `for believes`, and scalar `believes` — are checker-admitted but
+compiler-refused (the parser and checker accept them; the compiler's expression lowering has no case
+for them — implementation plan Track 4C). The `maintain`-clause spelling above is the landed form;
+the guard/`if` forms are aspirational pending that lowering.
 
 ### 5.4 Griswold's Principle of Bounded Expressions
 
-Backtracking choice points created by generators (`|`, `many`, `upto`) are confined to the enclosing
-expression. Upon reaching a statement boundary (`;` or `\n`), all remaining choice points in the
-statement are automatically cut (`#CutChoiceDepth`), ensuring procedural actions never backtrack
-across side-effecting statements.
+Backtracking choice points — created by `|` alternation and the `?` scan operator's `Choice` op —
+are confined to the enclosing expression. The scan query ops (`match`, `many`, `upto`, `any`,
+`find`) are first-result-only: they yield a single result and never resume, so they create no choice
+points of their own. Upon reaching a statement boundary (`;` or `\n`), all remaining choice points
+in the statement are automatically cut (`#CutChoiceDepth`), ensuring procedural actions never
+backtrack across side-effecting statements.
 
 ______________________________________________________________________
 
@@ -399,36 +440,42 @@ Square brackets `[...]` are restricted to lists and subscripting. Delimiters are
 
 ### 6.2 Freeing Brackets from Event Handlers and Plan Guards
 
-SARL's legacy bracket syntax `on Event [guard]` is deprecated. Declaration guards use the `where`
+SARL's legacy bracket syntax `on Event [guard]` is deprecated in favor of `where`, but it still
+parses — the parser accepts both spellings during migration. Declaration guards use the `where`
 keyword, unifying event handlers and plan preconditions:
 
 ```vagent
 // Reactive Event Handler
 on CollisionWarning as w where w.distance < 10.0 {
-  emit EmergencyBrake()
+  emit EmergencyBrake{}
 }
 
-// BDI Plan Precondition
-plan RescuePlan for Rescue(?target) where believes BatteryLevel(?level) & level > 25 {
+// BDI Plan Precondition (guard is a Bool expression; `where believes …` is a
+// checker-admitted but compiler-refused phantom — §5.3)
+plan RescuePlan for Rescue(?target) where power_level > 25 {
   achieve Locate(target) within 30s
 }
 ```
 
 ### 6.3 Deep Event & Record Destructuring
 
-Handlers and plans can destructure event and record payloads directly in their signatures:
+Handlers destructure payloads by binding the whole event with `as` and matching a record pattern in
+the body — the signature form `on E { f: ?v }` parses, but the checker does not yet scope the
+pattern's `?var`s into the guard or body, so the `let`-destructure spelling is the working idiom:
 
 ```vagent
-on CollisionWarning { distance: ?d, obstacle_id: ?obs } where d < 10.0 {
-  log("Imminent collision with obstacle " ++ obs)
-  emit AvoidObstacle(obs)
+on CollisionWarning as w {
+  let CollisionWarning { distance: ?d, obstacle_id: ?obs } := w else { fail }
+  if d < 10.0 then {
+    emit AvoidObstacle{obstacle_id: obs}
+  }
 }
 ```
 
 ### 6.4 Surface Grammar (EBNF)
 
 ```ebnf
-MatchExpr        ::= "match" Expr "with" "{" (MatchArm ("," | "\n")*)* "}"
+MatchExpr        ::= "match" Expr "with" "{" (MatchArm (";" | "\n")*)* "}"
 MatchArm         ::= Pattern ("where" Expr)? "=>" (Expr | Block)
 
 Pattern          ::= LiteralPattern
@@ -499,53 +546,80 @@ agent AgentMind {
 }
 ```
 
-### 7.2 After: 35 Lines of Safe, Idiomatic VAgent Code
+### 7.2 After: One Typed List Replaces 48 Scalar Slots
 
-Under the harmonized language, the entire agent shrinks to clean, structured code:
+Under the harmonized language, the agent's belief base collapses to a typed list plus small
+`Opt`-returning queries. The shipped `mind.vagent` still carries the Before form — this is the
+harmonization *target*, and every construct below type-checks today (`vagent check`):
 
 ```vagent
-// AFTER: apps/common/xanadu/vagent/stdlib/mind.vagent
+// AFTER (target): apps/common/xanadu/vagent/stdlib/mind.vagent
 module std:agent:mind
 
 record Belief {
-  predicate: Str,
-  subject: Str,
-  object: Str,
+  pred: Str,
+  subj: Str,
+  obj: Str,
   weight: Int,
   source: Str
 }
 
+event QueryBelief { id: Int, pred: Str, subj: Str }
+event QueryResult { query_id: Int, belief: Opt<Belief> }
+
 agent AgentMind {
   var beliefs: [Belief] := []
+  var belief_count: Int := 0  // [T] exposes no .len() — count alongside
   var max_beliefs: Int := 8
 
-  def add_belief(pred: Str, subj: Str, obj: Str, weight: Int, source: Str) : Bool {
-    if beliefs.len() >= max_beliefs then return false
-    beliefs := beliefs ++ [Belief {
-      predicate: pred,
-      subject: subj,
-      object: obj,
-      weight: weight,
-      source: source
-    }]
+  def add_belief(p: Str, s: Str, o: Str, w: Int, src: Str) : Bool {
+    if belief_count >= max_beliefs then return false
+    beliefs := beliefs ++ [Belief { pred: p, subj: s, obj: o, weight: w, source: src }]
+    belief_count := belief_count + 1
     return true
   }
 
-  def find_belief(pred: Str, subj: Str) : Opt<Belief> {
+  def find_belief(p: Str, s: Str) : Opt<Belief> {
     for b in beliefs do {
-      if b.predicate == pred and b.subject == subj then return Some(b)
+      // '&' is goal conjunction: comparisons yield the right operand's
+      // type, so Tier-2 'and' cannot consume them here.
+      if b.pred == p & b.subj == s then return b
     }
-    return none
+    return none  // 'b' promotes to Opt<Belief>; there is no Some(v) call form
   }
 
-  on QueryBelief { predicate: ?p, subject: ?s } as q {
-    match find_belief(p, s) with {
-      Some(?b) => emit BeliefFound(query_id: q.id, belief: b),
-      none     => emit BeliefNotFound(query_id: q.id)
-    }
+  on QueryBelief as q {
+    let hit := find_belief(q.pred, q.subj)
+    // Host verbs lower only as flat spine statements — an `emit` nested in
+    // a `match` arm or `if` block stubs silently at lowering — so the reply
+    // rides a single unconditional emit carrying the Opt payload.
+    emit QueryResult{query_id: q.id, belief: hit}
   }
 }
 ```
+
+What changed versus the earlier sketch of this case study (which had four independent compile
+breakers): `on E {…} as q` became `on E as q {…}` — `as` binds the whole event before the body
+block, and record-pattern destructuring (`on E {f: ?p}`) is an alternative to `as`, not combinable
+with it; `beliefs.len()` became `belief_count` — `.len()` is a `Map` method and `[T]` exposes no
+length operation; `== … and …` became `== … & …` — comparisons return the right operand's type, so
+`and` (Tier-2, Bool-only) cannot consume them; and the per-arm `emit`s became one flat-spine `emit`
+— host verbs lower only as top-level spine statements, so an `emit` nested in a `match` arm or `if`
+block stubs silently at lowering (verified: the nested form produces no event at run time). `emit`
+payloads are record literals (`emit E{f: v}`).
+
+This list + `Opt` + event-reply target is exactly the fork analyzed in
+`vagent-stdlib-refactoring-plan.md` §6b: it uses only constructs that lower today
+(`for`/`if`/`&`/`Opt`/`++`/`return`), whereas the clause-bank belief store stays gated on Track 5.2
+dispatch and agent-cell binding — and it is scoped to *read-only* queries. The broader
+belief-storage migration target is rank-based `d.*` stores replacing the slot tables, per
+implementation-plan §6.3 (the `[Belief]` var list shadows, not replaces, the engine's real
+`d.clause` belief banks). Write/mutate paths (`believe`/`revise`/`forget`) remain clause-bank work —
+and §6b documents the latent member-def host-verb stub that any such conversion must first fix or
+route around. One runtime caveat the type-check does not cover: event-field reads (`q.pred`, `q.id`)
+and `Opt`/computed values arrive as cell refs whose emit-payload marshaling is still
+substrate-limited — the same marshal boundary §6b records for member-def host verbs — so the reply's
+field values are the residual to verify when the fork lands.
 
 ______________________________________________________________________
 
@@ -560,6 +634,12 @@ The harmonization requires the following isolated modifications to the engine an
 | **P33** | `apps/common/xanadu/vagent/token.hpp:15–53`, `lexer.cpp:309–325`, `parser.cpp:705, 843–860`                                      | Lexer emits `TokenKind::LogicVariable` for `?ident`, `TokenKind::QuestionDot` for `?.`, and `TokenKind::DoubleQuestion` for `??`. Delete `allowScan_` parser modal state. Fix `?` precedence below `&`. Implement `scan subject with { ... }`. | Removes modal parser state. Guaranteed LALR(1) deterministic grammar with 0 conflicts.                   | Retain parser modal flag hacks and inverted scanning precedence.        |
 | **P34** | `apps/common/xanadu/vagent/parser.cpp:440–580`, `compiler.cpp:1620–1665`                                                         | Enforce 4-tier operator hierarchy. Ban `;` as disjunction. Restrict `;` and `\n` to statement sequencing. Conjunction is `&`, alternation is `\|`. Automatically cut choice points at statement boundaries (`#CutChoiceDepth`).                | Prevents choice point leaks across procedural plan steps.                                                | Catastrophic ambiguity between plan steps and Prolog disjunctions.      |
 | **P35** | `apps/common/xanadu/vagent/parser.cpp:491, 572`, `ast.hpp:38–92`, `r1_ast.hpp/.cpp`, `stdlib/*.vagent`                           | Free `[...]` from declaration headers: replace `on Event [guard]` with `on Event where guard`. Partition `(...)` tuples, `[...]` lists (with `...` spread), `{...}` records. Update stdlib files.                                              | Reduces bracket parsing ambiguity; conforms with ISO/BDI standards.                                      | Retain overloaded brackets in event handlers and pattern destructuring. |
+
+**Status note on `?`**: the `?` sigils — logic variables (`?x`), safe navigation (`?.`),
+null-coalescing (`??`), soft unwrap (`opt?`), and the binary scan operator (`subject ? expr`) — are
+all **retained**; any proposal to remove or simplify them is SUPERSEDED by the owner ruling in
+`vagent-stdlib-refactoring-plan.md` §9.1. P33's `?` items implement these forms; they do not remove
+them.
 
 ______________________________________________________________________
 
@@ -599,5 +679,6 @@ ______________________________________________________________________
 - **Proposal**: Allowing `Opt<T>` to be evaluated directly as a boolean condition.
 - **Reason for Refusal**: Violates static typing and causes type confusion with `Opt<Bool>`, where
   `Some(false)` would ambiguously evaluate as truthy (because present) or falsy (because false).
-  Requiring explicit pattern matching (`if let Some(?x) := opt`), goal-directed unwrap (`opt?`), or
-  explicit methods (`opt.is_some()`) eliminates the ambiguity.
+  Requiring explicit destructuring (`let Some(?x) := opt else { ... }` or
+  `match opt with { Some(?x) => …, none => … }`), goal-directed unwrap (`opt?`), or assertive unwrap
+  (`opt!`) eliminates the ambiguity.

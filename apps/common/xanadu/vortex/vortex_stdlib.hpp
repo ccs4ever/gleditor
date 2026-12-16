@@ -35,10 +35,10 @@
 #include <utility>
 #include <vector>
 
-#include "common/xanadu/vortex/vortex_core.hpp"
-#include "common/xanadu/vortex/stdlib_image_format.hpp"
-#include "common/xanadu/vortex/vortex_vm.hpp"
 #include "common/xanadu/microversion.hpp"
+#include "common/xanadu/vortex/stdlib_image_format.hpp"
+#include "common/xanadu/vortex/vortex_core.hpp"
+#include "common/xanadu/vortex/vortex_vm.hpp"
 #include "common/xanadu/zigzag/presentation_surface.hpp"
 #include "common/xanadu/zigzag/vlog.hpp"
 #include "common/xanadu/zigzag/zzstructure.hpp"
@@ -190,9 +190,14 @@ public:
   }
 
   // -- Module 5: std:collections ----------------------------------------------
-  /// The head of a non-empty list; nullopt is a valid empty list.
+  /// The head of a non-empty list; empty input names `emptyListCell()`.
   std::optional<CellRef> createList(const std::vector<CellValue> &items,
                                     std::optional<DimRef> dim = std::nullopt);
+  /// The element sequence of either rank shape — the compiler's
+  /// container head (-grab→ e0 -step→ e1…) and the stdlib's own
+  /// element-headed chain — normalized to rendered values.
+  [[nodiscard]] std::vector<CellValue>
+  rankElements(CellRef head, std::optional<DimRef> dim = std::nullopt) const;
   [[nodiscard]] std::vector<CellValue>
   listToVector(CellRef head, std::optional<DimRef> dim = std::nullopt) const;
   void pushBack(CellRef head, const CellValue &val,
@@ -414,10 +419,16 @@ public:
 
   // -- Module 13: std:map -----------------------------------------------------
   CellRef createMap();
-  bool mapSet(CellRef mapRoot, const CellValue &key, const CellValue &val);
-  void mapSet(CellRef mapRoot, std::string_view key, const CellValue &val);
-  void mapSet(CellRef mapRoot, const char *key, const CellValue &val) {
-    mapSet(mapRoot, std::string_view(key), val);
+  /// `marks` is the P39 license bitmask (mapSetMarkKey/mapSetMarkValue):
+  /// bit 0 marks the key slot, bit 1 the value slot, and only when that
+  /// slot's stored payload decodes to an ephemeral cell index.
+  bool mapSet(CellRef mapRoot, const CellValue &key, const CellValue &val,
+              std::int64_t marks = 0);
+  void mapSet(CellRef mapRoot, std::string_view key, const CellValue &val,
+              std::int64_t marks = 0);
+  void mapSet(CellRef mapRoot, const char *key, const CellValue &val,
+              std::int64_t marks = 0) {
+    mapSet(mapRoot, std::string_view(key), val, marks);
   }
   [[nodiscard]] std::optional<CellValue> mapGet(CellRef mapRoot,
                                                 const CellValue &key) const;
@@ -444,6 +455,11 @@ public:
   }
 
   // -- Module 14: std:hypertime -----------------------------------------------
+  // Decodes a "@…"/HEAD cell argument to a MicroversionId for the hyper ops.
+  [[nodiscard]] std::optional<xanadu::MicroversionId>
+  resolveMvArg(std::string_view text);
+  [[nodiscard]] std::optional<std::int64_t> hyperCmp(std::string_view a,
+                                                     std::string_view b);
   [[nodiscard]] std::optional<std::string> hyperLca(std::string_view a,
                                                     std::string_view b);
   [[nodiscard]] std::vector<std::string> hyperPath(std::string_view v);
@@ -453,7 +469,8 @@ public:
   hyperJumpAncestor(std::string_view v, std::int64_t steps);
   [[nodiscard]] std::optional<std::string> hyperParent(std::string_view v);
   [[nodiscard]] std::optional<std::string> hyperNext(std::string_view v);
-  [[nodiscard]] std::vector<std::string> hyperChildren(std::string_view v);
+  [[nodiscard]] std::optional<std::vector<std::string>>
+  hyperChildren(std::string_view v);
   [[nodiscard]] std::optional<std::string> hyperBranch(std::string_view v,
                                                        std::int64_t ordinal);
   [[nodiscard]] std::string hyperBranchLetters(std::int64_t ordinal);
@@ -594,9 +611,8 @@ public:
   bool exportModuleToStore(std::string_view modulePath,
                            xanadu::Store &destStore) const;
   [[nodiscard]] std::expected<xanadu::MicroversionId, std::string>
-  exportImageToStore(
-      xanadu::Store &destStore,
-      std::int64_t contentVersion = kStdlibContentVersion) const;
+  exportImageToStore(xanadu::Store &destStore,
+                     std::int64_t contentVersion = kStdlibContentVersion) const;
   bool exportStandardLibraryToStore(xanadu::Store &destStore) const;
   std::optional<CellRef> importModuleFromStore(const xanadu::Store &srcStore);
 
@@ -618,6 +634,32 @@ private:
   [[nodiscard]] std::optional<CellRef> gridCell(CellRef gridRoot, std::size_t r,
                                                 std::size_t c, DimRef dRow,
                                                 DimRef dCol) const;
+
+  // -- std:map AVL balancing (Track 1C) ---------------------------------------
+  /// The dim map nodes record subtree heights on; resolved on demand so folds
+  /// of pre-AVL stores gain "d.height" without a genesis rewrite.
+  [[nodiscard]] DimRef mapHeightDim();
+  /// @p node's recorded +d.height payload, or nullopt when absent/corrupt.
+  [[nodiscard]] std::optional<std::int64_t> mapStoredHeight(CellRef node) const;
+  /// @p node's subtree height, deriving and caching it on first touch so a
+  /// pre-AVL map pays one walk per untouched subtree, not one per lookup.
+  [[nodiscard]] std::int64_t mapNodeHeight(CellRef node);
+  /// Rewrite @p node's +d.height payload in place.
+  void mapSetNodeHeight(CellRef node, std::int64_t height);
+  /// Refresh @p node's +d.height from its children's recorded heights.
+  void mapUpdateHeight(CellRef node);
+  /// @p node's child on d.left (left=true) or d.right (POSward step).
+  [[nodiscard]] std::optional<CellRef> mapChild(CellRef node, bool left) const;
+  /// Left/right rotation of the subtree rooted at @p x. @p parent/@p parentDim
+  /// name the edge @p x hangs from — @p parent == noCell means the map root's
+  /// +d.grab — and the rotated-in child takes it. @p mapRoot is only read for
+  /// that grab reattach. Heights of touched nodes refresh inside; d.step
+  /// needs nothing because AVL preserves in-order.
+  /// @return the subtree's new root.
+  CellRef mapRotateLeft(CellRef mapRoot, CellRef x, CellRef parent,
+                        DimRef parentDim);
+  CellRef mapRotateRight(CellRef mapRoot, CellRef x, CellRef parent,
+                         DimRef parentDim);
 
   CellRef getOrCreateModule(std::string_view modulePath);
   void exportSymbol(CellRef moduleCell, std::string_view symbolName,
@@ -703,6 +745,21 @@ private:
     std::vector<CellRef> outputParams;
   };
   std::unordered_map<CellRef, RoutineBinding> routineBindings_;
+
+  // Routine entries that are `#`-labelled Nops re-enter call() through the
+  // VM host-op bridge when their spawnCursor'd run steps the entry opcode.
+  // The stack names the entries currently mid-run so that re-entry returns
+  // inert instead of recursing; the entry's own step is a marker, the bound
+  // wings carry the call.
+  struct HostOpSuppression {
+    VortexStdLib &owner;
+    CellRef op;
+    HostOpSuppression(VortexStdLib &o, CellRef c) : owner(o), op(c) {
+      owner.suppressedHostOps_.push_back(c);
+    }
+    ~HostOpSuppression() { owner.suppressedHostOps_.pop_back(); }
+  };
+  std::vector<CellRef> suppressedHostOps_;
 
   // std:goal's shared suspension plumbing, minted by buildGoalModule().
   CellRef goalHalt_{noCell};     ///< the produce-side Jump target

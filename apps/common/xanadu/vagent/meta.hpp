@@ -56,6 +56,7 @@ using zigzag::Negward;
 using zigzag::noCell;
 using zigzag::Posward;
 using zigzag::vortex::CellValue;
+using zigzag::vortex::kLastOpcodeKind;
 using zigzag::vortex::OpcodeKind;
 using zigzag::vortex::VortexCore;
 using zigzag::vortex::VortexVM;
@@ -427,6 +428,16 @@ public:
   // behavior instance whose table contributed it, `noCell` for the
   // agent's own. Two mounts of one behavior share a clause cell, so
   // the owner travels with the candidate, not in a clause-keyed map.
+  //
+  // Clauses on the host's own `+d.clause` rank are owner-filtered the
+  // way `dispatchEvent` filters `on` clauses: each clause's `+d.holder`
+  // mark (falling back to the host symbol's first-writer mark, then
+  // legacy broadcast when neither exists) must name the bound agent or
+  // its agent *type* — the directory/`+d.name` walk that lets a spawned
+  // incarnation select its declaration's clauses. Behavior-table
+  // candidates skip the filter: the instance walk is already scoped to
+  // the bound agent's own mounts, and the clause's `+d.holder` names
+  // the behavior's declarer, not the mounting agent.
   [[nodiscard]] std::expected<std::optional<std::pair<CellRef, CellRef>>,
                               std::string>
   selectClause(CellRef host, const std::unordered_set<CellRef> &tried = {},
@@ -507,6 +518,17 @@ public:
   /// position versus a plain scalar at the durable-store boundary —
   /// `CellValue` alone cannot say which side the bits sit on.
   [[nodiscard]] std::optional<std::string> resultTypeOf(CellRef head) const;
+
+  /// Whether the head's declared result type carries cell refs — the
+  /// Int64-position vs Int64-literal disambiguation `member:call`'s
+  /// `refTypedResult` and the staged driver's product transport share.
+  /// Plain scalars (`Int`/`Float`/`Str`/`Bool`/`()`/`Duration`/`Time`)
+  /// and untyped results (`<any>`/absent descriptor) never mint a
+  /// referent cell, so their Int64 is always a literal. `Opt<X>`
+  /// inherits X's answer — the wrapper adds no referent of its own;
+  /// whether a `none` payload rides position 0 or the `noneCell`
+  /// sentinel is the producer's encoding, not this classification's.
+  [[nodiscard]] bool resultIsRefTyped(CellRef head) const;
 
   // -- Mutation surface (§6.1's phase-4 half) ------------------------------
 
@@ -669,9 +691,55 @@ public:
   bool setValues(CellRef cell, CellRef val);
   bool setVar(CellRef owner, std::string_view key, CellRef val);
 
+  /// Generic dim-structure I/O — the verbs a `.vagent` pass needs to
+  /// author/read cell graphs the dedicated grab/step/values accessors do
+  /// not name (the R1 AST schema's `+d.name` text, its `+d.vars` records,
+  /// and rank appends). `dim` is a dimension name resolved through
+  /// dimNamed (`"d.name"`, `"d.grab"`, `"d.vars"`, …); an unknown name
+  /// refuses. `linksOf` walks the dim's rank ring and excludes @p cell
+  /// itself — the vars-record enumeration shape.
+  [[nodiscard]] std::optional<CellRef> linkOf(CellRef cell,
+                                              std::string_view dim) const;
+  [[nodiscard]] std::vector<CellRef> linksOf(CellRef cell,
+                                             std::string_view dim) const;
+  /// `linkOr` is `linkOf`'s guard-free sibling for spine-bodied defs:
+  /// member:call'd def guards evaluate through scalar `runFragment`s
+  /// that cannot carry an `Opt<Cell>` payload, so `link_of`'s optional
+  /// result deadlocks any `if`/`??`/`!` that consumes it there. This
+  /// returns the Posward target or @p fallback — a plain `Cell` the
+  /// spine can branch on via `zz.text_of`/equality without unwrapping.
+  [[nodiscard]] CellRef linkOr(CellRef cell, std::string_view dim,
+                             CellRef fallback) const;
+  bool setLink(CellRef cell, std::string_view dim, CellRef val);
+  bool appendLink(CellRef cell, std::string_view dim, CellRef val);
+
+  /// Opcode-graph authoring — the primitives an in-language emitter
+  /// needs that plain dim links can't express: `mintOp*` registers a
+  /// fresh opcode cell in this VM's opcodeMap_ (the only channel that
+  /// names kinds above the content-decodable ceiling, e.g. the scan
+  /// ops), and `bindOp*` wire operands through the core's OpHandle slot
+  /// protocol (`+d.grab`/`+d.step` rank of relocation-marked slots).
+  /// `bindOp*` refuse cells the arena doesn't contain; spin links stay
+  /// ordinary `setLink(…, "d.spin", …)` edges.
+  [[nodiscard]] std::optional<CellRef> mintOpKind(std::int64_t kind,
+                                                  std::string_view label = {});
+  [[nodiscard]] std::optional<CellRef> mintOpNamed(std::string_view name,
+                                                   std::string_view label = {});
+  bool bindOpInput(CellRef op, CellRef operand);
+  bool bindOpOutput(CellRef op, CellRef target);
+
   /// Append @p head on the agent's `d.code` rank; refuses a second
   ///  head carrying an existing `d.name` label.
   [[nodiscard]] MetaMutation registerHead(CellRef head) const;
+
+  /// Stamp a dynamically minted clause's `+d.holder` owner to the bound
+  /// agent — the same scalar-int64 channel Lowerer::mintClause writes, so
+  /// dispatchEvent's per-clause owner filter isolates learned/grafted
+  /// clauses to their learner exactly like declared `on` clauses. Public
+  /// so genesis replay — which re-mints learn_plan/learn_handler clauses
+  /// directly rather than through those verbs — stamps the same owner.
+  /// A no-op when no agent cell is bound (pure-meta contexts).
+  void stampClauseOwner(CellRef clause) const;
 
 private:
   /// A descriptor's declared signature: ordered `(name, type)` pairs
@@ -803,6 +871,13 @@ private:
     return name.starts_with("patch:");
   }
 
+  /// The bound agent's *type* cell — records.hpp's `agentTypeCellOf`
+  /// directory walk over `binds_.agentCell`, so a spawned incarnation
+  /// matches the declaring agent its clauses' `+d.holder` marks name.
+  /// Nullopt when no agent is bound, `d.dirs`/`d.agents` are unfiled,
+  /// or the member sits on no directory — the exact `agentCell` match
+  /// then stands alone.
+  [[nodiscard]] std::optional<CellRef> agentTypeCell() const;
   /// A descriptor's `+d.vars` record whose content is @p key verbatim.
   [[nodiscard]] std::optional<CellRef>
   descriptorField(CellRef descriptor, std::string_view key) const;

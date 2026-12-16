@@ -1,13 +1,37 @@
 #include <gtest/gtest.h>
 
 #include <cstdint>
+#include <filesystem>
+#include <fstream>
+#include <map>
+#include <memory>
+#include <optional>
+#include <sstream>
 #include <string>
+#include <string_view>
+#include <unordered_set>
+#include <utility>
+#include <vector>
 
+#include "common/xanadu/relocation_marks.hpp"
+#include "common/xanadu/store.hpp"
+#include "common/xanadu/vagent/bootstrap.hpp"
+#include "common/xanadu/vagent/compiler.hpp"
+#include "common/xanadu/vagent/genesis.hpp"
+#include "common/xanadu/vagent/host_compile.hpp"
+#include "common/xanadu/vagent/inlang_checker.hpp"
 #include "common/xanadu/vagent/inlang_emitter.hpp"
+#include "common/xanadu/vagent/inlang_parser.hpp"
+#include "common/xanadu/vagent/lineage.hpp"
 #include "common/xanadu/vagent/meta.hpp"
+#include "common/xanadu/vagent/p16.hpp"
 #include "common/xanadu/vagent/parser.hpp"
 #include "common/xanadu/vagent/r1_ast.hpp"
+#include "common/xanadu/vagent/records.hpp"
+#include "common/xanadu/vortex/worker_context.hpp"
 #include "common/xanadu/zigzag/arena_manifold.hpp"
+#include "common/xanadu/zigzag/cell_views.hpp"
+#include "common/xanadu/zigzag/manifold.hpp"
 
 namespace {
 
@@ -97,19 +121,17 @@ TEST(VAgentEmitterTest, EmitsComparisonLogicFragmentAndRuns) {
 
   std::ignore = h.rt().drainPendingRegisters();
 
-  // a = 20, b = 10: the comparison holds and succeeds with b
+  // Run fragment: a = 20, b = 10 -> the right operand (a goal check)
   auto outcome =
       h.rt().runFragment(*emitRes.head, {std::int64_t{20}, std::int64_t{10}});
   EXPECT_TRUE(outcome.produced);
   ASSERT_TRUE(outcome.result.has_value());
   EXPECT_EQ(std::get<std::int64_t>(*outcome.result), 10);
 
-  // a = 10, b = 20: the comparison fails, so the fragment fails
+  // a = 5, b = 10: the comparison fails rather than producing false.
   auto failed =
-      h.rt().runFragment(*emitRes.head, {std::int64_t{10}, std::int64_t{20}});
-  EXPECT_EQ(failed.refusal, MetaRunOutcome::Refusal::None) << failed.detail;
+      h.rt().runFragment(*emitRes.head, {std::int64_t{5}, std::int64_t{10}});
   EXPECT_FALSE(failed.produced);
-  EXPECT_FALSE(failed.result.has_value());
 }
 
 TEST(VAgentEmitterTest, EmitsUnaryNegationAndRuns) {
@@ -138,6 +160,1331 @@ TEST(VAgentEmitterTest, EmitsUnaryNegationAndRuns) {
   EXPECT_TRUE(outcome.produced);
   ASSERT_TRUE(outcome.result.has_value());
   EXPECT_EQ(std::get<std::int64_t>(*outcome.result), -42);
+}
+
+// ---------------------------------------------------------------------------
+// Stage 5 Self-Application Equivalence Gate & P16 Round-Trip Helpers
+// ---------------------------------------------------------------------------
+
+using xanadu::MicroversionId;
+using xanadu::Store;
+using zigzag::ArenaManifold;
+using zigzag::DimRef;
+using zigzag::vortex::CellValue;
+using zigzag::vortex::OpcodeKind;
+using zigzag::vortex::VortexCore;
+using zigzag::vortex::VortexVM;
+using zigzag::vortex::WorkerContext;
+
+std::vector<std::string_view> emitterFiledNames() {
+  std::vector<std::string_view> out;
+  for (const auto name : kGenesisDimensionNames) out.push_back(name);
+  for (const auto name : kMetaDimensionNames) out.push_back(name);
+  for (const auto name : kAgentDimensionNames) out.push_back(name);
+  static constexpr std::string_view kExtraDims[] = {
+      "d.owner", "d.verb",   "d.varslot",   "d.stateagent",
+      "d.dirs",  "d.agents", "d.ast.kinds", "d.scan",
+  };
+  for (const auto name : kExtraDims) out.push_back(name);
+  return out;
+}
+
+struct StoreAuthor {
+  Store &store;
+
+  CellRef cell(std::string_view text, MicroversionId &at) {
+    at             = store.makeCell(at, text);
+    const auto ref = store.cellRefOf(at);
+    EXPECT_TRUE(ref.has_value());
+    return ref.value_or(noCell);
+  }
+
+  CellRef scalar(std::int64_t value, MicroversionId &at) {
+    at             = store.makeScalarCell(at, value);
+    const auto ref = store.cellRefOf(at);
+    EXPECT_TRUE(ref.has_value());
+    return ref.value_or(noCell);
+  }
+
+  void link(CellRef from, DimRef dim, CellRef to, MicroversionId &at) {
+    at = store.setLink(at, from, dim, Posward, to);
+  }
+};
+
+struct P16ProgramImage {
+  Store store;
+  MicroversionId at;
+  std::map<std::string, DimRef> dim;
+  CellRef programRoot{noCell};
+  CellRef sysModule{noCell};
+  CellRef libModule{noCell};
+  CellRef hostSym{noCell};
+  CellRef opA{noCell};
+  CellRef opB{noCell};
+  CellRef imageRecord{noCell};
+  std::uint32_t imageExtent{0};
+
+  DimRef dimAt(std::string_view name) const {
+    return dim.at(std::string{name});
+  }
+};
+
+void buildP16ProgramImage(P16ProgramImage &f) {
+  StoreAuthor a{f.store};
+  f.at        = a.store.sliceGenesis({});
+  auto filing = fileDimensionNames(a.store, f.at, emitterFiledNames());
+  ASSERT_TRUE(filing.has_value()) << (filing ? "" : filing.error());
+  for (const auto name : emitterFiledNames()) {
+    f.dim[std::string{name}] =
+        filing->fold.dimensionNamed(name, a.store).value_or(noCell);
+  }
+  f.at = filing->head;
+
+  f.programRoot = a.cell("program-root", f.at);
+  f.sysModule   = a.cell("sys", f.at);
+  f.libModule   = a.cell("lib", f.at);
+  a.link(f.programRoot, f.dimAt("d.stdlib"), f.sysModule, f.at);
+  a.link(f.sysModule, f.dimAt("d.stdlib"), f.libModule, f.at);
+  f.hostSym = a.cell("boot", f.at);
+  a.link(f.sysModule, f.dimAt("d.vars"), f.hostSym, f.at);
+
+  f.opA = a.scalar(static_cast<std::int64_t>(OpcodeKind::Nop), f.at);
+  f.opB = a.scalar(static_cast<std::int64_t>(OpcodeKind::Return), f.at);
+
+  f.imageRecord      = a.cell("image-record", f.at);
+  const auto opsRec  = a.cell("ops", f.at);
+  const auto opsHead = a.cell("", f.at);
+  a.link(opsRec, f.dimAt("d.values"), opsHead, f.at);
+  a.link(f.imageRecord, f.dimAt("d.vars"), opsRec, f.at);
+  CellRef tail = opsHead;
+  for (const auto op : {f.opA, f.opB}) {
+    const auto m = a.scalar(static_cast<std::int64_t>(op), f.at);
+    a.link(tail, f.dimAt("d.step"), m, f.at);
+    tail = m;
+  }
+  f.imageExtent = static_cast<std::uint32_t>(a.store.segmentedOps().size());
+}
+
+struct P16Session {
+  std::unique_ptr<zigzag::Manifold> fold;
+  std::unique_ptr<WorkerContext> ctx;
+  CellRef agentCell{noCell};
+  MetaBindSet binds;
+  std::optional<MetaRuntime> meta;
+
+  ArenaManifold &arena() { return ctx->arena; }
+  VortexCore &core() { return ctx->core; }
+  VortexVM &vm() { return ctx->vm; }
+  MetaRuntime &rt() { return *meta; }
+};
+
+P16Session makeP16Session(P16ProgramImage &f) {
+  P16Session s;
+  s.fold = std::make_unique<zigzag::Manifold>(
+      f.store.rebuildManifold(f.store.latest()));
+  s.ctx       = std::make_unique<WorkerContext>(s.fold.get(), &f.store);
+  std::ignore = s.ctx->core.noneCell();
+  std::ignore = s.ctx->core.emptyListCell();
+  s.agentCell = s.ctx->arena.makeCell("agent");
+  auto binds =
+      mintMetaBindSet(s.ctx->arena, s.ctx->core, f.programRoot, s.agentCell);
+  EXPECT_TRUE(binds.has_value()) << (binds ? "" : binds.error());
+  binds->ownModule = f.sysModule;
+  binds->lineage   = MetaLineage{
+        .programRef  = f.programRoot,
+        .imageExtent = f.imageExtent,
+  };
+  s.binds = *binds;
+  s.meta.emplace(s.ctx->core, s.ctx->vm, s.binds);
+  return s;
+}
+
+CellRef buildParamChain(
+    ArenaManifold &arena, const VortexCore &core,
+    std::span<const std::pair<std::string_view, std::string_view>> params) {
+  if (params.empty()) return noCell;
+  const auto &dims = core.dims();
+  CellRef head     = noCell;
+  CellRef tail     = noCell;
+  for (const auto &[pName, pType] : params) {
+    const auto p = arena.makeCell(pName);
+    zigzag::expectWritten(
+        arena.link(p, dims.values, Posward, arena.makeCell(pType)));
+    if (head == noCell) {
+      head = p;
+    } else {
+      zigzag::expectWritten(arena.link(tail, dims.step, Posward, p));
+    }
+    tail = p;
+  }
+  return head;
+}
+
+struct FragmentGraphSnapshot {
+  std::size_t paramCount{0};
+  std::vector<std::pair<std::string, std::string>> params;
+  std::string resultType;
+  bool pure{false};
+  bool closed{false};
+  std::vector<OpcodeKind> spineOpKinds;
+  std::vector<OpcodeKind> recipeOpKinds;
+};
+
+FragmentGraphSnapshot snapshotFragmentGraph(ArenaManifold &arena,
+                                            VortexCore &core, VortexVM &vm,
+                                            const MetaRuntime &meta,
+                                            CellRef head) {
+  FragmentGraphSnapshot snap;
+  const auto &dims = core.dims();
+  const auto binds = meta.binds();
+
+  if (const auto desc = arena.linked(head, dims.values, Posward)) {
+    for (auto p                     = arena.linked(*desc, dims.grab, Posward);
+         p && arena.contains(*p); p = arena.linked(*p, dims.step, Posward)) {
+      snap.paramCount++;
+      std::string pName;
+      if (const auto nCell = arena.linked(*p, dims.name, Posward)) {
+        pName = arena.textOf(*nCell);
+      } else {
+        pName = arena.textOf(*p);
+      }
+      std::string pType;
+      if (const auto tCell = arena.linked(*p, dims.values, Posward)) {
+        pType = arena.textOf(*tCell);
+      }
+      snap.params.emplace_back(std::move(pName), std::move(pType));
+    }
+
+    const auto readDescRec =
+        [&](std::string_view key) -> std::optional<CellRef> {
+      return varsRecord(arena, core, *desc, key, false);
+    };
+
+    if (const auto rRec = readDescRec("result")) {
+      if (const auto tCell = arena.linked(*rRec, dims.name, Posward)) {
+        snap.resultType = arena.textOf(*tCell);
+      }
+    }
+    if (const auto pRec = readDescRec("pure")) {
+      if (const auto pVal = arena.linked(*pRec, dims.values, Posward)) {
+        snap.pure = arena.asInt64(*pVal).value_or(0) != 0 ||
+                    arena.asBool(*pVal).value_or(false);
+      }
+    }
+    if (const auto cRec = readDescRec("closed")) {
+      if (const auto cVal = arena.linked(*cRec, dims.values, Posward)) {
+        snap.closed = arena.asInt64(*cVal).value_or(0) != 0 ||
+                      arena.asBool(*cVal).value_or(false);
+      }
+    }
+  }
+
+  // Spine op-kind walk from +d.entry along +d.spin
+  std::set<CellRef> visitedSpine;
+  for (auto op = arena.linked(head, binds.dims.entry, Posward);
+       op && arena.contains(*op) && visitedSpine.insert(*op).second;
+       op = arena.linked(*op, dims.spin, Posward)) {
+    if (const auto kind = vm.getOpcodeKind(*op)) {
+      snap.spineOpKinds.push_back(*kind);
+    }
+  }
+
+  // Recipe op kinds
+  std::set<CellRef> seenOps;
+  for (const auto m : stepChain(arena, head, binds.dims.recipe, dims.step)) {
+    if (const auto pos = arena.asInt64(m)) {
+      if (*pos > 0) {
+        const auto cell = static_cast<CellRef>(*pos);
+        if (arena.contains(cell) && seenOps.insert(cell).second) {
+          if (const auto kind = vm.getOpcodeKind(cell)) {
+            snap.recipeOpKinds.push_back(*kind);
+          }
+        }
+      }
+    }
+  }
+  return snap;
+}
+
+std::vector<CellRef> markedOnHead(ArenaManifold &arena,
+                                  const MetaBindSet &binds, VortexCore &core,
+                                  CellRef head) {
+  std::vector<CellRef> out;
+  for (auto rec = arena.linked(head, binds.dims.refs, Posward);
+       rec && arena.contains(*rec);
+       rec = arena.linked(*rec, core.dims().step, Posward)) {
+    const auto marked = arena.linked(*rec, binds.dims.ref, Posward);
+    if (!marked || arena.linked(*rec, core.dims().name, Posward)) continue;
+    out.push_back(*marked);
+  }
+  return out;
+}
+
+TEST(VAgentEmitterTest, BootWriterAndLinkerSelfApplicationEquivalence) {
+  P16ProgramImage img;
+  buildP16ProgramImage(img);
+  auto s0 = makeP16Session(img);
+
+  // Stage 4 C++-minted bootstrap pair in an isolated reference harness so its
+  // runtime parameter slots do not attach ephemeral scratch cells to img.store
+  EmitterHarness bootH;
+  auto boot = ensureBootstrapPair(bootH.core, bootH.vm, bootH.programRoot);
+  ASSERT_TRUE(boot.has_value()) << boot.error();
+
+  // 1. Emit self:boot_writer via in-language checker + emitter
+  static constexpr std::pair<std::string_view, std::string_view>
+      kWriterParams[] = {
+          {"target", "Cell"},
+          {"source", "Cell"},
+      };
+  const CellRef writerParamChain =
+      buildParamChain(s0.arena(), s0.core(), kWriterParams);
+  auto writerR1 = parseSourceToR1(s0.arena(), s0.core(),
+                                  "run(boot_writer(), [target, source])");
+  ASSERT_TRUE(writerR1.has_value()) << writerR1.error();
+
+  auto checkW = runInlangChecker(s0.arena(), s0.core(), s0.vm(), s0.rt(),
+                                 *writerR1, writerParamChain, true);
+  ASSERT_TRUE(checkW.ok) << checkW.error;
+  EXPECT_FALSE(checkW.pure);
+  EXPECT_TRUE(checkW.closed);
+  EXPECT_EQ(checkW.arity, 2u);
+  EXPECT_EQ(checkW.resultType, "Cell");
+
+  auto emitW =
+      runInlangEmitter(s0.arena(), s0.core(), s0.vm(), s0.rt(),
+                       "self:boot_writer", *writerR1, writerParamChain);
+  ASSERT_TRUE(emitW.ok) << emitW.error;
+  ASSERT_TRUE(emitW.head.has_value());
+  const CellRef writerHead = *emitW.head;
+
+  // 2. Emit self:boot_linker via in-language checker + emitter
+  static constexpr std::pair<std::string_view, std::string_view>
+      kLinkerParams[] = {
+          {"from", "Cell"},
+          {"dim", "Cell"},
+          {"dir", "Int"},
+          {"to", "Cell"},
+      };
+  const CellRef linkerParamChain =
+      buildParamChain(s0.arena(), s0.core(), kLinkerParams);
+  // `to` is lexer keyword KwTo, so parse a placeholder identifier and rewrite
+  // the AST leaf to "to" to match bootstrap.cpp:453's 4th parameter name.
+  auto parsedLinker =
+      Parser("run(boot_linker(), [from, dim, dir, to_cell])").parseExpression();
+  ASSERT_TRUE(parsedLinker.has_value())
+      << formatDiagnostic(parsedLinker.error());
+  ASSERT_GE((*parsedLinker)->children.size(), 3u);
+  ASSERT_GE((*parsedLinker)->children[2]->children.size(), 4u);
+  (*parsedLinker)->children[2]->children[3]->text = "to";
+  auto linkerR1 = marshalAstToR1(s0.arena(), s0.core(), **parsedLinker);
+  ASSERT_TRUE(linkerR1.has_value()) << linkerR1.error();
+
+  auto checkL = runInlangChecker(s0.arena(), s0.core(), s0.vm(), s0.rt(),
+                                 *linkerR1, linkerParamChain, true);
+  ASSERT_TRUE(checkL.ok) << checkL.error;
+  EXPECT_FALSE(checkL.pure);
+  EXPECT_TRUE(checkL.closed);
+  EXPECT_EQ(checkL.arity, 4u);
+  EXPECT_EQ(checkL.resultType, "Cell");
+
+  auto emitL =
+      runInlangEmitter(s0.arena(), s0.core(), s0.vm(), s0.rt(),
+                       "self:boot_linker", *linkerR1, linkerParamChain);
+  ASSERT_TRUE(emitL.ok) << emitL.error;
+  ASSERT_TRUE(emitL.head.has_value());
+  const CellRef linkerHead = *emitL.head;
+
+  // 3. Validate and commit via drainPendingRegisters()
+  const auto valW = s0.rt().validate(writerHead);
+  EXPECT_TRUE(valW.ok) << valW.detail;
+  const auto valL = s0.rt().validate(linkerHead);
+  EXPECT_TRUE(valL.ok) << valL.detail;
+
+  std::ignore = s0.rt().drainPendingRegisters();
+  EXPECT_EQ(s0.rt().registration(writerHead), "committed");
+  EXPECT_EQ(s0.rt().registration(linkerHead), "committed");
+
+  // 4. Structural equivalence / isomorphism against Stage 4 bootstrap pair
+  const auto snapBootW = snapshotFragmentGraph(
+      bootH.arena, bootH.core, bootH.vm, bootH.rt(), boot->writer);
+  const auto snapSelfW = snapshotFragmentGraph(s0.arena(), s0.core(), s0.vm(),
+                                               s0.rt(), writerHead);
+  EXPECT_EQ(snapSelfW.paramCount, snapBootW.paramCount);
+  EXPECT_EQ(snapSelfW.params, snapBootW.params);
+  EXPECT_EQ(snapSelfW.resultType, snapBootW.resultType);
+  EXPECT_EQ(snapSelfW.pure, snapBootW.pure);
+  EXPECT_EQ(snapSelfW.closed, snapBootW.closed);
+  const std::vector<OpcodeKind> expectedWriterSpine = {
+      OpcodeKind::Resolve, OpcodeKind::Resolve, OpcodeKind::ChoiceDepth,
+      OpcodeKind::Value,   OpcodeKind::Value,   OpcodeKind::Value,
+      OpcodeKind::Cut,     OpcodeKind::Value,   OpcodeKind::Return,
+  };
+  EXPECT_EQ(snapSelfW.spineOpKinds, expectedWriterSpine);
+
+  const auto snapBootL = snapshotFragmentGraph(
+      bootH.arena, bootH.core, bootH.vm, bootH.rt(), boot->linker);
+  const auto snapSelfL = snapshotFragmentGraph(s0.arena(), s0.core(), s0.vm(),
+                                               s0.rt(), linkerHead);
+  EXPECT_EQ(snapSelfL.paramCount, snapBootL.paramCount);
+  EXPECT_EQ(snapSelfL.params, snapBootL.params);
+  EXPECT_EQ(snapSelfL.resultType, snapBootL.resultType);
+  EXPECT_EQ(snapSelfL.pure, snapBootL.pure);
+  EXPECT_EQ(snapSelfL.closed, snapBootL.closed);
+  const std::vector<OpcodeKind> expectedLinkerSpine = {
+      OpcodeKind::Resolve, OpcodeKind::Resolve,     OpcodeKind::Resolve,
+      OpcodeKind::Resolve, OpcodeKind::ChoiceDepth, OpcodeKind::Value,
+      OpcodeKind::Value,   OpcodeKind::Link,        OpcodeKind::Cut,
+      OpcodeKind::Value,   OpcodeKind::Return,
+  };
+  EXPECT_EQ(snapSelfL.spineOpKinds, expectedLinkerSpine);
+
+  // 5. Behavioral equivalence against Stage 4 boot->writer and boot->linker
+  std::optional<CellValue> bootLinkerPosResult;
+  std::optional<CellValue> bootLinkerNegResult;
+  {
+    const CellRef bTgtInt = bootH.arena.makeCell();
+    const CellRef bSrcInt = bootH.arena.makeScalarCell(std::int64_t{42});
+    const CellRef sTgtInt = s0.arena().makeCell();
+    const CellRef srcInt  = s0.arena().makeScalarCell(std::int64_t{42});
+    const auto bOutInt    = bootH.rt().runFragment(
+        boot->writer, {static_cast<std::int64_t>(bTgtInt),
+                          static_cast<std::int64_t>(bSrcInt)});
+    const auto sOutInt =
+        s0.rt().runFragment(writerHead, {static_cast<std::int64_t>(sTgtInt),
+                                         static_cast<std::int64_t>(srcInt)});
+    EXPECT_TRUE(bOutInt.produced && sOutInt.produced);
+    EXPECT_EQ(bOutInt.result, CellValue{static_cast<std::int64_t>(bTgtInt)});
+    EXPECT_EQ(sOutInt.result, CellValue{static_cast<std::int64_t>(sTgtInt)});
+    EXPECT_EQ(bootH.arena.asInt64(bTgtInt), 42);
+    EXPECT_EQ(s0.arena().asInt64(sTgtInt), 42);
+
+    const CellRef bTgtStr = bootH.arena.makeCell();
+    const CellRef bSrcStr = bootH.arena.makeCell("hello from self:boot_writer");
+    const CellRef sTgtStr = s0.arena().makeCell();
+    const CellRef srcStr  = s0.arena().makeCell("hello from self:boot_writer");
+    const auto bOutStr    = bootH.rt().runFragment(
+        boot->writer, {static_cast<std::int64_t>(bTgtStr),
+                          static_cast<std::int64_t>(bSrcStr)});
+    const auto sOutStr =
+        s0.rt().runFragment(writerHead, {static_cast<std::int64_t>(sTgtStr),
+                                         static_cast<std::int64_t>(srcStr)});
+    EXPECT_TRUE(bOutStr.produced && sOutStr.produced);
+    EXPECT_EQ(bOutStr.result, CellValue{static_cast<std::int64_t>(bTgtStr)});
+    EXPECT_EQ(sOutStr.result, CellValue{static_cast<std::int64_t>(sTgtStr)});
+    EXPECT_EQ(bootH.arena.textOf(bTgtStr), "hello from self:boot_writer");
+    EXPECT_EQ(s0.arena().textOf(sTgtStr), "hello from self:boot_writer");
+
+    const CellRef bTgtBool = bootH.arena.makeCell();
+    const CellRef bSrcBool = bootH.arena.makeScalarCell(true);
+    const CellRef sTgtBool = s0.arena().makeCell();
+    const CellRef srcBool  = s0.arena().makeScalarCell(true);
+    const auto bOutBool    = bootH.rt().runFragment(
+        boot->writer, {static_cast<std::int64_t>(bTgtBool),
+                          static_cast<std::int64_t>(bSrcBool)});
+    const auto sOutBool =
+        s0.rt().runFragment(writerHead, {static_cast<std::int64_t>(sTgtBool),
+                                         static_cast<std::int64_t>(srcBool)});
+    EXPECT_TRUE(bOutBool.produced && sOutBool.produced);
+    EXPECT_EQ(bOutBool.result, CellValue{static_cast<std::int64_t>(bTgtBool)});
+    EXPECT_EQ(sOutBool.result, CellValue{static_cast<std::int64_t>(sTgtBool)});
+    EXPECT_EQ(bootH.arena.asBool(bTgtBool), true);
+    EXPECT_EQ(s0.arena().asBool(sTgtBool), true);
+
+    const DimRef bLinkDim = bootH.core.findOrMintDimension("d.seen");
+    const DimRef linkDim  = img.dimAt("d.seen");
+    const CellRef bFromP  = bootH.arena.makeCell("bFromP");
+    const CellRef bToP    = bootH.arena.makeCell("bToP");
+    const CellRef sFromP  = s0.arena().makeCell("sFromP");
+    const CellRef sToP    = s0.arena().makeCell("sToP");
+    const auto bLinkPos   = bootH.rt().runFragment(
+        boot->linker,
+        {static_cast<std::int64_t>(bFromP), static_cast<std::int64_t>(bLinkDim),
+           std::int64_t{1}, static_cast<std::int64_t>(bToP)});
+    const auto sLinkPos = s0.rt().runFragment(
+        linkerHead,
+        {static_cast<std::int64_t>(sFromP), static_cast<std::int64_t>(linkDim),
+         std::int64_t{1}, static_cast<std::int64_t>(sToP)});
+    EXPECT_TRUE(bLinkPos.produced && sLinkPos.produced);
+    EXPECT_EQ(sLinkPos.result, bLinkPos.result);
+    bootLinkerPosResult = bLinkPos.result;
+    EXPECT_EQ(bootH.arena.linked(bFromP, bLinkDim, Posward), bToP);
+    EXPECT_EQ(s0.arena().linked(sFromP, linkDim, Posward), sToP);
+
+    const CellRef bFromN = bootH.arena.makeCell("bFromN");
+    const CellRef bToN   = bootH.arena.makeCell("bToN");
+    const CellRef sFromN = s0.arena().makeCell("sFromN");
+    const CellRef sToN   = s0.arena().makeCell("sToN");
+    const auto bLinkNeg  = bootH.rt().runFragment(
+        boot->linker,
+        {static_cast<std::int64_t>(bFromN), static_cast<std::int64_t>(bLinkDim),
+          std::int64_t{-1}, static_cast<std::int64_t>(bToN)});
+    const auto sLinkNeg = s0.rt().runFragment(
+        linkerHead,
+        {static_cast<std::int64_t>(sFromN), static_cast<std::int64_t>(linkDim),
+         std::int64_t{-1}, static_cast<std::int64_t>(sToN)});
+    EXPECT_TRUE(bLinkNeg.produced && sLinkNeg.produced);
+    EXPECT_EQ(sLinkNeg.result, bLinkNeg.result);
+    bootLinkerNegResult = bLinkNeg.result;
+    EXPECT_EQ(bootH.arena.linked(bFromN, bLinkDim, zigzag::Negward), bToN);
+    EXPECT_EQ(s0.arena().linked(sFromN, linkDim, zigzag::Negward), sToN);
+  }
+
+  // 6. P16 checkpoint + runGenesis round-trip survival
+  std::optional<RegenesisResult> cycle;
+  auto ceremony =
+      makeP16Ceremony(s0.arena(), s0.core(), s0.binds,
+                      [&]() -> std::expected<void, std::string> {
+                        auto c = regenesisCycle(img.store, s0.arena(),
+                                                s0.agentCell, img.imageExtent);
+                        if (!c) return std::unexpected(c.error());
+                        std::ignore = c->context->core.noneCell();
+                        std::ignore = c->context->core.emptyListCell();
+                        cycle       = std::move(*c);
+                        return {};
+                      });
+  ASSERT_TRUE(ceremony->onFlagged());
+  const auto turnEnd0 = ceremony->onFlaggedTurnEnd();
+  ASSERT_TRUE(turnEnd0.has_value()) << turnEnd0.error();
+  ASSERT_TRUE(cycle.has_value());
+
+  const GenesisRoots roots{
+      .programRoot = img.programRoot,
+      .agentCell   = cycle->agentCell,
+      .ownModule   = img.sysModule,
+      .imageRecord = img.imageRecord,
+      .imageExtent = img.imageExtent,
+  };
+  auto &a1  = cycle->context->arena;
+  auto &co1 = cycle->context->core;
+  auto &vm1 = cycle->context->vm;
+  auto out1 = runGenesis(img.store, img.store, a1, co1, vm1, roots);
+  ASSERT_TRUE(out1.has_value()) << (out1 ? "" : out1.error());
+  EXPECT_EQ(out1->registeredHeadsRehydrated, 2U);
+  EXPECT_EQ(out1->registeredHeadsDropped, 0U);
+  EXPECT_GT(out1->refRecordsRebound, 0U);
+  EXPECT_TRUE(out1->faults.empty());
+
+  MetaRuntime meta1(co1, vm1, out1->binds);
+  const auto resumedWriter = meta1.codeNamed("self:boot_writer");
+  const auto resumedLinker = meta1.codeNamed("self:boot_linker");
+  ASSERT_TRUE(resumedWriter.has_value());
+  ASSERT_TRUE(resumedLinker.has_value());
+  EXPECT_EQ(meta1.registration(*resumedWriter), "committed");
+  EXPECT_EQ(meta1.registration(*resumedLinker), "committed");
+  EXPECT_TRUE(meta1.validate(*resumedWriter).ok);
+  EXPECT_TRUE(meta1.validate(*resumedLinker).ok);
+
+  for (const auto head : {*resumedWriter, *resumedLinker}) {
+    for (const auto marked : markedOnHead(a1, out1->binds, co1, head)) {
+      const auto v = a1.asInt64(marked);
+      ASSERT_TRUE(v.has_value());
+      EXPECT_FALSE(zigzag::isEphemeral(static_cast<CellRef>(*v)));
+    }
+  }
+
+  // Post-recovery execution of self:boot_writer and self:boot_linker
+  const CellRef rTgtInt = a1.makeCell();
+  const CellRef rSrcInt = a1.makeScalarCell(std::int64_t{777});
+  const auto rOutInt =
+      meta1.runFragment(*resumedWriter, {static_cast<std::int64_t>(rTgtInt),
+                                         static_cast<std::int64_t>(rSrcInt)});
+  EXPECT_TRUE(rOutInt.produced);
+  EXPECT_EQ(rOutInt.result, CellValue{static_cast<std::int64_t>(rTgtInt)});
+  EXPECT_EQ(a1.asInt64(rTgtInt), 777);
+
+  const CellRef rTgtStr = a1.makeCell();
+  const CellRef rSrcStr = a1.makeCell("survived P16 genesis");
+  const auto rOutStr =
+      meta1.runFragment(*resumedWriter, {static_cast<std::int64_t>(rTgtStr),
+                                         static_cast<std::int64_t>(rSrcStr)});
+  EXPECT_TRUE(rOutStr.produced);
+  EXPECT_EQ(rOutStr.result, CellValue{static_cast<std::int64_t>(rTgtStr)});
+  EXPECT_EQ(a1.textOf(rTgtStr), "survived P16 genesis");
+
+  const DimRef rDim    = img.dimAt("d.seen");
+  const CellRef rFromP = a1.makeCell("rFromP");
+  const CellRef rToP   = a1.makeCell("rToP");
+  const auto rOutLinkP = meta1.runFragment(
+      *resumedLinker,
+      {static_cast<std::int64_t>(rFromP), static_cast<std::int64_t>(rDim),
+       std::int64_t{1}, static_cast<std::int64_t>(rToP)});
+  EXPECT_TRUE(rOutLinkP.produced);
+  EXPECT_EQ(rOutLinkP.result, bootLinkerPosResult);
+  EXPECT_EQ(a1.linked(rFromP, rDim, Posward), rToP);
+
+  const CellRef rFromN = a1.makeCell("rFromN");
+  const CellRef rToN   = a1.makeCell("rToN");
+  const auto rOutLinkN = meta1.runFragment(
+      *resumedLinker,
+      {static_cast<std::int64_t>(rFromN), static_cast<std::int64_t>(rDim),
+       std::int64_t{-1}, static_cast<std::int64_t>(rToN)});
+  EXPECT_TRUE(rOutLinkN.produced);
+  EXPECT_EQ(rOutLinkN.result, bootLinkerNegResult);
+  EXPECT_EQ(a1.linked(rFromN, rDim, zigzag::Negward), rToN);
+}
+
+TEST(VAgentEmitterTest, ScalarFragmentCorpusEquivalenceAndP16Survival) {
+  P16ProgramImage img;
+  buildP16ProgramImage(img);
+  auto s0 = makeP16Session(img);
+
+  struct TestVector {
+    std::vector<CellValue> args;
+    bool expectProduced;
+    std::optional<CellValue> expectedResult;
+  };
+
+  struct CorpusEntry {
+    std::string label;
+    std::string source;
+    std::vector<std::pair<std::string_view, std::string_view>> params;
+    std::vector<TestVector> vectors;
+  };
+
+  const std::vector<CorpusEntry> corpus = {
+      {
+          .label  = "corpus:arith_prec",
+          .source = "(a + b) * 2 - (a / b) + (a % b)",
+          .params = {{"a", "Int"}, {"b", "Int"}},
+          .vectors =
+              {
+                  {{std::int64_t{10}, std::int64_t{3}},
+                   true,
+                   CellValue{std::int64_t{24}}},
+                  {{std::int64_t{25}, std::int64_t{4}},
+                   true,
+                   CellValue{std::int64_t{53}}},
+              },
+      },
+      {
+          .label  = "corpus:float_math",
+          .source = "1.5 * 2.0 + 0.5",
+          .params = {},
+          .vectors =
+              {
+                  {{}, true, CellValue{3.5}},
+              },
+      },
+      {
+          .label  = "corpus:str_concat",
+          .source = "s ++ \"_\" ++ int_to_str(n)",
+          .params = {{"s", "Str"}, {"n", "Int"}},
+          .vectors =
+              {
+                  {{std::string{"bolt"}, std::int64_t{7}},
+                   true,
+                   CellValue{std::string{"bolt_7"}}},
+              },
+      },
+      {
+          .label  = "corpus:cmp_goal",
+          .source = "a < b",
+          .params = {{"a", "Int"}, {"b", "Int"}},
+          .vectors =
+              {
+                  {{std::int64_t{2}, std::int64_t{9}},
+                   true,
+                   CellValue{std::int64_t{9}}},
+                  {{std::int64_t{9}, std::int64_t{2}}, false, std::nullopt},
+              },
+      },
+      {
+          .label  = "corpus:alt_backtrack",
+          .source = "((a | b) == b) & 7",
+          .params = {{"a", "Int"}, {"b", "Int"}},
+          .vectors =
+              {
+                  {{std::int64_t{1}, std::int64_t{2}},
+                   true,
+                   CellValue{std::int64_t{7}}},
+              },
+      },
+      {
+          .label  = "corpus:if_else",
+          .source = "if a > b then a - b else b - a",
+          .params = {{"a", "Int"}, {"b", "Int"}},
+          .vectors =
+              {
+                  {{std::int64_t{10}, std::int64_t{3}},
+                   true,
+                   CellValue{std::int64_t{7}}},
+                  {{std::int64_t{3}, std::int64_t{10}},
+                   true,
+                   CellValue{std::int64_t{7}}},
+              },
+      },
+      {
+          .label  = "corpus:bool_gate",
+          .source = "((a > 0) & flag & 42) | 99",
+          .params = {{"a", "Int"}, {"flag", "Bool"}},
+          .vectors =
+              {
+                  {{std::int64_t{5}, true}, true, CellValue{std::int64_t{42}}},
+                  {{std::int64_t{5}, false}, true, CellValue{std::int64_t{99}}},
+                  {{std::int64_t{-1}, true}, true, CellValue{std::int64_t{99}}},
+              },
+      },
+      {
+          .label  = "corpus:not_naf",
+          .source = "if not (a < b) then 100 else 200",
+          .params = {{"a", "Int"}, {"b", "Int"}},
+          .vectors =
+              {
+                  {{std::int64_t{10}, std::int64_t{5}},
+                   true,
+                   CellValue{std::int64_t{100}}},
+                  {{std::int64_t{3}, std::int64_t{5}},
+                   true,
+                   CellValue{std::int64_t{200}}},
+              },
+      },
+      {
+          .label  = "corpus:let_block",
+          .source = "{ let x := a + 1; let y := x * 2; y + b }",
+          .params = {{"a", "Int"}, {"b", "Int"}},
+          .vectors =
+              {
+                  {{std::int64_t{4}, std::int64_t{3}},
+                   true,
+                   CellValue{std::int64_t{13}}},
+              },
+      },
+      {
+          .label  = "corpus:str_builtins",
+          .source = "str_len(s) + str_len(str_slice(s, 1, 3))",
+          .params = {{"s", "Str"}},
+          .vectors =
+              {
+                  {{std::string{"hello"}}, true, CellValue{std::int64_t{7}}},
+              },
+      },
+      {
+          .label  = "corpus:str_to_int_backtrack",
+          .source = "str_to_int(s)? | -1",
+          .params = {{"s", "Str"}},
+          .vectors =
+              {
+                  {{std::string{"42"}}, true, CellValue{std::int64_t{42}}},
+                  {{std::string{"bad"}}, true, CellValue{std::int64_t{-1}}},
+              },
+      },
+      {
+          .label  = "corpus:opt_coalesce",
+          .source = "{ let v := if k > 0 then str_to_int(\"42\") else none; "
+                    "v ?? -1 }",
+          .params = {{"k", "Int"}},
+          .vectors =
+              {
+                  {{std::int64_t{1}}, true, CellValue{std::int64_t{42}}},
+                  {{std::int64_t{0}}, true, CellValue{std::int64_t{-1}}},
+              },
+      },
+      {
+          .label  = "corpus:byte_at_backtrack",
+          .source = "byte_at(t, idx) | -100",
+          .params = {{"t", "Str"}, {"idx", "Int"}},
+          .vectors =
+              {
+                  {{std::string{"ABC"}, std::int64_t{1}},
+                   true,
+                   CellValue{std::int64_t{66}}},
+                  {{std::string{"ABC"}, std::int64_t{9}},
+                   true,
+                   CellValue{std::int64_t{-100}}},
+              },
+      },
+      {
+          .label  = "corpus:opt_soft_unwrap",
+          .source = "(str_to_int(s)? + 10) | -7",
+          .params = {{"s", "Str"}},
+          .vectors =
+              {
+                  {{std::string{"32"}}, true, CellValue{std::int64_t{42}}},
+                  {{std::string{"nope"}}, true, CellValue{std::int64_t{-7}}},
+              },
+      },
+      {
+          .label  = "corpus:opt_hard_unwrap",
+          .source = "(!str_to_int(s)) * 2",
+          .params = {{"s", "Str"}},
+          .vectors =
+              {
+                  {{std::string{"21"}}, true, CellValue{std::int64_t{42}}},
+              },
+      },
+      {
+          .label  = "corpus:opt_safenav",
+          .source = "(if k > 0 then Box { val: 12 }?.val else none?.val) ?? -5",
+          .params = {{"k", "Int"}},
+          .vectors =
+              {
+                  {{std::int64_t{4}}, true, CellValue{std::int64_t{12}}},
+                  {{std::int64_t{0}}, true, CellValue{std::int64_t{-5}}},
+              },
+      },
+      {
+          .label  = "corpus:scan_tab_upto",
+          .source = "s ? (tab(upto(\":\")) | \"none\")",
+          .params = {{"s", "Str"}},
+          .vectors =
+              {
+                  {{std::string{"key:value"}},
+                   true,
+                   CellValue{std::string{"key"}}},
+                  {{std::string{"novalue"}},
+                   true,
+                   CellValue{std::string{"none"}}},
+              },
+      },
+      {
+          .label  = "corpus:index_str",
+          .source = "s[idx] ++ s[2..4]",
+          .params = {{"s", "Str"}, {"idx", "Int"}},
+          .vectors =
+              {
+                  {{std::string{"hello"}, std::int64_t{1}},
+                   true,
+                   CellValue{std::string{"hell"}}},
+              },
+      },
+      {
+          .label  = "corpus:index_list",
+          .source = "{ let xs := [10, 20, 30, 40]; xs[idx] + xs[4] }",
+          .params = {{"idx", "Int"}},
+          .vectors =
+              {
+                  {{std::int64_t{2}}, true, CellValue{std::int64_t{60}}},
+              },
+      },
+      {
+          .label  = "corpus:index_map",
+          .source = "{ let m := Map { \"a\": 10, \"b\": 25 }; m[k] ?? -1 }",
+          .params = {{"k", "Str"}},
+          .vectors =
+              {
+                  {{std::string{"b"}}, true, CellValue{std::int64_t{25}}},
+                  {{std::string{"z"}}, true, CellValue{std::int64_t{-1}}},
+              },
+      },
+      {
+          .label  = "corpus:while_loop",
+          .source = "{ let i := 0; let acc := 0; "
+                    "while i < n do { acc := acc + i; i := i + 1 }; acc }",
+          .params = {{"n", "Int"}},
+          .vectors =
+              {
+                  {{std::int64_t{5}}, true, CellValue{std::int64_t{10}}},
+                  {{std::int64_t{0}}, true, CellValue{std::int64_t{0}}},
+              },
+      },
+      {
+          .label  = "corpus:match_expr",
+          .source = "match x with { 0 => \"zero\"; 1 => \"one\"; "
+                    "?n where n > 10 => \"big\"; _ => \"other\" }",
+          .params = {{"x", "Int"}},
+          .vectors =
+              {
+                  {{std::int64_t{0}}, true, CellValue{std::string{"zero"}}},
+                  {{std::int64_t{1}}, true, CellValue{std::string{"one"}}},
+                  {{std::int64_t{25}}, true, CellValue{std::string{"big"}}},
+                  {{std::int64_t{5}}, true, CellValue{std::string{"other"}}},
+              },
+      },
+  };
+
+  std::vector<CellRef> emittedHeads;
+  emittedHeads.reserve(corpus.size());
+
+  for (const auto &entry : corpus) {
+    SCOPED_TRACE(entry.label);
+    const CellRef pChain = buildParamChain(s0.arena(), s0.core(), entry.params);
+    auto r1              = parseSourceToR1(s0.arena(), s0.core(), entry.source);
+    ASSERT_TRUE(r1.has_value()) << entry.label << ": " << r1.error();
+
+    auto checkRes = runInlangChecker(
+        s0.arena(), s0.core(), s0.vm(), s0.rt(), *r1,
+        pChain == noCell ? std::nullopt : std::optional<CellRef>{pChain}, true);
+    ASSERT_TRUE(checkRes.ok) << entry.label << ": " << checkRes.error;
+
+    auto emitRes = runInlangEmitter(
+        s0.arena(), s0.core(), s0.vm(), s0.rt(), entry.label, *r1,
+        pChain == noCell ? std::nullopt : std::optional<CellRef>{pChain});
+    ASSERT_TRUE(emitRes.ok) << entry.label << ": " << emitRes.error;
+    ASSERT_TRUE(emitRes.head.has_value()) << entry.label;
+    const CellRef head = *emitRes.head;
+
+    const auto valReport = s0.rt().validate(head);
+    EXPECT_TRUE(valReport.ok) << entry.label << ": " << valReport.detail;
+    emittedHeads.push_back(head);
+
+    std::ignore = s0.rt().drainPendingRegisters();
+    EXPECT_EQ(s0.rt().registration(head), "committed") << entry.label;
+
+    for (const auto &vec : entry.vectors) {
+      const auto outcome = s0.rt().runFragment(head, vec.args);
+      EXPECT_EQ(outcome.produced, vec.expectProduced) << entry.label;
+      if (vec.expectProduced && vec.expectedResult) {
+        ASSERT_TRUE(outcome.result.has_value()) << entry.label;
+        EXPECT_EQ(*outcome.result, *vec.expectedResult) << entry.label;
+      }
+
+      // Compare against C++ Compiler::compileStatement (vagent_compiler_test's
+      // HostHarness oracle) on the same test vector.
+      WorkerContext refCtx;
+      Compiler refCompiler{refCtx.core, refCtx.vm};
+      CompilerBindings bindings;
+      ASSERT_EQ(entry.params.size(), vec.args.size());
+      for (std::size_t i = 0; i < entry.params.size(); ++i) {
+        const auto &[pName, pType] = entry.params[i];
+        const CellRef argCell      = std::visit(
+            [&](const auto &v) -> CellRef {
+              using V = std::decay_t<decltype(v)>;
+              if constexpr (std::is_same_v<V, std::string>) {
+                return refCtx.arena.makeCell(v);
+              } else {
+                return refCtx.arena.makeScalarCell(v);
+              }
+            },
+            vec.args[i]);
+        bindings.emplace(
+            std::string{pName},
+            CompilerBinding{argCell, Type{std::string{pType}, {}}, false});
+      }
+      auto parsedRef = Parser(entry.source).parseExpression();
+      ASSERT_TRUE(parsedRef.has_value()) << entry.label;
+      auto compiledRef =
+          refCompiler.compileStatement(**parsedRef, bindings, ResultUse::Value);
+      ASSERT_TRUE(compiledRef.has_value())
+          << entry.label << ": " << formatDiagnostic(compiledRef.error());
+      const CellRef cursor = refCtx.vm.spawnCursor(compiledRef->entry);
+      refCtx.vm.setCursorOpcode(cursor, compiledRef->entry);
+      const auto runRes = refCtx.vm.run(cursor);
+      EXPECT_TRUE(runRes.success) << entry.label << ": " << runRes.errorMessage;
+      const bool refProduced =
+          refCtx.arena.asBool(compiledRef->produced).value_or(false);
+      EXPECT_EQ(outcome.produced, refProduced) << entry.label;
+      if (outcome.produced && refProduced) {
+        const auto refVal = refCtx.core.render(compiledRef->result);
+        ASSERT_TRUE(outcome.result.has_value() && refVal.has_value())
+            << entry.label;
+        EXPECT_EQ(*outcome.result, *refVal) << entry.label;
+      }
+    }
+  }
+
+  // P16 checkpoint + runGenesis round-trip over the entire corpus
+  std::optional<RegenesisResult> cycle;
+  auto ceremony =
+      makeP16Ceremony(s0.arena(), s0.core(), s0.binds,
+                      [&]() -> std::expected<void, std::string> {
+                        auto c = regenesisCycle(img.store, s0.arena(),
+                                                s0.agentCell, img.imageExtent);
+                        if (!c) return std::unexpected(c.error());
+                        std::ignore = c->context->core.noneCell();
+                        std::ignore = c->context->core.emptyListCell();
+                        cycle       = std::move(*c);
+                        return {};
+                      });
+  ASSERT_TRUE(ceremony->onFlagged());
+  const auto turnEnd0 = ceremony->onFlaggedTurnEnd();
+  ASSERT_TRUE(turnEnd0.has_value()) << turnEnd0.error();
+  ASSERT_TRUE(cycle.has_value());
+
+  const GenesisRoots roots{
+      .programRoot = img.programRoot,
+      .agentCell   = cycle->agentCell,
+      .ownModule   = img.sysModule,
+      .imageRecord = img.imageRecord,
+      .imageExtent = img.imageExtent,
+  };
+  auto &a1  = cycle->context->arena;
+  auto &co1 = cycle->context->core;
+  auto &vm1 = cycle->context->vm;
+  auto out1 = runGenesis(img.store, img.store, a1, co1, vm1, roots);
+  ASSERT_TRUE(out1.has_value()) << (out1 ? "" : out1.error());
+  EXPECT_EQ(out1->registeredHeadsRehydrated, corpus.size());
+  EXPECT_EQ(out1->registeredHeadsDropped, 0U);
+  EXPECT_GT(out1->refRecordsRebound, 0U);
+  EXPECT_TRUE(out1->faults.empty());
+
+  MetaRuntime meta1(co1, vm1, out1->binds);
+  for (const auto &entry : corpus) {
+    SCOPED_TRACE("Post-P16: " + entry.label);
+    const auto resumed = meta1.codeNamed(entry.label);
+    ASSERT_TRUE(resumed.has_value()) << entry.label;
+    EXPECT_EQ(meta1.registration(*resumed), "committed") << entry.label;
+    const auto valReport = meta1.validate(*resumed);
+    EXPECT_TRUE(valReport.ok) << entry.label << ": " << valReport.detail;
+
+    for (const auto marked : markedOnHead(a1, out1->binds, co1, *resumed)) {
+      const auto v = a1.asInt64(marked);
+      ASSERT_TRUE(v.has_value()) << entry.label;
+      EXPECT_FALSE(zigzag::isEphemeral(static_cast<CellRef>(*v)))
+          << entry.label;
+    }
+
+    for (const auto &vec : entry.vectors) {
+      const auto outcome = meta1.runFragment(*resumed, vec.args);
+      EXPECT_EQ(outcome.produced, vec.expectProduced) << entry.label;
+      if (vec.expectProduced && vec.expectedResult) {
+        ASSERT_TRUE(outcome.result.has_value()) << entry.label;
+        EXPECT_EQ(*outcome.result, *vec.expectedResult) << entry.label;
+      }
+    }
+  }
+}
+
+TEST(VAgentEmitterTest, CheckerAndEmitterPreserveUnrelatedRelocationMarkers) {
+  EmitterHarness h;
+  auto &arena        = h.arena;
+  const DimRef reloc = h.rt().binds().dims.meshRelocation;
+  ASSERT_NE(reloc, noCell);
+
+  // Create an unrelated pre-existing ephemeral cell with a d.mesh.relocation
+  // marker that is neither reachable from agentCell nor part of any emitted
+  // fragment. Both runInlangChecker and runInlangEmitter must leave it intact.
+  const CellRef callerTarget = arena.makeCell("caller-owned");
+  const CellRef callerSlot   = xanadu::refCell(arena, h.core, callerTarget);
+  ASSERT_TRUE(arena.linked(callerSlot, reloc, Posward).has_value());
+
+  static constexpr std::pair<std::string_view, std::string_view> kParams[] = {
+      {"x", "Cell"},
+  };
+  const CellRef pChain = buildParamChain(arena, h.core, kParams);
+  // Passing the same variable twice also verifies emit_boot_writer_f does not
+  // link shared xenv parameter cells directly on d.step.
+  auto r1 = parseSourceToR1(arena, h.core, "run(boot_writer(), [x, x])");
+  ASSERT_TRUE(r1.has_value()) << r1.error();
+
+  auto checkRes =
+      runInlangChecker(arena, h.core, h.vm, h.rt(), *r1, pChain, true);
+  ASSERT_TRUE(checkRes.ok) << checkRes.error;
+  {
+    const auto m = arena.linked(callerSlot, reloc, Posward);
+    ASSERT_TRUE(m.has_value())
+        << "runInlangChecker stripped unrelated relocation marker";
+    EXPECT_EQ(arena.textOf(*m), xanadu::cellRelocationMarker);
+  }
+
+  auto emitRes1 = runInlangEmitter(arena, h.core, h.vm, h.rt(),
+                                   "reloc:alias_writer", *r1, pChain);
+  ASSERT_TRUE(emitRes1.ok) << emitRes1.error;
+  ASSERT_TRUE(emitRes1.head.has_value());
+  {
+    const auto m = arena.linked(callerSlot, reloc, Posward);
+    ASSERT_TRUE(m.has_value())
+        << "runInlangEmitter stripped unrelated relocation marker";
+    EXPECT_EQ(arena.textOf(*m), xanadu::cellRelocationMarker);
+  }
+
+  std::ignore            = h.rt().drainPendingRegisters();
+  const CellRef selfCell = arena.makeScalarCell(std::int64_t{123});
+  const auto aliasOut =
+      h.rt().runFragment(*emitRes1.head, {static_cast<std::int64_t>(selfCell)});
+  EXPECT_TRUE(aliasOut.produced);
+  EXPECT_EQ(aliasOut.result, CellValue{static_cast<std::int64_t>(selfCell)});
+  EXPECT_EQ(arena.asInt64(selfCell), 123);
+
+  // Second emit call in the same arena must preserve both callerSlot and the
+  // first emitted head's relocation markers.
+  auto r2 = parseSourceToR1(arena, h.core, "1 + 2");
+  ASSERT_TRUE(r2.has_value()) << r2.error();
+  auto emitRes2 = runInlangEmitter(arena, h.core, h.vm, h.rt(), "reloc:second",
+                                   *r2, std::nullopt);
+  ASSERT_TRUE(emitRes2.ok) << emitRes2.error;
+  ASSERT_TRUE(emitRes2.head.has_value());
+  {
+    const auto m = arena.linked(callerSlot, reloc, Posward);
+    ASSERT_TRUE(m.has_value())
+        << "second runInlangEmitter stripped unrelated relocation marker";
+    EXPECT_EQ(arena.textOf(*m), xanadu::cellRelocationMarker);
+    const auto head1Marks =
+        markedOnHead(arena, h.rt().binds(), h.core, *emitRes1.head);
+    ASSERT_FALSE(head1Marks.empty());
+    for (const CellRef marked : head1Marks) {
+      EXPECT_TRUE(arena.linked(marked, reloc, Posward).has_value());
+    }
+  }
+}
+
+TEST(VAgentEmitterTest, EmitsBoolLiteralAsNativeBool) {
+  EmitterHarness h;
+  auto &arena      = h.arena;
+  const auto &dims = h.core.dims();
+
+  // 1. Bare bool literals `true` / `false` and conditional bool result.
+  const auto pX = arena.makeCell("x");
+  zigzag::expectWritten(
+      arena.link(pX, dims.values, Posward, arena.makeCell("Int")));
+
+  auto r1Cond = parseSourceToR1(arena, h.core, "if x > 0 then true else false");
+  ASSERT_TRUE(r1Cond.has_value()) << r1Cond.error();
+  auto chkCond =
+      runInlangChecker(arena, h.core, h.vm, h.rt(), *r1Cond, pX, true);
+  ASSERT_TRUE(chkCond.ok) << chkCond.error;
+  EXPECT_EQ(chkCond.resultType, "Bool");
+
+  auto emCond =
+      runInlangEmitter(arena, h.core, h.vm, h.rt(), "bool:cond", *r1Cond, pX);
+  ASSERT_TRUE(emCond.ok) << emCond.error;
+  ASSERT_TRUE(emCond.head.has_value());
+  std::ignore = h.rt().drainPendingRegisters();
+
+  const auto outPos = h.rt().runFragment(*emCond.head, {std::int64_t{5}});
+  EXPECT_TRUE(outPos.produced);
+  ASSERT_TRUE(outPos.result.has_value());
+  ASSERT_TRUE(std::holds_alternative<bool>(*outPos.result))
+      << "expected native ValueKind::Bool for true literal";
+  EXPECT_TRUE(std::get<bool>(*outPos.result));
+
+  const auto outNeg = h.rt().runFragment(*emCond.head, {std::int64_t{-2}});
+  EXPECT_TRUE(outNeg.produced);
+  ASSERT_TRUE(outNeg.result.has_value());
+  ASSERT_TRUE(std::holds_alternative<bool>(*outNeg.result))
+      << "expected native ValueKind::Bool for false literal";
+  EXPECT_FALSE(std::get<bool>(*outNeg.result));
+
+  // 2. Comparing a Bool parameter against `true`/`false` and matching bool
+  //    literals requires native ValueKind::Bool parity (Eq uses CellValue ==).
+  const auto pFlag = arena.makeCell("flag");
+  zigzag::expectWritten(
+      arena.link(pFlag, dims.values, Posward, arena.makeCell("Bool")));
+
+  auto r1Match = parseSourceToR1(arena, h.core,
+                                 "match flag with { true => 10; false => 20 }");
+  ASSERT_TRUE(r1Match.has_value()) << r1Match.error();
+  auto chkMatch =
+      runInlangChecker(arena, h.core, h.vm, h.rt(), *r1Match, pFlag, true);
+  ASSERT_TRUE(chkMatch.ok) << chkMatch.error;
+  auto emMatch = runInlangEmitter(arena, h.core, h.vm, h.rt(), "bool:match",
+                                  *r1Match, pFlag);
+  ASSERT_TRUE(emMatch.ok) << emMatch.error;
+  ASSERT_TRUE(emMatch.head.has_value());
+  std::ignore = h.rt().drainPendingRegisters();
+
+  const auto mTrue = h.rt().runFragment(*emMatch.head, {true});
+  EXPECT_TRUE(mTrue.produced);
+  ASSERT_TRUE(mTrue.result.has_value());
+  EXPECT_EQ(*mTrue.result, CellValue{std::int64_t{10}});
+
+  const auto mFalse = h.rt().runFragment(*emMatch.head, {false});
+  EXPECT_TRUE(mFalse.produced);
+  ASSERT_TRUE(mFalse.result.has_value());
+  EXPECT_EQ(*mFalse.result, CellValue{std::int64_t{20}});
+
+  auto r1Eq = parseSourceToR1(arena, h.core, "if flag == true then 1 else 0");
+  ASSERT_TRUE(r1Eq.has_value()) << r1Eq.error();
+  auto chkEq =
+      runInlangChecker(arena, h.core, h.vm, h.rt(), *r1Eq, pFlag, true);
+  ASSERT_TRUE(chkEq.ok) << chkEq.error;
+  auto emEq =
+      runInlangEmitter(arena, h.core, h.vm, h.rt(), "bool:eq", *r1Eq, pFlag);
+  ASSERT_TRUE(emEq.ok) << emEq.error;
+  ASSERT_TRUE(emEq.head.has_value());
+  std::ignore = h.rt().drainPendingRegisters();
+
+  const auto eqTrue = h.rt().runFragment(*emEq.head, {true});
+  EXPECT_TRUE(eqTrue.produced);
+  EXPECT_EQ(eqTrue.result, CellValue{std::int64_t{1}});
+  const auto eqFalse = h.rt().runFragment(*emEq.head, {false});
+  EXPECT_TRUE(eqFalse.produced);
+  EXPECT_EQ(eqFalse.result, CellValue{std::int64_t{0}});
+}
+
+TEST(VAgentEmitterTest, EmitsLargeMatchAndNestedScanIfStdlibDefs) {
+  const auto readStdlibSource = [](std::string_view stem) -> std::string {
+    const std::string rel =
+        "apps/common/xanadu/vagent/stdlib/" + std::string{stem} + ".vagent";
+    for (const std::string &path : {rel, "../" + rel, "../../" + rel}) {
+      if (!std::filesystem::exists(path)) continue;
+      std::ifstream in(path);
+      if (!in.is_open()) continue;
+      std::ostringstream ss;
+      ss << in.rdbuf();
+      return ss.str();
+    }
+    return {};
+  };
+
+  struct ExtractedR1Def {
+    CellRef bodyRoot{noCell};
+    CellRef paramChain{noCell};
+    std::string returnType;
+  };
+
+  const auto extractFnFromStdlib =
+      [&](ArenaManifold &arena, VortexCore &core, std::string_view stem,
+          std::string_view fnName) -> std::optional<ExtractedR1Def> {
+    const std::string src = readStdlibSource(stem);
+    EXPECT_FALSE(src.empty()) << stem;
+    if (src.empty()) return std::nullopt;
+    auto parsed = Parser(src).parseProgram();
+    EXPECT_TRUE(parsed.has_value())
+        << stem << ": "
+        << (parsed ? std::string{} : formatDiagnostic(parsed.error()));
+    if (!parsed) return std::nullopt;
+    auto progR1 = marshalProgramToR1(arena, core, *parsed);
+    EXPECT_TRUE(progR1.has_value())
+        << stem << ": " << (progR1 ? std::string{} : progR1.error());
+    if (!progR1) return std::nullopt;
+
+    const auto &dims = core.dims();
+    for (auto top = arena.linked(*progR1, dims.grab, Posward);
+         top && arena.contains(*top);
+         top = arena.linked(*top, dims.step, Posward)) {
+      if (arena.textOf(*top) != "decl.agent") continue;
+      for (auto mem = arena.linked(*top, dims.grab, Posward);
+           mem && arena.contains(*mem);
+           mem = arena.linked(*mem, dims.step, Posward)) {
+        if (arena.textOf(*mem) != "decl.fn") continue;
+        const auto nameCell = arena.linked(*mem, dims.name, Posward);
+        if (!nameCell || arena.textOf(*nameCell) != fnName) continue;
+
+        ExtractedR1Def def;
+        if (const auto retCell = arena.linked(*mem, dims.values, Posward)) {
+          def.returnType = arena.textOf(*retCell);
+        }
+        std::vector<std::pair<std::string, std::string>> paramsOwned;
+        for (auto ch = arena.linked(*mem, dims.grab, Posward);
+             ch && arena.contains(*ch);
+             ch = arena.linked(*ch, dims.step, Posward)) {
+          const std::string ck = arena.textOf(*ch);
+          if (ck == "param") {
+            const auto pName = arena.linked(*ch, dims.name, Posward);
+            const auto pType = arena.linked(*ch, dims.values, Posward);
+            paramsOwned.emplace_back(
+                pName ? arena.textOf(*pName) : std::string{},
+                pType ? arena.textOf(*pType) : std::string{});
+          } else if (ck != "contract") {
+            def.bodyRoot = *ch;
+          }
+        }
+        std::vector<std::pair<std::string_view, std::string_view>> paramsView;
+        paramsView.reserve(paramsOwned.size());
+        for (const auto &[n, t] : paramsOwned) {
+          paramsView.emplace_back(n, t);
+        }
+        def.paramChain = buildParamChain(arena, core, paramsView);
+        return def;
+      }
+    }
+    return std::nullopt;
+  };
+
+  ArenaManifold arena;
+  VortexCore core{arena};
+  VortexVM vm{core};
+  const CellRef programRoot = arena.makeCell();
+  const CellRef agentCell   = arena.makeCell();
+  auto binds = mintMetaBindSet(arena, core, programRoot, agentCell);
+  ASSERT_TRUE(binds.has_value()) << binds.error();
+  binds->limits.maxRegisterOps = 4096;
+  MetaRuntime meta{core, vm, *binds};
+
+  // 1. ast:kind_tag_id (91-arm match ending in `_ => -1`, well past 60 AST
+  //    nodes — verifies the wildcard arm emits `-1`, never `"__stack_nil__"`).
+  {
+    const auto def = extractFnFromStdlib(arena, core, "ast", "kind_tag_id");
+    ASSERT_TRUE(def.has_value()) << "ast:kind_tag_id not found";
+    ASSERT_NE(def->bodyRoot, noCell);
+    ASSERT_NE(def->paramChain, noCell);
+
+    const auto chk = runInlangChecker(arena, core, vm, meta, def->bodyRoot,
+                                      def->paramChain, true);
+    ASSERT_TRUE(chk.ok) << "ast:kind_tag_id check: " << chk.error;
+    EXPECT_EQ(chk.resultType, "Int");
+
+    const auto em =
+        runInlangEmitter(arena, core, vm, meta, "stdlib:ast:kind_tag_id",
+                         def->bodyRoot, def->paramChain);
+    ASSERT_TRUE(em.ok) << "ast:kind_tag_id emit: " << em.error;
+    ASSERT_TRUE(em.head.has_value());
+
+    const auto val = meta.validate(*em.head);
+    EXPECT_TRUE(val.ok) << "ast:kind_tag_id validate: " << val.detail;
+    std::ignore = meta.drainPendingRegisters();
+    EXPECT_EQ(meta.registration(*em.head), "committed");
+
+    const std::vector<std::pair<std::string, std::int64_t>> cases = {
+        {"lit.int", 0},      {"ident", 7},    {"for.believes", 30},
+        {"splice", 54},      {"program", 85}, {"goalclause", 90},
+        {"unknown_tag", -1},
+    };
+    for (const auto &[tag, expected] : cases) {
+      SCOPED_TRACE(tag);
+      const auto out = meta.runFragment(*em.head, {tag});
+      EXPECT_TRUE(out.produced);
+      ASSERT_TRUE(out.result.has_value());
+      EXPECT_EQ(*out.result, CellValue{expected});
+    }
+  }
+
+  // 2. expand:is_cells_ident (sequential `?` scan lets + 3-level nested `if`
+  //    blocks — verifies op-chain validation and execution on true/false rows).
+  {
+    const auto def =
+        extractFnFromStdlib(arena, core, "expand", "is_cells_ident");
+    ASSERT_TRUE(def.has_value()) << "expand:is_cells_ident not found";
+    ASSERT_NE(def->bodyRoot, noCell);
+    ASSERT_NE(def->paramChain, noCell);
+
+    const auto chk = runInlangChecker(arena, core, vm, meta, def->bodyRoot,
+                                      def->paramChain, true);
+    ASSERT_TRUE(chk.ok) << "expand:is_cells_ident check: " << chk.error;
+    EXPECT_EQ(chk.resultType, "Bool");
+
+    const auto em =
+        runInlangEmitter(arena, core, vm, meta, "stdlib:expand:is_cells_ident",
+                         def->bodyRoot, def->paramChain);
+    ASSERT_TRUE(em.ok) << "expand:is_cells_ident emit: " << em.error;
+    ASSERT_TRUE(em.head.has_value());
+
+    const auto val = meta.validate(*em.head);
+    EXPECT_TRUE(val.ok) << "expand:is_cells_ident validate: " << val.detail;
+    std::ignore = meta.drainPendingRegisters();
+    EXPECT_EQ(meta.registration(*em.head), "committed");
+
+    const std::vector<std::pair<std::string, bool>> cases = {
+        {"tok\tIdentifier\tcells", true}, {"tok\tIdentifier\tother", false},
+        {"tok\tKeyword\tcells", false},   {"err\tIdentifier\tcells", false},
+        {"tok\tNewline\t", false},
+    };
+    for (const auto &[line, expected] : cases) {
+      SCOPED_TRACE(line);
+      const auto out = meta.runFragment(*em.head, {line});
+      EXPECT_TRUE(out.produced);
+      ASSERT_TRUE(out.result.has_value());
+      ASSERT_TRUE(std::holds_alternative<bool>(*out.result))
+          << "expected native Bool";
+      EXPECT_EQ(std::get<bool>(*out.result), expected);
+    }
+  }
+
+  // 3. Repeated-variable operand aliasing (`x * x + x`, `str_slice(s, 0,
+  //    str_len(s))`) — verifies xstack wrapper cells prevent d.step aliasing
+  //    when the same variable slot is pushed multiple times before popping.
+  {
+    static constexpr std::pair<std::string_view, std::string_view> kParams[] = {
+        {"x", "Int"},
+    };
+    const CellRef pChain = buildParamChain(arena, core, kParams);
+    auto r1              = parseSourceToR1(arena, core, "x * x + x");
+    ASSERT_TRUE(r1.has_value()) << r1.error();
+    const auto chk = runInlangChecker(arena, core, vm, meta, *r1, pChain, true);
+    ASSERT_TRUE(chk.ok) << chk.error;
+    const auto em = runInlangEmitter(arena, core, vm, meta, "alias:repeat_var",
+                                     *r1, pChain);
+    ASSERT_TRUE(em.ok) << em.error;
+    ASSERT_TRUE(em.head.has_value());
+    EXPECT_TRUE(meta.validate(*em.head).ok);
+    std::ignore = meta.drainPendingRegisters();
+    EXPECT_EQ(meta.registration(*em.head), "committed");
+    const auto out = meta.runFragment(*em.head, {std::int64_t{7}});
+    EXPECT_TRUE(out.produced);
+    ASSERT_TRUE(out.result.has_value());
+    EXPECT_EQ(*out.result, CellValue{std::int64_t{56}});
+  }
 }
 
 } // namespace

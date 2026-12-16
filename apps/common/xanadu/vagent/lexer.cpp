@@ -311,6 +311,12 @@ std::expected<Token, Diagnostic> Lexer::punctuation() {
       advance();
       return token(TokenKind::Ellipsis, start);
     }
+    // '..' is the closed-interval operator (ranges and slices); '...' stays
+    // the spread token, so the three-dot form is matched first.
+    if (peek() == '.') {
+      advance();
+      return token(TokenKind::DotDot, start);
+    }
     return token(TokenKind::Dot, start);
   case ':':
     return pair('=', TokenKind::Assign, TokenKind::Colon);
@@ -325,14 +331,14 @@ std::expected<Token, Diagnostic> Lexer::punctuation() {
   case '%':
     return token(TokenKind::Percent, start);
   case '?':
-    if (peek() == '?')
-      return std::unexpected(error(
-          "a fallback is spelled '|': 'a | b' tries b when a fails", start));
-    if (peek() == '.')
-      return std::unexpected(error(
-          "use '.': reading a field of an empty place fails, so there is no "
-          "'?.'",
-          start));
+    if (peek() == '?') {
+      advance();
+      return token(TokenKind::DoubleQuestion, start);
+    }
+    if (peek() == '.') {
+      advance();
+      return token(TokenKind::QuestionDot, start);
+    }
     if (identifierStart(peek())) {
       while (identifierPart(peek())) advance();
       Token tok       = token(TokenKind::LogicVariable, start);

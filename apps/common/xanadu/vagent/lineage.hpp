@@ -39,9 +39,9 @@ using zigzag::vortex::WorkerContext;
 // ---------------------------------------------------------------------------
 
 /// The genesis names: "d.dims" (the rank's own dim — `home` beside it is a
-/// plain genesis cell, not a dimension) plus the nineteen system dims
-/// `VortexCore::initGenesis` mints (vortex_core.cpp:51-74) and `attach()`'s
-/// "d.store-refs" (arena_manifold.cpp:289-290). Twenty-one cells, twenty
+/// plain genesis cell, not a dimension) plus the twenty system dims
+/// `VortexCore::initGenesis` mints (vortex_core.cpp:51-76) and `attach()`'s
+/// "d.store-refs" (arena_manifold.cpp:289-290). Twenty-two cells, twenty-one
 /// filed names, plus the one attach() adds.
 inline constexpr std::string_view kGenesisDimensionNames[] = {
     "d.dims",   "d.grab",     "d.step",       "d.spin",
@@ -49,18 +49,22 @@ inline constexpr std::string_view kGenesisDimensionNames[] = {
     "d.cache",  "d.vars",     "d.values",     "d.pinning-cursors",
     "d.name",   "d.stdlib",   "d.clause",     "d.scan",
     "d.stores", "d.role",     "d.store-refs", "d.left",
-    "d.right",
+    "d.right",  "d.height",
 };
 
-/// The twelve apparatus dims §6.1's bind set carries — filed on the
+/// The apparatus dims §6.1's bind set carries — filed on the
 /// persistent `d.dims` rank like every other minted name. The bind set's
 /// bound non-dim members (program root, agent cell, `validate` constants)
-/// bind at genesis (c) and never file.
+/// bind at genesis (c) and never file. `d.marshal` joins them: it is
+/// minted lazily by `marshalTermExpr` (marshal.hpp) at runtime, so
+/// without filing a fresh context mints a twin the fold cannot resolve —
+/// the same fork the agent dims below guard against.
 inline constexpr std::string_view kMetaDimensionNames[] = {
     "d.code",    "d.patch",           "d.weight",      "d.synapse",
     "d.entry",   "d.patch-head",      "d.validate",    "d.refs",
     "d.ref",     "d.recipe",          "d.refFor",      "d.mesh.relocation",
     "d.lineage", "d.kind-registered", "d.pending-reg", "d.ast.kinds",
+    "d.marshal",
 };
 
 /// The twenty-three `std:agent` dims the adapter `ensureDimension`-mints
@@ -244,7 +248,8 @@ struct RegenesisResult {
 /// mint-and-repoint form.
 [[nodiscard]] std::expected<RegenesisResult, std::string>
 regenesisCycle(Store &lineage, ArenaManifold &arena, CellRef agentRoot,
-               std::uint32_t imageExtent);
+               std::uint32_t imageExtent,
+               std::uint32_t maxOps = zigzag::PromotionBudget{}.maxOps);
 
 } // namespace xanadu::vagent
 

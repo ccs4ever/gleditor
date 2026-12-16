@@ -67,8 +67,15 @@ enum class DeclDisposition : std::uint8_t { Lower, Stub, Refuse };
 struct LoweredImage {
   CellRef programRoot{noCell};
   CellRef ownModule{noCell};
+  // `agentCell` is the *primary* agent — the first `agent` decl, which
+  // genesis binds as the actor's self and every external consumer
+  // (executor, ImageSpawner, the test suite) reads. `agents` is the
+  // full declared-agent set in declaration order; each is a member of
+  // the shared `directory` rank. A single-agent program has
+  // agents == {agentCell}.
   CellRef agentCell{noCell};
   CellRef directory{noCell};
+  std::vector<CellRef> agents;
   CellRef imageRecord{noCell};
   CellRef imageExtent{noCell};
   std::vector<CellRef> symbols;

@@ -65,6 +65,10 @@ agent PlanArbitrator {
   // Utility & Synapse Scoring
   // -------------------------------------------------------------------------
 
+  def int_to_bool(x: Int): Bool {
+    if x != 0 then true else false
+  }
+
   def calculate_utility(base_priority: Int, belief_weight: Int): Int {
     base_priority * 10 + belief_weight
   }
@@ -74,49 +78,66 @@ agent PlanArbitrator {
     if raw < 0 then 0 else raw
   }
 
-  def is_plan_tried(tried_mask: Int, plan_id: Int) {
-    if plan_id == 1 then (tried_mask % 2) == 1
-    else if plan_id == 2 then ((tried_mask / 2) % 2) == 1
-    else if plan_id == 3 then ((tried_mask / 4) % 2) == 1
-    else if plan_id == 4 then ((tried_mask / 8) % 2) == 1
-    else if plan_id == 5 then ((tried_mask / 16) % 2) == 1
-    else if plan_id == 6 then ((tried_mask / 32) % 2) == 1
-    else if plan_id == 7 then ((tried_mask / 64) % 2) == 1
-    else if plan_id == 8 then ((tried_mask / 128) % 2) == 1
-    else fail
+  def evaluate_precondition(cond_result: Bool): Bool {
+    cond_result
+  }
+
+  def is_plan_tried(tried_mask: Int, plan_id: Int): Bool {
+    match plan_id with {
+      1 => int_to_bool(tried_mask % 2)
+      2 => int_to_bool((tried_mask / 2) % 2)
+      3 => int_to_bool((tried_mask / 4) % 2)
+      4 => int_to_bool((tried_mask / 8) % 2)
+      5 => int_to_bool((tried_mask / 16) % 2)
+      6 => int_to_bool((tried_mask / 32) % 2)
+      7 => int_to_bool((tried_mask / 64) % 2)
+      8 => int_to_bool((tried_mask / 128) % 2)
+      _ => false
+    }
   }
 
   def mark_plan_tried(tried_mask: Int, plan_id: Int): Int {
     if is_plan_tried(tried_mask, plan_id) then tried_mask
-    else if plan_id == 1 then tried_mask + 1
-    else if plan_id == 2 then tried_mask + 2
-    else if plan_id == 3 then tried_mask + 4
-    else if plan_id == 4 then tried_mask + 8
-    else if plan_id == 5 then tried_mask + 16
-    else if plan_id == 6 then tried_mask + 32
-    else if plan_id == 7 then tried_mask + 64
-    else if plan_id == 8 then tried_mask + 128
-    else tried_mask
+    else {
+      match plan_id with {
+        1 => tried_mask + 1
+        2 => tried_mask + 2
+        3 => tried_mask + 4
+        4 => tried_mask + 8
+        5 => tried_mask + 16
+        6 => tried_mask + 32
+        7 => tried_mask + 64
+        8 => tried_mask + 128
+        _ => tried_mask
+      }
+    }
   }
 
-  // Call only for a ready plan. Succeeds when the candidate beats the best so far and selects it;
-  // fails otherwise.
-  def arbitrate_candidate(plan_id: Int, priority: Int, weight: Int) {
-    let u := calculate_utility(priority, weight)
-    if u > highest_utility then {
-      highest_utility := u
-      selected_plan_id := plan_id
-    } else fail
+  def arbitrate_candidate(plan_id: Int, priority: Int, weight: Int, ready: Bool): Bool {
+    if ready then {
+      let u := calculate_utility(priority, weight)
+      if u > highest_utility then {
+        highest_utility := u
+        selected_plan_id := plan_id
+        true
+      } else false
+    } else false
   }
 
-  // Call only for a plan whose guard held. Succeeds when the untried candidate beats the best so
-  // far and selects it; fails otherwise.
-  def arbitrate_scored_candidate(plan_id: Int, base_prio: Int, synapse_wt: Int, belief_bonus: Int, cost: Int, tried_mask: Int) {
-    let u := calculate_comprehensive_utility(base_prio, synapse_wt, belief_bonus, cost)
-    if not is_plan_tried(tried_mask, plan_id) & u > highest_utility then {
-      highest_utility := u
-      selected_plan_id := plan_id
-    } else fail
+  // The old guard was `((guard_pass == true) & (is_plan_tried(...) ==
+  // false)) == true` — doubly broken: `== false` yields false, which &
+  // propagates as its right-operand value, so the outer `== true` could
+  // never hold. `!= true` yields true on "not tried" and fails on tried;
+  // the Bool condition's own truthiness gate replaces the outer == true.
+  def arbitrate_scored_candidate(plan_id: Int, base_prio: Int, synapse_wt: Int, belief_bonus: Int, cost: Int, guard_pass: Bool, tried_mask: Int): Bool {
+    if (guard_pass == true) & (is_plan_tried(tried_mask, plan_id) != true) then {
+      let u := calculate_comprehensive_utility(base_prio, synapse_wt, belief_bonus, cost)
+      if u > highest_utility then {
+        highest_utility := u
+        selected_plan_id := plan_id
+        true
+      } else false
+    } else false
   }
 
   // -------------------------------------------------------------------------
@@ -218,28 +239,32 @@ agent PlanArbitrator {
     } else -1
   }
 
-  def park_on_event(id: Int, evt: Str, deadline: Int, corr: Str) {
+  def park_on_event(id: Int, evt: Str, deadline: Int, corr: Str): Bool {
     if id == i1_id then {
       i1_state := "waiting"
       i1_event := evt
       i1_deadline := deadline
       i1_corr := corr
+      true
     } else if id == i2_id then {
       i2_state := "waiting"
       i2_event := evt
       i2_deadline := deadline
       i2_corr := corr
+      true
     } else if id == i3_id then {
       i3_state := "waiting"
       i3_event := evt
       i3_deadline := deadline
       i3_corr := corr
+      true
     } else if id == i4_id then {
       i4_state := "waiting"
       i4_event := evt
       i4_deadline := deadline
       i4_corr := corr
-    } else fail
+      true
+    } else false
   }
 
   def wake_on_percept(evt: Str, corr: Str): Int {
@@ -293,24 +318,28 @@ agent PlanArbitrator {
     loop_counter
   }
 
-  def complete_intention(id: Int) {
+  def complete_intention(id: Int): Bool {
     if id == i1_id then {
       i1_state := "idle"
       i1_id := 0
       active_intentions_count := active_intentions_count - 1
+      true
     } else if id == i2_id then {
       i2_state := "idle"
       i2_id := 0
       active_intentions_count := active_intentions_count - 1
+      true
     } else if id == i3_id then {
       i3_state := "idle"
       i3_id := 0
       active_intentions_count := active_intentions_count - 1
+      true
     } else if id == i4_id then {
       i4_state := "idle"
       i4_id := 0
       active_intentions_count := active_intentions_count - 1
-    } else fail
+      true
+    } else false
   }
 
   def select_highest_priority_ready(): Int {

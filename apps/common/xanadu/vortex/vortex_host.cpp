@@ -11,6 +11,7 @@
 
 #include <gleditor/logging.hpp>
 
+#include "common/xanadu/relocation_marks.hpp"
 #include "common/xanadu/system_docs.hpp"
 #include "common/xanadu/vql/parser.hpp"
 #include "common/xanadu/zigzag/cell_views.hpp"
@@ -407,9 +408,15 @@ bool VortexHost::dispatchAction(std::string_view actionName,
     newFocusOut = primary_.stdlib.zzDuplicate(focusedCell);
     if (boundStore_ && newFocusOut && zigzag::isEphemeral(*newFocusOut)) {
       zigzag::PromotionBudget budget{.maxOps = 1000};
+      // P39: marked Int64 payloads name cells only the relocation
+      // manifest reaches — harvest their referents as roots and restate
+      // each payload at its persistent twin, as every other promote
+      // boundary does.
+      const auto extraRoots =
+          xanadu::harvestRelocationTargetsFor(primary_.arena, *newFocusOut);
       auto promoted =
           zigzag::promote(*boundStore_, boundStore_->primaryCurrentVersion(),
-                          primary_.arena, *newFocusOut, budget);
+                          primary_.arena, *newFocusOut, budget, extraRoots);
       if (!promoted || promoted->cells.empty()) {
         GLEDITOR_LOG_WARN("vortex.edit",
                           "duplicate promotion refused for arena cell {}",
@@ -417,6 +424,8 @@ bool VortexHost::dispatchAction(std::string_view actionName,
         newFocusOut = std::nullopt;
         return false;
       }
+      promoted->version = xanadu::restateMarkedSlots(
+          *boundStore_, promoted->version, primary_.arena, *promoted);
       boundStore_->repointCurrentVersion(promoted->version);
       // promote() lists newly minted cells in discovery order, root first.
       newFocusOut = promoted->cells.front();
@@ -631,10 +640,18 @@ std::optional<zigzag::Promoted> VortexHost::promoteAndAttachToStore(
     return std::nullopt;
   }
 
-  auto promoted = zigzag::promote(store, parent, primary_.arena, entryOpcode);
+  const auto extraRoots =
+      xanadu::harvestRelocationTargetsFor(primary_.arena, entryOpcode);
+  auto promoted = zigzag::promote(store, parent, primary_.arena, entryOpcode,
+                                  {}, extraRoots);
   if (!promoted || promoted->cells.empty()) {
     return std::nullopt;
   }
+  // Same P39 boundary as every other promote caller: restate marked
+  // Int64 payloads at their persistent twins before the version is used.
+  promoted->version =
+      xanadu::restateMarkedSlots(store, promoted->version, primary_.arena,
+                                 *promoted);
 
   if (persistentTarget != noCell && persistentTarget != zigzag::noCell) {
     auto manifold     = store.rebuildManifold(promoted->version);

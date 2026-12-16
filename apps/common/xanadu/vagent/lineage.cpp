@@ -8,7 +8,9 @@
 #include <array>
 #include <bit>
 #include <format>
+#include <optional>
 #include <unordered_map>
+#include <unordered_set>
 #include <utility>
 #include <vector>
 
@@ -116,6 +118,119 @@ restateScopeArms(Store &lineage, xanadu::MicroversionId version,
   return version;
 }
 
+struct ScopedRelocationHarvest {
+  /// Ephemeral targets of reachable non-recipe marked Int64 slots — added
+  /// to promote()'s extraRoots so promote() visits and mints them.
+  std::vector<zigzag::CellRef> extraTargets;
+  /// Every holdsOwn cell carrying `d.mesh.relocation -> "cell"` reached
+  /// within the scoped subgraph (Int64 and OpHandle, ephemeral and
+  /// persistent shadowed), for restateRefSlots().
+  std::vector<zigzag::CellRef> markedSlots;
+};
+
+/// Fixed-point reachability walk mirroring promote()'s own discovery from
+/// `{agentRoot} ∪ stateSideShadows` — following zigzag edges (excluding
+/// `d.lineage` and `d.dims`), marked `OpHandle` targets, and non-recipe
+/// marked `Int64` targets as virtual edges — so only relocation marks inside
+/// `agentRoot`'s transitive closure are harvested and restated.
+///
+/// Scoping prevents unrelated ephemeral subgraphs (VortexStdLib, sibling
+/// agents, compiler/checker scratch, or detached modules) from entering
+/// `promote()`'s extraRoots or counting against `PromotionBudget`, while
+/// preserving multi-hop ref chains and P39 shadowed-base payload slots
+/// reachable from `agentRoot` or its state-side shadows.
+[[nodiscard]] ScopedRelocationHarvest harvestAgentRelocation(
+    const ArenaManifold &arena, const zigzag::CellRef agentRoot,
+    const std::span<const zigzag::CellRef> stateSideShadows) {
+  ScopedRelocationHarvest out;
+  if (!arena.contains(agentRoot) || arena.isProvenanceCell(agentRoot)) {
+    return out;
+  }
+
+  std::unordered_set<zigzag::CellRef> queued;
+  std::unordered_set<zigzag::CellRef> targetSeen;
+  std::unordered_set<zigzag::CellRef> markedSeen;
+  std::vector<zigzag::CellRef> frontier;
+
+  const auto enqueue = [&](const zigzag::CellRef cell) {
+    if (cell == zigzag::noCell || !arena.contains(cell) ||
+        arena.isProvenanceCell(cell)) {
+      return;
+    }
+    if (queued.insert(cell).second) {
+      frontier.push_back(cell);
+    }
+  };
+
+  enqueue(agentRoot);
+  for (const auto shadow : stateSideShadows) {
+    if (arena.contains(shadow) && !arena.isProvenanceCell(shadow) &&
+        arena.holdsOwn(shadow)) {
+      enqueue(shadow);
+    }
+  }
+
+  for (std::size_t i = 0; i < frontier.size(); ++i) {
+    const auto current = frontier[i];
+    if ((current != agentRoot && !zigzag::isEphemeral(current) &&
+         !arena.holdsOwn(current)) ||
+        arena.isProxy(current)) {
+      continue;
+    }
+
+    bool hasRelocMark = false;
+    bool isRecipeSlot = false;
+    for (const auto &edge : arena.dimensionsOf(current)) {
+      const auto dimName = arena.textOf(edge.dim);
+      if (edge.pos != zigzag::noCell &&
+          dimName == xanadu::cellRelocationDimension &&
+          arena.textOf(edge.pos) == xanadu::cellRelocationMarker) {
+        hasRelocMark = true;
+      }
+      if (edge.neg != zigzag::noCell &&
+          (dimName == "d.ref" || dimName == "d.refFor")) {
+        isRecipeSlot = true;
+      }
+      if (dimName == "d.lineage" || dimName == "d.dims") {
+        continue;
+      }
+      enqueue(edge.pos);
+      enqueue(edge.neg);
+    }
+
+    if (hasRelocMark) {
+      if (arena.holdsOwn(current) && markedSeen.insert(current).second) {
+        out.markedSlots.push_back(current);
+      }
+      const auto kind = arena.valueKindOf(current);
+      if (kind == xanadu::ValueKind::OpHandle) {
+        // promote()'s own isCellRelocationHandle arm follows OpHandle
+        // targets natively; queue the target here so marks nested inside
+        // its subgraph surface too.
+        if (const auto target = arena.handleTarget(current)) {
+          enqueue(*target);
+        }
+      } else if (kind == xanadu::ValueKind::Int64 && arena.holdsOwn(current) &&
+                 !isRecipeSlot) {
+        // Non-recipe marked Int64 payload: promote() cannot read scalar
+        // bits, so an ephemeral referent must join extraRoots and enter
+        // the frontier so multi-hop ref chains reach a fixed point.
+        // The recipe exclusion (-d.ref / -d.refFor) stays load-bearing:
+        // genesis replay re-mints those referents when P16 is not active.
+        if (const auto target = relocationTarget(arena, current);
+            target && zigzag::isEphemeral(*target) &&
+            !arena.isProvenanceCell(*target)) {
+          if (targetSeen.insert(*target).second) {
+            out.extraTargets.push_back(*target);
+          }
+          enqueue(*target);
+        }
+      }
+    }
+  }
+  return out;
+}
+
 /// The emitter's recipe records the operand slots: `+d.refs` members
 /// mark their slot `+d.ref`, `+d.recipe` ref-capture members mark it
 /// `+d.refFor`. Each marked slot's Int64 is an arena position authored
@@ -125,9 +240,11 @@ restateScopeArms(Store &lineage, xanadu::MicroversionId version,
 /// publish restates every marked slot at the twin of the position it
 /// names — the name-records' labels still outrank the slot value when
 /// (e) does run.
-[[nodiscard]] xanadu::MicroversionId
-restateRefSlots(Store &lineage, xanadu::MicroversionId version,
-                ArenaManifold &arena, const zigzag::Promoted &promoted) {
+[[nodiscard]] xanadu::MicroversionId restateRefSlots(
+    Store &lineage, xanadu::MicroversionId version, ArenaManifold &arena,
+    const zigzag::Promoted &promoted,
+    const std::optional<std::span<const zigzag::CellRef>> scopedMarkedSlots =
+        std::nullopt) {
   std::unordered_map<zigzag::CellRef, zigzag::CellRef> twin;
   twin.reserve(promoted.arena.size());
   for (std::size_t i = 0; i < promoted.arena.size(); ++i)
@@ -137,25 +254,14 @@ restateRefSlots(Store &lineage, xanadu::MicroversionId version,
     const auto it = twin.find(ref);
     return it == twin.end() ? zigzag::noCell : it->second;
   };
-  const auto dimOf = [&](std::string_view name) {
-    return findDimensionByName(arena, name).value_or(zigzag::noCell);
-  };
-  const auto refsDim   = dimOf("d.refs");
-  const auto recipeDim = dimOf("d.recipe");
-  const auto refDim    = dimOf("d.ref");
-  const auto refForDim = dimOf("d.refFor");
-  const auto stepDim   = dimOf("d.step");
-  if (refsDim == zigzag::noCell || recipeDim == zigzag::noCell ||
-      refDim == zigzag::noCell || refForDim == zigzag::noCell ||
-      stepDim == zigzag::noCell)
-    return version;
+  std::unordered_set<zigzag::CellRef> restated;
   const auto restate = [&](zigzag::CellRef slot) {
     const auto named = relocationTarget(arena, slot);
     if (!named) return;
     const auto position = twinOf(*named);
     if (position == zigzag::noCell || position == *named) return;
     const auto foldSlot = twinOf(slot);
-    if (foldSlot == zigzag::noCell) return;
+    if (foldSlot == zigzag::noCell || !restated.insert(foldSlot).second) return;
     const auto kind = arena.valueKindOf(slot);
     const auto bits =
         kind == xanadu::ValueKind::OpHandle
@@ -164,25 +270,41 @@ restateRefSlots(Store &lineage, xanadu::MicroversionId version,
     version =
         lineage.setValue(version, foldSlot, xanadu::PrimediaSpan{}, kind, bits);
   };
-  for (const auto head : promoted.arena) {
-    for (auto record = arena.linked(head, refsDim, zigzag::DimVector::POS);
-         record;
-         record = arena.linked(*record, stepDim, zigzag::DimVector::POS))
-      if (const auto slot =
-              arena.linked(*record, refDim, zigzag::DimVector::POS))
-        restate(*slot);
-    for (auto member = arena.linked(head, recipeDim, zigzag::DimVector::POS);
-         member;
-         member = arena.linked(*member, stepDim, zigzag::DimVector::POS))
-      if (const auto slot =
-              arena.linked(*member, refForDim, zigzag::DimVector::POS)) {
-        restate(*slot);
-        restate(*member);
-      }
+  const auto dimOf = [&](std::string_view name) {
+    return findDimensionByName(arena, name).value_or(zigzag::noCell);
+  };
+  const auto refsDim   = dimOf("d.refs");
+  const auto recipeDim = dimOf("d.recipe");
+  const auto refDim    = dimOf("d.ref");
+  const auto refForDim = dimOf("d.refFor");
+  const auto stepDim   = dimOf("d.step");
+  if (refsDim != zigzag::noCell && recipeDim != zigzag::noCell &&
+      refDim != zigzag::noCell && refForDim != zigzag::noCell &&
+      stepDim != zigzag::noCell) {
+    for (const auto head : promoted.arena) {
+      for (auto record = arena.linked(head, refsDim, zigzag::DimVector::POS);
+           record;
+           record = arena.linked(*record, stepDim, zigzag::DimVector::POS))
+        if (const auto slot =
+                arena.linked(*record, refDim, zigzag::DimVector::POS))
+          restate(*slot);
+      for (auto member = arena.linked(head, recipeDim, zigzag::DimVector::POS);
+           member;
+           member = arena.linked(*member, stepDim, zigzag::DimVector::POS))
+        if (const auto slot =
+                arena.linked(*member, refForDim, zigzag::DimVector::POS)) {
+          restate(*slot);
+          restate(*member);
+        }
+    }
   }
   // The relocation mark is itself the manifest for ref-valued slots that
   // have no recipe chain to find them by.
-  for (const auto slot : markedRelocationSlots(arena)) restate(slot);
+  if (scopedMarkedSlots) {
+    for (const auto slot : *scopedMarkedSlots) restate(slot);
+  } else {
+    for (const auto slot : markedRelocationSlots(arena)) restate(slot);
+  }
   return version;
 }
 
@@ -259,7 +381,9 @@ seedProgramImage(Store &lineage, ArenaManifold &arena,
   // the enumeration's restatement below.
   std::vector<zigzag::CellRef> extra;
   if (dimsDim != zigzag::noCell) extra.push_back(dimsDim);
-  for (const auto target : harvestRelocationTargets(arena))
+  // Scoped to the program image's own discovery walk — an arena-wide
+  // sweep would seed stdlib-internal refCells this image never named.
+  for (const auto target : harvestRelocationTargetsFor(arena, programRoot))
     extra.push_back(target);
   std::vector<zigzag::CellRef> arenaPositions;
   if (varsDim != zigzag::noCell && valuesDim != zigzag::noCell &&
@@ -409,7 +533,7 @@ fileDimensionNames(Store &lineage, MicroversionId head,
 
 std::expected<RegenesisResult, std::string>
 regenesisCycle(Store &lineage, ArenaManifold &arena, const CellRef agentRoot,
-               const std::uint32_t imageExtent) {
+               const std::uint32_t imageExtent, const std::uint32_t maxOps) {
   // The promote destination is arena.base()->store() by contract — a
   // lineage mix would silently graft one document's state onto another,
   // so a base that names a different store is a refusal, not a warning.
@@ -430,31 +554,35 @@ regenesisCycle(Store &lineage, ArenaManifold &arena, const CellRef agentRoot,
   //    at or below the image band — are verb-replayed writes genesis
   //    re-derives; seeding them would promote the installed copy the
   //    replay then re-mints.
+  const auto homeCell = lineage.homeCell();
+  std::unordered_set<CellRef> baseDims;
+  if (arena.base() != nullptr) {
+    for (const auto dim : arena.base()->dimensions()) {
+      baseDims.insert(dim);
+    }
+  }
   std::vector<CellRef> durable;
   for (const CellRef ref : arena.shadowOrder()) {
-    if (!zigzag::isEphemeral(ref) && ref > imageExtent) {
+    // `home` and filed dimension cells on `d.dims` host VM-global ranks
+    // (d.stdlib, d.cursors, d.dirs, and stdlib's per-dim anchor ranks)
+    // re-derived on every fresh WorkerContext. Exclude them from state-side
+    // shadow seeds so neither `imageExtent == 0` nor session-filed dims
+    // above `imageExtent` pull VortexStdLib into promote().
+    if (!zigzag::isEphemeral(ref) && ref > imageExtent &&
+        (!homeCell || ref != *homeCell) && !baseDims.contains(ref)) {
       durable.push_back(ref);
     }
   }
-  // The marked-ref harvest, convention-filtered: a state-side
-  // `d.mesh.relocation` slot's referent never reaches promote through
-  // the edge walk — a `var child` member or a staged entry's payload
-  // lives only behind that scalar. The recipe's own
-  // marks pair their slots through +d.ref/+d.refFor (fragment.cpp's
-  // refsRecord), and genesis replay re-mints those referents —
-  // seeding one re-installs the clause beside the replayed copy.
-  const auto refDim    = findDimensionByName(arena, "d.ref");
-  const auto refForDim = findDimensionByName(arena, "d.refFor");
-  for (const auto slot : markedRelocationSlots(arena)) {
-    if (!zigzag::isEphemeral(slot)) continue;
-    if ((refDim && arena.linked(slot, *refDim, zigzag::DimVector::NEG)) ||
-        (refForDim && arena.linked(slot, *refForDim, zigzag::DimVector::NEG)))
-      continue;
-    const auto named = relocationTarget(arena, slot);
-    if (!named) continue;
-    const auto target = *named;
-    if (zigzag::isEphemeral(target)) durable.push_back(target);
-  }
+  // Subgraph-scoped marked-ref harvest: fixed-point reachability from
+  // `{agentRoot} ∪ stateSideShadows` over zigzag edges, marked OpHandles,
+  // and non-recipe marked Int64 targets. A state-side `d.mesh.relocation`
+  // slot's referent (e.g., a `var child` member or P39 payload) lives only
+  // behind that scalar, while unrelated arenas/subgraphs (VortexStdLib,
+  // sibling agents, detached scratch) stay outside the walk and never
+  // enter extraRoots or PromotionBudget.
+  const auto harvest = harvestAgentRelocation(arena, agentRoot, durable);
+  durable.insert(durable.end(), harvest.extraTargets.begin(),
+                 harvest.extraTargets.end());
   // Opt the same state-side shadows into committing edge-clears: the
   // `d.patch`/`d.code` rank unlinks unlearn/de-registration drop can now be
   // durable removals, not only tombstone reads. The sideness test is the same
@@ -462,6 +590,7 @@ regenesisCycle(Store &lineage, ArenaManifold &arena, const CellRef agentRoot,
   // never Values and carry no edge-drops, so they stay additive.
   const auto commitPolicy = zigzag::commitStateSide(imageExtent);
   zigzag::PromotionBudget budget{};
+  budget.maxOps         = maxOps;
   budget.commitShadowed = commitPolicy;
   auto promoted = zigzag::promote(lineage, lineage.latest(), arena, agentRoot,
                                   budget, durable);
@@ -473,7 +602,8 @@ regenesisCycle(Store &lineage, ArenaManifold &arena, const CellRef agentRoot,
   promoted->version =
       restateScopeArms(lineage, promoted->version, arena, *promoted);
   promoted->version =
-      restateRefSlots(lineage, promoted->version, arena, *promoted);
+      restateRefSlots(lineage, promoted->version, arena, *promoted,
+                      std::span<const CellRef>{harvest.markedSlots});
 
   // 2. Filing BEFORE the rebuild: the sweep enumerates the still-live
   //    session arena — its session mints and any genesis re-mints from

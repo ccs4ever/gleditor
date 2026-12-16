@@ -61,6 +61,17 @@ using SendSender =
         zigzag::vortex::WorkerContext &,
         const zigzag::vortex::mesh::ActorMessage &)>;
 
+/// The Track-4D spawn half for `"image"` outbox entries: the drain hands
+/// the host the staged entry (payloadCell is the Cell-arm image root,
+/// payload the MicroVersion text) plus the parent's issued grant — the
+/// `mayPromote` capability and budget envelope the spawner attenuates
+/// against. The host's job is ImageSpawner::spawnCell/spawnVersion.
+using ImageSender =
+    std::function<std::expected<zigzag::vortex::mesh::ActorPid,
+                                zigzag::vortex::mesh::ActorError>(
+        zigzag::vortex::WorkerContext &, const OutboxEntry &entry,
+        const zigzag::vortex::mesh::ActorGrant &parentGrant)>;
+
 class VagentAdapter {
 public:
   /// The executor does every turn's work; the adapter wraps it.
@@ -84,6 +95,11 @@ public:
   /// incarnation — the remote half of §3.7 routing. Absent, remote
   /// sends fault the sender through `DeliveryFailed{"transport"}`.
   VagentAdapter *setSendSender(SendSender sender);
+
+  /// Install the Track-4D image-spawn half the drain calls per staged
+  /// `"image"` entry — absent, the entry waits undispatched like a
+  /// senderless `"spawn"`. Setters chain.
+  VagentAdapter *setImageSender(ImageSender sender);
 
   /// Mint a member-addressed outbox record on @p sender — the
   /// adapter-originated send (Moved, ChildStopping, stop) whose
@@ -122,8 +138,13 @@ public:
   /// directory and delivers locally — a shared-arena program's only
   /// reachable targets. A concrete target naming no member faults the
   /// sender through deliveryFailed; an empty-scoped or broadcast fan-
-  /// out to nobody is not a failure.
-  void drain(zigzag::vortex::WorkerContext &ctx, zigzag::CellRef member) const;
+  /// out to nobody is not a failure. @p parentGrant is the executing
+  /// turn's issued grant — the `"image"` arm's mayPromote gate and the
+  /// budget envelope the spawner attenuates against; null on
+  /// host-driven drains outside a turn.
+  void
+  drain(zigzag::vortex::WorkerContext &ctx, zigzag::CellRef member,
+        const zigzag::vortex::mesh::ActorGrant *parentGrant = nullptr) const;
 
   /// Write the member's durable mesh identity — the `pid` record a
   /// later memberForPid resolves through. Idempotent; a reincarnation
@@ -249,6 +270,7 @@ private:
   std::map<std::string, BoundNative> natives_;
   SpawnSender spawnSender_;
   SendSender sendSender_;
+  ImageSender imageSender_;
 };
 
 } // namespace xanadu::vagent

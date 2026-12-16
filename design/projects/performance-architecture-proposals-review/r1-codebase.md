@@ -42,7 +42,7 @@ actionable fallbacks if rejected.
 
 ______________________________________________________________________
 
-### 2. (§2, Proposal 3, lines 147-150) Manifold LMDB checkpointing ignores `byRef` micro-history chains
+### 2. (§2, Proposal 3, lines 147-150) Review finding
 
 Full title: Serializing only `slots`/`links_`/`content` breaks delta folding because `byRef` is
 required for R7 micro-history resolution
@@ -71,6 +71,7 @@ fail with `FoldRefusal::UnknownSubject` (`manifold.cpp:443, 463`) or `FoldRefusa
 **Evidence:**
 
 - `apps/common/xanadu/zigzag/manifold.cpp:516-525`:
+
   ```cpp
   case xanadu::StructureVerb::SetLink: {
     // The subject is named by the micro-history chain rather than by a field of
@@ -78,12 +79,15 @@ fail with `FoldRefusal::UnknownSubject` (`manifold.cpp:443, 463`) or `FoldRefusa
     // the chain's first link is the MakeCell whose index *is* the CellRef. See
     // R7, and byRef, which holds every operation in a chain for exactly this.
   ```
+
 - `apps/common/xanadu/zigzag/manifold.hpp:901-903`:
+
   ```cpp
   /// Operation index -> dense id, for every operation in a cell's chain and
   /// not only for its birth op -- see slot().
   std::unordered_map<CellRef, std::uint32_t> byRef;
   ```
+
 - `apps/common/xanadu/zigzag/arena_manifold.cpp:3541-3580` (`encodeArenaPrefix` only writes `slots`,
   `links`, `content`, `scratch`, `trail`, `shadowOrder`, etc., having no concept of `byRef` or
   `sourceOpIndex` history chains).
@@ -96,7 +100,7 @@ document the exact reconstruction algorithm if `byRef` is to be rebuilt on check
 
 ______________________________________________________________________
 
-### 3. (§2, Proposal 3, line 146) `MDB_INTEGERKEY` specified for composite `{StoreId, opIndex}`, and `StoreId` is hallucinated
+### 3. (§2, Proposal 3, line 146) Review finding
 
 Full title: LMDB `MDB_INTEGERKEY` flag violates LMDB ABI when used with composite keys, and
 `StoreId` does not exist
@@ -121,6 +125,7 @@ This contains two critical contradictions:
 **Evidence:**
 
 - `apps/common/xanadu/document_id.hpp:25-31`:
+
   ```cpp
   class DocumentId {
   public:
@@ -129,7 +134,9 @@ This contains two critical contradictions:
       return bytes_;
     }
   ```
+
 - `apps/common/xanadu/store.hpp:1446`: `DocumentId documentId_;`
+
 - `apps/common/xanadu/lmdb_cache.hpp:39-65` shows existing composite keys (`PieceKey` is 24 bytes,
   `VSpanKey` is 24 bytes, `ExtSpanKey` is 36 bytes), none of which use `MDB_INTEGERKEY`.
 
@@ -148,7 +155,7 @@ following the established key pattern in `LMDBContentCache` (`lmdb_cache.hpp`).
 
 ## MAJOR
 
-### 4. (§2, Proposal 4, lines 177-180) Proposal 4 cites non-existent `MmapArena`, ignores existing inline `base()`, and falsely claims `size()` needs inlining
+### 4. (§2, Proposal 4, lines 177-180) Review finding
 
 Full title: Inaccurate class name `MmapArena`, unnecessary call to expose `base_`, and redundant
 proposal to inline `size()`
@@ -188,7 +195,7 @@ into the header. Keep the focus cleanly on moving `SegmentedOpsSpool::get(std::u
 
 ______________________________________________________________________
 
-### 5. (§2, Proposal 3, lines 135-138) Misstated `ArenaManifold::linked` behavior regarding `denseOf` and `isProxy` hash lookups
+### 5. (§2, Proposal 3, lines 135-138) Review finding
 
 Full title: `denseOf(from)` is direct bitwise masking for ephemeral cells, not a hash lookup;
 `isProxy` has no independent hash lookup
@@ -214,6 +221,7 @@ The only actual hash lookup on the ephemeral fast path of `ArenaManifold::linked
 **Evidence:**
 
 - `apps/common/xanadu/zigzag/arena_manifold.cpp:280-292`:
+
   ```cpp
   OptionalDense ArenaManifold::denseOf(const CellRef ref) const noexcept {
     if (!isEphemeral(ref)) {
@@ -224,7 +232,9 @@ The only actual hash lookup on the ephemeral fast path of `ArenaManifold::linked
     return dense < slots_.size() ? std::optional<std::uint32_t>{dense} : std::nullopt;
   }
   ```
+
 - `apps/common/xanadu/zigzag/arena_manifold.cpp:544-557`:
+
   ```cpp
   bool ArenaManifold::isProxy(const CellRef ref) const noexcept {
     if (!isEphemeral(ref)) return false;
@@ -242,7 +252,7 @@ bitflags in `CellSlot::flags` eliminate that specific lookup.
 
 ______________________________________________________________________
 
-### 6. (§2, Proposal 3, lines 142-145, 152-154) Hallucinated class name `LmdbCache` and unargued bit-packing under House Style Rule 2
+### 6. (§2, Proposal 3, lines 142-145, 152-154) Review finding
 
 Full title: Class name is `LMDBContentCache`, and packing flags into `CellSlot::flags` requires
 explicit Rule 2 justification
@@ -287,11 +297,13 @@ arena run offset).
 **Evidence:**
 
 - `apps/common/xanadu/zigzag/manifold.hpp:353-357`:
+
   ```cpp
   // Thirty-two, down from forty-eight: an inline 24-byte PrimediaSpan became a
   // six-byte reference into an arena...
   static_assert(sizeof(CellSlot) == 32);
   ```
+
 - `apps/common/xanadu/zigzag/manifold.hpp:890-893` (stale comment).
 
 **Fix:** Clarify in the proposal that `CellSlot` is strictly 32 bytes
@@ -316,7 +328,7 @@ resolution; the main edge scan loop over `links_` sits at lines 1675-1681.
 
 ______________________________________________________________________
 
-### 9. (§2, Proposal 2, lines 108-117) Two-level paged array is unpriced for sparse `structureBirths_`
+### 9. (§2, Proposal 2, lines 108-117) Review finding
 
 Full title: Paged array optimization applies well to `byRef`, but causes memory waste for sparse
 `structureBirths_`
@@ -332,6 +344,7 @@ and memory waste, as the vast majority of operations in a store are `SetLink`, `
 **Evidence:**
 
 - `apps/common/xanadu/zigzag/manifold.hpp:213-220`:
+
   ```cpp
   struct StructureBirthInfo {
     std::uint32_t opIndex{0};
@@ -340,6 +353,7 @@ and memory waste, as the vast majority of operations in a store are `SetLink`, `
     xanadu::PrimediaSpan nameSpan{};
   ...
   ```
+
 - `apps/common/xanadu/zigzag/manifold.hpp:914`:
   `std::unordered_map<std::uint32_t, StructureBirthInfo> structureBirths_;`
 

@@ -1,75 +1,290 @@
 module std:compiler:ast
 
-// Each classifier is a test: it succeeds (with the kind) when `kind` is in
-// its class and fails otherwise, so callers write `if is_stmt(k) then …`
-// or combine them with `|` and `&`.
+// Classifiers over the canonical R1 AST vocabulary — the 91 kind tags of
+// kR1AstKinds (r1_ast.hpp:13–115). The previous revision used invented
+// tags (lit.cell, lit.record, dot, scan, decl.method, decl.param,
+// decl.behavior_use); every arm below is an oracle tag.
 agent AstClassifier {
-  def is_literal(kind: Str) {
-    kind == ("lit.int" | "lit.str" | "lit.cell" | "lit.float" | "lit.record")
+  def is_literal(kind: Str): Bool {
+    match kind with {
+      "lit.int" => true
+      "lit.float" => true
+      "lit.bool" => true
+      "lit.str" => true
+      "lit.unit" => true
+      "lit.microversion" => true
+      "lit.duration" => true
+      _ => false
+    }
   }
 
-  def is_expr(kind: Str) {
-    is_literal(kind) |
-      kind == ("ident" | "unary" | "binary" | "call" | "dot" | "index" | "if" |
-               "block" | "assign" | "match" | "scan" | "static" | "splice" |
-               "range")
+  // Expression-position kinds: everything except declarations, patterns,
+  // match arms and the structural program/import/param/plan.arm/contract/
+  // goalclause nodes.
+  def is_expr(kind: Str): Bool {
+    match kind with {
+      "lit.int" => true
+      "lit.float" => true
+      "lit.bool" => true
+      "lit.str" => true
+      "lit.unit" => true
+      "lit.microversion" => true
+      "lit.duration" => true
+      "ident" => true
+      "unary" => true
+      "binary" => true
+      "assign" => true
+      "call" => true
+      "field" => true
+      "safenav" => true
+      "coalesce" => true
+      "let" => true
+      "if" => true
+      "block" => true
+      "list" => true
+      "cells" => true
+      "record" => true
+      "term" => true
+      "map" => true
+      "tuple" => true
+      "range" => true
+      "index" => true
+      "match" => true
+      "while" => true
+      "for" => true
+      "for.believes" => true
+      "return" => true
+      "fail" => true
+      "yield" => true
+      "consume" => true
+      "emit" => true
+      "tell" => true
+      "untell" => true
+      "believe" => true
+      "forget" => true
+      "revise" => true
+      "spawn" => true
+      "adopt" => true
+      "achieve" => true
+      "ask" => true
+      "await.term" => true
+      "await.event" => true
+      "drop" => true
+      "install" => true
+      "uninstall" => true
+      "mount" => true
+      "unmount" => true
+      "stop" => true
+      "terminate" => true
+      "splice" => true
+      "static" => true
+      "believes" => true
+      "findall" => true
+      "code" => true
+      "unwrap.soft" => true
+      "unwrap.hard" => true
+      _ => false
+    }
   }
 
-  def is_stmt(kind: Str) {
-    kind == ("let" | "var" | "emit" | "tell" | "untell" | "adopt" | "spawn" |
-             "await" | "return" | "fail")
+  // Statement-position kinds: `let` plus the statement/verb section of
+  // kR1AstKinds. `var` is not a kind — fields are decl.field.
+  def is_stmt(kind: Str): Bool {
+    match kind with {
+      "let" => true
+      "return" => true
+      "fail" => true
+      "yield" => true
+      "consume" => true
+      "emit" => true
+      "tell" => true
+      "untell" => true
+      "believe" => true
+      "forget" => true
+      "revise" => true
+      "spawn" => true
+      "adopt" => true
+      "achieve" => true
+      "ask" => true
+      "await.term" => true
+      "await.event" => true
+      "drop" => true
+      "install" => true
+      "uninstall" => true
+      "mount" => true
+      "unmount" => true
+      "stop" => true
+      "terminate" => true
+      _ => false
+    }
   }
 
-  def is_decl(kind: Str) {
-    kind == ("decl.agent" | "decl.event" | "decl.plan" | "decl.belief" |
-             "decl.field" | "decl.fn" | "decl.param" | "decl.goal" |
-             "decl.handler" | "decl.method" | "decl.behavior" | "decl.skill" |
-             "decl.record" | "program" | "import")
+  // Exactly the 19 decl.* kinds — program/import are structural nodes,
+  // not declarations.
+  def is_decl(kind: Str): Bool {
+    match kind with {
+      "decl.agent" => true
+      "decl.event" => true
+      "decl.record" => true
+      "decl.predicate" => true
+      "decl.question" => true
+      "decl.capacity" => true
+      "decl.skill" => true
+      "decl.behavior" => true
+      "decl.goal" => true
+      "decl.plan" => true
+      "decl.fn" => true
+      "decl.answer" => true
+      "decl.handler" => true
+      "decl.field" => true
+      "decl.uses" => true
+      "decl.install" => true
+      "decl.behavioruse" => true
+      "decl.belief" => true
+      "decl.lifecycle" => true
+      _ => false
+    }
   }
 
-  def is_control_flow(kind: Str) {
-    kind == ("if" | "match" | "scan" | "return" | "fail")
+  def is_control_flow(kind: Str): Bool {
+    match kind with {
+      "if" => true
+      "while" => true
+      "for" => true
+      "for.believes" => true
+      "match" => true
+      "return" => true
+      "fail" => true
+      _ => false
+    }
   }
 
-  def is_meta_expr(kind: Str) {
-    kind == ("static" | "splice" | "scan")
+  // Metaprogramming forms: static/splice evaluation and code literals.
+  // "scan" was never a kind — scan expressions lower through std:goal.
+  def is_meta_expr(kind: Str): Bool {
+    match kind with {
+      "static" => true
+      "splice" => true
+      "code" => true
+      _ => false
+    }
   }
 
-  def is_container_node(kind: Str) {
-    kind == ("program" | "decl.agent" | "block")
+  // Nodes whose semantics is holding a ranked set of children: the
+  // program/block spine, member-bearing declarations, and the named-field
+  // container expressions.
+  def is_container_node(kind: Str): Bool {
+    match kind with {
+      "program" => true
+      "block" => true
+      "decl.agent" => true
+      "decl.behavior" => true
+      "decl.skill" => true
+      "decl.capacity" => true
+      "decl.record" => true
+      "record" => true
+      "term" => true
+      "map" => true
+      _ => false
+    }
   }
 
-  // Fails for a kind with no tag. Tag 1 is retired with the Boolean
-  // literal; the numbering of the others is unchanged.
+  // Ordinals are the kR1AstKinds array indices (r1_ast.hpp:13–115);
+  // unknown tags yield -1, the scaffold's existing unknown marker.
   def kind_tag_id(kind: Str): Int {
     match kind with {
-      "lit.int" => { 0 }
-      "lit.str" => { 2 }
-      "lit.cell" => { 3 }
-      "ident" => { 4 }
-      "unary" => { 5 }
-      "binary" => { 6 }
-      "call" => { 7 }
-      "dot" => { 8 }
-      "index" => { 9 }
-      "if" => { 10 }
-      "block" => { 11 }
-      "assign" => { 12 }
-      "match" => { 13 }
-      "scan" => { 14 }
-      "static" => { 15 }
-      "splice" => { 16 }
-      "range" => { 17 }
-      "program" => { 18 }
-      "import" => { 19 }
-      "decl.agent" => { 20 }
-      "decl.event" => { 21 }
-      "decl.plan" => { 22 }
-      "decl.belief" => { 23 }
-      "decl.fn" => { 24 }
-      "decl.param" => { 25 }
-      "decl.field" => { 26 }
-      _ => { fail }
+      "lit.int" => 0
+      "lit.float" => 1
+      "lit.bool" => 2
+      "lit.str" => 3
+      "lit.unit" => 4
+      "lit.microversion" => 5
+      "lit.duration" => 6
+      "ident" => 7
+      "unary" => 8
+      "binary" => 9
+      "assign" => 10
+      "call" => 11
+      "field" => 12
+      "safenav" => 13
+      "coalesce" => 14
+      "let" => 15
+      "if" => 16
+      "block" => 17
+      "list" => 18
+      "cells" => 19
+      "record" => 20
+      "term" => 21
+      "map" => 22
+      "tuple" => 23
+      "range" => 24
+      "index" => 25
+      "match" => 26
+      "match.arm" => 27
+      "while" => 28
+      "for" => 29
+      "for.believes" => 30
+      "return" => 31
+      "fail" => 32
+      "yield" => 33
+      "consume" => 34
+      "emit" => 35
+      "tell" => 36
+      "untell" => 37
+      "believe" => 38
+      "forget" => 39
+      "revise" => 40
+      "spawn" => 41
+      "adopt" => 42
+      "achieve" => 43
+      "ask" => 44
+      "await.term" => 45
+      "await.event" => 46
+      "drop" => 47
+      "install" => 48
+      "uninstall" => 49
+      "mount" => 50
+      "unmount" => 51
+      "stop" => 52
+      "terminate" => 53
+      "splice" => 54
+      "static" => 55
+      "believes" => 56
+      "findall" => 57
+      "code" => 58
+      "pattern.tuple" => 59
+      "pattern.list" => 60
+      "pattern.record" => 61
+      "pattern.wildcard" => 62
+      "pattern.ctor" => 63
+      "unwrap.soft" => 64
+      "unwrap.hard" => 65
+      "decl.agent" => 66
+      "decl.event" => 67
+      "decl.record" => 68
+      "decl.predicate" => 69
+      "decl.question" => 70
+      "decl.capacity" => 71
+      "decl.skill" => 72
+      "decl.behavior" => 73
+      "decl.goal" => 74
+      "decl.plan" => 75
+      "decl.fn" => 76
+      "decl.answer" => 77
+      "decl.handler" => 78
+      "decl.field" => 79
+      "decl.uses" => 80
+      "decl.install" => 81
+      "decl.behavioruse" => 82
+      "decl.belief" => 83
+      "decl.lifecycle" => 84
+      "program" => 85
+      "import" => 86
+      "param" => 87
+      "plan.arm" => 88
+      "contract" => 89
+      "goalclause" => 90
+      _ => -1
     }
   }
 }

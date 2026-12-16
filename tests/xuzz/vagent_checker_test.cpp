@@ -54,15 +54,15 @@ TEST(VagentCheckerTest, AllTwentyThreeDesignExamplesCheck) {
   }
 }
 
-TEST(VagentCheckerTest, AllowsEmptiableFieldAssignmentsAndReads) {
+TEST(VagentCheckerTest, AllowsOptionalAssignmentsAndReads) {
   const auto errors = diagnostics(R"(
     event Tick
     goal Work() perform
     agent Worker {
-      var task: Intention := none
+      var task: Opt<Intention> := none
       on Tick {
         task := adopt Work()
-        if task then drop task
+        if task then drop task!
         task := none
       }
       plan work for Work { yield }
@@ -112,25 +112,114 @@ TEST(VagentCheckerTest, AwaitBindingsAreAvailableAfterResumption) {
   EXPECT_TRUE(errors.empty()) << describe(errors);
 }
 
-TEST(VagentCheckerTest, HasNoBooleanTypeOrLiterals) {
-  // Success and failure are the only truth: a yes-or-no fact is a
-  // nullary predicate, and `true`/`false` are ordinary unknown names.
-  rejects(R"(event Tick agent A { var enabled: Bool := 0 })",
-          DiagnosticCode::UnknownName);
-  rejects(R"(event Tick agent A { on Tick { true & () } })",
-          DiagnosticCode::UnknownName);
-  rejects(R"(event Tick agent A { on Tick { not false } })",
-          DiagnosticCode::UnknownName);
-  const auto flag = diagnostics(R"(
-    event Enable
-    event Tick
-    predicate enabled()
+TEST(VagentCheckerTest, DeclConditionsTakeTheBoolGate) {
+  // Clause guards, handler [guards], await guards and goal conditions
+  // emit through condition-flagged fragment bodies (plan §10.1), so a
+  // bare Bool there gates on truthiness exactly like `== true`.
+  EXPECT_TRUE(
+      diagnostics(
+          R"(event Tick agent A { var enabled: Bool := true on Tick [enabled] {} })")
+          .empty());
+  EXPECT_TRUE(diagnostics(R"(
+    goal Work() perform
     agent A {
-      on Enable { believe enabled() }
-      on Tick [believes enabled()] {}
+      var enabled: Bool := true
+      plan work for Work() where enabled { () }
     }
-  )");
-  EXPECT_TRUE(flag.empty()) << describe(flag);
+  )")
+                  .empty());
+}
+
+TEST(VagentCheckerTest, RejectsBareBoolMatchGuardsAndContracts) {
+  // The remaining strict positions: match-arm guards lower as
+  // `left OP right` and would misread a bare Bool, and method contracts
+  // have no gated emission path yet.
+  rejects(R"(
+    agent A {
+      var enabled: Bool := true
+      def f(x: Int): Int {
+        match x with {
+          ?n where enabled => { n }
+          _ => { 0 }
+        }
+      }
+    }
+  )",
+          DiagnosticCode::TypeMismatch);
+  rejects(R"(
+    agent A {
+      var enabled: Bool := true
+      def f() requires enabled { () }
+    }
+  )",
+          DiagnosticCode::TypeMismatch);
+}
+
+TEST(VagentCheckerTest, PlanGoalPatternsBindPositionally) {
+  // `?v` binds the parameter at its position for the whole PlanBody;
+  // a parameter under a wildcard position stays visible by name.
+  EXPECT_TRUE(diagnostics(R"(
+    goal Work(a: Int, b: Int) perform
+    agent A {
+      plan p for Work(_, ?y) { let z := y + a }
+    }
+  )")
+                  .empty());
+  // Arity is checked against the goal's parameter count.
+  rejects(R"(
+    goal Work(a: Int, b: Int) perform
+    agent A { plan p for Work(?x) { } }
+  )",
+          DiagnosticCode::TypeMismatch);
+  // Literal arguments type-check against their parameter's type.
+  rejects(R"(
+    goal Work(a: Int, b: Int) perform
+    agent A { plan p for Work("s", ?y) { } }
+  )",
+          DiagnosticCode::TypeMismatch);
+  // `G()` binds no parameters — goal parameters are not visible.
+  rejects(R"(
+    goal Work(a: Int) perform
+    agent A { plan p for Work() { let z := a } }
+  )",
+          DiagnosticCode::UnknownName);
+  // A bare `G` keeps every parameter visible by name.
+  EXPECT_TRUE(diagnostics(R"(
+    goal Work(a: Int) perform
+    agent A { plan p for Work { let z := a } }
+  )")
+                  .empty());
+}
+
+TEST(VagentCheckerTest, AllowsBareBoolExpressionConditions) {
+  // Expression positions — if/while tests and not/&/| operands — take
+  // the implicit Bool truthiness gate: `if flag` ≡ `if flag == true`.
+  EXPECT_TRUE(
+      diagnostics(
+          R"(event Tick agent A { var enabled: Bool := true on Tick { if enabled then () } })")
+          .empty());
+  EXPECT_TRUE(
+      diagnostics(
+          R"(event Tick agent A { var enabled: Bool := true on Tick { enabled & () } })")
+          .empty());
+  EXPECT_TRUE(
+      diagnostics(R"(event Tick agent A { on Tick { not false } })").empty());
+}
+
+TEST(VagentCheckerTest, AndOrArePureBoolOperators) {
+  // Tier-2 `and`/`or` type Bool→Bool (spec §8.4 levels 6–7); lowering
+  // still refuses them, but `1 and 2` must not silently type as Int.
+  EXPECT_TRUE(
+      diagnostics(R"(event Tick agent A { on Tick { true and false } })")
+          .empty());
+  EXPECT_TRUE(diagnostics(R"(event Tick agent A { on Tick { true or false } })")
+                  .empty());
+  rejects(R"(event Tick agent A { on Tick { 1 and 2 } })",
+          DiagnosticCode::TypeMismatch);
+  rejects(R"(event Tick agent A { on Tick { true and 1 } })",
+          DiagnosticCode::TypeMismatch);
+  rejects(R"(event Tick agent A { on Tick { false or "x" } })",
+          DiagnosticCode::TypeMismatch);
 }
 
 TEST(VagentCheckerTest, RejectsTransitiveImpureConditions) {
@@ -271,65 +360,6 @@ TEST(VagentCheckerTest, ReturnTypesAndPositionsAreChecked) {
           DiagnosticCode::InvalidPosition);
 }
 
-TEST(VagentCheckerTest, DefWithoutResultTypeTakesItFromItsBody) {
-  // The goal-directed `capped`: no `: Int`, no `if`, no `return`.
-  const auto capped = diagnostics(R"(
-    event Set { value: Int }
-    agent Limits {
-      var stored: Int := 0
-      on Set { stored := capped(occurrence.value) }
-      def capped(value: Int) { value > 5 | value }
-    }
-  )");
-  EXPECT_TRUE(capped.empty()) << describe(capped);
-  // Every `return` joins the body's own value.
-  const auto returns = diagnostics(R"(
-    event Set { value: Int }
-    agent Limits {
-      var stored: Int := 0
-      def pick(n: Int) {
-        if n > 3 then return 3
-        n
-      }
-      def note(n: Int) { stored := n }
-      on Set { stored := pick(occurrence.value); note(1) }
-    }
-  )");
-  EXPECT_TRUE(returns.empty()) << describe(returns);
-  // The inferred type is the one a caller sees.
-  rejects(
-      R"(event Set { value: Int } agent A { var s: Str := "" def capped(value: Int) { value > 5 | value } on Set { s := capped(occurrence.value) } })",
-      DiagnosticCode::TypeMismatch);
-  rejects(R"(agent A { def label(n: Int) {
-             if n > 3 then return "big"
-             n
-           } })",
-          DiagnosticCode::TypeMismatch);
-  // A recursive def must say what it produces.
-  rejects(R"(agent A { def count(n: Int) { n > 0 & count(n - 1) | 0 } })",
-          DiagnosticCode::TypeMismatch);
-  const auto declared = diagnostics(
-      R"(agent A { def count(n: Int): Int { n > 0 & count(n - 1) | 0 } })");
-  EXPECT_TRUE(declared.empty()) << describe(declared);
-  // A capacity signature still means what it declares.
-  rejects(
-      R"(capacity Scale { def adjust(n: Int) } skill Broken implements Scale { def adjust(n: Int): Int { n } })",
-      DiagnosticCode::TypeMismatch);
-}
-
-TEST(VagentCheckerTest, InferredResultTypesAreWrittenBackForLowering) {
-  auto program = Parser(R"(
-    agent Limits { def capped(value: Int) { value > 5 | value } }
-  )")
-                     .parseProgram();
-  ASSERT_TRUE(program.has_value());
-  const auto checked = check(*program);
-  ASSERT_TRUE(checked.has_value()) << describe(checked.error());
-  const auto &method = program->declarations.front().members.front();
-  ASSERT_TRUE(method.result.has_value());
-  EXPECT_EQ(method.result->name, "Int");
-}
-
 TEST(VagentCheckerTest,
      CallsCheckArityArgumentTypesAndCapacityImplementations) {
   rejects(
@@ -352,44 +382,24 @@ TEST(VagentCheckerTest, TypeNamesAndNameConventionsAreChecked) {
           DiagnosticCode::InvalidIdentifier);
   rejects(R"(agent A { var value: Missing := 0 })",
           DiagnosticCode::UnknownName);
-  rejects(R"(agent A { var value: Map<Int> := none })",
+  rejects(R"(agent A { var value: Opt<Int, Str> := none })",
           DiagnosticCode::TypeMismatch);
 }
 
-TEST(VagentCheckerTest, HasNoOptTypeOnlyEmptiablePlaces) {
-  // Emptiness belongs to a place declared `:= none`, never to a type or a
-  // value: `Opt` is an ordinary unknown name, a place that starts full
-  // can't be emptied, and results, fields and arguments are always
-  // present.
-  rejects(R"(agent A { var value: Opt<Int> := none })",
-          DiagnosticCode::UnknownName);
-  rejects(R"(event Tick agent A { var count: Int := 0
-                                  on Tick { count := none } })",
-          DiagnosticCode::TypeMismatch);
-  rejects(R"(agent A { def f(): Int { none } })", DiagnosticCode::TypeMismatch);
-  rejects(R"(event Note { text: Str } event Tick
-             agent A { on Tick { emit Note{text: none} } })",
-          DiagnosticCode::TypeMismatch);
-  rejects(R"(event Tick agent A { on Tick { let x := none } })",
-          DiagnosticCode::TypeMismatch);
-  // An emptiable place reads as its value type, and a plan local may be
-  // declared emptiable too.
-  const auto errors = diagnostics(R"(
-    event Tick
-    event Seen { who: Agent }
-    goal Work() perform
-    agent A {
-      var last: Agent := none
-      on Tick { emit Seen{who: last} }
-      on Seen as s { last := s.who }
-      plan work for Work {
-        let next: Int := none
-        next := 2
-        next > 1
-      }
-    }
-  )");
-  EXPECT_TRUE(errors.empty()) << describe(errors);
+TEST(VagentCheckerTest, FieldNamesAdmitScreamingCaseCharsets) {
+  // Stdlib-plan §3 rule 3: agent `var`s may carry canonical charsets in
+  // SCREAMING_CASE; PascalCase and methods keep their refusals.
+  EXPECT_TRUE(diagnostics(R"(agent A { var DIGITS: Str := "0123456789" })")
+                  .empty());
+  EXPECT_TRUE(diagnostics(
+                  R"(agent A { var IDENT_PART_CHARS: Str := "abc_019" })")
+                  .empty());
+  rejects(R"(agent A { var Count: Int := 0 })",
+          DiagnosticCode::InvalidIdentifier);
+  rejects(R"(agent A { var Digits_123: Str := "x" })",
+          DiagnosticCode::InvalidIdentifier);
+  rejects(R"(agent A { def DIGITS(): Int { 1 } })",
+          DiagnosticCode::InvalidIdentifier);
 }
 
 TEST(VagentCheckerTest, RejectsDuplicateNamesAndNonLeadingPredicateKeys) {
@@ -470,10 +480,12 @@ TEST(VagentCheckerTest, GoalKindsRequireTheirDeclaredConditions) {
           DiagnosticCode::InvalidDeclaration);
 }
 
-TEST(VagentCheckerTest, NominalRecordsHaveNoInventedOrdering) {
+TEST(VagentCheckerTest, NominalRecordsAndBooleansHaveNoInventedOrdering) {
   rejects(R"(record Point { x: Int } event Tick agent A {
     on Tick { if Point{x: 1} < Point{x: 2} then () }
   })",
+          DiagnosticCode::TypeMismatch);
+  rejects(R"(event Tick agent A { on Tick { if true < false then () } })",
           DiagnosticCode::TypeMismatch);
   const auto errors = diagnostics(R"(event Tick agent A {
     on Tick { if "a" < "b" then () }
@@ -484,7 +496,7 @@ TEST(VagentCheckerTest, NominalRecordsHaveNoInventedOrdering) {
 TEST(VagentCheckerTest, BuiltinTypeNamesCannotBeShadowed) {
   rejects(R"(record Int { value: Str })", DiagnosticCode::DuplicateName);
   rejects(R"(agent Agent {})", DiagnosticCode::DuplicateName);
-  rejects(R"(record Str { value: Int })", DiagnosticCode::DuplicateName);
+  rejects(R"(record Opt { value: Int })", DiagnosticCode::DuplicateName);
 }
 
 TEST(VagentCheckerTest, InheritedCapacitySignaturesMustAgree) {
@@ -889,7 +901,7 @@ TEST(VagentCheckerTest, PublicAstDeclarationAndTypeNestingHaveLimits) {
   ASSERT_TRUE(typed.has_value());
   Type *type = &*typed->declarations.front().members.front().result;
   for (int i = 0; i < 300; ++i) {
-    type->name = "List";
+    type->name = "Opt";
     type->arguments.emplace_back();
     type = &type->arguments.back();
   }
@@ -976,7 +988,7 @@ TEST(VagentCheckerTest, RepeatedInheritedSignatureComparisonsDebitTypeWeight) {
   std::string parameters;
   for (int i = 0; i < 80; ++i) {
     if (i != 0) parameters += ", ";
-    parameters += "p" + std::to_string(i) + ": [[Int]]";
+    parameters += "p" + std::to_string(i) + ": Opt<[Int]>";
   }
   std::string source = "capacity C0 { def value(" + parameters +
                        "): Int } capacity Other { def value(" + parameters +
@@ -1004,7 +1016,7 @@ TEST(VagentCheckerTest, LargeGoalPlanBindingsUseIndexedParameterNames) {
   source += ") perform agent A { plan work for Work(";
   for (int i = count - 1; i >= 0; --i) {
     if (i != count - 1) source += ", ";
-    source += "p" + std::to_string(i);
+    source += "?p" + std::to_string(i);
   }
   source += ") { let value := p2999 + p0 } }";
   auto program = Parser(source).parseProgram();
@@ -1016,7 +1028,7 @@ TEST(VagentCheckerTest, LargeGoalPlanBindingsUseIndexedParameterNames) {
   auto ample = check(*program);
   EXPECT_TRUE(ample.has_value()) << (ample ? "" : describe(ample.error()));
   rejects("goal Work() perform agent A { plan work for Work(missing) {} }",
-          DiagnosticCode::UnknownName);
+          DiagnosticCode::TypeMismatch);
 }
 
 TEST(VagentCheckerTest, ManyGlobalGoalsRetainConcreteCheckedOwnerContexts) {
@@ -1076,7 +1088,7 @@ TEST(VagentCheckerTest, CellsPathsReportEmbeddedSyntaxAndUnsupportedForms) {
 
 // ---- §5.5 'static' staged evaluation ------------------------------------
 
-std::vector<Diagnostic> diagnostics(Program &program,
+std::vector<Diagnostic> diagnostics(const Program &program,
                                     const FragmentTable &fragments) {
   auto result = check(program, fragments);
   return result ? std::vector<Diagnostic>{} : std::move(result.error());
@@ -1428,7 +1440,7 @@ TEST(VagentCheckerTest, StdMetaNewBuiltinsTypecheckWithImport) {
         let m1: Cell := make_cell(42)
         let w1 := boot_writer()
         let l1 := boot_linker()
-        let j1: () := join_batch(c)
+        let j1: Bool := join_batch(c)
         let f1 := build_fragment(c)
         let cf1 := compile_fragment("mod", ["arg"], "res", c)
         1
@@ -1507,16 +1519,40 @@ TEST(VagentCheckerTest, ScalarStringAndIntegerBuiltinsTypecheckAsPure) {
     agent A {
       answer test_scalars(): Int {
         let len: Int := str_len("hello")
-        let b: Int := byte_at("hello", 1)
+        let b: Opt<Int> := byte_at("hello", 1)
         let sub: Str := str_slice("hello", 1, 3)
         let s: Str := int_to_str(42)
-        let n: Int := str_to_int("42")
+        let n: Opt<Int> := str_to_int("42")
         len
       }
     }
   )";
   const auto errors        = diagnostics(source);
   EXPECT_TRUE(errors.empty()) << describe(errors);
+}
+
+TEST(VagentCheckerTest, BoolNotTypesBoolToBool) {
+  const std::string source = R"(
+    question test_bool(): Int
+    agent A {
+      answer test_bool(): Int {
+        let inv: Bool := bool_not(true)
+        let inv2: Bool := bool_not(true == true)
+        1
+      }
+    }
+  )";
+  const auto errors        = diagnostics(source);
+  EXPECT_TRUE(errors.empty()) << describe(errors);
+
+  // Bool-valued negation is a function, not an operator — non-Bool
+  // arguments are TypeMismatch like every other builtin's domain.
+  rejects(R"(question q(): Int
+    agent A { answer q(): Int { let x: Bool := bool_not(1); 1 } })",
+          DiagnosticCode::TypeMismatch);
+  rejects(R"(question q(): Int
+    agent A { answer q(): Int { let x: Bool := bool_not("s"); 1 } })",
+          DiagnosticCode::TypeMismatch);
 }
 
 TEST(VagentCheckerTest, UniversalOneBasedIndexingHarmonization) {
@@ -1547,7 +1583,7 @@ TEST(VagentCheckerTest, UniversalOneBasedIndexingHarmonization) {
       R"(
     agent A {
       def f(): Int {
-        var xs: List<Int> := [1, 2, 3]
+        let xs: List<Int> := [1, 2, 3]
         xs[0] := 99
         1
       }
@@ -1571,32 +1607,73 @@ TEST(VagentCheckerTest, UniversalOneBasedIndexingHarmonization) {
   EXPECT_TRUE(valid.empty()) << describe(valid);
 }
 
-TEST(VagentCheckerTest, NoOptionTypes) {
-  // Values are never empty, so there is no option type to name.
-  rejects(R"(agent A { def f(n: Opt<Int>): Int { 1 } })",
-          DiagnosticCode::UnknownName);
-  rejects(R"(agent A { def f(n: Option<Int>): Int { 1 } })",
-          DiagnosticCode::UnknownName);
-}
-
-TEST(VagentCheckerTest, EmptyPlacesReadThroughAlternation) {
-  // Reading a field of an empty place fails, and '|' supplies the fallback
-  // that '?.' and '??' used to.
+TEST(VagentCheckerTest, CanonicalOptionAndUnwrapSemantics) {
+  // Soft and hard unwrap
   const auto valid = diagnostics(R"(
-    record Item { id: Int, label: Str }
     agent A {
-      var current: Item := none
-      def f(): Int { current.id | 42 }
+      def f(opt_val: Opt<Int>): Int {
+        let soft: Int := opt_val?
+        let hard: Int := opt_val!
+        hard
+      }
     }
   )");
   EXPECT_TRUE(valid.empty()) << describe(valid);
 
+  // Soft unwrap on non-Opt is rejected
   rejects(
       R"(
+    agent A {
+      def f(n: Int): Int {
+        n?
+      }
+    }
+  )",
+      DiagnosticCode::TypeMismatch);
+
+  // Hard unwrap on non-Opt is rejected
+  rejects(
+      R"(
+    agent A {
+      def f(n: Int): Int {
+        n!
+      }
+    }
+  )",
+      DiagnosticCode::TypeMismatch);
+
+  // `Option<T>` is not a type name: it would check but fail to lower.
+  rejects(R"(
+    agent A {
+      def f(a: Option<Int>): Opt<Int> { a }
+    }
+  )",
+          DiagnosticCode::UnknownName);
+}
+
+TEST(VagentCheckerTest, SafeNavigationAndNullCoalescing) {
+  const auto valid = diagnostics(R"(
     record Item { id: Int, label: Str }
     agent A {
-      var current: Item := none
-      def f(): Int { current.id | "fallback" }
+      def f(opt_item: Opt<Item>): Opt<Int> {
+        let id_opt: Opt<Int> := opt_item?.id
+        id_opt
+      }
+      def g(opt_num: Opt<Int>): Int {
+        let num: Int := opt_num ?? 42
+        num
+      }
+    }
+  )");
+  EXPECT_TRUE(valid.empty()) << describe(valid);
+
+  // Coalescing type mismatch
+  rejects(
+      R"(
+    agent A {
+      def f(opt_num: Opt<Int>): Int {
+        opt_num ?? "fallback"
+      }
     }
   )",
       DiagnosticCode::TypeMismatch);
@@ -1608,23 +1685,23 @@ TEST(VagentCheckerTest, MapTypeSynthesisMethodsAndSubscript) {
       def test_map(): Int {
         let m: Map<Str, Int> := Map { "alpha": 1, "beta": 2 }
         let empty: Map<Str, Int> := Map {}
-        let val: Int := m["alpha"]
-        let got: Int := m.get("beta")
-        let has: () := m.contains("alpha")
-        let has2: () := m.has("beta")
+        let opt_val: Opt<Int> := m["alpha"]
+        let got: Opt<Int> := m.get("beta")
+        let has: Bool := m.contains("alpha")
+        let has2: Bool := m.has("beta")
         let keys: List<Str> := m.keys()
         let count: Int := m.len()
-        var mutableMap: Map<Str, Int> := Map {}
-        mutableMap["key"] := 100
+        let mutable_map: Map<Str, Int> := Map {}
+        mutable_map["key"] := 100
         count
       }
       def test_loop(m: Map<Str, Int>): Int {
         for (k, v) in m do {
-          let key: Str := k
-          let val: Int := v
+          let key_name: Str := k
+          let val_num: Int := v
         }
         for k in m do {
-          let key: Str := k
+          let key_name: Str := k
         }
         1
       }
@@ -1649,7 +1726,7 @@ TEST(VagentCheckerTest, MapTypeSynthesisMethodsAndSubscript) {
       R"(
     agent A {
       def f(): Int {
-        var m: Map<Str, Int> := Map {}
+        let m: Map<Str, Int> := Map {}
         m[42] := 10
         1
       }
@@ -1661,7 +1738,7 @@ TEST(VagentCheckerTest, MapTypeSynthesisMethodsAndSubscript) {
       R"(
     agent A {
       def f(): Int {
-        var m: Map<Str, Int> := Map {}
+        let m: Map<Str, Int> := Map {}
         m["key"] := "not an int"
         1
       }
@@ -1670,25 +1747,362 @@ TEST(VagentCheckerTest, MapTypeSynthesisMethodsAndSubscript) {
       DiagnosticCode::TypeMismatch);
 }
 
-TEST(VagentCheckerTest, MicroVersionTypeCheckingAndIsolation) {
+TEST(VagentCheckerTest, MapKeyDomainAdmitsOnlyCanonicalScalars) {
   const auto valid = diagnostics(R"(
     agent A {
-      def test_mv(): MicroVersion {
+      def keys(c: Cell): Int {
+        let by_str: Map<Str, Int> := Map { "k": 1 }
+        let by_int: Map<Int, Str> := Map { 7: "v" }
+        let by_bool: Map<Bool, Str> := Map { true: "v", false: "w" }
+        let by_cell: Map<Cell, Str> := Map { c: "cell" }
+        let lit_bool: Map<Bool, Int> := Map { false: 0 }
+        let lit_cell: Map<Cell, Int> := Map { c: 0 }
+        1
+      }
+    }
+  )");
+  EXPECT_TRUE(valid.empty()) << describe(valid);
+
+  // Float is a scalar but not an ordered canonical key.
+  rejects(
+      R"(
+    agent A {
+      def f(): Int {
+        let m: Map<Float, Int> := Map {}
+        1
+      }
+    }
+  )",
+      DiagnosticCode::TypeMismatch);
+
+  // CellRef is a C++-internal name, never a surface key type.
+  rejects(
+      R"(
+    agent A {
+      def f(): Int {
+        let m: Map<CellRef, Int> := Map {}
+        1
+      }
+    }
+  )",
+      DiagnosticCode::TypeMismatch);
+
+  // MicroVersion orders lexicographically at the VM boundary — it may be
+  // a value but never a key.
+  rejects(
+      R"(
+    agent A {
+      def f(): Int {
+        let m: Map<MicroVersion, Int> := Map {}
+        1
+      }
+    }
+  )",
+      DiagnosticCode::TypeMismatch);
+
+  rejects(
+      R"(
+    agent A {
+      def f(): Int {
+        let m: Map<List<Int>, Str> := Map {}
+        1
+      }
+    }
+  )",
+      DiagnosticCode::TypeMismatch);
+
+  // The same domains bind literal inference, not just annotations.
+  rejects(
+      R"(
+    agent A {
+      def f(): Int {
+        let m := Map { 1.5: "x" }
+        1
+      }
+    }
+  )",
+      DiagnosticCode::TypeMismatch);
+
+  rejects(
+      R"(
+    agent A {
+      def f(): Int {
+        let m := Map { @HEAD: 1 }
+        1
+      }
+    }
+  )",
+      DiagnosticCode::TypeMismatch);
+}
+
+TEST(VagentCheckerTest, MapValueDomainAdmitsTypesAndDefersCategories) {
+  const auto valid = diagnostics(R"(
+    event Ping
+    agent A {
+      def values(c: Cell): Int {
+        let scalars: Map<Str, Float> := Map {}
+        let cell_map: Map<Str, Cell> := Map {}
+        let list_map: Map<Str, List<Int>> := Map {}
+        let nested: Map<Str, Map<Int, Str>> := Map {}
+        let opt_map: Map<Str, Opt<Int>> := Map {}
+        let code_map: Map<Str, Code> := Map {}
+        let version_map: Map<Str, MicroVersion> := Map {}
+        let scalar_union: Map<Str, CellValue> := Map {}
+        let err_map: Map<Str, ZigzagError> := Map {}
+        let unit_map: Map<Str, ()> := Map {}
+        let event_map: Map<Str, Ping> := Map {}
+        1
+      }
+    }
+  )");
+  EXPECT_TRUE(valid.empty()) << describe(valid);
+
+  // Every deferred agent-runtime handle category rejects at formation.
+  for (const std::string_view deferred :
+       {"Agent", "Space", "Intention", "Timer", "Event"}) {
+    SCOPED_TRACE(std::string(deferred));
+    const std::string source = std::string(R"(
+    agent A {
+      def f(): Int {
+        let m: Map<Str, )") + std::string(deferred) +
+                               R"(> := Map {}
+        1
+      }
+    }
+  )";
+    rejects(source, DiagnosticCode::TypeMismatch);
+  }
+
+  // Result is return-type-only — rejected in map value position.
+  rejects(
+      R"(
+    agent A {
+      def f(): Int {
+        let m: Map<Str, Result<Int, Str>> := Map {}
+        1
+      }
+    }
+  )",
+      DiagnosticCode::TypeMismatch);
+
+  // Literal inference applies the same deferred rule.
+  rejects(
+      R"(
+    agent A {
+      def f(a: Agent): Int {
+        let m := Map { "k": a }
+        1
+      }
+    }
+  )",
+      DiagnosticCode::TypeMismatch);
+
+  rejects(
+      R"(
+    agent A {
+      def f(e: Event): Int {
+        let m := Map { "k": e }
+        1
+      }
+    }
+  )",
+      DiagnosticCode::TypeMismatch);
+}
+
+TEST(VagentCheckerTest, ResultTypeIsAdmittedOnlyAsSignatureResult) {
+  const auto valid = diagnostics(R"(
+    import std:zigzag as zz
+    agent A {
+      def seal(c: Cell): Opt<MicroVersion> {
+        zz.promote(c, none)
+      }
+      // Result has no producer (Q3), so the signature is admitted over a
+      // self-call rather than a constructor.
+      def sealed_result(c: Cell): Result<MicroVersion, ZigzagError> {
+        sealed_result(c)
+      }
+    }
+  )");
+  EXPECT_TRUE(valid.empty()) << describe(valid);
+
+  // A let annotation is a value position.
+  rejects(
+      R"(
+    agent A {
+      def f(): Int {
+        let r: Result<Int, Str> := 0
+        1
+      }
+    }
+  )",
+      DiagnosticCode::TypeMismatch);
+
+  // A parameter is a value position.
+  rejects(
+      R"(
+    agent A {
+      def f(r: Result<Int, Str>): Int { 1 }
+    }
+  )",
+      DiagnosticCode::TypeMismatch);
+
+  // A record field is a value position.
+  rejects(
+      R"(
+    record Box { r: Result<Int, Str> }
+  )",
+      DiagnosticCode::TypeMismatch);
+
+  // Result nested inside another type argument is still a value position.
+  rejects(
+      R"(
+    agent A {
+      def f(): List<Result<Int, Str>> { [] }
+    }
+  )",
+      DiagnosticCode::TypeMismatch);
+
+  // A user declaration named Result shadows the builtin generic and
+  // stays an ordinary value type.
+  const auto shadowed = diagnostics(R"(
+    record Result { ok: Bool }
+    agent A {
+      def f(r: Result): Int { 1 }
+    }
+  )");
+  EXPECT_TRUE(shadowed.empty()) << describe(shadowed);
+}
+
+TEST(VagentCheckerTest, ZigzagSurfaceIsQualifierKeyedAndImportGated) {
+  const auto valid = diagnostics(R"(
+    import std:zigzag as zz
+    agent A {
+      def exercise(c: Cell, v: CellValue): Int {
+        let made: Cell := zz.make_cell("hello")
+        let text: Str := zz.text_of(made)
+        zz.set_text(made, "world")
+        zz.set_value(made, v)
+        zz.set_value(made, "scalar")
+        zz.set_value(made, 42)
+        zz.set_value(made, 1.5)
+        zz.set_value(made, true)
+        let dim: Cell := zz.resolve_dim("d.x")
+        let sealed := zz.promote(made, none)
+        let sealed_budget := zz.promote(made, 100)
+        1
+      }
+      def seal(c: Cell): Opt<MicroVersion> {
+        zz.promote(c, none)
+      }
+      // Result has no producer (Q3), so the signature is admitted over a
+      // self-call rather than a constructor.
+      def sealed_result(c: Cell): Result<MicroVersion, ZigzagError> {
+        sealed_result(c)
+      }
+    }
+  )");
+  EXPECT_TRUE(valid.empty()) << describe(valid);
+
+  // Without the import the qualified spelling resolves nothing.
+  rejects(
+      R"(
+    agent A {
+      def f(): Int {
+        let c := zz.make_cell("x")
+        1
+      }
+    }
+  )",
+      DiagnosticCode::UnknownName);
+
+  // The import alone admits no unqualified row — every §10.4 verb is
+  // qualifier-keyed.
+  rejects(
+      R"(
+    import std:zigzag
+    agent A {
+      def f(): Int {
+        let c := make_cell("x")
+        1
+      }
+    }
+  )",
+      DiagnosticCode::UnknownName);
+
+  rejects(
+      R"(
+    import std:zigzag as zz
+    agent A {
+      def f(c: Cell): Int {
+        let t := text_of(c)
+        1
+      }
+    }
+  )",
+      DiagnosticCode::UnknownName);
+
+  // make_cell's Str parameter is enforced under the zigzag qualifier.
+  rejects(
+      R"(
+    import std:zigzag as zz
+    agent A {
+      def f(): Int {
+        let c := zz.make_cell(42)
+        1
+      }
+    }
+  )",
+      DiagnosticCode::TypeMismatch);
+
+  // Cell is not a CellValue member — the union is scalars only.
+  rejects(
+      R"(
+    import std:zigzag as zz
+    agent A {
+      def f(c: Cell): Int {
+        zz.set_value(c, c)
+        1
+      }
+    }
+  )",
+      DiagnosticCode::TypeMismatch);
+
+  // Unqualified make_cell still resolves to std:meta's (any) -> Cell row:
+  // the int argument only fits the meta signature, never §10.4's Str.
+  const auto metaKeepsResolution = diagnostics(R"(
+    import std:meta
+    import std:zigzag as zz
+    agent A {
+      def f(): Int {
+        let c: Cell := make_cell(42)
+        let d: Cell := zz.make_cell("x")
+        1
+      }
+    }
+  )");
+  EXPECT_TRUE(metaKeepsResolution.empty()) << describe(metaKeepsResolution);
+}
+
+TEST(VagentCheckerTest, MicroVersionTypeCheckingAndIsolation) {
+  const auto valid = diagnostics(R"(
+    import std:hypertime
+    agent A {
+      def test_mv(): Bool {
         let v1: MicroVersion := @HEAD
         let v2: MicroVersion := @2a4
-        let eq: MicroVersion := v1 == v2
-        let ne: MicroVersion := v1 != v2
-        let lt: MicroVersion := v1 < v2
-        let lte: MicroVersion := v1 <= v2
-        let gt: MicroVersion := v1 > v2
-        let gte: MicroVersion := v1 >= v2
+        let eq: Bool := v1 == v2
+        let ne: Bool := v1 != v2
+        let lt: Bool := v1 < v2
+        let lte: Bool := v1 <= v2
+        let gt: Bool := v1 > v2
+        let gte: Bool := v1 >= v2
         eq
       }
-      def test_hypertime(v: MicroVersion): Int {
+      def test_hypertime(v: MicroVersion): Bool {
         let p: MicroVersion := parent(v)
-        let anc: () := is_ancestor_of(p, v)
+        let anc: Bool := is_ancestor_of(p, v)
         let d: Int := depth(v)
-        d
+        anc
       }
     }
   )");
@@ -1718,7 +2132,7 @@ TEST(VagentCheckerTest, MicroVersionTypeCheckingAndIsolation) {
   rejects(
       R"(
     agent A {
-      def f(): Str {
+      def f(): Bool {
         @HEAD == "HEAD"
       }
     }
@@ -1727,25 +2141,38 @@ TEST(VagentCheckerTest, MicroVersionTypeCheckingAndIsolation) {
 }
 
 TEST(VagentCheckerTest, PatternMatchingAndExhaustiveness) {
-  // A literal match needs a wildcard to be exhaustive
+  // Exhaustive bool match
+  const auto validBool = diagnostics(R"(
+    agent A {
+      def f(b: Bool): Int {
+        match b with {
+          true => { 1 }
+          false => { 0 }
+        }
+      }
+    }
+  )");
+  EXPECT_TRUE(validBool.empty()) << describe(validBool);
+
+  // Non-exhaustive bool match
   rejects(
       R"(
     agent A {
-      def f(n: Int): Int {
-        match n with {
-          0 => { 1 }
-          1 => { 0 }
+      def f(b: Bool): Int {
+        match b with {
+          true => { 1 }
         }
       }
     }
   )",
       DiagnosticCode::TypeMismatch);
 
+  // Wildcard makes bool match exhaustive
   const auto validWildcard = diagnostics(R"(
     agent A {
-      def f(n: Int): Int {
-        match n with {
-          0 => { 1 }
+      def f(b: Bool): Int {
+        match b with {
+          true => { 1 }
           _ => { 0 }
         }
       }
@@ -1753,14 +2180,26 @@ TEST(VagentCheckerTest, PatternMatchingAndExhaustiveness) {
   )");
   EXPECT_TRUE(validWildcard.empty()) << describe(validWildcard);
 
-  // A value is never empty, so 'none' is no pattern
+  // Exhaustive Opt match
+  const auto validOpt = diagnostics(R"(
+    agent A {
+      def f(o: Opt<Int>): Int {
+        match o with {
+          Some(?x) => { x }
+          none => { 0 }
+        }
+      }
+    }
+  )");
+  EXPECT_TRUE(validOpt.empty()) << describe(validOpt);
+
+  // Non-exhaustive Opt match
   rejects(
       R"(
     agent A {
-      def f(n: Int): Int {
-        match n with {
-          none => { 0 }
-          _ => { 1 }
+      def f(o: Opt<Int>): Int {
+        match o with {
+          Some(?x) => { x }
         }
       }
     }
@@ -1795,9 +2234,9 @@ TEST(VagentCheckerTest, PatternMatchingAndExhaustiveness) {
   // Let refutable pattern with diverging else
   const auto validLet = diagnostics(R"(
     agent A {
-      def f(p: (Int, Str)): Str {
-        let (1, ?s) := p else { return "" }
-        s
+      def f(o: Opt<Int>): Int {
+        let Some(?x) := o else { return 0 }
+        x
       }
     }
   )");
@@ -1807,9 +2246,9 @@ TEST(VagentCheckerTest, PatternMatchingAndExhaustiveness) {
   rejects(
       R"(
     agent A {
-      def f(p: (Int, Str)): Str {
-        let (1, ?s) := p
-        s
+      def f(o: Opt<Int>): Int {
+        let Some(?x) := o
+        x
       }
     }
   )",
@@ -1819,9 +2258,9 @@ TEST(VagentCheckerTest, PatternMatchingAndExhaustiveness) {
   rejects(
       R"(
     agent A {
-      def f(p: (Int, Str)): Str {
-        let (1, ?s) := p else { let y := 1 }
-        s
+      def f(o: Opt<Int>): Int {
+        let Some(?x) := o else { let y := 1 }
+        x
       }
     }
   )",
@@ -1856,4 +2295,29 @@ TEST(VagentCheckerTest, MultiArmPlansAndPatternScoping) {
       DiagnosticCode::InvalidPosition);
 }
 
+TEST(VagentCheckerTest, StdlibCompilerModulesCheckClean) {
+  const std::vector<std::string> stdlibFiles = {
+      "apps/common/xanadu/vagent/stdlib/compiler.vagent",
+      "apps/common/xanadu/vagent/stdlib/coordinator.vagent",
+  };
+
+  for (const auto &path : stdlibFiles) {
+    SCOPED_TRACE(path);
+    std::ifstream input(path);
+    ASSERT_TRUE(input.is_open()) << "Missing file: " << path;
+    const std::string source{std::istreambuf_iterator<char>(input), {}};
+    const auto errors = diagnostics(source);
+    EXPECT_TRUE(errors.empty()) << describe(errors);
+  }
+}
+
 } // namespace
+
+TEST(VagentCheckerTest, DeclarationsMayNotShadowBuiltinTypesOrEvents) {
+  for (const char *name : {"Cell", "MicroVersion", "CellValue", "ZigzagError"})
+    rejects(std::string("record ") + name + " { x: Int }\n",
+            DiagnosticCode::DuplicateName);
+  rejects("event EffectDone\n", DiagnosticCode::DuplicateName);
+  // The deliberate, pinned shadow stays legal.
+  EXPECT_TRUE(diagnostics("record Result { x: Int }\n").empty());
+}

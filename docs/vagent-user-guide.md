@@ -332,8 +332,52 @@ let target := current_target | "base_station"   // falls back when the place is 
 current_target := none                          // empties it again
 ```
 
-Sentinels (such as `-1` for invalid indices, `""` for missing names, or `0` for inactive states)
-are prohibited. A function with no answer fails, and a place with nothing to hold is empty.
+- **Subtype promotion**: An expression of type $T$ implicitly promotes to `Opt<T>` where expected:
+
+  ```vagent-harmonized
+  var current_target: Opt<Str> := "base_station"  // Promotes to Some("base_station")
+  current_target := none                          // Resets to none
+  ```
+
+- **Unwrapping semantics**:
+
+  - **Soft goal-directed unwrap (`opt?`)**: If `Some(v)`, yields $v$; if `none`, emits VM `#Fail`,
+    backtracking to an enclosing choice point or triggering an `else` branch without crashing the
+    turn:
+
+    ```vagent-harmonized
+    let target := current_target?
+    let config := load_file("custom.cfg")? | load_file("default.cfg")? | fallback_config
+    ```
+
+  - **Assertive hard force-unwrap (`opt!` or `opt.unwrap()`)**: If `Some(v)`, yields $v$; if `none`,
+    raises `ActorError::ContractViolation`, halting the current turn immediately and discarding
+    uncommitted turn state.
+
+  **Scan-vs-unwrap trap**: `?` is also the inline string-scanning operator, and the parser picks
+  between them by lookahead. A `?` followed by anything that can start an operand — `-`, `*`, `(`,
+  `!`, `[`, a literal, an identifier — is the scan `s ? e`, not an unwrap. So `opt? - 1` scans `opt`
+  for `-1`, and `a?[1]` scans `a` for the list `[1]`; neither unwraps. Write `(opt?)[1]` for
+  unwrap-then-index, and parenthesize rather than rely on asymmetries: `opt? + 1` happens to parse
+  as `(opt?) + 1` only because `+` cannot start an operand. `??` and `?.` are single tokens and
+  always win before `?` is considered.
+
+- **Safe navigation (`?.`)**: Traverses members or method calls, propagating `none` if the base is
+  `none`:
+
+  ```vagent-harmonized
+  let zip := user?.address?.zip_code  // Yields Opt<Str>
+  ```
+
+- **Null coalescing (`??`)**: Provides a fallback value if the left operand evaluates to `none`:
+
+  ```vagent-harmonized
+  let display_name := user?.nickname ?? "Anonymous"
+  ```
+
+- **Banishment of sentinels**: Sentinels (such as `-1` for invalid indices, `""` for missing names,
+  or `0` for inactive states) are strictly prohibited. All optional fields and return values use
+  canonical `Opt<T>`.
 
 ### Tree-backed maps on orthogonal dimensions
 
@@ -457,10 +501,10 @@ An expression produces a value or fails. Some expressions can produce alternativ
 succeeds with its right operand when it matches and fails otherwise. A condition asks whether an
 expression succeeds; it never inspects the value the expression produces.
 
-vagent has no Boolean type, so a yes-or-no fact is not stored in a field. Declare it as a nullary
-predicate, `predicate enabled()`, and let the agent believe it or not. `believes enabled()` succeeds
-when the fact is held and fails otherwise, and other parts of the agent can react to `+enabled()` or
-wait for it.
+That matters for `Bool`: both `true` and `false` are values that successfully evaluate. In an
+expression-level condition such as `if`, a bare `Bool` is gated for you — `if enabled` behaves as
+`if enabled == true`. Two positions still want the explicit `enabled == true` spelling: `match` arm
+guards and method contracts.
 
 **Try.** Suppose the agent does not believe `enabled()`. Before looking at the table, write down
 which expressions produce a value and which fail. In particular, distinguish the query's result from
@@ -470,12 +514,12 @@ ______________________________________________________________________
 
 **Check your reasoning.** These are expression traces, not complete source units or CLI output:
 
-| Expression while enabled() is not believed | Predicted result                                          |
-| ------------------------------------------ | --------------------------------------------------------- |
-| `believes enabled()`                       | Fails: the agent holds no such fact.                      |
-| `not believes enabled()`                   | Succeeds with `()`.                                       |
-| `if believes enabled() then ()`            | Skips the body and succeeds with `()`.                    |
-| `if believes enabled() then () else fail`  | Runs the failing else arm, so the whole expression fails. |
+| Expression while enabled is false      | Predicted result                                                                        |
+| -------------------------------------- | --------------------------------------------------------------------------------------- |
+| `enabled`                              | Succeeds with the value `false`; as an `if` condition it is gated to `enabled == true`. |
+| `enabled == true`                      | Fails: it produces no value.                                                            |
+| `if enabled == true then ()`           | Skips the body and succeeds with `()`.                                                  |
+| `if enabled == true then () else fail` | Runs the failing else arm, so the whole expression fails.                               |
 
 Once the agent believes `enabled()`, the query succeeds, and either `if` form runs its body and
 succeeds with `()`. The following complete unit uses that distinction:
@@ -507,17 +551,18 @@ explicit `else fail`.
 predicted field after Add amounts 3 and -2 starting from 0. Explain whether the second handler
 fails.
 
-In a copy of Switch, deliberately replace `believes enabled()` with `enabled()`. Record whether
-checking accepts the edit and what its diagnostic means. Restore the query and check again. Make
-your predictions before reading the feedback below.
+In a copy of Switch, replace `enabled == true` with the bare `enabled`. Record whether checking
+accepts the edit and what the bare `Bool` means in that position. Restore the comparison and check
+again. Make your predictions before reading the feedback below.
 
 ______________________________________________________________________
 
 **Check your reasoning.** The Counter edit checks successfully. Its predicted count is 3 after both
 inputs: the negative input skips the update, and that handler still succeeds. The Switch edit is
-rejected with a diagnostic containing `UnknownName: unknown method/function 'enabled'`: a predicate
-is a fact the agent holds, queried with `believes`, not a function to call. Restoring the query
-makes the source check successfully again.
+*also* accepted: `if enabled` gates the bare `Bool` to `enabled == true`, so it behaves exactly as
+the explicit comparison. The gate is what makes a bare `Bool` safe in an `if` — without it, the
+`false` value would count as a success and always take the then arm. `match` arm guards and method
+contracts still spell `== true` explicitly.
 
 Those acceptance/rejection results are observable today. The counter values remain predictions until
 an executor exists. Before continuing, identify a field, a handler local, an event binding and a
@@ -629,9 +674,10 @@ its right operand and succeeds with the alternative that matched, so `matched` b
 Parentheses are necessary: `value == 1 | 2` means `(value == 1) | 2`, whose second arm always
 succeeds.
 
-`not expression` succeeds with unit if the expression fails and fails if it succeeds. `!list`
-generates list elements, `!string` generates characters, `*value` obtains a size, and `++`
-concatenates lists or strings.
+`not expression` succeeds with unit if the expression fails and fails if it succeeds. It does not
+negate a returned Bool value. Prefix `!` is generation/force-unwrap: `!opt` unwraps an `Opt<T>` to
+`T`, `!list` generates list elements, `!string` generates characters; any other operand is a type
+error. `*value` obtains a size, and `++` concatenates lists or strings.
 
 ### The evaluation tiers
 
@@ -639,10 +685,11 @@ VAgent partitions computation into three distinct, non-interfering evaluation ti
 boolean tier: a condition is whether an expression succeeds.
 
 | Tier       | Category                      | Operators        | Semantics & VM Lowering                                                                                                                                                                                                                                                                                                                                |
-| ---------- | ----------------------------- | ---------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| :--------- | :---------------------------- | :--------------- | :----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | **Tier 1** | **Procedural Sequencing**     | `\n`, `;`        | Sequential execution along `+d.spin`. Semicolon is strictly a statement separator/terminator, NEVER disjunction. Enforces Griswold's Principle of Bounded Expressions: choice points created within a statement are automatically cut at statement boundaries (`#CutChoiceDepth`), ensuring procedural side effects never backtrack across statements. |
-| **Tier 2** | **Goal-Directed Execution**   | `&`, `\|`, `not` | `&` chains successes; `\|` introduces backtracking choice points (`#Choice`); `not` succeeds with `()` when its operand fails.                                                                                                                                                                                                                         |
-| **Tier 3** | **Relational Belief Queries** | `believes (...)` | Unification queries over Horn clause ranks (`d.clause`). Multi-predicate queries compose via Tier 2 `&` and `\|`. Inside belief terms, commas (`,`) remain strictly argument separators.                                                                                                                                                               |
+| **Tier 2** | **Pure Boolean Logic**        | `and`, `or`      | Deterministic evaluation over `Bool` values, eager — both operands evaluate. Emits zero choice points onto the VM choice stack. Bool-valued negation is the `bool_not` builtin.                                                                                                                                                                        |
+| **Tier 3** | **Goal-Directed Execution**   | `&`, `\|`, `not` | `&` chains successes; `\|` introduces backtracking choice points (`#Choice`); `not` is goal-directed negation yielding `Unit`. `!`-cut is descoped — prefix `!` is generation/unwrap, not a choice-point cut.                                                                                                                                          |
+| **Tier 4** | **Relational Belief Queries** | `believes (...)` | Unification queries over Horn clause ranks (`d.clause`). Multi-predicate queries compose via Tier 3 `&` and `\|`. Inside belief terms, commas (`,`) remain strictly argument separators.                                                                                                                                                               |
 
 #### Multi-predicate belief queries
 
@@ -691,8 +738,8 @@ agent Routes {
   var budget: Int := 5
   var route: Str := ""
   on Choose {
-    let selected := (budget <- 1 & budget > 2 & "first")
-                  | (budget <- 3 & "second")
+    let selected := ((budget <- 1) & budget > 2 & "first")
+                  | ((budget <- 3) & "second")
     route := selected
   }
 }
@@ -734,8 +781,8 @@ agent NestedRollback {
   plan choose for ChooseRoute {
     budget := 6
     {
-      let route := (budget <- 1 & budget > 2 & "first")
-                   | (budget <- 3 & "second")
+      let route := ((budget <- 1) & budget > 2 & "first")
+                   | ((budget <- 3) & "second")
       budget := 9
       fail
     }
@@ -859,6 +906,10 @@ let id := packet ? (tab(match("ID:")) & tab(upto(";")))
 Under VAgent's 13-tier operator precedence, the infix scanning operator `?` sits at level 2, binding
 below goal conjunction `&` (level 4). This guarantees that `s ? tab(a) & tab(b)` parses naturally as
 `s ? (tab(a) & tab(b))` without requiring manual parentheses.
+
+The same `?` is also postfix soft unwrap — see the scan-vs-unwrap trap under
+[Canonical options and unwrapping](#canonical-options-and-unwrapping): the parser chooses scan vs
+unwrap by whether an operand can follow the `?`.
 
 The following complete checkable unit demonstrates inline scanning:
 
@@ -1054,7 +1105,7 @@ agent SavedWork {
   on Start { task := adopt Work() }
   on Cancel {
     if task then {
-      drop task
+      drop task!
       task := none
     }
   }
@@ -1356,14 +1407,14 @@ own emission.
 event Ping
 event Pong
 agent Child {
-  on Ping { emit Pong{} in outer for parent }
+  on Ping { emit Pong{} in outer for parent! }
 }
 agent Parent {
   var child: Agent := none
   var replies: Int := 0
   on Initialize {
     child := spawn Child() in inner
-    emit Ping{} in inner for child
+    emit Ping{} in inner for child!
   }
   on Pong { replies := replies + 1 }
 }
@@ -1418,8 +1469,8 @@ agent Dispatch {
   on Start { adopt Send() }
   goal Send() perform
   plan send for Send {
-    achieve Deliver() by courier within 2s
-    believe finished()
+    achieve Deliver() by courier! within 2s
+    finished := true
   }
 }
 ```
@@ -1592,7 +1643,7 @@ agent Heartbeat(period: Duration) {
   on Tick { count := count + 1 }
   on StopTicks {
     if timer then {
-      Schedules.cancel(timer)
+      Schedules.cancel(timer!)
       timer := none
     }
   }
@@ -1657,7 +1708,7 @@ agent Warehouse(units: Int) {
 }
 
 agent Courier {
-  plan fetch for Fetch { tell parent delivered(order_id) }
+  plan fetch for Fetch { tell parent! delivered(order_id) }
 }
 
 agent Dispatcher(units: Int, deadline: Duration) {
@@ -1672,9 +1723,9 @@ agent Dispatcher(units: Int, deadline: Duration) {
   on Order as o { adopt Handle(o.order_id, o.item, o.count) }
 
   plan handle for Handle {
-    let available := ask warehouse.stock(item) within deadline else 0
-    available >= count
-    achieve Fetch(order_id, item, count) by courier within deadline
+    let available := ask warehouse!.stock(item) within deadline else 0
+    if available < count then fail
+    achieve Fetch(order_id, item, count) by courier! within deadline
     await delivered(order_id) within deadline
     completed := completed + 1
     emit Completed{order_id: order_id}
@@ -1840,7 +1891,8 @@ flowchart TD
   end
 ```
 
-When an agent executes `std:zigzag:promote(store, parent, arena, root)`:
+When an agent executes `std:zigzag.promote(root, budget)` (the host binds the store, parent and
+arena):
 
 - Reachable cells from the in-memory `ArenaManifold` are walked and committed as 64-byte
   `CompactOpNode` records in `SegmentedOpsSpool`.
@@ -1848,6 +1900,8 @@ When an agent executes `std:zigzag:promote(store, parent, arena, root)`:
 - The commit is sealed with an immutable `MicroversionId` and cryptographically signed with Ed25519
   keys and X.509 delegation certificates in `AUTHORSHIP.tsv`.
 - The store's working head advances to the new microversion via `repoint_head()`.
+- The call yields `Opt<MicroVersion>`: the sealed version, or `none` when the promote fails. A
+  `none` budget means unbounded.
 
 ### Hypertime navigation with std:hypertime
 
@@ -2160,7 +2214,8 @@ agent Copier {
   }
 
   def lookup(): Cell {
-    run(code_named("inc"), [1]) | cells"##"[0]
+    let named := code_named("inc")
+    if [named] then run(named!, [1]) else cells"##"[1]
   }
 }
 ```
@@ -2217,7 +2272,8 @@ agent Guard {
   }
 
   on Attack as a {
-    learn_where(plan_named("demo:Guard.cautious"), code"believes threat(?t) & t > 0.9")
+    let c := plan_named("demo:Guard.cautious")
+    if [c] then learn_where(c!, code"believes threat(?t) & t > 0.9")
   }
 }
 ```
@@ -2270,8 +2326,12 @@ agent Forager {
   }
 
   on Meal as m {   // it worked — strengthen the whole rank
-    for c in clauses_of(symbol_named("demo", "Feed")) do
-      set_weight(c, weight_of(c) + 0.1 | 0.1)
+    let feed := symbol_named("demo", "Feed")
+    if [feed] then
+      for c in clauses_of(feed!) do {
+        let w := weight_of(c)
+        if [w] then set_weight(c, w! + 0.1) else set_weight(c, 0.1)
+      }
   }
 }
 ```

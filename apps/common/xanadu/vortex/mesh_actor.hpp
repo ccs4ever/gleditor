@@ -71,6 +71,12 @@ struct ActorGrant {
   std::size_t maxMailboxBytes{};
   std::chrono::system_clock::time_point expiresAt;
   bool immutable{false};
+  /// Track 4D: the promotion capability, deliberately distinct from
+  /// `immutable` — redispatch/migration still requires `immutable`,
+  /// while sealing a fresh image version for a spawned child consumes
+  /// `mayPromote`. The authorizer sets it per request; an image spawn
+  /// without it is refused before promote runs.
+  bool mayPromote{false};
 };
 
 struct ActorOptions {
@@ -119,6 +125,12 @@ struct ActorExecution {
 struct ActorLineage {
   const Manifold *base{nullptr};
   const xanadu::SpanReader *reader{nullptr};
+  /// Shared ownership of @p base when the lineage is a cached image fold:
+  /// the image LRU may evict its entry while a live actor still reads
+  /// through the pointer, so the actor holds this for its whole life.
+  /// Null for caller-owned bases (the runner's fold), which outlive the
+  /// runtime by contract.
+  std::shared_ptr<const Manifold> ownedBase{nullptr};
 };
 
 /// What the genesis hook sees on each lineage: the actor's fresh pid and,
@@ -221,6 +233,22 @@ public:
         std::chrono::system_clock::time_point wallNow,
         std::optional<ActorLineage> lineage = std::nullopt);
 
+  /// Track 4D `spawn image`: admit an actor whose base is a sealed image
+  /// fold carried by `lineage->ownedBase` (the image cache's shared
+  /// ownership — required, since the cache may evict while the actor
+  /// lives) with `lineage->reader` bound as the child's span reader.
+  /// `request.programRef` must carry the `"vagent-image:@"` marker the
+  /// genesis hook parses. When @p parent names a live actor, the issued
+  /// grant's quotas attenuate to the parent's remaining budget — cells,
+  /// instructions, live cells — so recursive image spawns cannot
+  /// multiply resources; the other grant fields cap at the parent's own
+  /// grant values.
+  [[nodiscard]] std::expected<ActorPid, ActorError>
+  spawnImage(const xanadu::identity::Fingerprint &identity,
+             const ActorMessage &request,
+             std::chrono::system_clock::time_point wallNow,
+             ActorLineage lineage, const ActorPid *parent = nullptr);
+
   /// Re-admit a signed message-boundary checkpoint under a fresh capability.
   /// The new grant must name the exact checkpoint content hash as its base.
   /// The owned source lease pins lazy verified span reads for the actor's life.
@@ -312,6 +340,15 @@ private:
   std::expected<void, ActorError> enqueue(Actor &actor,
                                           const ActorMessage &message);
   bool emit(std::string_view node, const ActorMessage &message);
+  /// The shared admit path behind spawn()/spawnImage(): validation,
+  /// authorization, dedup, context mint, limits, cursor, genesis. @p
+  /// parentBudget, when non-null, attenuates the issued grant to that
+  /// actor's remaining budget before the actor is stored.
+  std::expected<ActorPid, ActorError>
+  spawnAdmitted(const xanadu::identity::Fingerprint &identity,
+                const ActorMessage &request,
+                std::chrono::system_clock::time_point wallNow,
+                std::optional<ActorLineage> lineage, const Actor *parentBudget);
 
   std::string node_;
   std::uint64_t epoch_;

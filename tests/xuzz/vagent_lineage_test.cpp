@@ -762,7 +762,7 @@ TEST(VagentLineageTest, AdoptResultSlotRestatesThroughRegenesis) {
       compileArtifacts("module demo\nevent Tick\nevent Go { x: Int, y: Int }\n"
                        "goal Work() perform\n"
                        "agent A {\n"
-                       "  var task: Intention := none\n"
+                       "  var task: Opt<Intention> := none\n"
                        "  on Tick { task := adopt Work() }\n"
                        "  plan p for Work { await Go as g within 99s }\n"
                        "}");
@@ -1033,10 +1033,11 @@ TEST(VagentLineageTest, RunSeesOwnerFieldCaptures) {
   // but no frame local or state binding knows `v`: it lives on the
   // installed instance's fields rank and resolves through $owner.
   // compileFragment gives the literal the member convention's trailing
-  // $owner Cell parameter (RunCall skips it — the callee's #RESOLVE
-  // finds the caller's own binding on the shared vars rank) and the
-  // env join marks cap$0 owner-relative: its operand lowers to the
-  // same #FIND hop a bare `v` would, keyed on the field's own name.
+  // $owner Cell parameter, and RunCall forwards the caller's own $owner
+  // binding onto the callee's fresh vars rank — the callee's #RESOLVE
+  // finds it there — while the env join marks cap$0 owner-relative: its
+  // operand lowers to the same #FIND hop a bare `v` would, keyed on the
+  // field's own name.
   auto artifacts =
       compileArtifacts("module demo\nimport std:meta\nevent Tick\nevent Done\n"
                        "capacity Nav { def probe(): Int }\n"
@@ -1383,6 +1384,171 @@ TEST(VagentLineageTest, MemberDefCallRefusesOutsideAgentScope) {
   EXPECT_THAT(image->stubbed, ::testing::Contains("probe"))
       << "a flat helper() inside a skill body must stub probe's head, "
          "not bind the agent's helper";
+}
+
+TEST(
+    VagentLineageTest,
+    ScopedRelocationHarvestExcludesDetachedSubgraphsAndPreservesMultiHopChains) {
+  LineageHarness h;
+  auto &a0         = h.arena();
+  auto &core0      = h.context->core;
+  const auto vars  = a0.dimensionNamed("d.vars").value();
+  const auto vals  = a0.dimensionNamed("d.values").value();
+  const auto reloc = a0.dimensionNamed("d.mesh.relocation").value();
+
+  const auto attachVar = [](ArenaManifold &arena, DimRef varsDim,
+                            DimRef valuesDim, CellRef owner,
+                            std::string_view key, CellRef slot) {
+    const auto rec = arena.makeCell(key);
+    zigzag::expectWritten(arena.link(rec, valuesDim, Posward, slot));
+    zigzag::expectWritten(arena.link(zigzag::rankTail(arena, owner, varsDim),
+                                     varsDim, Posward, rec));
+    return rec;
+  };
+
+  // Agent subgraph with a 4-hop transitive relocation chain mixing marked
+  // Int64 and OpHandle slots; none of the hop targets have zigzag edges from
+  // `agent`, so only fixed-point harvesting reaches them.
+  const auto agent      = a0.makeCell("agent");
+  const auto hop1Target = a0.makeCell("hop1-node");
+  const auto hop2Target = a0.makeCell("hop2-node");
+  const auto hop3Target = a0.makeCell("hop3-node");
+  const auto hop4Target = a0.makeCell("hop4-leaf");
+
+  attachVar(a0, vars, vals, agent, "hop1", refCell(a0, core0, hop1Target));
+  attachVar(a0, vars, vals, hop1Target, "hop2", refCell(a0, core0, hop2Target));
+  const auto hop3Handle = a0.makeCell();
+  zigzag::expectWritten(
+      a0.setValueBits(hop3Handle, xanadu::ValueKind::OpHandle,
+                      static_cast<std::uint64_t>(hop3Target)));
+  zigzag::expectWritten(
+      a0.link(hop3Handle, reloc, Posward, a0.makeCell("cell")));
+  attachVar(a0, vars, vals, hop2Target, "hop3", hop3Handle);
+  attachVar(a0, vars, vals, hop3Target, "hop4", refCell(a0, core0, hop4Target));
+
+  // Detached VortexStdLib-like ephemeral subgraph carrying relocation marks
+  // outside `agent`'s closure — larger than the tight `maxOps` budget below so
+  // an arena-wide harvest would both pull it in and overflow PromotionBudget.
+  const auto plantDetached = [&](ArenaManifold &arena,
+                                 zigzag::vortex::VortexCore &core,
+                                 std::string_view tag) {
+    const auto vDim   = arena.dimensionNamed("d.vars").value();
+    const auto valDim = arena.dimensionNamed("d.values").value();
+    const auto sDim   = arena.dimensionNamed("d.step").value();
+    const auto mod =
+        arena.makeCell(std::string{"detached-mod-"} + std::string{tag});
+    const auto head =
+        arena.makeCell(std::string{"detached-payload-"} + std::string{tag});
+    CellRef tail = head;
+    for (int i = 0; i < 120; ++i) {
+      const auto node = arena.makeCell("detached-node-" + std::string{tag} +
+                                       "-" + std::to_string(i));
+      zigzag::expectWritten(arena.link(tail, sDim, Posward, node));
+      tail = node;
+    }
+    attachVar(arena, vDim, valDim, mod, "ref", refCell(arena, core, head));
+    // Also plant an unlinked standalone marked refCell pointing to a detached
+    // target cell.
+    const auto stray =
+        arena.makeCell(std::string{"detached-stray-"} + std::string{tag});
+    std::ignore = refCell(arena, core, stray);
+  };
+  plantDetached(a0, core0, "c1");
+
+  constexpr std::uint32_t kTightBudget = 64;
+  auto c1 = regenesisCycle(h.lineage, a0, agent, 0, kTightBudget);
+  ASSERT_TRUE(c1.has_value())
+      << "detached relocation marks must not count against agentRoot's "
+         "PromotionBudget: "
+      << (c1 ? "" : c1.error());
+
+  // Verify no detached cell entered the promoted fold.
+  const auto expectNoDetached = [&](const zigzag::Manifold &fold) {
+    const auto opCount = static_cast<CellRef>(h.lineage.segmentedOps().size());
+    for (CellRef ref = 0; ref < opCount; ++ref) {
+      if (!fold.contains(ref)) continue;
+      const auto text = fold.textOf(ref, h.lineage);
+      EXPECT_FALSE(text.starts_with("detached-"))
+          << "detached cell leaked into fold: " << text;
+    }
+  };
+  expectNoDetached(*c1->fold);
+
+  // Verify the entire 4-hop chain promoted and restated cleanly.
+  auto &a1                = c1->context->arena;
+  auto &core1             = c1->context->core;
+  const auto followIntRef = [&](CellRef owner, std::string_view key,
+                                std::string_view expectedText) -> CellRef {
+    const auto slot = fieldValue(a1, core1, owner, key);
+    EXPECT_NE(slot, noCell) << key;
+    if (slot == noCell) return noCell;
+    const auto raw = a1.asInt64(slot);
+    EXPECT_TRUE(raw.has_value()) << key;
+    if (!raw) return noCell;
+    const auto target = static_cast<CellRef>(*raw);
+    EXPECT_FALSE(zigzag::isEphemeral(target)) << key;
+    EXPECT_TRUE(a1.contains(target)) << key;
+    if (!a1.contains(target)) return noCell;
+    EXPECT_EQ(a1.textOf(target), expectedText) << key;
+    return target;
+  };
+
+  const CellRef h1 = followIntRef(c1->agentCell, "hop1", "hop1-node");
+  ASSERT_NE(h1, noCell);
+  const CellRef h2 = followIntRef(h1, "hop2", "hop2-node");
+  ASSERT_NE(h2, noCell);
+  const CellRef h3Slot = fieldValue(a1, core1, h2, "hop3");
+  ASSERT_NE(h3Slot, noCell);
+  const auto h3Target = a1.handleTarget(h3Slot);
+  ASSERT_TRUE(h3Target.has_value());
+  EXPECT_FALSE(zigzag::isEphemeral(*h3Target));
+  ASSERT_TRUE(a1.contains(*h3Target));
+  EXPECT_EQ(a1.textOf(*h3Target), "hop3-node");
+  const CellRef h4 = followIntRef(*h3Target, "hop4", "hop4-leaf");
+  ASSERT_NE(h4, noCell);
+
+  // Cycle 2: mutate the now-persistent `hop1` slot (sitting behind an
+  // unshadowed base record) to point to a fresh 2-hop ephemeral chain while
+  // planting another oversized detached marked subgraph.
+  const CellRef hop1Slot1 = fieldValue(a1, core1, c1->agentCell, "hop1");
+  ASSERT_NE(hop1Slot1, noCell);
+  ASSERT_FALSE(zigzag::isEphemeral(hop1Slot1));
+  const CellRef updated      = a1.makeCell("hop1-updated");
+  const CellRef updatedChild = a1.makeCell("hop1-updated-child");
+  attachVar(a1, a1.dimensionNamed("d.vars").value(),
+            a1.dimensionNamed("d.values").value(), updated, "nested",
+            refCell(a1, core1, updatedChild));
+  core1.writeValue(
+      hop1Slot1, 0, std::nullopt,
+      zigzag::vortex::CellValue{static_cast<std::int64_t>(updated)});
+  plantDetached(a1, core1, "c2");
+
+  auto c2 = regenesisCycle(h.lineage, a1, c1->agentCell, 0, kTightBudget);
+  ASSERT_TRUE(c2.has_value())
+      << "cycle 2 must promote shadowed base slot's ephemeral chain while "
+         "ignoring detached marks: "
+      << (c2 ? "" : c2.error());
+  expectNoDetached(*c2->fold);
+
+  auto &a2                = c2->context->arena;
+  auto &core2             = c2->context->core;
+  const CellRef hop1Slot2 = fieldValue(a2, core2, c2->agentCell, "hop1");
+  ASSERT_NE(hop1Slot2, noCell);
+  const auto rawUpd = a2.asInt64(hop1Slot2);
+  ASSERT_TRUE(rawUpd.has_value());
+  const auto updTwin = static_cast<CellRef>(*rawUpd);
+  EXPECT_FALSE(zigzag::isEphemeral(updTwin));
+  ASSERT_TRUE(a2.contains(updTwin));
+  EXPECT_EQ(a2.textOf(updTwin), "hop1-updated");
+
+  const CellRef nestedSlot = fieldValue(a2, core2, updTwin, "nested");
+  ASSERT_NE(nestedSlot, noCell);
+  const auto rawNested = a2.asInt64(nestedSlot);
+  ASSERT_TRUE(rawNested.has_value());
+  const auto nestedTwin = static_cast<CellRef>(*rawNested);
+  EXPECT_FALSE(zigzag::isEphemeral(nestedTwin));
+  ASSERT_TRUE(a2.contains(nestedTwin));
+  EXPECT_EQ(a2.textOf(nestedTwin), "hop1-updated-child");
 }
 
 } // namespace

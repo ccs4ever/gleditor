@@ -20,6 +20,7 @@
 #include <gleditor/logging.hpp>
 
 #include "common/xanadu/multi_store.hpp"
+#include "common/xanadu/relocation_marks.hpp"
 #include "common/xanadu/vql/contract_codec.hpp"
 #include "common/xanadu/zigzag/arena_savepoint.hpp"
 #include "common/xanadu/zigzag/cell_views.hpp"
@@ -670,6 +671,28 @@ CellRef VortexVM::spawnCursor(CellRef entryOpcode, std::string_view name) {
 std::vector<CellRef> VortexVM::activeCursors() const {
   return zigzag::rankAfter(core_.arena(), core_.home(), core_.dims().cursors) |
          std::ranges::to<std::vector>();
+}
+
+void VortexVM::disposeCursor(CellRef cursor) {
+  if (cursor == noCell || !core_.arena().contains(cursor)) return;
+  const DimRef dim = core_.dims().cursors;
+  const auto pred  = core_.arena().linked(cursor, dim, zigzag::Negward);
+  const auto succ  = core_.arena().linked(cursor, dim, zigzag::Posward);
+  if (succ)
+    zigzag::expectWritten(core_.arena().unlink(cursor, dim, zigzag::Posward));
+  if (pred) {
+    if (succ)
+      zigzag::expectWritten(
+          core_.arena().link(*pred, dim, zigzag::Posward, *succ));
+    else
+      zigzag::expectWritten(core_.arena().unlink(*pred, dim, zigzag::Posward));
+  }
+  cursorPC_.erase(cursor);
+  // getCursorOpcode falls back to the cell's Int64 content for cursors
+  // arriving through a snapshot — clear it so a disposed cursor never
+  // decodes as live.
+  zigzag::expectWritten(
+      core_.arena().setValueBits(cursor, xanadu::ValueKind::None, 0));
 }
 
 void VortexVM::pruneCursors(CellRef keep) {
@@ -1445,6 +1468,16 @@ bool VortexVM::backtrack(const std::optional<CellRef> cursor) {
         *choiceStack_.back().cursor != *cursor) {
       return false;
     }
+    // Owner isolation in both directions: a disengaged evaluation may only
+    // unwind disengaged points -- a cursor-owned point below is foreign and
+    // must survive untouched -- and a cursor run treats a disengaged point as
+    // foreign too: its mark sits under allocations the run may already have
+    // minted, so releasing it could truncate live work. Detached points are
+    // the eval sites' own hygiene to cut, never a cursor's to consume.
+    if (!cursor ? choiceStack_.back().cursor.has_value()
+                : !choiceStack_.back().cursor.has_value()) {
+      return false;
+    }
     ChoicePoint cp = choiceStack_.back();
     choiceStack_.pop_back();
     if (!cursor || cp.cursor == cursor || !cp.cursor) {
@@ -1607,6 +1640,11 @@ std::optional<ChoicePoint> VortexVM::stealNearRootChoicePoint() {
 VortexVM *
 VortexVM::setCutCallback(std::function<void(std::string_view deweyPrefix)> cb) {
   cutCallback_ = std::move(cb);
+  return this;
+}
+
+VortexVM *VortexVM::setHostOpHandler(HostOpHandler handler) {
+  hostOp_ = std::move(handler);
   return this;
 }
 
@@ -2535,6 +2573,20 @@ VortexVM::executeOpcodeBody(OpcodeKind kind, CellRef opcode,
     return {.success = false,
             .errorMessage =
                 "guard and mutation-scope opcodes require a VM cursor"};
+  // A disengaged evaluation (pipeline stage, condition clause) shares
+  // the caller's global choice stack: a point it leaves uncut would
+  // sit between the caller's own points and corrupt its backtracking.
+  // Cut back to the entry depth on every exit — the eval's results are
+  // already extracted into `outputs`, so discarding drops retry state
+  // while keeping its writes. Cursor-driven bodies keep their points.
+  struct DetachedChoiceCut {
+    VortexVM &vm;
+    std::size_t base;
+    bool armed;
+    ~DetachedChoiceCut() {
+      if (armed) vm.cut(base);
+    }
+  } detachedCut{*this, choiceStack_.size(), !cursor.has_value()};
   const auto overflowFailure = [opcode] {
     return ExecutionResult{.success = false,
                            .contractViolation =
@@ -3087,6 +3139,39 @@ VortexVM::executeOpcodeBody(OpcodeKind kind, CellRef opcode,
                 core_.writeValue(member, 0, std::nullopt, inputs[2], &fault);
             if (fault == WriteFault::OpcodeKind) return kindImmutabilityFault();
             wrote = res.has_value();
+            if (wrote) {
+              // P39 deep-marks: the optional fourth input licenses a
+              // relocation mark on the written payload — bit0 = the
+              // value may be a cell index. writeValue lands on
+              // masterOf(member), so the mark and its stale-clear
+              // check both address the master. A licensed payload that
+              // decodes to an ephemeral cell gets the mark; anything
+              // else drops a stale one, or the harvest would read the
+              // plain integer as a position at the next fold — the
+              // same syncMark discipline mapSet applies per slot.
+              const auto marks =
+                  inputs.size() >= 4 ? toInt(inputs[3]) : std::int64_t{0};
+              const bool licensed = (marks & xanadu::fieldSetMarkValue) != 0;
+              const CellRef slot  = core_.arena()
+                                       .cloneMaster(member, core_.dims().clone)
+                                       .value_or(member);
+              const auto target = xanadu::relocationTarget(core_.arena(), slot);
+              if (licensed && target && zigzag::isEphemeral(*target)) {
+                const auto reloc =
+                    core_.findOrMintDimension(xanadu::cellRelocationDimension);
+                // markCellRelocation is not idempotent — the linked()
+                // guard decides the mint, as in mapSet's syncMark.
+                if (!core_.arena().linked(slot, reloc, zigzag::DimVector::POS))
+                  xanadu::markCellRelocation(core_.arena(), core_, slot);
+              } else if (const auto reloc = xanadu::findDimensionByName(
+                             core_.arena(), xanadu::cellRelocationDimension,
+                             &core_)) {
+                if (const auto stale = core_.arena().linked(
+                        slot, *reloc, zigzag::DimVector::POS))
+                  zigzag::expectWritten(core_.arena().unlink(
+                      slot, *reloc, zigzag::DimVector::POS));
+              }
+            }
             break;
           }
         }
@@ -3169,10 +3254,14 @@ VortexVM::executeOpcodeBody(OpcodeKind kind, CellRef opcode,
       // binding on the shared vars rank. Arity and positional binding
       // count the caller-supplied params only.
       std::vector<CellRef> boundParams;
+      bool wantsOwner = false;
       for (const auto param : params) {
         const auto label =
             core_.arena().linked(param, dims.name, zigzag::Posward);
-        if (label && core_.arena().textOf(*label) == "$owner") continue;
+        if (label && core_.arena().textOf(*label) == "$owner") {
+          wantsOwner = true;
+          continue;
+        }
         boundParams.push_back(param);
       }
 
@@ -3217,6 +3306,29 @@ VortexVM::executeOpcodeBody(OpcodeKind kind, CellRef opcode,
       // Return and RunResume can restore the caller's variable scope.
       const auto callerVars =
           core_.arena().linked(*cursor, dims.vars, zigzag::Posward);
+
+      // §5.8's member convention, continued: `$owner` is not an argument
+      // either — it is the caller's *own* owner binding, captured here
+      // before the frame severs this rank and re-bound below so a `run`
+      // or member callee that captures owner-relative fields resolves the
+      // same instance the caller sees. runFragment binds params name-keyed
+      // on this rank, so a member/clause caller already carries `$owner`;
+      // a caller without one forwards nothing and the callee's #RESOLVE
+      // falls back exactly as before.
+      std::optional<CellValue> ownerArg;
+      if (wantsOwner) {
+        const auto &arena     = core_.arena();
+        const auto namedOwner = [&](const CellRef var) {
+          return arena.textOf(var) == "$owner" &&
+                 zigzag::step(arena, var, dims.values).has_value();
+        };
+        if (const auto value =
+                zigzag::firstOf(zigzag::rankAfter(arena, *cursor, dims.vars) |
+                                std::views::filter(namedOwner))
+                    .and_then(zigzag::hop(arena, dims.values)))
+          ownerArg = core_.render(*value);
+      }
+
       if (callerVars) {
         zigzag::expectWritten(
             core_.arena().link(frame, dims.vars, zigzag::Posward, *callerVars));
@@ -3226,17 +3338,12 @@ VortexVM::executeOpcodeBody(OpcodeKind kind, CellRef opcode,
       // name-keyed +d.vars/+d.values channel so the callee's #RESOLVE
       // prologue reads them verbatim; labelOf's argN fallback stands
       // for an unlabelled parameter.
-      for (std::size_t i = 0; i < boundParams.size(); ++i) {
-        core_.arena().consumeWork();
-        const auto label =
-            core_.arena().linked(boundParams[i], dims.name, zigzag::Posward);
-        const auto name =
-            label ? core_.arena().textOf(*label) : "arg" + std::to_string(i);
+      const auto pushVar = [&](std::string_view name, const CellValue &value) {
         CellRef varCell  = core_.arena().makeCell(name);
         CellRef valCell  = core_.arena().makeCell();
         WriteFault fault = WriteFault::None;
-        core_.writeValue(valCell, 0, std::nullopt, argValues[i], &fault);
-        if (fault == WriteFault::OpcodeKind) return kindImmutabilityFault();
+        core_.writeValue(valCell, 0, std::nullopt, value, &fault);
+        if (fault == WriteFault::OpcodeKind) return false;
         zigzag::expectWritten(
             core_.arena().link(varCell, dims.values, zigzag::Posward, valCell));
         if (const auto varsHead =
@@ -3245,7 +3352,32 @@ VortexVM::executeOpcodeBody(OpcodeKind kind, CellRef opcode,
                                                    zigzag::Posward, *varsHead));
         zigzag::expectWritten(
             core_.arena().link(*cursor, dims.vars, zigzag::Posward, varCell));
+        return true;
+      };
+      for (std::size_t i = 0; i < boundParams.size(); ++i) {
+        core_.arena().consumeWork();
+        const auto label =
+            core_.arena().linked(boundParams[i], dims.name, zigzag::Posward);
+        const auto name =
+            label ? core_.arena().textOf(*label) : "arg" + std::to_string(i);
+        auto value = argValues[i];
+        // Same Str-param deref runFragment applies (meta.cpp): Str
+        // scalars arrive as int64 referents to their text cells, and
+        // the callee's str ops must read text, not the referent's
+        // decimal rendering.
+        if (const auto typeCell = core_.arena().linked(
+                boundParams[i], dims.values, zigzag::Posward);
+            typeCell && core_.arena().textOf(*typeCell) == "Str")
+          if (const auto n = std::get_if<std::int64_t>(&value);
+              n && core_.arena().contains(static_cast<CellRef>(*n)))
+            value = CellValue{
+                std::string{core_.arena().textOf(static_cast<CellRef>(*n))}};
+        if (!pushVar(name, value)) return kindImmutabilityFault();
       }
+      // …and the caller's forwarded `$owner`, innermost like the params —
+      // only when the callee declares it and the caller carried one.
+      if (wantsOwner && ownerArg && !pushVar("$owner", *ownerArg))
+        return kindImmutabilityFault();
 
       setCursorOpcode(*cursor, *resolved);
       jumped = true;
@@ -4376,7 +4508,28 @@ VortexVM::executeOpcodeBody(OpcodeKind kind, CellRef opcode,
     outputs.emplace_back(static_cast<std::int64_t>(choiceDepth()));
     break;
   case OpcodeKind::Halt:
-  case OpcodeKind::Nop:
+    break;
+  case OpcodeKind::Nop: {
+    // Track 4C/4E: a Nop whose content is a `#`-labelled stdlib host op
+    // is a function descriptor the driver services through the
+    // registered handler — the rendered inputs arrive on `inputs` and
+    // the produced values land on `outputs`, the same contract
+    // `VortexStdLib::call(CellRef, args)` honours for module ops. An
+    // unlabelled Nop (or one with no handler) stays inert.
+    if (hostOp_) {
+      const auto label = core_.arena().textOf(opcode);
+      if (label.starts_with("#")) {
+        outputs = hostOp_(opcode, inputs);
+        if (outputs.empty()) {
+          // A host op that produced no value is an `Opt` miss — surface
+          // the canonical `none` cell ref so `?`/`??`/`is_some` have a
+          // defined payload to test rather than a stale output wing.
+          outputs.push_back(static_cast<std::int64_t>(core_.noneCell()));
+        }
+      }
+    }
+    break;
+  }
   default:
     break;
   }
@@ -5464,8 +5617,8 @@ std::size_t VortexVM::stepScheduler(std::stop_token stopToken) {
   // category is disabled, so an instrumented build pays nothing by default.
   static const auto schedLogger = gleditor::logging::category("vortex.sched");
   const bool trace              = schedLogger->should_log(spdlog::level::trace);
-  const auto tickStart = trace ? std::chrono::steady_clock::now()
-                               : std::chrono::steady_clock::time_point{};
+  const auto tickStart          = trace ? std::chrono::steady_clock::now()
+                                        : std::chrono::steady_clock::time_point{};
 
   for (CellRef cursor : cursors) {
     if (stopToken.stop_requested()) {

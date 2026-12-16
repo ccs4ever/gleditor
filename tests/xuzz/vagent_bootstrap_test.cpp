@@ -355,8 +355,8 @@ event Synthesize { target: Cell, src_cell: Cell }
 event Execute { a: Int, b: Int }
 
 agent ArithmeticAgent {
-  var writer_done: () := none
-  var linker_done: () := none
+  var writer_done: Bool := false
+  var linker_done: Bool := false
   var synth_result: Int := 0
 
   on Synthesize as ev {
@@ -365,12 +365,12 @@ agent ArithmeticAgent {
 
     // Test runtime execution of boot:writer inside turn
     let w_res := run(bw, [ev.target, ev.src_cell])
-    writer_done := ()
+    writer_done := true
 
     // Test runtime execution of boot:linker inside turn
     let d_seen := dim_named("d.seen")
     let l_res := run(bl, [ev.target, d_seen, 1, ev.src_cell])
-    linker_done := ()
+    linker_done := true
 
     // Synthesize a 3-op arithmetic fragment:
     // Op 0: Add, Op 1: Return, wrapped and built via build_fragment
@@ -562,7 +562,7 @@ TEST(VAgentR1AstTest, VocabularyFilingIsIdempotentAndMatchesCanonicalArray) {
   EXPECT_EQ(rank2.size(), std::size(kR1AstKinds));
 }
 
-TEST(VAgentR1AstTest, RoundTripAll17KindsWithRankGeometry) {
+TEST(VAgentR1AstTest, RoundTripAll18KindsWithRankGeometry) {
   MetaTestFixture f;
 
   struct KindSpec {
@@ -574,6 +574,7 @@ TEST(VAgentR1AstTest, RoundTripAll17KindsWithRankGeometry) {
   const KindSpec specs[] = {
       {ExprKind::Integer, "42", "lit.int"},
       {ExprKind::Float, "3.14", "lit.float"},
+      {ExprKind::Boolean, "true", "lit.bool"},
       {ExprKind::String, "hello", "lit.str"},
       {ExprKind::Unit, "()", "lit.unit"},
       {ExprKind::Identifier, "myVar", "ident"},
@@ -591,7 +592,7 @@ TEST(VAgentR1AstTest, RoundTripAll17KindsWithRankGeometry) {
       {ExprKind::Code, "code", "code"},
   };
 
-  ASSERT_EQ(sizeof(specs) / sizeof(specs[0]), 17u);
+  ASSERT_EQ(sizeof(specs) / sizeof(specs[0]), 18u);
 
   for (const auto &spec : specs) {
     Expr expr;
@@ -662,7 +663,9 @@ TEST(VAgentR1AstTest, RoundTripAll17KindsWithRankGeometry) {
 TEST(VAgentR1AstTest, UnsupportedKindReturnsUnexpected) {
   MetaTestFixture f;
   Expr expr;
-  expr.kind = ExprKind::Range; // Unsupported kind in R1 AST vocabulary
+  // marshalAstToR1 covers every ExprKind; an out-of-range cast still hits
+  // the default refusal rather than emitting an unknown tag.
+  expr.kind = static_cast<ExprKind>(200);
   expr.text = "..";
 
   auto res = marshalAstToR1(f.arena, f.core, expr);
@@ -721,4 +724,206 @@ TEST(VAgentR1AstTest, RoundTripProgramAndDeclarations) {
             "Int");
   ASSERT_NE(unmarshaled->declarations[0].members[0].body, nullptr);
   EXPECT_EQ(unmarshaled->declarations[0].members[0].body->text, "42");
+}
+
+// The five ExprKinds marshalAstToR1 used to refuse now round-trip: Duration
+// (text leaf), Range/Index/ForBelieves/FindAll (children chains).
+TEST(VAgentR1AstTest, NewlyCoveredKindsRoundTrip) {
+  struct Case {
+    ExprKind kind;
+    std::string_view tag;
+    std::string text;
+    int children;
+  };
+  const Case cases[] = {
+      {ExprKind::Duration, "lit.duration", "5s", 0},
+      {ExprKind::Range, "range", "..", 2},
+      {ExprKind::Index, "index", "", 2},
+      {ExprKind::ForBelieves, "for.believes", "", 2},
+      {ExprKind::FindAll, "findall", "", 2},
+  };
+
+  for (const auto &c : cases) {
+    MetaTestFixture f;
+    Expr expr;
+    expr.kind = c.kind;
+    expr.text = c.text;
+    for (int i = 0; i < c.children; ++i) {
+      auto child  = std::make_unique<Expr>();
+      child->kind = ExprKind::Integer;
+      child->text = std::to_string(i);
+      expr.children.push_back(std::move(child));
+    }
+
+    auto cell = marshalAstToR1(f.arena, f.core, expr);
+    ASSERT_TRUE(cell.has_value()) << c.tag;
+    EXPECT_EQ(f.arena.textOf(*cell), c.tag);
+
+    auto back = unmarshalR1ToAst(f.arena, f.core, *cell);
+    ASSERT_TRUE(back.has_value()) << c.tag << ": " << back.error();
+    EXPECT_EQ((*back)->kind, c.kind) << c.tag;
+    EXPECT_EQ((*back)->text, c.text) << c.tag;
+    EXPECT_EQ((*back)->children.size(), static_cast<std::size_t>(c.children))
+        << c.tag;
+  }
+}
+
+// The ExprPtr-valued optional fields and the binding name must survive the
+// R1 round-trip — previously only guard/recovery/names were marshaled.
+TEST(VAgentR1AstTest, ExprOptionalFieldsRoundTrip) {
+  MetaTestFixture f;
+  Expr expr;
+  expr.kind = ExprKind::Tell;
+  expr.text = "tell";
+
+  auto mk = [](ExprKind k, const char *t) {
+    auto e  = std::make_unique<Expr>();
+    e->kind = k;
+    e->text = t;
+    return e;
+  };
+  expr.guard      = mk(ExprKind::Identifier, "g");
+  expr.recovery   = mk(ExprKind::Identifier, "r");
+  expr.scope      = mk(ExprKind::Identifier, "s");
+  expr.recipients = mk(ExprKind::Identifier, "rcp");
+  expr.deadline   = mk(ExprKind::Duration, "5s");
+  expr.binding    = "loopVar";
+  expr.names      = {"k", "v"};
+
+  auto cell = marshalAstToR1(f.arena, f.core, expr);
+  ASSERT_TRUE(cell.has_value()) << cell.error();
+
+  auto back = unmarshalR1ToAst(f.arena, f.core, *cell);
+  ASSERT_TRUE(back.has_value()) << back.error();
+  const auto &e = **back;
+  ASSERT_TRUE(e.guard && e.recovery && e.scope && e.recipients && e.deadline);
+  EXPECT_EQ(e.guard->text, "g");
+  EXPECT_EQ(e.recovery->text, "r");
+  EXPECT_EQ(e.scope->text, "s");
+  EXPECT_EQ(e.recipients->text, "rcp");
+  EXPECT_EQ(e.deadline->kind, ExprKind::Duration);
+  EXPECT_EQ(e.deadline->text, "5s");
+  ASSERT_TRUE(e.binding.has_value());
+  EXPECT_EQ(*e.binding, "loopVar");
+  EXPECT_EQ(e.names, (std::vector<std::string>{"k", "v"}));
+}
+
+// Every DeclKind must marshal to a distinct decl.* tag and unmarshal back to
+// the same kind — previously 13 of 19 kinds collapsed into "decl.event".
+TEST(VAgentR1AstTest, DeclKindsRoundTripLosslessly) {
+  struct Case {
+    DeclKind kind;
+    std::string_view tag;
+  };
+  const Case cases[] = {
+      {DeclKind::Agent, "decl.agent"},
+      {DeclKind::Event, "decl.event"},
+      {DeclKind::Record, "decl.record"},
+      {DeclKind::Predicate, "decl.predicate"},
+      {DeclKind::Question, "decl.question"},
+      {DeclKind::Capacity, "decl.capacity"},
+      {DeclKind::Skill, "decl.skill"},
+      {DeclKind::Behavior, "decl.behavior"},
+      {DeclKind::Goal, "decl.goal"},
+      {DeclKind::Plan, "decl.plan"},
+      {DeclKind::Method, "decl.fn"},
+      {DeclKind::Answer, "decl.answer"},
+      {DeclKind::Handler, "decl.handler"},
+      {DeclKind::Field, "decl.field"},
+      {DeclKind::Uses, "decl.uses"},
+      {DeclKind::Install, "decl.install"},
+      {DeclKind::BehaviorUse, "decl.behavioruse"},
+      {DeclKind::Belief, "decl.belief"},
+      {DeclKind::Lifecycle, "decl.lifecycle"},
+  };
+  ASSERT_EQ(sizeof(cases) / sizeof(cases[0]), 19u);
+
+  for (const auto &c : cases) {
+    MetaTestFixture f;
+    Decl decl;
+    decl.kind = c.kind;
+    decl.name = "probe";
+
+    auto cell = marshalDeclToR1(f.arena, f.core, decl);
+    ASSERT_TRUE(cell.has_value()) << c.tag;
+    EXPECT_EQ(f.arena.textOf(*cell), c.tag);
+
+    auto back = unmarshalR1ToDecl(f.arena, f.core, *cell);
+    ASSERT_TRUE(back.has_value()) << c.tag << ": " << back.error();
+    EXPECT_EQ(back->kind, c.kind) << c.tag;
+    EXPECT_EQ(back->name, "probe") << c.tag;
+  }
+}
+
+// Decl field payloads must survive the R1 round-trip — contracts, goal
+// kind/clauses, bindings, flags and the ExprPtr fields were previously dropped.
+TEST(VAgentR1AstTest, DeclFieldsRoundTrip) {
+  MetaTestFixture f;
+  Decl decl;
+  decl.kind     = DeclKind::Method;
+  decl.name     = "work";
+  decl.effect   = true;
+  decl.preempts = true;
+  decl.priority = 7;
+  decl.binding  = "self";
+  decl.names    = {"a", "b"};
+  decl.target   = "goalG";
+
+  auto mk = [](ExprKind k, const char *t) {
+    auto e  = std::make_unique<Expr>();
+    e->kind = k;
+    e->text = t;
+    return e;
+  };
+  decl.guard       = mk(ExprKind::Identifier, "g");
+  decl.initializer = mk(ExprKind::Integer, "1");
+  decl.trigger     = mk(ExprKind::Identifier, "ev");
+  decl.deadline    = mk(ExprKind::Duration, "5s");
+
+  Contract req;
+  req.postcondition = false;
+  req.condition     = mk(ExprKind::Identifier, "pre");
+  decl.contracts.push_back(std::move(req));
+  Contract ens;
+  ens.postcondition = true;
+  ens.condition     = mk(ExprKind::Identifier, "post");
+  decl.contracts.push_back(std::move(ens));
+
+  GoalClause gc;
+  gc.kind      = GoalClause::Kind::Holds;
+  gc.condition = mk(ExprKind::Identifier, "cond");
+  decl.goalClauses.push_back(std::move(gc));
+
+  decl.planBindings = std::vector<std::string>{"?x", "?y"};
+
+  auto cell = marshalDeclToR1(f.arena, f.core, decl);
+  ASSERT_TRUE(cell.has_value()) << cell.error();
+
+  auto back = unmarshalR1ToDecl(f.arena, f.core, *cell);
+  ASSERT_TRUE(back.has_value()) << back.error();
+  const auto &d = *back;
+  EXPECT_TRUE(d.effect);
+  EXPECT_TRUE(d.preempts);
+  ASSERT_TRUE(d.priority.has_value());
+  EXPECT_EQ(*d.priority, 7);
+  ASSERT_TRUE(d.binding.has_value());
+  EXPECT_EQ(*d.binding, "self");
+  EXPECT_EQ(d.names, (std::vector<std::string>{"a", "b"}));
+  ASSERT_TRUE(d.target.has_value());
+  EXPECT_EQ(*d.target, "goalG");
+  ASSERT_TRUE(d.guard && d.initializer && d.trigger && d.deadline);
+  EXPECT_EQ(d.guard->text, "g");
+  EXPECT_EQ(d.initializer->text, "1");
+  EXPECT_EQ(d.trigger->text, "ev");
+  EXPECT_EQ(d.deadline->kind, ExprKind::Duration);
+  ASSERT_EQ(d.contracts.size(), 2u);
+  EXPECT_FALSE(d.contracts[0].postcondition);
+  EXPECT_EQ(d.contracts[0].condition->text, "pre");
+  EXPECT_TRUE(d.contracts[1].postcondition);
+  EXPECT_EQ(d.contracts[1].condition->text, "post");
+  ASSERT_EQ(d.goalClauses.size(), 1u);
+  EXPECT_EQ(d.goalClauses[0].kind, GoalClause::Kind::Holds);
+  EXPECT_EQ(d.goalClauses[0].condition->text, "cond");
+  ASSERT_TRUE(d.planBindings.has_value());
+  EXPECT_EQ(*d.planBindings, (std::vector<std::string>{"?x", "?y"}));
 }

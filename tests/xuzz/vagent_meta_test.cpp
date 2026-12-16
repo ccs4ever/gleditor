@@ -164,7 +164,7 @@ agent MetaUser {
     let p := plan_named("demo:Forager.f")
     let c := code_named("demo:Forager.f")
     let l := label_of(root)
-    validate(root)
+    let ok := validate(root)
     let w := weight_of(root)
     let v := value_of(root)
     let r := next_rand(root)
@@ -566,7 +566,7 @@ TEST(VagentMetaTest, ValidateRejectsBrokenControlTargets) {
 
 TEST(VagentMetaTest, ValidateReadsEmissionShapeControlTargets) {
   MetaHarness h;
-  // Pad the arena so the referent's position exceeds the RunResume ceiling —
+  // Pad the arena so the referent's position exceeds the op-kind ceiling —
   // `isOpCell` on the ref-box then reads a large position, not an opcode.
   for (int i = 0; i < 64; ++i) (void)h.arena.makeCell();
   // The emission convention is two hops: the wing slot holds int64(refBox),
@@ -578,6 +578,49 @@ TEST(VagentMetaTest, ValidateReadsEmissionShapeControlTargets) {
   h.core.bindInput(jump,
                    h.arena.makeScalarCell(static_cast<std::int64_t>(refBox)));
   EXPECT_TRUE(h.rt().validate(jump, {.runReachable = false}).ok);
+}
+
+TEST(VagentMetaTest, ValidateAdmitsScanOps) {
+  MetaHarness h;
+  const auto fail = h.vm.mintOpcode(OpcodeKind::Fail);
+  const auto fin  = h.vm.mintOpcode(OpcodeKind::Return);
+
+  // The `?`/scan-builtin emission shapes: (arg, fail-ref) → out, spin on.
+  // ScanAny is a pure query — it validates under expectPure.
+  const auto any = h.vm.mintOpcode(OpcodeKind::ScanAny);
+  h.core.bindInput(any, h.arena.makeCell("0123456789"));
+  h.core.bindInput(any, fail);
+  h.core.bindOutput(any, h.arena.makeCell());
+  zigzag::expectWritten(h.arena.link(any, h.core.dims().spin, Posward, fin));
+  EXPECT_TRUE(h.rt().validate(any).ok);
+  EXPECT_TRUE(h.rt().validate(any, {.expectPure = true}).ok);
+
+  // ScanTab mutates the cursor — impure, refused under expectPure.
+  const auto tab = h.vm.mintOpcode(OpcodeKind::ScanTab);
+  h.core.bindInput(tab, h.arena.makeScalarCell(std::int64_t{2}));
+  h.core.bindInput(tab, fail);
+  h.core.bindOutput(tab, h.arena.makeCell());
+  zigzag::expectWritten(h.arena.link(tab, h.core.dims().spin, Posward, fin));
+  EXPECT_TRUE(h.rt().validate(tab).ok);
+  EXPECT_FALSE(h.rt().validate(tab, {.expectPure = true}).ok);
+
+  // ScanPos validates on both arities: pos() binds only the fail ref.
+  const auto pos = h.vm.mintOpcode(OpcodeKind::ScanPos);
+  h.core.bindInput(pos, fail);
+  h.core.bindOutput(pos, h.arena.makeCell());
+  zigzag::expectWritten(h.arena.link(pos, h.core.dims().spin, Posward, fin));
+  EXPECT_TRUE(h.rt().validate(pos).ok);
+
+  // ScanPush/ScanPop bracket a frame with no failure target.
+  const auto push = h.vm.mintOpcode(OpcodeKind::ScanPush);
+  h.core.bindInput(push, h.arena.makeCell("subject"));
+  h.core.bindOutput(push, h.arena.makeCell());
+  const auto pop = h.vm.mintOpcode(OpcodeKind::ScanPop);
+  h.core.bindInput(pop, h.arena.makeCell());
+  zigzag::expectWritten(h.arena.link(push, h.core.dims().spin, Posward, pop));
+  zigzag::expectWritten(h.arena.link(pop, h.core.dims().spin, Posward, fin));
+  EXPECT_TRUE(h.rt().validate(push).ok);
+  EXPECT_FALSE(h.rt().validate(push, {.expectPure = true}).ok);
 }
 
 TEST(VagentMetaTest, WeightValueLabelAndNextRand) {
@@ -1104,6 +1147,106 @@ TEST(VagentMetaTest, BuildFragmentFromSpec) {
   ASSERT_TRUE(frag.has_value());
   EXPECT_EQ(h.arena.linked(*frag, h.binds().dims.entry, Posward), retOp);
   EXPECT_EQ(h.rt().labelOf(*frag), "src:spec_test");
+}
+
+TEST(VagentMetaTest, LearnGateValidatesOpGraphAndPurity) {
+  // Build a harness with program lineage so learn_* reaches learnGate's
+  // structural validate arm (P8).
+  zigzag::ArenaManifold arena;
+  zigzag::vortex::VortexCore core(arena);
+  zigzag::vortex::VortexVM vm(core);
+  const auto programRoot   = arena.makeCell();
+  const auto imageBoundary = arena.makeCell();
+  const auto agentCell     = arena.makeCell();
+  auto binds = mintMetaBindSet(arena, core, programRoot, agentCell);
+  ASSERT_TRUE(binds.has_value()) << (binds ? "" : binds.error());
+  binds->lineage = MetaLineage{
+      programRoot,
+      static_cast<std::uint32_t>(arena.denseOf(imageBoundary).value_or(0) + 1)};
+  const auto demo = arena.makeCell("demo");
+  zigzag::expectWritten(
+      arena.link(programRoot, core.dims().stdlib, Posward, demo));
+  binds->ownModule = demo;
+  const auto goal  = arena.makeCell("Feed");
+  zigzag::expectWritten(arena.link(demo, core.dims().vars, Posward, goal));
+  MetaRuntime rt(core, vm, *binds);
+
+  const auto &dims        = core.dims();
+  const auto mintHeadWith = [&](CellRef entry, std::string_view label,
+                                bool pureFlag, std::string_view resultType) {
+    const auto head = arena.makeCell();
+    zigzag::expectWritten(arena.link(head, binds->dims.entry, Posward, entry));
+    zigzag::expectWritten(
+        arena.link(head, dims.name, Posward, arena.makeCell(label)));
+    const auto desc = arena.makeCell();
+    zigzag::expectWritten(arena.link(head, dims.values, Posward, desc));
+    const auto addField = [&](std::string_view key, CellRef val) {
+      const auto rec = arena.makeCell(key);
+      zigzag::expectWritten(arena.link(rec, dims.values, Posward, val));
+      zigzag::expectWritten(arena.link(zigzag::rankTail(arena, desc, dims.vars),
+                                       dims.vars, Posward, rec));
+      return rec;
+    };
+    const auto resRec = addField("result", arena.makeCell());
+    zigzag::expectWritten(
+        arena.link(resRec, dims.name, Posward, arena.makeCell(resultType)));
+    (void)addField("produced", arena.makeScalarCell(false));
+    (void)addField("pure", arena.makeScalarCell(pureFlag));
+    (void)addField("closed", arena.makeScalarCell(true));
+    (void)addField("arity", arena.makeScalarCell(std::int64_t{0}));
+    const auto m = [&](CellRef c) {
+      return arena.makeScalarCell(static_cast<std::int64_t>(c));
+    };
+    const auto anchor = m(binds->dims.entry);
+    zigzag::expectWritten(
+        arena.link(anchor, dims.name, Posward, arena.makeCell("d.entry")));
+    const CellRef rec[] = {m(head),
+                           m(entry),
+                           m(head),
+                           anchor,
+                           arena.makeScalarCell(std::int64_t{1}),
+                           m(entry)};
+    zigzag::expectWritten(
+        arena.link(head, binds->dims.recipe, Posward, rec[0]));
+    for (std::size_t i = 0; i + 1 < std::size(rec); ++i)
+      zigzag::expectWritten(arena.link(rec[i], dims.step, Posward, rec[i + 1]));
+    return head;
+  };
+
+  // 1. Malformed wing arity (Add with 0 inputs instead of 2) is refused.
+  const auto badAdd   = vm.mintOpcode(OpcodeKind::Add);
+  const auto badHead  = mintHeadWith(badAdd, "src:bad_arity", true, "Bool");
+  const auto okBody   = mintHeadWith(vm.mintOpcode(OpcodeKind::Return),
+                                     "src:ok_body", false, "()");
+  const auto badArity = rt.learnPlan("demo:Feed", "a1", badHead, okBody);
+  ASSERT_FALSE(badArity.has_value());
+  EXPECT_NE(badArity.error().find("wing arity"), std::string::npos);
+
+  // 2. Impure op (Link with valid 4-in/1-out arity) smuggled behind a pure=1
+  //    descriptor is refused on a pure-required test arm.
+  const auto linkOp = vm.mintOpcode(OpcodeKind::Link);
+  for (int i = 0; i < 4; ++i) core.bindInput(linkOp, arena.makeCell());
+  core.bindOutput(linkOp, arena.makeCell());
+  const auto retAfterLink = vm.mintOpcode(OpcodeKind::Return);
+  zigzag::expectWritten(arena.link(linkOp, dims.spin, Posward, retAfterLink));
+  const auto forgedPure =
+      mintHeadWith(linkOp, "src:forged_pure", /*pureFlag=*/true, "Bool");
+  const auto badPure = rt.learnPlan("demo:Feed", "a2", forgedPure, okBody);
+  ASSERT_FALSE(badPure.has_value());
+  EXPECT_NE(badPure.error().find("impure op"), std::string::npos);
+
+  // 3. Valid closed pure test + body passes, and learnCopies preserves the
+  //    two-twin contract (only registered twins land on d.code, not installed).
+  const auto goodTest = mintHeadWith(vm.mintOpcode(OpcodeKind::Return),
+                                     "src:good_test", true, "Bool");
+  const auto learned  = rt.learnPlan("demo:Feed", "a3", goodTest, okBody);
+  ASSERT_TRUE(learned.has_value()) << learned.error();
+  std::size_t codeCount = 0;
+  for (const auto _ : zigzag::rankAfter(arena, agentCell, binds->dims.code)) {
+    (void)_;
+    ++codeCount;
+  }
+  EXPECT_EQ(codeCount, 2U);
 }
 
 } // namespace

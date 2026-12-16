@@ -1,12 +1,23 @@
 #include "common/xanadu/vagent/inlang_checker.hpp"
 
+#include <algorithm>
+#include <expected>
+#include <filesystem>
 #include <format>
-#include <set>
+#include <fstream>
+#include <optional>
+#include <sstream>
 #include <string>
+#include <string_view>
+#include <unordered_set>
+#include <variant>
 #include <vector>
 
+#include "common/xanadu/vagent/decls.hpp"
+#include "common/xanadu/vagent/frontend.hpp"
 #include "common/xanadu/vagent/meta.hpp"
 #include "common/xanadu/vagent/records.hpp"
+#include "common/xanadu/vortex/vortex_stdlib.hpp"
 #include "common/xanadu/zigzag/cell_views.hpp"
 #include "common/xanadu/zigzag/dim_vector.hpp"
 
@@ -17,327 +28,448 @@ namespace {
 using zigzag::CellRef;
 using zigzag::noCell;
 using zigzag::Posward;
+using zigzag::vortex::CellValue;
+using zigzag::vortex::VortexStdLib;
 
-bool isReservedParamName(std::string_view name) {
-  return name == "result" || name == "produced" || name == "pure" ||
-         name == "closed" || name == "arity";
+std::expected<std::string, std::string> loadCheckerSource() {
+  static const std::string cached = []() -> std::string {
+    const char *candidates[] = {
+        "apps/common/xanadu/vagent/stdlib/checker.vagent",
+        "../apps/common/xanadu/vagent/stdlib/checker.vagent",
+        "../../apps/common/xanadu/vagent/stdlib/checker.vagent",
+    };
+    for (const char *path : candidates) {
+      if (!std::filesystem::exists(path)) continue;
+      std::ifstream input(path);
+      if (!input.is_open()) continue;
+      std::ostringstream ss;
+      ss << input.rdbuf();
+      return ss.str();
+    }
+    return {};
+  }();
+  if (cached.empty()) {
+    return std::unexpected("unable to locate stdlib/checker.vagent");
+  }
+  return cached;
 }
 
-bool isUnimportedMetaReserved(std::string_view name) {
-  static const std::set<std::string_view> kMetaReserved = {
-      "reify",        "validate",    "register",        "register_all",
-      "registration", "dim_named",   "as_body",         "head_of",
-      "var_of",       "make_cell",   "join_batch",      "build_fragment",
-      "boot_writer",  "boot_linker", "compile_fragment"};
-  return kMetaReserved.contains(name);
+std::optional<CellRef> findCheckerSym(zigzag::ArenaManifold &arena,
+                                      zigzag::vortex::VortexCore &core,
+                                      std::string_view symName) {
+  const auto &dims      = core.dims();
+  const auto lineageDim = core.findDimension("d.lineage");
+  if (core.home() == noCell || dims.stdlib == noCell) return std::nullopt;
+  for (const CellRef mod : zigzag::rankAfter(arena, core.home(), dims.stdlib)) {
+    if (arena.textOf(mod) != "std:compiler:checker") continue;
+    for (const CellRef sym : zigzag::rankAfter(arena, mod, dims.vars)) {
+      if (arena.textOf(sym) != symName) continue;
+      if (const auto head = arena.linked(sym, dims.values, Posward);
+          head && arena.contains(*head)) {
+        return *head;
+      }
+      if (lineageDim) {
+        if (const auto head = arena.linked(sym, *lineageDim, Posward);
+            head && arena.contains(*head)) {
+          return *head;
+        }
+      }
+    }
+  }
+  return std::nullopt;
 }
 
-bool isNumericType(std::string_view t) { return t == "Int" || t == "Float"; }
-
-bool isComparisonOp(std::string_view op) {
-  return op == "<" || op == "<=" || op == ">" || op == ">=" || op == "==" ||
-         op == "!=";
+bool stdlibImagePresent(zigzag::ArenaManifold &arena,
+                        zigzag::vortex::VortexCore &core) {
+  const auto &dims = core.dims();
+  if (core.home() == noCell || dims.vars == noCell) return false;
+  for (const CellRef key : zigzag::rankAfter(arena, core.home(), dims.vars)) {
+    if (arena.textOf(key) == "stdlib.image" &&
+        arena.linked(key, dims.values, Posward)) {
+      return true;
+    }
+  }
+  return false;
 }
 
-bool isArithmeticOp(std::string_view op) {
-  return op == "+" || op == "-" || op == "*" || op == "/" || op == "%";
+struct ScopedHostOp {
+  std::optional<VortexStdLib> stdlib;
+  zigzag::vortex::VortexVM *vm{nullptr};
+
+  void activate(zigzag::vortex::VortexCore &core, zigzag::vortex::VortexVM &v) {
+    if (vm != nullptr) return;
+    stdlib.emplace(core, v, VortexStdLib::Bootstrap::Automatic);
+    vm = &v;
+    vm->setHostOpHandler(
+        [this](CellRef op, const std::vector<CellValue> &inputs) {
+          return stdlib->call(op, inputs);
+        });
+  }
+
+  ~ScopedHostOp() {
+    if (vm != nullptr) {
+      vm->setHostOpHandler({});
+    }
+  }
+
+  ScopedHostOp()                                = default;
+  ScopedHostOp(const ScopedHostOp &)            = delete;
+  ScopedHostOp &operator=(const ScopedHostOp &) = delete;
+  ScopedHostOp(ScopedHostOp &&)                 = delete;
+  ScopedHostOp &operator=(ScopedHostOp &&)      = delete;
+};
+
+bool isCheckerProbeSym(const std::string_view name) noexcept {
+  return name == "r1_probe_host" || name == "r1_id_cell";
+}
+
+struct SavedHomeImageRecords {
+  std::optional<CellRef> imageRecordRec;
+  std::optional<CellRef> imageRecordVal;
+  std::optional<CellRef> imageExtentRec;
+  std::optional<CellRef> imageExtentVal;
+
+  static SavedHomeImageRecords capture(zigzag::ArenaManifold &arena,
+                                       zigzag::vortex::VortexCore &core) {
+    SavedHomeImageRecords saved;
+    const auto &dims = core.dims();
+    if (core.home() == noCell) return saved;
+    saved.imageRecordRec =
+        varsRecord(arena, core, core.home(), "imageRecord", false);
+    if (saved.imageRecordRec) {
+      saved.imageRecordVal =
+          arena.linked(*saved.imageRecordRec, dims.values, Posward);
+    }
+    saved.imageExtentRec =
+        varsRecord(arena, core, core.home(), "imageExtent", false);
+    if (saved.imageExtentRec) {
+      saved.imageExtentVal =
+          arena.linked(*saved.imageExtentRec, dims.values, Posward);
+    }
+    return saved;
+  }
+
+  void restore(zigzag::ArenaManifold &arena,
+               zigzag::vortex::VortexCore &core) const {
+    const auto &dims = core.dims();
+    if (core.home() == noCell) return;
+    const auto restoreKey = [&](std::string_view key,
+                                const std::optional<CellRef> &prevRec,
+                                const std::optional<CellRef> &prevVal) {
+      const auto curRec = varsRecord(arena, core, core.home(), key, false);
+      if (!curRec) return;
+      if (!prevRec) {
+        unlinkRank(arena, *curRec, dims.vars);
+        return;
+      }
+      if (arena.linked(*curRec, dims.values, Posward)) {
+        zigzag::expectWritten(arena.unlink(*curRec, dims.values, Posward));
+      }
+      if (prevVal && arena.contains(*prevVal)) {
+        zigzag::expectWritten(
+            arena.link(*curRec, dims.values, Posward, *prevVal));
+      }
+    };
+    restoreKey("imageRecord", imageRecordRec, imageRecordVal);
+    restoreKey("imageExtent", imageExtentRec, imageExtentVal);
+  }
+};
+
+struct ScopedCheckerCleanup {
+  zigzag::ArenaManifold &arena;
+  zigzag::vortex::VortexCore &core;
+  zigzag::vortex::VortexVM &vm;
+  std::unordered_set<CellRef> preExistingCursors;
+  CellRef checkerMod{noCell};
+  bool manageParking{false};
+
+  ScopedCheckerCleanup(zigzag::ArenaManifold &a, zigzag::vortex::VortexCore &c,
+                       zigzag::vortex::VortexVM &v)
+      : arena(a), core(c), vm(v) {
+    if (core.home() != noCell && core.dims().cursors != noCell) {
+      for (const CellRef cur :
+           zigzag::rankAfter(arena, core.home(), core.dims().cursors)) {
+        preExistingCursors.insert(cur);
+      }
+    }
+  }
+
+  void unparkModuleSymbols(CellRef mod) {
+    if (mod == noCell || !arena.contains(mod)) return;
+    const auto lineageDim = core.findDimension("d.lineage");
+    if (!lineageDim) return;
+    const auto &dims = core.dims();
+    bool anyUnparked = false;
+    for (const CellRef sym : zigzag::rankAfter(arena, mod, dims.vars)) {
+      if (isCheckerProbeSym(arena.textOf(sym))) continue;
+      if (arena.linked(sym, dims.values, Posward)) continue;
+      if (const auto val = arena.linked(sym, *lineageDim, Posward)) {
+        zigzag::expectWritten(arena.unlink(sym, *lineageDim, Posward));
+        zigzag::expectWritten(arena.link(sym, dims.values, Posward, *val));
+        anyUnparked = true;
+      }
+    }
+    if (anyUnparked) {
+      checkerMod    = mod;
+      manageParking = true;
+    }
+  }
+
+  ~ScopedCheckerCleanup() {
+    if (manageParking && checkerMod != noCell && arena.contains(checkerMod)) {
+      const auto &dims      = core.dims();
+      const auto lineageDim = core.findOrMintDimension("d.lineage");
+      for (const CellRef sym :
+           zigzag::rankAfter(arena, checkerMod, dims.vars)) {
+        if (isCheckerProbeSym(arena.textOf(sym))) continue;
+        if (const auto val = arena.linked(sym, dims.values, Posward)) {
+          zigzag::expectWritten(arena.unlink(sym, dims.values, Posward));
+          zigzag::expectWritten(arena.link(sym, lineageDim, Posward, *val));
+        }
+      }
+    }
+    if (core.home() != noCell && core.dims().cursors != noCell) {
+      std::vector<CellRef> dispose;
+      for (const CellRef cur :
+           zigzag::rankAfter(arena, core.home(), core.dims().cursors)) {
+        if (!preExistingCursors.contains(cur)) dispose.push_back(cur);
+      }
+      for (const CellRef cur : dispose) {
+        vm.disposeCursor(cur);
+      }
+    }
+  }
+
+  ScopedCheckerCleanup(const ScopedCheckerCleanup &)            = delete;
+  ScopedCheckerCleanup &operator=(const ScopedCheckerCleanup &) = delete;
+  ScopedCheckerCleanup(ScopedCheckerCleanup &&)                 = delete;
+  ScopedCheckerCleanup &operator=(ScopedCheckerCleanup &&)      = delete;
+};
+
+struct CheckerEnsureResult {
+  CellRef head{noCell};
+  CellRef mod{noCell};
+  bool freshlyLowered{false};
+};
+
+std::optional<CellRef> findCheckerModule(zigzag::ArenaManifold &arena,
+                                         zigzag::vortex::VortexCore &core) {
+  const auto &dims = core.dims();
+  if (core.home() == noCell || dims.stdlib == noCell) return std::nullopt;
+  for (const CellRef mod : zigzag::rankAfter(arena, core.home(), dims.stdlib)) {
+    if (arena.textOf(mod) == "std:compiler:checker") return mod;
+  }
+  return std::nullopt;
+}
+
+bool isLiveCheckerHead(const zigzag::ArenaManifold &arena,
+                       const zigzag::vortex::VortexCore &core,
+                       const zigzag::vortex::VortexVM &vm, CellRef head) {
+  if (head == noCell || !arena.contains(head)) return false;
+  const auto entryDim = core.findDimension("d.entry");
+  if (!entryDim) return false;
+  const auto entry = arena.linked(head, *entryDim, Posward);
+  return entry && arena.contains(*entry) && vm.hasOpcodeKind(*entry);
+}
+
+std::expected<CheckerEnsureResult, std::string>
+ensureCheckerR1Head(zigzag::ArenaManifold &arena,
+                    zigzag::vortex::VortexCore &core,
+                    zigzag::vortex::VortexVM &vm) {
+  if (const auto existing = findCheckerSym(arena, core, "check_r1")) {
+    const auto probe = findCheckerSym(arena, core, "r1_probe_host");
+    if (isLiveCheckerHead(arena, core, vm, *existing) &&
+        (!probe || isLiveCheckerHead(arena, core, vm, *probe))) {
+      return CheckerEnsureResult{
+          .head           = *existing,
+          .mod            = findCheckerModule(arena, core).value_or(noCell),
+          .freshlyLowered = false,
+      };
+    }
+  }
+  // If a stale std:compiler:checker shell remains on core.home() + d.stdlib
+  // (for example, promoted across a P16 turn boundary without its opcodes
+  // registered in this VM's opcodeMap_), unlink it before re-lowering so
+  // getOrCreateModule("std:compiler:checker") builds a fresh live module.
+  if (const auto staleMod = findCheckerModule(arena, core)) {
+    unlinkRank(arena, *staleMod, core.dims().stdlib);
+  }
+  const auto source = loadCheckerSource();
+  if (!source) return std::unexpected(source.error());
+
+  auto artifacts = compileArtifacts(*source);
+  if (!artifacts) {
+    std::string detail;
+    for (const auto &d : artifacts.error()) {
+      if (!detail.empty()) detail += "; ";
+      detail += formatDiagnostic(d);
+    }
+    return std::unexpected(
+        std::format("checker.vagent compile failed: {}", detail));
+  }
+
+  const auto savedImageRecs = SavedHomeImageRecords::capture(arena, core);
+  auto image                = lowerProgram(artifacts->program, core, vm, {},
+                                           &artifacts->expansion, &artifacts->fragmentInfo);
+  savedImageRecs.restore(arena, core);
+  if (!image) {
+    std::string detail;
+    for (const auto &d : image.error()) {
+      if (!detail.empty()) detail += "; ";
+      detail += formatDiagnostic(d);
+    }
+    return std::unexpected(
+        std::format("checker.vagent lower failed: {}", detail));
+  }
+  if (!image->stubbed.empty()) {
+    std::string names;
+    for (const auto &s : image->stubbed) {
+      if (!names.empty()) names += ", ";
+      names += s;
+    }
+    return std::unexpected(
+        std::format("checker.vagent stubbed defs: {}", names));
+  }
+
+  if (const auto head = findCheckerSym(arena, core, "check_r1")) {
+    // Park AstChecker's directory off core.home() + d.dirs onto d.lineage
+    // (which promote() skips); symbol def bodies are parked on d.lineage by
+    // ScopedCheckerCleanup after check_r1 finishes executing.
+    const auto lineageDim = core.findOrMintDimension("d.lineage");
+    const auto dirsDim    = core.findOrMintDimension("d.dirs");
+    if (image->directory != noCell && arena.contains(image->directory)) {
+      unlinkRank(arena, image->directory, dirsDim);
+      zigzag::expectWritten(
+          arena.link(zigzag::rankTail(arena, core.home(), lineageDim),
+                     lineageDim, Posward, image->directory));
+    }
+    return CheckerEnsureResult{
+        .head           = *head,
+        .mod            = findCheckerModule(arena, core).value_or(noCell),
+        .freshlyLowered = true,
+    };
+  }
+  return std::unexpected(
+      "std:compiler:checker lowered without check_r1 symbol");
 }
 
 } // namespace
 
-InlangCheckResult
-runInlangChecker(zigzag::ArenaManifold &arena, zigzag::vortex::VortexCore &core,
-                 zigzag::vortex::VortexVM & /*vm*/, MetaRuntime & /*meta*/,
-                 zigzag::CellRef r1Root, std::optional<zigzag::CellRef> params,
-                 bool importStdMeta) {
+InlangCheckResult runInlangChecker(zigzag::ArenaManifold &arena,
+                                   zigzag::vortex::VortexCore &core,
+                                   zigzag::vortex::VortexVM &vm,
+                                   MetaRuntime &meta, zigzag::CellRef r1Root,
+                                   std::optional<zigzag::CellRef> params,
+                                   bool importStdMeta) {
   InlangCheckResult result;
   if (!arena.contains(r1Root)) {
     result.error = "invalid R1 AST root cell";
     return result;
   }
 
-  const auto &dims = core.dims();
-  std::map<std::string, std::string> env;
-  std::size_t arity = 0;
+  std::ignore = core.findOrMintDimension("d.owner");
 
-  // Pass 1: Parameter validation & environment setup
-  if (params.has_value() && *params != noCell && arena.contains(*params)) {
-    const auto pVal = *params;
-    std::vector<CellRef> paramCells;
-    if (const auto grabChild = arena.linked(pVal, dims.grab, Posward)) {
-      paramCells.push_back(*grabChild);
-      for (const auto c : zigzag::rankAfter(arena, *grabChild, dims.step)) {
-        paramCells.push_back(c);
-      }
-    } else {
-      paramCells.push_back(pVal);
-      for (const auto c : zigzag::rankAfter(arena, pVal, dims.step)) {
-        paramCells.push_back(c);
-      }
+  // Callers using raw (ArenaManifold, VortexCore, VortexVM) without
+  // WorkerContext leave std:zigzag unbootstrapped and vm's HostOpHandler
+  // unset. Wire a scoped VortexStdLib + HostOpHandler when absent, without
+  // overwriting an active WorkerContext handler or double-bootstrapping.
+  ScopedHostOp hostOpGuard;
+  const bool hadStdlib = stdlibImagePresent(arena, core);
+  if (!hadStdlib && arena.liveMarks() == 0) {
+    hostOpGuard.activate(core, vm);
+  }
+
+  // Park checker.vagent symbol bodies on d.lineage and dispose transient
+  // cursors on exit. Relocation marks inside detached compiler modules are
+  // left untouched because lineage.cpp and p16.cpp scope relocation harvesting
+  // strictly to each agent's reachable subgraph.
+  ScopedCheckerCleanup checkerCleanup(arena, core, vm);
+
+  const auto ensured = ensureCheckerR1Head(arena, core, vm);
+  if (!ensured) {
+    result.error = ensured.error();
+    return result;
+  }
+  const CellRef head = ensured->head;
+  if (ensured->freshlyLowered) {
+    checkerCleanup.checkerMod    = ensured->mod;
+    checkerCleanup.manageParking = true;
+  } else {
+    checkerCleanup.unparkModuleSymbols(ensured->mod);
+  }
+
+  if (hadStdlib && hostOpGuard.vm == nullptr && arena.liveMarks() == 0) {
+    bool hostOpActive = false;
+    if (const auto probeHead = findCheckerSym(arena, core, "r1_probe_host");
+        probeHead && isLiveCheckerHead(arena, core, vm, *probeHead)) {
+      const auto probe = meta.runFragment(*probeHead, {});
+      hostOpActive     = probe.refusal == MetaRunOutcome::Refusal::None &&
+                     probe.produced && probe.result.has_value() &&
+                     std::holds_alternative<std::int64_t>(*probe.result) &&
+                     std::get<std::int64_t>(*probe.result) > 0;
     }
-
-    arity = paramCells.size();
-    for (const auto p : paramCells) {
-      const auto pName = arena.textOf(p);
-      if (isReservedParamName(pName)) {
-        result.error = std::format(
-            "parameter name '{}' is reserved descriptor key", pName);
-        return result;
-      }
-      if (!importStdMeta && isUnimportedMetaReserved(pName)) {
-        result.error =
-            std::format("unimported std:meta identifier '{}' reserved", pName);
-        return result;
-      }
-
-      std::string pType = "Cell";
-      if (const auto valCell = arena.linked(p, dims.values, Posward)) {
-        pType = arena.textOf(*valCell);
-      }
-      env[pName] = pType;
+    if (!hostOpActive) {
+      hostOpGuard.activate(core, vm);
     }
   }
 
-  bool isPure              = true;
-  bool isClosed            = true;
-  std::size_t captureCount = 0;
+  const bool hasParams =
+      params.has_value() && *params != noCell && arena.contains(*params);
+  const CellRef paramsArg = hasParams ? *params : r1Root;
 
-  // Pass 2 & 3: Recursive type inference, condition validation, purity &
-  // closure
-  const auto inferNode = [&](auto &self, CellRef node,
-                             bool inCond) -> std::string {
-    if (!arena.contains(node)) return "";
-    const auto kind = arena.textOf(node);
-    const auto tag  = arena.linked(node, dims.name, Posward)
-                          .transform([&](CellRef c) { return arena.textOf(c); })
-                          .value_or("");
+  constexpr std::size_t kCheckCycleBudget = 10'000'000;
+  const auto outcome =
+      meta.runFragment(head,
+                       {CellValue{static_cast<std::int64_t>(r1Root)},
+                        CellValue{static_cast<std::int64_t>(paramsArg)},
+                        CellValue{static_cast<std::int64_t>(hasParams ? 1 : 0)},
+                        CellValue{importStdMeta}},
+                       std::nullopt, kCheckCycleBudget);
 
-    const auto setType = [&](std::string_view t) {
-      zigzag::expectWritten(
-          arena.link(node, dims.values, Posward, arena.makeCell(t)));
-    };
-
-    if (kind == "lit.int") {
-      if (inCond) return "";
-      setType("Int");
-      return "Int";
-    }
-    if (kind == "lit.float") {
-      if (inCond) return "";
-      setType("Float");
-      return "Float";
-    }
-    if (kind == "lit.str") {
-      if (inCond) return "";
-      setType("Str");
-      return "Str";
-    }
-    if (kind == "lit.unit") {
-      if (inCond) return "";
-      setType("()");
-      return "()";
-    }
-    if (kind == "ident") {
-      if (!importStdMeta && isUnimportedMetaReserved(tag)) {
-        return "";
-      }
-      auto it = env.find(tag);
-      if (it != env.end()) {
-        setType(it->second);
-        return it->second;
-      }
-      // Unresolved variable -> capture
-      isClosed = false;
-      captureCount++;
-      const auto capName = std::format("cap${}", captureCount);
-      const auto rec     = varsRecord(arena, core, node, "capture", true);
-      if (rec) {
-        zigzag::expectWritten(
-            arena.link(*rec, dims.values, Posward, arena.makeCell(capName)));
-      }
-      setType("Cell");
-      return "Cell";
-    }
-    if (kind == "unary") {
-      const auto operand = arena.linked(node, dims.grab, Posward);
-      if (!operand) return "";
-      const auto tArg = self(self, *operand, false);
-      if (tArg.empty()) return "";
-      if (tag == "-") {
-        if (!isNumericType(tArg)) return "";
-        setType(tArg);
-        return tArg;
-      }
-      if (tag == "not") {
-        // `not e` succeeds with () when e fails; e's value is never read.
-        setType("()");
-        return "()";
-      }
-      if (tag == "!") {
-        // Generation: the characters of a string. A list's elements
-        // carry no element type in this checker's type names.
-        if (tArg != "Str" && tArg != "Cell") return "";
-        setType(tArg);
-        return tArg;
-      }
-      return "";
-    }
-    if (kind == "binary") {
-      const auto left = arena.linked(node, dims.grab, Posward);
-      if (!left) return "";
-      const auto right = arena.linked(*left, dims.step, Posward);
-      if (!right) return "";
-
-      const auto tLeft  = self(self, *left, false);
-      const auto tRight = self(self, *right, false);
-      if (tLeft.empty() || tRight.empty()) return "";
-
-      if (isArithmeticOp(tag)) {
-        if ((!isNumericType(tLeft) && tLeft != "Cell") ||
-            (!isNumericType(tRight) && tRight != "Cell"))
-          return "";
-        const auto resType = (tLeft != "Cell") ? tLeft : tRight;
-        setType(resType);
-        return resType;
-      }
-      if (isComparisonOp(tag)) {
-        // A comparison succeeds with its right operand or fails.
-        if (tLeft != tRight && tLeft != "Cell" && tRight != "Cell") return "";
-        const auto resType = (tRight != "Cell") ? tRight : tLeft;
-        setType(resType);
-        return resType;
-      }
-      if (tag == "&") {
-        // Conjunction: the right operand's value once the left succeeds.
-        setType(tRight);
-        return tRight;
-      }
-      if (tag == "|") {
-        // Alternation: either operand's value, so both share a type.
-        if (tLeft != tRight && tLeft != "Cell" && tRight != "Cell") return "";
-        const auto resType = (tLeft != "Cell") ? tLeft : tRight;
-        setType(resType);
-        return resType;
-      }
-      return "";
-    }
-    if (kind == "if") {
-      const auto cond = arena.linked(node, dims.grab, Posward);
-      if (!cond) return "";
-      const auto thenBranch = arena.linked(*cond, dims.step, Posward);
-      if (!thenBranch) return "";
-      const auto elseBranch = arena.linked(*thenBranch, dims.step, Posward);
-      if (!elseBranch) return "";
-
-      // The condition is tested for success; its value is never read.
-      const auto tCond = self(self, *cond, true);
-      if (tCond.empty()) return "";
-      const auto tThen = self(self, *thenBranch, false);
-      const auto tElse = self(self, *elseBranch, false);
-      if (tThen.empty() ||
-          (tThen != tElse && tThen != "Cell" && tElse != "Cell"))
-        return "";
-
-      const auto resType = (tThen != "Cell") ? tThen : tElse;
-      setType(resType);
-      return resType;
-    }
-    if (kind == "let") {
-      const auto val = arena.linked(node, dims.grab, Posward);
-      if (!val) return "";
-      const auto tVal = self(self, *val, false);
-      if (tVal.empty()) return "";
-      if (!tag.empty()) {
-        env[tag] = tVal;
-      }
-      setType("()");
-      return "()";
-    }
-    if (kind == "call") {
-      std::string calleeName = tag;
-      const auto calleeCell  = arena.linked(node, dims.grab, Posward);
-      if (calleeCell) {
-        if (const auto n = arena.linked(*calleeCell, dims.name, Posward)) {
-          calleeName = arena.textOf(*n);
-        }
-      }
-      if (!importStdMeta && isUnimportedMetaReserved(calleeName)) {
-        return "";
-      }
-      // Calls may mutate or be impure
-      if (calleeName == "make_cell" || calleeName == "boot_writer" ||
-          calleeName == "boot_linker" || calleeName == "join_batch" ||
-          calleeName == "build_fragment" || calleeName == "compile_fragment") {
-        if (!importStdMeta) return "";
-        if (calleeName == "make_cell" || calleeName == "join_batch")
-          isPure = false;
-        if (calleeName == "make_cell") {
-          setType("Cell");
-          return "Cell";
-        }
-        if (calleeName == "boot_writer" || calleeName == "boot_linker") {
-          setType("Code<Cell>");
-          return "Code<Cell>";
-        }
-        if (calleeName == "join_batch") {
-          setType("()");
-          return "()";
-        }
-        if (calleeName == "build_fragment") {
-          setType("Cell");
-          return "Cell";
-        }
-      }
-      if (calleeName == "str_len") {
-        setType("Int");
-        return "Int";
-      }
-      if (calleeName == "int_to_str") {
-        setType("Str");
-        return "Str";
-      }
-      if (calleeName == "str_slice") {
-        setType("Str");
-        return "Str";
-      }
-      // These fail where there is no answer (an index out of range, text
-      // that is not a number) rather than produce an empty value.
-      if (calleeName == "byte_at" || calleeName == "str_to_int") {
-        setType("Int");
-        return "Int";
-      }
-      return "";
-    }
-
-    return "";
-  };
-
-  const auto rootType = inferNode(inferNode, r1Root, false);
-  if (rootType.empty()) {
-    result.error = "type checking or condition-position validation failed";
+  if (outcome.refusal != MetaRunOutcome::Refusal::None) {
+    result.error = outcome.detail.empty() ? "checker.vagent execution refused"
+                                          : outcome.detail;
+    return result;
+  }
+  if (!outcome.produced || !outcome.result) {
+    result.error = "checker.vagent produced no result";
     return result;
   }
 
-  // Annotate descriptor fields on R1 root
-  const auto addVar = [&](std::string_view key, CellRef val) {
-    const auto rec = varsRecord(arena, core, r1Root, key, true);
-    if (rec) {
-      zigzag::expectWritten(arena.link(*rec, dims.values, Posward, val));
-    }
-  };
+  const auto *reportPos = std::get_if<std::int64_t>(&*outcome.result);
+  if (!reportPos) {
+    result.error = "checker.vagent returned non-cell report";
+    return result;
+  }
+  const auto reportCell = static_cast<CellRef>(*reportPos);
+  if (!arena.contains(reportCell)) {
+    result.error = "checker.vagent returned invalid report cell";
+    return result;
+  }
 
-  addVar("result_type", arena.makeCell(rootType));
-  addVar("pure",
-         arena.makeScalarCell(isPure ? std::int64_t{1} : std::int64_t{0}));
-  addVar("closed",
-         arena.makeScalarCell(isClosed ? std::int64_t{1} : std::int64_t{0}));
-  addVar("arity", arena.makeScalarCell(static_cast<std::int64_t>(arity)));
+  const auto &dims = core.dims();
+  if (arena.textOf(reportCell) != "ok") {
+    const auto errCell = arena.linked(reportCell, dims.name, Posward);
+    result.error =
+        errCell ? std::string(arena.textOf(*errCell))
+                : "type checking or condition-position validation failed";
+    return result;
+  }
 
-  result.ok         = true;
-  result.resultType = rootType;
-  result.pure       = isPure;
-  result.closed     = isClosed;
-  result.arity      = arity;
+  const auto resCell    = arena.linked(reportCell, dims.name, Posward);
+  const auto pureCell   = arena.linked(reportCell, dims.values, Posward);
+  const auto closedCell = arena.linked(reportCell, dims.grab, Posward);
+  const auto arityCell  = arena.linked(reportCell, dims.step, Posward);
+
+  result.ok = true;
+  result.resultType =
+      resCell ? std::string(arena.textOf(*resCell)) : std::string("()");
+  result.pure = pureCell ? (arena.asInt64(*pureCell).value_or(1) != 0) : true;
+  result.closed =
+      closedCell ? (arena.asInt64(*closedCell).value_or(1) != 0) : true;
+  result.arity = arityCell ? static_cast<std::size_t>(std::max<std::int64_t>(
+                                 0, arena.asInt64(*arityCell).value_or(0)))
+                           : 0;
   return result;
 }
 

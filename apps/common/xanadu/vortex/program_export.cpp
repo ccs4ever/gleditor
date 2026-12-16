@@ -364,12 +364,16 @@ exportProgram(const VortexCore &core, const VortexVM &vm,
     version = store.makeCell(version, std::string_view{});
     cells.emplace(source, *store.cellRefOf(version));
   }
+  const auto appendText = [&](std::string_view text) {
+    return xanadu::requireSpoolWrite(store.userPermascroll().append(text),
+                                     "append program export primedia");
+  };
   // Content and scalar bits are independent halves. Minting from text infers
   // numbers, while scalar minting canonicalizes display text; neither preserves
   // an arena slot exactly. Restate both halves even for the mapped root/axes.
   for (const auto &slot : arena.cells()) {
     const auto source  = slot.birthOp;
-    const auto content = store.userPermascroll().append(arena.textOf(source));
+    const auto content = appendText(arena.textOf(source));
     version            = store.setValue(version, cells.at(source), content,
                                         static_cast<xanadu::ValueKind>(slot.valueKind),
                                         slot.valueBits);
@@ -377,7 +381,7 @@ exportProgram(const VortexCore &core, const VortexVM &vm,
   // Parameter wings and cursor PCs use explicit reference slots. Relocate
   // them only after every target has a persistent birth, including cycles.
   for (const auto &[source, target] : referenceOperands) {
-    const auto content = store.userPermascroll().append(arena.textOf(source));
+    const auto content = appendText(arena.textOf(source));
     version            = store.setValue(version, cells.at(source), content,
                                         xanadu::ValueKind::Int64,
                                         static_cast<std::uint64_t>(cells.at(target)));
@@ -388,15 +392,14 @@ exportProgram(const VortexCore &core, const VortexVM &vm,
     const auto claimAxis = dimensions.at(*core.dims().runtimeObjectClaim);
     const auto grabAxis  = dimensions.at(core.dims().grab);
     const auto stepAxis  = dimensions.at(core.dims().step);
-    const auto rootText =
-        store.userPermascroll().append(zigzag::runtimeObjectProbeText);
-    version            = store.makeCell(version, rootText);
-    persistedBindings  = *store.cellRefOf(version);
-    version            = store.setValue(version, *persistedBindings, rootText,
-                                        xanadu::ValueKind::None, 0);
-    const auto tagText = store.userPermascroll().append("VORTEX_BINDINGS/1");
-    version            = store.makeCell(version, tagText);
-    const auto tagCell = *store.cellRefOf(version);
+    const auto rootText  = appendText(zigzag::runtimeObjectProbeText);
+    version              = store.makeCell(version, rootText);
+    persistedBindings    = *store.cellRefOf(version);
+    version              = store.setValue(version, *persistedBindings, rootText,
+                                          xanadu::ValueKind::None, 0);
+    const auto tagText   = appendText("VORTEX_BINDINGS/1");
+    version              = store.makeCell(version, tagText);
+    const auto tagCell   = *store.cellRefOf(version);
     version =
         store.setValue(version, tagCell, tagText, xanadu::ValueKind::None, 0);
     version = store.setLink(version, *persistedBindings, claimAxis,
@@ -405,7 +408,7 @@ exportProgram(const VortexCore &core, const VortexVM &vm,
     std::optional<CellRef> lastRecord;
     auto addRecord = [&](const std::string_view role,
                          const std::int64_t value) {
-      const auto roleText = store.userPermascroll().append(role);
+      const auto roleText = appendText(role);
       version             = store.makeCell(version, roleText);
       const auto record   = *store.cellRefOf(version);
       version =
@@ -433,7 +436,7 @@ exportProgram(const VortexCore &core, const VortexVM &vm,
                     : "ref.iterator.exhausted",
                 static_cast<std::int64_t>(cells.at(slot)));
 
-    const auto emptyText     = store.userPermascroll().append("");
+    const auto emptyText     = appendText("");
     version                  = store.makeCell(version, emptyText);
     const auto restoreOpcode = *store.cellRefOf(version);
     version                  = store.setValue(
