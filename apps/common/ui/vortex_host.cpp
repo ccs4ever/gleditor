@@ -903,10 +903,9 @@ VortexHost::promoteAndAttachToStore(CellRef entryOpcode,
   // cell names (and refuses, by name, what no road can carry), so the two
   // persistence roads share one relocation map instead of each growing its
   // own.
-  ProgramRelocations relocations;
   try {
     const std::array<CellRef, 1> entry{entryOpcode};
-    relocations = collectProgramRelocations(primary_.core, primary_.vm, entry);
+    (void)walkProgram(primary_.core, primary_.vm, entry);
   } catch (const std::runtime_error &refusal) {
     GLEDITOR_LOG_WARN("vortex.edit", "cannot promote program: {}",
                       refusal.what());
@@ -916,9 +915,7 @@ VortexHost::promoteAndAttachToStore(CellRef entryOpcode,
   // follows it to what it names when a link reaches the holder, so a program's
   // operands and a shape's boxes travel with it and unreachable ones are left
   // behind.
-  std::vector<CellRef> holders;
-  for (const auto &[holder, target] : relocations.referenceHolders)
-    holders.push_back(holder);
+  const auto holders = referenceHolders(primary_.arena);
   // The opcodes find their dimensions by name on the d.dims rank, which
   // export carries whole with the arena; promote has the dimensions this
   // session minted onto the store's rank so a core over the reload finds them.

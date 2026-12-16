@@ -1181,7 +1181,6 @@ section 16.8 is the expected figure and is not a win claimed here. Timings are w
   fact, and the list is what made export rewrite integers. Refused; deleted.
 - A `-1` or `0` for "binding without a target": a sentinel outside wire IO. A `None` record says it.
 - Dual-reading format 6 and 7: nothing is in production (R11); bump and delete.
-||||||| parent of 2b300d9b (stage4g2: replayPatch guard is the clause cell (d.patch-clause reference); serial label derived from the ordinal cell)
 minted by mint-and-repoint so a serial never repeats), and 4f's experiment showed it is the guard that
 makes the property hold. The cell-identity alternative needs the patch record to carry a reference to
 the clause it installed (a new `+d.installed`-style edge written at install and read by replay). That
@@ -1410,7 +1409,6 @@ too), the duplicate and in-place result writes, the zigzag VQL palette (log, cat
 `ShadowedHomeNamesAStdlibCellNotTheAnswer` is F4's case: the refusal is `UnvouchedReference`, its cell
 is not the answer, and it hangs off the `d.stdlib` rank. Three existing negative tests now assert the
 reason.
-||||||| parent of f7339fca (G1: vlace thunk and string-pattern probes branch on the empty reference)
 
 ## 26. Card G7: the last numeric cells in the VM, and result rows hold arena cells (2026-12-10, branch `cardG7`)
 
@@ -1734,3 +1732,44 @@ No code, no on-disk change, no `opsSegmentFormatVersion` bump (stays 8), no fixt
 new tests. G2's `UnlearnTombstoneIsThePatchCellAcrossGenesis` and
 `WherePatchFollowsTheInstallingPatchAcrossGenesis` already cover the behaviour. Stopped here rather
 than invent a head-identity change that §23.5 and this audit show is not implied by the card.
+
+
+## 30. Card RELOCDROP: `ProgramRelocations` loses its holder maps (2026-12-16, branch `relocdrop`)
+
+Owner approved 2026-12-16. Card 4h (section 21) deleted integer rewriting and left the struct that
+carried it; its header already says "no integer is rewritten". What survives has two honest jobs
+and two redundant ones.
+
+**Redundant.** `referenceHolders` (`program_export.hpp:31`) is written in two places, an operand of a
+`viaReference` control target (`program_export.cpp:281`) and then every `OpHandle` of the arena
+(`:473`). The second is a superset of the first, so the map *is* "every `OpHandle` in the arena" with
+its target beside it, which `arena.handleTarget(holder)` answers on demand. Its two readers want
+exactly that: `exportProgram` looks the target up per cell to write the persisted cell's bits
+(`:686-689`), and `promoteAndAttachToStore` copies the keys into `PromotionBudget::relocatedHandles`
+(`vortex_host.cpp:920`). `dimensionHolders` (`:477`) is a second map whose keys nobody reads
+(`program_export.cpp:581` discards `holder`; `handle_refs_test.cpp:265` is its only other reader), and
+its values are axes.
+
+**Kept, renamed.** The walk still has to run: it finds the reachable instructions, throws by name for
+what no road can carry, and refuses a reference that names no cell (`:466-471`). Its result is two
+facts, so the struct becomes `ProgramWalk { instructions; dimensions; }` and
+`collectProgramRelocations` becomes `walkProgram`. `dimensions` is the one set of dimension cells the
+program names without linking on them: constant dimension operands (was `dimensionOperands`) and the
+dimensions a reference names (was `dimensionHolders`' values). Both only ever joined `axes`.
+
+**Added.** `referenceHolders(arena)` returns every `OpHandle` cell of the arena, in cell order, in
+`program_export` beside the walk that guarantees each names a cell. It is the one scan: `exportProgram`
+and promote call it where they use it, and the walk's refusal loop uses it too.
+
+**Refused alternatives.** Keeping the map as a cache of `handleTarget` (a second copy of what the
+arena answers, which `:473` already rebuilds per call). Moving the "names no cell" refusal into the
+callers (promote would then refuse a different set than export). Giving promote its own scan for
+`OpHandle` cells (two scans that must agree). A deprecated alias for the old names (AGENTS.md: no
+shims; the callers are four files).
+
+**Format.** Nothing written changes: the same cells map to the same persisted cells, so ops format
+stays 8 and no fixture moves.
+
+**Tests.** `handle_refs_test.cpp`'s "every reference cell is one entry of the relocation map" becomes
+"`referenceHolders` is every `OpHandle` and the walk names the rule's dimension"; the throwing tests
+(`view_handle_refs_test`, `vortex_logic_test`) change only the name.

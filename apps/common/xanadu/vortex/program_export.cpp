@@ -196,23 +196,25 @@ cutBarrierRefusal(const VortexCore &core, const VortexVM &vm,
   return std::nullopt;
 }
 
-ProgramRelocations collectProgramRelocations(const VortexCore &core,
-                                             const VortexVM &vm,
-                                             std::span<const CellRef> opcodes) {
+std::vector<CellRef> referenceHolders(const ArenaManifold &arena) {
+  std::vector<CellRef> holders;
+  for (const auto &cell : arena.cells())
+    if (static_cast<xanadu::ValueKind>(cell.valueKind) ==
+        xanadu::ValueKind::OpHandle)
+      holders.push_back(cell.birthOp);
+  return holders;
+}
+
+ProgramWalk walkProgram(const VortexCore &core, const VortexVM &vm,
+                        std::span<const CellRef> opcodes) {
   using zigzag::CellRef;
   using zigzag::DimRef;
   using zigzag::DimVector;
   using zigzag::vortex::OpcodeKind;
   const auto &arena = core.arena();
   // Validate before appending operations.
-  std::set<DimRef> dimensionOperands;
-  // Every reference cell (OpHandle) of the arena and the cell it names: a
-  // JumpIndirect's holder, a shape rule's dimension, a shared handle. A
-  // reference is relocated by what it names, so no kind of box is declared
-  // here; one that names no cell is refused by name.
-  std::map<CellRef, CellRef> referenceHolders;
-  // The dimension cells that references name, so they join the exported axes.
-  std::map<CellRef, DimRef> dimensionHolders;
+  // The dimension cells the program names, so they join the exported axes.
+  std::set<DimRef> dimensions;
   std::vector<CellRef> instructions(opcodes.begin(), opcodes.end());
   // A held closure is an ordinary closure value and a witness box, all cells
   // of this arena, so export writes it with the rest: its body is walked and
@@ -278,7 +280,6 @@ ProgramRelocations collectProgramRelocations(const VortexCore &core,
           throw std::runtime_error(
               "cannot export " + std::string{row.identifier} +
               ": its reference names a cell that is not an instruction");
-        referenceHolders.emplace(operand, *named);
         instructions.push_back(*named);
       } else {
         if (!vm.getOpcodeKind(operand))
@@ -454,34 +455,28 @@ ProgramRelocations collectProgramRelocations(const VortexCore &core,
       if (!arena.contains(operand) || arena.textOf(operand).empty())
         throw std::runtime_error("structural dimension operand of " +
                                  std::string{name} + " is not a dimension");
-      dimensionOperands.insert(operand);
+      dimensions.insert(operand);
     }
   }
   if (pendingRefusal) throw std::runtime_error(std::string{*pendingRefusal});
   refuseUntrustedShapes(core);
-  // Every reference cell is relocated by what it names, whoever wrote it: the
-  // one map, in place of a list of the boxes each core knows to write.
-  for (const auto &cell : arena.cells()) {
-    if (static_cast<xanadu::ValueKind>(cell.valueKind) !=
-        xanadu::ValueKind::OpHandle)
-      continue;
-    const auto named = arena.handleTarget(cell.birthOp);
+  // Every reference cell is relocated by what it names, whoever wrote it:
+  // one that names no cell is refused by name.
+  for (const auto holder : referenceHolders(arena)) {
+    const auto named = arena.handleTarget(holder);
     if (!named || !arena.contains(*named))
       throw std::runtime_error(
           "export refuses a reference that names no cell (cell " +
-          std::to_string(cell.birthOp) + "): the cell it named was released");
-    referenceHolders.emplace(cell.birthOp, *named);
+          std::to_string(holder) + "): the cell it named was released");
     // A dimension is the cell the core names by its text; the arena's own
     // registry holds none of the core's dimensions.
     if (core.findDimension(arena.textOf(*named)) == named)
-      dimensionHolders.emplace(cell.birthOp, static_cast<DimRef>(*named));
+      dimensions.insert(static_cast<DimRef>(*named));
   }
-  return ProgramRelocations{
-      .instructions      = std::vector<CellRef>(visitedInstructions.begin(),
-                                                visitedInstructions.end()),
-      .referenceHolders  = std::move(referenceHolders),
-      .dimensionHolders  = std::move(dimensionHolders),
-      .dimensionOperands = std::move(dimensionOperands)};
+  return ProgramWalk{.instructions =
+                         std::vector<CellRef>(visitedInstructions.begin(),
+                                              visitedInstructions.end()),
+                     .dimensions = std::move(dimensions)};
 }
 
 xanadu::MicroversionId
@@ -541,8 +536,7 @@ exportProgram(const VortexCore &core, const VortexVM &vm,
                           [](const auto &choice) { return choice.scoped; }))
     throw std::runtime_error(
         "export of a live scoped choice requires persisted runtime state");
-  const auto relocations       = collectProgramRelocations(core, vm, opcodes);
-  const auto &referenceHolders = relocations.referenceHolders;
+  const auto walk = walkProgram(core, vm, opcodes);
   std::set<DimRef> axes;
   bool anyAbsent = false;
   for (const auto &cell : arena.cells()) {
@@ -573,15 +567,9 @@ exportProgram(const VortexCore &core, const VortexVM &vm,
     for (const auto &link : arena.dimensionsOf(cell.birthOp))
       axes.insert(link.dim);
   }
-  // A dimension a constant operand is joins the axes as the cell it is.
-  axes.insert(relocations.dimensionOperands.begin(),
-              relocations.dimensionOperands.end());
-  // A dimension that only a reference names (a rule over a dimension nothing
-  // is linked on yet) is an axis all the same.
-  for (const auto &[holder, axis] : relocations.dimensionHolders) {
-    (void)holder;
-    axes.insert(axis);
-  }
+  // A dimension a constant operand or a reference names joins the axes as
+  // the cell it is, even one nothing is linked on yet.
+  axes.insert(walk.dimensions.begin(), walk.dimensions.end());
   // Every dimension the program named maps to the store's dimension of that
   // name. The rank is copied over the store's below, so one left out would be
   // minted afresh as an empty twin and hide the store's own from a lookup by
@@ -683,12 +671,14 @@ exportProgram(const VortexCore &core, const VortexVM &vm,
   for (const auto &slot : arena.cells()) {
     const auto source  = slot.birthOp;
     const auto content = store.userPermascroll().append(arena.textOf(source));
-    const auto holder  = referenceHolders.find(source);
     // A reference cell's bits name an arena cell; the persisted one names its
     // birth, so it is the mapped cell that is written.
-    const auto bits   = holder != referenceHolders.end()
-                            ? static_cast<std::uint64_t>(cells.at(holder->second))
-                            : slot.valueBits;
+    const auto named = static_cast<xanadu::ValueKind>(slot.valueKind) ==
+                               xanadu::ValueKind::OpHandle
+                           ? arena.handleTarget(source)
+                           : std::nullopt;
+    const auto bits =
+        named ? static_cast<std::uint64_t>(cells.at(*named)) : slot.valueBits;
     const bool absent = static_cast<xanadu::ValueKind>(slot.valueKind) ==
                         zigzag::absentValueKind;
     version =

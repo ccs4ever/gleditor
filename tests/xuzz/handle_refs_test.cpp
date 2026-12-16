@@ -243,26 +243,26 @@ TEST_F(HandleOpcodeTest, ExportRefusesAHandleOnlyARunWouldResolveByName) {
           HasSubstr("its handle is computed")));
 }
 
-TEST_F(HandleOpcodeTest, EveryReferenceCellIsOneEntryOfTheRelocationMap) {
+TEST_F(HandleOpcodeTest, ReferenceHoldersAreEveryReferenceCell) {
   const auto handle = shape("let $a := { +d.leaf } let $b := { +d.n: $a } "
                             "return $b");
   ASSERT_NE(handle, zigzag::noCell);
   const auto halt = vm.mintOpcode(OpcodeKind::Halt);
   zigzag::expectWritten(
       arena.link(core.home(), core.dims().spin, DimVector::POS, halt));
-  const auto relocations =
-      collectProgramRelocations(core, vm, std::vector<CellRef>{halt});
+  const auto walk        = walkProgram(core, vm, std::vector<CellRef>{halt});
   std::size_t references = 0;
   for (const auto &cell : arena.cells())
     if (cell.valueKind ==
         static_cast<std::uint8_t>(xanadu::ValueKind::OpHandle))
       ++references;
   EXPECT_GT(references, 0U);
-  EXPECT_EQ(relocations.referenceHolders.size(), references);
-  EXPECT_FALSE(relocations.dimensionHolders.empty())
+  const auto holders = referenceHolders(arena);
+  EXPECT_EQ(holders.size(), references);
+  for (const auto holder : holders)
+    EXPECT_TRUE(arena.handleTarget(holder).has_value());
+  EXPECT_FALSE(walk.dimensions.empty())
       << "a rule's dimension is named by a reference and joins the axes";
-  for (const auto &[holder, dimension] : relocations.dimensionHolders)
-    EXPECT_EQ(relocations.referenceHolders.at(holder), dimension);
 }
 
 // -- promote -----------------------------------------------------------------
