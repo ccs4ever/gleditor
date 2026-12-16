@@ -58,7 +58,6 @@ TEST(VortexShapeVocabularyTest, TheCanonicalDimensionNamesLiveInVortex) {
   EXPECT_EQ(defaults.maxDepth, defaultShapeMaxDepth);
   EXPECT_EQ(defaults.maxPathSteps, defaultPathMaxSteps);
   EXPECT_EQ(defaults.reclaimTriggerCells, defaultReclaimTriggerCells);
-  EXPECT_EQ(defaults.heldClosureNodes, defaultHeldClosureNodes);
 }
 
 TEST(VortexShapeVocabularyTest, EnsureAndFindNameOneSetOfCells) {

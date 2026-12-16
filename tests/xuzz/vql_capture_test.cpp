@@ -28,7 +28,7 @@
 #include "common/xanadu/ops.hpp"
 #include "common/xanadu/store.hpp"
 #include "common/xanadu/user_permascroll.hpp"
-#include "common/xanadu/vortex/held_closure.hpp"
+#include "common/xanadu/zigzag/arena_copy_out.hpp"
 #include "common/xanadu/vortex/opcode_table.hpp"
 #include "common/xanadu/vortex/path_cells.hpp"
 #include "common/xanadu/vortex/program_export.hpp"
@@ -227,10 +227,10 @@ std::vector<std::string> held(const Case &c) {
     return {"no closure: " + (made ? std::to_string(made->size()) + " results"
                                    : made.error().message)};
   EXPECT_FALSE(s.retained) << c.name << ": " << s.retained.value_or("");
-  const auto dimension = heldClosureDimension(s.core);
-  EXPECT_TRUE(dimension &&
-              heldClosureIsCurrent(s.arena, *dimension, made->front()))
-      << c.name << ": settle did not hold the closure";
+  const auto object = zigzag::runtimeObjectOf(
+      s.arena, made->front(), s.core.dims().runtimeObjectClaim);
+  EXPECT_TRUE(object && *object == made->front())
+      << c.name << ": settle did not carry the closure";
   s.engine.setVariable("g", made->front());
   return s.texts("let $r := $g($one); return " + c.observe);
 }
@@ -456,10 +456,11 @@ TEST(VqlCaptureTest, AStalePathNamedByALambdaIsNeverHeldAndRefusesWhenApplied) {
   EXPECT_THAT(applied.front(), HasSubstr("released and its number reused"));
   const auto made = s.run(R"(let $g := \($x) $x/$h; return $g)");
   if (made) {
-    const auto dimension = heldClosureDimension(s.core);
-    EXPECT_FALSE(dimension &&
-                 heldClosureIsCurrent(s.arena, *dimension, made->front()))
-        << "a stale path must not be copied into a held closure";
+    // The closure shares the path handle by reference; applying it refuses.
+    s.engine.setVariable("g", made->front());
+    const auto again = s.texts("let $r := $g($one); return $r/value()");
+    ASSERT_EQ(again.size(), 1U);
+    EXPECT_THAT(again.front(), HasSubstr("released and its number reused"));
   } else {
     EXPECT_THAT(made.error().message, HasSubstr("stale"));
   }

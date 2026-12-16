@@ -628,62 +628,6 @@ TEST(NestedClosureCrossQueryTest,
   EXPECT_EQ(runReloaded(reloaded, entry), live);
 }
 
-// -- the setting ------------------------------------------------------------
-
-TEST(NestedClosureSettingTest, TheLimitIsASettingSeededWithItsDefault) {
-  std::optional<std::int64_t> seeded;
-  for (const auto &spec :
-       xanadu::defaultSettingSpecs(xanadu::SystemDocKind::Settings))
-    if (spec.name == xanadu::settings::kVqlHeldClosureMaxNodes &&
-        !spec.schemas.empty() && !spec.schemas.front().defaultValues.empty()) {
-      EXPECT_THAT(spec.notes, HasSubstr("Role:"));
-      EXPECT_THAT(spec.notes, HasSubstr("unit: cells"));
-      EXPECT_EQ(spec.schemas.front().expectedTypes,
-                std::vector<std::string>{"integer"});
-      if (const auto *value = std::get_if<std::int64_t>(
-              &spec.schemas.front().defaultValues.front()))
-        seeded = *value;
-    }
-  EXPECT_EQ(seeded, static_cast<std::int64_t>(defaultHeldClosureNodeLimit));
-  EXPECT_EQ(xanadu::settings::kVqlHeldClosureMaxNodes,
-            "vql.held_closure.max_nodes");
-}
-
-TEST(NestedClosureSettingTest, AHostReadsTheLimitLiveAndTheEngineHonoursIt) {
-  xanadu::Store store;
-  xanadu::initializeSystemStore(store, xanadu::SystemDocKind::Settings);
-  EXPECT_EQ(VortexHostConfig::fromStore(store).shapeLimits.heldClosureNodes,
-            defaultHeldClosureNodeLimit);
-  auto head = store.primaryCurrentVersion();
-  head      = xanadu::setSetting(
-      store, head, xanadu::settings::kVqlHeldClosureMaxNodes, std::int64_t{40});
-  store.repointCurrentVersion(head);
-  const auto config = VortexHostConfig::fromStore(store);
-  ASSERT_EQ(config.shapeLimits.heldClosureNodes, 40U);
-
-  zigzag::Manifold base;
-  VortexHost host(&base);
-  host.setConfig(config);
-  EXPECT_EQ(host.vqlEngine().shapeLimits().heldClosureNodes, 40U);
-
-  // A nested closure needs more than 40 nodes, so settle refuses it by name
-  // and keeps the program: the closure still runs, and nothing is lost.
-  auto &ctx = host.primaryContext();
-  xanadu::vql::QueryExecutor executor(host.vqlEngine(), ctx.vm);
-  const auto made = executor.execute(nestedQuery);
-  ASSERT_TRUE(made) << made.error().message;
-  const auto why = executor.programRetainedBecause();
-  ASSERT_TRUE(why);
-  EXPECT_THAT(*why, HasSubstr("exceeds its limit of 40"));
-
-  // A limit of zero is not a limit, so it is not taken.
-  head = xanadu::setSetting(
-      store, head, xanadu::settings::kVqlHeldClosureMaxNodes, std::int64_t{0});
-  store.repointCurrentVersion(head);
-  EXPECT_EQ(VortexHostConfig::fromStore(store).shapeLimits.heldClosureNodes,
-            defaultHeldClosureNodeLimit);
-}
-
 // -- the closure-creation cap is a program's (A5) ----------------------------
 
 TEST(NestedClosureBudgetTest,

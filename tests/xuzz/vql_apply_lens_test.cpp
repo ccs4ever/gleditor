@@ -23,6 +23,7 @@
 #include "common/xanadu/vortex/vortex_vm.hpp"
 #include "common/xanadu/vql/execution.hpp"
 #include "common/xanadu/vql/vql_engine.hpp"
+#include "common/xanadu/zigzag/arena_copy_out.hpp"
 #include "common/xanadu/zigzag/arena_manifold.hpp"
 
 namespace zigzag::vortex {
@@ -338,9 +339,9 @@ struct Session {
   }
 
   bool isHeld(const CellRef cell) const {
-    const auto dimension = zigzag::vortex::heldClosureDimension(core);
-    return dimension &&
-           zigzag::vortex::heldClosureIsCurrent(arena, *dimension, cell);
+    const auto object =
+        zigzag::runtimeObjectOf(arena, cell, core.dims().runtimeObjectClaim);
+    return object && *object == cell;
   }
 
   /// The first lens of a session names d.vortex.lens inside its program, which
@@ -644,41 +645,6 @@ TEST(ApplyLensVqlTest, AnotherEngineAppliesALensThePathCreated) {
   ASSERT_TRUE(applied) << applied.error().message;
   ASSERT_EQ(applied->size(), 1U);
   EXPECT_EQ(s.arena.textOf(applied->front()), "captured");
-}
-
-TEST(ApplyLensVqlTest, AStaleHeldLensRefusesByName) {
-  Session s;
-  s.settleTheLensDimension();
-  s.makeGarbage(10);
-  const auto itemMade = s.run(R"(let $k := "x"; return $k)");
-  ASSERT_TRUE(itemMade);
-  s.engine.setVariable("item", itemMade->front());
-  const auto firstCell = static_cast<std::uint32_t>(s.arena.cellCount());
-  const auto made      = s.run(R"(
-    let $k := "k"
-    let $l := lens(get: \(.) ./value(), put: \(cell, val) $cell/value($k + $val))
-    return $l)");
-  ASSERT_TRUE(made) << made.error().message;
-  const auto root = made->front();
-  // A collection that does not know about held closures slides the lens down;
-  // its witness still names the old epoch.
-  std::vector<CellRef> cells;
-  for (auto dense = firstCell; dense < s.arena.cellCount(); ++dense)
-    cells.push_back(zigzag::ArenaManifold::refOf(dense));
-  const auto moved = s.arena.reclaim(
-      s.engine.reclaimFloor(), cells,
-      [](CellRef, gleditor::cpp26::function_ref<void(CellRef)>) {},
-      [](CellRef) { return true; });
-  ASSERT_TRUE(moved);
-  ASSERT_TRUE(moved->moved.contains(root));
-  const auto slid = moved->moved.at(root);
-  s.makeGarbage(5);
-  s.engine.setVariable("l", slid);
-  const auto message = s.refusal("$item/$l");
-  EXPECT_THAT(message, testing::HasSubstr("ApplyLens"));
-  EXPECT_THAT(message, testing::HasSubstr("stale"));
-  EXPECT_THAT(s.refusal(R"(weave { $item/$l%"y" })"),
-              testing::HasSubstr("stale"));
 }
 
 // The refusals that stay, each by name.

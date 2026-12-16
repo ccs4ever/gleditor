@@ -295,6 +295,34 @@ VortexVM *VortexVM::rekeyAfterReclaim(const Reclaimed &reclaimed) {
   return this;
 }
 
+std::vector<VortexVM::CellRegistration>
+VortexVM::registrationsOf(const std::span<const CellRef> cells) const {
+  std::vector<CellRegistration> found;
+  for (const auto cell : cells)
+    if (const auto kind = getOpcodeKind(cell))
+      found.push_back(
+          {.cell = cell, .kind = *kind, .memoKey = getMemoKey(cell)});
+  return found;
+}
+
+VortexVM *VortexVM::adoptRegistrations(
+    const std::span<const CellRegistration> registrations,
+    const std::unordered_map<CellRef, CellRef> &replacements) {
+  for (const auto &registration : registrations) {
+    const auto moved = replacements.find(registration.cell);
+    if (moved == replacements.end()) continue;
+    setOpcodeKind(moved->second, registration.kind);
+    if (!registration.memoKey) continue;
+    // The kind was memoizable where it was registered, so a refusal here is a
+    // table that disagrees with itself, not a user's mistake.
+    if (const auto enabled =
+            enableMemoization(moved->second, *registration.memoKey);
+        !enabled)
+      throw std::logic_error(enabled.error());
+  }
+  return this;
+}
+
 VortexVM::StreamOwnership VortexVM::copyStreamOwnership() {
 #define VORTEX_STREAM_COPY(member, field, type, cls, restore, group, backing)  \
   VORTEX_CELL_TABLE_##group(.field = member, )

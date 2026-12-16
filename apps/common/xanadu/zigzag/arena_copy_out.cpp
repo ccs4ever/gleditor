@@ -31,11 +31,6 @@ runtimeObjectOf(const ArenaManifold &arena, const CellRef cell,
   return std::nullopt;
 }
 
-bool carriesRuntimeObjectClaim(const ArenaManifold &arena, const CellRef cell,
-                               const std::optional<DimRef> claimDimension) {
-  return runtimeObjectOf(arena, cell, claimDimension).has_value();
-}
-
 std::string toString(const CopyOutRefused &refused) {
   return std::format("result cell {} cannot be copied out of the program: {}",
                      refused.cell, toString(refused.reason));
@@ -71,10 +66,12 @@ std::expected<CopyOut, CopyOutRefused> CopyOut::capture(
       return refuse(CopyOutRefusal::DimensionCell);
     const auto slot = arena.slot(ref);
     if (!slot) return refuse(CopyOutRefusal::QuotedCell);
-    if (const auto object = runtimeObjectOf(arena, ref, runtimeObjectClaim)) {
-      // A runtime object is shareable only when it is not this cell (which the
-      // release would re-mint under a new number) but an older one this
-      // integer names, which the release leaves where it is.
+    if (const auto object = runtimeObjectOf(arena, ref, runtimeObjectClaim);
+        object && *object != ref) {
+      // An object's own cells are carried like any cell. An integer that names
+      // one is shareable only when the object is an older one, which the
+      // release leaves where it is; one the program minted would be re-minted
+      // under a new number the integer cannot follow.
       const auto objectDense = arena.denseOf(*object);
       const bool olderObject =
           *object != ref && objectDense && *objectDense < floor.cellCount;
@@ -187,6 +184,13 @@ CopyOut::materialize(ArenaManifold &arena) const {
       expectWritten(arena.link(replacements.at(described.source), edge.dim,
                                edge.dir, replacements.at(edge.target)));
   return replacements;
+}
+
+std::vector<CellRef> CopyOut::sources() const {
+  std::vector<CellRef> out;
+  out.reserve(cells_.size());
+  for (const auto &described : cells_) out.push_back(described.source);
+  return out;
 }
 
 void applyCopyOut(const std::unordered_map<CellRef, CellRef> &replacements,

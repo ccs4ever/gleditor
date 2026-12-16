@@ -34,9 +34,9 @@ struct EdgeSelection {
 enum class TopologyCopyRefusal : std::uint8_t {
   UnknownSubject,  ///< a subject is not a cell the arena holds
   QuoteOccurrence, ///< a presentation cell, whose edges are view-induced
-  HandleValue,     ///< a handle names the program, not a value to copy
-  RuntimeObject,   ///< a closure or bindings record, which holds cell
-                   ///< references as integers a copy would leave dangling
+  HandleValue,     ///< a handle that names no cell of this arena
+  RuntimeObject,   ///< an integer naming a closure or bindings record, which a
+                   ///< copy would leave naming the original
   AllocationLimit, ///< the copy would not fit under the arena's cell limit
   OutOfCycles, ///< the host's cycle charge refused a cell, so none is minted
 };
@@ -48,9 +48,9 @@ enum class TopologyCopyRefusal : std::uint8_t {
   case TopologyCopyRefusal::QuoteOccurrence:
     return "quote occurrence cell";
   case TopologyCopyRefusal::HandleValue:
-    return "handle-valued cell";
+    return "handle that names no cell of this arena";
   case TopologyCopyRefusal::RuntimeObject:
-    return "runtime object, which names cells by reference";
+    return "integer naming a runtime object";
   case TopologyCopyRefusal::AllocationLimit:
     return "copy exceeds the arena's cell allocation limit";
   case TopologyCopyRefusal::OutOfCycles:

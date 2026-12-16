@@ -54,7 +54,6 @@ namespace xanadu::vql {
 // reading them unqualified, without a second copy of any table.
 using zigzag::vortex::carriesShapeMarker;
 using zigzag::vortex::carriesViewMarker;
-using zigzag::vortex::defaultHeldClosureNodes;
 using zigzag::vortex::defaultPathMaxSteps;
 using zigzag::vortex::defaultReclaimTriggerCells;
 using zigzag::vortex::defaultShapeMaxDepth;
