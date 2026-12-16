@@ -85,7 +85,15 @@ private:
   }
 
   std::expected<Rule, std::string> read(const CellRef cell) {
-    return readShapeRule(arena_, dims_, cell, "tested by ShapeHolds");
+    auto rule = readShapeRule(arena_, dims_, cell, "tested by ShapeHolds");
+    // A predicate is a read-only test, and a default is a write rule: it has
+    // no reading as a test that is not another rule's spelling.
+    if (rule && rule->kind == shapeKindDefault)
+      return refuse(std::format(
+          "VQL a default rule '{}' cannot be tested by ShapeHolds: a predicate "
+          "is read-only (spec 4.8.2); use {{ +d.x: v }} to compare",
+          rule->dimension));
+    return rule;
   }
 
   std::expected<bool, std::string> ruleHolds(const Rule &rule,

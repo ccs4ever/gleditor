@@ -238,6 +238,27 @@ TEST_F(VQLApplyShapeOpcodeTest, TheOpcodeLeavesTheArenaAsTheStaticProgramDoes) {
       {"{ +d.mark: /+d.tag }", all},
       {"{ +d.tag, +d.mark: /+d.tag, +d.sub: \"x\" }", all},
       {"{ *, +d.mark: /+d.ref, -d.sub: \"x\" }", two},
+      // a default links only where the subject has no edge on the signed
+      // dimension: d.tag is on every subject, d.ref on three of them
+      {"{ +d.tag ?: \"x\" }", all},
+      {"{ +d.ref ?: \"x\" }", all},
+      {"{ +d.ref ?: \"x\" }", one},
+      {"{ +d.ref ?: \"x\" }", two},
+      {"{ *, +d.mark ?: 5, +d.ref ?: \"x\" }", all},
+      {"{ !*, +d.tag ?: \"x\" }", all},
+      {"{ !*, +d.ref ?: \"x\" }", all},
+      {"{ *, -d.ref ?: \"x\", +d.ref ?: \"y\" }", all},
+      // a reverse set beside a default
+      {"{ +d.tag ?: \"x\", -d.tag: \"y\" }", all},
+      // the fold: a set and a default on one signed edge, in either order, a
+      // wildcard or a negation that takes the default back, and a default that
+      // stands after one
+      {"{ +d.mark: \"x\", +d.mark ?: \"y\" }", all},
+      {"{ +d.mark ?: \"y\", +d.mark: \"x\" }", all},
+      {"{ +d.mark ?: \"x\", *, +d.tag }", all},
+      {"{ +d.mark ?: \"x\", !d.mark }", all},
+      {"{ -d.mark ?: \"x\", !d.mark }", all},
+      {"{ *, !d.ref, +d.ref ?: \"x\" }", all},
   };
   for (const auto &[shape, which] : corpus) {
     SCOPED_TRACE(shape + " over " + std::to_string(which.size()) +

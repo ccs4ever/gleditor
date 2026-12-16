@@ -146,6 +146,11 @@ bool plainShape(const ShapeLiteral &shape) {
       return true;
     if (const auto *spec = std::get_if<DimensionShapeRule>(&entry.rule))
       return plainTarget(spec->targetValue);
+    // A default's cells follow from its text only when the value is a literal;
+    // an expression is evaluated where the shape is made.
+    if (const auto *fallback = std::get_if<DimensionDefaultRule>(&entry.rule))
+      return fallback->expr &&
+             std::holds_alternative<ScalarLiteral>(fallback->expr->kind);
     return false;
   });
 }
@@ -194,6 +199,11 @@ bool hasComputedRule(const ShapeLiteral &shape) {
   return std::ranges::any_of(shape.rules, [](const ShapeRule &entry) {
     if (std::holds_alternative<VirtualDimensionDefRule>(entry.rule))
       return true;
+    // A default's expression was evaluated where the shape was made, as a
+    // computed rule's was; only a literal's value is the table's own.
+    if (const auto *fallback = std::get_if<DimensionDefaultRule>(&entry.rule))
+      return fallback->expr &&
+             !std::holds_alternative<ScalarLiteral>(fallback->expr->kind);
     const auto *spec = std::get_if<DimensionShapeRule>(&entry.rule);
     if (!spec || !spec->targetValue) return false;
     const auto *inner =
@@ -223,6 +233,13 @@ bool sameShape(const ShapeLiteral &left, const ShapeLiteral &right) {
         if (const auto *pivot = std::get_if<DimensionPivotRule>(&one.rule)) {
           const auto &other = std::get<DimensionPivotRule>(two.rule);
           return pivot->fromDim == other.fromDim && pivot->toDim == other.toDim;
+        }
+        if (const auto *fallback =
+                std::get_if<DimensionDefaultRule>(&one.rule)) {
+          const auto &other = std::get<DimensionDefaultRule>(two.rule);
+          return fallback->dimName == other.dimName &&
+                 fallback->direction == other.direction &&
+                 sameTarget(fallback->expr, other.expr);
         }
         const auto &spec  = std::get<DimensionShapeRule>(one.rule);
         const auto &other = std::get<DimensionShapeRule>(two.rule);
@@ -332,6 +349,14 @@ void VQLCompiler::fillShapeCells(const CellRef shape,
       linkKind(arena, dims, rule, viewKindPivot);
       zigzag::expectWritten(
           arena.link(rule, dims.to, false, arena.makeCell(pivot->toDim)));
+    } else if (const auto *fallback =
+                   std::get_if<DimensionDefaultRule>(&entry.rule)) {
+      rule = mintRule(arena, dims, fallback->dimName, false, false,
+                      fallback->direction);
+      writeDimensionEdge(arena, dims.dim, rule,
+                         resolveDimension(fallback->dimName));
+      captureDefaultRule(rule, *fallback, dims, mint);
+      linkKind(arena, dims, rule, shapeKindDefault);
     } else if (const auto *computed =
                    std::get_if<VirtualDimensionDefRule>(&entry.rule)) {
       if (capturesByValue(*computed, mint)) {
@@ -733,6 +758,94 @@ VQLCompiler::emitShapeHoldsForRunTimeShape(const std::span<const CellRef> held,
   return emitShapeHolds(candidate, *handle);
 }
 
+bool VQLCompiler::requireClosedDefault(const DimensionDefaultRule &rule,
+                                       const ShapeMint mint) {
+  const std::string &dim = rule.dimName;
+  if (!rule.expr)
+    refuseTarget("VQL default shape rule '" + dim + "' has no value");
+  const ValueExpr &expr = *rule.expr;
+  if (std::holds_alternative<ScalarLiteral>(expr.kind)) return true;
+  if (std::holds_alternative<std::shared_ptr<ShapeLiteral>>(expr.kind))
+    refuseTarget("VQL default shape rule '" + dim +
+                 "' has a shape as its value: a default is one value captured "
+                 "where the shape is made, and a nested shape is a pattern");
+  if (std::holds_alternative<std::shared_ptr<PathLambda>>(expr.kind) ||
+      std::holds_alternative<std::shared_ptr<RuntimeClosureInvocation>>(
+          expr.kind))
+    refuseTarget("VQL default shape rule '" + dim +
+                 "' has a closure as its value: a default is data captured "
+                 "once, and a closure is code");
+  if (const auto *path =
+          std::get_if<std::shared_ptr<PathExpression>>(&expr.kind);
+      path && *path && (*path)->isFunctor)
+    refuseTarget("VQL default shape rule '" + dim +
+                 "' has a path as its value: a default is a value; a path is "
+                 "read per subject");
+  if (relativeToSubject(expr))
+    refuseTarget("VQL default shape rule '" + dim +
+                 "' has a value relative to the subject: a default is "
+                 "captured where the shape is made, when there is no subject "
+                 "to read it from");
+  if (mint == ShapeMint::Binding) return false;
+  if (const auto *spelled = std::get_if<std::string>(&expr.kind)) {
+    const std::string name = bareName(*spelled);
+    if (functorBindings_.contains(name))
+      refuseTarget("VQL default shape rule '" + dim + "' names $" + name +
+                   ", a path: a default is a value; a path is read per "
+                   "subject");
+    if (!varBindings_.contains(name) && !streamBindings_.contains(name))
+      refuseTarget("VQL default shape rule '" + dim + "' names $" + name +
+                   ", which is not bound: a default reads a value and never "
+                   "binds one");
+    const auto held = cellsHeldBy(name);
+    if (variableHoldsHandle(name) ||
+        std::ranges::any_of(held, [&](const CellRef cell) {
+          return handleKindOf(cell) == HandleKind::PathHandle;
+        }))
+      refuseTarget("VQL default shape rule '" + dim + "' names $" + name +
+                   ", which holds a path, shape or view handle and not a "
+                   "scalar: a default is captured by value as one scalar");
+  }
+  // One handle cell serves every call of a body or turn of a loop that makes
+  // it, so a value written to it would be overwritten by the next.
+  if (compilingFrameDefinition_ || !activeCalls_.empty() || loopDepth_ > 0)
+    refuseTarget("VQL default shape rule '" + dim +
+                 "' is made in a loop or function body with a value that is "
+                 "not a literal: a default is captured once where the shape "
+                 "is made, which a body that runs many times cannot do");
+  return false;
+}
+
+void VQLCompiler::captureDefaultRule(const CellRef rule,
+                                     const DimensionDefaultRule &spec,
+                                     const ShapeDimensions &dims,
+                                     const ShapeMint mint) {
+  const bool literal = requireClosedDefault(spec, mint);
+  auto &arena        = core_.arena();
+  if (literal) {
+    // A fresh scalar per shape, as a set's literal is, so a consumer that
+    // links a copy to each subject never takes a cell some other shape holds.
+    const auto &value    = std::get<ScalarLiteral>(spec.expr->kind).value;
+    const CellRef scalar = std::visit(
+        [&](const auto &held) -> CellRef {
+          if constexpr (std::same_as<std::remove_cvref_t<decltype(held)>,
+                                     std::string>)
+            return arena.makeCell(held);
+          else
+            return arena.makeScalarCell(held);
+        },
+        value);
+    zigzag::expectWritten(arena.link(rule, dims.target, false, scalar));
+    return;
+  }
+  if (mint == ShapeMint::Binding) return;
+  emitShapeTargetCapture(rule,
+                         DimensionShapeRule{.direction   = spec.direction,
+                                            .dimName     = spec.dimName,
+                                            .targetValue = spec.expr},
+                         dims, TargetCapture::Default);
+}
+
 bool VQLCompiler::capturesByValue(const VirtualDimensionDefRule &rule,
                                   const ShapeMint mint) {
   // A scratch handle for one body's expansion evaluates nothing, as a target
@@ -785,7 +898,9 @@ void VQLCompiler::emitShapeTargetCapture(const CellRef rule,
                                          const DimensionShapeRule &spec,
                                          const ShapeDimensions &dims,
                                          const TargetCapture mode) {
-  const bool computed = mode == TargetCapture::Computed;
+  const bool computed = mode != TargetCapture::Plain;
+  const std::string_view kind =
+      mode == TargetCapture::Default ? "default" : "computed";
   // The handle is one cell for every call of a body or turn of a loop that
   // makes it, so a target written to it at run time would be overwritten by
   // the next one and the earlier shape would silently change. Nothing is
@@ -827,12 +942,12 @@ void VQLCompiler::emitShapeTargetCapture(const CellRef rule,
   emitInput(assertion, exactlyOne);
   emitInputConstant(
       assertion,
-      computed
-          ? "one cardinality violation: computed shape rule '" + spec.dimName +
-                "' yields several values; it is captured by value, so "
-                "expected one"
-          : "one cardinality violation: the target of shape rule '" +
-                spec.dimName + "' yields several values; expected one");
+      computed ? "one cardinality violation: " + std::string{kind} +
+                     " shape rule '" + spec.dimName +
+                     "' yields several values; it is captured by value, so "
+                     "expected one"
+               : "one cardinality violation: the target of shape rule '" +
+                     spec.dimName + "' yields several values; expected one");
 
   const CellRef empty = mintOpcode(OpcodeKind::Nop, "#SHAPE_TARGET_EMPTY");
   const CellRef done  = mintOpcode(OpcodeKind::Nop, "#SHAPE_TARGET_DONE");
@@ -862,7 +977,7 @@ void VQLCompiler::emitShapeTargetCapture(const CellRef rule,
     // empty one is an authoring error to refuse, not a rule to keep.
     const auto none = emitOp(OpcodeKind::Assert, "#SHAPE_COMPUTED_EMPTY");
     emitInputConstant(none, false);
-    emitInputConstant(none, "computed shape rule '" + spec.dimName +
+    emitInputConstant(none, std::string{kind} + " shape rule '" + spec.dimName +
                                 "' yields no value; it is captured by value, "
                                 "so expected one");
   } else {

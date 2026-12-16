@@ -2011,8 +2011,35 @@ void Parser::refuseShapeDefault(const std::string &dimName) {
                          dimName +
                          "' is not part of a shape: defaults belong to a "
                          "contract's destructuring pattern, where they are "
-                         "lazy",
+                         "lazy (a shape's own default is written `?:`, and "
+                         "takes a value captured where the shape is made)",
                      current_.loc);
+}
+
+bool Parser::matchShapeDefaultMarker(const std::string &dimName) {
+  if (!check(TokenKind::Question)) return false;
+  const Token mark = current_;
+  const Token next = peekToken();
+  // The marker is one glyph written without a gap, `?:`. The lexer reads `?:=`
+  // as `?` `:=` and `?::` as `?` `::`, which are neither a default nor a
+  // computed rule, so they are named here instead of reaching a bare "expected
+  // '}'". No ternary exists in VQL, so `?` has no other reading here.
+  const bool adjacent = mark.text.data() + mark.text.size() == next.text.data();
+  if (adjacent &&
+      (next.is(TokenKind::Assign) || next.is(TokenKind::DoubleColon)))
+    throw ParseError("'?" + std::string{next.text} + "' after shape rule '" +
+                         dimName +
+                         "' is not a default: a default is written `?:`, and "
+                         "never takes `:=`",
+                     mark.loc);
+  if (!next.is(TokenKind::Colon) || !adjacent)
+    throw ParseError("expected `?:` (one glyph, no gap) for the default of "
+                     "shape rule '" +
+                         dimName + "'",
+                     mark.loc);
+  advance(); // '?'
+  advance(); // ':'
+  return true;
 }
 
 ShapeRule Parser::parseShapeRule() {
@@ -2045,6 +2072,14 @@ ShapeRule Parser::parseShapeRule() {
     Token sTok                             = advance();
     std::string key                        = sTok.stringValue;
     std::shared_ptr<ValueExpr> targetValue = nullptr;
+    if (matchShapeDefaultMarker(key)) {
+      auto expr = std::make_shared<ValueExpr>(parseValueOrComparisonExpr());
+      refuseShapeDefault(key);
+      return ShapeRule{.rule = DimensionDefaultRule{
+                           .dimName = std::move(key),
+                           .expr    = std::move(expr),
+                       }};
+    }
     if (match(TokenKind::Arrow) || match(TokenKind::Colon)) {
       targetValue = std::make_shared<ValueExpr>(parseValueOrComparisonExpr());
       refuseShapeDefault(key);
@@ -2074,6 +2109,20 @@ ShapeRule Parser::parseShapeRule() {
     return ShapeRule{.rule =
                          DimensionPivotRule{.fromDim = std::move(dimName),
                                             .toDim = std::string(toTok.text)}};
+  }
+
+  if (matchShapeDefaultMarker(dimName)) {
+    // Like a set, a default is one signed dimension rule. `!d.x ?: v` would say
+    // "absent, and also link", and `~d.x ?: v` would link both signs.
+    if (negated || isBidir)
+      throw ParseError("a default is one signed dimension rule: '" + dimName +
+                           "' cannot be negated or bidirectional",
+                       current_.loc);
+    auto expr = std::make_shared<ValueExpr>(parseValueOrComparisonExpr());
+    refuseShapeDefault(dimName);
+    return ShapeRule{.rule = DimensionDefaultRule{.dimName = std::move(dimName),
+                                                  .direction = direction,
+                                                  .expr = std::move(expr)}};
   }
 
   if (match(TokenKind::Assign)) {

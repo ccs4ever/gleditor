@@ -261,6 +261,11 @@ VQLCompiler::viewRoutines(const ViewDimensions &dims) {
   routines.foldAllowed   = slot();
   routines.foldPhysical  = slot();
   routines.foldComputed  = slot();
+  // A default the step meets, and the scalar cell it holds, read out of the
+  // rule while the fold walks. The value slot is read only when the flag says
+  // a default was met, so a stale one is never used.
+  routines.foldDefaulted    = slot();
+  routines.foldDefaultValue = slot();
   {
     const auto text = [&](const std::string_view value) {
       return emitConstant(CellValue(std::string{value}));
@@ -299,6 +304,7 @@ VQLCompiler::viewRoutines(const ViewDimensions &dims) {
     emitInput(stepPhysical, stepNumber);
     emitOutput(stepPhysical, routines.foldPhysical);
     copyInto(falseConst, routines.foldComputed);
+    copyInto(falseConst, routines.foldDefaulted);
     const auto rules = emitOp(OpcodeKind::RankBegin, "#VIEW_RULES");
     emitInput(rules, routines.foldView);
     emitInput(rules, dims.rule);
@@ -310,6 +316,7 @@ VQLCompiler::viewRoutines(const ViewDimensions &dims) {
     const CellRef maskText     = text(viewKindMask);
     const CellRef pivotText    = text(viewKindPivot);
     const CellRef computedText = text(viewKindComputed);
+    const CellRef defaultText  = text(viewKindDefault);
     emitIteratorLoop(iterator, [&](const CellRef rule) {
       const CellRef fromDim = slot();
       const auto resolve    = emitOp(OpcodeKind::DimByName, "#VIEW_RULE_DIM");
@@ -326,6 +333,7 @@ VQLCompiler::viewRoutines(const ViewDimensions &dims) {
       const CellRef isMask     = binary(OpcodeKind::Eq, kind, maskText);
       const CellRef isPivot    = binary(OpcodeKind::Eq, kind, pivotText);
       const CellRef isComputed = binary(OpcodeKind::Eq, kind, computedText);
+      const CellRef isDefault  = binary(OpcodeKind::Eq, kind, defaultText);
       const CellRef sameDim    = binary(OpcodeKind::Eq, fromDim, stepNumber);
       const CellRef sameWay =
           binary(OpcodeKind::Eq, direction, routines.foldDirection);
@@ -337,11 +345,17 @@ VQLCompiler::viewRoutines(const ViewDimensions &dims) {
       const CellRef computedHit1 =
           binary(OpcodeKind::And, isComputed,
                  binary(OpcodeKind::And, sameDim, sameWay));
-      const CellRef shows = binary(
-          OpcodeKind::Or, isAll,
-          binary(OpcodeKind::Or, pivotHit,
-                 binary(OpcodeKind::Or, computedHit1,
-                        binary(OpcodeKind::And, maskHit, notOf(negated)))));
+      // A default shows its own signed edge, as a mask does, and only that.
+      const CellRef defaultHit =
+          binary(OpcodeKind::And, isDefault,
+                 binary(OpcodeKind::And, sameDim, sameWay));
+      const CellRef shows =
+          binary(OpcodeKind::Or, isAll,
+                 binary(OpcodeKind::Or, pivotHit,
+                        binary(OpcodeKind::Or, computedHit1,
+                               binary(OpcodeKind::Or, defaultHit,
+                                      binary(OpcodeKind::And, maskHit,
+                                             notOf(negated))))));
       const CellRef hides = binary(OpcodeKind::Or, isNone,
                                    binary(OpcodeKind::And, maskHit, negated));
       const CellRef kept =
@@ -354,6 +368,17 @@ VQLCompiler::viewRoutines(const ViewDimensions &dims) {
       emitInput(setComputed, routines.foldComputed);
       emitInput(setComputed, computedHit1);
       emitOutput(setComputed, routines.foldComputed);
+      const auto setDefaulted = emitOp(OpcodeKind::Or, "#VIEW_DEFAULTED");
+      emitInput(setDefaulted, routines.foldDefaulted);
+      emitInput(setDefaulted, defaultHit);
+      emitOutput(setDefaulted, routines.foldDefaulted);
+      const CellRef noDefault = mintOpcode(OpcodeKind::Nop, "#VIEW_NO_DEFAULT");
+      const auto notDefault =
+          emitOp(OpcodeKind::BranchFalseCell, "#VIEW_DEFAULT_TEST");
+      emitInput(notDefault, defaultHit);
+      emitInput(notDefault, noDefault);
+      copyInto(target, routines.foldDefaultValue);
+      appendOpcode(noDefault);
       const CellRef skip = mintOpcode(OpcodeKind::Nop, "#VIEW_NO_PIVOT");
       const auto notPivot =
           emitOp(OpcodeKind::BranchFalseCell, "#VIEW_PIVOT_TEST");
@@ -444,6 +469,15 @@ std::vector<CellRef> VQLCompiler::emitViewStep(
 
   const ViewRoutines &routines = viewRoutines(dims);
   const CellRef falseConst     = emitConstant(CellValue(false));
+  const CellRef trueConst      = emitConstant(CellValue(true));
+  const auto slot              = [&] { return core_.arena().makeCell(); };
+  const auto notOf = [&](const CellRef value, const std::string_view label) {
+    const CellRef result = slot();
+    const auto negate    = emitOp(OpcodeKind::Not, label);
+    emitInput(negate, value);
+    emitOutput(negate, result);
+    return result;
+  };
 
   return emitMap(stream, [&](const CellRef current) {
     const CellRef out    = emitStreamClear();
@@ -492,6 +526,8 @@ std::vector<CellRef> VQLCompiler::emitViewStep(
       const CellRef allowed     = emitRawCopy(routines.foldAllowed);
       const CellRef physical    = emitReferenceCopy(routines.foldPhysical);
       const CellRef computedHit = emitRawCopy(routines.foldComputed);
+      const CellRef defaulted   = emitRawCopy(routines.foldDefaulted);
+      const CellRef defaultCell = emitRawCopy(routines.foldDefaultValue);
 
       // A hidden step reaches nothing and creates nothing.
       const auto hidden = emitOp(OpcodeKind::BranchFalseCell, "#VIEW_HIDDEN");
@@ -552,11 +588,32 @@ std::vector<CellRef> VQLCompiler::emitViewStep(
             emitViewHandle(reached, viewRef, dims)};
         emitAppendStream(out, handle);
       };
+      // A default is a read-time edge: there is no cell to write through, and
+      // a step over both signs has no one sign to supply it on.
+      const auto refuseDefaulted = [&](const std::string &why) {
+        emitRequire(notOf(defaulted, "#VIEW_DEFAULT_NOT"),
+                    "VQL a default rule ('" + dimension->dimName +
+                        " ?: ...') of a dynamic view " + why);
+      };
       if (!dimension->creates.empty()) {
+        refuseDefaulted("cannot be written (%): it is a value read where "
+                        "there is no edge, and there is no cell to write "
+                        "through");
         for (const CellRef created :
              compileDimensionCreation(source, *dimension, target))
           wrapInto(created);
       } else {
+        if (dimension->isBidir)
+          refuseDefaulted("does not take a bidirectional step: it supplies "
+                          "one signed edge");
+        // Set by each cell the walk reaches: a default stands in only for an
+        // edge that is not there.
+        const CellRef reached = slot();
+        {
+          const auto clear = emitOp(OpcodeKind::Add, "#VIEW_DEFAULT_CLEAR");
+          emitInput(clear, falseConst);
+          emitOutput(clear, reached);
+        }
         const auto walk = [&](const DimVector way) {
           const auto begin = emitOp(OpcodeKind::RankBegin, "#VIEW_WALK");
           emitInput(begin, source);
@@ -565,7 +622,12 @@ std::vector<CellRef> VQLCompiler::emitViewStep(
                             static_cast<std::int64_t>(zigzag::toSign(way)));
           const CellRef walkIterator = core_.arena().makeCell();
           emitOutput(begin, walkIterator);
-          emitIteratorLoop(walkIterator, wrapInto);
+          emitIteratorLoop(walkIterator, [&](const CellRef found) {
+            const auto mark = emitOp(OpcodeKind::Add, "#VIEW_DEFAULT_MARK");
+            emitInput(mark, trueConst);
+            emitOutput(mark, reached);
+            wrapInto(found);
+          });
         };
         if (dimension->isBidir) {
           walk(DimVector::POS);
@@ -573,6 +635,25 @@ std::vector<CellRef> VQLCompiler::emitViewStep(
         } else {
           walk(dimension->direction);
         }
+        // The virtual edge: a copy of the value the view was made with, in a
+        // cell of its own, so two reads never share one and nothing of the
+        // source is written.
+        const CellRef noEdge = notOf(reached, "#VIEW_DEFAULT_NO_EDGE");
+        const CellRef supply =
+            emitBinary(OpcodeKind::And, defaulted, noEdge, "#VIEW_DEFAULT");
+        const CellRef supplied =
+            mintOpcode(OpcodeKind::Nop, "#VIEW_DEFAULT_SKIP");
+        const auto toSupply =
+            emitOp(OpcodeKind::BranchFalseCell, "#VIEW_DEFAULT_IF");
+        emitInput(toSupply, supply);
+        emitInput(toSupply, supplied);
+        const CellRef raw = defaultCell;
+        const auto box    = emitOp(OpcodeKind::BoxScalar, "#VIEW_DEFAULT_BOX");
+        emitInput(box, raw);
+        const CellRef virtualEdge = slot();
+        emitOutput(box, virtualEdge);
+        wrapInto(virtualEdge);
+        appendOpcode(supplied);
       }
     }
     appendOpcode(end);

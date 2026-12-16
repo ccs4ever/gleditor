@@ -12,6 +12,7 @@
 #include "common/xanadu/vortex/held_closure.hpp"
 #include "common/xanadu/vql/frame_eligibility.hpp"
 #include "common/xanadu/vql/path_syntax.hpp"
+#include "common/xanadu/vql/projection_syntax.hpp"
 
 namespace xanadu::vql {
 using zigzag::CellRef;
@@ -275,14 +276,13 @@ namespace {
 /// not a bit of a packed word.
 CellRef mintRuleCell(zigzag::ArenaManifold &arena, const ViewDimensions &dims,
                      const std::string &dimension, std::string_view kind,
-                     const std::string &target, const bool negated,
+                     const CellRef target, const bool negated,
                      const bool bidirectional,
                      const zigzag::DimVector direction) {
   const CellRef rule = arena.makeCell(dimension);
   zigzag::expectWritten(
       arena.link(rule, dims.kind, false, arena.makeCell(std::string{kind})));
-  zigzag::expectWritten(
-      arena.link(rule, dims.to, false, arena.makeCell(target)));
+  zigzag::expectWritten(arena.link(rule, dims.to, false, target));
   zigzag::expectWritten(
       arena.link(rule, dims.neg, false, arena.makeScalarCell(negated)));
   zigzag::expectWritten(
@@ -292,6 +292,15 @@ CellRef mintRuleCell(zigzag::ArenaManifold &arena, const ViewDimensions &dims,
                  arena.makeScalarCell(
                      static_cast<std::int64_t>(zigzag::toSign(direction)))));
   return rule;
+}
+
+CellRef mintRuleCell(zigzag::ArenaManifold &arena, const ViewDimensions &dims,
+                     const std::string &dimension, std::string_view kind,
+                     const std::string &target, const bool negated,
+                     const bool bidirectional,
+                     const zigzag::DimVector direction) {
+  return mintRuleCell(arena, dims, dimension, kind, arena.makeCell(target),
+                      negated, bidirectional, direction);
 }
 
 /// The view cell of @p shape: its base flag, then its rules in source order,
@@ -304,19 +313,41 @@ CellRef mintViewCell(zigzag::ArenaManifold &arena, const ViewDimensions &dims,
   const bool shownByDefault =
       std::ranges::none_of(shape.rules, [](const ShapeRule &rule) {
         return std::holds_alternative<ShapeWildcard>(rule.rule) ||
-               std::holds_alternative<DimensionShapeRule>(rule.rule);
+               std::holds_alternative<DimensionShapeRule>(rule.rule) ||
+               std::holds_alternative<DimensionDefaultRule>(rule.rule);
       });
+  // A default no later rule takes back is the only one the fold reads, as the
+  // other consumers read it.
+  const auto surviving = survivingDefaults(shape);
   zigzag::expectWritten(
       arena.link(view, dims.base, false, arena.makeScalarCell(shownByDefault)));
   const std::string none{viewNoDimensionName};
   CellRef previous = view;
-  for (const ShapeRule &entry : shape.rules) {
+  for (std::size_t index = 0; index < shape.rules.size(); ++index) {
+    const ShapeRule &entry = shape.rules[index];
     CellRef rule{};
     if (const auto *wildcard = std::get_if<ShapeWildcard>(&entry.rule)) {
       rule = mintRuleCell(arena, dims, none,
                           *wildcard == ShapeWildcard::Everything ? viewKindAll
                                                                  : viewKindNone,
                           none, false, false, zigzag::DimVector::POS);
+    } else if (const auto *fallback =
+                   std::get_if<DimensionDefaultRule>(&entry.rule)) {
+      // A default a later rule took back leaves nothing to read.
+      if (!surviving[index]) continue;
+      // A fresh scalar for this view, which every step copies and never links.
+      const auto &value = std::get<ScalarLiteral>(fallback->expr->kind).value;
+      const CellRef scalar = std::visit(
+          [&](const auto &held) -> CellRef {
+            if constexpr (std::same_as<std::remove_cvref_t<decltype(held)>,
+                                       std::string>)
+              return arena.makeCell(held);
+            else
+              return arena.makeScalarCell(held);
+          },
+          value);
+      rule = mintRuleCell(arena, dims, fallback->dimName, viewKindDefault,
+                          scalar, false, false, fallback->direction);
     } else if (const auto *mask =
                    std::get_if<DimensionShapeRule>(&entry.rule)) {
       rule = mintRuleCell(arena, dims, mask->dimName, viewKindMask, none,
@@ -351,6 +382,28 @@ VQLCompiler::lowerDynamicView(const ShapeLiteral &shape,
       requireStaticComputedRule(*computed);
       hasComputed = true;
     }
+    if (const auto *fallback = std::get_if<DimensionDefaultRule>(&entry.rule);
+        fallback &&
+        std::ranges::any_of(shape.rules, [&](const ShapeRule &other) {
+          const auto *computed =
+              std::get_if<VirtualDimensionDefRule>(&other.rule);
+          return computed && computed->dimName == fallback->dimName &&
+                 computed->direction == fallback->direction;
+        }))
+      throw QueryRefusal(QueryErrorCategory::Unsupported,
+                         "VQL a default rule ('" + fallback->dimName +
+                             " ?: ...') and a computed rule (':=') name the "
+                             "same signed dimension of one view: the computed "
+                             "rule answers the step, so the default would "
+                             "never be read");
+    if (const auto *fallback = std::get_if<DimensionDefaultRule>(&entry.rule);
+        fallback && !requireClosedDefault(*fallback, ShapeMint::Value))
+      throw QueryRefusal(
+          QueryErrorCategory::Unsupported,
+          "VQL a default rule ('" + fallback->dimName +
+              " ?: ...') in a view holds a literal: a view's value is "
+              "captured as the view is made, and an expression is read from "
+              "the cells of a shape handle, which a view is not");
     if (const auto *rule = std::get_if<DimensionShapeRule>(&entry.rule);
         rule && rule->targetValue)
       throw QueryRefusal(

@@ -100,6 +100,9 @@ private:
   ShapeLiteral parseShapeLiteral();
   /// Refuses a `:=` default following a shape rule's target.
   void refuseShapeDefault(const std::string &dimName);
+  /// Consumes the `?:` of a shape default, or answers false when the next token
+  /// is not `?`. Refuses `?:=`, `?::` and a gap by name.
+  bool matchShapeDefaultMarker(const std::string &dimName);
   ShapeRule parseShapeRule();
   VersionPin parseVersionPin();
   VersionExpr parseVersionExpr();

@@ -58,6 +58,11 @@ std::size_t validateShape(const ShapeLiteral &shape, std::size_t depth,
         add(1);
         continue;
       }
+      if (const auto *fallback = std::get_if<DimensionDefaultRule>(&entry.rule))
+        throw std::invalid_argument(
+            "a default rule '" + fallback->dimName +
+            "' cannot be tested; a predicate is read-only (spec 4.8.2), and a "
+            "default only fills in a missing edge");
       const auto *dimension = std::get_if<DimensionShapeRule>(&entry.rule);
       if (!dimension) {
         throw std::invalid_argument(

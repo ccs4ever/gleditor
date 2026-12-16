@@ -51,6 +51,7 @@ TEST(VortexShapeVocabularyTest, TheCanonicalDimensionNamesLiveInVortex) {
   EXPECT_EQ(shapeNestedDimension, "d.vql.nested");
   EXPECT_EQ(shapeLateDimension, "d.vql.late");
   EXPECT_EQ(shapeViaDimension, "d.vql.via");
+  EXPECT_EQ(shapeKindDefault, "default");
 
   const ShapeLimits defaults;
   EXPECT_EQ(defaults.maxRules, defaultShapeMaxRules);

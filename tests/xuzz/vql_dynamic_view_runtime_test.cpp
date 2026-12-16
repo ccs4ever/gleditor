@@ -460,15 +460,18 @@ TEST_F(VQLDynamicViewRuntimeTest, TheStepProgramGrowsByABoundedAmountPerStep) {
   // built once per program. What a site still emits is the map harness, its
   // dispatch, the plain branch (the step as it always compiled, about the
   // size of a step without views), its arguments and calls, and the walk that
-  // wraps what is reached: 57 per site, pinned exactly so a change to a site
-  // is a decision. (Before the routines were shared a site cost 102.) The
-  // epoch witness is written by the wrap routine and checked by the resolve
-  // routine (EpochOfCell of the source and the view against what was recorded,
-  // with the witness itself checked to be two Int64s), so it costs nothing per
-  // site: it is in the program once, and a one-step program is pinned at 183
-  // ops (163 when the check only compared a witness that was present).
-  constexpr std::size_t opsPerStep    = 57;
-  constexpr std::size_t opsOneStepRun = 169;
+  // wraps what is reached: 57 per site before defaults, pinned exactly so a
+  // change to a site is a decision. (Before the routines were shared a site
+  // cost 102.) The epoch witness is written by the wrap routine and checked by
+  // the resolve routine (EpochOfCell of the source and the view against what
+  // was recorded, with the witness itself checked to be two Int64s), so it
+  // costs nothing per site: it is in the program once, and a one-step program
+  // is pinned at 183 ops (163 when the check only compared a witness that was
+  // present). A default rule (`+d.x ?: v`) adds 13 to a site: it marks each
+  // reached cell, then yields the boxed copy of the value when none was
+  // reached, so the figures are 70 a site and 191 for a one-step program.
+  constexpr std::size_t opsPerStep    = 70;
+  constexpr std::size_t opsOneStepRun = 191;
   const auto one                      = opsFor(1);
   EXPECT_EQ(one, opsOneStepRun);
   std::size_t previous = one;

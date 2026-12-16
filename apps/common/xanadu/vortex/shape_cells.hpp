@@ -76,6 +76,11 @@ inline constexpr std::string_view shapeViaDimension = "d.vql.via";
 inline constexpr std::string_view shapeKindDim      = "dim";
 inline constexpr std::string_view shapeKindWildcard = "wildcard";
 inline constexpr std::string_view shapeKindNested   = "nested";
+/// A dimension rule that links only where the subject has no edge on its signed
+/// dimension (`+d.x ?: v`). A kind of its own, not a marker on a "dim" rule, so
+/// a reader that has not learned it refuses by name and never reads it as a
+/// set and writes.
+inline constexpr std::string_view shapeKindDefault = "default";
 
 struct ShapeDimensions {
   zigzag::DimRef marker{};
