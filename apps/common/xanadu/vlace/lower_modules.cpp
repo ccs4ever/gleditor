@@ -22,6 +22,7 @@
 #include "common/xanadu/vlace/prelude.hpp"
 #include "common/xanadu/vortex/module_descriptor.hpp"
 #include "common/xanadu/vortex/module_loader.hpp"
+#include "common/xanadu/vortex/opcode_table.hpp"
 #include "common/xanadu/zigzag/cell_views.hpp"
 
 namespace xanadu::vlace {
@@ -191,6 +192,14 @@ Compiler::lowerModule(const Program &prog, std::string path,
     if (!made) return std::unexpected(moduleError(made.error()));
     for (const CellRef op : lowerState().ops())
       if (auto added = made->addOp(op); !added)
+        return std::unexpected(moduleError(added.error()));
+    // A tail row (TailApplyClosure) requires ext.tail-call (module ABI
+    // design, §8.2, §8.8); declared only when this program's lowering
+    // actually emitted one.
+    if (lowerState().usesTailCall())
+      if (auto added = made->addExtension(
+              std::string{zigzag::vortex::kTailCallExtension}, true);
+          !added)
         return std::unexpected(moduleError(added.error()));
     for (const auto &[name, cell] : values) {
       auto def = made->addDefinition(cell);

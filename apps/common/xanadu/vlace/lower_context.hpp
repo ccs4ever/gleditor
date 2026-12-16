@@ -213,6 +213,15 @@ public:
     return this;
   }
 
+  /// True once this compiler's lowering has emitted a tail row
+  /// (TailApplyClosure, ext.tail-call): a module built from it must require
+  /// the extension (vortex-module-abi-extensions.md §8.2, §8.8).
+  [[nodiscard]] bool usesTailCall() const noexcept { return usesTailCall_; }
+  LowerState *markUsesTailCall() noexcept {
+    usesTailCall_ = true;
+    return this;
+  }
+
 private:
   CtorTable ctors_;
   struct CardSlot {
@@ -223,6 +232,7 @@ private:
   std::optional<KernelDims> kernelDims_;
   std::vector<zigzag::CellRef> ops_;
   bool builtinsInstalled_{false};
+  bool usesTailCall_{false};
 };
 
 /// Per-evaluation lowering state: the emission cursor and the lexical scopes,
@@ -277,6 +287,19 @@ public:
   /// Emit an unconditional jump to @p label (a BranchFalseCell on a constant
   /// false, as VQL does for its join); returns the branch op.
   zigzag::CellRef jumpTo(zigzag::CellRef label);
+
+  /// Marks the control-flow path being emitted as ended by an op that must
+  /// have no `+d.spin` successor (a tail row, ext.tail-call §8.2, as
+  /// ReturnFrame already ends a path without one): nothing may link after it.
+  /// A later label this control-flow path still needs (a pattern's mismatch
+  /// target, an `if` or `case` join) is placed next and must not simply go
+  /// without a `-d.spin` predecessor either, or VortexCore::hasPipeline reads
+  /// it as a parameter-pipeline head (no predecessor, a successor once more
+  /// code follows); a fresh cell that nothing ever points to or reads takes
+  /// that predecessor edge instead of the ended op, and is itself never
+  /// `+d.spin`-reachable from the frame's entry, so the write-safety walk
+  /// never visits it.
+  void abandonTail();
 
   /// Replace the block being emitted into; returns the previous one. The
   /// returned Block's `locals` are what a frame descriptor needs.

@@ -258,7 +258,10 @@ TEST(VlaceLowerKernelTest, AForcedThunkIsEvaluatedOnce) {
 
 TEST(VlaceLowerKernelTest, DivergentRecursionIsABudgetErrorNotACrash) {
   Rig rig;
-  auto v = rig.eval("loop x = loop x ; loop 0");
+  // `1 + loop x` is not a tail call (ext.tail-call, design §8.8): the
+  // recursive call is an operand of `+`, so this still grows the activation
+  // stack and hits the frame-depth budget quickly, as it always has.
+  auto v = rig.eval("loop x = 1 + loop x ; loop 0");
   ASSERT_FALSE(v.has_value());
   EXPECT_EQ(v.error().code, CompileError::BudgetExhausted);
   EXPECT_NE(v.error().detail.find("budget"), std::string::npos);
@@ -274,6 +277,78 @@ TEST(VlaceLowerKernelTest, RecursionDeeperThanTheFrameBudgetIsRefusedCleanly) {
   auto deep = rig.eval("count 100000");
   ASSERT_FALSE(deep.has_value());
   EXPECT_EQ(deep.error().code, CompileError::BudgetExhausted);
+}
+
+// -- tail calls (ext.tail-call, design/vortex-module-abi-extensions.md §8.8)
+// ----------------------------------------------------------------------------
+
+// Beyond the frame-depth budget (512) by about an order of magnitude: enough
+// to prove the depth stays bounded, without every test below costing a full
+// 100,000-iteration VM run (the VM-level TailCallVmTest suite pins the
+// million-iteration cases; ATailRecursiveLoopRunsFarBeyondTheFrameBudget
+// below pins the 100,000 case the card calls for directly).
+constexpr std::string_view farBeyondFrameBudget = "5000";
+
+TEST(VlaceLowerKernelTest, ATailRecursiveLoopRunsFarBeyondTheFrameBudget) {
+  Rig rig;
+  // `loop (n - 1)` is the whole `else` arm, a tail position of a tail `if`:
+  // it replaces the active frame instead of growing it, so the
+  // activation-frame depth budget never binds here. `n` is forced every
+  // iteration by `n == 0` before the next `n - 1` thunk captures it, so (as
+  // opposed to an unforced accumulator, a classic lazy-evaluation trap of its
+  // own and not what this card bounds) this is a fair pin of the frame depth
+  // alone: a non-tail `count`-shaped version of this exact program is
+  // RecursionDeeperThanTheFrameBudgetIsRefusedCleanly above.
+  EXPECT_EQ(rig.show("loop n = if n == 0 then 0 else loop (n - 1) ; "
+                     "loop 100000"),
+            "0");
+}
+
+TEST(VlaceLowerKernelTest, ATailRecursiveCaseRunsFarBeyondTheFrameBudget) {
+  Rig rig;
+  // The arm of a tail `case` is a tail position exactly as a tail `if`'s arm
+  // is; matching the pattern against `n` forces it, with the same effect as
+  // the `if` form's `n == 0`.
+  EXPECT_EQ(rig.show("loop n = case n of 0 => 0 ; m => loop (m - 1) ; loop " +
+                     std::string(farBeyondFrameBudget)),
+            "0");
+}
+
+TEST(VlaceLowerKernelTest,
+     ATailCallThroughALetBodyRunsFarBeyondTheFrameBudget) {
+  Rig rig;
+  // The body of a `let` (the `in` expression) is a tail position: `loop m`
+  // here is the let's body, and still tail-calls.
+  EXPECT_EQ(rig.show("loop n = if n == 0 then 0 else let m = n - 1 in loop m ; "
+                     "loop " +
+                     std::string(farBeyondFrameBudget)),
+            "0");
+}
+
+TEST(VlaceLowerKernelTest,
+     ATailCalledClosureSeesItsCaptureAfterManyIterations) {
+  Rig rig;
+  // `step`'s capture of `bound` survives every tail call that replaces its
+  // frame (design §8.7, "Closures"): the loop only stops because `n` reaches
+  // `bound`, not because the capture was lost.
+  EXPECT_EQ(
+      rig.show("let bound = 0 in "
+               "let step = fn n => if n == bound then n else step (n - 1) in "
+               "step " +
+               std::string(farBeyondFrameBudget)),
+      "0");
+}
+
+TEST(VlaceLowerKernelTest, AnUnboundedTailLoopStillEndsAtTheCycleBudget) {
+  Rig rig;
+  // Not a resource exemption (design §8.5): the whole body is a tail call
+  // (`spin (n + 1)`), so it never grows the activation stack, but it still
+  // spends cycles like any loop and is cut off by the cycle budget -- a
+  // bounded failure, not a hang.
+  lower::setCycleLimit(rig.compiler, 2000);
+  auto v = rig.eval("spin n = spin (n + 1) ; spin 0");
+  ASSERT_FALSE(v.has_value());
+  EXPECT_EQ(v.error().code, CompileError::BudgetExhausted);
 }
 
 TEST(VlaceLowerKernelTest, ACycleLimitStopsALazyLoop) {
@@ -500,7 +575,9 @@ TEST(VlaceLowerKernelTest, RunsRestoreTheVmLimitsTheyRaised) {
   EXPECT_TRUE(same());
   EXPECT_FALSE(rig.eval("1 / 0").has_value());
   EXPECT_TRUE(same());
-  EXPECT_FALSE(rig.eval("loop x = loop x ; loop 0").has_value());
+  // Not a tail call (ext.tail-call, design §8.8): `+` keeps it growing the
+  // activation stack, so it still fails quickly on the frame-depth budget.
+  EXPECT_FALSE(rig.eval("loop x = 1 + loop x ; loop 0").has_value());
   EXPECT_TRUE(same());
 }
 

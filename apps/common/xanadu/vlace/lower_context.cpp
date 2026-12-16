@@ -138,6 +138,11 @@ CellRef LowerContext::jumpTo(CellRef label) {
   return branchIfFalse(emitConstant(CellValue{false}), label);
 }
 
+void LowerContext::abandonTail() {
+  chargeCells(1);
+  block_.tail = core_.arena().makeCell();
+}
+
 void LowerContext::emitInput(CellRef op, CellRef operand) {
   core_.bindInput(op, operand);
 }
