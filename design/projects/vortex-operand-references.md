@@ -1776,8 +1776,9 @@ stays 8 and no fixture moves.
 
 ## 31. Card PATCHHEAD: the head a patch installed is named by its cell (2026-12-16, branch `patchhead`)
 
-Design only; no code written. Every core change is an approval item in §31.3. §30 (RELOCDROP) landed before this rebase; §31 follows it. There was no §30 in
-this file at the base commit (`8e15098b`); §29 is the last section.
+Design only; no code written. Every core change is an approval item in §31.3. §30 (RELOCDROP) landed before this was rebased; §31 follows it. (At
+the design's original base, `8e15098b`, §29 was the last section.) The owner's rulings are
+recorded in §31.7.
 
 ### 31.1 What a head is, and how the name keys it today
 
@@ -1983,3 +1984,22 @@ text; the design doc is updated when `register` is built.
 4. **`code_named` by cell.** Should the `.vagent` stdlib gain a `patch_heads(patch: Cell):
    List<Cell>` read, so user code can ask what a patch installed without spelling labels? Not
    needed by the card; it would add a stdlib verb and fall under the "reuse existing stdlib" rule.
+
+### 31.7 Owner rulings (2026-12-16)
+
+- **Approval 1 approved.** Chain records reference the head by `+d.ref` to the registered head
+  cell; `mintPatch` and the readers take cells (option (a)).
+- **Approval 2 approved.** Replay and undo resolve a head with `codeRegistered(cell)`. `codeNamed`
+  is unchanged for `code_named` and `rebindRefs`. A lost head is a HARD FAULT: no re-registration
+  from `d.recipe` (Q2 answered: no) and no fall-through to the program-image walk.
+- **Approval 3 approved.** Bump `opsSegmentFormatVersion` and delete the old text-chain reader.
+  Numbering: whichever branch merges second takes the next number; `arenamove` (unmerged) takes 9
+  and `feature/vql-completion` is at 8. The bump is its own last commit, set to one above the
+  value on `origin/feature/vql-completion` when the card finishes (Q1 answered). Fixtures that
+  carry patch chains are regenerated in that commit (none were found).
+- **Approval 4 approved.** Reword `d.patch-head` in `design/vagent-metaprogramming.md`.
+- **Q4 approved.** A `patch_heads` stdlib read for `.vagent` code, placed with the existing
+  VAgent/meta reads, reusing existing stdlib functions, with arity/type rows and tests.
+- **Q3 unknown.** Whether a retired head ever needs its own tombstone is undecided. It is a
+  potential later consideration: if it does, option (e) (the `d.head-reg` rank) reopens, because a
+  tombstone needs a registration cell to hang on. (a) is not declared final.
