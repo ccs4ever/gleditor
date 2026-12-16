@@ -37,7 +37,7 @@ readShapeRule(const zigzag::ArenaManifold &arena, const ShapeDimensions &dims,
         "virtual rules",
         rule.kind, consumer)};
   if (rule.kind != shapeKindDim && rule.kind != shapeKindWildcard &&
-      rule.kind != shapeKindNested)
+      rule.kind != shapeKindNested && rule.kind != shapeKindDefault)
     return damaged("it has an unknown kind");
   if (arena.linked(cell, dims.late, DimVector::POS) == cell)
     return std::unexpected{std::format(

@@ -57,17 +57,49 @@ planShapeApply(zigzag::vortex::VortexCore &core, const ShapeDimensions &shape,
           "bidirectional",
           rule.dimension));
     const DimRef dimension = *rule.dimensionCell;
-    // A later rule on the same signed edge replaces an earlier assignment,
-    // whether or not it assigns, as the static fold does.
-    std::erase_if(plan.assignments, [&](const ShapeAssignment &held) {
-      return held.dimension == dimension && held.direction == rule.direction;
-    });
+    const bool isDefault   = rule.kind == shapeKindDefault;
+    if (isDefault && target.path)
+      return refuse(std::format(
+          "VQL apply_shape cannot assign shape rule '{}': a default is a "
+          "value; a path is read per subject",
+          rule.dimension));
+    if (isDefault && !target.scalar)
+      return refuse(std::format(
+          "VQL apply_shape cannot assign shape rule '{}': a default needs one "
+          "value",
+          rule.dimension));
+    if (isDefault) {
+      // The edge a set or an earlier default names will exist, so the default
+      // has nothing left to fill in.
+      if (std::ranges::any_of(plan.assignments,
+                              [&](const ShapeAssignment &held) {
+                                return held.dimension == dimension &&
+                                       held.direction == rule.direction;
+                              }))
+        continue;
+    } else {
+      // A later rule on the same signed edge replaces an earlier assignment,
+      // whether or not it assigns, as the static fold does.
+      std::erase_if(plan.assignments, [&](const ShapeAssignment &held) {
+        return held.dimension == dimension && held.direction == rule.direction;
+      });
+      // A negation hides the dimension on both signs, so it also takes back a
+      // default of either sign: that default would have restored an edge the
+      // shape just said must be absent.
+      if (rule.negated)
+        std::erase_if(plan.assignments, [&](const ShapeAssignment &held) {
+          return held.mode == ShapeAssignment::Mode::Default &&
+                 held.dimension == dimension;
+        });
+    }
     if (rule.negated || (!target.scalar && !target.path)) continue;
     plan.assignments.push_back(
         {.dimension = dimension,
          .direction = rule.direction,
          .kind      = target.path ? ShapeAssignment::Kind::Path
                                   : ShapeAssignment::Kind::Scalar,
+         .mode      = isDefault ? ShapeAssignment::Mode::Default
+                                : ShapeAssignment::Mode::Set,
          .source    = target.path ? *target.path : *target.scalar,
          .name      = rule.dimension});
   }
