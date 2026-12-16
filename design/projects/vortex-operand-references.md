@@ -1181,7 +1181,6 @@ section 16.8 is the expected figure and is not a win claimed here. Timings are w
   fact, and the list is what made export rewrite integers. Refused; deleted.
 - A `-1` or `0` for "binding without a target": a sentinel outside wire IO. A `None` record says it.
 - Dual-reading format 6 and 7: nothing is in production (R11); bump and delete.
-||||||| parent of 2b300d9b (stage4g2: replayPatch guard is the clause cell (d.patch-clause reference); serial label derived from the ordinal cell)
 minted by mint-and-repoint so a serial never repeats), and 4f's experiment showed it is the guard that
 makes the property hold. The cell-identity alternative needs the patch record to carry a reference to
 the clause it installed (a new `+d.installed`-style edge written at install and read by replay). That
@@ -1410,7 +1409,6 @@ too), the duplicate and in-place result writes, the zigzag VQL palette (log, cat
 `ShadowedHomeNamesAStdlibCellNotTheAnswer` is F4's case: the refusal is `UnvouchedReference`, its cell
 is not the answer, and it hangs off the `d.stdlib` rank. Three existing negative tests now assert the
 reason.
-||||||| parent of f7339fca (G1: vlace thunk and string-pattern probes branch on the empty reference)
 
 ## 26. Card G7: the last numeric cells in the VM, and result rows hold arena cells (2026-12-10, branch `cardG7`)
 
@@ -1734,7 +1732,6 @@ No code, no on-disk change, no `opsSegmentFormatVersion` bump (stays 8), no fixt
 new tests. G2's `UnlearnTombstoneIsThePatchCellAcrossGenesis` and
 `WherePatchFollowsTheInstallingPatchAcrossGenesis` already cover the behaviour. Stopped here rather
 than invent a head-identity change that §23.5 and this audit show is not implied by the card.
-||||||| parent of b3151891 (design: card RELOCDROP, ProgramRelocations loses its holder maps)
 
 
 ## 30. Card RELOCDROP: `ProgramRelocations` loses its holder maps (2026-12-16, branch `relocdrop`)
