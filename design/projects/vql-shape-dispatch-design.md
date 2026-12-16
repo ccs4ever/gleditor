@@ -745,9 +745,11 @@ foreign-store shape only by an Int64 box (the view rule, `D4b-spike.md` l.~120).
 allowed to span arenas by promotion to a store (`promote`), or stay session-local until a separate
 card? Staying local keeps D3's witness sufficient. Q5's recommendation (§8) assumes session-local.
 
-Q8. **Defaults in a shape literal.** *Ruled 2026-11-20, option (a).* No "apply only when absent"
-form in a shape literal; a `:=` default inside one refuses at mint by name; defaults stay lazy in
-contracts (§8.7).
+Q8. **Defaults in a shape literal.** *Replaced 2026-12-16 (§11.15).* Ruled 2026-11-20, option (a),
+that a shape literal had no "apply only when absent" form. The owner replaced it with `+d.x ?: v`:
+a rule that sets only where the subject has no edge on that signed dimension. A `:=` default inside
+a shape literal still refuses by name, and defaults stay lazy in contracts (§8.7); the new form is a
+captured value, not a lazy one.
 
 Q9. **Subject-relative computed targets.** *Ruled 2026-11-20: forbidden in first-class shape values;
 refuse at mint by name.* The inline-at-consumer form stays (§8.7); the rootless partial path (§8.9)
@@ -825,7 +827,7 @@ all static stays byte-identical, which is the acceptance gate the later cards in
 | ---- | ------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------ |
 | P2   | gated on S2: accepted, built (§11.9) | `ShapeProject` is built only if S2's decision rule (§7.1) is met; D1 and D2 are unaffected either way.                                     |
 | Q5   | capture by value at mint: accepted   | D2 as revised. Four conditions: fresh scalar copy, exactly one value, empty never matches, an unbound `$name` stays a binder (§8.6).       |
-| Q8   | option (a) accepted (third round)    | No "apply only when absent" form in a shape literal; a `:=` default there refuses at mint by name; defaults stay lazy in contracts (§8.7). |
+| Q8   | option (a) accepted (third round); replaced 2026-12-16 | Replaced by `+d.x ?: v` (§11.15). A `:=` default in a shape literal still refuses at mint by name; defaults stay lazy in contracts (§8.7). |
 | Q9   | forbid accepted (third round)        | A subject-relative computed target in a first-class shape value refuses at mint by name. The inline-at-consumer form stays (§8.7, §8.9).   |
 | RP1  | analysis requested (third round)     | The owner's rootless partial path as a target: analysed and priced in §8.9, with a recommendation and no approval taken.                   |
 
@@ -2109,7 +2111,11 @@ not two. The spelling `d.1: Int: 1` is in neither grammar: a shape rule is `Dim 
   covers match and assignment targets only; defaults stay in contracts, lazy, and a shape literal
   that carries `:=` refuses at mint by name.
 
-**Q8, ruled 2026-11-20: option (a).** No shape-literal "apply only when absent" mapping form. The
+**Q8, ruled 2026-11-20: option (a), replaced 2026-12-16.** The owner has since added the form
+`+d.x ?: v` (§11.15): a value captured by value where the shape is made and linked only where the
+subject has no edge. It is not the lazy default this section prices (it is evaluated once at mint,
+not per absent row), and the refusal of a `:=` default in a shape literal stands. The original ruling
+read: no shape-literal "apply only when absent" mapping form. The
 alternatives (b) an eagerly captured default that loses laziness and per-row context, and (c) a lazy
 default that is a code value per rule and waits on V6, are refused (§8.9 records them with the other
 refusals).
@@ -2727,7 +2733,7 @@ VM (`VortexVM::chargeCycle`, `vortex_vm.cpp`), and `run()` folds the surcharge i
 new refusal and no arena work limit was added. A step called directly, outside `run()`, has no
 budget and is counted but not stopped, as before. The figures before and after are in §2.6.7.
 
-### 11.4 Approved follow-up cards (status: H, the nested edge and P5 built, SHAPEDEFAULT in progress, the rest not started)
+### 11.4 Approved follow-up cards (status: H, the nested edge and P5 built, SHAPEDEFAULT built, the rest not started)
 
 1. **`ProgramArea::mintedDimensions` and core dimensions.** It is suspected to ignore core
    dimensions in general, not only the shape dimension: confirm, then fix.
@@ -3836,3 +3842,23 @@ a guarded `:=` (the computed rule takes only a literal or an `./` path and has n
 *Core change (approved 2026-12-16):* the `default` kind text in `vortex/view_cells.hpp`; no VM, opcode,
 wire or table change. An older reader refuses the unknown kind (the no-shims rule).
 
+
+#### Built (2026-12-16, branch `shapedefault`)
+
+Built as carded: `?:` parses to `DimensionDefaultRule`; rule kind `default`; mask, `apply_shape` and
+the `ApplyShape` opcode skip a default where the subject holds the signed edge (the opcode reads it
+with `linkedMinting`, so an unproxied store-backed edge counts); `ShapeHolds`, `ShapeProject` and
+`project` refuse by name; the reciprocal check counts every default as a set. Tests:
+`tests/xuzz/vql_shape_default_test.cpp`, `tests/xuzz/vql_dynamic_view_default_test.cpp`, and the
+corpus and vocabulary additions. Deviations, each narrower than the card:
+
+- *A view default holds a literal.* A view is minted at compile time, where an expression has no
+  graph to evaluate it in, so `{ +d.x ?: $n + 1 }` in a view refuses by name. Every other consumer
+  takes any closed expression.
+- *A shape made and applied in one query takes a literal default only.* An expression default is
+  captured when the `let` runs, and `apply_shape($s, ...)` in the same query is specialised before it
+  has, as a computed value's target is; the handle made by an earlier query works (tested).
+- *A default no later rule takes back is the only one a view mints* (`survivingDefaults`), so the fold
+  needs no clearing flag; the shape-cells consumers apply the same fold.
+- *The step* clears a per-step flag, sets it for each cell the walk reaches, and yields the boxed copy
+  only when the flag is still clear after the walk.
