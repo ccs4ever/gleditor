@@ -396,8 +396,7 @@ TEST(ViewHandleProgramTest,
   m.core.bindInput(opcode, m.arena.makeScalarCell(std::int64_t{1}));
   m.core.bindOutput(opcode, m.arena.makeCell());
   const std::array<CellRef, 1> entry{opcode};
-  EXPECT_THROW((void)collectProgramRelocations(m.core, m.vm, entry),
-               std::runtime_error);
+  EXPECT_THROW((void)walkProgram(m.core, m.vm, entry), std::runtime_error);
 }
 
 } // namespace

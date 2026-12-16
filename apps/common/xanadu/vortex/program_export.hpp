@@ -13,28 +13,30 @@
 
 namespace zigzag::vortex {
 
-/// What a program's operand wings and reference cells name, found by walking
-/// its instructions once and scanning the arena for reference cells. Both
-/// persistence roads read this one map: a wing slot is a reference cell (an
+/// What walking a program finds. A wing slot is a reference cell (an
 /// OpHandle) naming its operand, as are a descriptor record, a cursor's
 /// program counter and every other reference holder, so a reference survives a
 /// move to a store by being relocated to what it names, and no integer is
 /// rewritten. Throws std::runtime_error, by name, for what no road can carry (a
-/// computed value standing as a control target, an Int64 cell number export
-/// cannot relocate, the table's exportRefusal rows).
-struct ProgramRelocations {
+/// computed value standing as a control target, a reference that names no
+/// cell, an Int64 cell number export cannot relocate, the table's
+/// exportRefusal rows).
+struct ProgramWalk {
   /// Every instruction the walk reached, in cell order.
   std::vector<CellRef> instructions;
-  /// Every reference cell (OpHandle) of the arena and the cell it names: an
-  /// operand slot, a JumpIndirect's holder, a shape rule's dimension, a shared
-  /// handle. Promote is vouched for all of them.
-  std::map<CellRef, CellRef> referenceHolders;
-  /// The holders among `referenceHolders` that name a dimension.
-  std::map<CellRef, DimRef> dimensionHolders;
-  /// The dimension cells constant dimension operands are (the table's
-  /// `dimensionOperands`), which join the exported axes.
-  std::set<DimRef> dimensionOperands;
+  /// The dimension cells the program names without a link on them: the
+  /// constant dimension operands (the table's `dimensionOperands`) and the
+  /// dimensions a reference names (a shape rule's). They join the exported
+  /// axes.
+  std::set<DimRef> dimensions;
 };
+
+/// Every reference cell (OpHandle) of the arena, in cell order: an operand
+/// slot, a JumpIndirect's holder, a shape rule's dimension, a shared handle.
+/// What each names is `arena.handleTarget(holder)`, which `walkProgram` has
+/// checked is a cell; promote is vouched for all of them.
+[[nodiscard]] std::vector<CellRef>
+referenceHolders(const zigzag::ArenaManifold &arena);
 
 /// Module ABI §7.5: a Cut's barrier is a depth the program read, never a
 /// literal. It is accepted when every instruction among `instructions` that
@@ -46,9 +48,9 @@ struct ProgramRelocations {
 cutBarrierRefusal(const VortexCore &core, const VortexVM &vm,
                   std::span<const CellRef> instructions);
 
-[[nodiscard]] ProgramRelocations
-collectProgramRelocations(const VortexCore &core, const VortexVM &vm,
-                          std::span<const CellRef> opcodes);
+[[nodiscard]] ProgramWalk walkProgram(const VortexCore &core,
+                                      const VortexVM &vm,
+                                      std::span<const CellRef> opcodes);
 
 /// Persist an executable graph with explicit operand and cursor relocation.
 [[nodiscard]] xanadu::MicroversionId
