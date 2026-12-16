@@ -1690,3 +1690,47 @@ empty cell there; resume loads a store as the arena's base, which is the path co
 false slot false; a frame local holding `Absent` survives `:export-lib`; the marker cell has no
 value; `promote` writes the marker and a second promotion adds no second one; an `Absent` row is
 skipped in a saved vquery result store; `persistedCellText` is nullopt for an absent vpl cell.
+
+## 29. Card TOMBSTONE: audit of the `fault:`/`unlearn:` label keys (2026-12-16, branch `tombstone`)
+
+### 29.1 The ask and the finding
+
+The card asked to finish §22.4 and §23.5: move VAgent's `fault:<label>` and `unlearn:<label>`
+tombstones from opaque label keys to references. The owner approved the core change on 2026-12-16.
+Read against the tree, §22.4 is closed by card G2 (§23, merged as c2ac668b) and nothing in code is
+left:
+
+- `grep` for `"fault:`, `"unlearn:`, `fault:<` and `unlearn:<` over `apps/`, `src/`, `include/`,
+  `tests/` finds no key. The remaining `unlearn:` hits in `meta.cpp` are refusal message prefixes.
+- `MetaRuntime::markUnlearned(CellRef patch)` and `markFaulted(CellRef patch, why)` call
+  `retirePatch`, which mints a cell on `d.patch-unlearn` / `d.patch-fault` whose `+d.ref` is a
+  reference cell naming the patch (`meta.cpp:327`, `records.hpp:391-414`). `patchRetired` and
+  `clauseRetired` read it by cell. `genesis.cpp:210` tombstones a dead patch the same way.
+- `unlearn` takes the clause or symbol cell (`meta.cpp:2675-2697`); no `target` text is matched.
+
+### 29.2 What §23.5 leaves
+
+Head names (`d.patch-head` chains) are registrations resolved through `d.code` at replay. They are
+neither tombstones nor unlearn targets, so they are outside this card as §23.5 ruled. Not done:
+turning a head registration into a cell reference needs a statement of what the stable cell is when
+the head is re-minted at replay, which is the same question §23.1 answered for clauses and has a
+different answer for heads (a head has no patch cell of its own). Refused alternative: guess a key
+here; a wrong identity would fail silently across genesis.
+
+### 29.3 Stale design text, not code
+
+`design/vagent-metacircular-compiler.md` (lines 301, 371, 392, 554) still specifies a
+`fault:<label>` `d.vars` record for the `register` drain. No `registration` verb or drain exists in
+code (`registerHead` is the in-process attach step only), so these lines are an unbuilt plan written
+before G2. When that verb is built, its fault record follows §23.2: a cell on an agent rank with
+`+d.ref` naming the requested head's cell, not a label-keyed `d.vars` record; the "unlabeled input
+refuses" rule in that plan existed only because of the shared `fault:` key and falls away.
+`design/vagent-actor-executor.md:152` cites "the `unlearn:` convention" for directory delisting;
+read it as the §23.2 tombstone-cell convention.
+
+### 29.4 Cost and format
+
+No code, no on-disk change, no `opsSegmentFormatVersion` bump (stays 8), no fixture regeneration, no
+new tests. G2's `UnlearnTombstoneIsThePatchCellAcrossGenesis` and
+`WherePatchFollowsTheInstallingPatchAcrossGenesis` already cover the behaviour. Stopped here rather
+than invent a head-identity change that §23.5 and this audit show is not implied by the card.
