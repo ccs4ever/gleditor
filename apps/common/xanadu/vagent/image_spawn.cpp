@@ -1,8 +1,11 @@
 #include "image_spawn.hpp"
 
 #include "../relocation_marks.hpp"
+#include "../vortex/module_identity.hpp"
 #include "../vortex/worker_context.hpp"
 #include "meta.hpp"
+#include "module.hpp"
+#include "records.hpp"
 
 #include <algorithm>
 #include <chrono>
@@ -25,20 +28,6 @@ using zigzag::noCell;
   for (std::size_t i = 0; i < promoted.arena.size(); ++i)
     if (promoted.arena[i] == root) return promoted.cells[i];
   return noCell;
-}
-
-/// lineage.cpp's varsMember walk, spelled against the compile arena:
-/// the owner's +d.vars rank holds record cells whose text names the
-/// key, and the record's +d.values edge carries the member.
-[[nodiscard]] std::optional<CellRef>
-varsMemberCell(zigzag::ArenaManifold &arena, const CellRef owner,
-               const DimRef vars, const DimRef values, std::string_view key) {
-  for (const auto record : zigzag::rankAfter(arena, owner, vars))
-    if (arena.textOf(record) == key) {
-      if (const auto v = arena.linked(record, values, zigzag::DimVector::POS))
-        return *v;
-    }
-  return std::nullopt;
 }
 
 } // namespace
@@ -125,24 +114,35 @@ std::expected<mesh::ActorPid, mesh::ActorError> ImageSpawner::spawnCell(
   // by arena position (the same enumeration seedProgramImage restates
   // after promote); each one gets the walk. An image carrying no
   // enumeration has no executable content to refuse on.
-  const auto dimNamed = [&](std::string_view name) {
-    return findDimensionByName(arena, name, &parentCtx.core).value_or(noCell);
-  };
-  const auto varsDim   = dimNamed("d.vars");
-  const auto valuesDim = dimNamed("d.values");
-  const auto stepDim   = dimNamed("d.step");
-  if (varsDim != noCell && valuesDim != noCell && stepDim != noCell) {
-    if (const auto record =
-            varsMemberCell(arena, root, varsDim, valuesDim, "imageRecord")) {
-      if (const auto ops =
-              varsMemberCell(arena, *record, varsDim, valuesDim, "ops")) {
-        for (const auto member : zigzag::rankAfter(arena, *ops, stepDim)) {
-          const auto position = arena.asInt64(member);
-          if (!position) continue;
-          const auto op = static_cast<CellRef>(*position);
-          if (!arena.contains(op)) {
-            // An ops enumeration naming a dead cell is a corrupt image,
-            // not a skippable entry.
+  // The image record rides the root's keyed records by reference, and it
+  // names its op enumeration along d.image-ops: a +d.step rank of
+  // reference cells (registerProgramImage reads the same shape).
+  auto &core = parentCtx.core;
+  // The record sits on the module's declaration table (lowerProgram files
+  // it there); an image the runtime seeded may carry it on the root.
+  auto rec = varsRecord(arena, core, root, "imageRecord", false);
+  if (!rec && agent != noCell)
+    if (const auto table = agentDeclarations(arena, core, agent))
+      rec = varsRecord(arena, core, *table, "imageRecord", false);
+  if (rec) {
+    if (const auto value =
+            arena.linked(*rec, core.dims().values, zigzag::DimVector::POS)) {
+      const CellRef record = arena.handleTarget(*value).value_or(*value);
+      const auto opsDim    = core.findDimension(imageOpsDimensionName);
+      const auto opsRecord =
+          opsDim ? arena.linked(record, *opsDim, zigzag::DimVector::POS)
+                 : std::nullopt;
+      const auto opsHead =
+          opsRecord ? arena.linked(*opsRecord, core.dims().values,
+                                   zigzag::DimVector::POS)
+                    : std::nullopt;
+      if (opsHead) {
+        for (const auto member :
+             zigzag::rankAfter(arena, *opsHead, core.dims().step)) {
+          const auto op = arena.handleTarget(member);
+          if (!op || !arena.contains(*op)) {
+            // An ops enumeration naming nothing, or a dead cell, is a
+            // corrupt image, not a skippable entry.
             return std::unexpected(mesh::ActorError::InvalidMessage);
           }
           // The enumeration mixes run entries with handlers and clause
@@ -152,8 +152,8 @@ std::expected<mesh::ActorPid, mesh::ActorError> ImageSpawner::spawnCell(
           // while the Return-tail rule stays with the per-head checks
           // genesis runs on kind-registered entries.
           const auto report =
-              meta.validate(op, MetaValidateOptions{.runReachable = false,
-                                                    .expectPure   = false});
+              meta.validate(*op, MetaValidateOptions{.runReachable = false,
+                                                     .expectPure   = false});
           if (!report.ok) {
             return std::unexpected(mesh::ActorError::InvalidMessage);
           }
@@ -161,23 +161,22 @@ std::expected<mesh::ActorPid, mesh::ActorError> ImageSpawner::spawnCell(
       }
     }
   }
-  // The generic P39 sequence, mirroring seedProgramImage's shape minus
-  // its program-image-specific arms: d.dims leads extraRoots (R12's
-  // fiat reads it off the band's first positions), then every marked
-  // Int64 payload's ephemeral referent the edge walk cannot see.
+  // d.dims leads extraRoots (R12's fiat reads it off the band's first
+  // positions). Operand slots, scope arms and image-record ops are
+  // reference cells no marker vouches for: promote is told, so it follows
+  // each to what it names (the same vouching seedProgramImage does).
   std::vector<CellRef> extra;
   if (const auto dimsDim =
           findDimensionByName(arena, "d.dims", &parentCtx.core))
     extra.push_back(*dimsDim);
-  for (const auto target : harvestRelocationTargetsFor(arena, root))
-    extra.push_back(target);
+  const auto slots = zigzag::vortex::abi::collectVouchList(arena, root, extra);
   const auto promoted =
-      zigzag::promote(store_, store_.latest(), arena, root, {}, extra);
+      zigzag::promote(store_, store_.latest(), arena, root,
+                      zigzag::PromotionBudget{.relocatedHandles = slots}, extra);
   if (!promoted) {
     return std::unexpected(mesh::ActorError::ExecutionFailed);
   }
-  const auto version =
-      restateMarkedSlots(store_, promoted->version, arena, *promoted);
+  const auto version = promoted->version;
   const CellRef twinRoot = twinOfRoot(*promoted, root);
   if (twinRoot == noCell) {
     return std::unexpected(mesh::ActorError::ExecutionFailed);
