@@ -112,6 +112,7 @@ using zigzag::vortex::ViewEnds;
 using zigzag::vortex::viewEpochDimension;
 using zigzag::vortex::viewKindAll;
 using zigzag::vortex::viewKindComputed;
+using zigzag::vortex::viewKindDefault;
 using zigzag::vortex::viewKindDimension;
 using zigzag::vortex::viewKindMask;
 using zigzag::vortex::viewKindNone;
@@ -740,7 +741,8 @@ private:
         resolveView{};
     zigzag::CellRef wrapEntry{}, wrapSource{}, wrapView{}, wrapHandle{};
     zigzag::CellRef foldEntry{}, foldView{}, foldName{}, foldDirection{},
-        foldMint{}, foldAllowed{}, foldPhysical{}, foldComputed{};
+        foldMint{}, foldAllowed{}, foldPhysical{}, foldComputed{},
+        foldDefaulted{}, foldDefaultValue{};
   };
   std::optional<ViewRoutines> viewRoutines_;
   const ViewRoutines &viewRoutines(const ViewDimensions &dims);
