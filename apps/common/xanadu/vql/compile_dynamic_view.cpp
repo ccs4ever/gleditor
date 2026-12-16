@@ -383,6 +383,20 @@ VQLCompiler::lowerDynamicView(const ShapeLiteral &shape,
       hasComputed = true;
     }
     if (const auto *fallback = std::get_if<DimensionDefaultRule>(&entry.rule);
+        fallback &&
+        std::ranges::any_of(shape.rules, [&](const ShapeRule &other) {
+          const auto *computed =
+              std::get_if<VirtualDimensionDefRule>(&other.rule);
+          return computed && computed->dimName == fallback->dimName &&
+                 computed->direction == fallback->direction;
+        }))
+      throw QueryRefusal(QueryErrorCategory::Unsupported,
+                         "VQL a default rule ('" + fallback->dimName +
+                             " ?: ...') and a computed rule (':=') name the "
+                             "same signed dimension of one view: the computed "
+                             "rule answers the step, so the default would "
+                             "never be read");
+    if (const auto *fallback = std::get_if<DimensionDefaultRule>(&entry.rule);
         fallback && !requireClosedDefault(*fallback, ShapeMint::Value))
       throw QueryRefusal(
           QueryErrorCategory::Unsupported,

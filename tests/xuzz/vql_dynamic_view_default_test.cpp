@@ -98,6 +98,8 @@ TEST_F(VQLDynamicViewDefaultTest, WhatAViewDefaultCannotMeanRefusesByName) {
   EXPECT_THAT(refusalOf("$v/~d.status"),
               testing::AllOf(testing::HasSubstr("default rule"),
                              testing::HasSubstr("bidirectional")));
+  EXPECT_THAT(refusalOf("$task{+d.status ?: \"a\", +d.status := \"b\"}"),
+              testing::HasSubstr("same signed dimension"));
   EXPECT_THAT(refusalOf("$task{d.1 <=> d.owner, +d.status ?: $task}"),
               testing::HasSubstr("literal"));
 }
