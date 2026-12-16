@@ -24,12 +24,21 @@
 #include "common/xanadu/vortex/numeric_coercion.hpp"
 #include "common/xanadu/vortex/shape_holds.hpp"
 #include "common/xanadu/zigzag/arena_savepoint.hpp"
+#include "common/xanadu/foreign_op_handle.hpp"
 #include "common/xanadu/zigzag/cell_views.hpp"
 #include "common/xanadu/zigzag/vlog.hpp"
 
 namespace zigzag::vortex {
 
 namespace {
+
+ExecutionResult cursorlessScopeRefusal(CellRef opcode) {
+  return ExecutionResult{.success       = false,
+                         .failingClause = opcode,
+                         .errorMessage =
+                             "ScopedEvaluate requires owner-cursor dispatch",
+                         .scopedRefusal = ScopedRefusal::InvalidOperands};
+}
 
 constexpr std::size_t maxParameterPipelineInstructions = 1000;
 
@@ -2033,6 +2042,9 @@ void VortexVM::enforceScopedChoiceBudget(const bool addScoped) {
 
 void VortexVM::pushChoicePointImpl(const std::optional<CellRef> cursor,
                                    const CellRef altOp, const bool scoped) {
+  if (!scopedFrames_.empty() && (cursor != scopedFrames_.back().cursor ||
+                                 !scopedFrames_.back().graph.contains(altOp)))
+    throw std::invalid_argument("Scoped choice escapes its owner or graph");
   if (cursor && *cursor == noCell) {
     throw std::invalid_argument(
         "choice-point cursor must be a cell or nullopt");
@@ -2063,7 +2075,7 @@ void VortexVM::pushChoicePointImpl(const std::optional<CellRef> cursor,
   auto nextDewey = currentDeweyPath_;
   if (scoped) {
     altDewey = currentDeweyPath_;
-  } else if (!oraclePath_.empty() || cutCallback_) {
+  } else if (deweyTracking()) {
     altDewey = currentDeweyPath_;
     altDewey.push_back(1);
     nextDewey.push_back(0);
@@ -2086,6 +2098,10 @@ void VortexVM::pushChoicePointImpl(const std::optional<CellRef> cursor,
           .mutationCheckpointId = std::nullopt,
       .choiceId                 = nextChoiceId_++,
       .scoped                   = scoped,
+      .scopedAssignmentTail =
+          scopedFrames_.empty()
+              ? std::nullopt
+              : std::optional{scopedFrames_.back().assignmentTrail.size()},
   });
   // Finish all allocating snapshots before taking a LIFO arena mark.
   try {
@@ -2098,6 +2114,8 @@ void VortexVM::pushChoicePointImpl(const std::optional<CellRef> cursor,
 }
 
 bool VortexVM::backtrack(const std::optional<CellRef> cursor) {
+  if (!scopedFrames_.empty() && cursor != scopedFrames_.back().cursor)
+    return false;
   if (cursor && *cursor == noCell) {
     throw std::invalid_argument("backtrack cursor must be a cell or nullopt");
   }
@@ -2113,7 +2131,8 @@ bool VortexVM::backtrack(const std::optional<CellRef> cursor) {
       active != mutationGroups_.end() && (!cursor || active->first != *cursor))
     throw std::invalid_argument(
         "backtrack cursor does not match the active mutation group");
-  while (!choiceStack_.empty()) {
+  while (choiceStack_.size() >
+         (scopedFrames_.empty() ? 0 : scopedFrames_.back().choiceFloor)) {
     if (choiceStack_.back().mutationCheckpointId) return false;
     // A choice point owned by a different activation is never this cursor's
     // to unwind: consuming it would drop its mark (and the rollback it
@@ -2136,10 +2155,12 @@ bool VortexVM::backtrack(const std::optional<CellRef> cursor) {
     choiceStack_.pop_back();
     if (!cursor || cp.cursor == cursor || !cp.cursor) {
       zigzag::expectMarkOrder(core_.arena().release(cp.mark));
+      if (cp.scopedAssignmentTail)
+        restoreScopedAssignments(*cp.scopedAssignmentTail);
       // Only the tables are swapped out; the Dewey path, alternative and stack
       // frame are read from cp below.
       restoreFrom(std::move(cp));
-      if (cp.scoped || !oraclePath_.empty() || cutCallback_) {
+      if (cp.scoped || deweyTracking()) {
         currentDeweyPath_ = cp.deweyPath;
       }
       if (cursor) {
@@ -2156,6 +2177,7 @@ bool VortexVM::backtrack(const std::optional<CellRef> cursor) {
 }
 
 void VortexVM::cut(std::size_t cutBarrier) {
+  if (!scopedFrames_.empty() && !scopedCut_) return;
   // Read here, not by the opcode, so no caller of cut can reach below the
   // floor an enclosing call or stream set (module ABI §7.5).
   cutBarrier = std::max(cutBarrier, cutFloor_);
@@ -2197,14 +2219,14 @@ void VortexVM::cut(std::size_t cutBarrier) {
     choiceStack_.pop_back();
     zigzag::expectMarkOrder(core_.arena().discard(cp.mark));
     removedOrdinary |= !internal;
-    if (!internal && cutCallback_ && !cp.deweyPath.empty()) {
+    if (!internal && scopedFrames_.empty() && cutCallback_ && !cp.deweyPath.empty()) {
       const auto parentSpan =
           std::span<const std::uint16_t>{cp.deweyPath}.subspan(
               0, cp.deweyPath.size() - 1);
       cutCallback_(formatDeweyPath(parentSpan));
     }
   }
-  if (removedOrdinary && cutCallback_ && choiceStack_.empty() &&
+  if (removedOrdinary && scopedFrames_.empty() && cutCallback_ && choiceStack_.empty() &&
       !currentDeweyPath_.empty()) {
     const auto parentSpan =
         std::span<const std::uint16_t>{currentDeweyPath_}.subspan(
@@ -2269,7 +2291,7 @@ VortexVM *VortexVM::setCurrentDeweyPath(std::span<const std::uint16_t> path) {
 }
 
 std::optional<ChoicePoint> VortexVM::stealNearRootChoicePoint() {
-  if (choiceStack_.empty() || hasScopedChoices() || !streams_.empty() ||
+  if (!scopedFrames_.empty() || choiceStack_.empty() || hasScopedChoices() || !streams_.empty() ||
       !iterators_.empty() || hasActiveGuards()) {
     return std::nullopt;
   }
@@ -2296,6 +2318,14 @@ VortexVM *VortexVM::setHostOpHandler(HostOpHandler handler) {
 }
 
 ExecutionResult VortexVM::runPipeline(CellRef paramCell) {
+  if (!scopedFrames_.empty()) {
+    ExecutionResult result;
+    result.success       = false;
+    result.scopedRefusal = ScopedRefusal::InvalidGraph;
+    result.errorMessage =
+        "Pipeline dispatch is unavailable during ScopedEvaluate";
+    return result;
+  }
   // The funnel's refusal mapped to the per-site typed failure — the
   // executing pipeline op is the failing clause, like the numeric
   // contract faults' convention.
@@ -2316,6 +2346,8 @@ ExecutionResult VortexVM::runPipeline(CellRef paramCell) {
     if (!preflightSeen.insert(*preflightOp).second)
       throw std::invalid_argument("cyclic parameter pipeline");
     const auto kind = getOpcodeKind(*preflightOp).value_or(OpcodeKind::Nop);
+    if (kind == OpcodeKind::ScopedEvaluate)
+      return cursorlessScopeRefusal(*preflightOp);
     if (isFrameOrClosure(kind))
       throw std::invalid_argument(
           "frame and closure opcodes cannot run in parameter pipelines");
@@ -2349,6 +2381,8 @@ ExecutionResult VortexVM::runPipeline(CellRef paramCell) {
   while (pipeOp && limit-- > 0) {
     auto kindOpt    = getOpcodeKind(*pipeOp);
     OpcodeKind kind = kindOpt ? *kindOpt : OpcodeKind::Nop;
+    if (kind == OpcodeKind::ScopedEvaluate)
+      return cursorlessScopeRefusal(*pipeOp);
     if (kind == OpcodeKind::Halt || kind == OpcodeKind::Return) {
       break;
     }
@@ -2417,6 +2451,13 @@ ExecutionResult VortexVM::runPipeline(CellRef paramCell) {
     if (executed.contractViolation == ContractViolationKind::KindImmutability) {
       return executed;
     }
+    // A refused scope and an elementary-math domain fault keep their typed
+    // result, naming the pipeline op as the failing clause; every other
+    // failure stays a pipeline fault.
+    if (!executed.success &&
+        (executed.scopedRefusal || kind == OpcodeKind::Exp ||
+         kind == OpcodeKind::Ln || kind == OpcodeKind::Sqrt))
+      return executed;
     if (!executed.success) throw std::runtime_error(executed.errorMessage);
 
     if (activeCursor_) {
@@ -2484,9 +2525,10 @@ ExecutionResult VortexVM::runPipeline(CellRef paramCell) {
                          .errorMessage      = ""};
 }
 
-bool VortexVM::evaluateCondition(CellRef clause,
-                                 const std::vector<CellValue> &oldInputs,
-                                 const std::vector<CellValue> &outputs) {
+std::expected<bool, ExecutionResult>
+VortexVM::evaluateCondition(CellRef clause,
+                            const std::vector<CellValue> &oldInputs,
+                            const std::vector<CellValue> &outputs) {
   const CellRef actualClause =
       core_.arena().cloneMaster(clause, core_.dims().clone).value_or(clause);
   auto kindOpt = getOpcodeKind(actualClause);
@@ -2495,6 +2537,10 @@ bool VortexVM::evaluateCondition(CellRef clause,
   }
 
   OpcodeKind kind = *kindOpt;
+  // A scope has no cursor to own here, so it refuses by name instead of
+  // reading as a frame opcode or passing by truthiness.
+  if (kind == OpcodeKind::ScopedEvaluate)
+    return std::unexpected(cursorlessScopeRefusal(actualClause));
   if (hasActiveGuards() &&
       sourceMutatingPrimitive(kind, inputsOf(actualClause).size()))
     return false;
@@ -2545,7 +2591,10 @@ bool VortexVM::evaluateCondition(CellRef clause,
   bool jumped       = false;
   const auto result = executeOpcodeBody(kind, actualClause, inVals, outVals,
                                         std::nullopt, jumped);
-  if (!result.success) return false;
+  if (!result.success) {
+    if (result.scopedRefusal) return std::unexpected(result);
+    return false;
+  }
   if (!outVals.empty()) {
     return VortexCore::evaluateTruthiness(outVals[0]);
   }
@@ -3286,6 +3335,13 @@ ExecutionResult VortexVM::runOpcodeBody(OpcodeKind kind, CellRef opcode,
                            .errorMessage =
                                std::format("{} needs one input operand",
                                            opcodeInfo(kind).identifier)};
+  };
+  const auto mathFailure = [opcode](std::string message) {
+    return ExecutionResult{.success = false,
+                           .contractViolation =
+                               ContractViolationKind::Precondition,
+                           .failingClause = opcode,
+                           .errorMessage  = message};
   };
   constexpr auto minInt = std::numeric_limits<std::int64_t>::min();
   // The stream family is the table's `stream` rows, so a new stream opcode is
@@ -4867,6 +4923,32 @@ ExecutionResult VortexVM::runOpcodeBody(OpcodeKind kind, CellRef opcode,
     }
     break;
   }
+  case OpcodeKind::Exp:
+  case OpcodeKind::Ln:
+  case OpcodeKind::Sqrt: {
+    if (inputs.size() != 1 || !std::holds_alternative<double>(inputs[0])) {
+      return mathFailure("Math opcode requires exactly one Float input");
+    }
+    const double value = std::get<double>(inputs[0]);
+    if (!std::isfinite(value)) {
+      return mathFailure("Math opcode requires a finite Float input");
+    }
+    if (kind == OpcodeKind::Ln && value <= 0.0) {
+      return mathFailure("Ln requires a positive Float input");
+    }
+    if (kind == OpcodeKind::Sqrt && value < 0.0) {
+      return mathFailure("Sqrt requires a nonnegative Float input");
+    }
+
+    const double result = kind == OpcodeKind::Exp  ? std::exp(value)
+                          : kind == OpcodeKind::Ln ? std::log(value)
+                                                   : std::sqrt(value);
+    if (!std::isfinite(result)) {
+      return mathFailure("Math opcode result is not finite");
+    }
+    outputs.emplace_back(result);
+    break;
+  }
   case OpcodeKind::Min: {
     if (inputs.size() >= 2) {
       if (std::holds_alternative<double>(inputs[0]) ||
@@ -5165,7 +5247,7 @@ ExecutionResult VortexVM::runOpcodeBody(OpcodeKind kind, CellRef opcode,
     const CellRef altOp = *alternative;
     if (oracleCursor_ < oraclePath_.size()) {
       const std::uint16_t directive = oraclePath_[oracleCursor_++];
-      currentDeweyPath_.push_back(directive);
+      if (deweyTracking()) currentDeweyPath_.push_back(directive);
       if (directive > 0 && cursor) {
         setCursorOpcode(*cursor, altOp);
         jumped = true;
@@ -5216,6 +5298,76 @@ ExecutionResult VortexVM::runOpcodeBody(OpcodeKind kind, CellRef opcode,
   case OpcodeKind::ChoiceDepth:
     outputs.emplace_back(static_cast<std::int64_t>(choiceDepth()));
     break;
+  case OpcodeKind::Point: {
+    // Outputs are not followed (wingOf), so this rebinds the handle itself;
+    // nothing is emitted, so step() writes no value over it.
+    const auto outCells     = core_.outputsOf(opcode);
+    const auto invalidPoint = [opcode] {
+      return ExecutionResult{
+          .success           = false,
+          .contractViolation = ContractViolationKind::None,
+          .failingClause     = opcode,
+          .errorMessage =
+              "Point requires an output and a valid cell reference"};
+    };
+    if (outCells.size() != 1 || inputs.size() != 1) return invalidPoint();
+    // The operand names its target as a cell reference, or as the cell
+    // number a Value/Link/FieldSet op output.
+    CellRef target = noCell;
+    // A register that is itself a reference cell is read as the reference it
+    // holds, not through it: Point copies where it points.
+    // A register holding a cell number (the Value/Link/FieldSet output
+    // convention) names that cell.
+    const auto operand = core_.inputsOf(opcode);
+    const auto published = operand.empty()
+                               ? cellReferences_.end()
+                               : cellReferences_.find(operand.front());
+    if (published != cellReferences_.end()) {
+      // A reference an op published into the register (Link, Deref).
+      if (!published->second) return invalidPoint();
+      target = *published->second;
+    } else if (const auto held = operand.empty()
+                                     ? std::nullopt
+                                     : core_.referenceTarget(operand.front())) {
+      target = *held;
+    } else if (const auto number =
+                   operand.empty() ||
+                           core_.arena().valueKindOf(operand.front()) !=
+                               xanadu::ValueKind::Int64
+                       ? std::nullopt
+                       : cellNumber(core_.arena(), operand.front())) {
+      target = *number;
+    } else if (const auto *ref = std::get_if<CellReference>(&inputs.front())) {
+      target = ref->cell;
+    } else if (const auto *raw = std::get_if<std::int64_t>(&inputs.front())) {
+      if (*raw <= 0 || static_cast<std::uint64_t>(*raw) >
+                           std::numeric_limits<CellRef>::max())
+        return invalidPoint();
+      target = static_cast<CellRef>(*raw);
+    } else {
+      return invalidPoint();
+    }
+    auto &arena       = core_.arena();
+    if (!arena.contains(target) ||
+        !arena.setValueBits(outCells[0], xanadu::ValueKind::OpHandle, target)) {
+      return ExecutionResult{.success           = false,
+                             .contractViolation = ContractViolationKind::None,
+                             .failingClause     = opcode,
+                             .errorMessage      = "Point: no such cell"};
+    }
+    // promote() refuses a handle to an arena cell unless it carries the
+    // relocation marker, which is what makes it remap the target on
+    // checkpoint instead of copying the number.
+    if (!xanadu::isCellRelocationHandle(arena, outCells[0])) {
+      const CellRef marker = arena.makeCell(xanadu::cellRelocationMarker);
+      zigzag::expectWritten(arena.link(
+          outCells[0], arena.ensureDimension(xanadu::cellRelocationDimension),
+          DimVector::POS, marker));
+    }
+    break;
+  }
+  case OpcodeKind::ScopedEvaluate:
+    return cursorlessScopeRefusal(opcode);
   case OpcodeKind::Halt:
     break;
   case OpcodeKind::Nop: {
@@ -5270,6 +5422,24 @@ ExecutionResult VortexVM::step(CellRef cursor) {
     abortOwnedMutationGroups(cursor, std::nullopt);
     return ExecutionResult::budgetFailure("mutation-group cycle limit exceeded",
                                           std::nullopt);
+  }
+  if (!scopedFrames_.empty()) {
+    if (scopedFrames_.back().cursor != cursor) {
+      ExecutionResult result;
+      result.success       = false;
+      result.scopedRefusal = ScopedRefusal::CursorOwnership;
+      result.errorMessage  = "ScopedEvaluate owns another cursor";
+      return result;
+    }
+    auto result = stepScope(cursor);
+    if (!result.success && !scopedFrames_.empty())
+      return refuseScopes(
+          result.scopedRefusal.value_or(ScopedRefusal::CallbackFault));
+    return result;
+  }
+  if (auto op = getCursorOpcode(cursor);
+      op && getOpcodeKind(*op) == OpcodeKind::ScopedEvaluate) {
+    return enterScope(cursor, *op);
   }
   ExecutionResult result;
   try {
@@ -5766,6 +5936,15 @@ ExecutionResult VortexVM::stepImpl(CellRef cursor) {
               .errorMessage  = "RelationNext does not support parameter "
                                "pipelines"};
   }
+  // A scope as a condition has no cursor to own: it refuses by name, ahead
+  // of the generic frame-condition refusal, and never passes by truthiness.
+  for (const auto &clauses :
+       {core_.preconditionsOf(*op), core_.postconditionsOf(*op)})
+    for (const CellRef clause : clauses)
+      if (getOpcodeKind(core_.arena()
+                            .cloneMaster(clause, core_.dims().clone)
+                            .value_or(clause)) == OpcodeKind::ScopedEvaluate)
+        return cursorlessScopeRefusal(clause);
   if (hasFrameCondition(core_.preconditionsOf(*op)) ||
       hasFrameCondition(core_.postconditionsOf(*op))) {
     return {.success = false,
@@ -5924,7 +6103,9 @@ ExecutionResult VortexVM::stepImpl(CellRef cursor) {
   // 1. Precondition Evaluation (-d.contract)
   std::vector<CellRef> preconds = core_.preconditionsOf(*op);
   for (CellRef clause : preconds) {
-    if (!evaluateCondition(clause, {}, {})) {
+    const auto condition = evaluateCondition(clause, {}, {});
+    if (!condition) return condition.error();
+    if (!*condition) {
       return ExecutionResult{
           .success           = false,
           .contractViolation = ContractViolationKind::Precondition,
@@ -6149,7 +6330,9 @@ ExecutionResult VortexVM::stepImpl(CellRef cursor) {
 
   std::vector<CellRef> postconds = core_.postconditionsOf(*op);
   for (CellRef clause : postconds) {
-    if (!evaluateCondition(clause, oldInputs, finalOutputs)) {
+    const auto condition = evaluateCondition(clause, oldInputs, finalOutputs);
+    if (!condition) return condition.error();
+    if (!*condition) {
       return ExecutionResult{
           .success           = false,
           .contractViolation = ContractViolationKind::Postcondition,
@@ -6260,6 +6443,8 @@ VortexVM::haltOperandRefusal(const CellRef halt) const {
 
 ExecutionResult VortexVM::run(CellRef cursor, std::size_t maxCycles,
                               std::stop_token stopToken) {
+  if (!scopedFrames_.empty() && scopedFrames_.back().cursor != cursor)
+    return step(cursor);
   if (hasScopedChoices() && !scopedChoicesOwnedBy(cursor)) {
     return {.success = false,
             .errorMessage =
@@ -6285,6 +6470,8 @@ ExecutionResult VortexVM::run(CellRef cursor, std::size_t maxCycles,
   };
   for (; i < maxCycles; ++i) {
     if (stopToken.stop_requested()) {
+      if (!scopedFrames_.empty())
+        return counted(refuseScopes(ScopedRefusal::Cancelled));
       abortOwnedMutationGroups(cursor, std::nullopt);
       auto cancelled =
           counted({.success           = false,
@@ -6295,7 +6482,7 @@ ExecutionResult VortexVM::run(CellRef cursor, std::size_t maxCycles,
       return cancelled;
     }
     const auto op = getCursorOpcode(cursor);
-    if (!op) {
+    if (!op && scopedFrames_.empty()) {
       if (mutationGroupActive(cursor)) {
         abortOwnedMutationGroups(cursor, std::nullopt);
         return counted(
@@ -6331,8 +6518,8 @@ ExecutionResult VortexVM::run(CellRef cursor, std::size_t maxCycles,
                           .failingClause     = std::nullopt,
                           .errorMessage      = "Finished"});
     }
-    auto kind = getOpcodeKind(*op);
-    if (kind && *kind == OpcodeKind::Halt) {
+    auto kind = op ? getOpcodeKind(*op) : std::nullopt;
+    if (scopedFrames_.empty() && kind && *kind == OpcodeKind::Halt) {
       if (const auto refusal = haltOperandRefusal(*op))
         return counted(*refusal);
       if (mutationGroupActive(cursor)) {
@@ -6378,11 +6565,14 @@ ExecutionResult VortexVM::run(CellRef cursor, std::size_t maxCycles,
     }
     i += static_cast<std::size_t>(cycleSurcharge_);
   }
+  if (!scopedFrames_.empty())
+    return counted(refuseScopes(ScopedRefusal::ResourceLimit));
   return counted(ExecutionResult::budgetFailure(std::string{maxCyclesMessage},
                                                 BudgetDimension::Cycles));
 }
 
 std::size_t VortexVM::stepScheduler(std::stop_token stopToken) {
+  if (!scopedFrames_.empty()) return 0;
   if (stopToken.stop_requested()) {
     for (const auto cursor : activeCursors())
       abortOwnedMutationGroups(cursor, std::nullopt);
@@ -6399,8 +6589,8 @@ std::size_t VortexVM::stepScheduler(std::stop_token stopToken) {
   // category is disabled, so an instrumented build pays nothing by default.
   static const auto schedLogger = gleditor::logging::category("vortex.sched");
   const bool trace              = schedLogger->should_log(spdlog::level::trace);
-  const auto tickStart          = trace ? std::chrono::steady_clock::now()
-                                        : std::chrono::steady_clock::time_point{};
+  const auto tickStart = trace ? std::chrono::steady_clock::now()
+                               : std::chrono::steady_clock::time_point{};
 
   for (CellRef cursor : cursors) {
     if (stopToken.stop_requested()) {

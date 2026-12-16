@@ -1646,6 +1646,44 @@ describe(const OpcodeKind kind) noexcept {
                       .readsHostState = true,
                       .meshRefusal = kMeshScan,
                       .controlTarget = ControlTarget{.operand = 0, .transfers = true}};
+  case OpcodeKind::Point: // 129
+    return OpcodeInfo{.kind              = OpcodeKind::Point,
+                      .identifier        = "Point",
+                      .name              = "POINT",
+                      .in                = exactly(1),
+                      .out               = exactly(1),
+                      .outputPublication = OutputPublication::Executor};
+  // The elementary math rows stay outside the persisted pure-job range,
+  // which ends at Cut, so no mesh artifact may carry them yet.
+  case OpcodeKind::Exp: // 130
+    return OpcodeInfo{.kind         = OpcodeKind::Exp,
+                      .identifier   = "Exp",
+                      .name         = "EXP",
+                      .in           = exactly(1),
+                      .out          = exactly(1),
+                      .memoizable   = true};
+  case OpcodeKind::Ln: // 131
+    return OpcodeInfo{.kind         = OpcodeKind::Ln,
+                      .identifier   = "Ln",
+                      .name         = "LN",
+                      .in           = exactly(1),
+                      .out          = exactly(1),
+                      .memoizable   = true};
+  case OpcodeKind::Sqrt: // 132
+    return OpcodeInfo{.kind         = OpcodeKind::Sqrt,
+                      .identifier   = "Sqrt",
+                      .name         = "SQRT",
+                      .in           = exactly(1),
+                      .out          = exactly(1),
+                      .memoizable   = true};
+  case OpcodeKind::ScopedEvaluate: // 133
+    return OpcodeInfo{.kind              = OpcodeKind::ScopedEvaluate,
+                      .identifier        = "ScopedEvaluate",
+                      .name              = "SCOPED_EVALUATE",
+                      .in                = exactly(5),
+                      .out               = exactly(1),
+                      .outputPublication = OutputPublication::Executor,
+                      .frameCondition    = true};
   }
   return std::nullopt;
 }

@@ -61,6 +61,15 @@ ______________________________________________________________________
 
 ## 1. Status of each mechanism
 
+The runtime from `46402f26` is integrated under `apps/common/xanadu/vagent/runtime/`, namespace
+`xanadu::vagent::runtime`, alongside the existing bounded frontend and scalar compiler.
+`vagent check` retains the existing frontend; `vagent check-runtime` checks the imported compiler's
+dialect and `vagent run` executes it. Shared-program bases, live upgrade, activation frames, actor
+turns, beliefs, effects and checkpoint/resume have dedicated runtime tests. The two ASTs remain
+separate; accepting a source unit with `check` does not guarantee that `run` accepts it. P18 and P19
+are not implemented by this integration. The table below records the original implementation
+baseline; use [implementation progress](vagent-implementation.md) for the integration boundary.
+
 "Built" means present in the tree at the cited place. "Prerequisite" means specified by a sibling
 document and not yet built. "Owed" means this document asks for it and
 [§11](#11-what-the-c-core-has-to-gain) prices it; an owed change to existing code is an approved
@@ -84,6 +93,9 @@ and adapter that would run the lowered programs, plus the checker-admitted but c
 surfaces this document marks "phantom" and the deferred §10 modules. P1's opcode and P12/P13's core
 behaviors have focused runtime tests. "Built" in the table refers to the named mechanism in the
 tree.
+A second actor compiler and executor, from the epistemic-arbitration work, lives in
+`vagent/runtime/` with its own command line (`vagent-runtime`); it is merged alongside and not yet
+unified with this pipeline.
 
 | Concept                      | Mechanism                                                                                                    | State                                                                |
 | ---------------------------- | ------------------------------------------------------------------------------------------------------------ | -------------------------------------------------------------------- |
@@ -537,6 +549,20 @@ An orderly stop (`stop`, `terminate`, or lease end without renewal) runs `on Des
 or `"init"` (§4.2), and asks the runtime to stop and reap the actor (P7). The parent reports one
 `ChildStopping` even when the runtime's `ActorDown` follows it.
 
+**Children of a stopping agent.** Whether a holon's children outlive it is the programmer's choice,
+made at each stop, because both are useful: a coordinator's workers are pointless without it, while
+a supervisor that hands off long-running services must not take them down. `stop a` and `terminate`
+**reap** by default: after `on Destroy`, the stopping agent stages `stop` to every child on
+`d.holon`, so the stop cascades down the tree, each child running its own `on Destroy` and choosing
+for its own children in turn. `stop a keeping children` and `terminate keeping children` **keep**
+them: the stopping agent stages `Orphaned{former_parent}` to each child instead, and a child that
+receives it re-parents itself to the launcher, setting `$parent` to the launcher's pid and `$outer`
+to the launcher's space, so `emit` to `outer` and `ChildStopping` still reach a live host. A kept
+child keeps its own lease and is renewed through the launcher's issuer budget from then on. Lease
+end and a fatal initialisation failure have no statement to carry the choice, so they reap. The
+choice applies to children only; members of a hosted space that are not children are never stopped,
+and the space ends with its host.
+
 ______________________________________________________________________
 
 ## 5. Structure in the arena
@@ -666,13 +692,13 @@ large-event ingress or authority to apply foreign operations.
 
 The runtime keys `deliveries_` and every actor's `remembered` by `requestId` alone, so an id must be
 unique across senders. vagent's id is three fixed-width hex fields: 16 digits of a hash of the
-sender's name, 16 of its turn counter, and 4 of the entry's position in the outbox, 38 characters in
-all, within the 128 the wire allows. A hash, not the name, because names grow by one component per
-level of a holon tree. A re-drained turn produces the same ids, so the runtime's de-duplication
-treats a resend as a resend. On `resume`, `$turn_count` is raised to at least the turn time in
-milliseconds, so an agent restored from an older checkpoint does not reuse an id with different
-content, and ids from one sender increase, which §7.3 and P3 use. Spawn requests use the same
-scheme.
+sender's name, 16 of its turn counter, and 4 of the message's position among the turn's sends, 36
+characters in all, within the 128 the wire allows. A hash, not the name, because names grow by one
+component per level of a holon tree. A re-drained turn produces the same ids, so the runtime's
+de-duplication treats a resend as a resend. On `resume`, `$turn_count` is raised to at least the
+turn time in milliseconds, so an agent restored from an older checkpoint does not reuse an id with
+different content, and ids from one sender increase, which §7.3 and P3 use. Spawn requests use the
+same scheme.
 
 An event type that `extends` another matches handlers for both. The wire carries only the type name;
 the receiver reads the flattened supertype names on the type's `d.extends` rank in its own program.
@@ -1133,7 +1159,7 @@ ______________________________________________________________________
 | (staged when a delegated wait ends early) | `cancel`  | drop the intention adopted for that correlation id; if none yet, remember the id in `$cancelled` for `send_retries × send_retry_interval`                          | no                    |
 | (staged when a delegated intention ends)  | `outcome` | `{correlation, status, cause}`; resumes the delegating `achieve`; dropped if cancelled                                                                             | no                    |
 | (staged by `accepts` failing)             | `refuse`  | `{correlation}`; fails the delegating `achieve` with cause `refused`                                                                                               | no                    |
-| `stop a`                                  | `stop`    | accepted from the parent only: run `on Destroy`, then stop (§4.5)                                                                                                  | no                    |
+| `stop a [keeping children]`               | `stop`    | accepted from the parent only: run `on Destroy`, reap or keep children, then stop (§4.5)                                                                                                  | no                    |
 | `x := ask a.q(args) within d`             | `ask`     | run the receiver's `answer q`, read-only; its value is the turn result                                                                                             | the answer            |
 | `spawn A(args) [in s]`                    | `spawn`   | local or remote actor spawn under delegated capability (P2); **today the call arguments are silently dropped** — only the agent name and `in` scope marshal (§8.6) | no                    |
 | `spawn image(root, grant)`                | `spawn`   | dynamic image spawn from in-arena `Cell` or store `MicroVersion` (P29, P38); **specified but unlowered** — see below                                               | no                    |
@@ -1304,8 +1330,8 @@ ______________________________________________________________________
   where while with within yield
   ```
 
-  Contextual, reserved only in the position that uses them: `as`, `ensures`, `from`, `holds`,
-  `inner`, `maintain`, `module`, `occurrence`, `outer`, `parent`, `perform`, `preempts`, `priority`,
+  Contextual, reserved only in the position that uses them: `as`, `children`, `ensures`, `from`,
+  `holds`, `inner`, `keeping`, `maintain`, `module`, `occurrence`, `outer`, `parent`, `perform`, `preempts`, `priority`,
   `requires`, `succeed`, `when`, plus the prefix forms `splice`, `static` and the `scan … with`
   opener (§8.9). After `.`, in a field declaration and as a record-literal key, any word is
   accepted, so `f.goal` and an event field named `to` work, and `import std:agent` parses.
@@ -1596,8 +1622,8 @@ annotated; treat unannotated variable-bearing verb operands as stubbed.
 | `drop i`                                     | `()`        | ends an intention as dropped (§6.4); on an id that is not live, does nothing and succeeds; operand must be an `Intention`-typed name |
 | `install S(args)`, `uninstall S`             | `()`        | §5.3; args marshal as literals or named calls                                                                                        |
 | `mount B(args)`, `unmount B`                 | `()`        | adds or removes a behavior instance; args marshal as literals or named calls                                                         |
-| `stop a`                                     | `()`        | staged `stop` to a child                                                                                                             |
-| `terminate`                                  | `()`        | after this turn, run `on Destroy` and stop                                                                                           |
+| `stop a [keeping children]`                  | `()`        | staged `stop` to a child; its children are reaped unless kept (§4.5) |
+| `terminate [keeping children]`               | `()`        | after this turn, run `on Destroy`, reap or keep the children, and stop (§4.5) |
 | `return [e]`                                 | none        | leaves the method, answer or `def`                                                                                                   |
 | `yield`, `consume`, `fail`                   |             | as §8.3                                                                                                                              |
 
@@ -1616,7 +1642,10 @@ a record with no wire kind; geometry such as a `Point` is a record the program d
 are copied when stored (V11) — except `Cell`, which is the one identity that is not copied: a `Cell`
 value refers to an existing arena cell rather than naming a new one. `==` and `!=` compare `Cell`
 operands by identity; ordered comparison is a type error. Types are checked statically, including
-belief terms against their predicates; locals are inferred.
+belief terms against their predicates; locals are inferred. `Time` is milliseconds since the Unix
+epoch and `Duration` a number of milliseconds, both `Int`-sized scalars, so `Clock.now() + 5s` needs
+no conversion and the turn time of §4.2 is a `Time` as read; durations finer than a millisecond are
+not expressible.
 
 #### Nominal Generic Option (`Opt<T>`, P32)
 
@@ -1847,7 +1876,8 @@ Action        ::= 'emit' Postfix [ 'in' Postfix ] [ 'for' Postfix ]
                 | 'await' ( Term | Ident 'as' Ident ) [ '[' Expr ']' ] 'within' Postfix
                   [ 'else' Expr ]
                   -- the guard is a '[' … ']' bracketed expression, not 'where'
-                | 'drop' Postfix | 'stop' Postfix | 'terminate'
+                | 'drop' Postfix | 'stop' Postfix [ 'keeping' 'children' ]
+                | 'terminate' [ 'keeping' 'children' ]
                 | 'install' Ident [ '(' [ ArgList ] ')' ] | 'uninstall' Ident
                 | 'mount' Ident [ '(' [ ArgList ] ')' ] | 'unmount' Ident
                 | 'return' [ Expr ] | 'yield' | 'consume' | 'fail' ;
@@ -2288,7 +2318,7 @@ Nothing is in production, so changes to the Vortex core, the Vortex standard lib
 runtime are allowed where vagent strictly needs them. Each is a **proposal**: it is listed in §11.2
 with the reason it cannot be done in vagent's own code, what vagent would carry without it, and a
 status. Each proposal was approved individually before the design came to depend on it, and every
-section that relies on one cites its number. All of P1–P14 are approved. New files under
+section that relies on one cites its number. All of P1–P16 are approved. New files under
 `apps/common/xanadu/vagent/` and `apps/vagent/` (§11.1) change no existing code and are not
 proposals.
 
@@ -2364,9 +2394,10 @@ changed priority policy.
 ### 11.2 Proposed changes to existing code
 
 P1–P11 were **approved** by the owner on 2026-10-22, individually, after this register was written;
-P12–P14 were added afterwards and **approved** the same day. Proposals P26–P30 and P36–P38 were
+P12–P14 were added afterwards and **approved** the same day; P15 (2026-10-23) and P16
+(2026-10-24) were found while building the adapter and the compiler and **approved** then. Proposals P26–P30 and P36–P38 were
 approved in the Metacircular Extensions specification, and P31–P35 were approved in the Language
-Harmonization specification. The design depends on all twenty-seven proposals. For every row, the
+Harmonization specification. The design depends on all twenty-nine proposals. For every row, the
 "Without it" column records what the change buys.
 
 | No. | Change                                                                                                                                                                                                                                                                                                         | Where                                                                                                                                                                                                                                                 | Why it cannot live in `std:agent` or the adapter                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  | Without it                                                                                                                                                                                                                                                      | Used by                              |
@@ -2385,6 +2416,8 @@ Harmonization specification. The design depends on all twenty-seven proposals. F
 | P12 | Maintain the VM's Dewey path only when an oracle path or a cut callback is set                                                                                                                                                                                                                                 | `vortex_vm.cpp` (`pushChoicePoint`, `backtrack`)                                                                                                                                                                                                      | The path serves the oracle and cut-callback machinery, which vagent never sets; it is private VM state, and `setCurrentDeweyPath` can only reset it between turns, not between statements                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         | Each turn would copy O(k²) small integers for k choice points, bounded only by fuel                                                                                                                                                                             | §4.2, §4.4                           |
 | P13 | When `discard` releases the last outstanding mark, clear the trail                                                                                                                                                                                                                                             | `zigzag/arena_manifold.cpp` (`ArenaManifold::discard`)                                                                                                                                                                                                | With no mark outstanding no choice point can replay the trail, but the trail is private and no public call clears it                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                              | The trail would grow with every committed turn until checkpoint and resume reclaimed it                                                                                                                                                                         | §4.2, §4.4                           |
 | P14 | `forgetSender(prefix)`: erase every remembered id of one sender, called by the adapter on `ChildStopping`, `ChildDown` or removal from `$peers`; an amendment to P3                                                                                                                                            | `mesh_actor.{hpp,cpp}`                                                                                                                                                                                                                                | A floor arrives only on a later envelope from the same sender, so a sender that stops sending leaves its last few ids remembered for ever; only the runtime can erase them                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        | Each stopped sender would leave a handful of remembered ids for ever, so a receiver could outlive only about a thousand stopped senders                                                                                                                         | §7.3, §15                            |
+| P15 | `ActorExecution` carries the actor's spawn request (`spawnRequest`, the `ActorSpawn` the actor was created or resumed from)                                                                                                                                                                                                    | `mesh_actor.{hpp,cpp}`                                                                                                                                                                                                                                | §4.1 has the child read its name and parameters from the spawn capability, which `ActorContinuation` keeps, but the executor is handed only the pid, grant, message and cursor; the request lives in the runtime's private actor record. The adapter could keep its own table filled when it calls `spawn`, but that table is empty for a child spawned by a remote parent through `receive` and for an agent rebuilt by `resume` on another node, which are exactly the cases where parameters must survive                                                                                                                                                                                      | Parameters reach only children spawned on the same node in the same process; migration and remote spawns lose them                                                                                                                                                                                        | §4.1, §4.5                           |
+| P16 | Handle operands. (a) `#Point out, ref`, appended after `ChoiceDepth`: make the output cell an `OpHandle` whose target is the cell the input's value names. (b) On the **input** wing only, an operand slot that is an `OpHandle` resolves to its target; the output wing never follows, so a handle can be rebound by `#Point` | `vortex_vm.{hpp,cpp}` (one `case`, about 12 lines), `vortex_core.cpp` `wingOf` (about 6 lines), the opcode name tables in `vql/compiler.cpp` and `vpl/compiler.cpp`, tests                                                                            | Operand resolution is inside `wingOf` and `step`. Building iteration 2 showed that no opcode follows a ref held in a value, so running code can reach a cell minted at run time (an activation frame, an intention frame, a list element) only by writing the ref into the consuming opcode's operand slot first, which edits the program graph and costs a cycle per operand. Refs held as Int64 values are not remapped by checkpoint, but `OpHandle` cells are, so locals in such cells survive `resume` (`design/projects/vagent-review/impl-frames-analysis.md`)                                                                                                                             | Locals live in static registers shared by every activation, so a plan cannot suspend mid-body without copying each live local into its intention frame and back (about 120 cycles per wait), or every local access pokes the program graph (3 to 5 cycles each). Either way §5.8 holds only by workaround | §5.6, §5.8, §5.9, §6.6               |
 | P26 | Epistemic Ingestion & Host Substrate: `std:io:read_file`, `std:io:read_stdin`, `std:env:args`, `std:io:print`, `std:io:eprint`. Add `setArgs` to `VortexStdLib`. Enforce 64 MiB scratch cap and `ActorError::ResourceLimit`. Prohibit disk writes.                                                             | `apps/common/xanadu/vortex/vortex_stdlib.{hpp,cpp}`, `apps/vagent/main.cpp`                                                                                                                                                                           | External host filesystem and CLI arguments cannot be reached from sandbox. Ingestion must enforce fuel via `consumeWork`.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         | Host CLI must pass all source files through `--send` percept strings. CLI cannot pass arguments. Violates Nelsonian persistence invariant (V9).                                                                                                                 | §10.2, §10.3, V9                     |
 | P27 | First-Class ZigZag Primitives: `make_cell`, `text_of`, `set_text`, `set_value`, `resolve_dim`, and `promote` in `std:zigzag` returning typed `Result`. Make `boundStore_` mutable `Store*`. Fix `zzCloneToChain` 2-degree rank end append. Include `d.dims`.                                                   | `apps/common/xanadu/vortex/vortex_stdlib.{hpp,cpp}`, `zigzag::promote`                                                                                                                                                                                | VAgent programs cannot build or seal cell manifolds natively without sentinels. Missing primitives in `VortexStdLib`.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             | Manifold manipulation remains locked in C++ `lowerProgram`. Standalone self-hosted compiler cannot build AST or seal bytecode.                                                                                                                                  | §10.4, V9, V10                       |
 | P28 | Metacircular Pipeline & Swarm Coordination: `behavior StagedCompiler` for single-turn intra-file compilation; `agent CompilerCoordinator` for distributed mesh compilation exchanging immutable `MicroVersion` literals `@<id>`.                                                                               | `apps/common/xanadu/vagent/stdlib/compiler.vagent`, `apps/common/xanadu/vagent/stdlib/*.vagent`                                                                                                                                                       | Orchestrating 11 stdlib compiler passes across actors requires shared coordination pattern preserving Spool-Mesh memory isolation.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                | Compiler passes remain fragmented modules without an orchestrator; cannot compile multi-module projects.                                                                                                                                                        | §10, §12.7                           |
@@ -3823,7 +3856,7 @@ ______________________________________________________________________
 | organisation     | contexts, spaces, holons    | via JaCaMo                    | none                         | contexts, spaces, holons (single owner)                                                            |
 | protocols        | by hand                     | by hand                       | by hand                      | by hand, with typed questions; a `protocol` declaration is U-A13                                   |
 | distribution     | Janus network               | via JADE or JaCaMo            | none                         | Spool-Mesh actors                                                                                  |
-| maturity         | production compiler and IDE | mature interpreter            | mature interpreter           | source frontend built; Vortex compiler and actor executor remain unbuilt                           |
+| maturity         | production compiler and IDE | mature interpreter            | mature interpreter           | source frontend and separate actor runtime built; full conformance remains open                    |
 
 Where vagent is weaker: no executable agent runtime yet, two messages per send, single-owner spaces,
 a turn per effect, slow and remote-only child-loss detection, checkpoint bounds, a program copy per
@@ -4207,15 +4240,40 @@ failure/deadline recovery now has an explicit statement-level grammar. Bare call
 Braced branches make effect recovery explicit. Reversible wrappers and nested expression waits
 remain refused. Result typing, `cause`, and the limits of external-effect rollback are stated.
 
-**3.8 — Incorporated open-question resolutions.** U-A1–U-A14 now have explicit initial boundaries
-and deferred design prerequisites. StoreWriter is unavailable initially; delegated authorship under
-R8 remains a separate decision. Added deterministic host-side test-harness requirements, a bounded
-same-node Contract-Net library contract, reclamation root/lifetime and content-lease requirements,
-per-agent replay scope, and the correction that an adapter cannot prioritize queued wire messages.
-Preserved drop-first commitment, inline limits, fixed selection, restricted suspension, hosted
-single-owner spaces and private programs. Ordinary P4 arbitration remains required baseline design
-work. Added isolated keyword examples (§12.6), progressing to their interactions and failure/turn
-boundaries. No deferred core proposal inherits P1–P14 approval; none is claimed built.
+**3.12 — P16 approved.** The owner approved handle operands.
+
+**3.11 — Time units.** `Time` and `Duration` are both milliseconds (§8.7); the implementation had
+literals in nanoseconds and times in milliseconds.
+
+**3.10 — P16 proposed.** Building the compiler showed that running code cannot use a ref to a cell
+minted at run time without editing the program graph; P16 (handle operands) is proposed, pending
+approval, with the analysis in `design/projects/vagent-review/impl-frames-analysis.md`.
+
+**3.9 — Children of a stopping agent.** The owner ruled that whether children outlive their parent
+is chosen case by case: `stop a` and `terminate` reap by default, and `keeping children` re-parents
+the children to the launcher through a new `Orphaned` event; lease end and fatal initialisation
+reap.
+
+**3.8 — Implementation findings.** P15 (the executor sees the spawn request) is added and approved;
+a request id is 36 characters, its last field counting the turn's sends rather than outbox entries,
+because one emission into a space fans out to several messages.
+
+**Parallel frontend 3.9 — Effect recovery grammar clarified during implementation.** The wait
+contract's effect failure/deadline recovery now has an explicit statement-level grammar. Bare calls
+and direct `:=`/`let` wrappers may recover only a plan effect; an unbraced conditional retains its
+own `else`. Braced branches make effect recovery explicit. Reversible wrappers and nested expression
+waits remain refused. Result typing, `cause`, and the limits of external-effect rollback are stated.
+
+**Parallel frontend 3.8 — Incorporated open-question resolutions.** U-A1–U-A14 now have explicit
+initial boundaries and deferred design prerequisites. StoreWriter is unavailable initially;
+delegated authorship under R8 remains a separate decision. Added deterministic host-side
+test-harness requirements, a bounded same-node Contract-Net library contract, reclamation
+root/lifetime and content-lease requirements, per-agent replay scope, and the correction that an
+adapter cannot prioritize queued wire messages. Preserved drop-first commitment, inline limits,
+fixed selection, restricted suspension, hosted single-owner spaces and private programs. Ordinary P4
+arbitration remains required baseline design work. Added isolated keyword examples (§12.6),
+progressing to their interactions and failure/turn boundaries. No deferred core proposal inherits
+P1–P14 approval; none is claimed built.
 
 **3.7 — Round-9 minors.** Change-history pointers to the 3.6 approval; the P12–P14 "Without it"
 cells say what each change buys; `ChildStopping` causes form a closed set; newlines outside blocks

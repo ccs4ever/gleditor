@@ -33,6 +33,8 @@
 #include "common/xanadu/vortex/opcode_kind.hpp"
 #include "common/xanadu/vortex/opcode_table.hpp"
 #include "common/xanadu/vortex/table_undo.hpp"
+
+#include "common/xanadu/vortex/scoped_evaluation.hpp"
 #include "common/xanadu/vortex/vortex_core.hpp"
 
 namespace xanadu {
@@ -575,6 +577,7 @@ struct ChoicePoint {
   std::optional<std::uint64_t> mutationCheckpointId;
   std::uint64_t choiceId{};
   bool scoped{false};
+  std::optional<std::size_t> scopedAssignmentTail;
 };
 
 namespace detail {
@@ -597,11 +600,11 @@ inline constexpr std::size_t restoredCellTables =
 #undef VORTEX_COUNT_RESTORED
 } // namespace detail
 
-// ChoicePoint holds eleven fields of its own plus one per Restored table, so a
+// ChoicePoint holds twelve fields of its own plus one per Restored table, so a
 // table field written into ChoicePoint by hand, outside the macro, fails here.
 static_assert(detail::restoredCellTables == 15);
 static_assert(detail::aggregateFieldCount<ChoicePoint>() ==
-              11 + detail::restoredCellTables);
+              12 + detail::restoredCellTables);
 
 enum class GuardDriveState : std::uint8_t { Complete, Suspended };
 
@@ -774,11 +777,16 @@ public:
   }
 
   // -- Distributed / Intra-Node OR-Parallelism Extensions ---------------------
-  // Path tracking is opt-in through a nonempty oracle or a cut callback.
-  // OR-parallel victims must register their callback before creating choices;
-  // installing one after choices exist cannot reconstruct their branch paths.
+  // Tracking is opt-in; an oracle or cut observer also requires branch paths.
   VortexVM *setOraclePath(std::span<const std::uint16_t> path);
   VortexVM *setCurrentDeweyPath(std::span<const std::uint16_t> path);
+  VortexVM *setDeweyTracking(bool enabled) noexcept {
+    deweyTracking_ = enabled;
+    return this;
+  }
+  [[nodiscard]] bool deweyTracking() const noexcept {
+    return deweyTracking_ || !oraclePath_.empty() || bool(cutCallback_);
+  }
   [[nodiscard]] std::span<const std::uint16_t>
   currentDeweyPath() const noexcept {
     return currentDeweyPath_;
@@ -810,6 +818,25 @@ public:
   // scoped caller can leave it in place rather than replace and clear it.
   [[nodiscard]] bool hasHostOpHandler() const noexcept {
     return static_cast<bool>(hostOp_);
+  }
+  [[nodiscard]] std::expected<VortexVM *, ScopedRefusal>
+  setScopedEvaluationLimits(ScopedEvaluationLimits limits) {
+    if (!limits.valid() || !scopedFrames_.empty())
+      return std::unexpected(ScopedRefusal::ResourceLimit);
+    scopeLimits_ = limits;
+    return this;
+  }
+  /// Withdraw the host grant; ScopedEvaluate refuses until one is installed.
+  [[nodiscard]] std::expected<VortexVM *, ScopedRefusal>
+  revokeScopedEvaluationLimits() {
+    if (!scopedFrames_.empty())
+      return std::unexpected(ScopedRefusal::ResourceLimit);
+    scopeLimits_.reset();
+    return this;
+  }
+  [[nodiscard]] std::optional<ScopedEvaluationLimits>
+  scopedEvaluationLimits() const noexcept {
+    return scopeLimits_;
   }
 
   // -- Execution Lifecycle ----------------------------------------------------
@@ -1210,10 +1237,71 @@ private:
   using ResumeValueMap = std::unordered_map<std::uint64_t, ResumeValue>;
   std::uint64_t nextResumeTokenId_{1};
   std::optional<CellRef> activeCursor_;
+  struct ScopedAssignment {
+    CellRef cell;
+    std::optional<std::size_t> parent;
+    bool assigned;
+    bool required;
+  };
+  struct ScopedFrame {
+    CellRef cursor{};
+    CellRef completion{};
+    CellRef destination{};
+    CellRef frame{};
+    std::optional<CellRef> successor;
+    std::optional<CellRef> stack;
+    zigzag::Mark mark;
+    std::size_t choiceFloor{};
+    std::size_t steps{};
+    bool completionArmed{false};
+    std::vector<std::uint16_t> dewey;
+    std::vector<std::uint16_t> oracle;
+    std::size_t oracleCursor{};
+    ScopedEvaluationLimits limits;
+    std::shared_ptr<ScopedEvaluationBudget> budget;
+    ScopeDescriptor descriptor;
+    std::unordered_set<CellRef> graph;
+    std::unordered_set<CellRef> readable;
+    std::unordered_set<CellRef> writable;
+    std::map<std::string, CellRef> pins;
+    // Publication replaces this owned record graph; its old cells cannot
+    // become escaped references, even when independently caller-pinned.
+    std::unordered_set<CellRef> publicationProtected;
+    // Pre-mark caller cells reached from a pin, with every root reaching
+    // them. The scope can never relink caller cells, so a reached cell stays
+    // reachable and the record may only grow; backtracking needs no trail.
+    std::unordered_multimap<CellRef, std::string> reach;
+    std::unordered_map<CellRef, CellRef> bindingTargets;
+    std::unordered_map<CellRef, ScopeType> bindingTypes;
+    std::vector<ScopedAssignment> assignments;
+    std::unordered_map<CellRef, std::size_t> assignmentIndex;
+    std::vector<std::size_t> assignmentTrail;
+  };
+  std::vector<ScopedFrame> scopedFrames_;
+  std::optional<ScopedEvaluationLimits> scopeLimits_;
+  bool scopedCut_{false};
+  ExecutionResult enterScope(CellRef cursor, CellRef opcode);
+  ExecutionResult stepScope(CellRef cursor);
+  ExecutionResult
+  finishScope(ScopedOutcome outcome,
+              std::optional<ScopedRefusal> refusal = std::nullopt);
+  ExecutionResult refuseScopes(ScopedRefusal refusal);
+  void assignScopedValue(ScopedFrame &frame, CellRef cell, ScopeCodec &codec);
+  void restoreScopedAssignments(std::size_t tail) noexcept;
+  void requireScopedPublicationStable(CellRef target, ScopeCodec &codec) const;
+  ExecutionResult stepScopedStructure(ScopedFrame &frame, ScopeCodec &codec,
+                                      OpcodeKind kind, CellRef op,
+                                      const std::vector<CellRef> &in,
+                                      const std::vector<CellRef> &out,
+                                      CellRef cursor);
+  void verifyScope(ScopedFrame &frame, ScopeCodec &codec, CellRef entry,
+                   CellRef frameRegister, CellRef args, CellRef descriptor);
   // Internal execution phases
-  [[nodiscard]] bool evaluateCondition(CellRef clause,
-                                       const std::vector<CellValue> &oldInputs,
-                                       const std::vector<CellValue> &outputs);
+  /// The clause's verdict, or the typed refusal of a scope that cannot run
+  /// without an owning cursor.
+  [[nodiscard]] std::expected<bool, ExecutionResult>
+  evaluateCondition(CellRef clause, const std::vector<CellValue> &oldInputs,
+                    const std::vector<CellValue> &outputs);
 
   ExecutionResult executeOpcodeBody(OpcodeKind kind, CellRef opcode,
                                     const std::vector<CellValue> &inputs,
@@ -1348,6 +1436,7 @@ private:
   std::vector<std::uint16_t> currentDeweyPath_;
   std::vector<std::uint16_t> oraclePath_;
   std::size_t oracleCursor_{0};
+  bool deweyTracking_{false};
   std::uint64_t totalCycles_{0};
   /// Cycles an opcode charged beyond the step's own, and how many more the
   /// running step may charge before run()'s budget is spent. run() sets the

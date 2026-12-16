@@ -27,6 +27,30 @@ std::string deliveryContentId(const ActorMessage &message) {
   if (content.target) content.target = content.source;
   return contentId(content);
 }
+
+// Erasures aimed at the entry of the message being executed wait until the
+// executor returns, since pumpOne still writes its reply there.
+template <class ActorT, class It>
+std::size_t eraseEntries(ActorT &actor, It first, It last) {
+  std::size_t erased{};
+  while (first != last) {
+    if (actor.executingId && first->first == *actor.executingId) {
+      actor.deferredErase.push_back(first->first);
+      ++first;
+    } else {
+      first = actor.remembered.erase(first);
+      ++erased;
+    }
+  }
+  return erased;
+}
+
+template <class ActorT>
+std::size_t eraseRemembered(ActorT &actor, const std::string &from,
+                            const std::string &to) {
+  return eraseEntries(actor, actor.remembered.lower_bound(from),
+                      actor.remembered.lower_bound(to));
+}
 } // namespace
 
 struct MeshActorRuntime::Actor {
@@ -61,8 +85,18 @@ struct MeshActorRuntime::Actor {
   // around the flagged turn (vortex/checkpoint_ceremony.hpp).
   CheckpointCeremony *ceremony{nullptr};
   CheckpointFlag checkpointFlag{CheckpointFlag::Clear};
+  /// Highest floor seen per sender prefix. A forgotten id must stay refused,
+  /// or a replayed request would run again once its dedup entry is gone.
+  std::map<std::string, std::string> floors;
+  std::optional<std::string> executingId;
+  std::vector<std::string> deferredErase;
   bool stopped{false};
   bool running{false};
+  bool reapRequested{false};
+  bool downSent{false};
+  bool leaseExpired{false};
+  bool programPending{false};
+  std::chrono::system_clock::time_point pendingSince{};
 };
 
 struct MeshActorRuntime::Monitor {
@@ -117,6 +151,11 @@ MeshActorRuntime *MeshActorRuntime::setGenesisHook(GenesisHook hook) {
 }
 MeshActorRuntime *MeshActorRuntime::setSpawnResultHook(SpawnResultHook hook) {
   spawnResultHook_ = std::move(hook);
+  return this;
+}
+MeshActorRuntime *
+MeshActorRuntime::setProgramResolver(ProgramManifoldResolver resolver) {
+  programResolver_ = std::move(resolver);
   return this;
 }
 MeshActorRuntime *
@@ -262,15 +301,24 @@ std::expected<ActorPid, ActorError> MeshActorRuntime::spawnAdmitted(
   // Phase-6 (i): the pin on the spawn lineage — the folded lineage
   // manifold as the arena's base, the lineage Store as its span reader,
   // both through the two-argument WorkerContext ctor before initGenesis's
-  // first-resolution ran inside VortexCore's construction.
-  actor->context = std::make_unique<WorkerContext>(
-      lineage ? lineage->base : nullptr, lineage ? lineage->reader : nullptr);
+  // first-resolution ran inside VortexCore's construction. Without a
+  // lineage, a registered program resolver supplies the base.
+  if (lineage) {
+    actor->context =
+        std::make_unique<WorkerContext>(lineage->base, lineage->reader);
+  } else {
+    const zigzag::Manifold *baseManifold =
+        programResolver_ ? programResolver_(request.programRef) : nullptr;
+    actor->context = std::make_unique<WorkerContext>(
+        baseManifold, baseManifold ? baseManifold->store() : nullptr);
+  }
   if (options_.vmSetup) (void)options_.vmSetup(actor->context->vm);
   // The opaque handle is derived from immutable spawn identity, never from
   // an arena address. Restart epoch and monotonic sequence prevent ABA reuse.
-  actor->pid         = ActorPid{node_, content, epoch_, nextSpawn_++};
-  auto &context      = *actor->context;
-  const auto initial = context.arena.cellCount();
+  actor->pid                = ActorPid{node_, content, epoch_, nextSpawn_++};
+  auto &context             = *actor->context;
+  const auto initial        = context.arena.cellCount();
+  const auto initialScratch = context.arena.scratchBytes();
   if (grant->maxCells >= ephemeralBit - initial) {
     return std::unexpected(ActorError::ResourceLimit);
   }
@@ -278,7 +326,7 @@ std::expected<ActorPid, ActorError> MeshActorRuntime::spawnAdmitted(
       static_cast<std::uint32_t>(initial) + grant->maxCells,
       static_cast<std::size_t>(std::min<std::uint64_t>(
           grant->maxInstructions, std::numeric_limits<std::size_t>::max())),
-      grant->maxOutputBytes);
+      initialScratch + grant->maxOutputBytes);
   try {
     const auto entry = context.arena.makeCell("actor:await-message");
     actor->cursor    = context.vm.spawnCursor(entry, actor->pid.cursor);
@@ -288,6 +336,10 @@ std::expected<ActorPid, ActorError> MeshActorRuntime::spawnAdmitted(
     context.vm.pruneCursors(actor->cursor);
   } catch (const std::exception &) {
     return std::unexpected(ActorError::ResourceLimit);
+  }
+  if (isProgramPending(request.programRef)) {
+    actor->programPending = true;
+    actor->pendingSince   = wallNow;
   }
   const auto pid = actor->pid;
   if (genesisHook_) {
@@ -382,10 +434,10 @@ std::expected<ActorPid, ActorError> MeshActorRuntime::resume(
   }
   // Rehydrate from authenticated history rather than accepting a caller's
   // mutable Manifold or its receiver-local numeric root as authority.
-  ValueLimits limits;
-  limits.operations = std::min(limits.operations, grant->maxCells);
-  auto verified     = receiveValue(manifest, *sourceLease,
-                                   checkpoint.store->userPermascrollPtr(), limits);
+  ValueLimits limits = options_.valueLimits;
+  limits.operations  = std::min(limits.operations, grant->maxCells);
+  auto verified = receiveValue(manifest, *sourceLease,
+                               checkpoint.store->userPermascrollPtr(), limits);
   if (!verified) return std::unexpected(ActorError::InvalidMessage);
   try {
     auto actor          = std::make_unique<Actor>();
@@ -400,8 +452,9 @@ std::expected<ActorPid, ActorError> MeshActorRuntime::resume(
     actor->context = std::make_unique<WorkerContext>(
         actor->checkpoint->manifold.get(), actor->checkpoint->store.get());
     if (options_.vmSetup) (void)options_.vmSetup(actor->context->vm);
-    auto &context      = *actor->context;
-    const auto initial = context.arena.cellCount();
+    auto &context             = *actor->context;
+    const auto initial        = context.arena.cellCount();
+    const auto initialScratch = context.arena.scratchBytes();
     if (grant->maxCells >= ephemeralBit - initial) {
       return std::unexpected(ActorError::ResourceLimit);
     }
@@ -409,7 +462,7 @@ std::expected<ActorPid, ActorError> MeshActorRuntime::resume(
         static_cast<std::uint32_t>(initial) + grant->maxCells,
         static_cast<std::size_t>(std::min<std::uint64_t>(
             grant->maxInstructions, std::numeric_limits<std::size_t>::max())),
-        grant->maxOutputBytes);
+        initialScratch + grant->maxOutputBytes);
     actor->pid = ActorPid{node_, content, epoch_, nextSpawn_};
     if (actor->pid == continuation->pid) {
       return std::unexpected(ActorError::WrongEpoch);
@@ -443,6 +496,10 @@ std::expected<ActorPid, ActorError> MeshActorRuntime::resume(
       } catch (const std::exception &) {
         return std::unexpected(ActorError::ExecutionFailed);
       }
+    }
+    if (isProgramPending(request.programRef)) {
+      actor->programPending = true;
+      actor->pendingSince   = wallNow;
     }
     const auto pid = actor->pid;
     actors_.emplace(pidKey(pid), std::move(actor));
@@ -554,6 +611,7 @@ MeshActorRuntime::receive(const xanadu::identity::Fingerprint &identity,
                          std::expected<ActorPid, ActorError>{
                              std::unexpected(ActorError::Refused)});
     }
+    reapStopped();
     return {};
   }
   if (!message.source || !message.target || message.target->node != node_) {
@@ -600,9 +658,44 @@ MeshActorRuntime::receive(const xanadu::identity::Fingerprint &identity,
     if (!pendingReply && !monitoredExit) {
       return std::unexpected(ActorError::NotAuthorized);
     }
+    if (actor->stopped && pendingReply) {
+      // A stopping actor waits for exactly these replies before it is erased;
+      // nothing is queued for a process that will never run again.
+      deliveries_.erase(delivery);
+      reapStopped();
+      ActorMessage ack;
+      ack.type      = MessageType::ActorAck;
+      ack.requestId = message.requestId;
+      ack.source    = message.target;
+      ack.target    = message.source;
+      emit(message.source->node, ack);
+      return {};
+    }
   }
   if (wallNow >= actor->grant.expiresAt) {
     return std::unexpected(ActorError::NotAuthorized);
+  }
+  if (options_.floorOf) {
+    if (const auto floor = options_.floorOf(message)) {
+      if (floor->floorId < floor->prefix) {
+        return std::unexpected(ActorError::InvalidMessage);
+      }
+      auto known = actor->floors.find(floor->prefix);
+      if (known == actor->floors.end()) {
+        if (actor->floors.size() >= options_.maxRememberedMessages) {
+          return std::unexpected(ActorError::ResourceLimit);
+        }
+        known = actor->floors.emplace(floor->prefix, floor->floorId).first;
+      } else if (known->second < floor->floorId) {
+        known->second = floor->floorId;
+      }
+      eraseRemembered(*actor, floor->prefix, known->second);
+    }
+  }
+  for (const auto &[prefix, floorId] : actor->floors) {
+    if (message.requestId >= prefix && message.requestId < floorId) {
+      return std::unexpected(ActorError::StaleRequest);
+    }
   }
   const auto queued = enqueue(*actor, message);
   if (!queued) return queued;
@@ -610,7 +703,10 @@ MeshActorRuntime::receive(const xanadu::identity::Fingerprint &identity,
       message.type == MessageType::ActorDeliverWriteSet ||
       message.type == MessageType::ActorDown) {
     const auto delivery = deliveries_.find(message.requestId);
-    if (delivery != deliveries_.end()) delivery->second.completed = true;
+    if (delivery != deliveries_.end()) {
+      deliveries_.erase(delivery);
+      reapStopped();
+    }
   }
   ActorMessage ack;
   ack.type      = MessageType::ActorAck;
@@ -619,6 +715,33 @@ MeshActorRuntime::receive(const xanadu::identity::Fingerprint &identity,
   ack.target    = message.source;
   emit(message.source->node, ack);
   return {};
+}
+
+std::expected<std::string, ActorError>
+MeshActorRuntime::execute(Actor &actor,
+                          const std::optional<ActorMessage> &message,
+                          std::size_t wakeStreak, std::size_t msgStreak) {
+  std::expected<std::string, ActorError> result =
+      std::unexpected(ActorError::ExecutionFailed);
+  actor.running = true;
+  if (message) actor.executingId = message->requestId;
+  try {
+    result =
+        executor_(ActorExecution{actor.pid, actor.grant, &actor.spawnRequest,
+                                 message, actor.cursor, actor.stateRoot,
+                                 wakeStreak, msgStreak},
+                  *actor.context);
+  } catch (const std::exception &) {
+    result = std::unexpected(ActorError::ExecutionFailed);
+  }
+  actor.running = false;
+  actor.executingId.reset();
+  for (const auto &id : actor.deferredErase) actor.remembered.erase(id);
+  actor.deferredErase.clear();
+  if (result && result->size() > actor.grant.maxOutputBytes) {
+    result = std::unexpected(ActorError::ResourceLimit);
+  }
+  return result;
 }
 
 std::expected<bool, ActorError>
@@ -637,12 +760,14 @@ MeshActorRuntime::pumpOne(std::chrono::system_clock::time_point wallNow) {
     }
     auto &[key, actor] = *it;
     ++it; // advance before service — the callback may spawn actors
-    if (actor->stopped || (actor->mailbox.empty() && actor->wakes == 0)) {
+    if (actor->stopped || actor->programPending ||
+        (actor->mailbox.empty() && actor->wakes == 0)) {
       continue;
     }
     if (wallNow >= actor->grant.expiresAt) {
-      actor->stopped = true;
-      scanCursorKey_ = key;
+      actor->stopped      = true;
+      actor->leaseExpired = true;
+      scanCursorKey_      = key;
       return std::unexpected(ActorError::NotAuthorized);
     }
     // The streaks as this turn was picked — the replay record reads them
@@ -680,21 +805,8 @@ MeshActorRuntime::pumpOne(std::chrono::system_clock::time_point wallNow) {
       if (actor->ceremony) actor->ceremony->restoreAll();
       actor->checkpointFlag = CheckpointFlag::Clear;
     }
-    std::expected<std::string, ActorError> result =
-        std::unexpected(ActorError::ExecutionFailed);
-    actor->running = true;
-    try {
-      result = executor_(ActorExecution{actor->pid, actor->grant, message,
-                                        actor->cursor, actor->stateRoot,
-                                        pickedWakeStreak, pickedMsgStreak},
-                         *actor->context);
-    } catch (const std::exception &) {
-      result = std::unexpected(ActorError::ExecutionFailed);
-    }
-    actor->running = false;
-    if (result && result->size() > actor->grant.maxOutputBytes) {
-      result = std::unexpected(ActorError::ResourceLimit);
-    }
+    auto result =
+        execute(*actor, message, pickedWakeStreak, pickedMsgStreak);
     // Checkpoint end-of-turn windows: only a flagged turn that was
     // sole-queued when it ran counts; the hooks run inside this
     // executor-callback frame so the ceremony's synchronous publish cannot
@@ -748,7 +860,11 @@ MeshActorRuntime::pumpOne(std::chrono::system_clock::time_point wallNow) {
       // Result delivery and monitor notifications are mailbox events,
       // never requests for another result. Replying to replies creates an
       // unbounded ping-pong between otherwise bounded actors.
-      actor->remembered.at(message->requestId).response = response;
+      // A floor may have forgotten the entry while the message waited.
+      if (const auto entry = actor->remembered.find(message->requestId);
+          entry != actor->remembered.end()) {
+        entry->second.response = response;
+      }
       if (message->source) emit(message->source->node, response);
     }
     if (!result) {
@@ -758,9 +874,264 @@ MeshActorRuntime::pumpOne(std::chrono::system_clock::time_point wallNow) {
       actor->stopped        = true;
     }
     scanCursorKey_ = key;
+    reapStopped();
     return true;
   } while (it != scanFrom);
   return false;
+}
+
+std::expected<void, ActorError>
+MeshActorRuntime::wake(const ActorPid &pid,
+                       std::chrono::system_clock::time_point wallNow) {
+  auto *actor = find(pid);
+  if (!actor || actor->stopped) {
+    return std::unexpected(ActorError::UnknownProcess);
+  }
+  if (actor->programPending) {
+    return std::unexpected(ActorError::ProgramPending);
+  }
+  if (actor->running) return std::unexpected(ActorError::NotQuiescent);
+  if (!executor_) return std::unexpected(ActorError::NotAuthorized);
+  if (wallNow >= actor->grant.expiresAt) {
+    actor->stopped      = true;
+    actor->leaseExpired = true;
+    return std::unexpected(ActorError::NotAuthorized);
+  }
+  const auto result = execute(*actor, std::nullopt);
+  if (!result) actor->stopped = true;
+  reapStopped();
+  if (!result) return std::unexpected(result.error());
+  return {};
+}
+
+std::expected<void, ActorError>
+MeshActorRuntime::renew(const ActorPid &pid,
+                        const xanadu::identity::Fingerprint &identity,
+                        const ActorMessage &request,
+                        std::chrono::system_clock::time_point wallNow) {
+  auto *actor = find(pid);
+  if (!actor || (actor->stopped && !actor->leaseExpired)) {
+    return std::unexpected(ActorError::UnknownProcess);
+  }
+  if (!request.isValid() || !request.source) {
+    return std::unexpected(ActorError::InvalidMessage);
+  }
+  const auto owner = trustedNodes_.find(request.source->node);
+  if (!authorizer_ || owner == trustedNodes_.end() ||
+      owner->second != identity || actor->owner != identity) {
+    return std::unexpected(ActorError::NotAuthorized);
+  }
+  const auto grant = authorizer_(identity, request);
+  if (!grant) return std::unexpected(grant.error());
+  if (grant->programRef != actor->grant.programRef || grant->baseRef.empty() ||
+      grant->maxInstructions == 0 || grant->maxCells == 0 ||
+      grant->maxOutputBytes == 0 || grant->maxOutputBytes > 32768 ||
+      grant->maxSolutions == 0 || grant->maxMailboxBytes == 0 ||
+      wallNow >= grant->expiresAt) {
+    return std::unexpected(ActorError::NotAuthorized);
+  }
+  auto &arena               = actor->context->arena;
+  const auto initial        = arena.cellCount();
+  const auto initialScratch = arena.scratchBytes();
+  if (grant->maxCells >= ephemeralBit - initial) {
+    return std::unexpected(ActorError::ResourceLimit);
+  }
+  arena.setExecutionLimits(
+      static_cast<std::uint32_t>(initial) + grant->maxCells,
+      static_cast<std::size_t>(std::min<std::uint64_t>(
+          grant->maxInstructions, std::numeric_limits<std::size_t>::max())),
+      initialScratch + grant->maxOutputBytes);
+  actor->grant        = *grant;
+  actor->stopped      = false;
+  actor->leaseExpired = false;
+  return {};
+}
+
+std::expected<void, ActorError>
+MeshActorRuntime::upgrade(const ActorPid &pid, const ActorGrant &newGrant,
+                          std::chrono::system_clock::time_point wallNow,
+                          const StateReconciler &reconciler) {
+  auto *actor = find(pid);
+  if (!actor || (actor->stopped && !actor->leaseExpired)) {
+    return std::unexpected(ActorError::UnknownProcess);
+  }
+  if (actor->running) {
+    return std::unexpected(ActorError::NotQuiescent);
+  }
+  if (!reconciler || newGrant.programRef.empty() || newGrant.baseRef.empty() ||
+      newGrant.maxInstructions == 0 || newGrant.maxCells == 0 ||
+      newGrant.maxOutputBytes == 0 || newGrant.maxOutputBytes > 32768 ||
+      newGrant.maxSolutions == 0 || newGrant.maxMailboxBytes == 0 ||
+      wallNow >= newGrant.expiresAt) {
+    return std::unexpected(ActorError::NotAuthorized);
+  }
+  if (isProgramPending(newGrant.programRef)) {
+    return std::unexpected(ActorError::ProgramPending);
+  }
+
+  const zigzag::Manifold *newBaseManifold =
+      programResolver_ ? programResolver_(newGrant.programRef) : nullptr;
+  if (programResolver_ && !newBaseManifold) {
+    return std::unexpected(ActorError::ProgramPending);
+  }
+  auto newContext = std::make_unique<WorkerContext>(
+      newBaseManifold, newBaseManifold ? newBaseManifold->store() : nullptr);
+  if (actor->sourceLease && actor->checkpoint && actor->checkpoint->store) {
+    newContext->arena.setDefaultSpanReader(actor->checkpoint->store.get());
+  }
+  const auto initial        = newContext->arena.cellCount();
+  const auto initialScratch = newContext->arena.scratchBytes();
+  if (newGrant.maxCells >= ephemeralBit - initial) {
+    return std::unexpected(ActorError::ResourceLimit);
+  }
+  newContext->arena.setExecutionLimits(
+      static_cast<std::uint32_t>(initial) + newGrant.maxCells,
+      static_cast<std::size_t>(std::min<std::uint64_t>(
+          newGrant.maxInstructions, std::numeric_limits<std::size_t>::max())),
+      initialScratch + newGrant.maxOutputBytes);
+
+  auto newStateRoot = reconciler(actor->pid, actor->context->arena,
+                                 actor->stateRoot, *newContext);
+  if (!newStateRoot) {
+    return std::unexpected(newStateRoot.error());
+  }
+
+  const auto entry = newContext->arena.makeCell("actor:await-message");
+  actor->cursor    = newContext->vm.spawnCursor(entry, actor->pid.cursor);
+  actor->stateRoot = *newStateRoot;
+  actor->context   = std::move(newContext);
+  actor->grant     = newGrant;
+  actor->spawnRequest.programRef = newGrant.programRef;
+  actor->stopped                 = false;
+  actor->leaseExpired            = false;
+  return {};
+}
+
+std::expected<void, ActorError>
+MeshActorRuntime::upgrade(const ActorPid &pid, const ActorGrant &newGrant,
+                          std::chrono::system_clock::time_point wallNow,
+                          const PreparedStateReconciler &reconciler) {
+  auto *actor = find(pid);
+  if (!actor || (actor->stopped && !actor->leaseExpired))
+    return std::unexpected(ActorError::UnknownProcess);
+  if (actor->running || !drained(pid) ||
+      actor->context->vm.choiceDepth() != 0 ||
+      actor->context->arena.outstandingMarks() != 0)
+    return std::unexpected(ActorError::NotQuiescent);
+  if (!reconciler || newGrant.programRef.empty() || newGrant.baseRef.empty() ||
+      newGrant.maxInstructions == 0 || newGrant.maxCells == 0 ||
+      newGrant.maxOutputBytes == 0 || newGrant.maxOutputBytes > 32768 ||
+      newGrant.maxSolutions == 0 || newGrant.maxMailboxBytes == 0 ||
+      wallNow >= newGrant.expiresAt)
+    return std::unexpected(ActorError::NotAuthorized);
+  if (actor->mailboxBytes > newGrant.maxMailboxBytes)
+    return std::unexpected(ActorError::ResourceLimit);
+  if (isProgramPending(newGrant.programRef))
+    return std::unexpected(ActorError::ProgramPending);
+  const auto *base =
+      programResolver_ ? programResolver_(newGrant.programRef) : nullptr;
+  if (programResolver_ && !base)
+    return std::unexpected(ActorError::ProgramPending);
+  try {
+    // Prepare every potentially allocating value before touching the live slot.
+    auto installedGrant       = newGrant;
+    auto installedSpawn       = actor->spawnRequest;
+    installedSpawn.programRef = newGrant.programRef;
+    auto context =
+        std::make_unique<WorkerContext>(base, base ? base->store() : nullptr);
+    const auto initial        = context->arena.cellCount();
+    const auto initialScratch = context->arena.scratchBytes();
+    if (newGrant.maxCells >= ephemeralBit - initial)
+      return std::unexpected(ActorError::ResourceLimit);
+    context->arena.setExecutionLimits(
+        static_cast<std::uint32_t>(initial) + newGrant.maxCells,
+        static_cast<std::size_t>(std::min<std::uint64_t>(
+            newGrant.maxInstructions, std::numeric_limits<std::size_t>::max())),
+        initialScratch + newGrant.maxOutputBytes);
+    const auto entry  = context->arena.makeCell("actor:await-message");
+    const auto cursor = context->vm.spawnCursor(entry, actor->pid.cursor);
+    auto root         = reconciler(pid, actor->context->arena, actor->stateRoot,
+                                   *context, cursor);
+    if (!root) return std::unexpected(root.error());
+    if (!context->arena.contains(*root) ||
+        context->arena.outstandingMarks() != 0 ||
+        context->vm.choiceDepth() != 0)
+      return std::unexpected(ActorError::NotQuiescent);
+    actor->cursor       = cursor;
+    actor->stateRoot    = *root;
+    actor->context      = std::move(context);
+    actor->grant        = std::move(installedGrant);
+    actor->spawnRequest = std::move(installedSpawn);
+    actor->stopped      = false;
+    actor->leaseExpired = false;
+    return {};
+  } catch (const std::exception &) {
+    return std::unexpected(ActorError::ResourceLimit);
+  }
+}
+
+std::expected<void, ActorError> MeshActorRuntime::stop(const ActorPid &pid) {
+  auto *actor = find(pid);
+  if (!actor) return std::unexpected(ActorError::UnknownProcess);
+  actor->stopped       = true;
+  actor->reapRequested = true;
+  if (!actor->downSent) {
+    actor->downSent = true;
+    if (const auto found = monitors_.find(pidKey(pid));
+        found != monitors_.end()) {
+      found->second.state = ActorLiveness::Gone;
+      for (const auto &watcher : found->second.watchers) {
+        ActorMessage down;
+        down.type      = MessageType::ActorDown;
+        down.requestId = xanadu::sha256Hex(pidKey(pid) + pidKey(watcher));
+        down.source    = pid;
+        down.target    = watcher;
+        down.reason    = "stopped";
+        emit(watcher.node, down);
+      }
+    }
+  }
+  reapStopped();
+  return {};
+}
+
+std::expected<std::size_t, ActorError>
+MeshActorRuntime::forgetSender(const ActorPid &pid, std::string_view prefix) {
+  auto *actor = find(pid);
+  if (!actor) return std::unexpected(ActorError::UnknownProcess);
+  // Ids sharing a prefix are contiguous in the ordered map.
+  const auto first = actor->remembered.lower_bound(std::string(prefix));
+  auto last        = first;
+  while (last != actor->remembered.end() &&
+         std::string_view(last->first).starts_with(prefix)) {
+    ++last;
+  }
+  return eraseEntries(*actor, first, last);
+}
+
+bool MeshActorRuntime::drained(const ActorPid &pid) const {
+  return std::ranges::none_of(deliveries_, [&](const auto &entry) {
+    return entry.second.message.source == pid && !entry.second.completed;
+  });
+}
+
+void MeshActorRuntime::reapStopped() {
+  std::vector<ActorPid> gone;
+  for (const auto &[key, actor] : actors_) {
+    if (actor->reapRequested && !actor->running && drained(actor->pid)) {
+      gone.push_back(actor->pid);
+    }
+  }
+  for (const auto &pid : gone) {
+    actors_.erase(pidKey(pid));
+    std::erase_if(
+        spawns_, [&](const auto &entry) { return entry.second.second == pid; });
+    monitors_.erase(pidKey(pid));
+    std::erase_if(monitors_, [&](auto &entry) {
+      std::erase(entry.second.watchers, pid);
+      return entry.second.watchers.empty();
+    });
+  }
 }
 
 std::expected<void, ActorError>
@@ -799,6 +1170,28 @@ MeshActorRuntime::retry(std::string_view requestId) {
     return std::unexpected(ActorError::TransportUnavailable);
   }
   return {};
+}
+std::expected<void, ActorError>
+MeshActorRuntime::redeliver(std::string_view requestId) {
+  const auto prior = deliveries_.find(std::string(requestId));
+  if (prior == deliveries_.end())
+    return std::unexpected(ActorError::InvalidMessage);
+  if (!emit(prior->second.destination, prior->second.message)) {
+    return std::unexpected(ActorError::TransportUnavailable);
+  }
+  return {};
+}
+std::expected<void, ActorError>
+MeshActorRuntime::abandon(std::string_view requestId) {
+  const auto prior = deliveries_.find(std::string(requestId));
+  if (prior == deliveries_.end())
+    return std::unexpected(ActorError::InvalidMessage);
+  deliveries_.erase(prior);
+  reapStopped();
+  return {};
+}
+std::size_t MeshActorRuntime::deliveryCount() const noexcept {
+  return deliveries_.size();
 }
 bool MeshActorRuntime::deliveryAcknowledged(std::string_view requestId) const {
   const auto prior = deliveries_.find(std::string(requestId));
@@ -968,6 +1361,14 @@ MeshActorRuntime::localCursor(const ActorPid &pid) const {
   const auto *actor = find(pid);
   return actor ? std::optional<CellRef>(actor->cursor) : std::nullopt;
 }
+WorkerContext *MeshActorRuntime::context(const ActorPid &pid) {
+  auto *actor = find(pid);
+  return actor ? actor->context.get() : nullptr;
+}
+const WorkerContext *MeshActorRuntime::context(const ActorPid &pid) const {
+  const auto *actor = find(pid);
+  return actor ? actor->context.get() : nullptr;
+}
 std::expected<ActorCheckpointView, ActorError>
 MeshActorRuntime::checkpointView(const ActorPid &pid, CellRef stateRoot) const {
   const auto *actor = find(pid);
@@ -995,4 +1396,74 @@ MeshActorRuntime::checkpointView(const ActorPid &pid, CellRef stateRoot) const {
   return ActorCheckpointView{std::move(continuation), actor->context->arena,
                              stateRoot};
 }
+
+void MeshActorRuntime::markProgramPending(std::string_view programRef) {
+  pendingPrograms_.insert(std::string(programRef));
+}
+
+bool MeshActorRuntime::isProgramPending(std::string_view programRef) const {
+  return pendingPrograms_.contains(std::string(programRef));
+}
+
+void MeshActorRuntime::completePendingProgram(
+    std::string_view programRef, std::expected<void, ActorError> result) {
+  pendingPrograms_.erase(std::string(programRef));
+  const auto now = std::chrono::system_clock::now();
+
+  for (auto &[key, actor] : actors_) {
+    if (actor->grant.programRef != programRef) continue;
+    if (!actor->programPending) continue;
+
+    if (result.has_value()) {
+      if (actor->pendingSince.time_since_epoch().count() > 0 &&
+          now > actor->pendingSince) {
+        const auto elapsed = now - actor->pendingSince;
+        actor->grant.expiresAt += elapsed;
+      }
+      actor->programPending = false;
+    } else {
+      actor->programPending = false;
+      actor->stopped        = true;
+      const auto monIt      = monitors_.find(pidKey(actor->pid));
+      if (monIt != monitors_.end()) {
+        for (const auto &watcher : monIt->second.watchers) {
+          ActorMessage down;
+          down.type      = MessageType::ActorDown;
+          down.source    = actor->pid;
+          down.target    = watcher;
+          down.requestId = "down:" + actor->pid.node + ":" + actor->pid.cursor;
+          emit(watcher.node, down);
+        }
+        monitors_.erase(monIt);
+      }
+    }
+  }
+}
+
+std::vector<ActorPid> MeshActorRuntime::actorPids() const {
+  std::vector<ActorPid> out;
+  out.reserve(actors_.size());
+  for (const auto &[key, actor] : actors_) {
+    if (actor) {
+      out.push_back(actor->pid);
+    }
+  }
+  return out;
+}
+
+bool MeshActorRuntime::isRunning(const ActorPid &pid) const {
+  const auto *actor = find(pid);
+  return actor ? actor->running : false;
+}
+
+bool MeshActorRuntime::isStopped(const ActorPid &pid) const {
+  const auto *actor = find(pid);
+  return actor ? actor->stopped : true;
+}
+
+std::optional<ActorGrant> MeshActorRuntime::grant(const ActorPid &pid) const {
+  const auto *actor = find(pid);
+  return actor ? std::optional<ActorGrant>(actor->grant) : std::nullopt;
+}
+
 } // namespace zigzag::vortex::mesh

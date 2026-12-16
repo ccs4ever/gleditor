@@ -324,6 +324,19 @@ void VortexStdLib::bootstrap() {
 }
 
 void VortexStdLib::buildMathModule(abi::ModuleInstaller &mod) {
+  // Export executable primitives; graph callers still supply their own call
+  // ABI.
+  for (const auto &[name, kind] : std::array{
+           std::pair{"exp", OpcodeKind::Exp}, std::pair{"ln", OpcodeKind::Ln},
+           std::pair{"sqrt", OpcodeKind::Sqrt}}) {
+    const CellRef input  = core_.arena().makeScalarCell(0.0);
+    const CellRef output = core_.arena().makeScalarCell(0.0);
+    const CellRef op     = vm_.mintOpcode(kind, std::string("#MATH_") + name);
+    core_.bindInput(op, input);
+    core_.bindOutput(op, output);
+    routineBindings_[op] = {.inputParams = {input}, .outputParams = {output}};
+    exportTo(mod, name, op);
+  }
   // abs: #MATH_ABS in out (postcondition: out >= 0)
   {
     CellRef in  = core_.arena().makeCell();
@@ -995,6 +1008,56 @@ VortexStdLib::dispatchRoutine(const RoutineKind routine,
       ++iterations;
     }
     return {iterations};
+  }
+  // String scanning (P18.4): with two operands the first is the scanning
+  // cursor and the second the value; with one, the current scan's cursor.
+  // A scan that does not apply fails with no answer.
+  case RoutineKind::GoalTab:
+  case RoutineKind::GoalMove:
+  case RoutineKind::GoalMatch:
+  case RoutineKind::GoalFind:
+  case RoutineKind::GoalUpto:
+  case RoutineKind::GoalAny:
+  case RoutineKind::GoalMany:
+  case RoutineKind::GoalBal: {
+    const bool explicitCursor = args.size() >= 2 &&
+                                routine != RoutineKind::GoalBal;
+    const auto cursor =
+        explicitCursor ? refArg(0) : std::optional<CellRef>{};
+    if (explicitCursor && !cursor) return {};
+    const std::size_t at = explicitCursor ? 1 : 0;
+    const auto text = [&args](const std::size_t i) -> std::string {
+      if (i >= args.size()) return {};
+      const auto *str = std::get_if<std::string>(&args[i]);
+      return nullptr == str ? std::string{} : *str;
+    };
+    const auto integer = [&args](const std::size_t i) -> std::int64_t {
+      return i < args.size() ? requireInteger(args[i]) : 0;
+    };
+    const auto one = [](const auto &res) -> std::vector<CellValue> {
+      if (!res) return {};
+      return {CellValue{*res}};
+    };
+    const auto list =
+        [&](const std::vector<std::int64_t> &matches) -> std::vector<CellValue> {
+      std::vector<CellValue> items(matches.begin(), matches.end());
+      return answer(createList(items));
+    };
+    switch (routine) {
+    case RoutineKind::GoalTab: return one(scanTab(integer(at), cursor));
+    case RoutineKind::GoalMove: return one(scanMove(integer(at), cursor));
+    case RoutineKind::GoalMatch: return one(scanMatch(text(at), cursor));
+    case RoutineKind::GoalFind: return list(scanFind(text(at), cursor));
+    case RoutineKind::GoalUpto: return list(scanUpto(text(at), cursor));
+    case RoutineKind::GoalAny: return one(scanAny(text(at), cursor));
+    case RoutineKind::GoalMany: return one(scanMany(text(at), cursor));
+    default: {
+      const std::string open  = text(1);
+      const std::string close = text(2);
+      return list(scanBal(text(0), open.empty() ? "(" : open,
+                          close.empty() ? ")" : close));
+    }
+    }
   }
   }
   return {};
@@ -2992,6 +3055,16 @@ void VortexStdLib::buildGoalModule(abi::ModuleInstaller &mod) {
               {operand(), operand(), operand(), operand(), operand()},
               operand());
 
+  // String scanning built-ins (§3.3, P18.4)
+  hostRoutine("tab", RoutineKind::GoalTab, {operand()}, operand());
+  hostRoutine("move", RoutineKind::GoalMove, {operand()}, operand());
+  hostRoutine("match", RoutineKind::GoalMatch, {operand()}, operand());
+  hostRoutine("find", RoutineKind::GoalFind, {operand()}, operand());
+  hostRoutine("upto", RoutineKind::GoalUpto, {operand()}, operand());
+  hostRoutine("any", RoutineKind::GoalAny, {operand()}, operand());
+  hostRoutine("many", RoutineKind::GoalMany, {operand()}, operand());
+  hostRoutine("bal", RoutineKind::GoalBal, {operand(), operand(), operand()}, operand());
+
   GLEDITOR_LOG_DEBUG("vortex.stdlib",
                      "std:goal woven: generators, limit, cmp, scan plumbing");
 }
@@ -3176,6 +3249,280 @@ bool VortexStdLib::scanSetPos(const std::int64_t pos) {
         return core_.writeValue(cursor, 0, std::nullopt, pos);
       })
       .has_value();
+}
+
+// Cursor-parameterized scanning primitives: the same &subject/&pos
+// environment as the goal routines, addressed by an explicit cursor.
+
+std::optional<std::int64_t>
+VortexStdLib::scanPos(std::optional<std::int64_t> target,
+                      std::optional<CellRef> cursor) {
+  const CellRef cur =
+      cursor.has_value() ? *cursor : scanCursor().value_or(noCell);
+  if (cur == noCell || !core_.arena().contains(cur)) {
+    return std::nullopt;
+  }
+  const auto maybePos = core_.arena().asInt64(cur);
+  if (!maybePos.has_value()) {
+    return std::nullopt;
+  }
+  const std::int64_t currentPos = *maybePos;
+  if (!target.has_value()) {
+    return currentPos;
+  }
+  const auto maybeSubj = zigzag::hop(core_.arena(), core_.dims().grab)(cur);
+  if (!maybeSubj.has_value() || !core_.arena().contains(*maybeSubj)) {
+    return std::nullopt;
+  }
+  const std::string subjStr = core_.arena().textOf(*maybeSubj);
+  const std::int64_t len    = static_cast<std::int64_t>(subjStr.size());
+  const std::int64_t norm   = *target <= 0 ? (len + 1 + *target) : *target;
+  if (norm < 1 || norm > len + 1) {
+    return std::nullopt;
+  }
+  if (currentPos == norm) {
+    return norm;
+  }
+  return std::nullopt;
+}
+
+std::optional<std::string>
+VortexStdLib::scanTab(const std::int64_t targetPos,
+                      std::optional<CellRef> cursor) {
+  const CellRef cur =
+      cursor.has_value() ? *cursor : scanCursor().value_or(noCell);
+  if (cur == noCell || !core_.arena().contains(cur)) {
+    return std::nullopt;
+  }
+  const auto maybeSubj = zigzag::hop(core_.arena(), core_.dims().grab)(cur);
+  if (!maybeSubj.has_value() || !core_.arena().contains(*maybeSubj)) {
+    return std::nullopt;
+  }
+  const auto maybePos = core_.arena().asInt64(cur);
+  if (!maybePos.has_value()) {
+    return std::nullopt;
+  }
+  const std::int64_t currentPos = *maybePos;
+  const std::string subjStr     = core_.arena().textOf(*maybeSubj);
+  const std::int64_t len        = static_cast<std::int64_t>(subjStr.size());
+  const std::int64_t norm = targetPos <= 0 ? (len + 1 + targetPos) : targetPos;
+  if (norm < 1 || norm > len + 1) {
+    return std::nullopt;
+  }
+  const std::int64_t lo     = std::min(currentPos, norm);
+  const std::int64_t hi     = std::max(currentPos, norm);
+  const std::int64_t count  = hi - lo;
+  const std::int64_t offset = lo - 1;
+  std::string traversed = count > 0 && offset >= 0 && offset < len
+                              ? subjStr.substr(static_cast<std::size_t>(offset),
+                                               static_cast<std::size_t>(count))
+                              : "";
+  (void)core_.writeValue(cur, 0, std::nullopt, norm);
+  return traversed;
+}
+
+std::optional<std::string>
+VortexStdLib::scanMove(const std::int64_t offset,
+                       std::optional<CellRef> cursor) {
+  const CellRef cur =
+      cursor.has_value() ? *cursor : scanCursor().value_or(noCell);
+  if (cur == noCell || !core_.arena().contains(cur)) {
+    return std::nullopt;
+  }
+  const auto maybePos = core_.arena().asInt64(cur);
+  if (!maybePos.has_value()) {
+    return std::nullopt;
+  }
+  return scanTab(*maybePos + offset, cursor);
+}
+
+std::optional<std::int64_t>
+VortexStdLib::scanMatch(const std::string_view prefix,
+                        std::optional<CellRef> cursor) {
+  const CellRef cur =
+      cursor.has_value() ? *cursor : scanCursor().value_or(noCell);
+  if (cur == noCell || !core_.arena().contains(cur)) {
+    return std::nullopt;
+  }
+  const auto maybeSubj = zigzag::hop(core_.arena(), core_.dims().grab)(cur);
+  if (!maybeSubj.has_value() || !core_.arena().contains(*maybeSubj)) {
+    return std::nullopt;
+  }
+  const auto maybePos = core_.arena().asInt64(cur);
+  if (!maybePos.has_value()) {
+    return std::nullopt;
+  }
+  const std::int64_t currentPos = *maybePos;
+  const std::string subjStr     = core_.arena().textOf(*maybeSubj);
+  const std::int64_t pos0       = currentPos - 1;
+  if (pos0 < 0 ||
+      static_cast<std::size_t>(pos0) + prefix.size() > subjStr.size()) {
+    return std::nullopt;
+  }
+  if (std::string_view(subjStr).substr(static_cast<std::size_t>(pos0),
+                                       prefix.size()) == prefix) {
+    return currentPos + static_cast<std::int64_t>(prefix.size());
+  }
+  return std::nullopt;
+}
+
+std::vector<std::int64_t>
+VortexStdLib::scanFind(const std::string_view needle,
+                       std::optional<CellRef> cursor) {
+  std::vector<std::int64_t> matches;
+  const CellRef cur =
+      cursor.has_value() ? *cursor : scanCursor().value_or(noCell);
+  if (cur == noCell || !core_.arena().contains(cur)) {
+    return matches;
+  }
+  const auto maybeSubj = zigzag::hop(core_.arena(), core_.dims().grab)(cur);
+  if (!maybeSubj.has_value() || !core_.arena().contains(*maybeSubj)) {
+    return matches;
+  }
+  const auto maybePos = core_.arena().asInt64(cur);
+  if (!maybePos.has_value()) {
+    return matches;
+  }
+  const std::string subjStr = core_.arena().textOf(*maybeSubj);
+  const std::int64_t pos0   = std::max<std::int64_t>(0, *maybePos - 1);
+  if (needle.empty()) {
+    matches.push_back(*maybePos);
+    return matches;
+  }
+  std::size_t idx = static_cast<std::size_t>(pos0);
+  while ((idx = subjStr.find(needle, idx)) != std::string::npos) {
+    matches.push_back(static_cast<std::int64_t>(idx + 1));
+    ++idx;
+  }
+  return matches;
+}
+
+std::vector<std::int64_t>
+VortexStdLib::scanUpto(const std::string_view cset,
+                       std::optional<CellRef> cursor) {
+  std::vector<std::int64_t> matches;
+  const CellRef cur =
+      cursor.has_value() ? *cursor : scanCursor().value_or(noCell);
+  if (cur == noCell || !core_.arena().contains(cur)) {
+    return matches;
+  }
+  const auto maybeSubj = zigzag::hop(core_.arena(), core_.dims().grab)(cur);
+  if (!maybeSubj.has_value() || !core_.arena().contains(*maybeSubj)) {
+    return matches;
+  }
+  const auto maybePos = core_.arena().asInt64(cur);
+  if (!maybePos.has_value()) {
+    return matches;
+  }
+  const std::string subjStr = core_.arena().textOf(*maybeSubj);
+  const std::int64_t pos0   = std::max<std::int64_t>(0, *maybePos - 1);
+  for (std::size_t i = static_cast<std::size_t>(pos0); i < subjStr.size();
+       ++i) {
+    if (cset.find(subjStr[i]) != std::string_view::npos) {
+      matches.push_back(static_cast<std::int64_t>(i + 1));
+    }
+  }
+  return matches;
+}
+
+std::optional<std::int64_t>
+VortexStdLib::scanAny(const std::string_view cset,
+                      std::optional<CellRef> cursor) {
+  const CellRef cur =
+      cursor.has_value() ? *cursor : scanCursor().value_or(noCell);
+  if (cur == noCell || !core_.arena().contains(cur)) {
+    return std::nullopt;
+  }
+  const auto maybeSubj = zigzag::hop(core_.arena(), core_.dims().grab)(cur);
+  if (!maybeSubj.has_value() || !core_.arena().contains(*maybeSubj)) {
+    return std::nullopt;
+  }
+  const auto maybePos = core_.arena().asInt64(cur);
+  if (!maybePos.has_value()) {
+    return std::nullopt;
+  }
+  const std::int64_t pos0   = *maybePos - 1;
+  const std::string subjStr = core_.arena().textOf(*maybeSubj);
+  if (pos0 < 0 || static_cast<std::size_t>(pos0) >= subjStr.size()) {
+    return std::nullopt;
+  }
+  if (cset.find(subjStr[static_cast<std::size_t>(pos0)]) !=
+      std::string_view::npos) {
+    return *maybePos + 1;
+  }
+  return std::nullopt;
+}
+
+std::optional<std::int64_t>
+VortexStdLib::scanMany(const std::string_view cset,
+                       std::optional<CellRef> cursor) {
+  const CellRef cur =
+      cursor.has_value() ? *cursor : scanCursor().value_or(noCell);
+  if (cur == noCell || !core_.arena().contains(cur)) {
+    return std::nullopt;
+  }
+  const auto maybeSubj = zigzag::hop(core_.arena(), core_.dims().grab)(cur);
+  if (!maybeSubj.has_value() || !core_.arena().contains(*maybeSubj)) {
+    return std::nullopt;
+  }
+  const auto maybePos = core_.arena().asInt64(cur);
+  if (!maybePos.has_value()) {
+    return std::nullopt;
+  }
+  const std::int64_t pos0   = *maybePos - 1;
+  const std::string subjStr = core_.arena().textOf(*maybeSubj);
+  if (pos0 < 0 || static_cast<std::size_t>(pos0) >= subjStr.size()) {
+    return std::nullopt;
+  }
+  if (cset.find(subjStr[static_cast<std::size_t>(pos0)]) ==
+      std::string_view::npos) {
+    return std::nullopt;
+  }
+  std::size_t p = static_cast<std::size_t>(pos0) + 1;
+  while (p < subjStr.size() &&
+         cset.find(subjStr[p]) != std::string_view::npos) {
+    ++p;
+  }
+  return static_cast<std::int64_t>(p + 1);
+}
+
+std::vector<std::int64_t> VortexStdLib::scanBal(const std::string_view cset,
+                                                const std::string_view open,
+                                                const std::string_view close,
+                                                std::optional<CellRef> cursor) {
+  std::vector<std::int64_t> matches;
+  const CellRef cur =
+      cursor.has_value() ? *cursor : scanCursor().value_or(noCell);
+  if (cur == noCell || !core_.arena().contains(cur)) {
+    return matches;
+  }
+  const auto maybeSubj = zigzag::hop(core_.arena(), core_.dims().grab)(cur);
+  if (!maybeSubj.has_value() || !core_.arena().contains(*maybeSubj)) {
+    return matches;
+  }
+  const auto maybePos = core_.arena().asInt64(cur);
+  if (!maybePos.has_value()) {
+    return matches;
+  }
+  const std::string subjStr = core_.arena().textOf(*maybeSubj);
+  const std::int64_t pos0   = std::max<std::int64_t>(0, *maybePos - 1);
+  std::int64_t depth        = 0;
+  for (std::size_t i = static_cast<std::size_t>(pos0); i < subjStr.size();
+       ++i) {
+    const char ch = subjStr[i];
+    if (depth == 0 && cset.find(ch) != std::string_view::npos) {
+      matches.push_back(static_cast<std::int64_t>(i + 1));
+    }
+    if (open.find(ch) != std::string_view::npos) {
+      ++depth;
+    } else if (close.find(ch) != std::string_view::npos) {
+      if (depth <= 0) {
+        break;
+      }
+      --depth;
+    }
+  }
+  return matches;
 }
 
 std::optional<std::string> VortexStdLib::goalSubjectText() {
@@ -4307,9 +4654,9 @@ bool VortexStdLib::bridgeCellToDoc(xanadu::Store &store, CellRef cell,
     return false;
   }
   std::string text = core_.arena().textOf(cell);
-  auto parent      = store.allVersions().empty() ? xanadu::MicroversionId{}
-                                                 : store.primaryCurrentVersion();
-  auto newVer      = store.insert(parent, docOffset, text);
+  auto parent = store.allVersions().empty() ? xanadu::MicroversionId{}
+                                            : store.primaryCurrentVersion();
+  auto newVer = store.insert(parent, docOffset, text);
   store.repointCurrentVersion(newVer);
   return true;
 }
@@ -4317,8 +4664,8 @@ bool VortexStdLib::bridgeCellToDoc(xanadu::Store &store, CellRef cell,
 CellRef VortexStdLib::bridgeDocToCell(xanadu::Store &store,
                                       std::uint32_t docOffset,
                                       std::uint32_t length) {
-  auto ver            = store.allVersions().empty() ? xanadu::MicroversionId{}
-                                                    : store.primaryCurrentVersion();
+  auto ver = store.allVersions().empty() ? xanadu::MicroversionId{}
+                                         : store.primaryCurrentVersion();
   std::string docText = store.textOf(ver);
   if (docOffset >= docText.size()) {
     return core_.arena().makeCell("");

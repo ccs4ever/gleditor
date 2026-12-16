@@ -180,6 +180,63 @@ TEST(SystemDocsTest, LensVerbsHaveDefaultKeymapBindings) {
   EXPECT_EQ(got, want);
 }
 
+TEST(SystemDocsTest, VagentSettingsSeedWithDesignDefaults) {
+  using xanadu::settings::kVagentCompactEvery;
+  const auto specs = xanadu::defaultSettingSpecs(SystemDocKind::Settings);
+  const auto find  = [&](const std::string_view name) {
+    return std::ranges::find_if(
+        specs, [&](const auto &spec) { return spec.name == name; });
+  };
+  const std::vector<std::pair<std::string_view, xanadu::CellValue>> expected{
+      {"vagent.max_actors", std::int64_t{128}},
+      {"vagent.max_mailbox", std::int64_t{128}},
+      {"vagent.max_deliveries", std::int64_t{4096}},
+      {"vagent.value_operations", std::int64_t{65536}},
+      {"vagent.belief_event_depth", std::int64_t{16}},
+      {"vagent.condition_fuel", std::int64_t{1000}},
+      {"vagent.maintain_backoff", 30.0},
+      {"vagent.send_retries", std::int64_t{5}},
+      {"vagent.send_retry_interval", 1.0},
+      {"vagent.renew_fraction", 0.8},
+      {"vagent.ready_per_message", std::int64_t{4}},
+      {kVagentCompactEvery, std::int64_t{64}},
+      {"vagent.max_sources", std::int64_t{128}},
+      {"vagent.max_candidates", std::int64_t{1024}},
+      {"vagent.epistemic_scope_depth", std::int64_t{32}},
+      {"vagent.epistemic_nested_scopes", std::int64_t{8}},
+      {"vagent.epistemic_history", std::int64_t{4}},
+      {"vagent.epistemic_dedup", std::int64_t{16}},
+      {"vagent.epistemic_keys_per_source", std::int64_t{4}},
+      {"vagent.epistemic_ingress_queue", std::int64_t{64}},
+      {"vagent.epistemic_ingress_queue_per_source", std::int64_t{8}},
+      {"vagent.epistemic_outcome_log", std::int64_t{64}},
+      {"vagent.epistemic_cells", std::int64_t{24576}},
+      {"vagent.epistemic_ingest_per_wake", std::int64_t{4}},
+      {"vagent.epistemic_arena_slots", std::int64_t{1} << 30},
+      {"vagent.epistemic_health_half_life", std::int64_t{32}},
+      {"vagent.epistemic_suspect_fraction", 0.25},
+      {"vagent.epistemic_suspect_min_events", std::int64_t{8}},
+      {"vagent.epistemic_health_replay_ring", std::int64_t{8}},
+      {"vagent.epistemic_health_sequence_gap", std::int64_t{1024}},
+      {"vagent.epistemic_health_pending", std::int64_t{16}},
+      {"vagent.epistemic_health_pending_per_grant", std::int64_t{2}},
+      {"vagent.epistemic_control_per_wake", std::int64_t{32}},
+      {"vagent.epistemic_health_reasons", std::int64_t{3}},
+      {"vagent.epistemic_health_actions", std::int64_t{4}},
+      {"vagent.admission_pause_ms", std::int64_t{30000}},
+  };
+  for (const auto &[name, value] : expected) {
+    const auto it = find(name);
+    ASSERT_NE(it, specs.end()) << name;
+    ASSERT_EQ(it->schemas.size(), 1U) << name;
+    ASSERT_EQ(it->schemas.front().defaultValues.size(), 1U) << name;
+    EXPECT_EQ(it->schemas.front().defaultValues.front(), value) << name;
+  }
+  EXPECT_NE(xanadu::defaultSystemDocSchema(SystemDocKind::Settings)
+                .find("vagent.renew_fraction"),
+            std::string::npos);
+}
+
 TEST(SystemDocsTest, KeymapScopesFollowTheActionFamily) {
   EXPECT_EQ(xanadu::keymapScope("std:nav/step_x_pos"), "zigzag");
   EXPECT_EQ(xanadu::keymapScope("std:zigzag/insert_cell_x_pos"), "zigzag");

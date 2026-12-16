@@ -433,6 +433,17 @@ enum class OpcodeKind : std::uint8_t {
   ScanFind,
   ScanPos,
   ScanSubject,
+
+  // P19 (epistemic arbitration). `#Point out, ref`: out becomes a handle to
+  // the cell `ref` names. Exp, Ln and Sqrt are the Float math the epistemic
+  // policy needs. ScopedEvaluate runs a bounded, cursor-owned sub-evaluation
+  // (vortex_scoped_evaluation.cpp). Appended to preserve persisted
+  // opcode-kind integers.
+  Point,
+  Exp,
+  Ln,
+  Sqrt,
+  ScopedEvaluate,
 };
 
 } // namespace zigzag::vortex

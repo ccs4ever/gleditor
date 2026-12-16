@@ -49,6 +49,13 @@ std::vector<CellValue> VortexStdLib::call(CellRef fnOp,
     noteRanInPlace();
     return dispatchRoutine(*routine, args);
   }
+  // The unary math primitives take exactly one operand.
+  if (const auto kind = vm_.getOpcodeKind(fnOp);
+      (kind == OpcodeKind::Exp || kind == OpcodeKind::Ln ||
+       kind == OpcodeKind::Sqrt) &&
+      args.size() != 1) {
+    return {};
+  }
 
   const auto cellArg = [this](const std::vector<CellValue> &values,
                               const std::size_t i) -> CellRef {

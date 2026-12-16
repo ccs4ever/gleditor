@@ -6,6 +6,7 @@
 #include <ranges>
 #include <stdexcept>
 #include <string>
+#include <unordered_set>
 #include <utility>
 
 #include <gleditor/logging.hpp>
@@ -522,6 +523,22 @@ std::vector<CellRef> VortexCore::wingOf(const CellRef opcode,
   };
   return wingSlots(opcode, side) | std::views::transform(operand) |
          std::ranges::to<std::vector>();
+}
+
+std::expected<std::vector<CellRef>, ScopedRefusal>
+VortexCore::rawWingSlotsOf(CellRef opcode, DimVector side,
+                           std::size_t maxSlots) const {
+  std::vector<CellRef> slots;
+  std::unordered_set<CellRef> seen;
+  auto slot = arena_.linked(opcode, dims().grab, side);
+  while (slot) {
+    arena_.consumeWork();
+    if (slots.size() >= maxSlots || !seen.insert(*slot).second)
+      return std::unexpected(ScopedRefusal::InvalidOperands);
+    slots.push_back(*slot);
+    slot = arena_.linked(*slot, dims().step, DimVector::POS);
+  }
+  return slots;
 }
 
 std::vector<CellRef> VortexCore::inputsOf(CellRef opcode) const {

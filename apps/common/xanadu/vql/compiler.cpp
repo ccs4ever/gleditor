@@ -904,7 +904,7 @@ std::optional<CellRef> VQLCompiler::compileBooleanExpr(const BooleanExpr &expr,
             [this, ctxCell](const auto &t) -> std::optional<CellRef> {
               using T = std::decay_t<decltype(t)>;
               if constexpr (std::is_same_v<T,
-                                                 std::shared_ptr<PathExpression>>) {
+                                           std::shared_ptr<PathExpression>>) {
                 if (t) {
                   const auto cells =
                       compileArgument(ValueExpr{.kind = t}, ctxCell);
@@ -915,7 +915,7 @@ std::optional<CellRef> VQLCompiler::compileBooleanExpr(const BooleanExpr &expr,
               } else if constexpr (std::is_same_v<T, bool>) {
                 return ctxCell;
               } else if constexpr (std::is_same_v<T,
-                                                        std::shared_ptr<ValueExpr>>) {
+                                                  std::shared_ptr<ValueExpr>>) {
                 if (t) {
                   if (const auto *shape =
                           std::get_if<std::shared_ptr<ShapeLiteral>>(&t->kind);
@@ -938,7 +938,7 @@ std::optional<CellRef> VQLCompiler::compileBooleanExpr(const BooleanExpr &expr,
                 return t ? std::optional{compileShapePredicate(*t, ctxCell)}
                                : std::optional{emitConstant(false)};
               } else if constexpr (std::is_same_v<T, std::shared_ptr<
-                                                               FunctionInvocation>>) {
+                                                         FunctionInvocation>>) {
                 if (t) {
                   const ValueExpr call{.kind = t};
                   if (const auto named =

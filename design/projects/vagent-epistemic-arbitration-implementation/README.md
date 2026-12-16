@@ -1,0 +1,73 @@
+# P19 iterative implementation
+
+Authority: approved [P19 v1.5](../../vagent-dynamic-source-weighting-and-epistemic-arbitration.md),
+reviewed in [Rounds 8–9](../vagent-epistemic-arbitration-review/r9-disposition.md). Starting code
+baseline: `80ebaef1` on `design/vagent-epistemic-arbitration`. The owner authorized implementation
+in iterations and requires full ML expert review for everything related to machine learning.
+Existing approval is preserved; completion requires running code and acceptance evidence, not the
+prior design verdicts.
+
+## Review gate
+
+The ML expert independently reviews the relevant design before its implementation, then the full
+source changes, tests, mathematical assumptions and lifecycle behavior before acceptance. This gate
+covers Beta calibration, priors/decay, pooling/ranking, physical gates/fusion, feature schemas,
+observation/label epoch migration, learning/correction replay and native model completions, as well
+as online SGD. No ML-related iteration is accepted or enabled while a BLOCKING or MAJOR finding is
+open. A failed gate is fixed and reviewed again; passing tests alone does not close it. Review
+records identify the exact iteration input and evidence. The expert does not implement what they
+review. Reviews run per milestone, not per slice, under [decisions.md section 0.1](decisions.md).
+Reports stay in this project or the existing review record.
+
+## Iterations and evidence
+
+| Iteration | Scope                                                                                                               | State             | Evidence                                                                               |
+| --------- | ------------------------------------------------------------------------------------------------------------------- | ----------------- | -------------------------------------------------------------------------------------- |
+| I1        | Generic Exp/Ln/Sqrt VM contract; trust/epistemic ABI dimensions and setting defaults                                | Accepted          | [I1 validation](i1-validation.md), [ML gate](ml-gate-i1.md)                            |
+| I2        | Typed scoped graph ABI, choice isolation, result transfer/refusal; full upgrade prerequisite and shared translation | I2A, I2U accepted | Nested scope exits, graph validation, rollback, upgrade/resume tests                   |
+| I3        | Checked ingress, per-source observation history, health/clock lifecycle and application verification journals       | I3-1 accepted     | [I3 validation](i3-validation.md): ingress, incarnations, resume, fuzzing, simulation  |
+| I4        | Actor AST/checker/lowering plus analytic scoring, ranked queries, clustering and scalar fusion as Vortex graphs     | Pending ML review | Pure queries, numeric vectors, ties/dependence/alignment/refusal, actual run journeys  |
+| I5        | Online SGD, active labels/corrections, deterministic replay and drift policy as Vortex graphs                       | Pending ML review | Independent model/replay vectors, stale labels, epochs, bounded replay and expert gate |
+| I6        | Opt-in async native model binding and keyed feature completion                                                      | Pending ML review | Cancellation, stale completion, schemas, latency/memory bounds and expert gate         |
+| Final     | Whole-system acceptance and documented user journeys                                                                | Pending           | Appropriate full headless suites, source/format checks, all ML gates closed            |
+
+The source frontend under `vagent/` remains separate from the actor frontend under
+`vagent/runtime/`; P19 targets the latter. P17's generic host upgrade callback is not a complete
+vagent migration implementation. State remains inspectable owned graph structure in the actor's
+private overlay. Numeric/learning algorithms remain Vortex graphs; C++ owns only justified VM,
+clock, transport, authorization and native-effect boundaries. No on-disk layout change is planned.
+
+Tests run headless with isolated XDG state. The lead centralizes builds using `make -j$(nproc)`;
+independent agents own disjoint source files. Existing unrelated untracked review artifacts are
+preserved. Only accepted iteration files are staged/committed, with material limitations recorded.
+
+## Active I2 slices
+
+- I2A is the generic scalar/control scope foundation: explicit host admission, typed graph
+  descriptor, same-cursor continuation, owned value transfer and resource/refusal semantics. It is
+  accepted ([validation](i2a-validation.md)) as that foundation only; it does not complete P19.8 or
+  enable epistemic queries.
+- I2B lands in slices ([validation](i2b-validation.md)). I2B-1 derives each turn's scope grant from
+  the actor grant and settings, closing M4. I2B-2 adds typed structural reads and pinned selection
+  export; four sonnet persona reviewers pass it and the owner approved the scope-only opcode
+  meanings. Composite export, compiler emission and query lowering arrive with I4.
+- I2U, supported-agent live upgrade, is accepted ([validation](i2u-validation.md)). Running the
+  draft found and fixed two engine defects (dimension identity in the owned-graph copier, member
+  plans missing from the upgrade schema) and a `dropped_field` compiler defect. It refuses populated
+  P19 roots until the typed epistemic translator exists.
+- I3-1, checked ingress and per-source observation history, has an accepted [design](i3-design.md)
+  after five review rounds by four sonnet personas ([reports](i3-review/)). It lands as slices 1a
+  (policy syntax and checker), 1b with 1c (ingestion and incarnations) and 1d (checkpoint and
+  resume), all accepted (see [validation](i3-validation.md)) after three implementation review
+  rounds; the open questions for I3-2 and I4 are in [i3-open-questions.md](i3-open-questions.md).
+- The existing actor compiler has declarations for goal/plan lowering but does not implement the
+  complete source-to-intention pipeline. Active-intention upgrade must explicitly refuse where
+  compatibility/remapping cannot be proved. This prerequisite remains open; no full P17/P19
+  completion is claimed from the generic host callback or adapter-level intention fixtures.
+
+The P19.8 implementation needs narrow read-only arena access to content namespace and remaining
+execution budgets. Existing public APIs do not expose quote-space ownership for mixed/storeless
+content or the active native-copy allowance. The added accessors expose existing state without new
+side tables, layout changes or model evaluation; they let the scope preserve span identity and clamp
+native carriers to actor grants. This is implementation support within the approved scoped
+result/lifetime proposal, not a separate learned-state mechanism.

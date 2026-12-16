@@ -432,6 +432,7 @@ struct Promoted {
   xanadu::MicroversionId version;
   std::vector<CellRef> cells;
   std::vector<CellRef> arena;
+  std::unordered_map<CellRef, CellRef> mapping{};
 };
 
 /// Why promote() wrote nothing. Every refusal is decided before the first
@@ -538,6 +539,14 @@ public:
   ArenaManifold *
   setDefaultSpanReader(const xanadu::SpanReader *reader) noexcept {
     defaultReader_ = reader;
+    if (base_ != nullptr && reader != nullptr) {
+      for (const auto dim : base_->dimensions()) {
+        std::string name = base_->textOf(dim, *reader);
+        if (!name.empty() && !arenaDims_.contains(name)) {
+          arenaDims_.emplace(std::move(name), dim);
+        }
+      }
+    }
     return this;
   }
   [[nodiscard]] const Manifold *base() const noexcept { return base_; }
@@ -664,6 +673,11 @@ public:
   CellRef makeQuote(std::uint32_t space,
                     std::span<const xanadu::PrimediaSpan> content);
 
+  /// Explicit content namespace for proxies, occurrences and quotations.
+  /// Native arena/base content has no namespace override.
+  [[nodiscard]] std::optional<std::uint32_t>
+  contentSpaceOf(CellRef ref) const noexcept;
+
   /// Spans in a store's own scroll namespace, and the store.
   struct QuotedContent {
     const xanadu::Store *store{nullptr};
@@ -753,6 +767,20 @@ public:
   void
   restoreWorkRemaining(const std::optional<std::size_t> work) const noexcept {
     workRemaining_ = work;
+  }
+  [[nodiscard]] std::optional<std::size_t>
+  remainingExecutionWork() const noexcept {
+    return workRemaining_;
+  }
+  [[nodiscard]] std::optional<std::size_t>
+  remainingScratchBytes() const noexcept {
+    if (!scratchLimit_) return std::nullopt;
+    return scratch_.size() < *scratchLimit_ ? *scratchLimit_ - scratch_.size()
+                                            : 0;
+  }
+  [[nodiscard]] std::size_t remainingCellAllowance() const noexcept {
+    return slots_.size() < allocationLimit_ ? allocationLimit_ - slots_.size()
+                                            : 0;
   }
   void consumeWork() const {
     if (workRemaining_) {
@@ -1495,6 +1523,18 @@ private:
 };
 
 /**
+ * @brief Whether @p text, inferred as user text, is @p cell's typed value.
+ *
+ * True when inferTextValue() gives @p cell's own kind and canonical bits. The
+ * copy-to-store roads (promote(), promoteOverlay(), VQL export) ask this to
+ * decide between keeping a typed cell's spelling and rendering its bits: R6
+ * keeps the spelling, and a cell whose bits were restated without its text no
+ * longer reads as what it holds. False for a cell with no scalar kind.
+ */
+[[nodiscard]] bool textReadsAsValue(const ArenaManifold &arena, CellRef cell,
+                                    std::string_view text);
+
+/**
  * @brief Write an arena's answer into a document, as operations.
  *
  * The one road from the ephemeral side to the persistent one, and it works by
@@ -1508,7 +1548,11 @@ private:
  *    spooled into the author's permascroll and the span is rewritten to name
  *    it. This is where vlog §5.5's deferral is paid off.
  * 2. **A deferred scalar rendering is written.** An arena scalar carries bits
- *    only; Store::makeScalarCell() restores R6's other half.
+ *    only; Store::makeScalarCell() restores R6's other half. A typed cell
+ *    that has text of its own keeps it instead -- its store span, address and
+ *    all, or its scratch bytes -- whenever textReadsAsValue() holds, so a
+ *    user's "1e3" or "007" survives any number of promotions. Text that no
+ *    longer reads as the bits is rendered like a computed scalar.
  * 3. **The links are minted**, after every cell exists, because a link needs
  *    both of its ends.
  *
@@ -1533,6 +1577,19 @@ private:
 promote(xanadu::Store &store, const xanadu::MicroversionId &parent,
         const ArenaManifold &from, CellRef root, PromotionBudget budget = {},
         std::span<const CellRef> extraRoots = {});
+
+/**
+ * @brief Write only the overlay cells reachable from @p root into @p
+ * targetStore, seeding canonical dimensions in segment 0 so all intra-state
+ * links validate locally.
+ */
+[[nodiscard]] std::optional<Promoted> promoteOverlay(
+    const ArenaManifold &arena, CellRef root, xanadu::Store *targetStore,
+    const xanadu::MicroversionId &parent = {}, PromotionBudget budget = {});
+
+[[nodiscard]] std::optional<Promoted> promoteOverlay(
+    const ArenaManifold &arena, CellRef root, xanadu::Store &targetStore,
+    const xanadu::MicroversionId &parent = {}, PromotionBudget budget = {});
 
 [[nodiscard]] std::string
 encodeArenaPrefix(const ArenaManifold::PrefixSnapshot &snapshot);

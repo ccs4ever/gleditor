@@ -114,6 +114,11 @@ real mailbox deliveries — while remote spawn requests and multi-node transport
 stay undispatched integration work. The REPL and network execution remain tracked work in the
 [implementation progress](design/vagent-implementation.md).
 
+The epistemic-arbitration actor backend (`apps/common/xanadu/vagent/runtime/`) has its own command
+line, `vagent-runtime`: `vagent-runtime run FILE --agent TYPE` runs an agent on it and
+`vagent-runtime check-runtime FILE` checks its dialect. Its tests run with
+`make -j$(nproc) test/vagent-actor`.
+
 ## Library and rendering
 
 `libgleditor` provides text layout, pagination, glyph caching, rendering, input and accessibility.

@@ -13,6 +13,7 @@
 
 #include <gtest/gtest.h>
 
+#include "common/xanadu/vortex/module_loader.hpp"
 #include "common/xanadu/vortex/vortex_core.hpp"
 #include "common/xanadu/vortex/vortex_stdlib.hpp"
 #include "common/xanadu/vortex/vortex_vm.hpp"
@@ -24,6 +25,27 @@ using namespace zigzag::vortex;
 using zigzag::CellRef;
 using zigzag::noCell;
 
+/// The entry cell exported as @p qualified ("std:<module>/<symbol>"), found
+/// on the d.stdlib rank as a host would resolve it.
+[[nodiscard]] std::optional<CellRef> resolveStd(const VortexCore &core,
+                                                std::string_view qualified) {
+  const auto slash = qualified.rfind('/');
+  if (slash == std::string_view::npos) return std::nullopt;
+  const auto module = zigzag::vortex::abi::findModuleByPath(core, qualified.substr(0, slash));
+  const auto dims   = zigzag::vortex::abi::findModuleDimensions(core);
+  if (!module || !dims) return std::nullopt;
+  const auto entry = zigzag::vortex::abi::resolveExport(
+      core, *dims, *module, std::string(qualified.substr(slash + 1)));
+  if (!entry) return std::nullopt;
+  return *entry;
+}
+
+/// Whether @p path names a published module or one of its exports.
+[[nodiscard]] bool has(const VortexCore &core, std::string_view path) {
+  return path.contains('/') ? resolveStd(core, path).has_value()
+                            : zigzag::vortex::abi::findModuleByPath(core, path).has_value();
+}
+
 struct IngestHarness {
   zigzag::ArenaManifold arena;
   VortexCore core{arena};
@@ -33,19 +55,19 @@ struct IngestHarness {
 
 TEST(VagentIngestionTest, IoModuleRegistersNoWritePrimitive) {
   IngestHarness h;
-  EXPECT_TRUE(h.stdlib.has("std:io"));
-  EXPECT_TRUE(h.stdlib.has("std:io/read_file"));
-  EXPECT_TRUE(h.stdlib.has("std:io/read_stdin"));
-  EXPECT_TRUE(h.stdlib.has("std:io/print"));
-  EXPECT_TRUE(h.stdlib.has("std:io/eprint"));
+  EXPECT_TRUE(has(h.core, "std:io"));
+  EXPECT_TRUE(has(h.core, "std:io/read_file"));
+  EXPECT_TRUE(has(h.core, "std:io/read_stdin"));
+  EXPECT_TRUE(has(h.core, "std:io/print"));
+  EXPECT_TRUE(has(h.core, "std:io/eprint"));
 
   // Disk writes are prohibited outright (V9): no plausible write
   // spelling resolves under std:io.
   for (const char *name : {"write_file", "write", "save", "store", "append",
                            "put", "create_file", "dump"}) {
     SCOPED_TRACE(name);
-    EXPECT_FALSE(h.stdlib.has(std::string("std:io/") + name));
-    EXPECT_EQ(h.stdlib.resolve(std::string("std:io/") + name), std::nullopt);
+    EXPECT_FALSE(has(h.core, std::string("std:io/") + name));
+    EXPECT_EQ(resolveStd(h.core, std::string("std:io/") + name), std::nullopt);
   }
 }
 

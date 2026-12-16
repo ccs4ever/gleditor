@@ -16,6 +16,7 @@
 #include <cstdint>
 #include <cstdlib>
 #include <exception>
+#include <expected>
 #include <functional>
 #include <optional>
 #include <span>
@@ -274,6 +275,20 @@ faultOf(const std::exception &cause) noexcept {
   return std::nullopt;
 }
 
+enum class ScopedRefusal : std::uint8_t {
+  InvalidOperands,
+  InvalidSchema,
+  InvalidGraph,
+  InvalidScopedCompletion,
+  CutBelowFloor,
+  ResourceLimit,
+  TypeMismatch,
+  PublicationFailed,
+  CallbackFault,
+  Cancelled,
+  CursorOwnership
+};
+
 struct ExecutionResult {
   bool success{true};
   ContractViolationKind contractViolation{ContractViolationKind::None};
@@ -294,6 +309,8 @@ struct ExecutionResult {
   /// step: the cursor's cell, which is not a registered opcode. The fault is
   /// Refused; the module ABI reports it as OpcodeForbidden.
   std::optional<CellRef> unregisteredOpcode;
+  /// Set when a scoped evaluation (OpcodeKind::ScopedEvaluate) refused.
+  std::optional<ScopedRefusal> scopedRefusal;
 
   /// The kind of refusal, whether it was stored in @c fault or implied by a
   /// contract violation.
@@ -644,6 +661,9 @@ public:
   [[nodiscard]] std::vector<CellRef> outputsOf(CellRef opcode) const;
   [[nodiscard]] std::vector<CellRef>
   rawWingSlotsOf(CellRef opcode, bool rightWing = false) const;
+  /// Enumerate structural slots without coercing integers or following handles.
+  [[nodiscard]] std::expected<std::vector<CellRef>, ScopedRefusal>
+  rawWingSlotsOf(CellRef opcode, DimVector side, std::size_t maxSlots) const;
   void bindInput(CellRef opcode, CellRef operand);
   void bindOutput(CellRef opcode, CellRef target);
 
