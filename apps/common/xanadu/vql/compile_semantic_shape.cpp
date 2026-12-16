@@ -10,6 +10,7 @@
 // keep its quote binding, which only the engine's copyTopology can mint. The
 // shape's rules are folded to an edge selection here, so the op reads no AST.
 #include "common/xanadu/vql/compiler.hpp"
+#include "common/xanadu/vql/projection_syntax.hpp"
 
 #include <array>
 #include <optional>
@@ -30,6 +31,27 @@ namespace {
 }
 
 } // namespace
+
+CellRef VQLCompiler::emitSkipUnlessAbsent(const CellRef anchor,
+                                          const zigzag::DimRef dimension,
+                                          const DimVector direction) {
+  const auto probe = emitOp(OpcodeKind::ProbeLink, "#DEFAULT_PROBE");
+  emitInput(probe, anchor);
+  emitInput(probe, dimension);
+  emitInputConstant(probe, static_cast<std::int64_t>(toSign(direction)));
+  const CellRef neighbour = core_.arena().makeCell();
+  emitOutput(probe, neighbour);
+  const CellRef present = emitCellPresence(neighbour);
+  const auto negate     = emitOp(OpcodeKind::Not, "#DEFAULT_ABSENT");
+  emitInput(negate, present);
+  const CellRef absent = core_.arena().makeCell();
+  emitOutput(negate, absent);
+  const CellRef skip = mintOpcode(OpcodeKind::Nop, "#DEFAULT_SKIP");
+  const auto branch  = emitOp(OpcodeKind::BranchFalseCell, "#DEFAULT_BRANCH");
+  emitInput(branch, absent);
+  emitInput(branch, skip);
+  return skip;
+}
 
 std::vector<CellRef>
 VQLCompiler::compileProject(const FunctionInvocation &fn,
@@ -52,6 +74,10 @@ VQLCompiler::compileProject(const FunctionInvocation &fn,
       remove.clear();
       continue;
     }
+    if (const auto *fallback = std::get_if<DimensionDefaultRule>(&entry.rule))
+      refuse("project accepts dimension masks; the default rule '" +
+             fallback->dimName +
+             "' assigns a value where the edge is absent, so use apply_shape");
     const auto *dimension = std::get_if<DimensionShapeRule>(&entry.rule);
     if (!dimension)
       refuse("project supports only wildcard and dimension shape rules; "
@@ -214,14 +240,41 @@ VQLCompiler::compileSemanticShapeCall(const FunctionInvocation &fn,
 
   // Rules are walked in order exactly as the direct evaluator did: a wildcard
   // drops every pending assignment, and a later rule on the same signed edge
-  // replaces an earlier one.
+  // replaces an earlier one. A default is an assignment that only writes where
+  // the subject has no edge, and for every check it is counted as if it wrote
+  // (the reciprocal check never reads the arena), so a refusal never depends on
+  // which subject holds an edge.
   using Edge = std::pair<std::string, DimVector>;
-  std::vector<std::pair<Edge, const DimensionShapeRule *>> assignments;
+  struct Assignment {
+    Edge edge;
+    const std::string *dimName{};
+    const ValueExpr *target{};
+    bool isDefault{false};
+    /// A default's value, evaluated once for the whole application.
+    std::optional<CellRef> evaluated;
+  };
+  std::vector<Assignment> assignments;
   ShapeLiteral maskShape;
-  for (const ShapeRule &entry : shape.rules) {
+  const auto surviving = survivingDefaults(shape);
+  for (std::size_t index = 0; index < shape.rules.size(); ++index) {
+    const ShapeRule &entry = shape.rules[index];
     if (std::holds_alternative<ShapeWildcard>(entry.rule)) {
       assignments.clear();
       maskShape.rules.push_back(entry);
+      continue;
+    }
+    if (const auto *fallback = std::get_if<DimensionDefaultRule>(&entry.rule)) {
+      (void)requireClosedDefault(*fallback, ShapeMint::Value);
+      // The mask keeps the default's own signed edge, so an existing edge
+      // survives it and the probe reads the same before and after.
+      maskShape.rules.push_back(
+          {.rule = DimensionShapeRule{.direction = fallback->direction,
+                                      .dimName   = fallback->dimName}});
+      if (surviving[index])
+        assignments.push_back({.edge = {fallback->dimName, fallback->direction},
+                               .dimName   = &fallback->dimName,
+                               .target    = fallback->expr.get(),
+                               .isDefault = true});
       continue;
     }
     const auto *dimension = std::get_if<DimensionShapeRule>(&entry.rule);
@@ -233,9 +286,11 @@ VQLCompiler::compileSemanticShapeCall(const FunctionInvocation &fn,
       refuse("shape assignments require one signed dimension rule");
     const Edge edge{dimension->dimName, dimension->direction};
     std::erase_if(assignments,
-                  [&](const auto &held) { return held.first == edge; });
+                  [&](const auto &held) { return held.edge == edge; });
     if (dimension->targetValue && !dimension->negated)
-      assignments.emplace_back(edge, dimension);
+      assignments.push_back({.edge    = edge,
+                             .dimName = &dimension->dimName,
+                             .target  = dimension->targetValue.get()});
     ShapeRule stripped                                      = entry;
     std::get<DimensionShapeRule>(stripped.rule).targetValue = nullptr;
     maskShape.rules.push_back(std::move(stripped));
@@ -272,13 +327,13 @@ VQLCompiler::compileSemanticShapeCall(const FunctionInvocation &fn,
         self(self, **body, dimName);
     }
   };
-  for (const auto &[edge, rule] : assignments)
-    rejectNested(rejectNested, *rule->targetValue, rule->dimName);
+  for (const auto &assignment : assignments)
+    rejectNested(rejectNested, *assignment.target, *assignment.dimName);
 
   // Everything below is decided from the AST alone, so it refuses before the
   // subject or any target has emitted an op.
-  for (const auto &[edge, rule] : assignments)
-    if (resolveDimension(rule->dimName) == core_.dims().clone)
+  for (const auto &assignment : assignments)
+    if (resolveDimension(*assignment.dimName) == core_.dims().clone)
       refuse("shape assignment cannot assign the clone dimension");
 
   // The subject's cardinality decides the lowering. compileArgument only emits
@@ -303,15 +358,16 @@ VQLCompiler::compileSemanticShapeCall(const FunctionInvocation &fn,
     return std::nullopt;
   };
   if (singleStaticSubject)
-    for (const auto &[edge, rule] : assignments)
-      for (const auto &[other, otherRule] : assignments) {
-        if (rule->dimName != otherRule->dimName ||
-            edge.second != DimVector::POS || other.second != DimVector::NEG)
+    for (const auto &assignment : assignments)
+      for (const auto &other : assignments) {
+        if (*assignment.dimName != *other.dimName ||
+            assignment.edge.second != DimVector::POS ||
+            other.edge.second != DimVector::NEG)
           continue;
-        const auto left  = variableName(*rule->targetValue);
-        const auto right = variableName(*otherRule->targetValue);
+        const auto left  = variableName(*assignment.target);
+        const auto right = variableName(*other.target);
         if (!left || !right || *left != *right)
-          refuse("apply_shape reciprocal collision on " + rule->dimName +
+          refuse("apply_shape reciprocal collision on " + *assignment.dimName +
                  ": assigning both directions can overwrite the subject's own "
                  "link when one target is the subject; a single-subject form "
                  "does not emit the run-time cell-identity comparison that "
@@ -327,27 +383,46 @@ VQLCompiler::compileSemanticShapeCall(const FunctionInvocation &fn,
   cellType.unionType.members.push_back(
       PrimaryType{.kind = BasicType{.kind = BasicType::Kind::Cell}});
 
+  // A default's value is closed, so it is evaluated once here, before the mask
+  // as a set's target is, and each subject that takes it gets a fresh copy.
+  for (auto &assignment : assignments)
+    if (assignment.isDefault &&
+        !std::holds_alternative<ScalarLiteral>(assignment.target->kind)) {
+      const auto arguments = compileArgument(*assignment.target, std::nullopt);
+      assignment.evaluated = emitExactlyOneCell(
+          normalizeFrameStream(arguments),
+          "the value of default shape rule '" + *assignment.dimName + "'");
+    }
+
   // The one cell a target expression names for one subject, as the contract
   // requires. A literal compiles to a single constant cell that every
   // evaluation of the same graph would share, so two subjects, or two turns of
   // a loop around this call, would name one partner and the second Link would
   // take the reciprocal slot from the first. Boxing it mints one cell per
   // evaluation, which is what a scalar target always meant.
-  const auto resolveTarget = [&](const DimensionShapeRule &rule,
+  const auto resolveTarget = [&](const Assignment &assignment,
                                  const CellRef subject) {
+    if (assignment.evaluated) {
+      const CellRef raw = emitRawCopy(*assignment.evaluated);
+      const auto box    = emitOp(OpcodeKind::BoxScalar, "#SHAPE_TARGET_BOX");
+      emitInput(box, raw);
+      const auto boxed = core_.arena().makeCell();
+      emitOutput(box, boxed);
+      return boxed;
+    }
     // A path target is applied to this subject, as a rootless path is, and
     // must reach exactly one cell: the link has one partner, and ShapeHolds
     // refuses a path that reaches several.
-    if (const auto path = shapeViaPaths_.find(rule.targetValue.get());
+    if (const auto path = shapeViaPaths_.find(assignment.target);
         path != shapeViaPaths_.end()) {
       const std::array<CellRef, 1> from{subject};
       const auto reached = emitApplyPath(from, path->second);
       return emitExactlyOneCell(reached.front(),
                                 "the path target of shape rule '" +
-                                    rule.dimName + "' for a subject");
+                                    *assignment.dimName + "' for a subject");
     }
-    const auto arguments = compileArgument(*rule.targetValue, subject);
-    if (std::holds_alternative<ScalarLiteral>(rule.targetValue->kind) &&
+    const auto arguments = compileArgument(*assignment.target, subject);
+    if (std::holds_alternative<ScalarLiteral>(assignment.target->kind) &&
         arguments.size() == 1) {
       const auto box = emitOp(OpcodeKind::BoxScalar, "#SHAPE_TARGET_BOX");
       emitInput(box, arguments.front());
@@ -358,23 +433,44 @@ VQLCompiler::compileSemanticShapeCall(const FunctionInvocation &fn,
     const CellRef targetStream = normalizeFrameStream(arguments);
     const std::array<CellRef, 1> held{targetStream};
     emitRequiredContractMatch(cellType, held,
-                              "shape assignment target " + rule.dimName);
+                              "shape assignment target " + *assignment.dimName);
     return emitFirstCell(targetStream);
+  };
+  // Links @p target to @p subject, past the link when it is a default and the
+  // subject already has the edge.
+  const auto write = [&](const Assignment &assignment, const CellRef subject,
+                         const auto &target) {
+    std::optional<CellRef> skip;
+    if (assignment.isDefault)
+      skip =
+          emitSkipUnlessAbsent(subject, resolveDimension(*assignment.dimName),
+                               assignment.edge.second);
+    // The partner is emitted first (inside the branch for a default).
+    const CellRef partner = target();
+    const CellRef link    = emitOp(OpcodeKind::Link, "#APPLY_SHAPE_ASSIGN");
+    emitInput(link, subject);
+    emitInput(link, resolveDimension(*assignment.dimName));
+    emitInputConstant(
+        link, static_cast<std::int64_t>(toSign(assignment.edge.second)));
+    emitInput(link, partner);
+    if (skip) appendOpcode(*skip);
   };
 
   if (singleStaticSubject) {
-    std::vector<CellRef> targets;
-    for (const auto &[edge, rule] : assignments)
-      targets.push_back(resolveTarget(*rule, subjects.front()));
+    // A default mints its copy where it links, so an unused one mints nothing.
+    std::vector<std::optional<CellRef>> targets;
+    for (const auto &assignment : assignments)
+      targets.push_back(
+          assignment.isDefault
+              ? std::nullopt
+              : std::optional{resolveTarget(assignment, subjects.front())});
     const auto masked = applyShapeProjection(subjects, maskShape);
-    for (std::size_t index = 0; index < assignments.size(); ++index) {
-      const auto &[edge, rule] = assignments[index];
-      const CellRef link = emitOp(OpcodeKind::Link, "#APPLY_SHAPE_ASSIGN");
-      emitInput(link, subjects.front());
-      emitInput(link, resolveDimension(rule->dimName));
-      emitInputConstant(link, static_cast<std::int64_t>(toSign(edge.second)));
-      emitInput(link, targets[index]);
-    }
+    for (std::size_t index = 0; index < assignments.size(); ++index)
+      write(assignments[index], subjects.front(), [&] {
+        return targets[index]
+                   ? *targets[index]
+                   : resolveTarget(assignments[index], subjects.front());
+      });
     endMutationGroup(group, "#APPLY_SHAPE_GROUP_END");
     return masked;
   }
@@ -393,11 +489,12 @@ VQLCompiler::compileSemanticShapeCall(const FunctionInvocation &fn,
   const std::array<CellRef, 1> subjectInput{subjectStream};
 
   // Each target is resolved with its own subject as context and must be
-  // exactly one cell; the stream stays parallel to the subject stream.
+  // exactly one cell; the stream stays parallel to the subject stream. A
+  // default has one too for every subject: the check counts it as if it linked.
   std::vector<CellRef> targetStreams;
-  for (const auto &[edge, rule] : assignments) {
+  for (const auto &assignment : assignments) {
     const auto resolved = emitMap(subjectInput, [&](const CellRef subject) {
-      return std::vector<CellRef>{resolveTarget(*rule, subject)};
+      return std::vector<CellRef>{resolveTarget(assignment, subject)};
     });
     targetStreams.push_back(resolved.front());
   }
@@ -476,12 +573,12 @@ VQLCompiler::compileSemanticShapeCall(const FunctionInvocation &fn,
   lockstep([&](std::span<const CellRef> outer) {
     lockstep([&](std::span<const CellRef> inner) {
       for (std::size_t i = 0; i < assignments.size(); ++i) {
-        const auto &[edgeI, ruleI] = assignments[i];
+        const auto &edgeI      = assignments[i].edge;
         const CellRef subjectA = outer[0], targetA = outer[1 + i];
         for (std::size_t j = 0; j < assignments.size(); ++j) {
-          const auto &[edgeJ, ruleJ] = assignments[j];
-          if (resolveDimension(ruleI->dimName) !=
-              resolveDimension(ruleJ->dimName))
+          const auto &edgeJ = assignments[j].edge;
+          if (resolveDimension(*assignments[i].dimName) !=
+              resolveDimension(*assignments[j].dimName))
             continue;
           const CellRef subjectB = inner[0], targetB = inner[1 + j];
           if (i == j)
@@ -499,14 +596,8 @@ VQLCompiler::compileSemanticShapeCall(const FunctionInvocation &fn,
   const auto masked = applyShapeProjection(subjects, maskShape);
 
   lockstep([&](std::span<const CellRef> row) {
-    for (std::size_t index = 0; index < assignments.size(); ++index) {
-      const auto &[edge, rule] = assignments[index];
-      const CellRef link = emitOp(OpcodeKind::Link, "#APPLY_SHAPE_ASSIGN");
-      emitInput(link, row[0]);
-      emitInput(link, resolveDimension(rule->dimName));
-      emitInputConstant(link, static_cast<std::int64_t>(toSign(edge.second)));
-      emitInput(link, row[1 + index]);
-    }
+    for (std::size_t index = 0; index < assignments.size(); ++index)
+      write(assignments[index], row[0], [&] { return row[1 + index]; });
   });
   endMutationGroup(group, "#APPLY_SHAPE_GROUP_END");
   return masked;

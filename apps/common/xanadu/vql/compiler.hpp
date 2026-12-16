@@ -88,6 +88,7 @@ using zigzag::vortex::recordShapeWitness;
 using zigzag::vortex::refreshPathWitnesses;
 using zigzag::vortex::refreshShapeWitnesses;
 using zigzag::vortex::ShapeDimensions;
+using zigzag::vortex::shapeKindDefault;
 using zigzag::vortex::shapeKindDim;
 using zigzag::vortex::shapeKindNested;
 using zigzag::vortex::shapeKindWildcard;
@@ -877,7 +878,8 @@ private:
                      const std::string &name);
   /// How emitShapeTargetCapture treats a target that yields nothing: a plain
   /// rule's is the void rule (it never matches); a computed rule's is refused.
-  enum class TargetCapture : std::uint8_t { Plain, Computed };
+  /// A default's is refused too, and names itself as one.
+  enum class TargetCapture : std::uint8_t { Plain, Computed, Default };
   void emitShapeTargetCapture(zigzag::CellRef rule,
                               const DimensionShapeRule &spec,
                               const ShapeDimensions &dims,
@@ -887,6 +889,16 @@ private:
   /// no candidate and is not made where one handle serves many turns. Refuses
   /// by name a value that is a shape, a closure, a handle or an unbound name.
   bool capturesByValue(const VirtualDimensionDefRule &rule, ShapeMint mint);
+  /// Refuses by name a default (`+d.x ?: v`) whose value is not closed: a
+  /// shape, a closure, a path, a name that holds one or none, or anything read
+  /// from the subject. @p mint decides whether names are looked up (a scratch
+  /// binding evaluates nothing). Returns true when the value is a scalar
+  /// literal, which needs no evaluation.
+  bool requireClosedDefault(const DimensionDefaultRule &rule, ShapeMint mint);
+  /// Writes a default's rule cell: the dimension edge and one captured scalar.
+  void captureDefaultRule(zigzag::CellRef rule,
+                          const DimensionDefaultRule &spec,
+                          const ShapeDimensions &dims, ShapeMint mint);
   /// True when the table records @p handle with a computed rule, at any depth.
   bool holdsComputedRule(zigzag::CellRef handle) const;
   void appendShapeRules(ShapeLiteral &result, const ShapeLiteral &from);
@@ -1112,6 +1124,13 @@ private:
                                                  zigzag::CellRef inStreamCell);
   zigzag::CellRef emitFirstCell(zigzag::CellRef input);
   zigzag::CellRef emitCellPresence(zigzag::CellRef candidate);
+  /// Probes @p anchor's neighbour on @p dimension and @p direction and branches
+  /// past whatever the caller emits next when there is one. Returns the label
+  /// the caller appends after that code (appendOpcode). An edge to a cell that
+  /// holds Absent is a neighbour, so it is not replaced.
+  zigzag::CellRef emitSkipUnlessAbsent(zigzag::CellRef anchor,
+                                       zigzag::DimRef dimension,
+                                       zigzag::DimVector direction);
   /// Fails the program, naming @p what, when @p extreme still has a neighbour
   /// on @p dimension in @p direction. A rank walk stops at the first repeated
   /// cell, so the "last" cell of a cycle still links onwards; attaching there

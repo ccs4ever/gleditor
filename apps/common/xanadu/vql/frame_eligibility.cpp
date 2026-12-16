@@ -1260,6 +1260,16 @@ private:
                               value(expr, scope, nestedDepth);
                             });
                   refuse("shape rules are not frame eligible");
+                } else if constexpr (std::same_as<Part, DimensionDefaultRule>) {
+                  // Captured where the shape is made, which a frame body that
+                  // runs many times cannot do for an expression.
+                  if (part.expr)
+                    pointer(part.expr, childDepth,
+                            [&](const ValueExpr &expr,
+                                const std::size_t nestedDepth) {
+                              value(expr, scope, nestedDepth);
+                            });
+                  refuse("shape rules are not frame eligible");
                 } else if constexpr (std::same_as<Part, DimensionPivotRule>) {
                   refuse("shape rules are not frame eligible");
                 } else if constexpr (std::same_as<

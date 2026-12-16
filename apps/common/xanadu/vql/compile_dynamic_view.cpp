@@ -351,6 +351,10 @@ VQLCompiler::lowerDynamicView(const ShapeLiteral &shape,
       requireStaticComputedRule(*computed);
       hasComputed = true;
     }
+    if (const auto *fallback = std::get_if<DimensionDefaultRule>(&entry.rule))
+      throw QueryRefusal(QueryErrorCategory::Unsupported,
+                         "VQL a default rule ('" + fallback->dimName +
+                             " ?: ...') in a view is not compiled yet");
     if (const auto *rule = std::get_if<DimensionShapeRule>(&entry.rule);
         rule && rule->targetValue)
       throw QueryRefusal(
