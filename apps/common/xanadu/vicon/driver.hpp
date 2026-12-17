@@ -61,6 +61,9 @@ public:
   [[nodiscard]] zigzag::vortex::VortexVM &vm() noexcept {
     return compiler_.vm();
   }
+  [[nodiscard]] zigzag::vortex::VortexStdLib &stdlib() noexcept {
+    return compiler_.stdlib();
+  }
 
 private:
   zigzag::ArenaManifold arena_;

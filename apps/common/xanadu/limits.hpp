@@ -122,6 +122,11 @@ struct EngineLimits {
   /// for the primary context and every worker context, by `makeWorkerContext`
   /// and by each live reload, so a row cannot reach one and miss another.
   void apply(zigzag::vortex::WorkerContext &context) const;
+  /// The frame ceilings of one VM, for a program that builds a bare VM rather
+  /// than a context.
+  void apply(zigzag::vortex::VortexVM &vm) const;
+  /// The ABI, goal and logic bounds of one stdlib, for the same.
+  void apply(zigzag::vortex::VortexStdLib &stdlib) const;
   /// The shape and path ceilings and the reclaim trigger of a VQL engine.
   void apply(vql::VQLEngine &engine) const;
 };

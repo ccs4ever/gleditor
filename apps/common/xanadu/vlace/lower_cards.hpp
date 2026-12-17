@@ -103,9 +103,11 @@ evaluateExpressionOnVm(Compiler &compiler, const Expr &expr);
 [[nodiscard]] std::expected<ValuePtr, EvalError>
 evaluateProgramOnVm(Compiler &compiler, const Program &prog);
 /// Driver::run's evaluation half (after parse and type check): fills
-/// `partial.value` and returns it, or a "compile" / "eval" phase error.
+/// `partial.value` and returns it, or a "compile" / "eval" phase error. The VM
+/// it runs on is given @p limits.
 [[nodiscard]] std::expected<DriverResult, DriverError>
-driverEvaluate(const Program &prog, DriverResult partial);
+driverEvaluate(const Program &prog, DriverResult partial,
+               const EngineLimits &limits);
 
 /// Read the cell back into a host Value. Classifies by the cell: kernel cells
 /// (thunk or closure, L2) first, then scalars (L1), then data terms (L3); a
@@ -279,7 +281,7 @@ runIoOnVm(Compiler &compiler, const ValuePtr &action, std::istream &in,
 /// Driver::runIO's evaluation half; same contract as driverEvaluate.
 [[nodiscard]] std::expected<DriverResult, DriverError>
 driverEvaluateIO(const Program &prog, DriverResult partial, std::istream &in,
-                 std::ostream &out);
+                 std::ostream &out, const EngineLimits &limits);
 
 // =============================================================================
 // L7: std:xanadu pure verbs (lower_xanadu.cpp)

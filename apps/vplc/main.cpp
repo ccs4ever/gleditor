@@ -16,6 +16,7 @@
 #include <optional>
 #include <string>
 
+#include "common/xanadu/program_limits.hpp"
 #include "common/xanadu/store.hpp"
 #include "common/xanadu/user_permascroll.hpp"
 #include "common/xanadu/vortex/module_promotion.hpp"
@@ -77,6 +78,8 @@ int main(int argc, char *argv[]) {
       .default_value(false)
       .implicit_value(true);
 
+  xanadu::addLimitArguments(program);
+
   try {
     program.parse_args(argc, argv);
   } catch (const std::exception &err) {
@@ -84,6 +87,11 @@ int main(int argc, char *argv[]) {
     std::cerr << program;
     return 1;
   }
+
+  auto started = xanadu::startLimits("vplc", xanadu::limitOptionsOf(program),
+                                     std::cout, std::cerr);
+  if (started.exitCode) return *started.exitCode;
+  auto &limits = *started.limits;
 
   auto vplText = program.get<std::string>("--eval");
   auto vplFile = program.get<std::string>("file");
@@ -148,6 +156,7 @@ int main(int argc, char *argv[]) {
            : std::make_unique<zigzag::ArenaManifold>();
   zigzag::vortex::VortexCore core(*arena);
   zigzag::vortex::VortexVM vm(core);
+  limits.get().apply(vm);
   xanadu::vpl::VPLCompiler compiler(core, vm);
 
   xanadu::vpl::CompilationOptions options;
@@ -160,7 +169,9 @@ int main(int argc, char *argv[]) {
 
   auto result = compiler.compile(*ast, options);
   if (!result.success) {
-    std::cerr << "Compilation failed: " << result.errorMessage << "\n";
+    std::cerr << "Compilation failed: "
+              << xanadu::namingTheRow(result.errorMessage, limits.get())
+              << "\n";
     return 1;
   }
 

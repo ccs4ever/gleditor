@@ -165,8 +165,16 @@ EngineLimits::value(const std::string_view key) const {
 }
 
 void EngineLimits::apply(zigzag::vortex::WorkerContext &context) const {
-  context.vm.setFrameLimits(frame);
-  context.stdlib.setGoalIterationBound(abi.goalMaxIterations)
+  apply(context.vm);
+  apply(context.stdlib);
+}
+
+void EngineLimits::apply(zigzag::vortex::VortexVM &vm) const {
+  vm.setFrameLimits(frame);
+}
+
+void EngineLimits::apply(zigzag::vortex::VortexStdLib &stdlib) const {
+  stdlib.setGoalIterationBound(abi.goalMaxIterations)
       ->setModuleClosureBound(abi.moduleMaxClosureCells)
       ->setLogicCycleBudget(logic.maxCycles);
 }
