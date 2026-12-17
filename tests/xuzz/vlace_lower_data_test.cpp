@@ -609,6 +609,9 @@ TEST(VlaceLowerDataTest, ANullaryConstructorReadsBackAsOne) {
 
 TEST(VlaceLowerDataTest, AFieldReadsBackUnforcedUntilItIsForced) {
   Rig rig;
+  // `loop 0` is a self tail call, so only the cycle budget ends it; a small
+  // explicit limit keeps the divergence cheap (the default is 100M cycles).
+  lower::setCycleLimit(rig.compiler, 3000);
   auto v = rig.eval("loop x = loop x ; (1 + 1, loop 0)");
   ASSERT_TRUE(v.has_value());
   ASSERT_EQ((*v)->args.size(), 2U);
@@ -622,7 +625,9 @@ TEST(VlaceLowerDataTest, AFieldReadsBackUnforcedUntilItIsForced) {
   auto second = rig.compiler.forceValue((*v)->args[1]);
   ASSERT_FALSE(second.has_value());
   EXPECT_EQ(second.error().code, CompileError::BudgetExhausted);
+  EXPECT_NE(second.error().detail.find("budget"), std::string::npos);
   // The VM is still usable.
+  lower::setCycleLimit(rig.compiler, std::nullopt);
   EXPECT_EQ(rig.render("2 * 2"), "4");
 }
 
