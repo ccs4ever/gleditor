@@ -37,7 +37,6 @@ enum class Scalar : std::uint8_t {
   Int,
   Float,
   Str,
-  Bool,
   Unit,
   Cell,
   CellList,
@@ -82,7 +81,6 @@ std::optional<Scalar> scalarType(const Type &type) {
   if (type.name == "Int") return Scalar::Int;
   if (type.name == "Float") return Scalar::Float;
   if (type.name == "Str") return Scalar::Str;
-  if (type.name == "Bool") return Scalar::Bool;
   if (type.name == "()") return Scalar::Unit;
   if (type.name == "Cell") return Scalar::Cell;
   if (type.name == "MicroVersion") return Scalar::MicroVersion;
@@ -99,8 +97,6 @@ std::optional<Type> resultType(Scalar type) {
     return Type{"Float", {}};
   case Scalar::Str:
     return Type{"Str", {}};
-  case Scalar::Bool:
-    return Type{"Bool", {}};
   case Scalar::Unit:
     return Type{"()", {}};
   case Scalar::Cell:
@@ -303,16 +299,13 @@ public:
         value &&
         (!expected ? (std::holds_alternative<std::int64_t>(*value) ||
                       std::holds_alternative<double>(*value) ||
-                      std::holds_alternative<std::string>(*value) ||
-                      std::holds_alternative<bool>(*value))
+                      std::holds_alternative<std::string>(*value))
                    : (*expected == Scalar::Int &&
                       std::holds_alternative<std::int64_t>(*value)) ||
                          (*expected == Scalar::Float &&
                           std::holds_alternative<double>(*value)) ||
                          (*expected == Scalar::Str &&
                           std::holds_alternative<std::string>(*value)) ||
-                         (*expected == Scalar::Bool &&
-                          std::holds_alternative<bool>(*value)) ||
                          (*expected == Scalar::Unit &&
                           std::holds_alternative<std::string>(*value) &&
                           std::get<std::string>(*value).empty()));
@@ -332,7 +325,7 @@ private:
     static const std::unordered_set<std::string_view> kBuiltins{
         "str_len",  "byte_at",    "str_slice",   "int_to_str",  "str_to_int",
         "abs",      "min",        "max",         "clamp",       "trim",
-        "bool_not", "to_lower",   "to_upper",    "head_of",     "make_cell",
+        "to_lower",   "to_upper",    "head_of",     "make_cell",
         "program",  "agent_cell", "boot_writer", "boot_linker", "tab",
         "move",     "match",      "many",        "upto",        "any",
         "find",     "pos",        "subject",
@@ -349,6 +342,29 @@ private:
     Type result;
     int arity;
   };
+  // The host ABI still answers some probes with a truth word (`has`,
+  // `is_ancestor_of`, `link`, …) or an empty-or-value term (`get`,
+  // `parent`, `follow`, …); the tables below name those answers "Bool"
+  // and "Opt<T>". The language has neither: a truth probe succeeds with
+  // () or fails, and an empty-or-value probe yields the value or fails.
+  enum class HostAnswer { Plain, Truth, Maybe };
+  static HostAnswer hostAnswer(const Type &abi) {
+    if (abi.name == "Bool" && abi.arguments.empty()) return HostAnswer::Truth;
+    if (abi.name == "Opt" && abi.arguments.size() == 1)
+      return HostAnswer::Maybe;
+    return HostAnswer::Plain;
+  }
+  static Type surfaceType(const Type &abi) {
+    switch (hostAnswer(abi)) {
+    case HostAnswer::Truth:
+      return Type{"()", {}};
+    case HostAnswer::Maybe:
+      return abi.arguments.front();
+    case HostAnswer::Plain:
+      break;
+    }
+    return abi;
+  }
   static const ModuleCall *moduleCall(std::string_view module,
                                       std::string_view symbol) {
     static const std::unordered_map<std::string, ModuleCall> kCalls{
@@ -612,7 +628,6 @@ private:
           (*type == Scalar::Int &&
            std::holds_alternative<std::int64_t>(value)) ||
           (*type == Scalar::Float && std::holds_alternative<double>(value)) ||
-          (*type == Scalar::Bool && std::holds_alternative<bool>(value)) ||
           (*type == Scalar::Str &&
            std::holds_alternative<std::string>(value)) ||
           (*type == Scalar::Unit &&
@@ -659,26 +674,6 @@ private:
     if (left != Scalar::Bottom && right != Scalar::Bottom && left != right)
       refuse(expression, DiagnosticCode::TypeMismatch,
              "scalar operands require the same static type");
-  }
-
-  // Bool truthiness gate (plan §10.1): a Bool-typed operand that is not
-  // already a comparison gets an implicit #Branch on
-  // VortexCore::evaluateTruthiness — the same gate `expr == true` emits —
-  // so `if flag`, `flag & x`, `flag | y` and `not flag` behave exactly
-  // like their explicit-comparison forms. Decl-level conditions keep the
-  // explicit requirement until their fragment bodies grow the gate.
-  bool boolGate(const Expr &expression) const {
-    const auto found = types_.find(&expression);
-    if (found == types_.end() || found->second != Scalar::Bool) return false;
-    if (expression.kind != ExprKind::Binary || !comparison(expression.text))
-      return true;
-    // Scalar comparisons self-gate (they fail or yield the right operand);
-    // a MicroVersion comparison is the one that produces a plain Bool via
-    // #HYPER_CMP, so a condition must gate on its truthiness too.
-    return std::ranges::any_of(expression.children, [&](const auto &child) {
-      const auto operand = types_.find(child.get());
-      return operand != types_.end() && operand->second == Scalar::MicroVersion;
-    });
   }
 
   // The record/event declaration a positional constructor pattern
@@ -743,7 +738,6 @@ private:
     case ExprKind::Integer:
     case ExprKind::Float:
     case ExprKind::String:
-    case ExprKind::Boolean:
     case ExprKind::MicroVersionLiteral: {
       const auto patternType = preflight(pattern, false, depth + 1, true);
       // Any marks a position whose type the compiler cannot see (a
@@ -970,14 +964,6 @@ private:
       literals_[&expression] = expression.text;
       type                   = Scalar::Str;
       break;
-    case ExprKind::Boolean:
-      arity(0);
-      if (expression.text != "true" && expression.text != "false")
-        refuse(expression, DiagnosticCode::TypeMismatch,
-               "invalid Bool literal");
-      literals_[&expression] = expression.text == "true";
-      type                   = Scalar::Bool;
-      break;
     case ExprKind::Unit:
       arity(0);
       type = Scalar::Unit;
@@ -1131,12 +1117,10 @@ private:
             refuse(expression, DiagnosticCode::TypeMismatch,
                    "cell lists do not support comparison; compare elements");
           if (effective == Scalar::MicroVersion) {
-            // MicroVersion comparison is Bool-valued (the checker types it
-            // Bool, not the operand a guard-style scalar comparison yields).
-            // Ordering goes through MicroversionId::operator<=> via #HYPER_CMP
-            // — the "@…" str() cells are NOT order-preserving, so this can't
-            // reuse the scalar compare path.
-            type = Scalar::Bool;
+            // Ordering goes through MicroversionId::operator<=> via
+            // #HYPER_CMP — the "@…" str() cells are NOT order-preserving —
+            // and, like every comparison, it yields its right operand.
+            type = Scalar::MicroVersion;
           } else {
             if (op != "==" && op != "!=" && effective != Scalar::Bottom &&
                 effective != Scalar::Int && effective != Scalar::Float &&
@@ -1163,15 +1147,6 @@ private:
           type = leftType == Scalar::Bottom || rightType == Scalar::Bottom
                      ? Scalar::Bottom
                      : effective;
-        } else if (op == "and" || op == "or") {
-          // Tier-2 pure Bool operators (checker §8.4 levels 6–7) —
-          // value-level, distinct from the goal `&`/`|` combinators.
-          if (effective != Scalar::Bool && effective != Scalar::Bottom)
-            refuse(expression, DiagnosticCode::TypeMismatch,
-                   "'and'/'or' require Bool operands");
-          type = leftType == Scalar::Bottom || rightType == Scalar::Bottom
-                     ? Scalar::Bottom
-                     : Scalar::Bool;
         } else {
           refuse(expression, DiagnosticCode::InvalidDeclaration,
                  "scalar lowering does not yet support operator '" + op + "'");
@@ -1289,7 +1264,8 @@ private:
       if (expression.children.size() != 2 && expression.children.size() != 3)
         refuse(expression, DiagnosticCode::InvalidDeclaration,
                "invalid scalar conditional arity");
-      preflight(*expression.children[0], false, depth + 1, true);
+      // The test's value is never inspected: only its success matters.
+      (void)preflight(*expression.children[0], false, depth + 1, true);
       const auto thenType =
           preflight(*expression.children[1], bounded, depth + 1, pure, false,
                     expression.children.size() == 2 ? ResultUse::Value : use);
@@ -1351,7 +1327,7 @@ private:
           const auto right =
               preflight(*guard.children[1], false, depth + 1, true);
           requireSame(guard, left, right);
-          types_[&guard] = Scalar::Bool;
+          types_[&guard] = right;
         }
         const auto bodyType =
             preflight(*arm.children[1], bounded, depth + 1, pure, false, use);
@@ -1446,11 +1422,10 @@ private:
       const auto value =
           preflight(*expression.children.front(), false, depth + 1, pure);
       if (value != Scalar::Int && value != Scalar::Float &&
-          value != Scalar::Str && value != Scalar::Bool &&
-          value != Scalar::Unit)
+          value != Scalar::Str && value != Scalar::Unit)
         refuse(expression, DiagnosticCode::TypeMismatch,
                "'static' operand must have a literal-expressible scalar "
-               "type (Int, Float, Str, Bool or ())");
+               "type (Int, Float, Str or ())");
       // §5.5 inside a fragment: a `static` is judged in the context the
       // parameter lands in, and a parameter is unvalued there — the
       // run/graft emission has no activation to evaluate against, so
@@ -1616,15 +1591,6 @@ private:
                 (type == Scalar::Float ? Type{"Float"} : Type{"Int"});
             break;
           }
-          if (callee.text == "bool_not") {
-            if (arity != 1)
-              refuse(expression, DiagnosticCode::TypeMismatch,
-                     "'bool_not' takes 1 argument");
-            (void)preflight(*expression.children[1], false, depth + 1, pure);
-            type                      = Scalar::Bool;
-            resultTypes_[&expression] = Type{"Bool"};
-            break;
-          }
           if (callee.text == "trim" || callee.text == "to_lower" ||
               callee.text == "to_upper") {
             if (arity != 1)
@@ -1737,8 +1703,8 @@ private:
                          std::to_string(call->arity) + " argument(s)");
             for (std::size_t i = 1; i < expression.children.size(); ++i)
               preflight(*expression.children[i], false, depth + 1, pure);
-            resultTypes_[&expression] = call->result;
-            if (const auto scalar = scalarType(call->result))
+            resultTypes_[&expression] = surfaceType(call->result);
+            if (const auto scalar = scalarType(surfaceType(call->result)))
               type = *scalar;
             else
               type = Scalar::Any;
@@ -1796,8 +1762,8 @@ private:
                        std::to_string(call->arity) + " argument(s)");
           for (std::size_t i = 1; i < expression.children.size(); ++i)
             preflight(*expression.children[i], false, depth + 1, pure);
-          resultTypes_[&expression] = call->result;
-          if (const auto scalar = scalarType(call->result))
+          resultTypes_[&expression] = surfaceType(call->result);
+          if (const auto scalar = scalarType(surfaceType(call->result)))
             type = *scalar;
           else
             type = Scalar::Any;
@@ -1829,8 +1795,8 @@ private:
                        std::to_string(method->userArity) + " argument(s)");
           for (std::size_t i = 1; i < expression.children.size(); ++i)
             preflight(*expression.children[i], false, depth + 1, pure);
-          resultTypes_[&expression] = method->result;
-          if (const auto scalar = scalarType(method->result))
+          resultTypes_[&expression] = surfaceType(method->result);
+          if (const auto scalar = scalarType(surfaceType(method->result)))
             type = *scalar;
           else
             type = Scalar::Any;
@@ -2763,7 +2729,6 @@ private:
       case Scalar::Int:
       case Scalar::Float:
       case Scalar::Str:
-      case Scalar::Bool:
       case Scalar::MicroVersion:
       case Scalar::Range:
         return false;
@@ -2795,7 +2760,31 @@ private:
   // never a user operand.
   CellRef emitHostCall(std::string_view label,
                        const std::vector<const Expr *> &operands,
-                       CellRef output, CellRef continuation) {
+                       CellRef output, CellRef continuation,
+                       const Type &abi = Type{}) {
+    // A truth answer gates to () or fail; an empty-or-value answer gates
+    // on #OPT_IS_SOME and yields the payload or fails (see hostAnswer).
+    switch (hostAnswer(abi)) {
+    case HostAnswer::Truth: {
+      const auto answer = temporary();
+      continuation      = gate(answer, copy(output, cells_->unit, continuation),
+                               cells_->fail);
+      output            = answer;
+      break;
+    }
+    case HostAnswer::Maybe: {
+      const auto answer = temporary();
+      const auto isSome = temporary();
+      const auto unwrap =
+          hostCall("#OPT_UNWRAP", {answer}, output, continuation);
+      continuation = hostCall("#OPT_IS_SOME", {answer}, isSome,
+                              gate(isSome, unwrap, cells_->fail));
+      output       = answer;
+      break;
+    }
+    case HostAnswer::Plain:
+      break;
+    }
     std::vector<CellRef> argTemps(operands.size());
     for (auto &t : argTemps) t = temporary();
     std::vector<CellRef> args = argTemps;
@@ -2916,7 +2905,6 @@ private:
     case ExprKind::Integer:
     case ExprKind::Float:
     case ExprKind::String:
-    case ExprKind::Boolean:
     case ExprKind::MicroVersionLiteral: {
       const auto matches = temporary();
       return arithmetic(OpcodeKind::Eq, subject,
@@ -3110,15 +3098,8 @@ private:
       const auto success = copy(output, cells_->unit, continuation);
       bindIn(choice, success);
       spin(readDepth, choice);
-      // `not flag` ≡ `not (flag == true)`: a bare Bool operand is gated on
-      // truthiness first — falsy reads as operand failure, so `not`
-      // succeeds; truthy continues to the operand-succeeded fail path.
-      if (boolGate(*expression.children.front()))
-        spin(choice, emit(*expression.children.front(), input,
-                          gate(input, cut(depth, cells_->fail), cells_->fail)));
-      else
-        spin(choice, emit(*expression.children.front(), input,
-                          cut(depth, cells_->fail)));
+      spin(choice, emit(*expression.children.front(), input,
+                        cut(depth, cells_->fail)));
       return readDepth;
     }
     case ExprKind::SoftUnwrap: {
@@ -3157,29 +3138,8 @@ private:
       const auto &op    = expression.text;
       if (op == "|") {
         const auto choice = mint(OpcodeKind::Choice);
-        // Bool operands gate on truthiness (§10.1): a falsy left falls
-        // through to the right arm, a falsy right fails the alternation —
-        // identical to wrapping each side in `== true`.
-        CellRef rightEntry;
-        if (boolGate(right)) {
-          const auto rightVal = temporary();
-          rightEntry          = emit(right, rightVal,
-                                     gate(rightVal, copy(output, rightVal, continuation),
-                                          cells_->fail));
-        } else {
-          rightEntry = emit(right, output, continuation);
-        }
-        bindIn(choice, rightEntry);
-        CellRef leftEntry;
-        if (boolGate(left)) {
-          const auto leftVal = temporary();
-          leftEntry          = emit(
-              left, leftVal,
-              gate(leftVal, copy(output, leftVal, continuation), cells_->fail));
-        } else {
-          leftEntry = emit(left, output, continuation);
-        }
-        spin(choice, leftEntry);
+        bindIn(choice, emit(right, output, continuation));
+        spin(choice, emit(left, output, continuation));
         return choice;
       }
       if (op == "?") {
@@ -3212,23 +3172,8 @@ private:
         return emit(left, subjTemp, pushOp);
       }
       const auto leftValue = temporary();
-      if (op == "&") {
-        // Bool operands gate on truthiness (§10.1): a falsy side fails
-        // the sequence — identical to `side == true` on each operand.
-        CellRef rightEntry;
-        if (boolGate(right)) {
-          const auto rightVal = temporary();
-          rightEntry          = emit(right, rightVal,
-                                     gate(rightVal, copy(output, rightVal, continuation),
-                                          cells_->fail));
-        } else {
-          rightEntry = emit(right, output, continuation);
-        }
-        if (boolGate(left))
-          return emit(left, leftValue,
-                      gate(leftValue, rightEntry, cells_->fail));
-        return emit(left, leftValue, rightEntry);
-      }
+      if (op == "&")
+        return emit(left, leftValue, emit(right, output, continuation));
       const auto rightValue = temporary();
       if (op == ":=" || op == "<-") {
         // An owner-relative field write: #FIELD_SET walks the runtime owner's
@@ -3286,32 +3231,25 @@ private:
                     copy(resolved(left), rightValue,
                          copy(output, cells_->unit, continuation)));
       }
-      if (op == "and" || op == "or") {
-        // Tier-2 Bool operators: pure value ops — both operands
-        // evaluate into temps, then #BOOL_AND/#BOOL_OR combine the
-        // strict {bool,int64{0,1}} payloads. Distinct from goal `&`/`|`,
-        // which sequence/choose rather than produce a Bool.
-        const auto boolOp =
-            hostCall(op == "and" ? "#BOOL_AND" : "#BOOL_OR",
-                     {leftValue, rightValue}, output, continuation);
-        return emit(left, leftValue, emit(right, rightValue, boolOp));
-      }
       CellRef operationEntry = cells_->fail;
       if (comparison(op)) {
         const auto cmpEffective = types_.at(&left) == Scalar::Bottom
                                       ? types_.at(&right)
                                       : types_.at(&left);
         if (cmpEffective == Scalar::MicroVersion) {
-          // Bool-valued MV comparison: #HYPER_CMP yields the
+          // A MicroVersion comparison: #HYPER_CMP yields the
           // MicroversionId::operator<=> sign as an Int, and comparing that
-          // sign against 0 with the surface op gives the Bool. The "@…"
+          // sign against 0 with the surface op decides success. The "@…"
           // str() cells are not order-preserving, so the scalar string
-          // compare (and its operand-yielding guard) can't be used.
-          const auto sign = temporary();
-          operationEntry =
-              hostCall("#HYPER_CMP", {leftValue, rightValue}, sign,
-                       arithmetic(operation(op), sign, cells_->zero, output,
-                                  continuation));
+          // compare can't be used. Like every comparison it succeeds with
+          // its right operand or fails.
+          const auto sign    = temporary();
+          const auto matches = temporary();
+          operationEntry     = hostCall(
+              "#HYPER_CMP", {leftValue, rightValue}, sign,
+              arithmetic(operation(op), sign, cells_->zero, matches,
+                         gate(matches, copy(output, rightValue, continuation),
+                              cells_->fail)));
         } else {
           const auto matches = temporary();
           operationEntry =
@@ -3415,16 +3353,8 @@ private:
               : copy(output, cells_->unit, continuation);
       bindIn(choice, onFalse);
       const auto onTrue = emit(*expression.children[1], output, continuation);
-      // A bare Bool test gates on truthiness (§10.1): falsy fails into
-      // the Choice's else arm — identical to `test == true`.
-      if (boolGate(*expression.children[0])) {
-        const auto testVal = temporary();
-        spin(choice, emit(*expression.children[0], testVal,
-                          gate(testVal, cut(depth, onTrue), cells_->fail)));
-      } else {
-        spin(choice,
-             emit(*expression.children[0], temporary(), cut(depth, onTrue)));
-      }
+      spin(choice,
+           emit(*expression.children[0], temporary(), cut(depth, onTrue)));
       spin(readDepth, choice);
       return readDepth;
     }
@@ -3445,13 +3375,7 @@ private:
       const auto onExit = copy(output, cells_->unit, continuation);
       bindIn(choice, onExit);
       const auto bodyEntry = emit(body, temporary(), readDepth);
-      if (boolGate(cond)) {
-        const auto testVal = temporary();
-        spin(choice, emit(cond, testVal,
-                          gate(testVal, cut(depth, bodyEntry), cells_->fail)));
-      } else {
-        spin(choice, emit(cond, temporary(), cut(depth, bodyEntry)));
-      }
+      spin(choice, emit(cond, temporary(), cut(depth, bodyEntry)));
       spin(readDepth, choice);
       return readDepth;
     }
@@ -3637,7 +3561,8 @@ private:
           std::vector<const Expr *> operands;
           for (std::size_t i = 1; i < expression.children.size(); ++i)
             operands.push_back(expression.children[i].get());
-          return emitHostCall(call->label, operands, output, continuation);
+          return emitHostCall(call->label, operands, output, continuation,
+                              call->result);
         }
         return emitRun(expression, output, continuation);
       }
@@ -3653,7 +3578,8 @@ private:
           std::vector<const Expr *> operands;
           for (std::size_t i = 1; i < expression.children.size(); ++i)
             operands.push_back(expression.children[i].get());
-          return emitHostCall(call->label, operands, output, continuation);
+          return emitHostCall(call->label, operands, output, continuation,
+                              call->result);
         }
         if (!callee.children.empty() && mapMethod(callee.text)) {
           const auto *method      = mapMethod(callee.text);
@@ -3667,7 +3593,8 @@ private:
             std::vector<const Expr *> operands{&receiver};
             for (std::size_t i = 1; i < expression.children.size(); ++i)
               operands.push_back(expression.children[i].get());
-            return emitHostCall(method->label, operands, output, continuation);
+            return emitHostCall(method->label, operands, output,
+                                continuation, method->result);
           }
         }
       }
@@ -3970,18 +3897,8 @@ private:
     const auto onSuccess  = cut(depth, copy(produced, trueValue, tail));
     const auto choice     = mint(OpcodeKind::Choice);
     bindIn(choice, onFailure);
-    CellRef bodyEntry;
-    if (condition && boolGate(expression)) {
-      // A condition fragment whose body is a bare Bool gates on
-      // truthiness (plan §10.1): falsy fails into the Choice's
-      // produced=false arm — identical to a `body == true` guard.
-      const auto testVal = temporary();
-      bodyEntry =
-          emit(expression, testVal,
-               gate(testVal, copy(output, testVal, onSuccess), cells_->fail));
-    } else {
-      bodyEntry = emit(expression, output, onSuccess);
-    }
+    (void)condition;
+    const CellRef bodyEntry = emit(expression, output, onSuccess);
     spin(choice, bodyEntry);
     const auto readDepth = mint(OpcodeKind::ChoiceDepth);
     bindOut(readDepth, depth);
@@ -4436,15 +4353,6 @@ private:
       return emit(*expression.children[1], arg0,
                   emit(*expression.children[2], arg1,
                        emit(*expression.children[3], arg2, op)));
-    }
-
-    // `bool_not(b)` shares the `#BOOL_NOT` host op with std:logic's
-    // `bool_not` export — the strict {0,1} flip lives at the Vortex
-    // layer so every surface gets identical semantics.
-    if (name == "bool_not") {
-      const auto arg = temporary();
-      const auto op  = hostCall("#BOOL_NOT", {arg}, output, continuation);
-      return emit(*expression.children[1], arg, op);
     }
 
     if (name == "tab" || name == "move") {

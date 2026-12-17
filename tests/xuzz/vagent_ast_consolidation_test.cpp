@@ -72,19 +72,6 @@ TEST(VagentAstConsolidationTest, ExpressionLiteralsAndOperatorsRoundtrip) {
     EXPECT_EQ((*lifted)->kind, ExprKind::Float);
   }
 
-  // Boolean
-  {
-    Expr bExpr;
-    bExpr.kind   = ExprKind::Boolean;
-    bExpr.text   = "true";
-    auto lowered = lowerExpr(bExpr);
-    ASSERT_TRUE(lowered.has_value());
-    EXPECT_TRUE(areEquivalent(bExpr, **lowered));
-    auto lifted = liftExpr(**lowered);
-    ASSERT_TRUE(lifted.has_value());
-    EXPECT_EQ((*lifted)->text, "true");
-  }
-
   // Duration
   {
     Expr dExpr;
@@ -146,8 +133,8 @@ TEST(VagentAstConsolidationTest, ControlFlowAndActionExpressionsRoundtrip) {
     Expr ifExpr;
     ifExpr.kind   = ExprKind::If;
     auto cond     = std::make_unique<Expr>();
-    cond->kind    = ExprKind::Boolean;
-    cond->text    = "true";
+    cond->kind    = ExprKind::Unit;
+    cond->text    = "()";
     auto thenArm  = std::make_unique<Expr>();
     thenArm->kind = ExprKind::Integer;
     thenArm->text = "1";
@@ -172,8 +159,8 @@ TEST(VagentAstConsolidationTest, ControlFlowAndActionExpressionsRoundtrip) {
     Expr whileExpr;
     whileExpr.kind = ExprKind::While;
     auto cond      = std::make_unique<Expr>();
-    cond->kind     = ExprKind::Boolean;
-    cond->text     = "true";
+    cond->kind     = ExprKind::Unit;
+    cond->text     = "()";
     auto body      = std::make_unique<Expr>();
     body->kind     = ExprKind::Unit;
     whileExpr.children.push_back(std::move(cond));

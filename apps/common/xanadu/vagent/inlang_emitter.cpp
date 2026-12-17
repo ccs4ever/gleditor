@@ -773,9 +773,7 @@ InlangEmitResult runInlangEmitter(zigzag::ArenaManifold &arena,
                                          : outcome.detail);
               return false;
             }
-            const bool pass = outcome.produced && outcome.result &&
-                              std::holds_alternative<bool>(*outcome.result) &&
-                              std::get<bool>(*outcome.result);
+            const bool pass = outcome.produced;
             if (!pass) {
               skip = true;
               break;

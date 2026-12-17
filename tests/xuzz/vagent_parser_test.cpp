@@ -237,30 +237,6 @@ TEST(VAgentParserTest, ComparisonScanAndRangeDoNotChain) {
   }
 }
 
-TEST(VAgentParserTest, LogicalAndOrAndConjunctionFollowTheTable) {
-  // `or` (6) binds tighter than `??` (5) but looser than `and` (7),
-  // which in turn sits looser than comparisons (8).
-  auto orAnd = Parser("a or b and c").parseExpression();
-  ASSERT_TRUE(orAnd) << (orAnd ? "" : formatDiagnostic(orAnd.error()));
-  EXPECT_EQ((*orAnd)->text, "or");
-  EXPECT_EQ((*orAnd)->children[1]->text, "and");
-
-  auto andCmp = Parser("a and b == c").parseExpression();
-  ASSERT_TRUE(andCmp);
-  EXPECT_EQ((*andCmp)->text, "and");
-  EXPECT_EQ((*andCmp)->children[1]->text, "==");
-
-  // `??` (5) is looser than `or` (6): `a ?? b or c` reads `a ?? (b or c)`.
-  auto coalesce = Parser("a ?? b or c").parseExpression();
-  ASSERT_TRUE(coalesce);
-  EXPECT_EQ((*coalesce)->kind, ExprKind::Coalesce);
-  EXPECT_EQ((*coalesce)->children[1]->text, "or");
-
-  // `and`/`or` are reserved words now — they cannot name a variable.
-  EXPECT_FALSE(Parser("and x").parseExpression());
-  EXPECT_FALSE(Parser("let and := 1").parseExpression());
-}
-
 TEST(VAgentParserTest, DotDotBuildsRangeAndDrivesSlices) {
   // '..' is the level-9 closed-interval operator; inside brackets the
   // same node is the slice — an Index whose index child is a Range.
@@ -328,11 +304,6 @@ TEST(VAgentParserTest, ScanUnwrapAmbiguityPrefersScanBeforeOperand) {
   ASSERT_TRUE(compare);
   EXPECT_EQ((*compare)->text, "==");
   EXPECT_EQ((*compare)->children[0]->kind, ExprKind::SoftUnwrap);
-
-  auto logical = Parser("opt? and y").parseExpression();
-  ASSERT_TRUE(logical);
-  EXPECT_EQ((*logical)->text, "and");
-  EXPECT_EQ((*logical)->children[0]->kind, ExprKind::SoftUnwrap);
 }
 
 TEST(VAgentParserTest, TypePositionQuestionIsRefused) {
@@ -927,12 +898,13 @@ TEST(VAgentParserTest, ParseCodeBodyParsesPlainLabelledAndParameterized) {
   ASSERT_TRUE(labelled->body);
   EXPECT_EQ(labelled->body->kind, ExprKind::Binary);
 
-  auto two = Parser::parseCodeBody("w: Int, b: Bool | if b then w + 1 else w");
+  auto two =
+      Parser::parseCodeBody("w: Int, b: Int | if b > 0 then w + 1 else w");
   ASSERT_TRUE(two) << formatDiagnostic(two.error());
   EXPECT_FALSE(two->label);
   ASSERT_EQ(two->parameters.size(), 2U);
   EXPECT_EQ(two->parameters[1].name, "b");
-  EXPECT_EQ(two->parameters[1].type.name, "Bool");
+  EXPECT_EQ(two->parameters[1].type.name, "Int");
   EXPECT_EQ(two->body->kind, ExprKind::If);
 }
 
@@ -1136,7 +1108,7 @@ TEST(VAgentAstCloneTest, CloneExprCopiesEveryFieldAndOwnsEveryNode) {
   original.scope                  = makeExpr(ExprKind::Identifier, "inner");
   original.recipients             = makeExpr(ExprKind::Identifier, "parent");
   original.deadline               = makeExpr(ExprKind::Duration, "1s");
-  original.guard                  = makeExpr(ExprKind::Boolean, "true");
+  original.guard                  = makeExpr(ExprKind::Unit);
   original.recovery               = makeExpr(ExprKind::Integer, "0");
 
   const auto copy = cloneExpr(original);
@@ -1158,7 +1130,7 @@ TEST(VAgentAstCloneTest, CloneDeclCopiesNestedMembersClausesAndFlags) {
                                      .type = Type{"Int", {}},
                                      .key  = true,
                                      .loc  = SourceLocation{9, 13, 111}}};
-  original.result       = Type{"Bool", {}};
+  original.result       = Type{"Int", {}};
   original.names        = {"Base", "Mixin"};
   original.target       = "parentGoal";
   original.goalKind     = GoalKind::Maintain;
@@ -1169,7 +1141,7 @@ TEST(VAgentAstCloneTest, CloneDeclCopiesNestedMembersClausesAndFlags) {
   Contract contract;
   contract.postcondition = true;
   contract.loc           = SourceLocation{10, 3, 120};
-  contract.condition     = makeExpr(ExprKind::Boolean, "true");
+  contract.condition     = makeExpr(ExprKind::Unit);
   original.contracts.push_back(std::move(contract));
   GoalClause clause;
   clause.kind      = GoalClause::Kind::Drop;
@@ -1181,7 +1153,7 @@ TEST(VAgentAstCloneTest, CloneDeclCopiesNestedMembersClausesAndFlags) {
   PlanArm arm;
   arm.loc     = SourceLocation{12, 5, 150};
   arm.pattern = makeExpr(ExprKind::WildcardPattern);
-  arm.guard   = makeExpr(ExprKind::Boolean, "true");
+  arm.guard   = makeExpr(ExprKind::Unit, "()");
   arm.body    = makeExpr(ExprKind::Block);
   original.planArms.push_back(std::move(arm));
   Decl member;

@@ -1273,11 +1273,6 @@ ExprPtr manifestToExpr(const ManifestExpr &e, const ExprParse &p,
     out->text = t.substr(1, t.size() - 2);
     return out;
   }
-  if (e.kind == ManifestExprKind::Literal && (t == "true" || t == "false")) {
-    out->kind = ExprKind::Boolean;
-    out->text = t;
-    return out;
-  }
   if (e.kind == ManifestExprKind::Ident) {
     out->kind = ExprKind::Identifier;
     out->text = t;

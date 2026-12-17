@@ -417,13 +417,6 @@ std::expected<runtime::ExprPtr, Diagnostic> lowerExpr(const Expr &expr) {
     lit.text = expr.text;
     return std::make_unique<runtime::Expr>(lit, expr.loc);
   }
-  case ExprKind::Boolean: {
-    runtime::ELiteral lit;
-    lit.kind      = runtime::ELiteral::Kind::Bool;
-    lit.boolValue = (expr.text == "true");
-    lit.text      = expr.text;
-    return std::make_unique<runtime::Expr>(lit, expr.loc);
-  }
   case ExprKind::Duration: {
     runtime::ELiteral lit;
     lit.kind       = runtime::ELiteral::Kind::Duration;
@@ -1025,8 +1018,17 @@ std::expected<ExprPtr, Diagnostic> liftExpr(const runtime::Expr &expr) {
             e->text = node.text;
             return e;
           case runtime::ELiteral::Kind::Bool:
-            e->kind = ExprKind::Boolean;
-            e->text = node.boolValue ? "true" : "false";
+            // The language has no truth values: a runtime `true` is the
+            // success value (), a runtime `false` is `not ()`, which fails.
+            e->kind = ExprKind::Unit;
+            if (!node.boolValue) {
+              auto unit  = std::make_unique<Expr>();
+              unit->kind = ExprKind::Unit;
+              unit->loc  = e->loc;
+              e->kind    = ExprKind::Unary;
+              e->text    = "not";
+              e->children.push_back(std::move(unit));
+            }
             return e;
           case runtime::ELiteral::Kind::Duration:
             e->kind = ExprKind::Duration;

@@ -99,10 +99,6 @@ marshalTermExpr(zigzag::ArenaManifold &arena, VortexCore &core,
           cell, xanadu::ValueKind::Double,
           xanadu::canonicalDoubleBits(std::stod(literal.text))));
       break;
-    case ExprKind::Boolean:
-      zigzag::expectWritten(arena.setValueBits(cell, xanadu::ValueKind::Bool,
-                                               literal.text == "true" ? 1 : 0));
-      break;
     default:
       break;
     }
@@ -122,7 +118,6 @@ marshalTermExpr(zigzag::ArenaManifold &arena, VortexCore &core,
   case ExprKind::String:
   case ExprKind::Integer:
   case ExprKind::Float:
-  case ExprKind::Boolean:
     return namedLiteral(expr);
   default:
     return std::unexpected(Diagnostic{

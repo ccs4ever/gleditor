@@ -9,7 +9,6 @@ bool isReservedWord(std::string_view word) noexcept {
   static constexpr std::string_view words[] = {std::string_view{"achieve"},
                                                "adopt",
                                                "agent",
-                                               "and",
                                                "answer",
                                                "ask",
                                                "await",
@@ -48,7 +47,6 @@ bool isReservedWord(std::string_view word) noexcept {
                                                "none",
                                                "not",
                                                "on",
-                                               "or",
                                                "plan",
                                                "predicate",
                                                "question",
@@ -72,9 +70,7 @@ bool isReservedWord(std::string_view word) noexcept {
                                                "while",
                                                "with",
                                                "within",
-                                               "yield",
-                                               "true",
-                                               "false"};
+                                               "yield"};
   return std::ranges::find(words, word) != std::end(words);
 }
 

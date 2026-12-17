@@ -18,15 +18,16 @@ std::vector<TokenKind> kinds(const std::vector<Token> &tokens) {
 }
 
 TEST(VagentLexerTest, ReservedAndContextualWordsStayDistinct) {
-  auto result = Lexer("agent emit by within true false none as holds module "
+  // `true` and `false` are ordinary names: vagent has no Boolean literals.
+  auto result = Lexer("agent emit by within none true false as holds module "
                       "parent outer occurrence preempts requires priority")
                     .tokenize();
   ASSERT_TRUE(result) << result.error().detail;
   ASSERT_EQ(result->size(), 17U);
-  for (std::size_t i = 0; i < 7; ++i) {
+  for (std::size_t i = 0; i < 5; ++i) {
     EXPECT_EQ((*result)[i].kind, TokenKind::Keyword) << (*result)[i].text;
   }
-  for (std::size_t i = 7; i + 1 < result->size(); ++i) {
+  for (std::size_t i = 5; i + 1 < result->size(); ++i) {
     EXPECT_EQ((*result)[i].kind, TokenKind::Identifier) << (*result)[i].text;
   }
   EXPECT_EQ(result->back().kind, TokenKind::EndOfFile);
@@ -34,7 +35,7 @@ TEST(VagentLexerTest, ReservedAndContextualWordsStayDistinct) {
 
 TEST(VagentLexerTest, EveryReservedWordInTheSpecificationIsClassified) {
   constexpr std::string_view words[] = {
-      "achieve",  "adopt",    "agent",     "and",     "answer",
+      "achieve",  "adopt",    "agent",     "answer",
       "ask",      "await",    "behavior",  "believe", "believes",
       "by",       "capacity", "case",      "consume", "def",
       "default",  "do",       "drop",      "effect",  "else",
@@ -42,7 +43,7 @@ TEST(VagentLexerTest, EveryReservedWordInTheSpecificationIsClassified) {
       "for",      "forget",   "goal",      "if",      "implements",
       "import",   "in",       "install",   "key",     "let",
       "Map",      "match",    "mount",     "native",  "none",
-      "not",      "on",       "or",        "plan",    "predicate",
+      "not",      "on",       "plan",    "predicate",
       "question", "record",   "return",    "revise",  "self",
       "skill",    "spawn",    "stop",      "tell",    "terminate",
       "then",     "to",       "uninstall", "unmount", "untell",

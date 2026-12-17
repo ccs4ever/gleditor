@@ -256,7 +256,7 @@ struct Lowerer {
   std::expected<CellRef, Diagnostic>
   emitDeclHead(const Decl &decl, const Expr &body,
                const std::vector<Parameter> &params, std::string_view label,
-               Type result, bool stubIsBoolean,
+               Type result,
                std::optional<CellRef> presetHead = std::nullopt) {
     if (auto head =
             emitHead(decl, body, params, label, Type{result}, false, presetHead))
@@ -266,8 +266,7 @@ struct Lowerer {
     // them), so only the gap case joins the image's degraded audit.
     if (!bodyHasHostVerb(body)) image.stubbed.push_back(decl.name);
     Expr stub;
-    stub.kind = stubIsBoolean ? ExprKind::Boolean : ExprKind::Unit;
-    stub.text = stubIsBoolean ? "true" : "";
+    stub.kind = ExprKind::Unit;
     stub.loc  = decl.loc;
     return emitHead(decl, stub, params, label, std::move(result), false,
                     presetHead);
@@ -566,7 +565,7 @@ struct Lowerer {
   // marshalTerm's pattern form: LogicVariable arguments marshal as Vlog
   // variable cells — MetaRuntime::match unifies them. Used for
   // `believes`-shaped goal conditions, which the scalar emitter cannot lower
-  // and emitDeclHead would otherwise stub to a vacuous `true`.
+  // and emitDeclHead would otherwise stub to a vacuous success.
   std::expected<CellRef, Diagnostic>
   marshalPattern(const Expr &expr, const TermIdentResolver &resolveIdent = {}) {
     return marshalPatternExpr(arena, core, expr, resolveIdent);
@@ -591,8 +590,6 @@ struct Lowerer {
           static_cast<std::int64_t>(std::stoll(expr.text)));
     case ExprKind::Float:
       return arena.makeScalarCell(std::stod(expr.text));
-    case ExprKind::Boolean:
-      return arena.makeScalarCell(expr.text == "true");
     case ExprKind::String:
       return arena.makeCell(expr.text);
     case ExprKind::Term:
@@ -801,8 +798,7 @@ struct Lowerer {
           linkArg(listCell);
         } else if (child.kind == ExprKind::String ||
                    child.kind == ExprKind::Integer ||
-                   child.kind == ExprKind::Float ||
-                   child.kind == ExprKind::Boolean) {
+                   child.kind == ExprKind::Float) {
           auto marshaled = marshalArg(child);
           if (marshaled) {
             linkArg(*marshaled);
@@ -1165,7 +1161,7 @@ struct Lowerer {
     // in `binding`), and `within`'s deadline must be a literal so the
     // runtime can hold blocked_until as a plain scalar.
     if (expr.kind == ExprKind::AwaitEvent || expr.kind == ExprKind::AwaitTerm) {
-      // The `[guard]` is a wake filter: it mints a Bool head whose
+      // The `[guard]` is a wake filter: it mints a test head whose
       // params are the clause's plus the `as` binding (a Cell ref-box
       // the runtime fills with the delivered payload term — `r.job`
       // reaches it through #FIND like an `on` alias). A guard-false
@@ -1178,7 +1174,7 @@ struct Lowerer {
               .name = *expr.binding, .type = Type{"Cell"}, .loc = expr.loc});
         auto head = emitHead(decl, *expr.guard, ps,
                              std::format("{}:await:guard", label(clauseName)),
-                             Type{"Bool"}, true);
+                             Type{"()"}, true);
         if (!head) return std::unexpected(head.error());
         guardHead = *head;
       }
@@ -1497,7 +1493,6 @@ struct Lowerer {
     case ExprKind::Integer:
     case ExprKind::Float:
     case ExprKind::String:
-    case ExprKind::Boolean:
     case ExprKind::None:
     case ExprKind::Unit:
     case ExprKind::MicroVersionLiteral:
@@ -1509,7 +1504,7 @@ struct Lowerer {
     case ExprKind::Binary: {
       static const std::unordered_set<std::string_view> kPure{
           "+", "-", "*",  "/",  "%",   "==", "!=",
-          "<", ">", "<=", ">=", "and", "or"};
+          "<", ">", "<=", ">=", "&"};
       if (!kPure.contains(e.text)) return false;
       for (const auto &c : e.children)
         if (!c ||
@@ -1554,7 +1549,6 @@ struct Lowerer {
       case ExprKind::Integer:
       case ExprKind::Float:
       case ExprKind::String:
-      case ExprKind::Boolean:
       case ExprKind::None:
       case ExprKind::MicroVersionLiteral:
         break;
@@ -1592,7 +1586,6 @@ struct Lowerer {
     case ExprKind::Integer:
     case ExprKind::Float:
     case ExprKind::String:
-    case ExprKind::Boolean:
     case ExprKind::None:
     case ExprKind::Unit:
     case ExprKind::MicroVersionLiteral:
@@ -1823,7 +1816,7 @@ struct Lowerer {
     std::vector<CellRef> runGuards;
     // A `guard` vars record on a spine member names a chain of head
     // refs — one per enclosing `if` — each of which runSpine evaluates
-    // as a Bool and skips the member on any false. Heads ride as Int64
+    // as a test and skips the member on any failure. Heads ride as Int64
     // cell refs, the same CellRef-as-int64 convention args and
     // member:call targets already use.
     const auto attachGuard = [&](CellRef cell, CellRef head) {
@@ -1877,7 +1870,7 @@ struct Lowerer {
       auto head =
           emitDeclHead(decl, segment, params,
                        std::format("{}:seg{}", label(clauseName), member),
-                       std::move(segmentResult), false);
+                       std::move(segmentResult));
       context.spineFrame = nullptr;
       if (head) {
         attachGuards(*head, guards);
@@ -1888,27 +1881,21 @@ struct Lowerer {
     };
 
     // A spine `if` test lowered bare yields the comparison's right
-    // operand (guard-style), not a Bool — `n > 0` produces `0`, which a
-    // truthiness read would take as false. Wrapping the test as
-    // `if cond then <t> else <f>` lets scalar `if` apply its own
-    // Bool-truthiness vs produce-or-fail split (boolGate) and always
-    // yield a canonical Bool, which is what runSpine's guard check
-    // reads. `thenValue=false` is the else branch's negation.
+    // operand, not a verdict. runSpine reads a guard head by success
+    // alone, so the then-guard is `not not cond` and the else-guard is
+    // `not cond`: each succeeds with () exactly when its branch runs.
     const auto boolify = [&](const Expr &cond, bool thenValue) {
-      Expr out;
-      out.kind  = ExprKind::If;
-      out.loc   = cond.loc;
-      out.stamp = cond.stamp;
-      out.children.push_back(cloneExpr(cond));
-      for (const bool v : {thenValue, !thenValue}) {
-        auto lit   = std::make_unique<Expr>();
-        lit->kind  = ExprKind::Boolean;
-        lit->text  = v ? "true" : "false";
-        lit->loc   = cond.loc;
-        lit->stamp = cond.stamp;
-        out.children.push_back(std::move(lit));
-      }
-      return out;
+      const auto negate = [&](ExprPtr inner) {
+        auto out   = std::make_unique<Expr>();
+        out->kind  = ExprKind::Unary;
+        out->text  = "not";
+        out->loc   = cond.loc;
+        out->stamp = cond.stamp;
+        out->children.push_back(std::move(inner));
+        return out;
+      };
+      auto once = negate(cloneExpr(cond));
+      return std::move(*(thenValue ? negate(std::move(once)) : std::move(once)));
     };
 
     // §5.2: a guard/condition head is a fragment too — give it the same
@@ -1920,7 +1907,7 @@ struct Lowerer {
             std::string label) -> std::expected<CellRef, Diagnostic> {
       SpineFrame frame{.bindings = &spineBindings, .exportLets = false};
       context.spineFrame = &frame;
-      auto head = emitHead(decl, body, params, label, Type{"Bool"}, true);
+      auto head = emitHead(decl, body, params, label, Type{"()"}, true);
       context.spineFrame = nullptr;
       return head;
     };
@@ -2075,7 +2062,7 @@ struct Lowerer {
               test.children.push_back(cloneExpr(pattern));
               return test;
             };
-            // pos[i]/neg[i] are the Bool heads for arm i's *whole*
+            // pos[i]/neg[i] are the test heads for arm i's *whole*
             // match condition and its negation. The condition is the
             // literal test ANDed with the arm's `where` guard — an
             // earlier arm only excludes a later one when its entire
@@ -2084,8 +2071,8 @@ struct Lowerer {
             // in neg and is guarded by the earlier negations alone.
             std::vector<CellRef> pos(stmt.children.size(), noCell);
             std::vector<CellRef> neg(stmt.children.size(), noCell);
-            // matchExprOf builds arm i's Bool match condition: the
-            // `subject == literal` test ANDed with `where` when the
+            // matchExprOf builds arm i's match test: the
+            // `subject == literal` test joined by `&` with `where` when the
             // arm carries one. Literal/wildcard patterns bind nothing,
             // so the guard sees only params and fields.
             const auto matchExprOf = [&](const Expr &pattern,
@@ -2094,7 +2081,7 @@ struct Lowerer {
               if (!where) return litBool;
               Expr out;
               out.kind = ExprKind::Binary;
-              out.text = "and";
+              out.text = "&";
               out.loc  = pattern.loc;
               out.children.push_back(
                   std::make_unique<Expr>(std::move(litBool)));
@@ -2336,7 +2323,6 @@ struct Lowerer {
               case ExprKind::String:
               case ExprKind::Integer:
               case ExprKind::Float:
-              case ExprKind::Boolean:
                 // LogicVariable is a pattern atom (`?x`), not a computed
                 // expr — it must stay literal for the pattern marshaler
                 // and is refused downstream by the ground one, never a
@@ -2502,7 +2488,7 @@ struct Lowerer {
             auto head =
                 emitDeclHead(decl, stub, params,
                              std::format("{}:seg{}", label(clauseName), member),
-                             Type{"()"}, false);
+                             Type{"()"});
             if (head) {
               attachGuards(*head, guards);
               linkMember(*head);
@@ -2585,8 +2571,7 @@ struct Lowerer {
           break;
         case ExprKind::Integer:
         case ExprKind::Float:
-        case ExprKind::String:
-        case ExprKind::Boolean: {
+        case ExprKind::String: {
           auto test     = std::make_unique<Expr>();
           test->kind    = ExprKind::Binary;
           test->text    = "==";
@@ -2703,30 +2688,29 @@ struct Lowerer {
 };
 
 // One clause = a guard head (+d.grab) plus a body head (+d.spin). A
-// decl with no guard lowers `where true` so the clause shape is
+// decl with no guard lowers `where ()` so the clause shape is
 // uniform for clauseFormals/graft checks.
 CellRef Lowerer::lowerClauseBody(const Decl &decl, CellRef host,
                                  const std::vector<Parameter> &params,
                                  std::string_view clauseName) {
-  Expr trueGuard;
-  trueGuard.kind        = ExprKind::Boolean;
-  trueGuard.text        = "true";
-  trueGuard.loc         = decl.loc;
-  const Expr &guardExpr = decl.guard ? *decl.guard : trueGuard;
+  Expr always;
+  always.kind           = ExprKind::Unit;
+  always.loc            = decl.loc;
+  const Expr &guardExpr = decl.guard ? *decl.guard : always;
 
-  // A Boolean test position must never take emitDeclHead's stub —
-  // an unlowerable `where` is a refusal, not a vacuous `true` the
+  // A test position must never take emitDeclHead's stub —
+  // an unlowerable `where` is a refusal, not a vacuous success the
   // selector would silently pass.
   const auto test = emitHead(decl, guardExpr, params,
                              std::format("{}:guard", label(clauseName)),
-                             Type{"Bool"}, decl.guard != nullptr);
+                             Type{"()"}, decl.guard != nullptr);
   if (!test) {
     errors.push_back(test.error());
     return noCell;
   }
-  const auto body = emitDeclHead(
-      decl, decl.body ? *decl.body : trueGuard, params,
-      std::format("{}:body", label(clauseName)), Type{"()"}, false);
+  const auto body =
+      emitDeclHead(decl, decl.body ? *decl.body : always, params,
+                   std::format("{}:body", label(clauseName)), Type{"()"});
   if (!body) {
     errors.push_back(body.error());
     return noCell;
@@ -2765,7 +2749,7 @@ void Lowerer::lowerFieldSlot(CellRef descriptor, const Decl &member,
     auto head =
         emitDeclHead(member, *member.initializer, ownerParams,
                      std::format("{}:field:{}", label(ownerName), member.name),
-                     member.result.value_or(Type{"<any>"}), false);
+                     member.result.value_or(Type{"<any>"}));
     if (!head) {
       errors.push_back(head.error());
       return;
@@ -3017,7 +3001,7 @@ void Lowerer::lowerDecl(const Decl &decl, bool insideAgent) {
         if (!field) continue;
         // `holds believes p(...) [from self]` is a bank query, not a
         // scalar condition — emitHead cannot lower it and the stub
-        // fallback would mint a vacuous `true`. Top-level `&`
+        // fallback would mint a vacuous success. Top-level `&`
         // conjuncts split: belief conjuncts marshal as unification
         // patterns on a holdsBelief container's +d.step, the scalar
         // remainder lowers as holdsTest, and the monitor rung ANDs
@@ -3154,7 +3138,7 @@ void Lowerer::lowerDecl(const Decl &decl, bool insideAgent) {
           }
           auto head = emitHead(decl, *remainder, hparams,
                                std::format("{}:holdsTest", label(name)),
-                               Type{"Bool"}, true);
+                               Type{"()"}, true);
           if (!head) {
             errors.push_back(head.error());
             return;
@@ -3169,7 +3153,7 @@ void Lowerer::lowerDecl(const Decl &decl, bool insideAgent) {
         // stubbing `true`.
         auto head = emitHead(decl, *condition, paramsOf(decl, name),
                              std::format("{}:{}", label(name), field),
-                             Type{"Bool"}, true);
+                             Type{"()"}, true);
         if (!head) {
           errors.push_back(head.error());
           return;
@@ -3245,7 +3229,7 @@ void Lowerer::lowerDecl(const Decl &decl, bool insideAgent) {
         presetHead = target->second.head;
     const auto head =
         emitDeclHead(decl, *decl.body, decl.parameters, label(symName),
-                     decl.result.value_or(Type{"()"}), false, presetHead);
+                     decl.result.value_or(Type{"()"}), presetHead);
     if (!head) {
       errors.push_back(head.error());
       return;
@@ -3378,21 +3362,19 @@ void Lowerer::lowerDecl(const Decl &decl, bool insideAgent) {
         // plus the +d.step spine when the body holds host verbs — so
         // install/uninstall replay it through the executor's ordinary
         // clause dispatch.
-        Expr trueGuard;
-        trueGuard.kind  = ExprKind::Boolean;
-        trueGuard.text  = "true";
-        trueGuard.loc   = member.loc;
+        Expr always;
+        always.kind     = ExprKind::Unit;
+        always.loc      = member.loc;
         const auto test = emitHead(
-            member, trueGuard, decl.parameters,
-            std::format("{}:{}:guard", label(name), member.name), Type{"Bool"});
+            member, always, decl.parameters,
+            std::format("{}:{}:guard", label(name), member.name), Type{"()"});
         if (!test) {
           errors.push_back(test.error());
           continue;
         }
-        const auto body =
-            emitDeclHead(member, *member.body, decl.parameters,
-                         std::format("{}:{}:body", label(name), member.name),
-                         Type{"()"}, false);
+        const auto body = emitDeclHead(
+            member, *member.body, decl.parameters,
+            std::format("{}:{}:body", label(name), member.name), Type{"()"});
         if (!body) {
           errors.push_back(body.error());
           continue;
@@ -3544,8 +3526,7 @@ void Lowerer::lowerDecl(const Decl &decl, bool insideAgent) {
           break;
         case ExprKind::Integer:
         case ExprKind::Float:
-        case ExprKind::String:
-        case ExprKind::Boolean: {
+        case ExprKind::String: {
           auto test     = std::make_unique<Expr>();
           test->kind    = ExprKind::Binary;
           test->text    = "==";
@@ -3798,10 +3779,6 @@ void Lowerer::lowerDecl(const Decl &decl, bool insideAgent) {
       case ExprKind::Float:
         core.writeValue(holder, 0, std::nullopt,
                         CellValue{std::stod(init.text)});
-        break;
-      case ExprKind::Boolean:
-        core.writeValue(holder, 0, std::nullopt,
-                        CellValue{init.text == "true"});
         break;
       case ExprKind::String:
         core.writeValue(holder, 0, std::nullopt, CellValue{init.text});

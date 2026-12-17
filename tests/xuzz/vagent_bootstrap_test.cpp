@@ -577,7 +577,6 @@ TEST(VAgentR1AstTest, RoundTripAll18KindsWithRankGeometry) {
   const KindSpec specs[] = {
       {ExprKind::Integer, "42", "lit.int"},
       {ExprKind::Float, "3.14", "lit.float"},
-      {ExprKind::Boolean, "true", "lit.bool"},
       {ExprKind::String, "hello", "lit.str"},
       {ExprKind::Unit, "()", "lit.unit"},
       {ExprKind::Identifier, "myVar", "ident"},

@@ -259,15 +259,15 @@ TEST(VagentMutationTest, MutationRowsCheck) {
 import std:meta
 agent MetaUser {
   def probe(c: Cell, g: Cell): Int {
-    graft_plan("demo:Feed", "near_water", code"true", code"()")
-    graft_handler("demo:Bumped", "watch", code"true", code"()", 3)
-    graft_where(c, code"true")
+    graft_plan("demo:Feed", "near_water", code"()", code"()")
+    graft_handler("demo:Bumped", "watch", code"()", code"()", 3)
+    graft_where(c, code"()")
     graft_body(c, code"()")
     graft_method("demo:Forager", "f", code"42")
     prune(c)
-    learn_plan("demo:Feed", "near_water", code"true", code"()")
-    learn_handler("demo:Bumped", "watch", code"true", code"()", 1)
-    learn_where(c, code"true")
+    learn_plan("demo:Feed", "near_water", code"()", code"()")
+    learn_handler("demo:Bumped", "watch", code"()", code"()", 1)
+    learn_where(c, code"()")
     learn_body(c, code"()")
     learn_method("demo:Forager", "f", code"42")
     unlearn(c)
@@ -285,7 +285,7 @@ TEST(VagentMutationTest, MutationRowsAreTyped) {
 import std:meta
 agent MetaUser {
   def probe(c: Cell): Int {
-    graft_plan("g", "n", code"true")
+    graft_plan("g", "n", code"()")
     0
   }
 }
@@ -296,7 +296,7 @@ agent MetaUser {
 import std:meta
 agent MetaUser {
   def probe(): Int {
-    graft_where("not-a-cell", code"true")
+    graft_where("not-a-cell", code"()")
     0
   }
 }
@@ -382,7 +382,7 @@ TEST(VagentMutationTest, GraftRefusesMissingHostAndKeepsApparatusSpellings) {
   MutationHarness h;
   const auto demo = h.mintModule("demo");
   (void)h.mintSymbol(demo, "Feed");
-  const auto test = mintFragmentHead(h, OpcodeKind::Return, "t", true, "Bool");
+  const auto test = mintFragmentHead(h, OpcodeKind::Return, "t", true, "()");
   const auto body = mintFragmentHead(h, OpcodeKind::Return, "b", false);
   // A user name spelled like a machine label is just a name: nothing is
   // reserved by prefix, and the machine's own label cell is marked instead.
@@ -430,11 +430,11 @@ TEST(VagentMutationTest, GraftWhereRepointsGrabAndKeepsOldGraph) {
   const auto goal   = h.mintSymbol(demo, "Guard");
   const auto clause = h.mintClause(goal, "demo:Guard.cautious");
   const auto prior =
-      mintFragmentHead(h, OpcodeKind::Return, "src:p", true, "Bool");
+      mintFragmentHead(h, OpcodeKind::Return, "src:p", true, "()");
   zigzag::expectWritten(
       h.arena.link(clause, h.core.dims().grab, Posward, prior.head));
   const auto next =
-      mintFragmentHead(h, OpcodeKind::Return, "src:n", true, "Bool");
+      mintFragmentHead(h, OpcodeKind::Return, "src:n", true, "()");
 
   ASSERT_TRUE(h.rt().graftWhere(clause, next.head).has_value());
   EXPECT_EQ(h.arena.linked(clause, h.core.dims().grab, Posward), next.head);
@@ -447,12 +447,11 @@ TEST(VagentMutationTest, GraftWhereRepointsGrabAndKeepsOldGraph) {
 TEST(VagentMutationTest, GraftWhereRefusesImpureOrMismatchedTest) {
   MutationHarness h;
   const auto clause = h.arena.makeCell();
-  const auto prior = mintFragmentHead(h, OpcodeKind::Return, "p", true, "Bool");
+  const auto prior  = mintFragmentHead(h, OpcodeKind::Return, "p", true, "()");
   zigzag::expectWritten(
       h.arena.link(clause, h.core.dims().grab, Posward, prior.head));
   // An impure-flagged test refuses the pure-required arm.
-  const auto impure =
-      mintFragmentHead(h, OpcodeKind::Return, "i", false, "Bool");
+  const auto impure = mintFragmentHead(h, OpcodeKind::Return, "i", false, "()");
   EXPECT_FALSE(h.rt().graftWhere(clause, impure.head).has_value());
   // A signature mismatch refuses against the clause's formals.
   const auto wrong = mintFragmentHead(h, OpcodeKind::Return, "w", true, "Int");
@@ -570,7 +569,7 @@ TEST(VagentMutationTest, GraftReifiesARegisteredHead) {
   MutationHarness h(true);
   const auto clause = h.arena.makeCell();
   const auto test =
-      mintFragmentHead(h, OpcodeKind::Return, "src:r", true, "Bool");
+      mintFragmentHead(h, OpcodeKind::Return, "src:r", true, "()");
   // Register the head on the agent's d.code — the graft must install a
   // reified copy, never the registered head in place.
   zigzag::expectWritten(
@@ -606,7 +605,7 @@ TEST(VagentMutationTest, LearnPlanInstallsClausePatchAndRegistrations) {
   const auto demo = h.mintModule("demo");
   const auto goal = h.mintSymbol(demo, "Feed");
   const auto test =
-      mintFragmentHead(h, OpcodeKind::Return, "src:t", true, "Bool");
+      mintFragmentHead(h, OpcodeKind::Return, "src:t", true, "()");
   const auto body = mintFragmentHead(h, OpcodeKind::Return, "src:b", false);
 
   const auto clause =
@@ -654,7 +653,7 @@ TEST(VagentMutationTest, UserLabelSpelledLikeAMachineLabelDoesNotCollide) {
   MutationHarness h(true);
   const auto demo = h.mintModule("demo");
   const auto goal = h.mintSymbol(demo, "Feed");
-  const auto test = mintFragmentHead(h, OpcodeKind::Return, "t", true, "Bool");
+  const auto test = mintFragmentHead(h, OpcodeKind::Return, "t", true, "()");
   const auto body = mintFragmentHead(h, OpcodeKind::Return, "b", false);
   const auto learned =
       h.rt().learnPlan({"demo", "Feed"}, "first", test.head, body.head);
@@ -703,7 +702,7 @@ TEST(VagentMutationTest, LearnPlanDedupesAliasVerbatim) {
   const auto demo = h.mintModule("demo");
   const auto goal = h.mintSymbol(demo, "Feed");
   const auto old  = h.mintClause(goal, "near_water");
-  const auto test = mintFragmentHead(h, OpcodeKind::Return, "t", true, "Bool");
+  const auto test = mintFragmentHead(h, OpcodeKind::Return, "t", true, "()");
   const auto body = mintFragmentHead(h, OpcodeKind::Return, "b", false);
   ASSERT_TRUE(
       h.rt()
@@ -720,7 +719,7 @@ TEST(VagentMutationTest, UnlearnRoundTripsLearnPlan) {
   MutationHarness h(true);
   const auto demo = h.mintModule("demo");
   const auto goal = h.mintSymbol(demo, "Feed");
-  const auto test = mintFragmentHead(h, OpcodeKind::Return, "t", true, "Bool");
+  const auto test = mintFragmentHead(h, OpcodeKind::Return, "t", true, "()");
   const auto body = mintFragmentHead(h, OpcodeKind::Return, "b", false);
   const auto clause =
       h.rt().learnPlan({"demo", "Feed"}, "a", test.head, body.head);
@@ -741,13 +740,12 @@ TEST(VagentMutationTest, LearnWhereRepointsAndUnlearnRestoresPrior) {
   const auto goal   = h.mintSymbol(demo, "Guard");
   const auto clause = h.mintClause(goal, "demo:Guard.cautious");
   const auto original =
-      mintFragmentHead(h, OpcodeKind::Return, "src:o", true, "Bool");
+      mintFragmentHead(h, OpcodeKind::Return, "src:o", true, "()");
   zigzag::expectWritten(
       h.arena.link(clause, h.core.dims().grab, Posward, original.head));
 
   // First replace — a program-original attach records no prior.
-  const auto t1 =
-      mintFragmentHead(h, OpcodeKind::Return, "src:t1", true, "Bool");
+  const auto t1 = mintFragmentHead(h, OpcodeKind::Return, "src:t1", true, "()");
   ASSERT_TRUE(h.rt().learnWhere(clause, t1.head).has_value());
   const auto first = h.arena.linked(clause, h.core.dims().grab, Posward);
   ASSERT_TRUE(first.has_value());
@@ -755,8 +753,7 @@ TEST(VagentMutationTest, LearnWhereRepointsAndUnlearnRestoresPrior) {
   EXPECT_EQ(patches(h).size(), 1U);
 
   // Second replace — records the first's registered head as prior.
-  const auto t2 =
-      mintFragmentHead(h, OpcodeKind::Return, "src:t2", true, "Bool");
+  const auto t2 = mintFragmentHead(h, OpcodeKind::Return, "src:t2", true, "()");
   ASSERT_TRUE(h.rt().learnWhere(clause, t2.head).has_value());
   EXPECT_EQ(patches(h).size(), 2U);
 
@@ -785,7 +782,7 @@ TEST(VagentMutationTest, LearnWhereAcceptsAnonymousClauseKeyedByCell) {
   zigzag::expectWritten(
       h.arena.link(zigzag::rankTail(h.arena, goal, h.core.dims().clause),
                    h.core.dims().clause, Posward, clause));
-  const auto test = mintFragmentHead(h, OpcodeKind::Return, "t", true, "Bool");
+  const auto test = mintFragmentHead(h, OpcodeKind::Return, "t", true, "()");
   // The patch names the clause by cell, so a clause with no +d.name is as
   // learnable and unlearnable as any other.
   const auto result = h.rt().learnWhere(clause, test.head);
@@ -852,7 +849,7 @@ TEST(VagentMutationTest, UnlearnRefusesPatchRecordAndStrangers) {
   MutationHarness h(true);
   const auto demo = h.mintModule("demo");
   (void)h.mintSymbol(demo, "Feed");
-  const auto test = mintFragmentHead(h, OpcodeKind::Return, "t", true, "Bool");
+  const auto test = mintFragmentHead(h, OpcodeKind::Return, "t", true, "()");
   const auto body = mintFragmentHead(h, OpcodeKind::Return, "b", false);
   ASSERT_TRUE(h.rt()
                   .learnPlan({"demo", "Feed"}, "a", test.head, body.head)
@@ -873,7 +870,7 @@ TEST(VagentMutationTest, LearnRefusesProgramSideUnnamedReference) {
   MutationHarness h(true);
   const auto demo = h.mintModule("demo");
   (void)h.mintSymbol(demo, "Feed");
-  const auto test = mintFragmentHead(h, OpcodeKind::Return, "t", true, "Bool");
+  const auto test = mintFragmentHead(h, OpcodeKind::Return, "t", true, "()");
   const auto body = mintFragmentHead(h, OpcodeKind::Return, "b", false);
   // A ref-record marking a slot that names a program-side cell: the
   // module is reachable through program() — closed refuses.
@@ -901,7 +898,7 @@ TEST(VagentMutationTest, LearnAdmitsFailUntilResumeRefusesFailForever) {
 
   // A run-role record naming an unresolvable label rides: admitted.
   const auto deferred =
-      mintFragmentHead(h, OpcodeKind::Return, "d", true, "Bool");
+      mintFragmentHead(h, OpcodeKind::Return, "d", true, "()");
   appendRefs(h, deferred.head,
              refRecord(h, h.arena.makeCell(), "reify:later:0", "run"));
   const auto report = h.rt().verifyClosed(deferred.head);
@@ -914,7 +911,7 @@ TEST(VagentMutationTest, LearnAdmitsFailUntilResumeRefusesFailForever) {
   // A run-role record resolving head-less (Forager on the module it names;
   // its values name an op, never a head) is fail-forever — refused.
   const auto doomed =
-      mintFragmentHead(h, OpcodeKind::Return, "x", true, "Bool");
+      mintFragmentHead(h, OpcodeKind::Return, "x", true, "()");
   appendRefs(h, doomed.head,
              refRecord(h, h.arena.makeCell(), "Forager", "run", demo));
   const auto dead = h.rt().verifyClosed(doomed.head);
@@ -979,7 +976,7 @@ TEST(VagentMutationTest, SproutSynapseShape) {
 // set regressed it to a false refusal.
 TEST(VagentMutationTest, VerifyClosedTreatsPersistentCoveredMemberAsInternal) {
   MutationHarness h(true);
-  const auto head = mintFragmentHead(h, OpcodeKind::Return, "f", true, "Bool");
+  const auto head = mintFragmentHead(h, OpcodeKind::Return, "f", true, "()");
   // Append a recipe member storing a persistent position inside the image
   // band (≤ imageExtent) to the recipe's +d.step tail — a covered cell an
   // image-resident fragment legitimately names.
@@ -1005,7 +1002,7 @@ TEST(VagentMutationTest, VerifyClosedRefusesUncoveredProgramSideMember) {
   MutationHarness h(true);
   const auto demo = h.mintModule("demo");
   (void)h.mintSymbol(demo, "Feed");
-  const auto head = mintFragmentHead(h, OpcodeKind::Return, "f", true, "Bool");
+  const auto head = mintFragmentHead(h, OpcodeKind::Return, "f", true, "()");
   // A ref-record marking a member whose pos names a program-side cell the
   // recipe never covered — outbound, refused.
   const auto smuggled = h.arena.makeScalarCell(static_cast<std::int64_t>(demo));
@@ -1042,7 +1039,7 @@ TEST(VagentMutationTest, PatchIntReadsScalarCellsNotText) {
 // nor must it count pos=1/pos=-1 covered.
 TEST(VagentMutationTest, VerifyClosedDirectionFlagIsNotAReferent) {
   MutationHarness h(true);
-  const auto head = mintFragmentHead(h, OpcodeKind::Return, "f", true, "Bool");
+  const auto head = mintFragmentHead(h, OpcodeKind::Return, "f", true, "()");
   // mark the direction member itself (pos=1) — it should classify as a
   // direction field, never "outbound edge to program-side cell 1".
   const auto dirMember = h.arena.makeScalarCell(std::int64_t{1});

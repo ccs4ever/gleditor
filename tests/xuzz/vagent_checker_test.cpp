@@ -112,49 +112,6 @@ TEST(VagentCheckerTest, AwaitBindingsAreAvailableAfterResumption) {
   EXPECT_TRUE(errors.empty()) << describe(errors);
 }
 
-TEST(VagentCheckerTest, DeclConditionsTakeTheBoolGate) {
-  // Clause guards, handler [guards], await guards and goal conditions
-  // emit through condition-flagged fragment bodies (plan §10.1), so a
-  // bare Bool there gates on truthiness exactly like `== true`.
-  EXPECT_TRUE(
-      diagnostics(
-          R"(event Tick agent A { var enabled: Bool := true on Tick [enabled] {} })")
-          .empty());
-  EXPECT_TRUE(diagnostics(R"(
-    goal Work() perform
-    agent A {
-      var enabled: Bool := true
-      plan work for Work() where enabled { () }
-    }
-  )")
-                  .empty());
-}
-
-TEST(VagentCheckerTest, RejectsBareBoolMatchGuardsAndContracts) {
-  // The remaining strict positions: match-arm guards lower as
-  // `left OP right` and would misread a bare Bool, and method contracts
-  // have no gated emission path yet.
-  rejects(R"(
-    agent A {
-      var enabled: Bool := true
-      def f(x: Int): Int {
-        match x with {
-          ?n where enabled => { n }
-          _ => { 0 }
-        }
-      }
-    }
-  )",
-          DiagnosticCode::TypeMismatch);
-  rejects(R"(
-    agent A {
-      var enabled: Bool := true
-      def f() requires enabled { () }
-    }
-  )",
-          DiagnosticCode::TypeMismatch);
-}
-
 TEST(VagentCheckerTest, PlanGoalPatternsBindPositionally) {
   // `?v` binds the parameter at its position for the whole PlanBody;
   // a parameter under a wildcard position stays visible by name.
@@ -191,35 +148,25 @@ TEST(VagentCheckerTest, PlanGoalPatternsBindPositionally) {
                   .empty());
 }
 
-TEST(VagentCheckerTest, AllowsBareBoolExpressionConditions) {
-  // Expression positions — if/while tests and not/&/| operands — take
-  // the implicit Bool truthiness gate: `if flag` ≡ `if flag == true`.
-  EXPECT_TRUE(
-      diagnostics(
-          R"(event Tick agent A { var enabled: Bool := true on Tick { if enabled then () } })")
-          .empty());
-  EXPECT_TRUE(
-      diagnostics(
-          R"(event Tick agent A { var enabled: Bool := true on Tick { enabled & () } })")
-          .empty());
-  EXPECT_TRUE(
-      diagnostics(R"(event Tick agent A { on Tick { not false } })").empty());
-}
-
-TEST(VagentCheckerTest, AndOrArePureBoolOperators) {
-  // Tier-2 `and`/`or` type Bool→Bool (spec §8.4 levels 6–7); lowering
-  // still refuses them, but `1 and 2` must not silently type as Int.
-  EXPECT_TRUE(
-      diagnostics(R"(event Tick agent A { on Tick { true and false } })")
-          .empty());
-  EXPECT_TRUE(diagnostics(R"(event Tick agent A { on Tick { true or false } })")
-                  .empty());
-  rejects(R"(event Tick agent A { on Tick { 1 and 2 } })",
-          DiagnosticCode::TypeMismatch);
-  rejects(R"(event Tick agent A { on Tick { true and 1 } })",
-          DiagnosticCode::TypeMismatch);
-  rejects(R"(event Tick agent A { on Tick { false or "x" } })",
-          DiagnosticCode::TypeMismatch);
+TEST(VagentCheckerTest, HasNoBooleanTypeOrLiterals) {
+  // Success and failure are the only truth: a yes-or-no fact is a
+  // nullary predicate, and `true`/`false` are ordinary unknown names.
+  rejects(R"(event Tick agent A { var enabled: Bool := 0 })",
+          DiagnosticCode::UnknownName);
+  rejects(R"(event Tick agent A { on Tick { true & () } })",
+          DiagnosticCode::UnknownName);
+  rejects(R"(event Tick agent A { on Tick { not false } })",
+          DiagnosticCode::UnknownName);
+  const auto flag = diagnostics(R"(
+    event Enable
+    event Tick
+    predicate enabled()
+    agent A {
+      on Enable { believe enabled() }
+      on Tick [believes enabled()] {}
+    }
+  )");
+  EXPECT_TRUE(flag.empty()) << describe(flag);
 }
 
 TEST(VagentCheckerTest, RejectsTransitiveImpureConditions) {
@@ -360,6 +307,65 @@ TEST(VagentCheckerTest, ReturnTypesAndPositionsAreChecked) {
           DiagnosticCode::InvalidPosition);
 }
 
+TEST(VagentCheckerTest, DefWithoutResultTypeTakesItFromItsBody) {
+  // The goal-directed `capped`: no `: Int`, no `if`, no `return`.
+  const auto capped = diagnostics(R"(
+    event Set { value: Int }
+    agent Limits {
+      var stored: Int := 0
+      on Set { stored := capped(occurrence.value) }
+      def capped(value: Int) { value > 5 | value }
+    }
+  )");
+  EXPECT_TRUE(capped.empty()) << describe(capped);
+  // Every `return` joins the body's own value.
+  const auto returns = diagnostics(R"(
+    event Set { value: Int }
+    agent Limits {
+      var stored: Int := 0
+      def pick(n: Int) {
+        if n > 3 then return 3
+        n
+      }
+      def note(n: Int) { stored := n }
+      on Set { stored := pick(occurrence.value); note(1) }
+    }
+  )");
+  EXPECT_TRUE(returns.empty()) << describe(returns);
+  // The inferred type is the one a caller sees.
+  rejects(
+      R"(event Set { value: Int } agent A { var s: Str := "" def capped(value: Int) { value > 5 | value } on Set { s := capped(occurrence.value) } })",
+      DiagnosticCode::TypeMismatch);
+  rejects(R"(agent A { def label(n: Int) {
+             if n > 3 then return "big"
+             n
+           } })",
+          DiagnosticCode::TypeMismatch);
+  // A recursive def must say what it produces.
+  rejects(R"(agent A { def count(n: Int) { n > 0 & count(n - 1) | 0 } })",
+          DiagnosticCode::TypeMismatch);
+  const auto declared = diagnostics(
+      R"(agent A { def count(n: Int): Int { n > 0 & count(n - 1) | 0 } })");
+  EXPECT_TRUE(declared.empty()) << describe(declared);
+  // A capacity signature still means what it declares.
+  rejects(
+      R"(capacity Scale { def adjust(n: Int) } skill Broken implements Scale { def adjust(n: Int): Int { n } })",
+      DiagnosticCode::TypeMismatch);
+}
+
+TEST(VagentCheckerTest, InferredResultTypesAreWrittenBackForLowering) {
+  auto program = Parser(R"(
+    agent Limits { def capped(value: Int) { value > 5 | value } }
+  )")
+                     .parseProgram();
+  ASSERT_TRUE(program.has_value());
+  const auto checked = check(*program);
+  ASSERT_TRUE(checked.has_value()) << describe(checked.error());
+  const auto &method = program->declarations.front().members.front();
+  ASSERT_TRUE(method.result.has_value());
+  EXPECT_EQ(method.result->name, "Int");
+}
+
 TEST(VagentCheckerTest,
      CallsCheckArityArgumentTypesAndCapacityImplementations) {
   rejects(
@@ -480,12 +486,10 @@ TEST(VagentCheckerTest, GoalKindsRequireTheirDeclaredConditions) {
           DiagnosticCode::InvalidDeclaration);
 }
 
-TEST(VagentCheckerTest, NominalRecordsAndBooleansHaveNoInventedOrdering) {
+TEST(VagentCheckerTest, NominalRecordsHaveNoInventedOrdering) {
   rejects(R"(record Point { x: Int } event Tick agent A {
     on Tick { if Point{x: 1} < Point{x: 2} then () }
   })",
-          DiagnosticCode::TypeMismatch);
-  rejects(R"(event Tick agent A { on Tick { if true < false then () } })",
           DiagnosticCode::TypeMismatch);
   const auto errors = diagnostics(R"(event Tick agent A {
     on Tick { if "a" < "b" then () }
@@ -1088,7 +1092,7 @@ TEST(VagentCheckerTest, CellsPathsReportEmbeddedSyntaxAndUnsupportedForms) {
 
 // ---- §5.5 'static' staged evaluation ------------------------------------
 
-std::vector<Diagnostic> diagnostics(const Program &program,
+std::vector<Diagnostic> diagnostics(Program &program,
                                     const FragmentTable &fragments) {
   auto result = check(program, fragments);
   return result ? std::vector<Diagnostic>{} : std::move(result.error());
@@ -1440,7 +1444,7 @@ TEST(VagentCheckerTest, StdMetaNewBuiltinsTypecheckWithImport) {
         let m1: Cell := make_cell(42)
         let w1 := boot_writer()
         let l1 := boot_linker()
-        let j1: Bool := join_batch(c)
+        let j1: () := join_batch(c)
         let f1 := build_fragment(c)
         let cf1 := compile_fragment("mod", ["arg"], "res", c)
         1
@@ -1529,30 +1533,6 @@ TEST(VagentCheckerTest, ScalarStringAndIntegerBuiltinsTypecheckAsPure) {
   )";
   const auto errors        = diagnostics(source);
   EXPECT_TRUE(errors.empty()) << describe(errors);
-}
-
-TEST(VagentCheckerTest, BoolNotTypesBoolToBool) {
-  const std::string source = R"(
-    question test_bool(): Int
-    agent A {
-      answer test_bool(): Int {
-        let inv: Bool := bool_not(true)
-        let inv2: Bool := bool_not(true == true)
-        1
-      }
-    }
-  )";
-  const auto errors        = diagnostics(source);
-  EXPECT_TRUE(errors.empty()) << describe(errors);
-
-  // Bool-valued negation is a function, not an operator — non-Bool
-  // arguments are TypeMismatch like every other builtin's domain.
-  rejects(R"(question q(): Int
-    agent A { answer q(): Int { let x: Bool := bool_not(1); 1 } })",
-          DiagnosticCode::TypeMismatch);
-  rejects(R"(question q(): Int
-    agent A { answer q(): Int { let x: Bool := bool_not("s"); 1 } })",
-          DiagnosticCode::TypeMismatch);
 }
 
 TEST(VagentCheckerTest, UniversalOneBasedIndexingHarmonization) {
@@ -1687,8 +1667,8 @@ TEST(VagentCheckerTest, MapTypeSynthesisMethodsAndSubscript) {
         let empty: Map<Str, Int> := Map {}
         let opt_val: Opt<Int> := m["alpha"]
         let got: Opt<Int> := m.get("beta")
-        let has: Bool := m.contains("alpha")
-        let has2: Bool := m.has("beta")
+        let has: () := m.contains("alpha")
+        let has2: () := m.has("beta")
         let keys: List<Str> := m.keys()
         let count: Int := m.len()
         let mutable_map: Map<Str, Int> := Map {}
@@ -1753,9 +1733,7 @@ TEST(VagentCheckerTest, MapKeyDomainAdmitsOnlyCanonicalScalars) {
       def keys(c: Cell): Int {
         let by_str: Map<Str, Int> := Map { "k": 1 }
         let by_int: Map<Int, Str> := Map { 7: "v" }
-        let by_bool: Map<Bool, Str> := Map { true: "v", false: "w" }
         let by_cell: Map<Cell, Str> := Map { c: "cell" }
-        let lit_bool: Map<Bool, Int> := Map { false: 0 }
         let lit_cell: Map<Cell, Int> := Map { c: 0 }
         1
       }
@@ -1965,7 +1943,7 @@ TEST(VagentCheckerTest, ResultTypeIsAdmittedOnlyAsSignatureResult) {
   // A user declaration named Result shadows the builtin generic and
   // stays an ordinary value type.
   const auto shadowed = diagnostics(R"(
-    record Result { ok: Bool }
+    record Result { ok: Int }
     agent A {
       def f(r: Result): Int { 1 }
     }
@@ -1985,7 +1963,7 @@ TEST(VagentCheckerTest, ZigzagSurfaceIsQualifierKeyedAndImportGated) {
         zz.set_value(made, "scalar")
         zz.set_value(made, 42)
         zz.set_value(made, 1.5)
-        zz.set_value(made, true)
+        zz.set_value(made, 1)
         let dim: Cell := zz.resolve_dim("d.x")
         let sealed := zz.promote(made, none)
         let sealed_budget := zz.promote(made, 100)
@@ -2087,20 +2065,20 @@ TEST(VagentCheckerTest, MicroVersionTypeCheckingAndIsolation) {
   const auto valid = diagnostics(R"(
     import std:hypertime
     agent A {
-      def test_mv(): Bool {
+      def test_mv(): MicroVersion {
         let v1: MicroVersion := @HEAD
         let v2: MicroVersion := @2a4
-        let eq: Bool := v1 == v2
-        let ne: Bool := v1 != v2
-        let lt: Bool := v1 < v2
-        let lte: Bool := v1 <= v2
-        let gt: Bool := v1 > v2
-        let gte: Bool := v1 >= v2
+        let eq: MicroVersion := v1 == v2
+        let ne: MicroVersion := v1 != v2
+        let lt: MicroVersion := v1 < v2
+        let lte: MicroVersion := v1 <= v2
+        let gt: MicroVersion := v1 > v2
+        let gte: MicroVersion := v1 >= v2
         eq
       }
-      def test_hypertime(v: MicroVersion): Bool {
+      def test_hypertime(v: MicroVersion): () {
         let p: MicroVersion := parent(v)
-        let anc: Bool := is_ancestor_of(p, v)
+        let anc: () := is_ancestor_of(p, v)
         let d: Int := depth(v)
         anc
       }
@@ -2132,7 +2110,7 @@ TEST(VagentCheckerTest, MicroVersionTypeCheckingAndIsolation) {
   rejects(
       R"(
     agent A {
-      def f(): Bool {
+      def f(): MicroVersion {
         @HEAD == "HEAD"
       }
     }
@@ -2141,45 +2119,6 @@ TEST(VagentCheckerTest, MicroVersionTypeCheckingAndIsolation) {
 }
 
 TEST(VagentCheckerTest, PatternMatchingAndExhaustiveness) {
-  // Exhaustive bool match
-  const auto validBool = diagnostics(R"(
-    agent A {
-      def f(b: Bool): Int {
-        match b with {
-          true => { 1 }
-          false => { 0 }
-        }
-      }
-    }
-  )");
-  EXPECT_TRUE(validBool.empty()) << describe(validBool);
-
-  // Non-exhaustive bool match
-  rejects(
-      R"(
-    agent A {
-      def f(b: Bool): Int {
-        match b with {
-          true => { 1 }
-        }
-      }
-    }
-  )",
-      DiagnosticCode::TypeMismatch);
-
-  // Wildcard makes bool match exhaustive
-  const auto validWildcard = diagnostics(R"(
-    agent A {
-      def f(b: Bool): Int {
-        match b with {
-          true => { 1 }
-          _ => { 0 }
-        }
-      }
-    }
-  )");
-  EXPECT_TRUE(validWildcard.empty()) << describe(validWildcard);
-
   // Exhaustive Opt match
   const auto validOpt = diagnostics(R"(
     agent A {

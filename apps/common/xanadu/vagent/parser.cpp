@@ -88,10 +88,6 @@ std::optional<Operator> binaryOperator(const Token &token) {
   case TokenKind::Slash:
   case TokenKind::Percent:
     return Operator{11};
-  case TokenKind::Keyword:
-    if (token.text == "or") return Operator{6};
-    if (token.text == "and") return Operator{7};
-    break;
   default:
     break;
   }
@@ -119,7 +115,7 @@ bool startsOperand(const Token &tok) {
   case TokenKind::KwMatch:
     return true;
   case TokenKind::Keyword:
-    return tok.text == "true" || tok.text == "false" || tok.text == "none" ||
+    return tok.text == "none" ||
            tok.text == "if" || tok.text == "while" || tok.text == "for" ||
            tok.text == "believes" || tok.text == "findall" ||
            tok.text == "splice" || tok.text == "static" || tok.text == "not" ||
@@ -275,8 +271,7 @@ bool Parser::startsContinuation(std::size_t position) const {
     break;
   }
   return token.text == "to" || token.text == "by" || token.text == "then" ||
-         token.text == "else" || token.text == "do" || token.text == "and" ||
-         token.text == "or";
+         token.text == "else" || token.text == "do";
 }
 
 void Parser::expressionLayout() {
@@ -1064,9 +1059,6 @@ ExprPtr Parser::pattern() {
     }
     return finish(std::move(pat));
   }
-  if (acceptWord("true") || acceptWord("false")) {
-    return make(ExprKind::Boolean, token.loc, token.text);
-  }
   if (acceptWord("none")) {
     return make(ExprKind::None, token.loc, "none");
   }
@@ -1560,9 +1552,7 @@ ExprPtr Parser::primary() {
     result->children.push_back(std::move(body));
     return finish(std::move(result));
   }
-  if (acceptWord("true") || acceptWord("false"))
-    return make(ExprKind::Boolean, token.loc, token.text);
-  // Record the spelling like the Boolean branch does: marshalAstToR1
+  // Record the spelling: marshalAstToR1
   // carries expr.text onto the lit.unit node's d.name, and Unit and None
   // share that kindTag — without "none" here an expression-position none
   // marshals byte-identical to () and the metacircular emitter cannot

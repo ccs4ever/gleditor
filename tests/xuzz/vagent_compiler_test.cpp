@@ -116,19 +116,16 @@ TEST(VAgentCompilerTest, FloatingPointAndStringResultsKeepTheirScalarTypes) {
   EXPECT_EQ(h.core.render(text->result), CellValue(std::string("7 bolts")));
 }
 
-TEST(VAgentCompilerTest, FalseAndUnitAreSuccessfulValuesRatherThanFailure) {
+TEST(VAgentCompilerTest, UnitIsASuccessfulValueRatherThanFailure) {
   ScalarHarness h;
-  for (const auto source : {"false", "false == false", "()", "() == ()"}) {
+  for (const auto source : {"()", "() == ()"}) {
     SCOPED_TRACE(source);
     auto statement = h.compile(source);
     ASSERT_TRUE(statement) << (statement ? ""
                                          : formatDiagnostic(statement.error()));
     h.run(*statement);
     EXPECT_TRUE(h.produced(*statement));
-    if (statement->resultType == Type{"Bool", {}})
-      EXPECT_EQ(h.core.render(statement->result), CellValue(false));
-    else
-      EXPECT_EQ(h.core.render(statement->result), CellValue(std::string{}));
+    EXPECT_EQ(h.core.render(statement->result), CellValue(std::string{}));
   }
 }
 
@@ -601,13 +598,13 @@ TEST(VAgentCompilerTest, RangeLiteralMaterializesToListOfInt) {
 // is a host op, so this needs the WorkerContext harness.
 TEST(VAgentCompilerTest, MicroVersionComparisonsUseMicroversionIdOrder) {
   HostHarness h;
+  // A comparison succeeds with its right operand or fails.
   const auto check = [&](std::string_view source, bool expected) {
     auto statement = h.compile(source);
     ASSERT_TRUE(statement) << (statement ? "" : statement.error().detail);
-    EXPECT_EQ(statement->resultType, (Type{"Bool", {}}));
+    EXPECT_EQ(statement->resultType, (Type{"MicroVersion", {}}));
     h.run(*statement);
-    EXPECT_EQ(h.ctx.core.render(statement->result), CellValue(expected))
-        << source;
+    EXPECT_EQ(h.produced(*statement), expected) << source;
   };
   check("@a1 == @a1", true);
   check("@a1 != @b1", true);
@@ -648,7 +645,7 @@ TEST(VAgentCompilerTest,
   const auto value = h.arena.makeScalarCell(std::int64_t{5});
   CompilerBindings bindings{{"value", {value, Type{"Int", {}}}}};
   for (const auto source : {"1 + 2.0", "\"1\" + \"2\"", "(value := 1) | ()",
-                            "value := \"bad\"", "true < false"}) {
+                            "value := \"bad\"", "true"}) {
     SCOPED_TRACE(source);
     const auto before = h.arena.cellCount();
     EXPECT_FALSE(h.compile(source, bindings));
@@ -776,11 +773,10 @@ TEST(VAgentCompilerTest, BlockFailureAllowsSurroundingAlternative) {
   EXPECT_EQ(h.core.render(block->result), CellValue(std::int64_t{3}));
 }
 
-TEST(VAgentCompilerTest, IfTestsSuccessIncludingSuccessfulFalseComparison) {
+TEST(VAgentCompilerTest, IfTestsSuccessOfItsConditionNotAValue) {
   ScalarHarness h;
-  for (const auto source :
-       {"if 0 then 1 else 2", "if false == false then 1 else 2",
-        "if (1 | 2) == 2 then 1 else 2"}) {
+  for (const auto source : {"if 0 then 1 else 2", "if () == () then 1 else 2",
+                            "if (1 | 2) == 2 then 1 else 2"}) {
     SCOPED_TRACE(source);
     auto branch = h.compile(source);
     ASSERT_TRUE(branch);
@@ -869,7 +865,8 @@ TEST(VAgentCompilerTest, BoundedAssignmentStillParticipatesInOuterRollback) {
 TEST(VAgentCompilerTest, DiscardedRootProducesUnitAcrossUnlikeConditionalArms) {
   ScalarHarness h;
   for (const auto source :
-       {"if 1 then 2 else ()", "if fail then 2 else false", "false", "3 + 4"}) {
+       {"if 1 then 2 else ()", "if fail then 2 else \"two\"", "\"text\"",
+        "3 + 4"}) {
     SCOPED_TRACE(source);
     auto statement = h.compile(source, {}, ResultUse::Discard);
     ASSERT_TRUE(statement);
@@ -1226,10 +1223,6 @@ TEST(VAgentCompilerTest, StaticFoldsScalarValuesIntoTheEnclosingGraph) {
   ASSERT_TRUE(real);
   h.run(*real);
   EXPECT_EQ(h.core.render(real->result), CellValue(3.0));
-  auto truth = h.compile("static (true)");
-  ASSERT_TRUE(truth);
-  h.run(*truth);
-  EXPECT_EQ(h.core.render(truth->result), CellValue(true));
   auto nothing = h.compile("static ()");
   ASSERT_TRUE(nothing);
   h.run(*nothing);
@@ -1880,83 +1873,17 @@ TEST(VAgentCompilerTest, MapAndStdlibHostOpsExecuteThroughTheVm) {
   auto len = compileRun("m.len()", bindings);
   ASSERT_TRUE(produced(len));
   EXPECT_EQ(ctx.core.render(len.result), CellValue(std::int64_t{2}));
+  // `has` succeeds with () when the key is there and fails otherwise.
   auto has = compileRun("has(m, \"a\")", bindings);
-  ASSERT_TRUE(produced(has));
-  EXPECT_EQ(ctx.core.render(has.result), CellValue(true));
+  EXPECT_TRUE(produced(has));
   auto hasMiss = compileRun("has(m, \"zzz\")", bindings);
-  ASSERT_TRUE(produced(hasMiss));
-  EXPECT_EQ(ctx.core.render(hasMiss.result), CellValue(false));
+  EXPECT_FALSE(produced(hasMiss));
 
   // The bare `none` literal is the same noneCell payload.
   auto none = compileRun("none");
   ASSERT_TRUE(produced(none));
   EXPECT_EQ(ctx.core.render(none.result),
             CellValue(zigzag::vortex::CellReference{ctx.core.noneCell()}));
-}
-
-TEST(VAgentCompilerTest, BoolNotExecutesThroughTheVm) {
-  zigzag::vortex::WorkerContext ctx;
-  Compiler compiler{ctx.core, ctx.vm};
-  const auto compileRun = [&](std::string_view source) {
-    auto expression = Parser(source).parseExpression();
-    EXPECT_TRUE(expression.has_value());
-    auto statement =
-        compiler.compileStatement(**expression, {}, ResultUse::Value);
-    EXPECT_TRUE(statement.has_value())
-        << (statement ? "" : formatDiagnostic(statement.error()));
-    if (!statement) return CompiledStatement{};
-    const auto cursor = ctx.vm.spawnCursor(statement->entry);
-    ctx.vm.setCursorOpcode(cursor, statement->entry);
-    const auto ran = ctx.vm.run(cursor);
-    EXPECT_TRUE(ran.success) << ran.errorMessage;
-    return *statement;
-  };
-
-  // `bool_not` lowers to the same `#BOOL_NOT` host op std:logic exports.
-  auto t = compileRun("bool_not(true)");
-  EXPECT_EQ(ctx.core.render(t.result), CellValue(false));
-  auto f = compileRun("bool_not(false)");
-  EXPECT_EQ(ctx.core.render(f.result), CellValue(true));
-  // Nested calls compose — the op's Bool output feeds the next flip.
-  auto cmp = compileRun("bool_not(bool_not(false))");
-  EXPECT_EQ(ctx.core.render(cmp.result), CellValue(false));
-}
-
-TEST(VAgentCompilerTest, AndOrExecuteAsBoolValueOps) {
-  // `and`/`or` are Tier-2 Bool value operators (spec §8.4 levels 6–7)
-  // lowered to #BOOL_AND/#BOOL_OR — distinct from the goal `&`/`|`
-  // combinators, which sequence/choose rather than produce a Bool.
-  zigzag::vortex::WorkerContext ctx;
-  Compiler compiler{ctx.core, ctx.vm};
-  const auto compileRun = [&](std::string_view source) {
-    auto expression = Parser(source).parseExpression();
-    EXPECT_TRUE(expression.has_value());
-    auto statement =
-        compiler.compileStatement(**expression, {}, ResultUse::Value);
-    EXPECT_TRUE(statement.has_value())
-        << (statement ? "" : formatDiagnostic(statement.error()));
-    if (!statement) return CompiledStatement{};
-    const auto cursor = ctx.vm.spawnCursor(statement->entry);
-    ctx.vm.setCursorOpcode(cursor, statement->entry);
-    const auto ran = ctx.vm.run(cursor);
-    EXPECT_TRUE(ran.success) << ran.errorMessage;
-    return *statement;
-  };
-
-  EXPECT_EQ(ctx.core.render(compileRun("true and false").result),
-            CellValue(false));
-  EXPECT_EQ(ctx.core.render(compileRun("true or false").result),
-            CellValue(true));
-  EXPECT_EQ(ctx.core.render(compileRun("false or false").result),
-            CellValue(false));
-  // `==` yields the right operand on match (unify-style), so Bool
-  // composition comes from literals and bool_not, not comparisons.
-  EXPECT_EQ(
-      ctx.core.render(compileRun("bool_not(false) and bool_not(true)").result),
-      CellValue(false));
-  EXPECT_EQ(
-      ctx.core.render(compileRun("bool_not(true) or bool_not(false)").result),
-      CellValue(true));
 }
 
 TEST(VAgentCompilerTest, PostfixUnwrapSoftFailsHardViolates) {

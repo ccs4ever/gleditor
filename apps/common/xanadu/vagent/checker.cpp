@@ -109,7 +109,7 @@ bool numeric(const Type &type) {
 // sealed artifact as artifact data.
 bool literalExpressible(const Type &type) {
   return type.name == "Int" || type.name == "Float" || type.name == "Str" ||
-         type.name == "Bool" || type.name == "()";
+         type.name == "()";
 }
 // Track 1C item 5's canonical map domains, enforced at both formation
 // sites (validateType's Map arm and literal inference). K is the ordered
@@ -117,7 +117,7 @@ bool literalExpressible(const Type &type) {
 // a C++-internal name and MicroVersion orders lexicographically at the VM
 // boundary, inverting OSMIC names, so neither may key a map.
 bool mapKeyType(std::string_view name) noexcept {
-  return name == "Str" || name == "Int" || name == "Bool" || name == "Cell";
+  return name == "Str" || name == "Int" || name == "Cell";
 }
 bool sameDeadline(const Expr *left, const Expr *right) {
   if (!left || !right) return left == right;
@@ -221,6 +221,9 @@ struct Context {
   bool beliefLoop{false};
   bool discard{false};
   std::optional<Type> result;
+  // While a `def` with no declared result is checked, each `return`
+  // records its value type here so the body's result can be inferred.
+  std::vector<Type> *returns{};
   std::size_t depth{};
 };
 struct Function {
@@ -352,8 +355,7 @@ private:
                     std::vector<std::string> &coveredConstructors,
                     bool &hasWildcard);
   Type infer(const Expr &expression, Environment &env, Context context);
-  Type condition(const Expr &expression, Environment &env, Context context,
-                 bool allowBareBool = false);
+  Type condition(const Expr &expression, Environment &env, Context context);
   Type place(const Expr &expression, Environment &env, Context context);
   Type term(const Expr &expression, Environment &env, Context context,
             bool bind);
@@ -404,6 +406,22 @@ private:
   std::vector<Diagnostic> diagnostics_;
   std::map<const Decl *, bool> pure_;
   std::map<const Decl *, const Decl *> methodOwners_;
+  // A `def` with no `: T` takes its result type from its body. Callers
+  // may reach a method before the declaration walk does, so the method is
+  // checked on demand; `inferring_` names the ones mid-check, which a
+  // recursive call cannot see through.
+  std::map<const Decl *, Type> inferred_;
+  std::set<const Decl *> inferring_;
+  std::set<const Decl *> checkedMethods_;
+  bool infersResult(const Decl &method) const;
+  Type methodResult(const Decl &method, SourceLocation use);
+
+public:
+  const std::map<const Decl *, Type> &inferredResults() const {
+    return inferred_;
+  }
+
+private:
   std::set<std::pair<const Decl *, const Decl *>> checkedGoals_;
   std::set<const Decl *> checkedGoalDeclarations_;
   std::map<const Decl *, std::map<std::string, const Decl *>> capacityCache_;
@@ -768,12 +786,11 @@ bool Checker::compatible(const Type &actual, const Type &expected) const {
     return compatible(actual.arguments.front(), expected.arguments.front());
   }
   // §10.4's CellValue is the surface spelling of the scalar union
-  // {Str, Int, Float, Bool}: a member type fits the union slot, the union
+  // {Str, Int, Float}: a member type fits the union slot, the union
   // itself never fits a member slot (it falls through to the name check).
   if (expected.name == "CellValue") {
     return actual.name == "Str" || actual.name == "Int" ||
-           actual.name == "Float" || actual.name == "Bool" ||
-           actual.name == "CellValue";
+           actual.name == "Float" || actual.name == "CellValue";
   }
   // Bare Code is the §6.1 parameterized wildcard: it accepts a fragment of
   // any result type. Code<T> is covariant in T through the pairwise
@@ -854,9 +871,9 @@ Checker::deferredMapValueCategory(std::string_view name) const {
 void Checker::validateType(const Type &type, SourceLocation loc,
                            bool signatureResult) {
   static const std::set<std::string_view> scalars{
-      "Int",  "Float", "Str",          "Bool",      "()",         "Duration",
-      "Time", "Agent", "Space",        "Intention", "Timer",      "Event",
-      "Cell", "Code",  "MicroVersion", "CellValue", "ZigzagError"};
+      "Int",       "Float", "Str",   "()",   "Duration",     "Time",
+      "Agent",     "Space", "Intention", "Timer", "Event", "Cell",
+      "Code",      "MicroVersion", "CellValue", "ZigzagError"};
   const auto *decl = global(type.name);
   const bool user =
       decl && (decl->kind == DeclKind::Record || decl->kind == DeclKind::Event);
@@ -889,7 +906,7 @@ void Checker::validateType(const Type &type, SourceLocation loc,
   if (type.name == "Map" && type.arguments.size() == 2) {
     const auto &key = type.arguments.front();
     require(mapKeyType(key.name), DiagnosticCode::TypeMismatch,
-            "map key type must be Str, Int, Bool or Cell, got " + typeName(key),
+            "map key type must be Str, Int or Cell, got " + typeName(key),
             loc);
     const auto &value = type.arguments.back();
     if (const auto category = deferredMapValueCategory(value.name);
@@ -1049,7 +1066,7 @@ std::optional<Function> Checker::function(const Expr &callee, const Decl *owner,
       resolutionWork(parameter.loc);
       result.parameters.push_back(parameter.type);
     }
-    result.result      = method.result.value_or(unit);
+    result.result      = methodResult(method, callee.loc);
     result.effect      = method.effect;
     result.declaration = &method;
     return result;
@@ -1124,7 +1141,6 @@ std::optional<Function> Checker::function(const Expr &callee, const Decl *owner,
       return builtin({named("Int"), named("Int")}, named("Int"));
     if (name == "clamp")
       return builtin({named("Int"), named("Int"), named("Int")}, named("Int"));
-    if (name == "bool_not") return builtin({named("Bool")}, named("Bool"));
     if (name == "trim" || name == "to_lower" || name == "to_upper")
       return builtin({named("Str")}, named("Str"));
     if (name == "str_len") return builtin({named("Str")}, named("Int"));
@@ -1189,8 +1205,7 @@ std::optional<Function> Checker::function(const Expr &callee, const Decl *owner,
     if (name == "path")
       return builtin({named("MicroVersion")}, list(named("MicroVersion")));
     if (name == "is_ancestor_of")
-      return builtin({named("MicroVersion"), named("MicroVersion")},
-                     named("Bool"));
+      return builtin({named("MicroVersion"), named("MicroVersion")}, unit);
     if (name == "depth") return builtin({named("MicroVersion")}, named("Int"));
     if (name == "jump_ancestor")
       return builtin({named("MicroVersion"), named("Int")},
@@ -1242,7 +1257,7 @@ std::optional<Function> Checker::function(const Expr &callee, const Decl *owner,
       return builtin({named("Cell"), named("Str")}, optional(named("Cell")));
     if (name == "set_link")
       return builtin({named("Cell"), named("Str"), named("Cell")},
-                     named("Bool"), false);
+                     unit, false);
     if (name == "int_of")
       return builtin({named("Cell")}, optional(named("Int")), false);
     if (name == "promote")
@@ -1288,7 +1303,7 @@ std::optional<Function> Checker::function(const Expr &callee, const Decl *owner,
       return builtin({named("Str")}, optional(code(named("Cell"))));
     if (name == "label_of")
       return builtin({named("Cell")}, optional(named("Str")));
-    if (name == "validate") return builtin({named("Cell")}, named("Bool"));
+    if (name == "validate") return builtin({named("Cell")}, unit);
     if (name == "weight_of")
       return builtin({named("Cell")}, optional(named("Float")));
     if (name == "value_of") return builtin({named("Cell")}, any);
@@ -1309,7 +1324,7 @@ std::optional<Function> Checker::function(const Expr &callee, const Decl *owner,
     if (name == "boot_writer" || name == "boot_linker")
       return builtin({}, code(named("Cell")));
     if (name == "join_batch")
-      return builtin({named("Cell")}, named("Bool"), false);
+      return builtin({named("Cell")}, unit, false);
     if (name == "build_fragment")
       return builtin({named("Cell")}, optional(named("Cell")), false);
     if (name == "compile_fragment")
@@ -1318,10 +1333,10 @@ std::optional<Function> Checker::function(const Expr &callee, const Decl *owner,
     if (name == "grab_of" || name == "step_of" || name == "values_of")
       return builtin({named("Cell")}, optional(named("Cell")));
     if (name == "set_values")
-      return builtin({named("Cell"), named("Cell")}, named("Bool"), false);
+      return builtin({named("Cell"), named("Cell")}, unit, false);
     if (name == "set_var")
       return builtin({named("Cell"), named("Str"), named("Cell")},
-                     named("Bool"), false);
+                     unit, false);
     if (name == "link_of")
       return builtin({named("Cell"), named("Str")}, optional(named("Cell")));
     // link_or is link_of's guard-free form: spine-bodied defs can't
@@ -1334,7 +1349,7 @@ std::optional<Function> Checker::function(const Expr &callee, const Decl *owner,
       return builtin({named("Cell"), named("Str")}, list(named("Cell")));
     if (name == "set_link" || name == "append_link")
       return builtin({named("Cell"), named("Str"), named("Cell")},
-                     named("Bool"), false);
+                     unit, false);
     // Opcode-graph authoring: mint_op takes the ABI label or the
     // persisted kind int (`any` — the arity table's own dual); the
     // bind verbs wire one operand through the OpHandle slot protocol.
@@ -1342,7 +1357,7 @@ std::optional<Function> Checker::function(const Expr &callee, const Decl *owner,
     if (name == "mint_op")
       return builtin({any}, optional(named("Cell")), false);
     if (name == "op_bind_in" || name == "op_bind_out")
-      return builtin({named("Cell"), named("Cell")}, named("Bool"), false);
+      return builtin({named("Cell"), named("Cell")}, unit, false);
     // §6.1's mutation half (phase 4): the graft verbs, their durable
     // learn_* twins — the "conditional on P16" flag means transport of
     // the patch records is phase 6's seam, while the session machinery
@@ -1657,7 +1672,7 @@ Type Checker::call(const Expr &expression, Environment &env, Context context) {
           expectType(infer(*expression.children[1], env, operand(context)),
                      baseType.arguments[0], expression.children[1]->loc);
         }
-        return named("Bool");
+        return unit;
       }
       if (calleeExpr->text == "keys") {
         require(expression.children.size() == 1, DiagnosticCode::TypeMismatch,
@@ -1702,7 +1717,7 @@ Type Checker::call(const Expr &expression, Environment &env, Context context) {
           expectType(infer(*expression.children[1], env, operand(context)),
                      inner.arguments[0], expression.children[1]->loc);
         }
-        return optional(named("Bool"));
+        return optional(unit);
       }
       if (calleeExpr->text == "keys") {
         require(expression.children.size() == 1, DiagnosticCode::TypeMismatch,
@@ -1888,23 +1903,11 @@ Type Checker::term(const Expr &expression, Environment &env, Context context,
 }
 
 Type Checker::condition(const Expr &expression, Environment &env,
-                        Context context, bool allowBareBool) {
+                        Context context) {
   context.pure        = true;
   context.stageEffect = false;
   context.suspend     = false;
-  auto value          = infer(expression, env, context);
-  // Bool truthiness gate (plan §10.1): expression-level conditions —
-  // if/while tests and the not/&/| operand positions — may take a bare
-  // Bool; the emitter routes it through VortexCore::evaluateTruthiness
-  // via #Branch, identical to the `== true` idiom. Decl-level conditions
-  // (where/when/guards/contracts) still require the explicit comparison
-  // until their fragment bodies grow the same gate.
-  if (!allowBareBool && value.name == "Bool" &&
-      !(expression.kind == ExprKind::Binary && comparison(expression.text)))
-    report(DiagnosticCode::TypeMismatch,
-           "a Bool condition must compare with '== true' or '== false'",
-           expression.loc);
-  return value;
+  return infer(expression, env, context);
 }
 
 void Checker::deadline(const Expr *expression, Environment &env,
@@ -2002,7 +2005,6 @@ bool Checker::staticClosed(const Expr &expression, Environment &env,
   case ExprKind::Float:
   case ExprKind::String:
   case ExprKind::Duration:
-  case ExprKind::Boolean:
   case ExprKind::None:
   case ExprKind::Unit:
     return closed;
@@ -2182,10 +2184,6 @@ void Checker::checkPattern(const Expr &pat, const Type &targetType,
   case ExprKind::String:
     expectType(named("Str"), targetType, pat.loc);
     break;
-  case ExprKind::Boolean:
-    expectType(named("Bool"), targetType, pat.loc);
-    coveredConstructors.push_back(pat.text);
-    break;
   case ExprKind::None:
     if (isOptType(targetType.name) && targetType.arguments.size() == 1) {
       coveredConstructors.push_back("none");
@@ -2348,8 +2346,6 @@ Type Checker::infer(const Expr &expression, Environment &env, Context context) {
     return named("Str");
   case ExprKind::Duration:
     return named("Duration");
-  case ExprKind::Boolean:
-    return named("Bool");
   case ExprKind::None:
     return absent;
   case ExprKind::Unit:
@@ -2498,7 +2494,7 @@ Type Checker::infer(const Expr &expression, Environment &env, Context context) {
     if (comparison(expression.text)) {
       if (left.name == "MicroVersion" || right.name == "MicroVersion") {
         expectType(right, left, rightExpr.loc);
-        return named("Bool");
+        return right;
       }
       expectType(right, left, rightExpr.loc);
       if (expression.text != "==" && expression.text != "!=") {
@@ -2528,16 +2524,6 @@ Type Checker::infer(const Expr &expression, Environment &env, Context context) {
       return left;
     if (expression.text == "-" && left.name == "Time" && right.name == "Time")
       return named("Duration");
-    if (expression.text == "and" || expression.text == "or") {
-      // Tier-2 pure boolean operators (spec §8.4 levels 6–7): Bool→Bool,
-      // lowered to #BOOL_AND/#BOOL_OR. Typing them here keeps `1 and 2`
-      // from silently typing as Int arithmetic on the fallthrough below.
-      require(left.name == "Bool" || left == unknown,
-              DiagnosticCode::TypeMismatch, "'and'/'or' require Bool operands",
-              expression.loc);
-      expectType(right, left, rightExpr.loc);
-      return named("Bool");
-    }
     require(numeric(left) || left.name == "Duration" || left == unknown,
             DiagnosticCode::TypeMismatch,
             "arithmetic requires numeric operands", expression.loc);
@@ -2723,7 +2709,6 @@ Type Checker::infer(const Expr &expression, Environment &env, Context context) {
       case ExprKind::Integer:
       case ExprKind::Float:
       case ExprKind::String:
-      case ExprKind::Boolean:
       case ExprKind::Unit:
         return true;
       case ExprKind::Identifier: {
@@ -2753,7 +2738,7 @@ Type Checker::infer(const Expr &expression, Environment &env, Context context) {
       }
       // An empty literal with no expected Map<K,V> would silently
       // synthesize Map<any,any> — `any` key/value types defeat the
-      // {Str,Int,Bool,Cell} key-domain check, so require the annotation.
+      // {Str,Int,Cell} key-domain check, so require the annotation.
       report(DiagnosticCode::TypeMismatch,
              "empty map literal requires an expected Map<K, V> type",
              expression.loc);
@@ -2776,7 +2761,7 @@ Type Checker::infer(const Expr &expression, Environment &env, Context context) {
     }
     if (keyType != any && keyType != unknown) {
       require(mapKeyType(keyType.name), DiagnosticCode::TypeMismatch,
-              "map key type must be Str, Int, Bool or Cell, got " +
+              "map key type must be Str, Int or Cell, got " +
                   typeName(keyType),
               expression.children[0]->loc);
     }
@@ -2832,26 +2817,7 @@ Type Checker::infer(const Expr &expression, Environment &env, Context context) {
     }
 
     if (!hasUnguardedWildcard) {
-      if (targetType.name == "Bool") {
-        bool hasTrue  = false;
-        bool hasFalse = false;
-        for (const auto &c : coveredConstructors) {
-          if (c == "true") hasTrue = true;
-          if (c == "false") hasFalse = true;
-        }
-        if (!hasTrue || !hasFalse) {
-          std::string missing;
-          if (!hasTrue && !hasFalse)
-            missing = "true, false";
-          else if (!hasTrue)
-            missing = "true";
-          else
-            missing = "false";
-          report(DiagnosticCode::TypeMismatch,
-                 "Non-exhaustive match; missing variants: " + missing,
-                 expression.loc);
-        }
-      } else if (isOptType(targetType.name) &&
+      if (isOptType(targetType.name) &&
                  targetType.arguments.size() == 1) {
         bool hasSome = false;
         bool hasNone = false;
@@ -2959,7 +2925,7 @@ Type Checker::infer(const Expr &expression, Environment &env, Context context) {
   case ExprKind::If: {
     auto testEnv = copyEnvironment(env, expression.loc);
     if (!expression.children.empty())
-      condition(*expression.children[0], testEnv, operand(context), true);
+      condition(*expression.children[0], testEnv, operand(context));
     auto thenEnv  = testEnv;
     auto thenType = expression.children.size() > 1
                         ? infer(*expression.children[1], thenEnv, context)
@@ -2979,7 +2945,7 @@ Type Checker::infer(const Expr &expression, Environment &env, Context context) {
   case ExprKind::While: {
     auto local = copyEnvironment(env, expression.loc);
     if (!expression.children.empty())
-      condition(*expression.children[0], local, operand(context), true);
+      condition(*expression.children[0], local, operand(context));
     if (expression.children.size() > 1)
       infer(*expression.children[1], local, context);
     return unit;
@@ -3169,7 +3135,7 @@ Type Checker::infer(const Expr &expression, Environment &env, Context context) {
       }
     }
     if (expression.guard)
-      condition(*expression.guard, env, operand(context), true);
+      condition(*expression.guard, env, operand(context));
     return recover(expression, result, env, context);
   }
   case ExprKind::Drop:
@@ -3203,7 +3169,10 @@ Type Checker::infer(const Expr &expression, Environment &env, Context context) {
             DiagnosticCode::InvalidPosition,
             "return belongs to a bounded method/answer position",
             expression.loc);
-    if (context.result)
+    if (context.returns)
+      context.returns->push_back(
+          expression.children.empty() ? unit : child(0, operand(context)));
+    else if (context.result)
       expectType(expression.children.empty() ? unit
                                              : child(0, operand(context)),
                  *context.result, expression.loc);
@@ -3312,6 +3281,7 @@ Type Checker::infer(const Expr &expression, Environment &env, Context context) {
     bodyContext.suspend     = false;
     bodyContext.stageEffect = false;
     bodyContext.result      = std::nullopt;
+    bodyContext.returns     = nullptr;
     bodyContext.discard     = false;
     auto result             = infer(*parsed.body, local, bodyContext);
     // A body that can never produce (always fails) types as Code<()>.
@@ -3352,7 +3322,7 @@ Type Checker::infer(const Expr &expression, Environment &env, Context context) {
     require(value == unknown || literalExpressible(value),
             DiagnosticCode::TypeMismatch,
             "'static' result must be a literal-expressible scalar (Int, "
-            "Float, Str, Bool or ()), not " +
+            "Float, Str or ()), not " +
                 typeName(value),
             expression.loc);
     return value;
@@ -3381,7 +3351,7 @@ void Checker::goalConditions(const Decl &decl, const Decl *owner) {
   context.bounded = false;
   for (const auto &clause : decl.goalClauses) {
     auto local = copyEnvironment(env, decl.loc);
-    if (clause.condition) condition(*clause.condition, local, context, true);
+    if (clause.condition) condition(*clause.condition, local, context);
   }
 }
 
@@ -3443,7 +3413,39 @@ void Checker::skill(const Decl &decl) {
   }
 }
 
+bool Checker::infersResult(const Decl &method) const {
+  // A capacity signature, a skill's implementation of one, a native or
+  // effect method and a bodiless declaration keep their declared result
+  // (unit when omitted): only an ordinary agent or behavior `def` with a
+  // body takes its result from that body.
+  if (method.result || !method.body || method.native || method.effect)
+    return false;
+  const auto owner = methodOwners_.find(&method);
+  if (owner == methodOwners_.end()) return false;
+  return owner->second->kind == DeclKind::Agent ||
+         owner->second->kind == DeclKind::Behavior;
+}
+
+Type Checker::methodResult(const Decl &method, SourceLocation use) {
+  if (!infersResult(method)) return method.result.value_or(unit);
+  if (const auto found = inferred_.find(&method); found != inferred_.end())
+    return found->second;
+  if (inferring_.contains(&method)) {
+    report(DiagnosticCode::TypeMismatch,
+           "def '" + method.name +
+               "' calls itself; declare its result type with ': T'",
+           use);
+    return unknown;
+  }
+  declaration(method, methodOwners_.at(&method));
+  const auto found = inferred_.find(&method);
+  return found == inferred_.end() ? unknown : found->second;
+}
+
 void Checker::declaration(const Decl &decl, const Decl *owner) {
+  // methodResult() may have checked this method already, for a caller.
+  if (decl.kind == DeclKind::Method && !checkedMethods_.insert(&decl).second)
+    return;
   const bool typeNameDeclaration =
       decl.kind == DeclKind::Event || decl.kind == DeclKind::Record ||
       decl.kind == DeclKind::Capacity || decl.kind == DeclKind::Skill ||
@@ -3649,7 +3651,7 @@ void Checker::declaration(const Decl &decl, const Decl *owner) {
       }
       goalConditions(*target, owner);
     }
-    if (decl.guard) condition(*decl.guard, env, operand(context), true);
+    if (decl.guard) condition(*decl.guard, env, operand(context));
     if (decl.body) infer(*decl.body, env, context);
     for (const auto &arm : decl.planArms) {
       auto armEnv = copyEnvironment(env, arm.loc);
@@ -3674,7 +3676,7 @@ void Checker::declaration(const Decl &decl, const Decl *owner) {
                        wildcard);
         }
       }
-      if (arm.guard) condition(*arm.guard, armEnv, operand(context), true);
+      if (arm.guard) condition(*arm.guard, armEnv, operand(context));
       if (arm.body) infer(*arm.body, armEnv, context);
     }
     break;
@@ -3696,11 +3698,18 @@ void Checker::declaration(const Decl &decl, const Decl *owner) {
         env[*decl.binding] = {named(decl.name), true, 1};
       }
     }
-    if (decl.guard) condition(*decl.guard, env, operand(context), true);
+    if (decl.guard) condition(*decl.guard, env, operand(context));
     if (decl.body) infer(*decl.body, env, context);
     break;
   case DeclKind::Method:
-  case DeclKind::Answer:
+  case DeclKind::Answer: {
+    std::vector<Type> returns;
+    const bool inferResult =
+        decl.kind == DeclKind::Method && infersResult(decl);
+    if (inferResult) {
+      inferring_.insert(&decl);
+      context.returns = &returns;
+    }
     context.body = decl.kind == DeclKind::Answer ? Body::Answer : Body::Method;
     context.readonly = decl.kind == DeclKind::Answer;
     context.result   = decl.result.value_or(unit);
@@ -3740,9 +3749,34 @@ void Checker::declaration(const Decl &decl, const Decl *owner) {
       if (contract.condition)
         condition(*contract.condition, local, operand(context));
     }
-    if (decl.body)
+    if (inferResult) {
+      // The body's own value and every `return` must agree; a body that
+      // never produces (it only fails or returns) contributes nothing.
+      auto value = infer(*decl.body, env, context);
+      if (value != bottom) returns.push_back(value);
+      std::optional<Type> joined;
+      for (const auto &type : returns) {
+        if (type == bottom) continue;
+        if (!joined || *joined == unknown) {
+          joined = type;
+          continue;
+        }
+        if (compatible(type, *joined)) continue;
+        if (compatible(*joined, type)) {
+          joined = type;
+          continue;
+        }
+        report(DiagnosticCode::TypeMismatch,
+               "def '" + decl.name + "' produces both " + typeName(*joined) +
+                   " and " + typeName(type) + "; declare its result type",
+               decl.loc);
+      }
+      inferring_.erase(&decl);
+      inferred_[&decl] = joined.value_or(unit);
+    } else if (decl.body)
       expectType(infer(*decl.body, env, context), *context.result, decl.loc);
     break;
+  }
   case DeclKind::Lifecycle:
     context.body    = Body::Lifecycle;
     context.discard = true;
@@ -3777,10 +3811,10 @@ std::expected<void, std::vector<Diagnostic>> Checker::run() try {
   // Every builtin type name except `Result`, which a user `record Result`
   // may deliberately shadow (validateType's builtinResult carve-out).
   static const std::set<std::string_view> builtinTypes{
-      "Int",   "Float",        "Str",       "Bool",        "Duration",
-      "Time",  "Agent",        "Space",     "Intention",   "Timer",
-      "Event", "List",         "Map",       "Opt",         "Code",
-      "Cell",  "MicroVersion", "CellValue", "ZigzagError", "Tuple"};
+      "Int",   "Float",        "Str",       "Duration",    "Time",
+      "Agent", "Space",        "Intention", "Timer",       "Event",
+      "List",  "Map",          "Opt",       "Code",        "Cell",
+      "MicroVersion", "CellValue", "ZigzagError", "Tuple"};
   for (const auto &decl : program_.declarations) {
     require(!builtinTypes.contains(decl.name), DiagnosticCode::DuplicateName,
             "declaration shadows built-in type '" + decl.name + "'", decl.loc);
@@ -3823,15 +3857,24 @@ std::expected<void, std::vector<Diagnostic>> Checker::run() try {
 } // namespace
 
 std::expected<void, std::vector<Diagnostic>>
-check(const Program &program, const FragmentTable &fragments,
-      CheckLimits limits, FragmentInfoMap *infoOut) {
+check(Program &program, const FragmentTable &fragments, CheckLimits limits,
+      FragmentInfoMap *infoOut) {
   Checker checker(program, limits, fragments);
   auto result = checker.run();
   if (result && infoOut) *infoOut = checker.fragmentInfo();
+  // Lowering reads each method's result off the tree, so an inferred
+  // result is written back as if it had been declared.
+  if (result) {
+    const auto &inferred = checker.inferredResults();
+    for (auto &decl : program.declarations)
+      for (auto &member : decl.members)
+        if (const auto found = inferred.find(&member); found != inferred.end())
+          member.result = found->second;
+  }
   return result;
 }
 
-std::expected<void, std::vector<Diagnostic>> check(const Program &program,
+std::expected<void, std::vector<Diagnostic>> check(Program &program,
                                                    CheckLimits limits) {
   // The env-walk fallback: callers that never ran resolve/expand check
   // against an empty table; stamps are not yet consumed either way, and a

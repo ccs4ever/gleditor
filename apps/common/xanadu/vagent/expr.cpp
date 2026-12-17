@@ -80,8 +80,6 @@ std::optional<BinOp> binOpAt(std::span<const ExprToken> t, std::size_t pos) {
   if (k == "Alternation") return BinOp{3, false, false, 1, "|"};
   if (k == "Ampersand") return BinOp{4, false, false, 1, "&"};
   if (k == "Keyword") {
-    if (txt == "or") return BinOp{6, false, false, 1, "or"};
-    if (txt == "and") return BinOp{7, false, false, 1, "and"};
     if (txt == "to" || txt == "by") return BinOp{9, false, true, 1, txt};
   }
   return std::nullopt;

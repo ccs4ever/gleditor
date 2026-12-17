@@ -85,9 +85,6 @@ marshalAstToR1(zigzag::ArenaManifold &arena, zigzag::vortex::VortexCore &core,
   case ExprKind::Float:
     kindTag = "lit.float";
     break;
-  case ExprKind::Boolean:
-    kindTag = "lit.bool";
-    break;
   case ExprKind::String:
     kindTag = "lit.str";
     break;
@@ -375,8 +372,6 @@ unmarshalR1ToAst(const zigzag::ArenaManifold &arena,
     kind = ExprKind::Integer;
   } else if (kindTag == "lit.float") {
     kind = ExprKind::Float;
-  } else if (kindTag == "lit.bool") {
-    kind = ExprKind::Boolean;
   } else if (kindTag == "lit.str") {
     kind = ExprKind::String;
   } else if (kindTag == "lit.unit") {

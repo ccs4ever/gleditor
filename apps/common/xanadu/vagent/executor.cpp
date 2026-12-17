@@ -2308,7 +2308,7 @@ VagentExecutor::operator()(const ActorExecution &exec, WorkerContext &ctx) {
          zigzag::rankAfter(arena, clause, core.dims().step)) {
       // §5.2 conditional steps: a member lowered under `if cond then`
       // carries a `guard` vars record whose chain of Int64 head refs
-      // each evaluate as a Bool — any false skips the member, host
+      // each must succeed — any failing head skips the member, host
       // step or scalar segment alike. A refusing guard faults the
       // spine the way a refusing segment does.
       if (const auto grec = varsRecord(arena, core, member, "guard", false)) {
@@ -2322,13 +2322,9 @@ VagentExecutor::operator()(const ActorExecution &exec, WorkerContext &ctx) {
             const auto outcome = meta.runFragment(static_cast<CellRef>(*head),
                                                   args, exec.cursor, maxCycles);
             if (outcome.refusal != MetaRunOutcome::Refusal::None) return false;
-            // The guard head lowers `if cond then true else false`, so
-            // it always produces a Bool — the result's truth is the
-            // whole verdict (a produced `false` is a real answer, not a
-            // missing one the way a bare comparison's operand-yield is).
-            const bool pass = outcome.produced && outcome.result &&
-                              std::holds_alternative<bool>(*outcome.result) &&
-                              std::get<bool>(*outcome.result);
+            // The guard head lowers `not not cond` (or `not cond` for an
+            // else branch): success alone is the verdict.
+            const bool pass = outcome.produced;
             if (!pass) {
               skip = true;
               break;
@@ -2957,9 +2953,8 @@ VagentExecutor::operator()(const ActorExecution &exec, WorkerContext &ctx) {
     return names;
   };
   // §8.2's production test: a condition succeeds by producing, whatever
-  // the produced value — `a == b` yields `b` even when `b` is `0` or
-  // `false`, which is why the checker bars bare Bool conditions from
-  // these positions. Refusal and non-production are the only failures.
+  // the produced value — `a == b` yields `b` even when `b` is `0`.
+  // Refusal and non-production are the only failures.
   const auto runCondition = [&](CellRef head, CellRef i,
                                 std::optional<std::vector<CellValue>> args =
                                     std::nullopt) -> MetaRunOutcome {

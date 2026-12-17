@@ -424,7 +424,6 @@ void Resolver::walk(Expr &expression, Scope &env, WalkContext context,
   case ExprKind::Float:
   case ExprKind::String:
   case ExprKind::Duration:
-  case ExprKind::Boolean:
   case ExprKind::None:
   case ExprKind::Unit:
   case ExprKind::Yield:

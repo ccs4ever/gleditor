@@ -95,15 +95,15 @@ using FragmentInfoMap = std::map<FragmentKey, FragmentInfo>;
 // skipped expand. `infoOut`, when given, receives the per-fragment tables
 // phase 3's compileFragment reads into descriptors.
 [[nodiscard]] std::expected<void, std::vector<Diagnostic>>
-check(const Program &program, const FragmentTable &fragments,
-      CheckLimits limits = {}, FragmentInfoMap *infoOut = nullptr);
+check(Program &program, const FragmentTable &fragments, CheckLimits limits = {},
+      FragmentInfoMap *infoOut = nullptr);
 
 // The un-stamped/records-absent entry point. check() is a public API whose
 // existing callers parse but never resolve or expand, so the env walk
 // covers absent resolve stamps (the F2 env-walk fallback); a Code node with
 // no matching record is still a named refusal.
 [[nodiscard]] std::expected<void, std::vector<Diagnostic>>
-check(const Program &program, CheckLimits limits = {});
+check(Program &program, CheckLimits limits = {});
 
 } // namespace xanadu::vagent
 
