@@ -43,6 +43,7 @@ and the older text stays as the record of what was priced.
 - **T1 to T13 define "true closures"** (Q6 answered), restated for the arena model in 0.3.
 - **A-R3 is not approved.** If REC0 shows `FrameLimits::maxDepth` binds a recursion a user would
   write, the work stops and reports before the limit becomes a setting (Q4 left to that report).
+  **Superseded 2026-12-17: A-R3 is approved, and VQL must emit tail calls (section 8).**
 - **Stage 4 includes the arena moving closures** (Q8 answered; cards ARENAMOVE and ARENAWITNESS,
   `vortex-arena-moves-closures.md`): `held_closure.*` and the by-value held image are gone; captures
   are shared by reference; `project($f, {*})` copies a closure as a new identity; every closure root
@@ -641,3 +642,163 @@ A closure is "true" when all of T1 to T10 hold, and T11 when mutual recursion is
   recursion one; a function-only replacement leaves two mechanisms for one construct.
 - **Lambda-lifting a recursive closure into a `def`.** It changes arity records and `formalNames`
   and cannot represent a closure chosen at run time (the nested note's O5 reasoning, §5.6).
+
+## 8. Card DEPTHTAIL: the depth limit as a setting, and VQL tail calls (2026-12-17)
+
+### 8.1 Rulings recorded
+
+- **A-R3 approved.** REC0 found the limit binds (section 0.5: `sum(127)` runs, `sum(128)` is refused
+  as a `Depth` budget stop). `FrameLimits::maxDepth`, a naked `128` (`vortex/vortex_vm.hpp:144`),
+  becomes a `system://settings` row.
+- **VQL must emit tail calls.** Open question 4 asked "a setting, tail calls, or both"; the answer
+  is both. A setting alone makes recursion configurable, not useful: any depth the owner picks is a
+  ceiling a loop written as a self-call will meet. The tail row is what makes a loop a loop
+  (section 8 of the ABI note, `vortex-module-abi-extensions.md` section 8).
+
+Neither part needs a core change. The rows `TailInvokeFrame` (111) and `TailApplyClosure` (112)
+exist (OAF-25, PR-27), `ext.tail-call` exists, and vlace already lowers to them (OAF-25 step 2,
+`vlace/lower_kernel.cpp:134-155`). No opcode, VM semantics, module ABI or ops format changes, so no
+format bump is owed. If building either part finds otherwise, the work stops there.
+
+### 8.2 The setting
+
+**Row `vortex.frame.max_depth`**, integer, default 128, unit activation frames, in the `vortex.*`
+group beside `vortex.call.max_depth`. Why a new row and not `vortex.call.max_depth`: that row bounds
+the frames one *module ABI call* may nest and is clamped into the per-call arming
+(`vortex/module_runtime.cpp:761-770`, the smaller of the request, the inherited allowance and the
+row); it is never read by a VM that runs a query directly, and the two limits answer different
+questions (a call's allowance versus a session VM's ceiling). Reusing it would make the ABI's
+sandbox allowance the knob for ordinary queries. Cost of two rows: one more line in the catalogue;
+the module call still stops at the smaller of the two, which the row's notes say.
+
+- **Default and the naked literal.** `FrameLimits::maxDepth` is initialised from a named
+  `defaultFrameMaxDepth = 128` beside the struct, as `defaultShapeMaxDepth` sits beside
+  `ShapeLimits` (`vortex/shape_limits.hpp:22`). The seeded row takes its default from that
+  constant, as every neighbouring row does (`system_docs.cpp:900-935`), so the row, the engine and a
+  host that reads no store agree, and a test pins it.
+- **Validation.** The schema is `integer` with the default; the catalogue's schemas carry types and
+  defaults, not ranges. The range is the reader's, as for the other limits: only a **positive**
+  integer replaces the default (`ui/vortex_host.cpp:128-139`), because zero would refuse every call
+  (`vortex_guard_test.cpp:868` pins a depth-0 refusal) and a negative or non-integer value is not a
+  depth. There is no upper bound to pick: a frame is a heap record, not native stack (REC0 saw no
+  host stack growth at the stop), so what a high value spends is arena cells, which
+  `FrameLimits::maxBackingCells` (1,048,576) and the cycle budget already bound. A user who raises
+  the depth to 10,000 is not unsafe; one who raises it to 10^9 meets the cell ceiling first, by name.
+- **How the engine receives it.** The VM is device-free and reads no store. It already takes its
+  limits by `setFrameLimits` (`vortex/vortex_frames.cpp:201`), the same way the VQL engine takes
+  `ShapeLimits`. So the host passes it in, once, as `VortexHostConfig::frameMaxDepth` read in
+  `fromStore`, and applies it to the primary VM and to every worker context's VM
+  (`ui/vortex_host.cpp:150-160`, `:266-270`, `makeWorkerContext`). Refused alternative: the VM reading
+  the setting live on every call. It would put a store lookup in `invokeFramePrepared`, which is hot
+  (`vortex/vortex_frames.cpp:487`), and a store dependency in a device-free core.
+- **Other hosts.** `vquery`, `vqueryc`, `vpl`, `vplc`, `vprolog` and `vlace` build their VM directly
+  and read no `system://settings` (only `VortexHost` does, `ui/vortex_host.cpp`; `xuzz_app.cpp` binds
+  it). They keep the compiled default, 128, exactly as they keep the default shape limits. This is
+  the existing precedent for every `vql.*` and `vortex.*` row, and adding a settings reader to five
+  programs for one number is a separate decision. vlace sets its own 512 for evaluation nesting
+  (`vlace/run_vm.cpp:92`, `lower_context.hpp:51`) and a logic solve raises its own
+  (`vortex/logic_compile.hpp:98`); both are deliberate overrides and stay.
+- **Tests run with defaults.** Every existing test builds a VM or a `VortexHost` with no row, so
+  they see 128 as before; the new tests configure a store.
+- **Schema and notes.** `system_docs.cpp` gets the seeded `SettingSpec` with `.notes` ("Role: ...
+  (unit: frames)"), stating that a module ABI call stops at the smaller of this and
+  `vortex.call.max_depth`.
+
+### 8.3 VQL tail calls: what is in tail position
+
+A tail call replaces the active frame (`vortex/vortex_tail_call.cpp:50-103`): it pops the frame on
+`ReturnFrame`'s journal and pushes the callee into the popped frame's result slots, so depth stays
+constant. Only a **frame body** has a frame to replace: the body of a frame-eligible `def`
+(`compileFrameDefinition`, `vql/compile_call.cpp:1573`) and of a lambda value
+(`compileClosureLambda`, `:2093`; its body is compiled by the same function). A `def` that is
+inlined at its call site has no frame of its own, and the top-level query body runs in the
+program's frame, which no caller waits on in a useful sense; neither is touched.
+
+Emitted as a tail call, when the call is the whole value of a path that ends the frame:
+
+1. a value body, `def f($n) := CALL` and `\($n) CALL`;
+2. the last statement of a script body, when its action is `return CALL` with that single item;
+3. either arm of an `if ... return ... else return ...` in that last statement, recursively, which
+   is how a loop is written (`compile_block.cpp:153`);
+4. a block whose bindings are only `let`s (the body of a `let ... in`).
+
+And the call is one of exactly two forms, the ones whose callee frame is known to be VQL's own:
+
+- **`$self(...)`** lowers to `TailApplyClosure` in place of `ApplyClosure`
+  (`compile_call.cpp:339`), same inputs, no output; the preceding `CheckClosureCall` stays.
+- **A call of a frame-eligible `def`**, itself or another (mutual recursion between defs is what
+  `activeCalls_` already supports through frames), lowers to `TailInvokeFrame` in place of
+  `InvokeFrame` (`:1517`), same descriptor and actuals, no result output.
+
+**Refused: `$f(...)` through any other closure value.** The tail row requires the callee's result
+port kind to equal the replaced frame's (`vortex_tail_call.cpp:82-87`). A VQL frame returns a
+`Stream`; a vlace closure returns a `Cell` (`vlace/lower_kernel.cpp:606`). A VQL program can apply
+one, and the ordinary `ApplyClosure` accepts it, so a tail call would turn a working call into a
+refusal and nothing at compile time can tell. `$self` and a named def are known, so they cannot be
+refused for it. Price: a continuation-passing loop through a closure argument still grows one frame
+per call and meets the (now configurable) limit. That is a stated gap, not hidden.
+
+**Not a tail call, ever:** a call that is an operand (`$n + $self(..)`), an argument of another call,
+a condition, a `for` or `where` body, a return of more than one item, anything inside an aggregation
+or stream operator (the frame is needed to consume the stream), a lens `get` or `put` (compiled
+inline at the step, never a frame body), an `effect` clause (it opens a mutation group the tail
+refuses to leave, `vortex_tail_call.cpp:30-31`), and any frame with a **typed formal, a destructuring
+formal or a return type**. A typed formal pushes a participating guard and a return type is a
+postcondition; the VM refuses a tail call that would skip either (`:32-46`), and "a tail call never
+skips a frame's postconditions" is the ABI's own rule. Static exclusion keeps that from becoming a
+run-time refusal of a program that ran. Typed recursion (`def pure total($n: Int): Int`, as the
+existing tests write it) therefore stays non-tail and bounded by the depth setting.
+
+### 8.4 What it costs and what it changes
+
+- **Ops.** A tail call is one op where the call was an `ApplyClosure` or `InvokeFrame`, a result
+  `StreamClear`, and the result append; the dead `StreamAppend`/`ReturnFrame` after an ended body
+  are not emitted when no other path reaches them. Net: fewer ops in a tail arm; the program
+  op-count pins that cover a recursive lambda or def change, and each change is recorded in the card.
+- **Cells.** Depth is constant; backing cells are not: each iteration mints one per local and
+  nothing frees one in the call (ABI note section 8.3). A tail loop is bounded by `maxBackingCells`,
+  by the call's cell ceiling and by cycles, not by depth. `maxBackingCells` is a lifetime total on a
+  bare VM, so a loop of N iterations over L locals stops near 1,048,576 / L; the VM-level test pins
+  the shape. This is stated, not fixed: reusing the popped frame's cells is unsound when a closure
+  captured them (ABI note section 8.3).
+- **Control flow.** A tail row has no `+d.spin` successor, so a path that ends in one cannot be
+  followed by the join of an `if`. The lowering ends such a path with a fresh, otherwise
+  unreferenced cell as the current tail (`vlace/lower_context.cpp:141`, `abandonTail`), so the next
+  label keeps the predecessor `VortexCore::hasPipeline` expects (`vortex/vortex_core.cpp:567`), and
+  skips the `#IF_JOIN` jump on that arm.
+- **Debugging and trace.** A tail call leaves no frame behind: a failure inside the callee reports
+  the callee's frames without the replaced ones, as in any language with proper tail calls. The
+  depth stop reports the depth of the stack, which no longer counts a tail loop.
+- **Results.** The callee's result stream goes straight to the replaced frame's destination
+  instead of being appended into this frame's result and returned. For a frame whose last statement
+  is a single `return CALL` the two are the same stream; every path the lowering marks as tail is
+  one where nothing else was appended to this frame's result (a tail arm returns one item). The
+  conformance suites run unchanged, and the new tests compare a tail and a non-tail lowering of the
+  same program.
+- **Sealing and the mesh.** A module that holds a tail row declares `ext.tail-call` as required
+  (`vlace/lower_modules.cpp:196-201`). VQL's `SessionModuleExporter` builds modules from `def`s; it
+  adds the same requirement only when the compile emitted a tail row, so a module without one is
+  unchanged in id and cost. Tail rows are not mesh-runnable (frames never are), so a sealed mesh
+  artifact refuses them as it refuses `InvokeFrame`. A host that links such a module enables
+  `ext.tail-call` on its runtime (`Runtime::enableExtension`); no composition root does by default,
+  and none that exports VQL exists in `apps/` today, so only tests turn it on.
+- **Format.** Nothing persisted changes meaning. A stored program that holds a tail row is read by
+  a build that has the rows (they exist at format 10); no bump.
+
+### 8.5 Refused alternatives
+
+- **Raising the default depth instead of a row.** Moves the ceiling, keeps it hidden.
+- **A depth setting without tail calls, or tail calls without the setting.** Each leaves the other
+  half of "useful recursion" unsolved (section 8.1).
+- **Tail calls for every `$f(...)`.** Turns a working cross-language application into a refusal
+  (section 8.3).
+- **A dedicated VQL opcode or a VM mode that falls back to a plain call when the result kinds
+  differ.** Would need a core change (not approved) to cover a case the compiler can decide itself.
+- **Reading the setting inside the VM.** Section 8.2.
+
+### 8.6 Cards
+
+| id        | what                                                                                   | tests                                                                                                |
+| --------- | -------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------- |
+| DEPTHTAIL-a | `vortex.frame.max_depth`, `VortexHostConfig::frameMaxDepth`, applied to all VMs      | default 128 preserved; a higher and a lower limit take effect; zero and non-integer refused          |
+| DEPTHTAIL-b | VQL tail lowering of section 8.3, `ext.tail-call` on exported modules                | `$self` loop at 10 times the limit stays flat; non-tail still stops at the configured depth; def self and mutual tail calls; results equal to the non-tail lowering; op-count pins |
