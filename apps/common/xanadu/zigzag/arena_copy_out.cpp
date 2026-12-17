@@ -9,24 +9,25 @@
 
 namespace zigzag {
 
+bool isRuntimeObject(const ArenaManifold &arena, const CellRef cell,
+                     const std::optional<DimRef> claimDimension) {
+  if (!arena.contains(cell)) return false;
+  if (claimDimension && (arena.linked(cell, *claimDimension, DimVector::POS) ||
+                         arena.linked(cell, *claimDimension, DimVector::NEG)))
+    return true;
+  return arena.textOf(cell) == zigzag::runtimeObjectProbeText;
+}
+
 std::optional<CellRef>
 runtimeObjectOf(const ArenaManifold &arena, const CellRef cell,
                 const std::optional<DimRef> claimDimension) {
-  const auto claimed = [&](const CellRef candidate) {
-    if (!arena.contains(candidate)) return false;
-    if (claimDimension &&
-        (arena.linked(candidate, *claimDimension, DimVector::POS) ||
-         arena.linked(candidate, *claimDimension, DimVector::NEG)))
-      return true;
-    return arena.textOf(candidate) == zigzag::runtimeObjectProbeText;
-  };
-  if (claimed(cell)) return cell;
+  if (isRuntimeObject(arena, cell, claimDimension)) return cell;
   if (arena.valueKindOf(cell) != xanadu::ValueKind::Int64) return std::nullopt;
   const auto named = arena.asInt64(cell);
   if (named && *named > 0 &&
       static_cast<std::uint64_t>(*named) <=
           std::numeric_limits<CellRef>::max() &&
-      claimed(static_cast<CellRef>(*named)))
+      isRuntimeObject(arena, static_cast<CellRef>(*named), claimDimension))
     return static_cast<CellRef>(*named);
   return std::nullopt;
 }
