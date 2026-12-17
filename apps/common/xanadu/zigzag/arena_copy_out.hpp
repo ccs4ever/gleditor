@@ -56,6 +56,16 @@ struct CopyOutRefused {
 
 [[nodiscard]] std::string toString(const CopyOutRefused &refused);
 
+/// Whether @p cell is itself a claimed runtime object (a closure value or
+/// descriptor root, a bindings descriptor, or the tag cell they share): it
+/// carries the claim edge in either direction, or the reserved probe text. A
+/// number is not one; runtimeObjectOf() is the question for a number. This is
+/// the one predicate a conversion between a cell and an integer asks, because
+/// an object's number is not stable across a release and a bare integer
+/// cannot be re-pointed (design/projects/vortex-arena-moves-closures.md 15).
+[[nodiscard]] bool isRuntimeObject(const ArenaManifold &arena, CellRef cell,
+                                   std::optional<DimRef> claimDimension);
+
 /// The runtime object @p cell is or names (an integer naming one), if any: the
 /// cell itself when it is the object, another cell when it is an integer. An
 /// object's records are reference cells, which a copy re-points and a

@@ -222,7 +222,12 @@ enum class OpcodeKind : std::uint8_t {
   // the cell (ArenaManifold::epochOfCell) beside the number and comparing it
   // again, in the graph, before trusting the number: dynamic view handles do
   // exactly that when they are resolved. A program must not keep such a number
-  // past the lifetime of the cell it names without that witness. Not
+  // past the lifetime of the cell it names without that witness. A runtime
+  // object (a closure value, a closure descriptor, a bindings descriptor:
+  // zigzag::isRuntimeObject) has no witness that helps, because a number is
+  // the one holder nothing re-points; so a number that names one is refused by
+  // name, and the object is held by reference (REUSEWITNESS, arena-moves
+  // section 15). A reference operand is the identity and is not refused. Not
   // mesh-pure: the number depends on the evaluating arena's snapshot. Appended
   // to preserve persisted
   // opcode-kind integers.
@@ -238,6 +243,9 @@ enum class OpcodeKind : std::uint8_t {
   // ephemeral references but not a bare Int64, so a number held across
   // promote() is stale (and can be persisted as data with that bit in it).
   // Appended to preserve persisted opcode-kind integers.
+  //
+  // A runtime object (see CellOfInt) is refused by name: it has no number, so
+  // there is none to keep, and none that a later mint can reuse.
   IntOfCell,
 
   // Cell or Int64 -> Int64: the release epoch the named cell was minted in,
