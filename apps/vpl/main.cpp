@@ -21,6 +21,7 @@
 
 #include "common/xanadu/frontend_runner.hpp"
 #include "common/xanadu/multi_store.hpp"
+#include "common/xanadu/program_limits.hpp"
 #include "common/xanadu/result_slice.hpp"
 #include "common/xanadu/scalar.hpp"
 #include "common/xanadu/store.hpp"
@@ -205,6 +206,7 @@ void printREPLHelp() {
       << "  :asm <expr>           Dump compiled Vortex bytecode disassembly\n"
       << "  :time                 Inspect current hypertime microversion\n"
       << zigzag::LensRepl::helpText
+      << "  :limits               Show every limit, its value and its source\n"
       << "  :help                 Show this help message\n"
       << "  :quit / :exit / )off  Exit the REPL\n";
 }
@@ -229,7 +231,7 @@ std::vector<std::string> reorderArgs(int argc, char *argv[]) {
       pastDoubleDash = true;
       continue;
     }
-    bool isValueOpt = false;
+    bool isValueOpt = std::ranges::contains(xanadu::kLimitValueOptions, arg);
     for (const auto &opt : valueOptions) {
       if (arg == opt) {
         isValueOpt = true;
@@ -339,6 +341,7 @@ int main(int argc, char *argv[]) {
       .help("Run headless (no interactive display or prompts)")
       .default_value(false)
       .implicit_value(true);
+  xanadu::addLimitArguments(program);
 
   try {
     auto args = reorderArgs(argc, argv);
@@ -348,6 +351,11 @@ int main(int argc, char *argv[]) {
     std::cerr << program;
     return 1;
   }
+
+  auto started = xanadu::startLimits("vpl", xanadu::limitOptionsOf(program),
+                                     std::cout, std::cerr);
+  if (started.exitCode) return *started.exitCode;
+  auto &limits = *started.limits;
 
   auto vplText = program.get<std::string>("--eval");
   auto vplFile = program.get<std::string>("file");
@@ -385,6 +393,7 @@ int main(int argc, char *argv[]) {
   vortex::VortexVM vm(core);
   Executor executor(core, vm);
   VPLCompiler compiler(core, vm);
+  limits.get().apply(vm);
   xanadu::MultiStoreCoordinator coordinator(core);
 
   // Optional store loading
@@ -494,7 +503,9 @@ int main(int argc, char *argv[]) {
         std::cerr << (execution.error().stage == ExecutionError::Stage::Compile
                           ? "Compilation failed: "
                           : "Execution error: ")
-                  << execution.error().message << "\n";
+                  << xanadu::namingTheRow(execution.error().message,
+                                          limits.get())
+                  << "\n";
         return 1;
       }
       if (dumpAsm) std::cout << execution->disassembly << "\n";
@@ -640,6 +651,11 @@ int main(int argc, char *argv[]) {
       printREPLHelp();
       continue;
     }
+    if (xanadu::isLimitsCommand(trimmed)) {
+      if (limits.refresh()) limits.get().apply(vm);
+      std::cout << limits.table();
+      continue;
+    }
     if (zigzag::LensRepl::handles(trimmed)) {
       lensRepl.run(trimmed, std::cout, lensMeta);
       continue;
@@ -782,13 +798,16 @@ int main(int argc, char *argv[]) {
       if (!pAst) continue;
 
       hasView = false;
+      if (limits.refresh()) limits.get().apply(vm);
       const auto execution =
           executor.execute(*pAst, kDefaultCycleBudget, optimize);
       if (!execution) {
         std::cerr << (execution.error().stage == ExecutionError::Stage::Compile
                           ? "Compilation error: "
                           : "Execution error: ")
-                  << execution.error().message << "\n";
+                  << xanadu::namingTheRow(execution.error().message,
+                                          limits.get())
+                  << "\n";
         continue;
       }
       lastView = execution->view;

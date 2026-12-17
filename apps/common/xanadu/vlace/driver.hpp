@@ -10,6 +10,7 @@
 #include <string>
 #include <string_view>
 
+#include "common/xanadu/limits.hpp"
 #include "common/xanadu/vlace/ast.hpp"
 
 namespace xanadu::vlace {
@@ -36,6 +37,18 @@ public:
     return this;
   }
 
+  /// The limits the VM of every later run is given (card L1 of
+  /// design/projects/limits-as-settings.md). Chainable.
+  Driver *withLimits(const EngineLimits &limits) {
+    limits_ = limits;
+    return this;
+  }
+
+  /// The limits a run is actually under: the configured ones, with the frame
+  /// depth raised to the least a lazy recursion needs (a run has at least
+  /// `evaluationNestingBudget` frames). For naming the row in a refusal.
+  [[nodiscard]] EngineLimits limitsInForce() const;
+
   /// Parse and type-check without evaluating: the program's type, or the error.
   /// Empty when type checking is off. The runner asks this first so an IO
   /// program is performed, never rendered as a description (rendering forces
@@ -56,6 +69,7 @@ public:
 
 private:
   bool typeCheck_{true};
+  EngineLimits limits_{};
 };
 
 } // namespace xanadu::vlace

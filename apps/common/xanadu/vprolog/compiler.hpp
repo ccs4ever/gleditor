@@ -79,6 +79,7 @@ public:
   [[nodiscard]] zigzag::vortex::VortexStdLib &stdlib() noexcept {
     return stdlib_;
   }
+  [[nodiscard]] zigzag::vortex::VortexVM &vm() noexcept { return vm_; }
 
 private:
   zigzag::vortex::VortexCore &core_;

@@ -1,7 +1,7 @@
 # Limits as settings: every bound in the engine and the language runtimes, and how a program reads it
 
-Status: **approved 2026-12-17** (every §5 approval, rulings under §0 and §6); cards L0 and L0b
-are built (§7) and the other cards are not started. The inventory below is design-time: nothing in
+Status: **approved 2026-12-17** (every §5 approval, rulings under §0 and §6); cards L0, L0b and L1
+are built (§7) and the later cards are not started. The inventory below is design-time: nothing in
 §1 to §3 was measured, and L0's measurements are recorded in §7. Author's method: every claim cites
 `path:line` at `feature/vql-completion` tip `03b506f8`; no measurement was taken (no build was run),
 and every cost below is an estimate that says so. Inventory is by grep over `apps/common/xanadu/**`
@@ -493,7 +493,7 @@ L1 on, per card, §4.2).
 | ---- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ---- | ------------------------------------------------------------------------------------------------------------------------------- |
 | L0   | `limits.{hpp,cpp}`, `limit_row.hpp` (the std-only `LimitRow`), `EngineLimits`, `fromStore`, `set`, `seedLimitSpecs`, `apply`, live re-application; migrate the 34 existing rows (renaming three, R7) and delete `VortexHostConfig`'s hand copies; the `readSettingsStore` reader; measure open cost and concurrent-writer read | L    | `apps/common/xanadu/limits.*`, `system_docs.*`, `ui/vortex_host.*`                                                              |
 | L0b  | **built** (§7.3): integer `min`/`max` in `SettingSchemaShape` (approval 4): on-disk version bump, old reader deleted, the editor refuses at write time, the row's notes show the range, taken from the registry's `min`/`max`                                                                                                                    | M    | `system_docs.*`, `ui/xanadoc/*` (editor), `tests/xuzz/`                                                                         |
-| L1   | standalone discovery: `--settings`, default discovery, refusal text names the row, `:limits`/`--show-limits`, `--limit key=value` per-row override (R4), REPL re-read on a changed store version; the ten mains                                                                                                                | M    | `apps/{vquery,vpl,vprolog,vlace,vicon,vagent,vqueryc,vplc,vlacec,viconc}/main.cpp`, `tests/xuzz/`                               |
+| L1 (**built**, §7.4) | standalone discovery: `--settings`, default discovery, refusal text names the row, `:limits`/`--show-limits`, `--limit key=value` per-row override (R4), REPL re-read on a changed store version; the ten mains                                                                                                                | M    | `apps/{vquery,vpl,vprolog,vlace,vicon,vagent,vqueryc,vplc,vlacec,viconc}/main.cpp`, `tests/xuzz/`                               |
 | L2   | Vortex VM structs (§1.1), logic/OR-parallel (§1.3), the four cycle rows (R5) with `vlace` seeded at 100'000'000 and its measurement recorded in §7 (R3), `vprolog` solutions, both arity rows `kMaxRelationArity`/`kMaxProviderArity` (R8)                                                                                     | L    | `vortex/vortex_vm.hpp`, `vortex_stdlib.hpp`, `logic_*`, `or_parallel.*`, `vql/execution.*`, `vpl/execution.*`, `vlace/run_vm.*` |
 | L3   | VQL compile and static ceilings (§1.4 rest), vlace nesting, vagent checker/parser (§1.5, §1.6), `intention_backoff`, replace `settingReader`                                                                                                                                                                                   | M    | `vql/compiler.hpp`, `contract_cells`, `static_functor_program`, `frame_eligibility`, `vlace/lower_*`, `vagent/*`                |
 | L4   | native-stack row `max`es: measure and set (§3.5); parser nesting audit for VQL/VPL/vprolog, **and a nesting-bound limit row added to every parser that lacks one** (R9)                                                                                                                                                        | M    | measure, plus the parsers that lack a bound (`vql/parser.cpp`, `vpl/*`, `vprolog/parser.hpp`) and their rows                    |
@@ -714,3 +714,46 @@ bound is a scalar cell posward from the schema type clone on two new dimensions,
   so rows added by a later card never reached an existing settings store; they do now. (2) L0's
   tests that seeded an out-of-range value through `setSetting` write the value cell directly, since
   the editor refuses it.
+
+### 7.4 Card L1 (built 2026-12-17, branch `l1`)
+
+What exists: `apps/common/xanadu/program_limits.{hpp,cpp}` is the one helper the ten mains call
+(`addLimitArguments`, `startLimits`, `ProgramLimits::{open,refresh,table}`, `namingTheRow`,
+`takeLimitOptions` for `vagent`, which does not use argparse). Flags on every program: `--settings
+DIR`, `--no-settings`, `--limit key=value` (repeatable, checked against the row's `min`/`max`, the
+command line wins over the store which wins over the default), `--show-limits`. `:limits` in the
+five REPLs (`vquery`, `vpl`, `vprolog`, `vlace`, `vicon`). A REPL stats the store's two files before
+each evaluation and re-reads only when they changed (the §3.2 promise; the cost is a `stat` pair per
+line). The author's store is only read; absent is silent, unreadable warns once and runs on
+defaults, an explicit `--settings` that holds no readable store, a bad `--limit` key, a non-integer
+and an out-of-range value are each refused (exit 2) with the flag text and the row named.
+`EngineLimits::apply` gained `VortexVM&` and `VortexStdLib&` overloads for programs that build a
+bare VM. Tests: `tests/xuzz/standalone_limits_test.cpp`, every case a real child process.
+
+Findings:
+
+1. **The reservation fallback works.** Under `ulimit -v 3145728` (3 GiB) the settings store opens and
+   its value is read by `vlace` and `vquery`. `strace` of the child shows the 8 GiB mapping refused
+   with `ENOMEM`, then 4 GiB and 2 GiB refused, then 1 GiB granted (`SegmentedOpsSpool` halves down
+   to its 512 MiB floor); the same programs without a store need no reservation. This closes the
+   untested path §7.1 named.
+1. **`vlace` ignored `vortex.frame.max_depth`.** `RunLimits` (`vlace/run_vm.cpp`) overwrote the VM's
+   depth with the constant `evaluationNestingBudget` (512), so the §4.2 test as written (store sets
+   600, a recursion needing 300 frames passes, the default refuses) cannot hold: 300 frames pass
+   under 512 with no store. Now the run uses `max(setting, 512)`: a setting can raise vlace's depth
+   but not lower it below its own floor, and the refusal text names the depth in force (512).
+   The test uses a 600-deep recursion, refused by default and run under a store value of 700. A
+   setting that can also lower it is an L2 decision (R6's semantics note, approval 6).
+1. **A refusal names its row** by a table in the helper (`kStopRows`) keyed on the stop's text
+   (frame depth, logic cycle budget), because the VM and stdlib messages are core and were not
+   changed. Other rows' stops (shape, closure, guard) do not yet name theirs: each card that adds
+   a row owns its stop's text, or moves the text into the core, which is a core approval.
+1. **A seeded store holds every row**, so `store` would mean nothing: `--show-limits` and `:limits`
+   print `store` only for a row whose stored value differs from the compiled default, else `default`.
+1. **Reach per program.** `vquery`/`vqueryc`/`vpl`/`vplc` apply the frame limits to their VM and
+   (`vquery`) the shape limits to the engine; `vprolog` and `vicon` also apply the logic and goal
+   bounds to their stdlib; `vlace`/`vlacec` hand them to the `Driver` (`withLimits`); `vagent`
+   applies them to its contexts and feeds the `vagent.*` rows through the executor's
+   `settingReader` until L3. A behavioural stop is tested for `vquery` (frame depth), `vlace`
+   (frame depth) and `vprolog` (logic cycles); the other programs' pickup is tested by
+   `--show-limits`, because their registered rows have no stop reachable from a short program.

@@ -12,6 +12,7 @@
 #include <utility>
 #include <vector>
 
+#include "common/xanadu/program_limits.hpp"
 #include "common/xanadu/store.hpp"
 #include "common/xanadu/vagent/adapter.hpp"
 #include "common/xanadu/vagent/decls.hpp"
@@ -41,10 +42,16 @@ using zigzag::vortex::mesh::ActorPid;
 using zigzag::vortex::mesh::MeshActorRuntime;
 
 void usage(std::ostream &out) {
-  out << "Usage: vagent check FILE...\n"
-         "       vagent run FILE [--send 'EVENT{f: v, ...}']...\n"
+  out << "Usage: vagent [LIMIT-OPTIONS] check FILE...\n"
+         "       vagent [LIMIT-OPTIONS] run FILE [--send 'EVENT{f: v, "
+         "...}']...\n"
+         "       vagent [LIMIT-OPTIONS] --show-limits\n"
          "       vagent --help\n"
          "       vagent --version\n\n"
+         "LIMIT-OPTIONS: --settings DIR reads the limits from that settings\n"
+         "store instead of the author's system://settings; --no-settings runs\n"
+         "on the compiled-in limits; --limit KEY=VALUE (repeatable) overrides\n"
+         "one row; --show-limits prints every limit with its source.\n\n"
          "check validates each source unit without running it. run seeds a\n"
          "local lineage, spawns the program's agent on a single-node\n"
          "MeshActorRuntime, wakes it once so the Initialize handler runs,\n"
@@ -109,7 +116,16 @@ std::string pidKey(const ActorPid &pid) {
          std::to_string(pid.spawnSequence);
 }
 
-bool runFile(std::string_view path, const std::vector<SendSpec> &sends) {
+/// The VM setup of every context the runner builds: the effective limits,
+/// then the VQL contract executor a program may need.
+std::vector<zigzag::vortex::abi::ProvidedService>
+setUpVm(const xanadu::EngineLimits &limits, zigzag::vortex::VortexVM &vm) {
+  limits.apply(vm);
+  return xanadu::vql::installContractExecutor(vm);
+}
+
+bool runFile(std::string_view path, const std::vector<SendSpec> &sends,
+             const xanadu::EngineLimits &limits) {
   std::string source;
   if (!readSource(path, source)) return false;
 
@@ -139,6 +155,10 @@ bool runFile(std::string_view path, const std::vector<SendSpec> &sends) {
     return false;
   }
   WorkerContext compile{&filed->fold, &lineage};
+  limits.apply(compile);
+  const auto vmSetup = [&limits](zigzag::vortex::VortexVM &vm) {
+    return setUpVm(limits, vm);
+  };
   auto image = xanadu::vagent::lowerProgram(
       artifacts->program, compile.core, compile.vm, {}, &artifacts->expansion,
       &artifacts->fragmentInfo);
@@ -149,9 +169,8 @@ bool runFile(std::string_view path, const std::vector<SendSpec> &sends) {
     }
     return false;
   }
-  auto loaded = xanadu::vagent::loadAgentImage(
-      &filed->fold, &lineage, compile.core, *image,
-      xanadu::vql::installContractExecutor);
+  auto loaded = xanadu::vagent::loadAgentImage(&filed->fold, &lineage,
+                                               compile.core, *image, vmSetup);
   if (!loaded) {
     std::cerr << path << ": " << loaded.error() << '\n';
     return false;
@@ -174,9 +193,11 @@ bool runFile(std::string_view path, const std::vector<SendSpec> &sends) {
   const std::string node{"vagent-local"};
   // An actor may be handed any sealed program, VQL contracts included; the
   // runtime itself names no frontend (module ABI §7.9).
-  MeshActorRuntime runtime{
-      node, 1, {.vmSetup = xanadu::vql::installContractExecutor}};
-  VagentAdapter adapter;
+  MeshActorRuntime runtime{node, 1, {.vmSetup = vmSetup}};
+  // The adapter reads its `vagent.*` rows through the executor's setting
+  // channel; the runner's channel is the effective limits.
+  VagentAdapter adapter{xanadu::vagent::VagentExecutor{
+      [&limits](const std::string_view key) { return limits.value(key); }}};
   const Fingerprint identity{};
   const ActorPid client{node, "runner", 1, 1};
 
@@ -401,26 +422,39 @@ int main(int argc, char *argv[]) {
     std::cout << "vagent 0.2.0 (local runner)\n";
     return 0;
   }
-  if (argc < 3 || (std::string_view(argv[1]) != "check" &&
-                   std::string_view(argv[1]) != "run")) {
+  std::vector<std::string> args(argv + 1, argv + argc);
+  const auto taken = xanadu::takeLimitOptions(args);
+  if (!taken) {
+    std::cerr << "vagent: " << taken.error() << '\n';
+    return xanadu::kLimitsRefusedExit;
+  }
+  // `--show-limits` stands alone; every other run names a command.
+  if (!taken->showLimits && args.size() < 2) {
     usage(std::cerr);
     return 2;
   }
-  const bool run = std::string_view(argv[1]) == "run";
+  auto started = xanadu::startLimits("vagent", *taken, std::cout, std::cerr);
+  if (started.exitCode) return *started.exitCode;
+  const auto &limits = started.limits->get();
+  if (args.empty() || (args.front() != "check" && args.front() != "run")) {
+    usage(std::cerr);
+    return 2;
+  }
+  const bool run = args.front() == "run";
   // A --send binds to the FILE before it: the arg walk groups each
   // file with the sends that trail it, then runs the pairs in order.
   std::vector<std::pair<std::string, std::vector<SendSpec>>> units;
   try {
-    for (int index = 2; index < argc; ++index) {
-      const std::string_view arg{argv[index]};
+    for (std::size_t index = 1; index < args.size(); ++index) {
+      const std::string_view arg{args[index]};
       if (arg == "--send") {
-        if (!run || units.empty() || index + 1 >= argc) {
+        if (!run || units.empty() || index + 1 >= args.size()) {
           usage(std::cerr);
           return 2;
         }
-        const auto spec = parsePercept(argv[++index]);
+        const auto spec = parsePercept(args[++index]);
         if (!spec) {
-          std::cerr << "vagent: malformed --send '" << argv[index]
+          std::cerr << "vagent: malformed --send '" << args[index]
                     << "' — expected EVENT{f: v, ...}\n";
           return 2;
         }
@@ -431,7 +465,7 @@ int main(int argc, char *argv[]) {
     }
     bool valid = true;
     for (const auto &[file, sends] : units)
-      valid = (run ? runFile(file, sends) : checkFile(file)) && valid;
+      valid = (run ? runFile(file, sends, limits) : checkFile(file)) && valid;
     return valid ? 0 : 1;
   } catch (const std::exception &error) {
     std::cerr << "vagent: " << error.what() << '\n';

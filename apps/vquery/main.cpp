@@ -24,6 +24,7 @@
 #include "common/xanadu/evidence/evidence_controller.hpp"
 #include "common/xanadu/frontend_runner.hpp"
 #include "common/xanadu/multi_store.hpp"
+#include "common/xanadu/program_limits.hpp"
 #include "common/xanadu/result_slice.hpp"
 #include "common/xanadu/scalar.hpp"
 #include "common/xanadu/store.hpp"
@@ -76,6 +77,7 @@ void printHelpREPL() {
          "SMTP credentials privately\n"
       << "  :evidence irc-credential \"NAME\" LIFETIME_MS  Bind IRC SASL "
          "credentials privately\n"
+      << "  :limits               Show every limit, its value and its source\n"
       << "  :help                 Show this help message\n"
       << "  :quit / :exit         Exit REPL\n";
 }
@@ -134,7 +136,7 @@ std::vector<std::string> reorderArgs(int argc, char *argv[]) {
       pastDoubleDash = true;
       continue;
     }
-    bool isValueOpt = false;
+    bool isValueOpt = std::ranges::contains(xanadu::kLimitValueOptions, arg);
     for (const auto &opt : valueOptions) {
       if (arg == opt) {
         isValueOpt = true;
@@ -261,6 +263,7 @@ int main(int argc, char *argv[]) {
   program.add_argument("stores")
       .help("Paths to input xanadoc/slice stores (primary store first)")
       .remaining();
+  xanadu::addLimitArguments(program);
 
   try {
     auto args = reorderArgs(argc, argv);
@@ -270,6 +273,11 @@ int main(int argc, char *argv[]) {
     std::cerr << program;
     return 1;
   }
+
+  auto started = xanadu::startLimits("vquery", xanadu::limitOptionsOf(program),
+                                     std::cout, std::cerr);
+  if (started.exitCode) return *started.exitCode;
+  auto &limits = *started.limits;
 
   // Determine output format
   auto format = program.get<std::string>("--format");
@@ -430,7 +438,12 @@ int main(int argc, char *argv[]) {
     }
 
     if (const auto root = lensRepl.root()) engine.setVariable("lens", *root);
+    // A REPL reads the settings again when they were edited since the last
+    // query; a one-shot run finds them unchanged.
+    (void)limits.refresh();
+    limits.get().apply(engine);
     zigzag::vortex::VortexVM vm(coordinator.core());
+    limits.get().apply(vm);
     xanadu::vql::QueryExecutionOptions executionOptions;
     executionOptions.mode = xanadu::vql::QueryExecutionMode::Vortex;
     xanadu::vql::QueryExecutor executor(engine, vm, executionOptions);
@@ -439,7 +452,9 @@ int main(int argc, char *argv[]) {
         executionOptions.mode == xanadu::vql::QueryExecutionMode::Vortex)
       std::cout << executor.disassembly() << "\n";
     if (!execution) {
-      std::cerr << "Query failed: " << execution.error().message << "\n";
+      std::cerr << "Query failed: "
+                << xanadu::namingTheRow(execution.error().message, limits.get())
+                << "\n";
       return false;
     }
     const auto &results = *execution;
@@ -602,6 +617,9 @@ int main(int argc, char *argv[]) {
     }
     if (line == ":help") {
       printHelpREPL();
+    } else if (xanadu::isLimitsCommand(line)) {
+      (void)limits.refresh();
+      std::cout << limits.table();
     } else if (vquery::isMailCredentialCommand(line)) {
       vquery::handleMailCredentialCommand(evidence, line, std::cout, std::cerr);
     } else if (line == ":evidence" || line.starts_with(":evidence ")) {
