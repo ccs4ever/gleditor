@@ -49,7 +49,8 @@ VQLCompiler::compileExecutionBlock(const ExecutionBlock &block) {
   // The last statement of a frame body: its returns are tail positions unless
   // it loops, which needs the frame after the call. A `where` is a filter
   // before the action, the shape of an `if` without `else`: on a pass the
-  // action is the last thing that runs, on a fail the block ends with no result.
+  // action is the last thing that runs, on a fail the block ends with no
+  // result.
   const bool tailBlock =
       std::exchange(tailBlock_, nullptr) == &block &&
       std::ranges::none_of(block.bindings, [](const auto &binding) {

@@ -19,8 +19,8 @@
 #include <vector>
 
 #include "common/xanadu/multi_store.hpp"
-#include "common/xanadu/vortex/vortex_vm.hpp"
 #include "common/xanadu/vortex/opcode_table.hpp"
+#include "common/xanadu/vortex/vortex_vm.hpp"
 #include "common/xanadu/vql/compiler.hpp"
 #include "common/xanadu/vql/execution.hpp"
 #include "common/xanadu/vql/vql_engine.hpp"
@@ -72,9 +72,10 @@ struct Session {
     VQLCompiler compiler(coordinator, vm);
     const auto compiled = compiler.compile(query, options);
     EXPECT_TRUE(compiled.success) << compiled.errorMessage;
-    return static_cast<std::size_t>(std::ranges::count_if(
-        compiled.generatedOpcodes,
-        [&](const CellRef op) { return vm.getOpcodeKind(op) == kind; }));
+    return static_cast<std::size_t>(
+        std::ranges::count_if(compiled.generatedOpcodes, [&](const CellRef op) {
+          return vm.getOpcodeKind(op) == kind;
+        }));
   }
 };
 
@@ -235,7 +236,7 @@ TEST(VqlTailCallTest, AReturnTypedFrameCallingAnUntypedDefKeepsTheCallPlain) {
 // writes the body and its callees make to the formal's cells. A def whose whole
 // call graph is read-only has no write to cover, so the entry match stays and
 // the push is omitted; the def's last call is then a tail call.
-constexpr std::string_view typedCount = R"(
+constexpr std::string_view typedCount   = R"(
     def count($n: Int, $acc: Int) := {
       if $n > 0 return count($n + -1, $acc + $n) else return ($acc)
     };)";
@@ -246,7 +247,7 @@ constexpr std::string_view untypedCount = R"(
 
 TEST(VqlTailCallTest, AReadOnlyTypedDefRunsFlatAndPushesNoGuard) {
   Session s;
-  s.depth = 16;
+  s.depth                 = 16;
   const std::string query = std::string{typedCount} + " return count(500, 0)";
   std::string message;
   EXPECT_EQ(s.number(query, &message), std::optional<std::int64_t>{sum(500)})
@@ -257,8 +258,7 @@ TEST(VqlTailCallTest, AReadOnlyTypedDefRunsFlatAndPushesNoGuard) {
 
 TEST(VqlTailCallTest, ATypedAndAnUntypedLoweringAnswerAlike) {
   Session s;
-  const auto typed =
-      s.number(std::string{typedCount} + " return count(60, 0)");
+  const auto typed = s.number(std::string{typedCount} + " return count(60, 0)");
   const auto untyped =
       s.number(std::string{untypedCount} + " return count(60, 0)");
   ASSERT_TRUE(typed);
@@ -310,7 +310,8 @@ TEST(VqlTailCallTest, AWhereBeforeASingleReturnedCallIsATailCall) {
       << message;
   EXPECT_GT(s.opcodes(tail, OpcodeKind::TailInvokeFrame), 0U);
   // The same loop with the call as an operand is the non-tail lowering: it
-  // answers alike while it fits, and stops at the depth where the tail does not.
+  // answers alike while it fits, and stops at the depth where the tail does
+  // not.
   s.depth = 1000;
   EXPECT_EQ(s.number(plain), std::optional<std::int64_t>{sum(500)});
   s.depth = 16;
@@ -333,7 +334,7 @@ TEST(VqlTailCallTest, AForLoopCallIsNotATailCall) {
 // the depth; a def that may write keeps its guard and its refusal.
 TEST(VqlTailCallTest, AReadOnlyTypedDefCostsNoGuardBudget) {
   Session s;
-  s.depth = 1000;
+  s.depth                         = 1000;
   const std::string_view readOnly = R"(
       def total($n: Int) := {
         if $n > 0 return ($n + total($n + -1)) else return (0)
@@ -345,8 +346,7 @@ TEST(VqlTailCallTest, AReadOnlyTypedDefCostsNoGuardBudget) {
         if $n > 0 return ($n + total($n + -1, $g) + $g(0)) else return (0)
       }; let $g := \($x) { return ($x) }; return total(200, $g))";
   std::string message;
-  EXPECT_EQ(s.number(readOnly, &message),
-            std::optional<std::int64_t>{sum(200)})
+  EXPECT_EQ(s.number(readOnly, &message), std::optional<std::int64_t>{sum(200)})
       << message;
   EXPECT_EQ(s.opcodes(readOnly, OpcodeKind::PushGuard), 0U);
   EXPECT_GT(s.opcodes(guarded, OpcodeKind::PushGuard), 0U);

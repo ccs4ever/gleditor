@@ -1728,13 +1728,12 @@ void VQLCompiler::compileFrameDefinition(const DefDeclaration &definition,
   frameReturnType_ = definition.returnType.get();
   frameTailEligible_ =
       (!definition.returnType || !hasComputedDefault(*definition.returnType)) &&
-      (guardElided ||
-       std::ranges::none_of(
-           definition.params, [](const LambdaParam &parameter) {
-             return parameter.type ||
-                    std::holds_alternative<DestructurePattern>(
-                        parameter.target);
-           }));
+      (guardElided || std::ranges::none_of(
+                          definition.params, [](const LambdaParam &parameter) {
+                            return parameter.type ||
+                                   std::holds_alternative<DestructurePattern>(
+                                       parameter.target);
+                          }));
   const std::size_t defaultCount =
       static_cast<std::size_t>(std::ranges::count_if(
           definition.params, [](const LambdaParam &parameter) {
