@@ -427,25 +427,32 @@ bool VortexCore::evaluateTruthiness(const CellValue &val) {
   return xanadu::evaluateStringTruthiness(std::get<std::string>(val));
 }
 
-CellRef VortexCore::noneCell() {
-  if (!noneCell_) {
-    // The payload is the ref, not the content — `?`/`??`/`is_some` and the
-    // `#`-host ops' empty arm all carry `int64(noneCell())`, so the cell
-    // only needs a stable identity. Naming it keeps a stray render
-    // legible in a dump.
-    noneCell_ = arena_.makeCell("none");
+CellRef VortexCore::sentinel(std::optional<Sentinel> &slot,
+                             const std::string_view content) {
+  // Minted on first use, which may be inside a mark: if that mark is
+  // released the number goes back to the arena and the next cell minted
+  // takes it, so a held ref would silently name that cell. The epoch
+  // witness catches it, and the sentinel is minted again.
+  if (!slot || arena_.epochOfCell(slot->cell) != slot->epoch) {
+    const CellRef cell = arena_.makeCell(content);
+    slot =
+        Sentinel{.cell = cell, .epoch = arena_.epochOfCell(cell).value_or(0)};
   }
-  return *noneCell_;
+  return slot->cell;
+}
+
+CellRef VortexCore::noneCell() {
+  // The payload is the ref, not the content: the `#`-host ops' empty arm
+  // carries `int64(noneCell())`, so the cell only needs a stable identity.
+  // Naming it keeps a stray render legible in a dump.
+  return sentinel(noneCell_, "none");
 }
 
 CellRef VortexCore::emptyListCell() {
-  if (!emptyListCell_) {
-    // Same contract as noneCell(): the payload is the ref identity, and
-    // the cell must never gain links or content — rank ops treat it as
-    // the empty sequence before any shape walk.
-    emptyListCell_ = arena_.makeCell("[]");
-  }
-  return *emptyListCell_;
+  // Same contract as noneCell(): the payload is the ref identity, and
+  // the cell must never gain links or content — rank ops treat it as
+  // the empty sequence before any shape walk.
+  return sentinel(emptyListCell_, "[]");
 }
 
 std::function<CellRef()> VortexCore::cloneGenerator(CellRef source) {

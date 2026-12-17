@@ -729,8 +729,17 @@ private:
   ArenaManifold &arena_;
   CellRef home_{noCell};
   std::optional<SystemDimensions> dims_;
-  std::optional<CellRef> noneCell_;
-  std::optional<CellRef> emptyListCell_;
+  /// A lazily minted sentinel and the release epoch it was minted in: a
+  /// release that truncates it lets its number be minted again for an
+  /// unrelated cell, and the epoch is how the next use notices.
+  struct Sentinel {
+    CellRef cell{noCell};
+    ArenaManifold::ReleaseEpoch epoch{0};
+  };
+  [[nodiscard]] CellRef sentinel(std::optional<Sentinel> &slot,
+                                 std::string_view content);
+  std::optional<Sentinel> noneCell_;
+  std::optional<Sentinel> emptyListCell_;
   std::array<CellRef, kSystemRoles.size()> roles_{};
   /// P15's installed predicate (spec §6.5/M10): consulted on the
   /// resolved clone master inside writeValue — empty while no VortexVM

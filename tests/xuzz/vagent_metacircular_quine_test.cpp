@@ -2338,7 +2338,8 @@ TEST(VAgentMetacircularQuineTest, FullModuleSelfHostingQuineViaProgramCells) {
            {
                {{std::string{"agent"}}, true, CellValue{std::string{"agent"}}},
                {{std::string{"match"}}, true, CellValue{std::string{"match"}}},
-               {{std::string{"false"}}, true, CellValue{std::string{"false"}}},
+               // true and false are names now, not literals or keywords.
+               {{std::string{"false"}}, false, std::nullopt},
                {{std::string{"foo_bar"}}, false, std::nullopt},
            }},
           {"std:compiler:parser:scan_identifier",
