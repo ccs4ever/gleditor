@@ -197,16 +197,11 @@ TEST(SystemDocsTest, VagentPolicySettingsFileUnderSettings) {
   const auto names = specs | std::views::transform(&xanadu::SettingSpec::name) |
                      std::ranges::to<std::set>();
   for (const std::string_view key :
-       {xanadu::settings::kVagentReadyPerMessage,
-        xanadu::settings::kVagentJournalSize,
-        xanadu::settings::kVagentConditionTurnFuel,
-        xanadu::settings::kVagentMaxIntentions,
-        xanadu::settings::kVagentMaxTimers, xanadu::settings::kVagentMaxPending,
-        xanadu::settings::kVagentMaxHostDeliveries,
-        xanadu::settings::kVagentMaxClausesPerPredicate,
-        xanadu::settings::kVagentMaxClausesPerGoal,
-        xanadu::settings::kVagentReclaimDeadline,
-        xanadu::settings::kVagentMaxLiveCells}) {
+       {"vagent.ready_per_message", "vagent.journal_size",
+        "vagent.condition_turn_fuel", "vagent.max_intentions",
+        "vagent.max_timers", "vagent.max_pending", "vagent.max_host_deliveries",
+        "vagent.max_clauses_per_predicate", "vagent.max_clauses_per_goal",
+        "vagent.reclaim_deadline", "vagent.max_live_cells"}) {
     const auto it = names.find(std::string(key));
     ASSERT_NE(it, names.end()) << key;
     const auto spec = std::ranges::find(specs, *it, &xanadu::SettingSpec::name);

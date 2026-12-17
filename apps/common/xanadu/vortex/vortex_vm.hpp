@@ -10,6 +10,7 @@
 #ifndef COMMON_XANADU_VORTEX_VM_HPP
 #define COMMON_XANADU_VORTEX_VM_HPP
 
+#include <array>
 #include <atomic>
 #include <cstdint>
 #include <expected>
@@ -30,6 +31,7 @@
 
 #include <gleditor/cpp26.hpp>
 
+#include "common/xanadu/limit_row.hpp"
 #include "common/xanadu/vortex/opcode_kind.hpp"
 #include "common/xanadu/vortex/opcode_table.hpp"
 #include "common/xanadu/vortex/runtime_limits.hpp"
@@ -147,6 +149,17 @@ struct FrameLimits {
   std::size_t maxDescriptorRecords{8192};
   std::size_t maxBackingCells{1'048'576};
   std::size_t maxRetainedGroupsReferences{1'048'576};
+  bool operator==(const FrameLimits &) const = default;
+};
+
+/// The `FrameLimits` settings that have a row so far (the rest are card L2's).
+inline constexpr std::array kFrameLimitRows{
+    xanadu::limitRow<&FrameLimits::maxDepth>(
+        "vortex.frame.max_depth", "frames",
+        "activation frames a VM may nest before a call stops with a depth "
+        "budget stop",
+        "a recursion that is not a tail call needs one per level. A module "
+        "ABI call stops at the smaller of this and vortex.call.max_depth"),
 };
 
 /// How ApplyClosure obtains positional actuals independently of context.

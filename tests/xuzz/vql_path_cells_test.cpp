@@ -382,8 +382,8 @@ TEST(VQLPathSettings, TheCeilingIsASettingSeededWithItsDefault) {
       xanadu::defaultSettingSpecs(xanadu::SystemDocKind::Settings);
   std::optional<std::int64_t> seeded;
   for (const auto &spec : specs)
-    if (spec.name == xanadu::settings::kVqlPathMaxSteps &&
-        !spec.schemas.empty() && !spec.schemas.front().defaultValues.empty()) {
+    if (spec.name == "vql.path.max_steps" && !spec.schemas.empty() &&
+        !spec.schemas.front().defaultValues.empty()) {
       EXPECT_FALSE(spec.notes.empty());
       EXPECT_EQ(spec.schemas.front().expectedTypes,
                 std::vector<std::string>{"integer"});
@@ -392,22 +392,20 @@ TEST(VQLPathSettings, TheCeilingIsASettingSeededWithItsDefault) {
         seeded = *value;
     }
   EXPECT_EQ(seeded, static_cast<std::int64_t>(defaultPathMaxSteps));
-  EXPECT_EQ(xanadu::settings::kVqlPathMaxSteps, "vql.path.max_steps");
 }
 
 TEST(VQLPathSettings, AHostReadsTheCeilingFromTheStoreAndHandsItToTheMint) {
   xanadu::Store store;
   xanadu::initializeSystemStore(store, xanadu::SystemDocKind::Settings);
   EXPECT_EQ(zigzag::vortex::VortexHostConfig::fromStore(store)
-                .shapeLimits.maxPathSteps,
+                .limits.shape.maxPathSteps,
             defaultPathMaxSteps);
 
   auto head = store.primaryCurrentVersion();
-  head = xanadu::setSetting(store, head, xanadu::settings::kVqlPathMaxSteps,
-                            std::int64_t{3});
+  head = xanadu::setSetting(store, head, "vql.path.max_steps", std::int64_t{3});
   store.repointCurrentVersion(head);
   const auto config = zigzag::vortex::VortexHostConfig::fromStore(store);
-  ASSERT_EQ(config.shapeLimits.maxPathSteps, 3u);
+  ASSERT_EQ(config.limits.shape.maxPathSteps, 3u);
 
   zigzag::Manifold base;
   zigzag::vortex::VortexHost host(&base);
@@ -429,11 +427,10 @@ TEST(VQLPathSettings, AHostReadsTheCeilingFromTheStoreAndHandsItToTheMint) {
   EXPECT_EQ(four.error().kind, PathRefusalKind::TooManySteps);
 
   // A ceiling of zero would refuse every path, so it is not taken.
-  head = xanadu::setSetting(store, head, xanadu::settings::kVqlPathMaxSteps,
-                            std::int64_t{0});
+  head = xanadu::setSetting(store, head, "vql.path.max_steps", std::int64_t{0});
   store.repointCurrentVersion(head);
   EXPECT_EQ(zigzag::vortex::VortexHostConfig::fromStore(store)
-                .shapeLimits.maxPathSteps,
+                .limits.shape.maxPathSteps,
             defaultPathMaxSteps);
 }
 

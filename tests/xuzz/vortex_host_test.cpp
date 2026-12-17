@@ -163,13 +163,13 @@ TEST(VortexHostTest, ConfigurationFromStore) {
   auto head = initializeSystemStoreGenesis(store, SystemDocKind::Settings);
 
   SettingSpec budgetSpec;
-  budgetSpec.name  = "vortex.cycle_budget";
+  budgetSpec.name  = "vortex.scheduler.cycle_budget";
   budgetSpec.notes = "Scheduler cycle budget";
   budgetSpec.schemas.push_back({{"integer"}, {std::int64_t{500}}});
   head = ensureSetting(store, head, budgetSpec);
 
   SettingSpec gcSpec;
-  gcSpec.name  = "vortex.gc_interval_frames";
+  gcSpec.name  = "vortex.scheduler.gc_interval_frames";
   gcSpec.notes = "GC frame interval";
   gcSpec.schemas.push_back({{"integer"}, {std::int64_t{20}}});
   head = ensureSetting(store, head, gcSpec);
@@ -185,8 +185,8 @@ TEST(VortexHostTest, ConfigurationFromStore) {
   VortexHost host;
   host.loadConfigFromStore(store);
 
-  EXPECT_EQ(host.config().schedulerCycleBudget, 500U);
-  EXPECT_EQ(host.config().gcIntervalFrames, 20U);
+  EXPECT_EQ(host.config().limits.scheduler.cycleBudget, 500U);
+  EXPECT_EQ(host.config().limits.scheduler.gcIntervalFrames, 20U);
   EXPECT_EQ(host.config().defaultBundle, "Scope");
 }
 
@@ -195,13 +195,13 @@ TEST(VortexHostTest, LogicBudgetFromStoreTripsASolve) {
   store.setSystem(true);
   auto head = initializeSystemStoreGenesis(store, SystemDocKind::Settings);
   SettingSpec spec;
-  spec.name  = "vortex.logic_max_cycles";
+  spec.name  = "vortex.logic.max_cycles";
   spec.notes = "Logic solve cycle budget";
   spec.schemas.push_back({{"integer"}, {std::int64_t{10}}});
   head = ensureSetting(store, head, spec);
   store.repointCurrentVersion(head);
 
-  EXPECT_EQ(VortexHostConfig::fromStore(store).logicMaxCycles, 10U);
+  EXPECT_EQ(VortexHostConfig::fromStore(store).limits.logic.maxCycles, 10U);
 
   const std::string query =
       "X is 1+2+3+4+5+6+7+8+9+10+11+12+13+14+15+16+17+18.";
@@ -211,7 +211,7 @@ TEST(VortexHostTest, LogicBudgetFromStoreTripsASolve) {
 
   VortexHost tight;
   tight.loadConfigFromStore(store);
-  EXPECT_EQ(tight.config().logicMaxCycles, 10U);
+  EXPECT_EQ(tight.config().limits.logic.maxCycles, 10U);
   // A spent budget is an error that names the budget, not an empty answer.
   const auto sols = tight.solveLogic(query, 1);
   ASSERT_FALSE(sols.has_value());
