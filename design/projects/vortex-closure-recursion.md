@@ -733,13 +733,14 @@ And the call is one of exactly two forms, the ones whose callee frame is known t
   `activeCalls_` already supports through frames), lowers to `TailInvokeFrame` in place of
   `InvokeFrame` (`:1517`), same descriptor and actuals, no result output.
 
-**Refused: `$f(...)` through any other closure value.** The tail row requires the callee's result
-port kind to equal the replaced frame's (`vortex_tail_call.cpp:82-87`). A VQL frame returns a
-`Stream`; a vlace closure returns a `Cell` (`vlace/lower_kernel.cpp:606`). A VQL program can apply
-one, and the ordinary `ApplyClosure` accepts it, so a tail call would turn a working call into a
-refusal and nothing at compile time can tell. `$self` and a named def are known, so they cannot be
-refused for it. Price: a continuation-passing loop through a closure argument still grows one frame
-per call and meets the (now configurable) limit. That is a stated gap, not hidden.
+**`$f(...)` through any other closure value: refused when DEPTHTAIL landed, a tail call since
+TAILGEN-b (section 9.5).** The tail row required the callee's result port kind to equal the
+replaced frame's (`vortex_tail_call.cpp`). A VQL frame returns a `Stream`; a vlace closure returns a
+`Cell` (`vlace/lower_kernel.cpp:606`), and the plain `ApplyClosure` accepts either, so a tail call
+would have turned a working call into a refusal. TAILGEN-b lets a `Cell` callee replace a `Stream`
+frame and has `ReturnFrame` write the result as the frame's caller reads it, so any explicit call
+of a closure value is lowered as a tail call and the module requires
+`ext.tail-call.cell-result`. A continuation-passing loop through a closure argument is flat.
 
 **Not a tail call, ever:** a call that is an operand (`$n + $self(..)`), an argument of another call,
 a condition, a `for` or `where` body, a return of more than one item, anything inside an aggregation
@@ -795,8 +796,8 @@ existing tests write it) therefore stays non-tail and bounded by the depth setti
 - **Raising the default depth instead of a row.** Moves the ceiling, keeps it hidden.
 - **A depth setting without tail calls, or tail calls without the setting.** Each leaves the other
   half of "useful recursion" unsolved (section 8.1).
-- **Tail calls for every `$f(...)`.** Turns a working cross-language application into a refusal
-  (section 8.3).
+- **Tail calls for every `$f(...)` with the kind check as it was.** Turns a working cross-language
+  application into a refusal (section 8.3); section 9.5 approval 1 is the fix.
 - **A dedicated VQL opcode or a VM mode that falls back to a plain call when the result kinds
   differ.** Would need a core change (not approved) to cover a case the compiler can decide itself.
 - **Reading the setting inside the VM.** Section 8.2.
@@ -1147,6 +1148,31 @@ positive case.
   object is sound and covers self-recursion, so mutual recursion between defs that spell the same
   type stays plain until an equality exists. Tests: `vql_tail_call_test.cpp`.
 
+- **TAILGEN-b as built (2026-12-17).** Approvals 1 to 3. `ActivationFrame::expectedKinds` and
+  `resultKind(index)` (`vortex_vm.hpp`); `invokeFramePrepared` takes the expected kinds as a trailing
+  span and stores them; `tailInvokeFramePrepared` accepts `(callee Cell, replaced Stream)`, forwards
+  a replaced frame's own kinds, and refuses the reverse pair naming the direction; `ReturnFrame`
+  writes each result by `resultKind`. `kTailCallCellResultExtension` (`opcode_table.hpp`) is the new
+  required id; the registry, `checkExtensions` and the `Unsupported`/`ExtensionDetail` refusal are
+  the existing ones, so no runtime code changed and no `kAbiVersion`, opcode or format number moved.
+  VQL (`compileClosureInvocation`) lowers any explicit closure call in tail position of an eligible
+  frame without a return type as `TailApplyClosure`, whatever expression names the callee, and sets
+  `cellResultTailEmitted_` when the callee is not the frame's own `$self`; `exportModule` then adds
+  `ext.tail-call.cell-result` as required, so a `$self`-and-def module keeps its id. Tests:
+  `TailCallCellResultTest.*` and `TailCallModuleTest.ARuntimeWithoutCellResultRefusesTheModuleByName`
+  (`vortex_tail_call_test.cpp`), `VqlTailCallTest.ALoopThroughAClosureFormalRunsTenTimesTheDepthFlat`,
+  `TheSameLoopWithoutTheTailPositionStopsAtTheSetting`, `TwoLambdasPassedToEachOtherRunFlat` (12,000
+  deep, not 100,000: a VQL iteration costs about a quarter of a millisecond),
+  `ATailApplyAndAPlainApplyAnswerAlike`, `AnAnonymousCalleeIsATailCallToo`,
+  `AClosureCallInAFrameWithAReturnTypeStaysPlain` (`vql_tail_call_test.cpp`) and
+  `VQLModuleTest.AClosureTailCallRequiresTheCellResultExtension`. The old
+  `ACallThroughAnotherClosureValueIsNotATailCall` became the positive cases. The VQL parser reads
+  only `$name(...)` as a closure call, so a callee that is not a name cannot be written in source
+  yet; the lowering takes whatever expression the tree holds, and the anonymous test swaps the
+  callee in the tree. Remaining TAILGEN cards: none. The vlace/VQL interop row of 9.6 is pinned at
+  the VM (a hand-built Cell-result closure replacing a Stream frame); no host path hands a vlace
+  closure to VQL source yet, so no VQL-source test applies one (open question 3).
+
 ### 9.8 Refused alternatives
 
 - **Deleting the result-kind check** (9.1): loses results silently.
@@ -1199,6 +1225,14 @@ positive case.
      `ATypedDefThatWritesKeepsItsGuardAndItsPlainCalls` (a writing def keeps its guard and its
      plain calls), and `AReadOnlyTypedDefCostsNoGuardBudget` (the removed refusal, against a def
      that may write and keeps it).
+
+   **Ruling, 2026-12-17 (guard budget).** The owner accepted that a read-only typed def no longer
+   counts against the 128-guard budget (`GuardLimits::maxGuards`): frame depth
+   (`vortex.frame.max_depth`) is now its only depth bound. TAILGEN-a's report flagged this as a
+   removed refusal. Pinned by `AReadOnlyTypedDefCostsNoGuardBudget` (a read-only typed non-tail
+   recursion 200 deep runs under a depth of 1000, where its guarded twin is still refused as a guard
+   count) and `ATypedDefThatWritesKeepsItsGuardAndItsPlainCalls` (a typed def that writes keeps its
+   `PushGuard`, its plain `InvokeFrame` and no tail row, so its guard budget is unchanged).
 2. **Does `RequireContract` ever transform its subject?** 9.4 assumes only default-bearing types do.
    If any type's check rewrites the result (normalisation, coercion), equality of types is not
    enough and the return-type row narrows to "a type with no fields to fill".

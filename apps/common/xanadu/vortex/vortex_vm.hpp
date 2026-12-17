@@ -470,8 +470,20 @@ struct ActivationFrame {
   std::vector<CellRef> parentResultSlots;
   std::unordered_map<CellRef, CellRef> localBacking;
   std::vector<FramePort> resultPorts;
+  /// What the frame's caller reads each result port as, when that differs from
+  /// the descriptor's own kind: a tail call (ext.tail-call.cell-result) that
+  /// replaces a Stream-result frame with a Cell-result callee records Stream
+  /// here, and ReturnFrame writes the callee's result as the caller expects.
+  /// Empty means the descriptor's kinds. A chain of tail calls forwards it.
+  std::vector<FramePortKind> expectedKinds;
   std::unordered_map<CellRef, std::shared_ptr<const RetainedGroupsPayload>>
       groupsByBacking;
+
+  /// The kind the caller reads result port @p index as.
+  [[nodiscard]] FramePortKind resultKind(const std::size_t index) const {
+    return expectedKinds.empty() ? resultPorts[index].kind
+                                 : expectedKinds[index];
+  }
 };
 
 using ActivationStack    = std::vector<std::shared_ptr<const ActivationFrame>>;
@@ -988,13 +1000,16 @@ private:
       std::optional<CellRef> continuation, std::optional<CellRef> failureOp);
   /// InvokeFrame once the descriptor at @p descriptorCell is parsed, so a
   /// caller that has already read it (every call reads it to check its
-  /// actuals) does not read it again.
+  /// actuals) does not read it again. @p expectedKinds is empty for an
+  /// ordinary call; a tail call that adapts the result kind passes the kinds
+  /// its caller reads (ActivationFrame::expectedKinds).
   ExecutionResult
   invokeFramePrepared(CellRef descriptorCell, const FrameDescriptor &descriptor,
                       std::span<const PreparedFrameArgument> arguments,
                       std::span<const CellRef> resultSlots, CellRef cursor,
                       std::optional<CellRef> continuation,
-                      std::optional<CellRef> failureOp);
+                      std::optional<CellRef> failureOp,
+                      std::span<const FramePortKind> expectedKinds = {});
   /// The actuals of a call by cell lists, as typed frame arguments, or why
   /// they do not fit @p descriptor. @p who names the opcode in a refusal.
   [[nodiscard]] static std::expected<std::vector<PreparedFrameArgument>,
@@ -1009,7 +1024,9 @@ private:
   /// ext.tail-call (OAF-25): replaces @p cursor's active frame with a call of
   /// @p descriptorCell, handing it the replaced frame's result slots and
   /// continuation. The callee's result ports must match the replaced frame's
-  /// in count and kind. A refusal or a failure leaves the VM as it was; the
+  /// in count and kind, except that a Cell-result callee may replace a
+  /// Stream-result frame (ext.tail-call.cell-result): its result is then
+  /// returned as a stream. A refusal or a failure leaves the VM as it was; the
   /// definition is vortex_tail_call.cpp. @p who names the opcode in a refusal.
   ExecutionResult
   tailInvokeFramePrepared(CellRef descriptorCell, const FrameDescriptor &callee,

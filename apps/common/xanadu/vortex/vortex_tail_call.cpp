@@ -79,11 +79,41 @@ ExecutionResult VortexVM::tailInvokeFramePrepared(
                 std::to_string(callee.resultPorts.size()) +
                 " result port(s) and the replaced frame has " +
                 std::to_string(frame.resultPorts.size()));
-  for (std::size_t index = 0; index < frame.resultPorts.size(); ++index)
-    if (callee.resultPorts[index].kind != frame.resultPorts[index].kind)
+  // The kinds the replaced frame's caller reads. A Cell result is a stream of
+  // at most one cell, so a Cell callee may stand in for a Stream frame
+  // (ext.tail-call.cell-result) and ReturnFrame writes it as a stream; the
+  // reverse could return more than one cell to a reader of one, so it stays
+  // refused. A chain of tail calls keeps asking for what the first caller
+  // reads.
+  const auto kindName = [](const FramePortKind kind) -> std::string_view {
+    switch (kind) {
+    case FramePortKind::Cell:
+      return "cell";
+    case FramePortKind::Stream:
+      return "stream";
+    case FramePortKind::Groups:
+      return "groups";
+    }
+    return "unknown";
+  };
+  std::vector<FramePortKind> expected;
+  bool adapted = false;
+  expected.reserve(frame.resultPorts.size());
+  for (std::size_t index = 0; index < frame.resultPorts.size(); ++index) {
+    const FramePortKind wanted = frame.resultKind(index);
+    const FramePortKind have   = callee.resultPorts[index].kind;
+    if (have != wanted &&
+        !(have == FramePortKind::Cell && wanted == FramePortKind::Stream))
       return fail(std::string{who} + " callee result port " +
-                  std::to_string(index) +
-                  " is not of the kind of the replaced frame's");
+                  std::to_string(index) + " returns a " +
+                  std::string{kindName(have)} +
+                  " where the replaced frame's caller reads a " +
+                  std::string{kindName(wanted)});
+    adapted = adapted || have != wanted;
+    expected.push_back(wanted);
+  }
+  // A frame nobody adapts keeps the descriptor's kinds, so it is unchanged.
+  if (!adapted) expected.clear();
 
   FrameJournal journal(*this, cursor, frameOwner);
   try {
@@ -92,7 +122,7 @@ ExecutionResult VortexVM::tailInvokeFramePrepared(
     // to the caller the replaced frame would have returned to.
     auto started = invokeFramePrepared(descriptorCell, callee, arguments,
                                        frame.parentResultSlots, cursor,
-                                       frame.returnOpcode, failureOp);
+                                       frame.returnOpcode, failureOp, expected);
     if (!started.success) journal.rollBack();
     return started;
   } catch (const std::exception &error) {

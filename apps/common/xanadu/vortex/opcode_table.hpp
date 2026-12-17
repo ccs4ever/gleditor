@@ -350,6 +350,15 @@ struct OpcodeInfo {
 /// require (PR-25, PR-27). A host enables it with Runtime::enableExtension.
 inline constexpr std::string_view kTailCallExtension = "ext.tail-call";
 
+/// The extension a module must require when a tail row of it may replace a
+/// Stream-result frame with a Cell-result callee (TAILGEN-b): the VM then
+/// returns the callee's result as a stream. It adds no row, so no opcode names
+/// it; a module that relies on it lists it, and a runtime that has not enabled
+/// it refuses the module by name at link, not at run time. A host enables it
+/// with Runtime::enableExtension, beside kTailCallExtension.
+inline constexpr std::string_view kTailCallCellResultExtension =
+    "ext.tail-call.cell-result";
+
 namespace opcode_table_detail {
 
 // Refusal texts live here, once, because several rows share one reason.
