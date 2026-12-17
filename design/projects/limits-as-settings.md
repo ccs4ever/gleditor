@@ -1,7 +1,7 @@
 # Limits as settings: every bound in the engine and the language runtimes, and how a program reads it
 
-Status: **approved 2026-12-17** (every §5 approval, rulings under §0 and §6); card L0 is built on
-branch `limits` and the other cards are not started. The inventory below is design-time: nothing in
+Status: **approved 2026-12-17** (every §5 approval, rulings under §0 and §6); cards L0 and L0b
+are built (§7) and the other cards are not started. The inventory below is design-time: nothing in
 §1 to §3 was measured, and L0's measurements are recorded in §7. Author's method: every claim cites
 `path:line` at `feature/vql-completion` tip `03b506f8`; no measurement was taken (no build was run),
 and every cost below is an estimate that says so. Inventory is by grep over `apps/common/xanadu/**`
@@ -487,7 +487,7 @@ L1 on, per card, §4.2).
 | card | content                                                                                                                                                                                                                                                                                                                        | size | touches                                                                                                                         |
 | ---- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ---- | ------------------------------------------------------------------------------------------------------------------------------- |
 | L0   | `limits.{hpp,cpp}`, `limit_row.hpp` (the std-only `LimitRow`), `EngineLimits`, `fromStore`, `set`, `seedLimitSpecs`, `apply`, live re-application; migrate the 34 existing rows (renaming three, R7) and delete `VortexHostConfig`'s hand copies; the `readSettingsStore` reader; measure open cost and concurrent-writer read | L    | `apps/common/xanadu/limits.*`, `system_docs.*`, `ui/vortex_host.*`                                                              |
-| L0b  | integer `min`/`max` in `SettingSchemaShape` (approval 4): on-disk version bump, old reader deleted, the editor refuses at write time, the row's notes show the range, taken from the registry's `min`/`max`                                                                                                                    | M    | `system_docs.*`, `ui/xanadoc/*` (editor), `tests/xuzz/`                                                                         |
+| L0b  | **built** (§7.3): integer `min`/`max` in `SettingSchemaShape` (approval 4): on-disk version bump, old reader deleted, the editor refuses at write time, the row's notes show the range, taken from the registry's `min`/`max`                                                                                                                    | M    | `system_docs.*`, `ui/xanadoc/*` (editor), `tests/xuzz/`                                                                         |
 | L1   | standalone discovery: `--settings`, default discovery, refusal text names the row, `:limits`/`--show-limits`, `--limit key=value` per-row override (R4), REPL re-read on a changed store version; the ten mains                                                                                                                | M    | `apps/{vquery,vpl,vprolog,vlace,vicon,vagent,vqueryc,vplc,vlacec,viconc}/main.cpp`, `tests/xuzz/`                               |
 | L2   | Vortex VM structs (§1.1), logic/OR-parallel (§1.3), the four cycle rows (R5) with `vlace` seeded at 100'000'000 and its measurement recorded in §7 (R3), `vprolog` solutions, both arity rows `kMaxRelationArity`/`kMaxProviderArity` (R8)                                                                                     | L    | `vortex/vortex_vm.hpp`, `vortex_stdlib.hpp`, `logic_*`, `or_parallel.*`, `vql/execution.*`, `vpl/execution.*`, `vlace/run_vm.*` |
 | L3   | VQL compile and static ceilings (§1.4 rest), vlace nesting, vagent checker/parser (§1.5, §1.6), `intention_backoff`, replace `settingReader`                                                                                                                                                                                   | M    | `vql/compiler.hpp`, `contract_cells`, `static_functor_program`, `frame_eligibility`, `vlace/lower_*`, `vagent/*`                |
@@ -678,3 +678,30 @@ cheaper, not dearer, with every read now on the one model.
 1. **The editor already refuses a wrong type.** `setSetting` throws on a string written to an
    integer row, so the non-integer case in §2 is reachable only from a hand-edited store; the range
    cases (`0`, negative, above the member type) are not refused by the editor until L0b.
+
+### 7.3 Card L0b (built 2026-12-17)
+
+`SettingSchemaShape` gained `bounds` (one optional `min`/`max` per expected type). On disk each
+bound is a scalar cell posward from the schema type clone on two new dimensions, `d.min` and
+`d.max`, beside `d.default`. The range is written once, from the registry's `min`/`max`
+(`seedLimitSpecs`); the notes append `; range: <min> to <max>` from the same fields.
+
+- **Version bump.** This layer has no version number: the store tables version (4) is for side
+  tables, and the ops segment is untouched. The repo's precedent for a schema-layer shape change is
+  a dimension that marks it (`d.args`, `KeymapShapeUnreadable`). A system store whose schema
+  dimensions resolve but which lacks `d.min`/`d.max` throws `SystemStoreShapeUnreadable`
+  (`requireSchemaRangeShape`); `Session::systemStoreIndex` moves it aside (`.unreadable`) and
+  writes the default, and `readSettingsStore` refuses it at once without retrying. There was no
+  range reader to delete; the gate is the only reader of the old shape, and it refuses it.
+- **Editor.** `validate` (the write path, `updateEntry`/`setSetting`) refuses a value outside the
+  bounds: `Schema violation for setting 'k': No schema alternative matched (Element 0 (value 0) is
+  below the minimum 1)` (or `above the maximum N`). A refused write leaves the store unchanged.
+- **Reader.** Model validity at read time checks types only, so one hand-edited out-of-range value
+  costs its own row (`EngineLimits::load` refuses it per row) and not the whole store. Reader and
+  editor take their bounds from the same registry fields; a test probes both at each edge.
+- **Findings.** (1) Every old system store (all five kinds, not only settings) is moved aside once,
+  because the gate is on the shared schema shape; user edits are kept in `.unreadable`. (2) A row
+  already seeded keeps its old bounds if the registry later changes them; `ensureAllSettings`
+  mints only missing rows. (3) L0's tests that seeded an out-of-range value through `setSetting`
+  now write the value cell directly, since the editor refuses it.
+

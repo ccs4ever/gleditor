@@ -480,10 +480,12 @@ std::optional<std::int64_t> integerOf(const CellValue &val) {
 std::optional<std::string> rangeRefusal(const IntegerBounds &bounds,
                                         const std::int64_t value) {
   if (bounds.min && value < *bounds.min) {
-    return std::format("{} is below the minimum {}", value, *bounds.min);
+    return std::format("(value {}) is below the minimum {}", value,
+                       *bounds.min);
   }
   if (bounds.max && value > *bounds.max) {
-    return std::format("{} is above the maximum {}", value, *bounds.max);
+    return std::format("(value {}) is above the maximum {}", value,
+                       *bounds.max);
   }
   return std::nullopt;
 }
