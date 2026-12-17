@@ -148,9 +148,16 @@ closure. Second, **the depth limit binds**. A-R3 is not approved, so no setting 
 report the ruling asks for before one is. VQL has no multiplication in a value expression, so the
 tests use the sum 1 + .. + n where the note said factorial, and Fibonacci for the tree shape.
 
-### 0.6 Format
+### 0.6 Format (REC1)
 
-Recorded when REC1 is finished: see the report of that card.
+**No ops format bump.** `input.self` is a descriptor record role that did not exist, so no stored
+closure descriptor can carry it before this card: every file written at format 9 reads exactly as
+before, and a reader without the card refuses a `Self` descriptor by name ("closure descriptor
+contains an unknown record role"), which is the structural-refusal habit, not a compatibility shim.
+AGENTS.md asks for a bump when a `Structure` operation's cells mean something else; none does here.
+The sample fixtures hold no closure value (arena-moves note, section 14.1), so none is regenerated
+(T12). PATCHHEAD keeps format 10. The role is spelled `input.self`, beside `input.capture` and the
+other `input.*` roles it joins, where the ruling wrote `self.input`.
 
 ## 1. Answer in brief
 

@@ -159,7 +159,11 @@ enum class ClosureInputSource : std::uint8_t {
   Context,
   AppliedPresence,
   AppliedRest,
-  AppliedRestGroups
+  AppliedRestGroups,
+  /// The closure being applied, as one cell: lets a body apply the closure it
+  /// is the body of without any cell naming itself (a closure that stored its
+  /// own root would be a cycle; this one is supplied by the call).
+  Self
 };
 
 struct ClosureFrameInput {
