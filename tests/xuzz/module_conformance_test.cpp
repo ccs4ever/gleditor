@@ -1574,11 +1574,14 @@ struct LoadedAgent {
   }
 };
 
-// 10,000 cycles of a registered VAgent module, each instantiated,
+// 3,000 cycles of a registered VAgent module, each instantiated,
 // registered, unregistered (the runner's teardown) and unloaded, decline no
 // collection and stay flat: the registration's records are home cells below
-// the floor that name the image above it (PR-21).
-TEST(ModuleConformanceTest, TenThousandRegisteredVagentCyclesStayFlat) {
+// the floor that name the image above it (PR-21). The arena's cell count is a
+// sawtooth of about 2,500 cycles (the reclaim threshold at ~7 cells a cycle),
+// the settling point; ten thousand only repeated it.
+// point; ten thousand only repeated it.
+TEST(ModuleConformanceTest, ThreeThousandRegisteredVagentCyclesStayFlat) {
   LoadedAgent loaded{"module demo\nevent Tick\nagent A {\n  on Tick { }\n}"};
   ASSERT_TRUE(loaded.host);
   auto &host    = *loaded.host;
@@ -1589,7 +1592,7 @@ TEST(ModuleConformanceTest, TenThousandRegisteredVagentCyclesStayFlat) {
   const auto set = context.moduleSet();
   ASSERT_TRUE(set);
   std::optional<std::size_t> settled;
-  for (int cycle = 0; cycle < 10'000; ++cycle) {
+  for (int cycle = 0; cycle < 3'000; ++cycle) {
     const auto inst = context.instantiate(*set, host.id, {});
     ASSERT_TRUE(inst) << cycle << ": " << inst.error().message;
     const auto image = imageModule(context, *inst);
