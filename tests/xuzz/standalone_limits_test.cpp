@@ -294,11 +294,15 @@ TEST_F(StandaloneLimitsTest, AnOutOfRangeValueIsRefusedByName) {
          {"vortex.frame.max_depth=0", "vortex.frame.max_depth=-5",
           "vortex.abi.max_handles=5000000000"}) {
       const auto value = limit.substr(limit.find('=') + 1);
-      const auto ran   = run(name, "--limit " + limit + " --show-limits");
+      const auto entry = xanadu::findLimit(limit.substr(0, limit.find('=')));
+      ASSERT_TRUE(entry) << limit;
+      const auto range = std::to_string(entry->get().min) + " to " +
+                         std::to_string(entry->get().max);
+      const auto ran = run(name, "--limit " + limit + " --show-limits");
       EXPECT_EQ(ran.exitCode, xanadu::kLimitsRefusedExit)
           << name << " " << limit;
-      EXPECT_THAT(ran.output, HasSubstr("--limit " + limit +
-                                        " refused: " + value + " is outside "))
+      EXPECT_THAT(ran.output, HasSubstr("--limit " + limit + " refused: " +
+                                        value + " is outside " + range))
           << name << " " << limit << ": " << ran.output;
     }
   }
@@ -335,8 +339,9 @@ TEST_F(StandaloneLimitsTest,
   EXPECT_EQ(rowOf(ran.output, "vql.path.max_steps"),
             (std::vector<std::string>{"vql.path.max_steps", "9", "64",
                                       "command line"}));
-  EXPECT_EQ(rowOf(ran.output, "vql.shape.max_depth").at(3), "store")
-      << "a seeded store holds every row, so each reads as the store's";
+  EXPECT_EQ(rowOf(ran.output, "vql.shape.max_depth").at(3), "default")
+      << "a seeded store holds every row, so only a value that differs from "
+         "the compiled default reads as the store's";
 }
 
 // -- the REPLs ---------------------------------------------------------------

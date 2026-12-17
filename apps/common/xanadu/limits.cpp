@@ -28,10 +28,11 @@ namespace {
 
 /// The notes of a row: `Role: <role> (unit: <unit>)[; <cost>]`.
 template <class Owner> std::string notesOf(const LimitRow<Owner> &row) {
-  return row.cost.empty()
-             ? std::format("Role: {} (unit: {})", row.role, row.unit)
-             : std::format("Role: {} (unit: {}); {}", row.role, row.unit,
-                           row.cost);
+  const auto role = row.cost.empty()
+                        ? std::format("Role: {} (unit: {})", row.role, row.unit)
+                        : std::format("Role: {} (unit: {}); {}", row.role,
+                                      row.unit, row.cost);
+  return std::format("{}; range: {} to {}", role, row.min, row.max);
 }
 
 /// Appends the rows of one subsystem's table, projected through the member of
@@ -191,7 +192,8 @@ std::vector<SettingSpec> seedLimitSpecs() {
         .name    = std::string{entry.key},
         .notes   = entry.notes,
         .schemas = {{.expectedTypes = {"integer"},
-                     .defaultValues = {entry.fallback}}},
+                     .defaultValues = {entry.fallback},
+                     .bounds        = {{.min = entry.min, .max = entry.max}}}},
     });
   }
   return specs;

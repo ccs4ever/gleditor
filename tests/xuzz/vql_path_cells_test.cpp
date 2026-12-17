@@ -426,12 +426,14 @@ TEST(VQLPathSettings, AHostReadsTheCeilingFromTheStoreAndHandsItToTheMint) {
   ASSERT_FALSE(four.has_value());
   EXPECT_EQ(four.error().kind, PathRefusalKind::TooManySteps);
 
-  // A ceiling of zero would refuse every path, so it is not taken.
-  head = xanadu::setSetting(store, head, "vql.path.max_steps", std::int64_t{0});
-  store.repointCurrentVersion(head);
+  // A ceiling of zero would refuse every path, so the editor refuses it (the
+  // reader's refusal of a hand-edited zero is in limits_registry_test).
+  EXPECT_THROW(
+      xanadu::setSetting(store, head, "vql.path.max_steps", std::int64_t{0}),
+      std::invalid_argument);
   EXPECT_EQ(zigzag::vortex::VortexHostConfig::fromStore(store)
                 .limits.shape.maxPathSteps,
-            defaultPathMaxSteps);
+            3u);
 }
 
 } // namespace

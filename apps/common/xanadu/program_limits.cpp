@@ -250,7 +250,10 @@ void ProgramLimits::read(const Store &store) {
         std::ranges::any_of(loaded.refused, [&](const auto &refusal) {
           return refusal.key == entry.key;
         });
-    sources_.push_back(!refused && !model.getValues(entry.key).empty()
+    // A seeded store holds every row at its default, so a row is the store's
+    // only when the store's value is not the compiled default.
+    sources_.push_back(!refused && limits_.value(entry.key).value_or(
+                                       entry.fallback) != entry.fallback
                            ? LimitSource::Store
                            : LimitSource::Default);
   }

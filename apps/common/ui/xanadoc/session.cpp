@@ -1706,7 +1706,7 @@ std::size_t Session::systemStoreIndex(const SystemDocKind kind) {
     if (sysStore->currentVersions().empty() && !sysStore->latest().isZero()) {
       sysStore->repointCurrentVersion(sysStore->latest());
     }
-    if (kind == SystemDocKind::UI) {
+    if (kind == SystemDocKind::UI || kind == SystemDocKind::Settings) {
       const auto before   = sysStore->primaryCurrentVersion();
       const auto manifold = sysStore->rebuildManifold(before);
       // An explicit document permascroll may differ from the one that wrote

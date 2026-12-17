@@ -40,7 +40,8 @@ class ArgumentParser;
 
 namespace xanadu {
 
-/// Where a row's effective value came from.
+/// Where a row's effective value came from. `Store` means the settings store
+/// holds a value that is not the compiled default.
 enum class LimitSource { Default, Store, CommandLine };
 
 /// The word `--show-limits` prints for @p source.

@@ -1,11 +1,12 @@
 /**
  * @file vql_tail_call_test.cpp
- * @brief DEPTHTAIL-b of design/projects/vortex-closure-recursion.md section 8:
- * a call in tail position of a VQL frame body (`$self(...)`, or a call of a
- * frame-eligible def, itself or another) is lowered to TailApplyClosure or
- * TailInvokeFrame, so a loop written as a self-call stays one frame deep. A
- * call that is an operand, and a frame that owes a guard or a postcondition,
- * keep the plain call and stop at the configured depth.
+ * @brief DEPTHTAIL-b and TAILGEN-b of
+ * design/projects/vortex-closure-recursion.md section 8: a call in tail
+ * position of a VQL frame body (`$self(...)`, or a call of a frame-eligible
+ * def, itself or another) is lowered to TailApplyClosure or TailInvokeFrame, so
+ * a loop written as a self-call stays one frame deep. A call that is an
+ * operand, and a frame that owes a guard or a postcondition, keep the plain
+ * call and stop at the configured depth.
  */
 #include <gmock/gmock.h>
 #include <gtest/gtest.h>
@@ -13,6 +14,7 @@
 #include <algorithm>
 #include <cstdint>
 #include <expected>
+#include <limits>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -23,6 +25,7 @@
 #include "common/xanadu/vortex/vortex_vm.hpp"
 #include "common/xanadu/vql/compiler.hpp"
 #include "common/xanadu/vql/execution.hpp"
+#include "common/xanadu/vql/parser.hpp"
 #include "common/xanadu/vql/vql_engine.hpp"
 #include "common/xanadu/zigzag/arena_manifold.hpp"
 
@@ -40,12 +43,22 @@ struct Session {
   MultiStoreCoordinator coordinator{core};
   VQLEngine engine{coordinator};
   std::size_t depth{zigzag::vortex::defaultFrameMaxDepth};
+  /// A loop of tens of thousands of iterations spends more than the default
+  /// cycles, and its frames' backing cells more than the lifetime ceiling a
+  /// bare VM keeps (the module runtime lifts it); a test of such a loop says
+  /// so.
+  std::size_t cycles{QueryExecutionOptions{}.maxCycles};
+  std::size_t backingCells{FrameLimits{}.maxBackingCells};
+
+  [[nodiscard]] FrameLimits limits() const {
+    return FrameLimits{.maxDepth = depth, .maxBackingCells = backingCells};
+  }
 
   std::optional<std::int64_t> number(const std::string_view query,
                                      std::string *message = nullptr) {
     zigzag::vortex::VortexVM vm{core};
-    vm.setFrameLimits(FrameLimits{.maxDepth = depth});
-    QueryExecutor executor(engine, vm);
+    vm.setFrameLimits(limits());
+    QueryExecutor executor(engine, vm, {.maxCycles = cycles});
     const auto result = executor.execute(query);
     if (!result) {
       if (message) *message = result.error().message;
@@ -57,8 +70,8 @@ struct Session {
   /// The number of results a query produces, or nullopt when it is refused.
   std::optional<std::size_t> rows(const std::string_view query) {
     zigzag::vortex::VortexVM vm{core};
-    vm.setFrameLimits(FrameLimits{.maxDepth = depth});
-    QueryExecutor executor(engine, vm);
+    vm.setFrameLimits(limits());
+    QueryExecutor executor(engine, vm, {.maxCycles = cycles});
     const auto result = executor.execute(query);
     return result ? std::optional{result->size()} : std::nullopt;
   }
@@ -361,16 +374,136 @@ TEST(VqlTailCallTest, AFailingWhereBeforeATailCallEndsTheBlockWithNoResult) {
             std::optional<std::size_t>{0});
 }
 
-TEST(VqlTailCallTest, ACallThroughAnotherClosureValueIsNotATailCall) {
+// TAILGEN-b: a call of any closure value in tail position replaces the frame,
+// whatever expression names the callee. The callee may be a vlace closure with
+// a Cell result, which the VM returns as a stream.
+
+// n + (n-1) + .. + 1, the continuation passed in as a formal and applied in
+// tail position; the callee is a variable, not `$self`.
+std::string formalLoop(const int n) {
+  return "let $g := \\($g, $n, $acc) { if $n > 0 return $g($g, $n + -1, $acc + "
+         "$n) else return ($acc) }; return $g($g, " +
+         std::to_string(n) + ", 0)";
+}
+
+TEST(VqlTailCallTest, ALoopThroughAClosureFormalRunsTenTimesTheDepthFlat) {
   Session s;
-  s.depth = 20;
+  s.depth  = 128;
+  s.cycles = 10'000'000;
   std::string message;
-  // `$g` is known only as a value, so the call stays a plain ApplyClosure.
-  EXPECT_FALSE(s.number(R"(let $g := \($n, $self2) {
-        if $n > 0 return ($self2($n + -1, $self2)) else return (0)
-      }; return $g(100, $g))",
-                        &message));
+  EXPECT_EQ(s.number(formalLoop(1280), &message),
+            std::optional<std::int64_t>{sum(1280)})
+      << message;
+  EXPECT_GT(s.opcodes(formalLoop(5), OpcodeKind::TailApplyClosure), 0U);
+}
+
+TEST(VqlTailCallTest, TheSameLoopWithoutTheTailPositionStopsAtTheSetting) {
+  Session s;
+  s.depth          = 50;
+  const auto plain = [](const int n) {
+    return "let $g := \\($g, $n) { if $n > 0 return ($n + $g($g, $n + -1)) "
+           "else return (0) }; return $g($g, " +
+           std::to_string(n) + ")";
+  };
+  EXPECT_EQ(s.number(plain(40)), std::optional<std::int64_t>{sum(40)});
+  std::string message;
+  EXPECT_FALSE(s.number(plain(60), &message));
   EXPECT_THAT(message, HasSubstr("activation frame depth limit exceeded"));
+}
+
+// 12,000 deep, 750 times the depth of 16 it runs under: a VQL iteration costs
+// about a quarter of a millisecond, so the design's 100,000 would take 25
+// seconds.
+TEST(VqlTailCallTest, TwoLambdasPassedToEachOtherRunFlat) {
+  Session s;
+  s.depth        = 16;
+  s.cycles       = 50'000'000;
+  s.backingCells = std::numeric_limits<std::size_t>::max();
+  std::string message;
+  const auto mutual = [](const int n) {
+    return "let $even := \\($even, $odd, $n) { if $n > 0 return $odd($even, "
+           "$odd, $n + -1) else return (1) }; "
+           "let $odd := \\($even, $odd, $n) { if $n > 0 return $even($even, "
+           "$odd, $n + -1) else return (0) }; "
+           "return $even($even, $odd, " +
+           std::to_string(n) + ")";
+  };
+  EXPECT_EQ(s.number(mutual(12'000), &message), std::optional<std::int64_t>{1})
+      << message;
+  EXPECT_EQ(s.number(mutual(12'001), &message), std::optional<std::int64_t>{0})
+      << message;
+}
+
+TEST(VqlTailCallTest, ATailApplyAndAPlainApplyAnswerAlike) {
+  Session s;
+  // The same program with the call made an operand, so it stacks.
+  const auto asTail = s.number(formalLoop(60));
+  const auto plain  = s.number(
+      "let $g := \\($g, $n, $acc) { if $n > 0 return ($g($g, $n + -1, $acc + "
+       "$n)) else return ($acc) }; return $g($g, 60, 0)");
+  ASSERT_TRUE(asTail);
+  EXPECT_EQ(asTail, std::optional<std::int64_t>{sum(60)});
+  EXPECT_EQ(plain, asTail);
+}
+
+TEST(VqlTailCallTest, AnAnonymousCalleeIsATailCallToo) {
+  // The parser reads only `$name(...)` as a closure call, so the callee is
+  // swapped in the tree: `spin` applies the closure the def `id` returns, an
+  // expression no name stands for. The lowering reads the closure handle
+  // whatever produced it, and the loop through `spin` and the lambda is flat.
+  Session s;
+  s.depth    = 8;
+  auto query = Parser(R"(
+      def id($h) := $h;
+      def spin($g, $n) := $g($g, $n);
+      let $g := \($g, $n) {
+        if $n > 0 return spin($g, $n + -1) else return (0)
+      };
+      return spin($g, 300))")
+                   .parseQuery();
+  const auto spin =
+      std::ranges::find(query.defs, "spin", &DefDeclaration::name);
+  ASSERT_NE(spin, query.defs.end());
+  const auto &body = *std::get<std::shared_ptr<ValueExpr>>(spin->body);
+  auto &call = *std::get<std::shared_ptr<RuntimeClosureInvocation>>(body.kind);
+  call.callee =
+      ValueExpr{.kind = std::make_shared<FunctionInvocation>(FunctionInvocation{
+                    .name     = "id",
+                    .args     = {ValueExpr{.kind = std::string{"g"}}},
+                    .argNames = {""}})};
+
+  zigzag::vortex::VortexVM vm{s.core};
+  vm.setFrameLimits(s.limits());
+  QueryExecutor executor(s.engine, vm, {.maxCycles = 10'000'000});
+  const auto result = executor.execute(query);
+  ASSERT_TRUE(result) << result.error().message;
+  ASSERT_EQ(result->size(), 1U);
+  EXPECT_EQ(s.arena.asInt64(result->front()), std::optional<std::int64_t>{0});
+
+  zigzag::vortex::VortexVM counting{s.core};
+  VQLCompiler compiler(s.coordinator, counting);
+  const auto compiled = compiler.compile(query, {});
+  ASSERT_TRUE(compiled.success) << compiled.errorMessage;
+  EXPECT_GT(std::ranges::count_if(compiled.generatedOpcodes,
+                                  [&](const CellRef op) {
+                                    return counting.getOpcodeKind(op) ==
+                                           OpcodeKind::TailApplyClosure;
+                                  }),
+            0);
+}
+
+TEST(VqlTailCallTest, AClosureCallInAFrameWithAReturnTypeStaysPlain) {
+  Session s;
+  // The callee is unknown, so nothing would discharge the declared type.
+  const std::string_view query = R"(
+      def via($g, $n): Int := $g($n);
+      let $g := \($x) { return ($x + 1) };
+      return via($g, 41))";
+  std::string message;
+  EXPECT_EQ(s.number(query, &message), std::optional<std::int64_t>{42})
+      << message;
+  EXPECT_EQ(s.opcodes(query, OpcodeKind::TailApplyClosure), 0U);
+  EXPECT_GT(s.opcodes(query, OpcodeKind::ApplyClosure), 0U);
 }
 
 } // namespace
