@@ -807,3 +807,348 @@ existing tests write it) therefore stays non-tail and bounded by the depth setti
 | --------- | -------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------- |
 | DEPTHTAIL-a | `vortex.frame.max_depth`, `VortexHostConfig::frameMaxDepth`, applied to all VMs      | default 128 preserved; a higher and a lower limit take effect; zero and non-integer refused          |
 | DEPTHTAIL-b | VQL tail lowering of section 8.3, `ext.tail-call` on exported modules                | `$self` loop at 10 times the limit stays flat; non-tail still stops at the configured depth; def self and mutual tail calls; results equal to the non-tail lowering; op-count pins |
+
+## 9. Card TAILGEN: the two tail-call gaps DEPTHTAIL left (2026-12-17)
+
+Design only; nothing here is built. Every claim cites `path:line` at `feature/vql-completion`
+`03b506f8`; no build was run, so every cost is an estimate and says so. DEPTHTAIL (section 8)
+excluded two things: (G2) `$f(...)` through a closure value other than `$self`, and (G3) frames with
+a typed or destructuring formal or a declared return type, plus `for`/`where` blocks, multi-item
+returns and effect clauses. The owner asked for both to be carded.
+
+### 9.1 G2: why `$f(...)` is refused, and a hazard the first note missed
+
+The tail row refuses a callee whose result port kind differs from the replaced frame's
+(`vortex/vortex_tail_call.cpp:82-87`). A VQL frame returns a `Stream`; a vlace closure returns a
+`Cell` (`vlace/lower_kernel.cpp:606`). The plain `ApplyClosure` accepts either because it checks
+only the output count (`vortex/vortex_closures.cpp:1568`). VQL cannot tell at compile time which
+kind `$f` holds: the closure is a handle read from a binding, and `CheckClosureCall` is the first
+place anyone looks at it (`vql/compile_call.cpp:339-345`).
+
+Section 8.5 refused a "VM mode that falls back to a plain call" and a relaxed rule in a line. The
+code says more than that line did, and it changes the pricing of option (a):
+
+- **The kind decides how the result is written, not where.** `ReturnFrame` writes each result by
+  the *returning* frame's kind: a `Stream` result replaces the destination's stream, a `Cell`
+  result sets a reference (`vortex/vortex_frames.cpp:911-927`). The Cell branch erases no stream
+  entry at the destination.
+- **A stream entry shadows a reference.** `forEachResultCell` reads `streams_` first
+  (`vortex/vortex_streams.cpp:88-92`) and the reference only if there is none (`:96-101`).
+- **A tail call's destination is the replaced frame's result slot, which VQL cleared first.** A
+  non-tail def call emits `StreamClear` for the result slot before `InvokeFrame`
+  (`vql/compile_call.cpp:1577-1579`); a lambda frame does the same (`:2123-2125`, `#FRAME_RESULT_CLEAR`).
+
+So if the kind check were simply deleted, a vlace closure replacing a VQL frame would write a
+reference beside a live empty stream, the reader would see the stream, and **the result would be
+silently lost** rather than refused. The check is not only conservative; it is the thing preventing
+a wrong answer. A relaxation has to make the write follow the *expected* kind, not the producer's.
+
+The reverse (callee `Stream`, replaced frame `Cell`) is a separate hazard: a vlace frame that
+tail-applies a VQL closure would write a stream where its caller reads a single reference, and a
+`Cell` port must hold at most one cell (`vortex_frames.cpp:896-897`), a bound a Stream producer was
+never checked against. vlace emits a tail row for every application in tail position
+(`vlace/lower_kernel.cpp:134-155`), so a host that hands a VQL closure to vlace code meets the
+refusal today. No `apps/` composition root does that (the vlace prelude and `vlace` itself build
+only vlace closures), so it is recorded, not carded (open question 3).
+
+### 9.2 G2 options, priced
+
+All counts are estimates; nothing was measured. "Per call" means per tail-lowered `$f(...)`.
+
+**(a) The tail boundary adapts the kind: callee `Cell` into a replaced `Stream`.**
+`tailInvokeFramePrepared` accepts `(callee Cell, replaced Stream)` and records the *expected* kind
+on the pushed callee frame; `ReturnFrame` writes each result in the expected kind. The adaptation
+is total in this direction (a Cell of zero or one cell is a Stream of zero or one), so it needs no
+run-time test of the data.
+
+- *Core change:* yes. Two VM functions (`vortex_tail_call.cpp:77-86`, `vortex_frames.cpp:911-927`)
+  and one field on `ActivationFrame` (`expectedKinds`, empty means "the descriptor's own"); a tail
+  chain forwards the replaced frame's `expectedKinds` if set, else its `resultPorts` kinds, so a
+  chain of tail rows keeps asking for what the original caller reads. `ActivationFrame` is held by
+  `shared_ptr<const>` and snapshotted whole by a `ChoicePoint` (ABI note section 8.4), so the field
+  needs no new table and no new rollback.
+- *Alternative inside (a), refused:* `ReturnFrame` writing a Stream whenever the destination is
+  already stream-registered. One hash lookup on the Cell branch, no field, but it guesses the
+  expectation from run-time state that a `StreamClear` happens to have left; a destination that was
+  never cleared would take the Cell form and a later reader that expects a stream would differ.
+  The explicit field costs one empty vector per frame and states the contract.
+- *Cost per call:* the same single op as today's `$self` tail row; the kind compare in the tail
+  path becomes a two-case test; `ReturnFrame` pays a vector-empty test per result port (estimate
+  under 1% of a return, which today also does a set insert and a typed-register erase).
+- *Module ABI:* the contract in section 8.2 of the ABI note ("the callee's result ports must match
+  ... in kind") is loosened for one pair. Loosening is monotone: no program valid today changes
+  meaning. But a module compiled to rely on it and linked on an older runtime would link and then
+  refuse at run time, only on the path that applies a Cell closure, and a load-time check is what
+  the ABI is for. So it takes **a new required extension id, `ext.tail-call.cell-result`** (the
+  style of `ext.capabilities.scope.store`), which `verifyAndLink` refuses by name on a runtime
+  without it. VQL requires it only when it emitted a `$f` tail row, so a module with only `$self`
+  and def rows is unchanged in id and cost, as section 8.4 did for `ext.tail-call`.
+- *Opcode append-only rule:* no row added; ordinals 111 and 112 and their arities keep the
+  meaning they have. `tests/xuzz/opcode_tables_agree_test.cpp:340` and the sandbox and template
+  golden files (`tests/samples/vortex/sandbox_isolated.txt`, `template_legal.txt`) do not move; the
+  sandbox classifies the rows by name, so the new id is a runtime enable and no new decision.
+- *vagent arity rows:* none change (no row, no arity).
+- *Mesh and sealing:* none; tail rows are not mesh-runnable (`opcode_table.hpp:349-360`,
+  `meshRefusal` `kMeshClosures`), so `Sealed` refuses them before kinds matter.
+- *vlace and VQL interop:* a VQL loop through `$f` stays flat when `$f` is a vlace closure, and its
+  vlace callee runs at constant depth in turn if it tail-applies a vlace closure. vlace-to-vlace
+  and VQL-to-VQL are untouched (equal kinds).
+- *Refusal text:* for the reverse pair the refusal stays, and is reworded to name the direction.
+
+**(b) A run-time kind test in VQL's lowering, with a plain call when the kinds differ.** The VM
+cannot do this itself: a tail row has no output and no successor (`opcode_table.hpp:1492`,
+`out = exactly(0)`), so a fall-back "plain call" has nowhere to put its result or to continue
+(this is why section 8.5 called it a core change, and it still is one). The compiler can: one new
+query row, `ClosureResultKind` (ordinal 113, `Family::Closure`, one input, one output), then a
+branch: Stream, `TailApplyClosure`; otherwise `ApplyClosure`, append, and fall into the ordinary
+return.
+
+- *Core change:* yes, one appended opcode. It touches the opcode table, the VM dispatch, the
+  sandbox and template golden files, the mesh refusal, `program_export.cpp` and `held_closure.cpp`
+  (the same checklist section 8.4 of the ABI note records for OAF-25), `opcode_tables_agree_test`
+  and the vagent arity table. No VM semantics change and no existing row changes.
+- *ABI:* the row belongs to `ext.tail-call` (same id) or to core; either way an older runtime
+  refuses the unknown ordinal at `verify`, which is the existing behaviour for an appended row.
+- *Cost per call:* the op count of a `$f` tail call goes from one to three or four (`ClosureResultKind`,
+  a branch, the tail row, and on the other path an `ApplyClosure` plus append), and program size
+  grows by the second path. A vlace callee is still non-tail, so a loop through a vlace closure still
+  meets the depth setting; only VQL closures become flat.
+- *Interop:* correct for both kinds with no VM semantic change.
+
+**(c) Static knowledge of the callee's result kind from VQL's type info.** VQL has no closure type:
+`TypeExpr` has basic, shape and union kinds only, and a `RuntimeClosureInvocation`'s callee is a
+`ValueExpr` (`vql/ast.hpp:147-152`). Provenance can be tracked: a name bound by a lambda literal
+in the same compile is a VQL frame, so a Stream. But that is the case `$self` and a named def
+already cover; the case worth lowering is a continuation passed *in* as a formal (continuation
+passing, `$k($v)`), whose kind is unknown by construction. Making it known needs a closure type in
+the contract language (`$k: Closure<Stream>`), and a typed formal is a G3 exclusion that section 9.4
+only partly lifts. Cost 0 at run time, coverage near 0 of what is wanted. **Refused as the answer;**
+the provenance rule is kept as a cheap optimisation inside (b) (no test op when the callee is
+provably a VQL lambda).
+
+**(d) Wrap a Cell result as a one-item Stream.** Three places could do it, none sound:
+(i) make vlace closures return `Stream`: every vlace consumer reads a Cell, and the design's
+single-valued semantics would then be policed by cardinality checks at each read; a rewrite of
+`vlace/lower_kernel.cpp` to remove a restriction VQL has. (ii) Wrap a vlace closure in a VQL adapter
+lambda when it enters VQL: a closure handle reaches VQL through bindings, stores, arguments and
+captures, so there is no single boundary to wrap at, and the adapter costs one extra frame per call
+(depth 2 transiently, which is acceptable, but the wrap point does not exist). (iii) Adapt in the
+callee: same as (a) with the logic in the wrong frame. **Refused.**
+
+**(e) Leave it.** Cost: a continuation-passing loop through a closure formal grows a frame per call
+and stops at `vortex.frame.max_depth`. This is the stated gap of section 8.3; it is real but only
+for CPS style, and every `$self` and def loop is already flat. Kept as the fall-back if no approval
+below is given.
+
+### 9.3 G2 recommendation
+
+**(a), with the explicit `expectedKinds` field and the new extension id.** Reasons: it is
+monotone (no existing program changes), its core surface is two functions plus one field against
+(b)'s dozen-file opcode checklist, it makes the *vlace* callee flat as well as the VQL one, and it
+costs no op over the `$self` row. (b) is the fallback if the owner will not approve a change to
+`ReturnFrame`; it needs no VM semantics but adds an opcode, and its fall-back path leaves a vlace
+loop depth-bound. Do not delete the kind check without the expected-kind write: 9.1 shows that fails
+silently.
+
+The VQL side is small: in `compileClosureInvocation` extend the `tail` test
+(`compile_call.cpp:387-390`) from "callee is the frame's own `$self`" to "any `Explicit` call whose
+callee is a name or bare variable" once approval 1 lands, and add the extension requirement at
+`compile_module.cpp:259-265` when such a row was emitted. A callee that is not a name
+(`($f)(...)`, `$m[0](...)`) stays plain; the lowering needs only the handle, but keeping the first
+cut to named callees keeps the compile-time test readable.
+
+### 9.4 G3: each excluded form, decided
+
+The VM's own refusals (`vortex_tail_call.cpp:35-54`) are the specification of what a tail call may
+not leave behind: an owned mutation group, an owned participating guard, a pending validation, an
+owned active guard, an owned guard scope. The question for each form is whether the compiler can
+make the frame owe none of them, or whether the obligation is the point of the form.
+
+**Typed or destructuring formal: sound as a tail position when the def's whole graph is read-only;
+not otherwise.** A typed formal compiles to a one-time match (a branch to the return op when the
+actual does not match, `#FRAME_PARAM_FILTER`, `compile_call.cpp:1850-1858`) followed by
+`PushGuard` (`#FRAME_PARAM_GUARD`), which stays on the guard stack for the frame's life
+(`vql/compiler.cpp:134`). The match is the contract at entry; the guard is the contract *during the
+body*: it checks every guarded write the body or its callees make to the formal's cells, and
+validates participants at return (`vortex_frames.cpp:833-858`). A tail callee runs after the frame is
+popped, so keeping the guard would be refused (`vortex_tail_call.cpp:43-48`) and dropping it would
+silently stop checking the callee's writes: unsound if anything below can write. If nothing below can
+(`FrameEligibility::readOnlyDefinitions`, `vql/frame_eligibility.hpp:36-39`, whose closure over callees
+is at `frame_eligibility.cpp:1835-1845`), the guard has nothing to check, so:
+
+- *Lowering:* for a def in `readOnlyDefinitions_` (`compiler.hpp:1074`), emit the entry match and the
+  bindings as now and **omit the `PushGuard`**; set `frameTailEligible_` from the remaining
+  conditions (`compile_call.cpp:1707-1715` loses its two formal tests for that def). The check on the
+  *next* iteration's actuals is the callee's own entry match, so "typed formals checked before the
+  jump" is exactly the prologue each iteration already runs; nothing is hoisted. A mismatching actual
+  yields no result, as a non-tail call of the same def does (the filter branch), not a refusal.
+- *Not a shim:* the elision changes no meaning, only drops a stack push that cannot be observed; a
+  test pins a typed read-only def's results equal under both lowerings.
+- *The mutating typed def stays non-tail*, with the reason in the source comment: the guard's
+  coverage of the callee's writes is the feature.
+
+**Declared return type: sound only when the tail callee's own check discharges it; otherwise not.**
+`RequireContract` runs on the frame's result slot after the body (`compile_call.cpp:2164-2167`,
+`emitRequiredContractMatch`, `vql/compile_contract.cpp:622-640`). A tail call forwards the callee's
+result unchecked by this frame. But a result a frame *returns* normally was checked by that frame:
+by induction on the tail chain, every value reaching the caller was produced by some frame's normal
+return and checked against that frame's own return type. So the replaced frame's obligation is
+discharged whenever the callee's declared return type is **structurally identical** to this frame's
+(self-recursion, always; mutual recursion between defs that declare the same type; a `$self`
+lambda has no return type to discharge).
+
+- *Lowering:* in `compileCall`/`compileFrameDefinition`, compare the two `TypeExpr`s (the existing
+  canonical text used for contract descriptors) and set the tail flag only on equality; a callee with
+  no return type or a different one stays plain. `frameTailEligible_` becomes a per-call-site test
+  rather than a per-frame flag for typed frames.
+- *Restriction:* only for a type with no defaults. `emitRequiredContractMatch` passes default slots
+  (`:623-630`) and a computed default may be applied to the result, which a forward would skip. The
+  compile-time test is `!hasComputedDefault(type)` and no default slots.
+- *Refused alternative:* a subtype oracle ("callee's type is narrower"). There is none in the
+  contract compiler and writing one is a language feature; equality covers the loops that exist.
+- *Observable difference, stated:* a failing result is reported under the callee's frame name in
+  the `RequireContract` message (`functionName`, `:626`), not the caller's. Same type, same verdict,
+  different label; tests assert the verdict.
+
+**`where`: sound; the exclusion was cautious, not necessary.** `where` is a filter before the
+action (`compile_block.cpp:289-298`); on a pass the action is the last thing that runs, on a fail
+the block ends with no result. That is the shape of an `if` with no `else`, which the lowering
+already handles by abandoning the tail on the ended arm and joining the skip label after it
+(`:255-262`). Lowering: drop `!block.where` from `tailBlock` (`compile_block.cpp:51-54`); the where
+branch already calls `compileAction(..., tailBlock && !inLoop)` and then `appendOpcode(skip)`. The
+`where` expression is evaluated before the jump, in this frame.
+
+**`for`: not sound, ever, with this VM.** A `for` runs its action once per binding and appends each
+to the frame's one result stream (`compile_block.cpp:298`, `inLoop`). A tail call replaces the frame
+on the first iteration and forgets the rest; even for a binding that happens to yield one item the
+frame cannot know. A `for` whose action is a call is the nested-loop shape that needs the frame
+(the same reason an aggregation does). It stays `!inLoop`.
+
+**Multi-item return: not sound.** `return a, f($n)` appends `a` to the frame's result stream, then
+the callee's result; a tail forwards only the callee's result to the *caller's* slot, so `a` is
+lost. Supporting it needs a "prefix results" form on the tail row, a core change with no user
+asking for it (a continuation-passing loop returns one value). The last-item-only case is the same
+shape; it stays plain.
+
+**Effect clause: not a tail position, by construction.** `effect` opens a mutation group around its
+paths and the group must commit (and its participating guards validate) *after* the call returns;
+a call inside it is the owned-group refusal at `vortex_tail_call.cpp:35-36`, and the lowering
+already passes no tail flag into an `EffectClause` (`compile_block.cpp:206-217`). A def with an
+earlier effect statement and a later `return CALL` is not affected: the group is closed by then and
+the frame owns none, so that return is already eligible. Recorded so nobody tries to "optimise" the
+call inside the group.
+
+**Stream-producing blocks and other operands:** unchanged from section 8.3 (aggregation, stream
+operators, operand and argument positions): the frame is needed to consume the stream.
+
+Summary:
+
+| form                                      | tail position                  | lowering / reason                                       |
+| ----------------------------------------- | ------------------------------ | ------------------------------------------------------- |
+| typed/destructuring formal, read-only def | sound                          | entry match kept, `PushGuard` omitted                   |
+| typed formal, def that can write          | not sound                      | the guard must cover the callee's writes                |
+| return type equal to callee's, no defaults| sound                          | callee's own return check discharges it                 |
+| any other return type                     | not sound                      | the forwarded result would go unchecked                 |
+| `where` with a single `return CALL`       | sound                          | same as `if` without `else`                             |
+| `for`                                     | not sound                      | one frame, many results                                 |
+| multi-item return                         | not sound (no prefix row)      | earlier items would be lost                             |
+| call inside an `effect` clause            | not sound                      | the group commits after the call                        |
+| `$f(...)` through a named closure         | sound after approval 1         | section 9.2(a)                                          |
+
+### 9.5 Recommendation and the numbered approvals
+
+Lower everything in 9.4's "sound" rows now (no core change: it is VQL compiler work only), and take
+G2 by option (a).
+
+1. **Tail rows adapt the result kind to the replaced frame's (core, VM).** `ActivationFrame` gains
+   `expectedKinds`; `tailInvokeFramePrepared` accepts `(callee Cell, replaced Stream)` and sets it,
+   forwarding a replaced frame's own `expectedKinds`; `ReturnFrame` writes each result by it
+   (`vortex_tail_call.cpp:77-86`, `vortex_frames.cpp:911-927`). *Justification:* 9.1; it is the only
+   way a CPS loop through a closure formal is flat, and it removes a refusal without changing any
+   program that works. *Reverse pair* stays refused.
+2. **A new required module extension `ext.tail-call.cell-result` (module ABI).** Registered in the
+   extension table beside `ext.tail-call`, enabled by `Runtime::enableExtension`, required by a
+   module only when it holds a `$f` tail row. *Justification:* section 9.2(a), the ABI; without it a
+   module relying on approval 1 links on an older runtime and fails at run time. No `kAbiVersion`
+   bump (section 8.4 did not need one for `ext.tail-call`: no existing module changes id), no opcode,
+   no ops-format bump.
+3. **VQL emits `TailApplyClosure` for a named closure callee (VQL compiler, after 1 and 2).**
+   Compile-only; listed so it is approved with its dependency, not slipped in. Not a core change.
+4. **Read-only typed defs omit the participating-guard push (VQL compiler).** Compile-only, no
+   VM change; listed because it drops a guard push and the owner should see that spelled out. The
+   claim to be checked before it lands is open question 1.
+
+Approvals 1 and 2 are the only core and ABI changes. If 1 or 2 is refused, take (e) (leave the gap)
+or (b) as a separate card with its own opcode approval; do not delete the kind check.
+
+**Interplay with the limits note** (`design/projects/limits-as-settings.md`, branch `limits`): the
+owner's ruling is that every limit becomes a setting. With these gaps closed, a tail loop is bounded
+by no depth setting at all; what ends a divergent one is the cycle budget and, because each
+iteration mints a cell per local (ABI note section 8.3), the backing-cell ceiling. Those two rows
+become the only governors of divergence for a tail-written loop, so their defaults are what a user
+meets first. This note adds no row and no default; it only makes those two the ones that matter.
+
+### 9.6 Tests and acceptance
+
+New cases extend `tests/xuzz/vql_tail_call_test.cpp` (VQL, compile-and-run) and
+`tests/xuzz/vortex_tail_call_test.cpp` (VM, hand-built frames), each in the file that already holds
+its neighbours.
+
+| id        | test                                                                                                                                  |
+| --------- | ------------------------------------------------------------------------------------------------------------------------------------- |
+| VM        | a hand-built Stream frame tail-applies a Cell-result closure: the result reaches the caller **as a stream** (the case 9.1 loses), with `maxDepth` 1; the reverse pair is refused naming the direction; a chain of three tail rows (Stream, Cell, Cell) forwards `expectedKinds`; a `ChoicePoint` taken before the tail call restores the frame and its kinds |
+| VM        | `ext.tail-call.cell-result` absent: `Unsupported` with `ExtensionDetail` at link for a module with a `$f` tail row; present: it runs; a `$self`-only module's id is unchanged |
+| closure loop | `$loop($loop, $n)` through a closure **variable** (a formal, not `$self`) runs 10x `vortex.frame.max_depth` flat; the non-tail form of the same program still stops at the setting |
+| mutual    | two lambdas passed to each other (`$even($odd, $n)`, `$odd($even, $n)`) run 100,000 deep flat                                              |
+| typed     | `def pure total($n: Int, $a: Int): Int := if $n == 0 return $a else return total($n-1, $a+$n)` runs 10x the limit flat; a mismatching actual yields no result as before; a typed def that writes under a guard stays non-tail and stops at the depth; return types that differ stay plain |
+| where     | `... where $n > 0 return f($n-1)` is flat and equals the non-tail result, and `for` with a call in the action is unchanged                  |
+| equality  | every program above is compared to its non-tail lowering (as `TheTailAndTheTypedLoweringsAnswerAlike`, `vql_tail_call_test.cpp:144`), and the VQL, vlace and Prolog conformance suites run unchanged |
+| interop   | a VQL lambda tail-calling a vlace closure through a bound `$f` gets the vlace value, and a vlace program calling a VQL closure behaves as before (refused in tail position, plain elsewhere) |
+| ops       | op-count and `opcode_tables_agree_test` pins unchanged (no row added); sandbox goldens unchanged                                       |
+
+Acceptance: the VM case that fails if the Cell branch does not write a stream passes; every
+tail-versus-plain comparison is identical; no existing test changes except the one that pins
+section 8.3's refusal (`ACallThroughAnotherClosureValueIsNotATailCall`, `:177`), which becomes the
+positive case.
+
+### 9.7 Staging and size
+
+- **TAILGEN-a (no core change; can start now):** `where`, the read-only typed formal, the equal
+  return type. About 120 lines of compiler (`compile_block.cpp`, `compile_call.cpp`), 200 of test.
+  One day.
+- **TAILGEN-b (needs approvals 1 and 2):** the VM change, the extension id, its docs in the ABI
+  note and section 8.3 of this file, and the VQL emission. About 100 lines of VM, 40 of runtime
+  registration, 60 of compiler, 250 of test, plus the ABI note edit. Two days, and the VM piece
+  wants a run of the full tail-call and frame suites (the 1,000,000-iteration test takes about 13
+  seconds, ABI note section 8.3).
+- **Order:** a before b; a changes only VQL output.
+
+### 9.8 Refused alternatives
+
+- **Deleting the result-kind check** (9.1): loses results silently.
+- **`ReturnFrame` guessing the kind from a registered stream** (9.2(a)): infers a contract from state.
+- **Static closure typing in VQL** (9.2(c)): the case that matters is the unknown one.
+- **Wrapping vlace closures as they enter VQL** (9.2(d)): no single boundary exists.
+- **A subtype check for return types** (9.4): a language feature for a case equality covers.
+- **A prefix-results tail row** (9.4): no user, and a core change.
+- **A tail call inside a `for`, an `effect` clause or a mutating typed def** (9.4): the frame
+  is owed a later act.
+
+### 9.9 Open questions
+
+1. **Is a guard in a read-only def unobservable?** The argument is that `PushGuard` constrains only
+   writes. Verify before approval 4 that nothing else reads the guard stack (diagnostics, the
+   `CheckGuards` opcode, `ownedParticipatingGuards` counts) in a frame that owns no mutation group.
+2. **Does `RequireContract` ever transform its subject?** 9.4 assumes only default-bearing types do.
+   If any type's check rewrites the result (normalisation, coercion), equality of types is not
+   enough and the return-type row narrows to "a type with no fields to fill".
+3. **The reverse pair.** A vlace frame that tail-applies a VQL closure is refused today, and vlace
+   emits the row for every tail application. Is there a host path that hands VQL closures to vlace
+   code? If so it is a bug independent of this card, and the fix is a run-time cardinality check
+   (at most one cell) at the tail boundary, which would be a third approval.
+4. **Named callees only?** 9.3 limits the first cut to a named or bare-variable callee. Should an
+   indexed or parenthesised callee follow, or is the loss acceptable?
+5. **Where does the cell ceiling bite?** A flat CPS loop mints cells per iteration; on a bare VM
+   `maxBackingCells` is a lifetime total (ABI note section 8.3), so a loop of N iterations over L
+   locals stops near 1,048,576 / L. Should the limits note give a bare VM a per-call ceiling like
+   the module runtime's, so a tail loop's bound is a named row rather than a lifetime accident?
