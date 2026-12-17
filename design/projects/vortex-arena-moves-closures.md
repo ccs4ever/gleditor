@@ -692,3 +692,31 @@ with PATCHHEAD's 10 and REC1's possible 11 without touching their hunks; the onl
    `module_runtime.cpp:3762`).
 5. **vlace data cells**: confirm by test that a closure stored in a data constructor is a `Link`
    or reference (read from `lower_data.cpp`, not run), so it is in the safe row.
+
+### 15.7 Owner rulings, 2026-12-17 (recorded before the build)
+
+The four approval items of section 15.4 are **approved**, and question 2 of section 15.6 is
+answered: the refusals cover **every claimed runtime object**, not only closure roots.
+
+1. `IntOfCell` refuses a runtime object. **Approved.**
+2. `CellOfInt` refuses a number that names a runtime object. **Approved.**
+3. `CreateClosure` and `CheckClosureCall` write their result slot as a `CellReference` (A-AM2).
+   **Approved**, and the same reasoning extends to any other opcode that creates a runtime object
+   and leaves a bare-integer result slot: it writes a reference too.
+4. The root predicate is public. **Approved.** It is generalised from `isClosureValueRoot` to the
+   arena's own runtime-object claim (`zigzag::runtimeObjectOf`, `arena_copy_out.hpp`, the claim
+   ARENAMOVE introduced): a cell is a runtime object when it carries the `d.runtime-object` claim
+   edge in either direction, or the reserved probe text.
+
+**Which kinds that is**, read from the cells that link `d.runtime-object` (`git grep` of the claim
+dimension's writers): the closure value root (`VORTEX_CLOSURE_VALUE/1`, which is also what a lens
+root is: `ApplyLens` reads it), the closure descriptor (`makeClosureDescriptor`,
+`VORTEX_CLOSURE_DESCRIPTOR`), and the bindings descriptor (`makeBindingsDescriptor`,
+`VORTEX_BINDINGS/1`), plus the shared tag cell each of them links to (the claim edge's other end).
+Frames, cursors, views, shapes, paths and the VM's cell-keyed tables carry no claim edge: a frame
+descriptor is a cell on `d.vortex.frame`, a view, shape or path handle keeps its own epoch box on
+`d.vql.epoch` (W1/W2), and the tables are C++ state renamed with the cell. They are not runtime
+objects in this card's sense and their numbers are unchanged.
+
+The reference rule: a *reference* to a runtime object is not refused (it follows the cell), only a
+bare number. So `CellOfInt` over a `CellReference` is still the identity on it.
