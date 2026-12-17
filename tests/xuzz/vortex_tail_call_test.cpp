@@ -539,6 +539,144 @@ TEST(TailCallVmTest, ATailAppliedClosureSeesItsCapturesAfterThePop) {
   EXPECT_EQ(m.vm.activationDepth(call.cursor), 0U);
 }
 
+// -- ext.tail-call.cell-result (TAILGEN-b) ------------------------------------
+
+/// A Cell-result frame `id(a) -> r` whose body copies a to r.
+CellRef cellIdentity(Machine &m) {
+  const CellRef a = m.cell(), r = m.cell();
+  return m.frame({a, r}, {{a, FramePortKind::Cell}}, {{r, FramePortKind::Cell}},
+                 [&](const CellRef self) {
+                   const CellRef copy =
+                       m.op(OpcodeKind::CopyCellRefs, {a}, {r});
+                   m.next(copy, m.op(OpcodeKind::ReturnFrame, {self}));
+                   return copy;
+                 });
+}
+
+TEST(TailCallCellResultTest, ACellClosureReplacingAStreamFrameAnswersAStream) {
+  Machine m;
+  m.limit(1); // the tail call must not stack: one frame is all there is
+  const CellRef mode =
+      m.num(static_cast<std::int64_t>(ClosureCallMode::Explicit));
+  const CellRef one = m.num(1), name = m.text("");
+  const CellRef inner      = cellIdentity(m);
+  const CellRef descriptor = appliedClosure(m, inner, 1, {"a"});
+
+  // `outer(h, x) -> Stream`: clears its result as VQL's frames do, then
+  // tail-applies the closure h to x.
+  const CellRef h = m.cell(), x = m.cell(), ctx = m.cell(), res = m.cell();
+  const CellRef outer = m.frame(
+      {h, x, ctx, res}, {{h, FramePortKind::Cell}, {x, FramePortKind::Cell}},
+      {{res, FramePortKind::Stream}}, [&](const CellRef) {
+        const CellRef clear = m.op(OpcodeKind::StreamClear, {}, {res});
+        m.next(clear, m.op(OpcodeKind::TailApplyClosure,
+                           {h, mode, ctx, one, name, x}));
+        return clear;
+      });
+  const CellRef seven  = m.num(7);
+  const CellRef handle = m.cell(), out = m.cell();
+  const CellRef create =
+      m.op(OpcodeKind::CreateClosure, {descriptor}, {handle});
+  const CellRef call =
+      m.op(OpcodeKind::InvokeFrame, {outer, handle, seven}, {out});
+  m.next(create, call);
+  const CellRef cursor = m.start(create);
+  const auto run       = m.vm.run(cursor, 1000);
+  ASSERT_TRUE(run.success) << run.errorMessage;
+  // Written as a Cell it would sit beside the cleared stream and be lost.
+  EXPECT_EQ(m.vm.resultCells(cursor, out), std::vector<CellRef>{seven});
+  EXPECT_EQ(m.vm.activationDepth(cursor), 0U);
+}
+
+TEST(TailCallCellResultTest,
+     ACellCalleeThatAnswersNothingAnswersAnEmptyStream) {
+  Machine m;
+  const CellRef a = m.cell(), r = m.cell();
+  // Returns without writing r: a Cell of zero cells.
+  const CellRef none =
+      m.frame({a, r}, {{a, FramePortKind::Cell}}, {{r, FramePortKind::Cell}},
+              [&](const CellRef self) {
+                return m.op(OpcodeKind::ReturnFrame, {self});
+              });
+  const CellRef x = m.cell(), res = m.cell();
+  const CellRef outer =
+      m.frame({x, res}, {{x, FramePortKind::Cell}},
+              {{res, FramePortKind::Stream}}, [&](const CellRef) {
+                return m.op(OpcodeKind::TailInvokeFrame, {none, x});
+              });
+  const auto call = m.call(outer, {m.num(1)});
+  const auto run  = m.vm.run(call.cursor, 1000);
+  ASSERT_TRUE(run.success) << run.errorMessage;
+  EXPECT_TRUE(m.vm.resultCells(call.cursor, call.out).empty());
+}
+
+TEST(TailCallCellResultTest, AChainOfStreamCellCellKeepsAskingForAStream) {
+  Machine m;
+  const CellRef inner = cellIdentity(m);
+  // mid(y) -> Cell tail-calls inner; it is itself a replacement of a Stream
+  // frame, so the kind its own caller reads is forwarded to inner.
+  const CellRef y = m.cell(), mr = m.cell();
+  const CellRef mid =
+      m.frame({y, mr}, {{y, FramePortKind::Cell}}, {{mr, FramePortKind::Cell}},
+              [&](const CellRef) {
+                return m.op(OpcodeKind::TailInvokeFrame, {inner, y});
+              });
+  const CellRef x = m.cell(), res = m.cell();
+  const CellRef outer =
+      m.frame({x, res}, {{x, FramePortKind::Cell}},
+              {{res, FramePortKind::Stream}}, [&](const CellRef) {
+                const CellRef clear = m.op(OpcodeKind::StreamClear, {}, {res});
+                m.next(clear, m.op(OpcodeKind::TailInvokeFrame, {mid, x}));
+                return clear;
+              });
+  m.limit(1);
+  const CellRef nine = m.num(9);
+  const auto call    = m.call(outer, {nine});
+  const auto run     = m.vm.run(call.cursor, 1000);
+  ASSERT_TRUE(run.success) << run.errorMessage;
+  EXPECT_EQ(m.vm.resultCells(call.cursor, call.out),
+            std::vector<CellRef>{nine});
+  EXPECT_EQ(m.vm.activationDepth(call.cursor), 0U);
+}
+
+TEST(TailCallCellResultTest, AChoicePointBeforeTheTailCallRestoresTheFrame) {
+  Machine m;
+  // G fails; H answers its argument as a Cell.
+  const CellRef gx = m.cell(), gr = m.cell();
+  const CellRef g =
+      m.frame({gx, gr}, {{gx, FramePortKind::Cell}},
+              {{gr, FramePortKind::Cell}}, [&](const CellRef self) {
+                const CellRef fail = m.op(OpcodeKind::Fail);
+                m.next(fail, m.op(OpcodeKind::ReturnFrame, {self}));
+                return fail;
+              });
+  const CellRef h = cellIdentity(m);
+  // F(x) -> Stream: first tail-calls G (which fails and backtracks into F),
+  // then, restored, tail-calls H. Had the first replacement leaked its
+  // expected kinds into the restored frame, H's result would be mis-written.
+  const CellRef x = m.cell(), r = m.cell();
+  CellRef alternative{};
+  const CellRef f =
+      m.frame({x, r}, {{x, FramePortKind::Cell}}, {{r, FramePortKind::Stream}},
+              [&](const CellRef) {
+                const CellRef clear = m.op(OpcodeKind::StreamClear, {}, {r});
+                const CellRef first = m.op(OpcodeKind::TailInvokeFrame, {g, x});
+                alternative         = m.op(OpcodeKind::TailInvokeFrame, {h, x});
+                m.next(clear, first);
+                return clear;
+              });
+  const CellRef five = m.num(5), out = m.cell();
+  const CellRef call   = m.op(OpcodeKind::InvokeFrame, {f, five}, {out});
+  const CellRef cursor = m.start(call);
+  ASSERT_TRUE(m.vm.step(cursor).success); // the call: F is the active frame
+  ASSERT_TRUE(m.vm.step(cursor).success); // F's StreamClear
+  m.vm.pushChoicePoint(cursor, alternative);
+  const auto run = m.vm.run(cursor, 100);
+  ASSERT_TRUE(run.success) << run.errorMessage;
+  EXPECT_EQ(m.vm.resultCells(cursor, out), std::vector<CellRef>{five});
+  EXPECT_EQ(m.vm.activationDepth(cursor), 0U);
+}
+
 // -- refusals ----------------------------------------------------------------
 
 /// Steps @p cursor until its next op is a tail row, and answers the failure of
@@ -679,10 +817,12 @@ TEST(TailCallVmRefusalTest, AResultPortCountMismatchIsRefused) {
 
 TEST(TailCallVmRefusalTest, AResultPortKindMismatchIsRefused) {
   Machine m;
-  // The replaced frame answers a Cell, the callee a Stream.
+  // The replaced frame answers a Cell, the callee a Stream: the reverse of
+  // ext.tail-call.cell-result stays refused, naming the direction.
   const CellRef callee = identityFrame(m, 1, FramePortKind::Stream);
   const auto refused   = callFromFrame(m, callee, 1);
-  expectRefusedUntouched(refused, "result port 0 is not of the kind");
+  expectRefusedUntouched(refused, "returns a stream where the replaced "
+                                  "frame's caller reads a cell");
 }
 
 TEST(TailCallVmRefusalTest, ATailRowWithASuccessorIsRefusedWhereItRuns) {
@@ -1178,6 +1318,36 @@ TEST(TailCallModuleTest, ARuntimeWithoutTheExtensionRefusesTheModuleByName) {
   // Once the host enables it the same module builds.
   f.runtime->enableExtension(std::string{kTailCallExtension});
   EXPECT_TRUE(f.finish("lib:tail", f.countFrame()));
+}
+
+TEST(TailCallModuleTest, ARuntimeWithoutCellResultRefusesTheModuleByName) {
+  Tails f; // ext.tail-call enabled, ext.tail-call.cell-result not
+  const auto build = [&] {
+    auto b = ModuleBuilder::create(f.core, "lib:cell-result", "1");
+    EXPECT_TRUE(b) << b.error().message;
+    const auto def = b->addDefinition(f.countFrame());
+    EXPECT_TRUE(def);
+    EXPECT_TRUE(b->addExport({.key            = std::string{"count"},
+                              .kind           = SymbolKind::Routine,
+                              .definition     = *def,
+                              .routine        = {},
+                              .frameSignature = true}));
+    EXPECT_TRUE(b->addExtension(std::string{kTailCallExtension}, true));
+    EXPECT_TRUE(
+        b->addExtension(std::string{kTailCallCellResultExtension}, true));
+    for (const CellRef made : f.ops) EXPECT_TRUE(b->addOp(made));
+    f.ops.clear();
+    return b->finish(*f.context, {});
+  };
+  const auto refused = build();
+  ASSERT_FALSE(refused);
+  EXPECT_EQ(refused.error().kind, FaultKind::Unsupported);
+  const auto *detail = std::get_if<ExtensionDetail>(&refused.error().detail);
+  ASSERT_NE(detail, nullptr);
+  EXPECT_EQ(detail->id, kTailCallCellResultExtension);
+  EXPECT_THAT(refused.error().message, HasSubstr("ext.tail-call.cell-result"));
+  f.runtime->enableExtension(std::string{kTailCallCellResultExtension});
+  EXPECT_TRUE(build());
 }
 
 TEST(TailCallModuleTest, VerifyRefusesATailRowWithASuccessor) {

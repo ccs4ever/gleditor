@@ -273,6 +273,7 @@ CompilationResult VQLCompiler::compileOnce(const QueryExpression &query,
   entryOp_.reset();
   currentOp_.reset();
   allOps_.clear();
+  cellResultTailEmitted_ = false;
   varBindings_.clear();
   versionVars_.clear();
   constantCells_.clear();
@@ -411,6 +412,7 @@ CompilationResult VQLCompiler::failCompilation(const std::exception &refused) {
   entryOp_.reset();
   currentOp_.reset();
   allOps_.clear();
+  cellResultTailEmitted_ = false;
   lastResultCells_.clear();
   frameDefinitions_.clear();
   pendingFrameDefinitions_.clear();

@@ -1240,6 +1240,10 @@ private:
   const ExecutionBlock *tailBlock_{nullptr};
   /// A call lowering set this when it emitted a tail row for the candidate.
   bool tailRowEmitted_{false};
+  /// This compile emitted a tail application of a closure other than the
+  /// frame's own `$self`, whose callee may return a Cell: a module holding it
+  /// requires ext.tail-call.cell-result.
+  bool cellResultTailEmitted_{false};
   /// Whether the frame being compiled may be replaced by a call. A guard it
   /// owes would be skipped (the VM refuses it by name), so a typed or
   /// destructuring formal qualifies only in a definition whose call graph is

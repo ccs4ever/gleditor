@@ -263,6 +263,11 @@ VQLCompiler::recordModule(const CompilationOptions &options,
   if (tailCalls)
     checked(builder.addExtension(
         std::string{zigzag::vortex::kTailCallExtension}, true));
+  // A tail application of a closure that may return a Cell relies on the VM
+  // returning it as a stream (TAILGEN-b); a `$self`-only module does not.
+  if (cellResultTailEmitted_)
+    checked(builder.addExtension(
+        std::string{zigzag::vortex::kTailCallCellResultExtension}, true));
   // The contract opcodes run through the executor VQL installs (§7.9).
   if (contracts)
     checked(builder.addService({.service    = "vql.contract-executor",

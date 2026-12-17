@@ -700,5 +700,25 @@ TEST(VQLModuleTest, ATailRecursiveDefExportsWithTheTailCallExtension) {
       std::vector<std::int64_t>{500500});
 }
 
+// TAILGEN-b: a def whose last act is a call of a closure formal may replace its
+// frame with a Cell-result callee, so the module requires
+// ext.tail-call.cell-result and a runtime without it refuses by name; a def
+// that only calls itself (above) lists ext.tail-call alone.
+TEST(VQLModuleTest, AClosureTailCallRequiresTheCellResultExtension) {
+  Session f;
+  const auto defs = definitionsOf(
+      "def via($g, $n) := { if $n > 0 return $g($n) else return (0) }; ##");
+  f.runtime->enableExtension(std::string{zigzag::vortex::kTailCallExtension});
+  const auto refused = f.exporter.exportDefinitions(defs);
+  ASSERT_FALSE(refused);
+  const auto &fault  = std::get<abi::Fault>(refused.error());
+  const auto *detail = std::get_if<abi::ExtensionDetail>(&fault.detail);
+  ASSERT_NE(detail, nullptr) << fault.message;
+  EXPECT_EQ(detail->id, zigzag::vortex::kTailCallCellResultExtension);
+  f.runtime->enableExtension(
+      std::string{zigzag::vortex::kTailCallCellResultExtension});
+  EXPECT_TRUE(f.exporter.exportDefinitions(defs));
+}
+
 } // namespace
 } // namespace xanadu::vql

@@ -375,25 +375,27 @@ std::vector<CellRef> VQLCompiler::compileClosureInvocation(
     actualStreams.push_back(normalizeFrameStream(values));
   }
 
-  // Only the frame's own `$self` is known to apply a VQL frame, whose result
-  // is a Stream like this frame's: any other closure may be a vlace one with a
-  // Cell result, which a tail row refuses where ApplyClosure accepts it.
-  const auto calleeName = [&]() -> std::optional<std::string_view> {
-    if (const auto *name = std::get_if<std::string>(&invocation.callee.kind))
-      return *name;
-    if (const auto *path = std::get_if<std::shared_ptr<PathExpression>>(
-            &invocation.callee.kind);
-        path && *path && namesBareVariable(**path))
-      return (*path)->anchor.name;
-    return std::nullopt;
-  }();
+  // Any explicit call in tail position replaces the frame. The callee is a VQL
+  // frame (a Stream result, like this frame's) when it is the frame's own
+  // `$self`; any other closure may be a vlace one with a Cell result, which the
+  // VM returns as a stream (ext.tail-call.cell-result), so a module holding
+  // such a row requires that extension. A frame that declares a return type
+  // is never replaced: the callee is unknown, so nothing discharges it.
+  const bool tail = tailPosition && frameTailEligible_ && !frameReturnType_ &&
+                    mode == zigzag::vortex::ClosureCallMode::Explicit;
   const auto selfBinding = varBindings_.find("self");
-  const bool tail = tailPosition && frameTailEligible_ && frameSelfSlot_ &&
-                    !frameReturnType_ &&
-                    mode == zigzag::vortex::ClosureCallMode::Explicit &&
-                    calleeName && *calleeName == "self" &&
-                    selfBinding != varBindings_.end() &&
-                    selfBinding->second == frameSelfSlot_;
+  const bool appliesSelf = [&] {
+    if (!frameSelfSlot_ || selfBinding == varBindings_.end() ||
+        selfBinding->second != frameSelfSlot_)
+      return false;
+    if (const auto *name = std::get_if<std::string>(&invocation.callee.kind))
+      return *name == "self";
+    const auto *path =
+        std::get_if<std::shared_ptr<PathExpression>>(&invocation.callee.kind);
+    return path && *path && namesBareVariable(**path) &&
+           (*path)->anchor.name == "self";
+  }();
+  if (tail && !appliesSelf) cellResultTailEmitted_ = true;
   const CellRef apply =
       tail ? emitOp(OpcodeKind::TailApplyClosure, "#TAIL_APPLY_CLOSURE_CALL")
            : emitOp(OpcodeKind::ApplyClosure, "#APPLY_CLOSURE_CALL");

@@ -1066,9 +1066,10 @@ in `executeFrameOpcode`, and `applyClosureValue` with `ClosureApplication::tail`
    active it is refused ("requires an active frame").
 1. Read the actuals from the active frame's locals, as `InvokeFrame` reads its inputs, all before
    anything is written, and refuse a callee whose argument count differs from the actuals, or whose
-   result ports differ from the replaced frame's in count or in kind. A `Stream` result forwards
-   because the kinds match. For a closure the actuals are built by `applyClosureValue`, exactly as
-   for `ApplyClosure`, and the closure's own arity checks apply.
+   result ports differ from the replaced frame's in count or in kind, except for the one pair
+   `ext.tail-call.cell-result` adapts (§8.9). A `Stream` result forwards because the kinds match.
+   For a closure the actuals are built by `applyClosureValue`, exactly as for `ApplyClosure`, and
+   the closure's own arity checks apply.
 1. Pop the active frame on the journal that `ReturnFrame` uses (`VortexVM::FrameJournal`, the new
    `V/vortex_frame_journal.hpp`), then push the callee with the ordinary `invokeFramePrepared`,
    passing the popped frame's `parentResultSlots` as the result destinations and its `returnOpcode`
@@ -1234,6 +1235,50 @@ to `loop x = 1 + loop x`, so the non-tail frame-depth refusal they pin is still 
 operand of `+`) and needed no change. `VlaceModuleTest.ThePreludeModuleFinishesIntoAContext`
 (`tests/xuzz/vlace_module_test.cpp`) now enables `ext.tail-call` before `finish`, as a host that
 wants it must.
+
+### 8.9 `ext.tail-call.cell-result` (TAILGEN-b, approved 2026-12-17)
+
+A VQL frame returns a `Stream`; a vlace closure returns a `Cell`. The plain `ApplyClosure` accepts
+either, and a tail row refused the pair, so a loop through a closure VQL cannot name (continuation
+passing, `$k($v)`) stayed one frame deep per call. Deleting the kind check is not the fix:
+`ReturnFrame` wrote each result by the *returning* frame's kind, so a Cell result would have been
+set as a reference beside the live empty stream VQL cleared at the destination, and the reader,
+which reads a stream first, would have lost it silently. The write has to follow what the caller
+expects.
+
+- **VM.** `ActivationFrame` gains `expectedKinds` (empty means the descriptor's own) and
+  `resultKind(index)`. `tailInvokeFramePrepared` accepts `(callee Cell, replaced Stream)` and pushes
+  the callee with the kinds its caller reads; a tail chain forwards the replaced frame's
+  `expectedKinds`, so a chain Stream, Cell, Cell keeps asking for a stream. `ReturnFrame` writes
+  each result in that kind: a Cell result of zero or one cell is a stream of zero or one, so the
+  adaptation is total and needs no run-time test of the data. The cardinality bound of a `Cell` port
+  is still checked on the callee's own port. The field rides the `shared_ptr<const ActivationFrame>`
+  a `ChoicePoint` snapshots, so backtracking into a choice point taken before the tail call restores
+  the frame with its kinds and no new table. The reverse pair (callee `Stream`, replaced frame
+  `Cell`) stays refused, and the refusal now names the direction ("returns a stream where the
+  replaced frame's caller reads a cell"): a stream may hold more than the one cell a Cell reader
+  takes.
+- **The extension id.** `ext.tail-call.cell-result` (`kTailCallCellResultExtension`,
+  `V/opcode_table.hpp`, beside `kTailCallExtension`). It adds no row, so `OpcodeInfo::extension`
+  names nothing and `checkOpcodeRows` has nothing to check; the gate is the module's own list. A
+  module that relies on the adaptation lists it with `required = true`, and `checkExtensions`
+  (`V/module_extensions.cpp`) refuses it by name, `Unsupported` with `ExtensionDetail`, at `finish`,
+  `verifyAndLink` and `instantiate` on a runtime that has not called
+  `Runtime::enableExtension("ext.tail-call.cell-result")`. Nothing in the VM reads the registry: a
+  bare VM with no runtime in front of it adapts unconditionally, as it runs a tail row
+  unconditionally (§8.4). `verify` cannot tell a `$f` tail row from a `$self` one (both are
+  `TailApplyClosure`), so the requirement is the producer's declaration; VQL declares it only when
+  its compile emitted a tail application of a closure other than the frame's own `$self`, so a
+  module with only `$self` and def rows is unchanged in id and cost.
+- **Version.** No `kAbiVersion` bump, no opcode, no ops-format bump, no `ModuleId` change for any
+  module that existed: the loosening is monotone (no program valid before changes meaning), and the
+  extension id, not a number, is what an older runtime refuses by name.
+- **Tests.** `TailCallCellResultTest` (`tests/xuzz/vortex_tail_call_test.cpp`): a Cell closure
+  replacing a Stream frame at `maxDepth` 1 answers a stream; a callee that answers nothing answers
+  an empty stream; a chain Stream, Cell, Cell forwards the kind; a choice point taken before the
+  tail call restores the frame; the reverse pair is refused naming the direction.
+  `TailCallModuleTest.ARuntimeWithoutCellResultRefusesTheModuleByName` pins the gate, and
+  `VQLModuleTest.AClosureTailCallRequiresTheCellResultExtension` the producer's declaration.
 
 ## 9. `ext.linked-calls` (OAF-23)
 
@@ -2079,3 +2124,7 @@ as a design that has had one reader, not as a reviewed one.
   descriptor once (the read was half of a tail loop's time); `program_export` and `held_closure`
   needed one condition each. The participating-guard and pending-validation refusals have no test of
   their own. Step 2 (the VLACE lowering) is not started. Nothing persisted changed.
+- 2026-12-17 (TAILGEN-b): `ext.tail-call.cell-result` landed (owner approval 2 of the TAILGEN card).
+  §8.9 describes it: a Cell-result callee may replace a Stream-result frame, `ReturnFrame` writes
+  the result in the kind the caller reads (`ActivationFrame::expectedKinds`), and a module that
+  relies on it requires the new id. No row, no `kAbiVersion` or format change.
