@@ -5,6 +5,7 @@
  * and survives a collection (design/projects/vortex-arena-moves-closures.md);
  * the mesh refuses by name the opcodes that apply one.
  */
+#include <gmock/gmock.h>
 #include <gtest/gtest.h>
 
 #include <cstdint>
@@ -17,9 +18,11 @@
 #include "common/xanadu/multi_store.hpp"
 #include "common/xanadu/store.hpp"
 #include "common/xanadu/user_permascroll.hpp"
+#include "common/xanadu/vortex/closure_witness.hpp"
 #include "common/xanadu/vortex/mesh_evaluator.hpp"
 #include "common/xanadu/vortex/opcode_table.hpp"
 #include "common/xanadu/vortex/program_export.hpp"
+#include "common/xanadu/vortex/view_cells.hpp"
 #include "common/xanadu/vortex/vortex_vm.hpp"
 #include "common/xanadu/vql/execution.hpp"
 #include "common/xanadu/vql/vql_engine.hpp"
@@ -843,6 +846,136 @@ TEST(HeldClosureVqlTest, ACapturedShapeSurvivesReclaim) {
   const auto assigned = s.arena.linked(subject, mark, zigzag::DimVector::POS);
   ASSERT_TRUE(assigned) << "the copied shape was applied after the move";
   EXPECT_EQ(s.arena.textOf(*assigned), "x");
+}
+
+// -- the witness (design note section 14), seen through a session -----------
+
+/// The box a closure root records its epoch in.
+std::optional<std::int64_t> recordedEpochOf(Session &s, const CellRef root) {
+  const auto edge = s.core.findDimension(zigzag::vortex::viewEpochDimension);
+  if (!edge) return std::nullopt;
+  const auto box = s.arena.linked(root, *edge, zigzag::DimVector::POS);
+  return box ? s.arena.asInt64(*box) : std::nullopt;
+}
+
+TEST(HeldClosureVqlTest,
+     AClosureTheSessionHoldsIsFreshAndItsWitnessSurvivesReclaim) {
+  Session s;
+  settleTheDimension(s);
+  makeGarbage(s, 40);
+  const auto made =
+      s.run(R"(let $k := 10; let $f := \($x) $x + $k; return $f)");
+  ASSERT_TRUE(made) << made.error().message;
+  s.engine.setVariable("g", made->front());
+  const auto check = [&](const std::string_view when) {
+    const auto root = s.engine.variables().at("g").front();
+    EXPECT_FALSE(zigzag::vortex::closureStaleReason(s.core, root)) << when;
+    const auto epoch = s.arena.epochOfCell(root);
+    ASSERT_TRUE(epoch) << when;
+    EXPECT_EQ(recordedEpochOf(s, root),
+              std::optional{static_cast<std::int64_t>(*epoch)})
+        << when;
+    const auto applied = s.run("return $g(5)");
+    ASSERT_TRUE(applied) << when << ": " << applied.error().message;
+    EXPECT_EQ(intAt(s, applied->front()), 15) << when;
+  };
+  check("after the settle");
+  const auto first = s.engine.variables().at("g").front();
+  makeGarbage(s, 40);
+  std::vector<CellRef> results;
+  ASSERT_TRUE(s.engine.reclaim(results));
+  EXPECT_NE(s.engine.variables().at("g").front(), first) << "it moved";
+  check("after the collection");
+}
+
+// A number a program kept past its closure's release is no closure that runs:
+// the collection renumbered the root, and the old number names no cell or
+// another one. The session refuses it, by name or as no closure, and never
+// runs what now occupies it.
+TEST(HeldClosureVqlTest, ANumberThatOutlivedItsClosureNeverRunsWhatNowHoldsIt) {
+  Session s;
+  settleTheDimension(s);
+  makeGarbage(s, 40);
+  const auto made =
+      s.run(R"(let $k := 10; let $f := \($x) $x + $k; return $f)");
+  ASSERT_TRUE(made) << made.error().message;
+  const auto kept = made->front();
+  s.engine.setVariable("g", kept);
+  makeGarbage(s, 40);
+  std::vector<CellRef> results;
+  ASSERT_TRUE(s.engine.reclaim(results));
+  ASSERT_NE(s.engine.variables().at("g").front(), kept);
+  s.engine.setVariable("old", kept);
+  const auto refused = s.run("return $old(5)");
+  ASSERT_FALSE(refused);
+  EXPECT_THAT(refused.error().message, testing::HasSubstr("closure"));
+  const auto fresh = s.run("return $g(5)");
+  ASSERT_TRUE(fresh) << fresh.error().message;
+  EXPECT_EQ(intAt(s, fresh->front()), 15);
+}
+
+// Same number, other epoch: the session's own arena was assigned over, so the
+// root's number now belongs to another epoch's cell and is refused by name.
+TEST(HeldClosureVqlTest, AnAssignedArenaRefusesTheClosureItHeldByName) {
+  Session s;
+  const auto made = s.run(R"(let $f := \($x) $x + 1; return $f)");
+  ASSERT_TRUE(made) << made.error().message;
+  s.engine.setVariable("g", made->front());
+  ASSERT_TRUE(s.run("return $g(5)"));
+  const zigzag::ArenaManifold snapshot = s.arena;
+  s.arena                              = snapshot;
+  const auto refused                   = s.run("return $g(5)");
+  ASSERT_FALSE(refused);
+  EXPECT_THAT(refused.error().message, testing::HasSubstr("is stale"));
+}
+
+// project copies a closure as a new identity: the copy is a different root
+// whose witness is its own, so it is fresh and it applies.
+TEST(HeldClosureVqlTest, AProjectedCopyIsFreshAndApplies) {
+  Session s;
+  settleTheDimension(s);
+  makeGarbage(s, 40);
+  ASSERT_TRUE(s.run(R"(let $f := \($x) $x + 1; return $f)"));
+  const auto projected = s.run("return project($f, {*})");
+  ASSERT_TRUE(projected) << projected.error().message;
+  ASSERT_EQ(projected->size(), 1U);
+  const auto copy = projected->front();
+  EXPECT_NE(copy, s.engine.variables().at("f").front());
+  EXPECT_FALSE(zigzag::vortex::closureStaleReason(s.core, copy));
+  EXPECT_NE(recordedEpochOf(s, copy), std::nullopt);
+  s.engine.setVariable("p", copy);
+  const auto applied = s.run("return $p(5)");
+  ASSERT_TRUE(applied) << applied.error().message;
+  EXPECT_EQ(intAt(s, applied->front()), 6);
+  // And through a collection: the copy was re-minted again, and still runs.
+  makeGarbage(s, 40);
+  std::vector<CellRef> results;
+  ASSERT_TRUE(s.engine.reclaim(results));
+  const auto again = s.run("return $p(5)");
+  ASSERT_TRUE(again) << again.error().message;
+  EXPECT_EQ(intAt(s, again->front()), 6);
+}
+
+// The accepted behaviour of the arena model (design note section 6.1): a
+// captured cell is shared by reference, so a write to it after the closure was
+// made is what the closure reads.
+TEST(HeldClosureVqlTest, ALaterWriteToACapturedCellIsSeenByTheClosure) {
+  Session s;
+  const auto made =
+      s.run(R"(let $k := 10; let $f := \($x) $x + $k; return $f)");
+  ASSERT_TRUE(made) << made.error().message;
+  s.engine.setVariable("g", made->front());
+  const auto before = s.run("return $g(5)");
+  ASSERT_TRUE(before) << before.error().message;
+  EXPECT_EQ(intAt(s, before->front()), 15);
+  const auto cell = capturedValueOf(s, made->front());
+  ASSERT_TRUE(cell);
+  ASSERT_TRUE(s.arena.setValueBits(*cell, s.arena.valueKindOf(*cell),
+                                   std::uint64_t{20}));
+  const auto after = s.run("return $g(5)");
+  ASSERT_TRUE(after) << after.error().message;
+  EXPECT_EQ(intAt(s, after->front()), 25)
+      << "a write to the captured cell is seen: it is shared, not copied";
 }
 
 } // namespace

@@ -3,6 +3,7 @@
 // reaches the put callback. This file resolves which callback runs; running it
 // is applyClosureValue, the code ApplyClosure runs, so the callback's cycles,
 // arity and capture rules are the same as the closure applied by hand.
+#include "common/xanadu/vortex/closure_witness.hpp"
 #include "common/xanadu/vortex/lens_record.hpp"
 #include "common/xanadu/vortex/vortex_vm.hpp"
 
@@ -44,7 +45,12 @@ VortexVM::executeApplyLens(const CellRef opcode, const CellRef cursor,
   auto &arena       = core_.arena();
   const CellRef get = lensCells.front();
   if (!arena.contains(get))
-    return fail("ApplyLens lens does not resolve to a cell");
+    return fail("ApplyLens: " + *closureStaleReason(core_, get));
+  // A read runs get, which applyClosureValue checks; a write runs put, so the
+  // lens that names it is checked here.
+  if (write)
+    if (const auto stale = closureStaleReason(core_, get))
+      return fail("ApplyLens: " + *stale);
   // One cycle per link read to find the callback, so the run's budget bounds
   // the lookup as it bounds every other opcode.
   if (!chargeCycle()) return exhausted();

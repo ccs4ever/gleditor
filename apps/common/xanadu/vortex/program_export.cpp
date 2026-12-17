@@ -12,6 +12,7 @@
 #include <vector>
 
 #include "common/xanadu/user_permascroll.hpp"
+#include "common/xanadu/vortex/closure_witness.hpp"
 #include "common/xanadu/vortex/path_cells.hpp"
 #include "common/xanadu/vortex/shape_cells.hpp"
 #include "common/xanadu/vortex/view_cells.hpp"
@@ -216,12 +217,18 @@ ProgramWalk walkProgram(const VortexCore &core, const VortexVM &vm,
   std::set<DimRef> dimensions;
   std::vector<CellRef> instructions(opcodes.begin(), opcodes.end());
   // A closure is ordinary cells of this arena, so export writes it with the
-  // rest: its body is walked and relocated below like any closure's.
+  // rest: its body is walked and relocated below like any closure's. A root
+  // whose witness no longer holds is another cell wearing a closure's number,
+  // so it is refused by name and nothing is written. A loaded arena's cells are
+  // base cells, fresh by definition (ArenaManifold::freshness).
   for (const auto &cell : arena.cells()) {
     if (const auto claimDimension = core.dims().runtimeObjectClaim;
         claimDimension &&
-        arena.linked(cell.birthOp, *claimDimension, DimVector::POS))
+        arena.linked(cell.birthOp, *claimDimension, DimVector::POS)) {
+      if (const auto stale = closureStaleReason(core, cell.birthOp))
+        throw std::runtime_error("export refuses a stale closure: " + *stale);
       collectClosureReferences(core, vm, cell.birthOp, instructions);
+    }
   }
   std::set<CellRef> visitedInstructions;
   std::vector<std::pair<CellRef, std::string_view>> numberOperands;

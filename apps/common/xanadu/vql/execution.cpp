@@ -20,6 +20,7 @@
 #include <utility>
 
 #include "common/xanadu/multi_store.hpp"
+#include "common/xanadu/vortex/closure_witness.hpp"
 #include "common/xanadu/vortex/shape_cells.hpp"
 #include "common/xanadu/vortex/view_cells.hpp"
 #include "common/xanadu/vql/compiler.hpp"
@@ -510,6 +511,9 @@ QueryExecutor::executeVortex(const QueryExpression &query,
       for (const auto &[from, to] : replaced) remade.push_back(to);
       if (const auto viewDims = findViewDimensions(vm_.core()))
         refreshViewWitnesses(vm_.core().arena(), *viewDims, remade);
+      // A closure the program minted is carried like any cell, and its root
+      // records the epoch of the cell it replaced.
+      zigzag::vortex::refreshClosureWitnesses(vm_.core(), remade);
       // A shape's witness names the epoch of the cell it sits on, and the copy
       // is a cell of the epoch the release began.
       if (const auto shapeDims = findShapeDimensions(vm_.core()))

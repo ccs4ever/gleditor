@@ -7,6 +7,7 @@
 
 #include <stdexcept>
 
+#include "common/xanadu/vortex/closure_witness.hpp"
 #include "common/xanadu/vortex/vortex_vm.hpp"
 #include "common/xanadu/zigzag/arena_copy_out.hpp"
 
@@ -37,6 +38,14 @@ reclaimRoots(VortexCore &core, VortexVM *const tableVm,
   if (!done) return std::unexpected(done.error());
   ReclaimRootsResult result{.reclaimed = std::move(*done)};
   if (tableVm != nullptr) tableVm->rekeyAfterReclaim(result.reclaimed);
+  // After the rekey: a write guard reads the VM's tables, which until then
+  // still name the old numbers a witness box's new one may equal.
+  // Every renumbered cell is a later epoch, so a closure root the move
+  // carried holds the epoch of the cell it replaced until it is taken again.
+  std::vector<CellRef> remade;
+  remade.reserve(result.reclaimed.moved.size());
+  for (const auto &[from, to] : result.reclaimed.moved) remade.push_back(to);
+  refreshClosureWitnesses(core, remade);
   return result;
 }
 

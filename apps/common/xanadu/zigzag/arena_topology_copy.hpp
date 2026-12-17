@@ -91,6 +91,11 @@ struct TopologyCopyRefused {
  * a refusal for cycles leaves no copy behind. The copy's size is not known
  * until the walk has found it, and the walk is where the work is, so this is
  * where a host can charge for the copy and still stop it.
+ *
+ * @p mintedCells, when given, receives every cell the copy made (not only the
+ * subjects' copies), for a holder that must take a witness again for cells it
+ * recognises among them: a copy is a cell of a later epoch than its source's
+ * witness recorded.
  */
 using TopologyCharge = gleditor::cpp26::function_ref<bool()>;
 
@@ -98,6 +103,7 @@ using TopologyCharge = gleditor::cpp26::function_ref<bool()>;
 copyTopology(ArenaManifold &arena, std::span<const CellRef> subjects,
              const EdgeSelection &selection, DimRef cloneDim,
              std::optional<DimRef> runtimeObjectClaim = std::nullopt,
-             std::optional<TopologyCharge> charge     = std::nullopt);
+             std::optional<TopologyCharge> charge     = std::nullopt,
+             std::vector<CellRef> *mintedCells        = nullptr);
 
 } // namespace zigzag

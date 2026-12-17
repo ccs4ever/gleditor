@@ -299,7 +299,12 @@ std::vector<VortexVM::CellRegistration>
 VortexVM::registrationsOf(const std::span<const CellRef> cells) const {
   std::vector<CellRegistration> found;
   for (const auto cell : cells)
-    if (const auto kind = getOpcodeKind(cell))
+    // Only a registered cell has a registration to carry: an unregistered one
+    // is decoded from its own content, which its copy has too. Registering a
+    // scalar that merely decodes as a kind (a witness box holding epoch 31)
+    // would make a later write to it desync the table (P15).
+    if (const auto kind =
+            hasOpcodeKind(cell) ? getOpcodeKind(cell) : std::nullopt)
       found.push_back(
           {.cell = cell, .kind = *kind, .memoKey = getMemoKey(cell)});
   return found;

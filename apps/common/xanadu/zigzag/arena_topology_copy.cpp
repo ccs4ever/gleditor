@@ -83,7 +83,8 @@ std::expected<std::vector<CellRef>, TopologyCopyRefused>
 copyTopology(ArenaManifold &arena, const std::span<const CellRef> subjects,
              const EdgeSelection &selection, const DimRef cloneDim,
              const std::optional<DimRef> runtimeObjectClaim,
-             const std::optional<TopologyCharge> charge) {
+             const std::optional<TopologyCharge> charge,
+             std::vector<CellRef> *const mintedCells) {
   const auto refuse = [](const TopologyCopyRefusal why, const CellRef cell) {
     return std::unexpected{TopologyCopyRefused{.reason = why, .cell = cell}};
   };
@@ -210,6 +211,7 @@ copyTopology(ArenaManifold &arena, const std::span<const CellRef> subjects,
   std::vector<CellRef> result;
   result.reserve(roots.size());
   for (const auto root : roots) result.push_back(copies[root]);
+  if (mintedCells) *mintedCells = std::move(copies);
   return result;
 }
 

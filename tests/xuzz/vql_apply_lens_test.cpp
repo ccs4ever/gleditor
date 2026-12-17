@@ -20,6 +20,7 @@
 #include "common/xanadu/vortex/lens_record.hpp"
 #include "common/xanadu/vortex/mesh_evaluator.hpp"
 #include "common/xanadu/vortex/opcode_table.hpp"
+#include "common/xanadu/vortex/view_cells.hpp"
 #include "common/xanadu/vortex/vortex_vm.hpp"
 #include "common/xanadu/vql/execution.hpp"
 #include "common/xanadu/vql/vql_engine.hpp"
@@ -226,6 +227,53 @@ TEST(ApplyLensRefusalTest, AWriteThroughAGetOnlyLensRefusesByName) {
   EXPECT_THAT(run.errorMessage,
               testing::HasSubstr("has no put: callback, so it cannot be "
                                  "written through"));
+}
+
+/// What a closure that was released and whose number was reused would look
+/// like: the box on its root names another epoch than the cell's own.
+void forgeStale(LensHarness &h, const CellRef root) {
+  const auto edge = h.core.findDimension(viewEpochDimension);
+  ASSERT_TRUE(edge);
+  const auto box = h.arena.linked(root, *edge, DimVector::POS);
+  ASSERT_TRUE(box);
+  const auto recorded = h.arena.asInt64(*box);
+  ASSERT_TRUE(recorded);
+  ASSERT_TRUE(h.arena.setValueBits(*box, xanadu::ValueKind::Int64,
+                                   static_cast<std::uint64_t>(*recorded + 5)));
+}
+
+// A lens is its get closure, so a read through one that is stale is refused by
+// name where the callback would have run.
+TEST(ApplyLensRefusalTest, AStaleLensRefusesByNameOnARead) {
+  LensHarness h;
+  const auto lens = h.makeLens(h.echoClosure(), std::nullopt);
+  ASSERT_TRUE(h.viaLens(lens, "x").result.success) << "control: fresh";
+  forgeStale(h, lens);
+  const auto run = h.viaLens(lens, "x");
+  ASSERT_FALSE(run.result.success);
+  EXPECT_THAT(run.result.errorMessage, testing::HasSubstr("is stale"));
+}
+
+// A write runs put, so both the lens that names it and the put are checked:
+// neither stale closure is run.
+TEST(ApplyLensRefusalTest, AStaleLensOrPutRefusesByNameOnAWrite) {
+  const auto write = [](const bool staleLens) {
+    LensHarness h;
+    const auto put  = h.echoClosure();
+    const auto lens = h.makeLens(h.echoClosure(), put);
+    forgeStale(h, staleLens ? lens : put);
+    const auto apply = h.op(OpcodeKind::ApplyLens);
+    h.core.bindInput(apply, lens);
+    h.core.bindInput(apply, h.arena.makeCell("s"));
+    h.core.bindInput(apply, h.arena.makeCell("r"));
+    h.core.bindOutput(apply, h.arena.makeCell("out"));
+    return h.vm.run(h.cursor(apply), 100);
+  };
+  for (const bool staleLens : {true, false}) {
+    const auto run = write(staleLens);
+    ASSERT_FALSE(run.success) << staleLens;
+    EXPECT_THAT(run.errorMessage, testing::HasSubstr("is stale")) << staleLens;
+  }
 }
 
 TEST(ApplyLensRefusalTest, AWrongOperandCountRefusesByName) {
