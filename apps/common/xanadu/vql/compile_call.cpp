@@ -79,11 +79,13 @@ public:
         tailBlock_(compiler.tailBlock_),
         tailRowEmitted_(compiler.tailRowEmitted_),
         frameTailEligible_(compiler.frameTailEligible_),
+        frameReturnType_(compiler.frameReturnType_),
         frameSelfSlot_(compiler.frameSelfSlot_) {
     compiler_.tailCandidate_     = nullptr;
     compiler_.tailBlock_         = nullptr;
     compiler_.tailRowEmitted_    = false;
     compiler_.frameTailEligible_ = false;
+    compiler_.frameReturnType_   = nullptr;
     compiler_.frameSelfSlot_.reset();
     compiler_.entryOp_.reset();
     compiler_.currentOp_.reset();
@@ -117,6 +119,7 @@ public:
     compiler_.tailBlock_         = tailBlock_;
     compiler_.tailRowEmitted_    = tailRowEmitted_;
     compiler_.frameTailEligible_ = frameTailEligible_;
+    compiler_.frameReturnType_   = frameReturnType_;
     compiler_.frameSelfSlot_     = frameSelfSlot_;
   }
 
@@ -138,6 +141,7 @@ private:
   const ExecutionBlock *tailBlock_;
   bool tailRowEmitted_;
   bool frameTailEligible_;
+  const TypeExpr *frameReturnType_;
   std::optional<CellRef> frameSelfSlot_;
 };
 
@@ -385,6 +389,7 @@ std::vector<CellRef> VQLCompiler::compileClosureInvocation(
   }();
   const auto selfBinding = varBindings_.find("self");
   const bool tail = tailPosition && frameTailEligible_ && frameSelfSlot_ &&
+                    !frameReturnType_ &&
                     mode == zigzag::vortex::ClosureCallMode::Explicit &&
                     calleeName && *calleeName == "self" &&
                     selfBinding != varBindings_.end() &&
@@ -1573,7 +1578,12 @@ std::vector<CellRef> VQLCompiler::compileReusableFrameCall(
     frameCallees_[compilingFrameDefinitionName_].insert(definition.name);
   // A frame the call may replace has its result forwarded to its own caller,
   // so there is no result stream to clear or to bind.
-  const bool tail = tailPosition && frameTailEligible_;
+  // A frame that declares a return type is replaced only by a call of a def
+  // that declares that same type object (self-recursion), whose own check
+  // discharges it.
+  const bool tail =
+      tailPosition && frameTailEligible_ &&
+      (!frameReturnType_ || definition.returnType.get() == frameReturnType_);
   const std::optional<CellRef> resultStream =
       tail ? std::nullopt : std::optional{emitStreamClear()};
   const CellRef invoke =
@@ -1704,15 +1714,26 @@ void VQLCompiler::compileFrameDefinition(const DefDeclaration &definition,
       groupedRest ? fixedParameterCount : definition.params.size();
   const std::size_t captureCount = captureNames.size();
   const bool takesSelf           = frameSelfLambdas_.contains(definition.name);
-  // A typed or destructuring formal pushes a participating guard and a return
-  // type is a postcondition; a tail call would skip either, so the VM refuses
-  // it by name. Such a frame is never replaced by its last call.
+  // A typed or destructuring formal pushes a participating guard, which covers
+  // the writes the body and its callees make to the formal's cells, and a
+  // return type is a postcondition; a tail call would skip either, so the VM
+  // refuses it by name. A definition whose whole call graph is read-only has no
+  // write for the guard to cover, so its entry match stays and the push is
+  // omitted (TAILGEN-a). A return type keeps the frame out of tail position.
+  const bool guardElided = readOnlyDefinitions_.contains(definition.name);
+  // A return type is a postcondition `RequireContract` checks on the result
+  // and never rewrites (open question 2): a call to a def that declares the
+  // same type is checked by that callee, so the frame may be replaced by it. A
+  // computed default is the one case the graph match was not audited for.
+  frameReturnType_ = definition.returnType.get();
   frameTailEligible_ =
-      !definition.returnType &&
-      std::ranges::none_of(definition.params, [](const LambdaParam &parameter) {
-        return parameter.type ||
-               std::holds_alternative<DestructurePattern>(parameter.target);
-      });
+      (!definition.returnType || !hasComputedDefault(*definition.returnType)) &&
+      (guardElided || std::ranges::none_of(
+                          definition.params, [](const LambdaParam &parameter) {
+                            return parameter.type ||
+                                   std::holds_alternative<DestructurePattern>(
+                                       parameter.target);
+                          }));
   const std::size_t defaultCount =
       static_cast<std::size_t>(std::ranges::count_if(
           definition.params, [](const LambdaParam &parameter) {
@@ -1856,7 +1877,8 @@ void VQLCompiler::compileFrameDefinition(const DefDeclaration &definition,
         emitOp(OpcodeKind::BranchFalseCell, "#FRAME_PARAM_FILTER");
     emitInput(branch, matched);
     emitInput(branch, returnOpcode);
-    pushContractGuard(prepared, diagnostic, "#FRAME_PARAM_GUARD");
+    if (!guardElided)
+      pushContractGuard(prepared, diagnostic, "#FRAME_PARAM_GUARD");
   };
 
   for (std::size_t index = 0; index < definition.params.size(); ++index) {
@@ -1996,7 +2018,8 @@ void VQLCompiler::compileFrameDefinition(const DefDeclaration &definition,
             emitOp(OpcodeKind::BranchFalseCell, "#FRAME_REST_PARAM_FILTER");
         emitInput(branch, matched);
         emitInput(branch, returnOpcode);
-        pushContractGuard(prepared, diagnostic, "#FRAME_REST_PARAM_GUARD");
+        if (!guardElided)
+          pushContractGuard(prepared, diagnostic, "#FRAME_REST_PARAM_GUARD");
       };
       if (key.runtimeRestGroups) {
         const CellRef iterator = core_.arena().makeCell();
@@ -2115,7 +2138,7 @@ void VQLCompiler::compileFrameDefinition(const DefDeclaration &definition,
       destructurePrepared = prepareContractValidator(
           *destructureType, std::span{&slot, std::size_t{1}});
     }
-    if (destructureType && destructurePrepared) {
+    if (destructureType) {
       emitMatch(*destructureType, {slot}, *destructurePrepared, diagnostic);
     } else if (const auto *name = std::get_if<std::string>(&parameter.target)) {
       functorBindings_.erase(*name);

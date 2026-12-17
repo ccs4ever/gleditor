@@ -1240,10 +1240,15 @@ private:
   const ExecutionBlock *tailBlock_{nullptr};
   /// A call lowering set this when it emitted a tail row for the candidate.
   bool tailRowEmitted_{false};
-  /// Whether the frame being compiled may be replaced by a call: it has no
-  /// typed or destructuring formal and no return type, because a guard or a
-  /// postcondition it owes would be skipped (the VM refuses it by name).
+  /// Whether the frame being compiled may be replaced by a call. A guard it
+  /// owes would be skipped (the VM refuses it by name), so a typed or
+  /// destructuring formal qualifies only in a definition whose call graph is
+  /// read-only, which omits the guard. A return type is a postcondition: the
+  /// frame may be replaced only by a call whose callee declares that same type
+  /// (`frameReturnType_`), whose own check then discharges it.
   bool frameTailEligible_{false};
+  /// The return type the frame being compiled declares, if any.
+  const TypeExpr *frameReturnType_{nullptr};
   /// The frame's own `$self` slot, so a call of `$self` is known to apply
   /// this frame's lambda and not a name that shadows it.
   std::optional<zigzag::CellRef> frameSelfSlot_;

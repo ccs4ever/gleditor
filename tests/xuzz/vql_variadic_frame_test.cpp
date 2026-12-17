@@ -305,7 +305,9 @@ TEST(VQLVariadicFrameTest, RecursiveFramesExportAndReloadWithoutCompilerState) {
   EXPECT_FALSE(vm.hasActiveFrames());
 }
 
-TEST(VQLVariadicFrameTest, RecursiveDepthFailureCanRetryAfterRaisingLimit) {
+// The recursion is a self-call in tail position of a read-only typed def
+// (TAILGEN-a), so it replaces its frame and no depth limit stops it.
+TEST(VQLVariadicFrameTest, ATailRecursionRunsFlatUnderAnyDepthLimit) {
   Harness h;
   for (int i = 0; i < 12; ++i) {
     const auto tail = zigzag::rankTail(h.arena, h.core.home(), h.next);
@@ -317,10 +319,9 @@ TEST(VQLVariadicFrameTest, RecursiveDepthFailureCanRetryAfterRaisingLimit) {
   const auto query = "def pure carry($node: Cell, ...$rest): Stream<Cell> := { "
                      "if $node/+d.next return carry($node/+d.next[1], $rest) "
                      "else return $rest; }; carry(##, ##/d.items)";
-  const auto refused = executor.execute(query);
-  ASSERT_FALSE(refused);
-  EXPECT_EQ(refused.error().category, QueryExecutionError::Category::Budget);
-  EXPECT_NE(refused.error().message.find("frame depth"), std::string::npos);
+  const auto flat  = executor.execute(query);
+  ASSERT_TRUE(flat) << flat.error().message;
+  EXPECT_EQ(*flat, (std::vector<CellRef>{h.second, h.third, h.fourth}));
 
   h.vm.setFrameLimits({.maxDepth = 32});
   const auto retried = executor.execute(query);

@@ -188,8 +188,10 @@ TEST(VQLCaptureFrameTest,
             "walk($root)",
             {{"outside", {outside}}, {"root", {root}}});
   ASSERT_TRUE(limited.compiled) << limited.error;
-  EXPECT_FALSE(limited.executed);
-  EXPECT_NE(limited.error.find("frame depth"), std::string::npos);
+  // The self-call is a tail call, so the walk replaces its frame and a depth
+  // of one is enough.
+  EXPECT_TRUE(limited.executed) << limited.error;
+  EXPECT_EQ(limited.values, (std::vector<CellRef>{outside}));
 }
 
 TEST(VQLCaptureFrameTest,
