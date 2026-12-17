@@ -1,13 +1,13 @@
 # Limits as settings: every bound in the engine and the language runtimes, and how a program reads it
 
-Status: **approved 2026-12-17** (every §5 approval, rulings under §0 and §6); card L0 is being built
-and the other cards are not started. The inventory below is design-time: nothing in §1 to §3 was
-measured, and L0's measurements are recorded in §7. Author's method: every claim cites `path:line`
-at `feature/vql-completion` tip `03b506f8`; no measurement was taken (no build was run), and every
-cost below is an estimate that says so. Inventory is by grep over `apps/common/xanadu/**` and
-`apps/common/ui/` for `max*`, `k*Max*`, `*Limit*`, `*Budget*`, `*Ceiling*`, `*Cap*`, `*Timeout*`,
-`*Retry*` and naked literals in bound checks; a bound with none of those words and a bare literal in
-a loop condition can have been missed, so §1.12's count is a floor.
+Status: **approved 2026-12-17** (every §5 approval, rulings under §0 and §6); card L0 is built on
+branch `limits` and the other cards are not started. The inventory below is design-time: nothing in
+§1 to §3 was measured, and L0's measurements are recorded in §7. Author's method: every claim cites
+`path:line` at `feature/vql-completion` tip `03b506f8`; no measurement was taken (no build was run),
+and every cost below is an estimate that says so. Inventory is by grep over `apps/common/xanadu/**`
+and `apps/common/ui/` for `max*`, `k*Max*`, `*Limit*`, `*Budget*`, `*Ceiling*`, `*Cap*`,
+`*Timeout*`, `*Retry*` and naked literals in bound checks; a bound with none of those words and a
+bare literal in a loop condition can have been missed, so §1.12's count is a floor.
 
 ## 0. Rulings this note carries out (2026-12-17)
 
@@ -619,3 +619,62 @@ placed it in no card; approval 5's rename of the flat `vagent.*` rows rides with
    edit history through microversions; a user's own history is not ours to read). **Ruling
    (2026-12-17):** deferred (R10): a later manual effort by the owner, which will also decide which
    settings are safe for a user to tweak. Not part of this run.
+
+## 7. Measurements and findings
+
+### 7.1 Card L0 (measured 2026-12-17, `-O3`, 32 hardware threads, quiet machine, three runs)
+
+Source: `tests/xuzz/limits_registry_test.cpp` (`MeasureOpenCostAndReloadCost`,
+`AReadRacingASaveSeesAWholeSaveAndWritesNothing`); the numbers are printed, not asserted, except one
+ceiling of 500 ms on the open. The store is the seeded settings store plus stand-in rows up to the
+258 the design budgets for (`ops.nodes` 355'008 B, `store.tables` 92 B); the 34 rows L0 carries are
+a store of 125'312 B.
+
+| what                                                                  | 258 rows        | 34 rows (first run, loaded machine) |
+| --------------------------------------------------------------------- | --------------- | ----------------------------------- |
+| `readSettingsStore` (private copy, `Store::load`, validity check)     | 3.8 to 3.9 ms   | 1.3 ms                              |
+| `EngineLimits::fromStore` over the open store (one model, N lookups)  | 0.77 to 0.78 ms | 0.19 ms                             |
+| `VortexHostConfig::fromStore` (registry plus the host's own settings) | 0.87 ms         | not taken                           |
+| `VortexHost::loadConfigFromStore` (read, re-apply to 2 contexts, VQL) | 2.1 to 2.4 ms   | not taken                           |
+| RSS over 50 opens, one store held                                     | +1.1 to +4.7 MB | not taken                           |
+| virtual size with one store held                                      | +9.4 GB         | not taken                           |
+
+Reading: open cost is a few milliseconds at the budgeted size and scales with the store, so a
+program pays it once and a REPL can afford it on a changed store version (card L1). The **virtual
+size** is the `defaultOpsReservation` the design priced (8 GiB, `segmented_ops_spool.hpp:233-243`):
+real, and the fallback to the 512 MiB floor under `RLIMIT_AS` is untested here, so L1 must not
+assume a program under a tight address-space limit opens the store. Resident growth is small. The
+live reload a settings edit now does is 2 ms, of which the registry is under 1 ms; before L0 the
+same call rebuilt the settings model once per `getSetting`, about thirty times, so the reload got
+cheaper, not dearer, with every read now on the one model.
+
+### 7.2 Findings that changed the design
+
+1. **`Store::load` must not be pointed at a store another process saves.** `Store::save` opens
+   `ops.nodes` with `O_TRUNC` and rewrites it in place (`segmented_ops_spool.cpp:726-747`); `load`
+   opens it `O_RDWR | O_CREAT` and, on a file it finds empty, **writes a segment header**
+   (`:603-625`). A reader that arrives between the truncate and the writer's first write can
+   overwrite the writer's header with a zero node count. §3.3 (a) said "never writes"; that is only
+   true if the reader does not call `load` on the live file. `readSettingsStore` therefore reads the
+   two files into a private copy (checking their size and mtime on either side of the read) and
+   loads the copy, retrying a torn pair eight times five milliseconds apart. Against a writer saving
+   300 times in a tight loop, 100 reads gave 0, 0 and 2 refusals after the retries across the three
+   runs and never a value no save wrote; a refusal is reported and the defaults stand, which is also
+   what an unreadable store gets. A real `xuzz` saves a settings edit once, not 300 times.
+1. **A settings store cannot be read without the author's permascroll.** The setting names are spans
+   of the user permascroll (`UserPermascroll`), not text in the store: a store loaded with a fresh
+   `Store()` read as valid and empty (46 settings written, 0 read). `readSettingsStore` takes the
+   permascroll, and the argument-free form opens `PermascrollRegistry::defaultUser()` only after it
+   has seen that a settings store exists, because opening that permascroll creates its directory and
+   an LMDB cache (`data.mdb`, `lock.mdb`) on a machine that has none. The permascroll's
+   `active.primedia` and segments are left byte for byte as found; the LMDB lock file is the
+   opener's own bookkeeping and changes.
+1. **The live path had two gaps.** `loadConfigFromStore` did not hand a changed shape ceiling to the
+   VQL engine (only `setConfig` did), did not reach worker contexts made before the edit, and the
+   logic budget was set by hand before each solve at two sites. All three now go through
+   `EngineLimits::apply`.
+1. **Negative values wrapped.** `vortex.cycle_budget` and `vortex.gc_interval_frames` were cast
+   `int64 -> size_t` with no check; they now carry `min` 1 (approval 8).
+1. **The editor already refuses a wrong type.** `setSetting` throws on a string written to an
+   integer row, so the non-integer case in §2 is reachable only from a hand-edited store; the range
+   cases (`0`, negative, above the member type) are not refused by the editor until L0b.
