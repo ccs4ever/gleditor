@@ -28,10 +28,11 @@ namespace {
 
 /// The notes of a row: `Role: <role> (unit: <unit>)[; <cost>]`.
 template <class Owner> std::string notesOf(const LimitRow<Owner> &row) {
-  return row.cost.empty()
-             ? std::format("Role: {} (unit: {})", row.role, row.unit)
-             : std::format("Role: {} (unit: {}); {}", row.role, row.unit,
-                           row.cost);
+  const auto role = row.cost.empty()
+                        ? std::format("Role: {} (unit: {})", row.role, row.unit)
+                        : std::format("Role: {} (unit: {}); {}", row.role,
+                                      row.unit, row.cost);
+  return std::format("{}; range: {} to {}", role, row.min, row.max);
 }
 
 /// Appends the rows of one subsystem's table, projected through the member of
@@ -183,7 +184,8 @@ std::vector<SettingSpec> seedLimitSpecs() {
         .name    = std::string{entry.key},
         .notes   = entry.notes,
         .schemas = {{.expectedTypes = {"integer"},
-                     .defaultValues = {entry.fallback}}},
+                     .defaultValues = {entry.fallback},
+                     .bounds        = {{.min = entry.min, .max = entry.max}}}},
     });
   }
   return specs;
@@ -287,6 +289,14 @@ readSettingsStore(const std::filesystem::path &directory,
     }
     if (store->currentVersions().empty() && !store->latest().isZero()) {
       store->repointCurrentVersion(store->latest());
+    }
+    // A shape this build does not read is the same on every attempt, so it is
+    // refused at once and not retried like a torn copy.
+    try {
+      requireSchemaRangeShape(*store);
+    } catch (const SystemStoreShapeUnreadable &e) {
+      return std::unexpected(
+          SettingsStoreRefusal{SettingsStoreUnreadable{e.what()}});
     }
     if (!SystemStoreModel::fromStore(*store).isValid()) {
       lastFault = "the store is not a settings store";

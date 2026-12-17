@@ -14,12 +14,15 @@
 #include <chrono>
 #include <cstdint>
 #include <filesystem>
+#include <format>
 #include <fstream>
 #include <iostream>
 #include <iterator>
+#include <limits>
 #include <memory>
 #include <optional>
 #include <ranges>
+#include <stdexcept>
 #include <string>
 #include <string_view>
 #include <thread>
@@ -94,6 +97,23 @@ std::unique_ptr<xanadu::Store> settingsStore(
   auto head = owned->primaryCurrentVersion();
   for (const auto &[key, value] : edits) {
     head = xanadu::setSetting(*owned, head, key, value);
+  }
+  owned->repointCurrentVersion(head);
+  return owned;
+}
+
+/// The default settings store with @p edits written straight into the value
+/// cells, past the editor's range check: what a hand-edited store holds.
+std::unique_ptr<xanadu::Store> handEditedSettingsStore(
+    const std::vector<std::pair<std::string, std::int64_t>> &edits) {
+  auto owned = settingsStore();
+  auto head  = owned->primaryCurrentVersion();
+  for (const auto &[key, value] : edits) {
+    const auto model = xanadu::SystemStoreModel::fromStore(*owned, head);
+    const auto entry = model.find(key);
+    EXPECT_TRUE(entry && entry->value.valueCells.size() == 1) << key;
+    if (!entry || entry->value.valueCells.size() != 1) continue;
+    head = owned->setScalar(head, entry->value.valueCells.front(), value);
   }
   owned->repointCurrentVersion(head);
   return owned;
@@ -187,11 +207,11 @@ TEST(LimitsRegistryTest, FromStoreReadsAnEditedValue) {
 
 TEST(LimitsRegistryTest,
      AValueOutsideTheRowsRangeKeepsTheDefaultAndIsReported) {
-  const auto store = settingsStore({
-      {"vortex.frame.max_depth", std::int64_t{0}},
-      {"vql.path.max_steps", std::int64_t{-5}},
-      {"vortex.abi.max_handles", std::int64_t{5'000'000'000}}, // > uint32
-      {"vagent.max_live_cells", std::int64_t{0}}, // 0 is this row's "off"
+  const auto store = handEditedSettingsStore({
+      {"vortex.frame.max_depth", 0},
+      {"vql.path.max_steps", -5},
+      {"vortex.abi.max_handles", 5'000'000'000}, // > uint32
+      {"vagent.max_live_cells", 0},              // 0 is this row's "off"
   });
   const auto loaded =
       xanadu::EngineLimits::load(xanadu::SystemStoreModel::fromStore(*store));
@@ -206,6 +226,124 @@ TEST(LimitsRegistryTest,
   EXPECT_EQ(keys, (std::vector<std::string>{"vortex.abi.max_handles",
                                             "vortex.frame.max_depth",
                                             "vql.path.max_steps"}));
+}
+
+// -- ranges in the schema (card L0b) ----------------------------------------
+
+/// The bounds of the first alternative's first type of @p key, read back from
+/// the store's own cells.
+std::optional<xanadu::IntegerBounds> boundsInStore(const xanadu::Store &store,
+                                                   const std::string_view key) {
+  const auto model = xanadu::SystemStoreModel::fromStore(store);
+  const auto entry = model.find(key);
+  if (!entry || entry->schema.alternatives.size() != 1 ||
+      entry->schema.alternatives.front().bounds.size() != 1) {
+    return std::nullopt;
+  }
+  return entry->schema.alternatives.front().bounds.front();
+}
+
+TEST(LimitsRangeTest, EveryRowsSchemaCarriesTheRegistrysBoundsInTheStore) {
+  const auto store = settingsStore();
+  const auto specs = seeded();
+  for (const auto &row : xanadu::limitRegistry()) {
+    const xanadu::IntegerBounds expected{.min = row.min, .max = row.max};
+    const auto *const spec = specNamed(specs, row.key);
+    ASSERT_NE(spec, nullptr) << row.key;
+    ASSERT_EQ(spec->schemas.size(), 1U) << row.key;
+    ASSERT_EQ(spec->schemas.front().bounds.size(), 1U) << row.key;
+    EXPECT_EQ(spec->schemas.front().bounds.front(), expected) << row.key;
+    EXPECT_EQ(boundsInStore(*store, row.key), expected) << row.key;
+  }
+}
+
+TEST(LimitsRangeTest, TheEditorRefusesBelowMinAndAboveMaxAndAcceptsTheEdges) {
+  auto store = settingsStore();
+  auto head  = store->primaryCurrentVersion();
+  for (const auto &row : xanadu::limitRegistry()) {
+    if (row.min > std::numeric_limits<std::int64_t>::min()) {
+      try {
+        xanadu::setSetting(*store, head, row.key,
+                           xanadu::CellValue{row.min - 1});
+        ADD_FAILURE() << row.key << " accepted " << row.min - 1;
+      } catch (const std::invalid_argument &e) {
+        EXPECT_THAT(e.what(), HasSubstr(row.key)) << row.key;
+        EXPECT_THAT(e.what(), HasSubstr("below the minimum")) << row.key;
+      }
+    }
+    if (row.max < std::numeric_limits<std::int64_t>::max()) {
+      try {
+        xanadu::setSetting(*store, head, row.key,
+                           xanadu::CellValue{row.max + 1});
+        ADD_FAILURE() << row.key << " accepted " << row.max + 1;
+      } catch (const std::invalid_argument &e) {
+        EXPECT_THAT(e.what(), HasSubstr("above the maximum")) << row.key;
+      }
+    }
+    // The edges are values, and the store reads them back.
+    for (const auto edge : {row.min, row.max}) {
+      head = xanadu::setSetting(*store, head, row.key, xanadu::CellValue{edge});
+      EXPECT_EQ(xanadu::SystemStoreModel::fromStore(*store, head)
+                    .getInt64(row.key, -1),
+                edge)
+          << row.key;
+    }
+  }
+}
+
+TEST(LimitsRangeTest, ARefusedWriteLeavesTheStoreAsItWas) {
+  auto store        = settingsStore();
+  const auto before = store->primaryCurrentVersion();
+  EXPECT_THROW(xanadu::setSetting(*store, before, "vortex.frame.max_depth",
+                                  xanadu::CellValue{std::int64_t{0}}),
+               std::invalid_argument);
+  EXPECT_EQ(store->primaryCurrentVersion(), before);
+  EXPECT_EQ(xanadu::SystemStoreModel::fromStore(*store, before)
+                .getInt64("vortex.frame.max_depth", -1),
+            zigzag::vortex::defaultFrameMaxDepth);
+}
+
+TEST(LimitsRangeTest, EveryRowsNotesShowItsRange) {
+  const auto store = settingsStore();
+  const auto model = xanadu::SystemStoreModel::fromStore(*store);
+  for (const auto &row : xanadu::limitRegistry()) {
+    const auto expected = std::format("range: {} to {}", row.min, row.max);
+    EXPECT_THAT(row.notes, HasSubstr(expected)) << row.key;
+    const auto entry = model.find(row.key);
+    ASSERT_TRUE(entry) << row.key;
+    EXPECT_THAT(entry->notes, HasSubstr(expected)) << row.key;
+    EXPECT_THAT(entry->notes, StartsWith("Role: ")) << row.key;
+  }
+}
+
+TEST(LimitsRangeTest, TheReaderAndTheEditorAgreeOnEveryBound) {
+  auto store = settingsStore();
+  auto head  = store->primaryCurrentVersion();
+  for (const auto &row : xanadu::limitRegistry()) {
+    // Probe a value either side of each edge and on it.
+    const std::int64_t probes[]{row.min - 1, row.min, row.max, row.max + 1};
+    for (const auto probe : probes) {
+      const bool inRange = probe >= row.min && probe <= row.max;
+      const bool wraps   = (probe == row.min - 1 && row.min == INT64_MIN) ||
+                         (probe == row.max + 1 && row.max == INT64_MAX);
+      if (wraps) continue;
+      bool editorAccepts = true;
+      try {
+        (void)xanadu::setSetting(*store, head, row.key,
+                                 xanadu::CellValue{probe});
+      } catch (const std::invalid_argument &) {
+        editorAccepts = false;
+      }
+      // The reader, given the same value in a hand-edited store.
+      const auto hand =
+          handEditedSettingsStore({{std::string{row.key}, probe}});
+      const auto loaded = xanadu::EngineLimits::load(
+          xanadu::SystemStoreModel::fromStore(*hand));
+      const bool readerAccepts = loaded.refused.empty();
+      EXPECT_EQ(editorAccepts, inRange) << row.key << " " << probe;
+      EXPECT_EQ(readerAccepts, inRange) << row.key << " " << probe;
+    }
+  }
 }
 
 // -- the per-row override (R4) ----------------------------------------------
@@ -291,10 +429,9 @@ TEST(LimitsRegistryTest, TheSchedulerRowsAreReadAndRefuseANonPositiveValue) {
   EXPECT_EQ(taken.limits.scheduler.cycleBudget, 500U);
   EXPECT_EQ(taken.limits.scheduler.gcIntervalFrames, 20U);
   // These two used to wrap a negative value through size_t.
-  const auto refused =
-      zigzag::vortex::VortexHostConfig::fromStore(*settingsStore(
-          {{"vortex.scheduler.cycle_budget", std::int64_t{-1}},
-           {"vortex.scheduler.gc_interval_frames", std::int64_t{0}}}));
+  const auto refused = zigzag::vortex::VortexHostConfig::fromStore(
+      *handEditedSettingsStore({{"vortex.scheduler.cycle_budget", -1},
+                                {"vortex.scheduler.gc_interval_frames", 0}}));
   EXPECT_EQ(refused.limits.scheduler, xanadu::SchedulerLimits{});
 }
 
@@ -341,6 +478,46 @@ std::shared_ptr<xanadu::UserPermascroll> permascrollAt(const fs::path &dir) {
   xanadu::UserPermascroll::Config config;
   config.storageDir = dir;
   return std::make_shared<xanadu::UserPermascroll>(std::move(config));
+}
+
+/// A settings store written before schemas carried bounds: the dimensions it
+/// had, the schema ones among them, and no d.min or d.max.
+std::unique_ptr<xanadu::Store>
+storeBeforeRanges(std::shared_ptr<xanadu::UserPermascroll> permascroll) {
+  auto old = std::make_unique<xanadu::Store>(std::move(permascroll));
+  old->setSystem(true);
+  auto version = old->sliceGenesis({});
+  for (const auto name :
+       {xanadu::kDimVars, xanadu::kDimValues, xanadu::kDimGroups,
+        xanadu::kDimSubgroups, xanadu::kDimClone, xanadu::kDimNotes,
+        xanadu::kDimSchemas, xanadu::kDimAlternates, xanadu::kDimDefault,
+        xanadu::kDimArgs}) {
+    version = old->makeDimension(version, name).version;
+  }
+  old->repointCurrentVersion(version);
+  return old;
+}
+
+TEST(SettingsRangeShapeTest, AStoreWithoutBoundsDimensionsIsRefusedByName) {
+  const auto old = storeBeforeRanges(nullptr);
+  EXPECT_THROW(xanadu::requireSchemaRangeShape(*old),
+               xanadu::SystemStoreShapeUnreadable);
+  EXPECT_NO_THROW(xanadu::requireSchemaRangeShape(*settingsStore()));
+}
+
+TEST(SettingsRangeShapeTest, TheReaderRefusesAnOldStoreAndLeavesItBe) {
+  Scratch scratch;
+  const auto scroll = permascrollAt(scratch.path / "permascroll");
+  storeBeforeRanges(scroll)->save((scratch.path / "settings").string());
+  const auto before = snapshotOf(scratch.path / "settings");
+  const auto opened =
+      xanadu::readSettingsStore(scratch.path / "settings", scroll);
+  ASSERT_FALSE(opened);
+  const auto *const unreadable =
+      std::get_if<xanadu::SettingsStoreUnreadable>(&opened.error());
+  ASSERT_NE(unreadable, nullptr);
+  EXPECT_THAT(unreadable->what, HasSubstr("d.min"));
+  EXPECT_EQ(snapshotOf(scratch.path / "settings"), before);
 }
 
 TEST(SettingsStoreReaderTest, ADirectoryWithNoStoreIsAbsentAndStaysUntouched) {

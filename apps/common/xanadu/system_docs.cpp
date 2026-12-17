@@ -10,6 +10,7 @@
 #include <charconv>
 #include <cmath>
 #include <filesystem>
+#include <format>
 #include <functional>
 #include <limits>
 #include <stdexcept>
@@ -452,9 +453,44 @@ MicroversionId makeValueCell(Store &store, MicroversionId cur,
   return cur;
 }
 
+/// The integer @p val reads as under the "integer" type: a stored integer, a
+/// whole double, or text that parses as one. Nothing for any other value.
+std::optional<std::int64_t> integerOf(const CellValue &val) {
+  if (const auto *const n = std::get_if<std::int64_t>(&val)) return *n;
+  if (const auto *const d = std::get_if<double>(&val)) {
+    constexpr auto lowest =
+        static_cast<double>(std::numeric_limits<std::int64_t>::min());
+    // -lowest is 2^63, the first double above every int64.
+    if (std::floor(*d) != *d || !(*d >= lowest && *d < -lowest)) {
+      return std::nullopt;
+    }
+    return static_cast<std::int64_t>(*d);
+  }
+  if (const auto *const text = std::get_if<std::string>(&val)) {
+    try {
+      return std::stoll(*text);
+    } catch (...) {
+      return std::nullopt;
+    }
+  }
+  return std::nullopt;
+}
+
+/// Why @p value is outside @p bounds, or nothing when it is inside.
+std::optional<std::string> rangeRefusal(const IntegerBounds &bounds,
+                                        const std::int64_t value) {
+  if (bounds.min && value < *bounds.min) {
+    return std::format("{} is below the minimum {}", value, *bounds.min);
+  }
+  if (bounds.max && value > *bounds.max) {
+    return std::format("{} is above the maximum {}", value, *bounds.max);
+  }
+  return std::nullopt;
+}
+
 bool matchShape(const SettingSchemaShape &shape,
                 const std::span<const CellValue> values,
-                std::string *const errOut) {
+                std::string *const errOut, const bool enforceRange) {
   if (values.size() != shape.expectedTypes.size()) {
     if (errOut != nullptr) {
       *errOut = "Element count mismatch: expected " +
@@ -512,6 +548,18 @@ bool matchShape(const SettingSchemaShape &shape,
           return false;
         }
       }
+      if (enforceRange && i < shape.bounds.size()) {
+        // A value that is not an integer, or one a double cannot say exactly,
+        // was refused above or is outside every int64 range.
+        if (const auto value = integerOf(val)) {
+          if (const auto why = rangeRefusal(shape.bounds[i], *value)) {
+            if (errOut != nullptr) {
+              *errOut = "Element " + std::to_string(i) + " " + *why;
+            }
+            return false;
+          }
+        }
+      }
     } else if (expected == "bool" || expected == "boolean") {
       if (!std::holds_alternative<bool>(val)) {
         if (std::holds_alternative<std::string>(val)) {
@@ -540,6 +588,26 @@ bool matchShape(const SettingSchemaShape &shape,
     }
   }
   return true;
+}
+
+/// The first alternative of @p schema that @p values satisfies; the integer
+/// bounds are checked only when @p enforceRange.
+bool validateWith(const SettingSchema &schema,
+                  const std::span<const CellValue> values,
+                  std::string *const errOut, const bool enforceRange) {
+  if (schema.alternatives.empty()) {
+    return true;
+  }
+  std::string lastErr;
+  for (const auto &alt : schema.alternatives) {
+    if (matchShape(alt, values, &lastErr, enforceRange)) {
+      return true;
+    }
+  }
+  if (errOut != nullptr) {
+    *errOut = "No schema alternative matched (" + lastErr + ")";
+  }
+  return false;
 }
 
 } // namespace
@@ -2012,6 +2080,8 @@ initializeSystemStoreGenesis(Store &store, const SystemDocKind kind,
   const auto schemasDim = getOrMakeDim(store, cur, manifold, kDimSchemas);
   getOrMakeDim(store, cur, manifold, kDimAlternates);
   getOrMakeDim(store, cur, manifold, kDimDefault);
+  getOrMakeDim(store, cur, manifold, kDimMin);
+  getOrMakeDim(store, cur, manifold, kDimMax);
   getOrMakeDim(store, cur, manifold, kDimArgs);
 
   // Set home cell description of dimensions in use
@@ -2033,6 +2103,8 @@ initializeSystemStoreGenesis(Store &store, const SystemDocKind kind,
       "- d.alternates: alternative schema shape choices (posward between blank "
       "cells)\n"
       "- d.default: default value cell (posward from each schema type clone)\n"
+      "- d.min, d.max: an integer type's inclusive bounds, one cell each "
+      "(posward from the schema type clone)\n"
       "- d.args: cell arguments, one cell each (posward from the setting)";
   cur      = store.setCellText(cur, home, kHomeDesc);
   manifold = store.rebuildManifold(cur);
@@ -2114,6 +2186,8 @@ MicroversionId ensureSetting(Store &store,
   const auto schemasDim     = getOrMakeDim(store, cur, localM, kDimSchemas);
   const auto altsDim        = getOrMakeDim(store, cur, localM, kDimAlternates);
   const auto defaultDim     = getOrMakeDim(store, cur, localM, kDimDefault);
+  const auto minDim         = getOrMakeDim(store, cur, localM, kDimMin);
+  const auto maxDim         = getOrMakeDim(store, cur, localM, kDimMax);
   const auto argsDim        = getOrMakeDim(store, cur, localM, kDimArgs);
   folded                    = localM;
   const zigzag::Manifold *m = &folded.value();
@@ -2324,6 +2398,24 @@ MicroversionId ensureSetting(Store &store,
         folded = store.rebuildManifold(cur);
         m      = &folded.value();
       }
+
+      // Integer bounds, each a scalar cell on its own dimension.
+      if (i < shape.bounds.size()) {
+        const auto putBound = [&](const std::optional<std::int64_t> bound,
+                                  const zigzag::DimRef dim) {
+          if (!bound) return;
+          zigzag::CellRef boundRef{zigzag::noCell};
+          cur    = makeValueCell(store, cur, CellValue{*bound}, boundRef);
+          folded = store.rebuildManifold(cur);
+          m      = &folded.value();
+          cur    = store.setLink(cur, typeRef, dim, zigzag::DimVector::POS,
+                                 boundRef);
+          folded = store.rebuildManifold(cur);
+          m      = &folded.value();
+        };
+        putBound(shape.bounds[i].min, minDim);
+        putBound(shape.bounds[i].max, maxDim);
+      }
     }
   }
 
@@ -2523,6 +2615,8 @@ SystemStoreModel::fromManifold(const ManifoldT &manifold,
   const auto schemasDim   = dim(kDimSchemas);
   const auto altsDim      = dim(kDimAlternates);
   const auto defaultDim   = dim(kDimDefault);
+  const auto minDim       = dim(kDimMin);
+  const auto maxDim       = dim(kDimMax);
   const auto cloneDim     = dim(kDimClone);
   const auto argsDim      = dim(kDimArgs);
 
@@ -2607,6 +2701,15 @@ SystemStoreModel::fromManifold(const ManifoldT &manifold,
       if (const auto def = zigzag::step(manifold, typeClone, defaultDim)) {
         shape.defaultValues.push_back(valueOf(*def));
       }
+      const auto boundOf = [&](const std::optional<zigzag::DimRef> dimension) {
+        return zigzag::step(manifold, typeClone, dimension)
+            .transform(valueOf)
+            .and_then([](const CellValue &value) {
+              const auto *const n = std::get_if<std::int64_t>(&value);
+              return n != nullptr ? std::optional{*n} : std::nullopt;
+            });
+      };
+      shape.bounds.push_back({.min = boundOf(minDim), .max = boundOf(maxDim)});
     }
     return shape;
   };
@@ -2656,7 +2759,8 @@ SystemStoreModel::fromManifold(const ManifoldT &manifold,
 
     // Validate
     std::string err;
-    if (!validate(entry.schema, entry.value, &err)) {
+    // Types only: a bound is a write-time rule (see validate).
+    if (!validateWith(entry.schema, entry.value.elements, &err, false)) {
       entry.isValid         = false;
       entry.validationError = err;
       model.isValid_        = false;
@@ -2878,19 +2982,7 @@ SystemStoreModel::getStringList(const std::string_view name) const {
 bool SystemStoreModel::validate(const SettingSchema &schema,
                                 const std::span<const CellValue> values,
                                 std::string *const errOut) {
-  if (schema.alternatives.empty()) {
-    return true;
-  }
-  std::string lastErr;
-  for (const auto &alt : schema.alternatives) {
-    if (matchShape(alt, values, &lastErr)) {
-      return true;
-    }
-  }
-  if (errOut != nullptr) {
-    *errOut = "No schema alternative matched (" + lastErr + ")";
-  }
-  return false;
+  return validateWith(schema, values, errOut, true);
 }
 
 bool SystemStoreModel::validate(const SettingSchema &schema,
@@ -3037,6 +3129,24 @@ void requireKeymapShape(const Store &store) {
         "the keymap has no d.args dimension: it was written before a "
         "binding's call arguments were cells, and it may name them in the "
         "binding's own name");
+  }
+}
+
+void requireSchemaRangeShape(const Store &store) {
+  if (store.opCount() == 0 || !store.homeCell()) return;
+  const auto manifold = store.rebuildManifold(store.primaryCurrentVersion());
+  const auto resolves = [&](const std::string_view name) {
+    return manifold.dimensionNamed(name, store).has_value();
+  };
+  const bool readable = std::ranges::all_of(
+      std::array{kDimVars, kDimValues, kDimGroups, kDimSubgroups, kDimClone,
+                 kDimSchemas, kDimDefault},
+      resolves);
+  if (readable && !(resolves(kDimMin) && resolves(kDimMax))) {
+    throw SystemStoreShapeUnreadable(
+        "the store has no d.min and d.max dimensions: it was written before "
+        "a setting's schema carried integer bounds, so it would accept values "
+        "its rows now refuse");
   }
 }
 

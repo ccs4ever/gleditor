@@ -124,6 +124,11 @@ inline constexpr std::string_view kDimOverlayClaims  = "d.overlay-claims";
 inline constexpr std::string_view kDimSchemas        = "d.schemas";
 inline constexpr std::string_view kDimAlternates     = "d.alternates";
 inline constexpr std::string_view kDimDefault        = "d.default";
+/// An integer schema type clone's inclusive lower and upper bound, each a cell
+/// posward from the clone like its default. A store with neither dimension is
+/// the shape before ranges and is refused by name (requireSchemaRangeShape).
+inline constexpr std::string_view kDimMin = "d.min";
+inline constexpr std::string_view kDimMax = "d.max";
 /// A setting's ordered cell arguments, hung posward from its master cell:
 /// each cell is one argument. A keymap binding keeps a routine's call
 /// arguments here, and input.modalGlobalCommands keeps one allowed command
@@ -737,9 +742,19 @@ inline constexpr std::string_view kPouchZoneScratch     = "zone.scratch";
 
 using CellValue = std::variant<double, std::int64_t, bool, std::string>;
 
+/// The inclusive integer range a schema type accepts; a bound it does not state
+/// is absent (never a sentinel). Only an integer type reads it.
+struct IntegerBounds {
+  std::optional<std::int64_t> min;
+  std::optional<std::int64_t> max;
+  bool operator==(const IntegerBounds &) const = default;
+};
+
 struct SettingSchemaShape {
   std::vector<std::string> expectedTypes;
   std::vector<CellValue> defaultValues;
+  /// One entry per expected type, or fewer: a type past the end is unbounded.
+  std::vector<IntegerBounds> bounds;
 };
 
 struct SettingSchema {
@@ -947,7 +962,9 @@ public:
   [[nodiscard]] std::vector<std::string>
   getStringList(std::string_view name) const;
 
-  // Validation
+  // Validation. A write is checked against the schema's integer bounds; a read
+  // is not (see fromManifold), so one out-of-range value a hand edit left
+  // behind costs its own row, which its consumer refuses, not the whole store.
   [[nodiscard]] static bool validate(const SettingSchema &schema,
                                      std::span<const CellValue> values,
                                      std::string *errOut = nullptr);
@@ -1054,6 +1071,24 @@ class KeymapShapeUnreadable : public std::runtime_error {
 public:
   using std::runtime_error::runtime_error;
 };
+
+/**
+ * @class SystemStoreShapeUnreadable
+ * @brief Thrown for a system store written before schemas carried integer
+ *        bounds.
+ *
+ * Refused by name like the other store formats: reading it would accept every
+ * value its rows now refuse, so the editor and the reader would disagree.
+ */
+class SystemStoreShapeUnreadable : public std::runtime_error {
+public:
+  using std::runtime_error::runtime_error;
+};
+
+/// Throws SystemStoreShapeUnreadable when @p store is a system store whose
+/// schema dimensions resolve but which has no d.min and d.max. A store whose
+/// names cannot be read at all (another permascroll) is left alone.
+void requireSchemaRangeShape(const Store &store);
 
 /// Throws KeymapShapeUnreadable when @p store is a keymap whose dimensions
 /// resolve but which has no d.args. A store whose names cannot be read at all

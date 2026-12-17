@@ -1661,6 +1661,7 @@ std::size_t Session::systemStoreIndex(const SystemDocKind kind) {
     std::string refusal;
     try {
       sysStore->load(dir.string());
+      xanadu::requireSchemaRangeShape(*sysStore);
       if (kind == SystemDocKind::Keymap) {
         xanadu::requireKeymapShape(*sysStore);
       }
@@ -1668,6 +1669,8 @@ std::size_t Session::systemStoreIndex(const SystemDocKind kind) {
     } catch (const xanadu::OpsSegmentUnreadable &e) {
       refusal = e.what();
     } catch (const xanadu::KeymapShapeUnreadable &e) {
+      refusal = e.what();
+    } catch (const xanadu::SystemStoreShapeUnreadable &e) {
       refusal = e.what();
     } catch (const xanadu::StoreTablesUnreadable &e) {
       refusal = e.what();
