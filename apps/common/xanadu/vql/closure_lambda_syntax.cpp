@@ -14,6 +14,7 @@ analyzeClosureLambdaSyntax(const PathLambda &lambda,
   if (scope->refusalReason) return std::optional<ClosureLambdaSyntax>{};
 
   ClosureLambdaSyntax result;
+  result.usesSelf    = scope->usesSelf;
   result.formalCount = lambda.params.size();
   result.hasFormal   = !lambda.params.empty();
   for (std::size_t index = 0; index < lambda.params.size(); ++index) {

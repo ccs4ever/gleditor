@@ -35,6 +35,7 @@ constexpr std::string_view contextInputRole      = "input.context";
 constexpr std::string_view presenceInputRole     = "input.applied-presence";
 constexpr std::string_view restInputRole         = "input.applied-rest";
 constexpr std::string_view restGroupsInputRole   = "input.applied-rest-groups";
+constexpr std::string_view selfInputRole         = "input.self";
 constexpr std::string_view valueDescriptorRole   = "ref.descriptor";
 constexpr std::string_view environmentStreamRole = "env.stream";
 constexpr std::string_view environmentMemberRole = "ref.environment-member";
@@ -280,6 +281,7 @@ validateClosureSpec(const VortexVM &vm, const ClosureDescriptorSpec &spec) {
   std::vector<bool> appliedUsed(spec.maxFormalCount, false);
   std::vector<bool> presenceUsed(spec.maxFormalCount, false);
   std::size_t restSourceCount = 0;
+  std::size_t selfSourceCount = 0;
   for (std::size_t portIndex = 0; portIndex < spec.frameInputs.size();
        ++portIndex) {
     const auto &input       = spec.frameInputs[portIndex];
@@ -301,6 +303,13 @@ validateClosureSpec(const VortexVM &vm, const ClosureDescriptorSpec &spec) {
     case ClosureInputSource::AppliedPresence:
       if (input.index < presenceUsed.size()) used = &presenceUsed;
       break;
+    case ClosureInputSource::Self:
+      // One cell, the closure applied: a Stream port would make "self" a
+      // sequence and a second source would name the same cell twice.
+      if (input.index != 0 || portKind != FramePortKind::Cell ||
+          ++selfSourceCount > 1)
+        return fail("closure self source must map once to a Cell port");
+      continue;
     case ClosureInputSource::AppliedRest:
     case ClosureInputSource::AppliedRestGroups:
       if (spec.variadicFormalIndex && input.index == *spec.variadicFormalIndex)
@@ -525,7 +534,7 @@ VortexVM::makeClosureDescriptor(const ClosureDescriptorSpec &spec) try {
       roleTooLong(presenceFalseRole) || roleTooLong(captureInputRole) ||
       roleTooLong(appliedInputRole) || roleTooLong(contextInputRole) ||
       roleTooLong(presenceInputRole) || roleTooLong(restInputRole) ||
-      roleTooLong(restGroupsInputRole) ||
+      roleTooLong(restGroupsInputRole) || roleTooLong(selfInputRole) ||
       zigzag::runtimeObjectProbeText.size() > limits.maxMetadataBytes ||
       closureDescriptorTag.size() > limits.maxMetadataBytes)
     return std::unexpected(
@@ -599,6 +608,9 @@ VortexVM::makeClosureDescriptor(const ClosureDescriptorSpec &spec) try {
         break;
       case ClosureInputSource::AppliedRestGroups:
         role = restGroupsInputRole;
+        break;
+      case ClosureInputSource::Self:
+        role = selfInputRole;
         break;
       }
       addRecord(core_, root, role, static_cast<std::uint64_t>(input.index),
@@ -730,7 +742,8 @@ VortexVM::closureDescriptor(const CellRef root) const try {
       formalNameRecords.emplace_back(nameIndex, *name);
     } else if (*role == captureInputRole || *role == appliedInputRole ||
                *role == contextInputRole || *role == presenceInputRole ||
-               *role == restInputRole || *role == restGroupsInputRole) {
+               *role == restInputRole || *role == restGroupsInputRole ||
+               *role == selfInputRole) {
       if (static_cast<std::uint64_t>(*value) > SIZE_MAX)
         return fail("closure source index is not representable");
       const auto source =
@@ -739,6 +752,7 @@ VortexVM::closureDescriptor(const CellRef root) const try {
           : *role == contextInputRole  ? ClosureInputSource::Context
           : *role == presenceInputRole ? ClosureInputSource::AppliedPresence
           : *role == restInputRole     ? ClosureInputSource::AppliedRest
+          : *role == selfInputRole     ? ClosureInputSource::Self
                                        : ClosureInputSource::AppliedRestGroups;
       mappedInputs.emplace_back(source, static_cast<std::size_t>(*value));
     } else {
@@ -1643,6 +1657,7 @@ VortexVM::applyClosureValue(const ClosureApplication &application,
       count = contextCount;
       break;
     case ClosureInputSource::AppliedPresence:
+    case ClosureInputSource::Self:
       count = 1;
       break;
     case ClosureInputSource::AppliedRest:
@@ -1727,6 +1742,12 @@ VortexVM::applyClosureValue(const ClosureApplication &application,
       argument.cells = {actualMapping->formalAssigned[source.index]
                             ? *descriptor->presenceTrue
                             : *descriptor->presenceFalse};
+      break;
+    case ClosureInputSource::Self:
+      // The handle this apply came through: the stale check at the top of
+      // applyClosureValue has already vouched for it, so a closure never
+      // receives a number it was refused for.
+      argument.cells = {application.handle};
       break;
     case ClosureInputSource::AppliedRest:
       for (const auto &group : restGroups)

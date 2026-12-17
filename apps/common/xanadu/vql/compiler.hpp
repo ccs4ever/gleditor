@@ -635,6 +635,10 @@ private:
                         std::string_view use) const;
   /// True for `$name` alone, as a value or as a path with nothing after it.
   static bool namesBareVariable(const ValueExpr &expression);
+  /// `$self` is bound only inside a lambda body (as the closure being
+  /// applied); read anywhere else it would be an empty stream like any
+  /// unbound name, and is refused by name instead.
+  void refuseUnboundSelf(std::string_view name) const;
   static bool namesBareVariable(const PathExpression &path);
   /// Refuses a bare shape variable among the factors of @p condition, where no
   /// candidate exists for it to be tested against.
@@ -1044,6 +1048,10 @@ private:
   std::unordered_map<std::string,
                      std::vector<std::pair<std::string, zigzag::CellRef>>>
       frameStaticHandles_;
+  /// The closure lambdas whose bodies name `$self`, by frame name: their frame
+  /// takes the closure's own cell as one more argument port after the captures
+  /// (ClosureInputSource::Self).
+  std::unordered_set<std::string> frameSelfLambdas_;
   /// Whether @p name, as the body being compiled sees it, is the handle
   /// @p cell its enclosing lambda was bound to (and not a name rebound since).
   [[nodiscard]] bool boundAsLambdaHandle(const std::string &name,
