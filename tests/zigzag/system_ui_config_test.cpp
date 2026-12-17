@@ -112,11 +112,10 @@ TEST(SystemUiConfigTest, UnresolvedPermascrollLeavesExistingStoreUntouched) {
   EXPECT_EQ(preserved.textOf(head), existing.textOf(head));
 }
 
-// A system store written before schemas carried integer bounds has no d.min
-// or d.max. Refused by name for every kind, moved aside whole (the user's
-// edits are kept, not deleted), and a default one is written in its place.
-TEST(SystemSchemaRangeShapeTest,
-     AnOldSettingsStoreIsMovedAsideAndDefaultsBack) {
+// A settings store from before ranges (no d.min/d.max, no range text) is not
+// moved aside: the session writes the bounds from the registry at start and
+// keeps every value the user stored.
+TEST(SystemSchemaRangeTest, AnOldSettingsStoreIsRefreshedInPlaceNotMovedAside) {
   TemporaryConfig config;
   const auto scroll = std::make_shared<xanadu::UserPermascroll>();
   const auto directory =
@@ -124,28 +123,37 @@ TEST(SystemSchemaRangeShapeTest,
   {
     xanadu::Store old(scroll);
     old.setSystem(true);
-    auto version = old.sliceGenesis({});
-    for (const auto name :
-         {xanadu::kDimVars, xanadu::kDimValues, xanadu::kDimGroups,
-          xanadu::kDimSubgroups, xanadu::kDimClone, xanadu::kDimNotes,
-          xanadu::kDimSchemas, xanadu::kDimAlternates, xanadu::kDimDefault,
-          xanadu::kDimArgs}) {
-      version = old.makeDimension(version, name).version;
+    auto version = xanadu::initializeSystemStoreGenesis(
+        old, xanadu::SystemDocKind::Settings);
+    for (auto spec :
+         xanadu::defaultSettingSpecs(xanadu::SystemDocKind::Settings)) {
+      for (auto &shape : spec.schemas) shape.bounds.clear();
+      if (const auto at = spec.notes.rfind("; range: ");
+          at != std::string::npos) {
+        spec.notes.resize(at);
+      }
+      version = xanadu::ensureSetting(old, version, spec);
     }
+    version = xanadu::setSetting(old, version, "vortex.frame.max_depth",
+                                 std::int64_t{600});
     old.repointCurrentVersion(version);
     std::filesystem::create_directories(directory);
     old.save(directory.string());
   }
   xanadu::Session session{"", scroll};
-  auto &store = session.systemStore(xanadu::SystemDocKind::Settings);
-  EXPECT_NO_THROW(xanadu::requireSchemaRangeShape(store));
-  auto aside = directory;
-  aside += ".unreadable";
-  EXPECT_TRUE(std::filesystem::exists(aside / "ops.nodes"));
+  auto &store      = session.systemStore(xanadu::SystemDocKind::Settings);
   const auto model = xanadu::SystemStoreModel::fromStore(store);
   const auto entry = model.find("vortex.frame.max_depth");
-  ASSERT_TRUE(entry) << "the default settings are back";
-  EXPECT_TRUE(entry->schema.alternatives.front().bounds.front().min);
+  ASSERT_TRUE(entry);
+  EXPECT_EQ(model.getInt64("vortex.frame.max_depth"), 600);
+  const auto &bounds = entry->schema.alternatives.front().bounds;
+  ASSERT_EQ(bounds.size(), 1U);
+  EXPECT_TRUE(bounds.front().min);
+  EXPECT_TRUE(bounds.front().max);
+  EXPECT_NE(entry->notes.find("; range: "), std::string::npos);
+  auto aside = directory;
+  aside += ".unreadable";
+  EXPECT_FALSE(std::filesystem::exists(aside)) << "nothing is moved aside";
 }
 
 // A keymap written before call arguments were cells has no d.args. It is

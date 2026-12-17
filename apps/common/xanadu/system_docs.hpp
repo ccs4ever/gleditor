@@ -125,8 +125,8 @@ inline constexpr std::string_view kDimSchemas        = "d.schemas";
 inline constexpr std::string_view kDimAlternates     = "d.alternates";
 inline constexpr std::string_view kDimDefault        = "d.default";
 /// An integer schema type clone's inclusive lower and upper bound, each a cell
-/// posward from the clone like its default. A store with neither dimension is
-/// the shape before ranges and is refused by name (requireSchemaRangeShape).
+/// posward from the clone like its default. They belong to the system, not the
+/// user: ensureSetting writes them from the setting's spec on every start.
 inline constexpr std::string_view kDimMin = "d.min";
 inline constexpr std::string_view kDimMax = "d.max";
 /// A setting's ordered cell arguments, hung posward from its master cell:
@@ -1071,24 +1071,6 @@ class KeymapShapeUnreadable : public std::runtime_error {
 public:
   using std::runtime_error::runtime_error;
 };
-
-/**
- * @class SystemStoreShapeUnreadable
- * @brief Thrown for a system store written before schemas carried integer
- *        bounds.
- *
- * Refused by name like the other store formats: reading it would accept every
- * value its rows now refuse, so the editor and the reader would disagree.
- */
-class SystemStoreShapeUnreadable : public std::runtime_error {
-public:
-  using std::runtime_error::runtime_error;
-};
-
-/// Throws SystemStoreShapeUnreadable when @p store is a system store whose
-/// schema dimensions resolve but which has no d.min and d.max. A store whose
-/// names cannot be read at all (another permascroll) is left alone.
-void requireSchemaRangeShape(const Store &store);
 
 /// Throws KeymapShapeUnreadable when @p store is a keymap whose dimensions
 /// resolve but which has no d.args. A store whose names cannot be read at all

@@ -290,14 +290,6 @@ readSettingsStore(const std::filesystem::path &directory,
     if (store->currentVersions().empty() && !store->latest().isZero()) {
       store->repointCurrentVersion(store->latest());
     }
-    // A shape this build does not read is the same on every attempt, so it is
-    // refused at once and not retried like a torn copy.
-    try {
-      requireSchemaRangeShape(*store);
-    } catch (const SystemStoreShapeUnreadable &e) {
-      return std::unexpected(
-          SettingsStoreRefusal{SettingsStoreUnreadable{e.what()}});
-    }
     if (!SystemStoreModel::fromStore(*store).isValid()) {
       lastFault = "the store is not a settings store";
       continue;

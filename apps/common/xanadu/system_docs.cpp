@@ -23,6 +23,7 @@
 #include "common/xanadu/ops.hpp"
 #include "common/xanadu/store.hpp"
 #include "common/xanadu/version.hpp"
+#include <gleditor/logging.hpp>
 #include <gleditor/ranges.hpp>
 
 #include "common/xanadu/zigzag/arena_manifold.hpp"
@@ -2158,6 +2159,109 @@ initializeSystemStoreGenesis(Store &store, const SystemDocKind kind,
   return cur;
 }
 
+namespace {
+/// A cell's value as settings read it: its typed bits when it carries them
+/// (R6), its text otherwise. Never parses the text.
+template <typename ManifoldT>
+CellValue cellValueOf(const ManifoldT &manifold, const zigzag::CellRef cell,
+                      const SpanReader &reader) {
+  const auto asValue = [](const auto bits) { return CellValue{bits}; };
+  const auto typed =
+      manifold.asDouble(cell)
+          .transform(asValue)
+          .or_else([&] { return manifold.asInt64(cell).transform(asValue); })
+          .or_else([&] { return manifold.asBool(cell).transform(asValue); });
+  return typed ? *typed : CellValue{manifold.textOf(cell, reader)};
+}
+
+} // namespace
+
+namespace {
+
+/// How a setting's notes end for a bounded integer row: `; range: <min> to
+/// <max>`. The part before it is the row's role and is left alone.
+constexpr std::string_view kRangeNotesMarker = "; range: ";
+
+std::string_view withoutRangeNotes(const std::string_view notes) {
+  const auto at = notes.rfind(kRangeNotesMarker);
+  return at == std::string_view::npos ? notes : notes.substr(0, at);
+}
+
+std::string_view rangeNotesOf(const std::string_view notes) {
+  const auto at = notes.rfind(kRangeNotesMarker);
+  return at == std::string_view::npos ? std::string_view{} : notes.substr(at);
+}
+
+struct BoundDims {
+  zigzag::DimRef schemas, min, max, values, notes;
+};
+
+/// Writes @p spec's integer bounds, and the range text of its notes, onto the
+/// existing setting @p master, and leaves its value alone. A stored value the
+/// new range refuses is kept and named in a warning: the reader refuses it and
+/// uses the default.
+MicroversionId refreshBounds(Store &store, MicroversionId cur,
+                             const zigzag::CellRef master,
+                             const SettingSpec &spec, const BoundDims dims) {
+  if (spec.schemas.empty() || spec.schemas.front().bounds.empty()) return cur;
+  const auto &want   = spec.schemas.front().bounds;
+  const auto &reader = static_cast<const SpanReader &>(store);
+  const auto fold    = [&] { return store.rebuildManifold(cur); };
+  auto folded        = fold();
+
+  const auto blank = zigzag::step(folded, master, dims.schemas);
+  if (!blank) return cur;
+  const auto types = zigzag::rankAfter(folded, *blank, dims.schemas) |
+                     std::ranges::to<std::vector>();
+  for (std::size_t i = 0; i < types.size() && i < want.size(); ++i) {
+    const auto put = [&](const std::optional<std::int64_t> bound,
+                         const zigzag::DimRef dim) {
+      if (!bound) return;
+      folded = fold();
+      if (const auto cell = zigzag::step(folded, types[i], dim)) {
+        const auto have     = cellValueOf(folded, *cell, reader);
+        const auto *const n = std::get_if<std::int64_t>(&have);
+        if (n != nullptr && *n == *bound) return;
+        cur = store.setScalar(cur, *cell, *bound);
+        return;
+      }
+      zigzag::CellRef ref{zigzag::noCell};
+      cur    = makeValueCell(store, cur, CellValue{*bound}, ref);
+      folded = fold();
+      cur    = store.setLink(cur, types[i], dim, zigzag::DimVector::POS, ref);
+    };
+    put(want[i].min, dims.min);
+    put(want[i].max, dims.max);
+  }
+
+  folded = fold();
+  if (const auto notesCell = zigzag::step(folded, master, dims.notes)) {
+    const auto have   = folded.textOf(*notesCell, reader);
+    const auto suffix = rangeNotesOf(spec.notes);
+    if (!suffix.empty() && rangeNotesOf(have) != suffix) {
+      cur = store.setCellText(cur, *notesCell,
+                              std::string{withoutRangeNotes(have)} +
+                                  std::string{suffix});
+    }
+  }
+
+  folded = fold();
+  if (const auto valueCell = zigzag::step(folded, master, dims.values)) {
+    const auto stored   = cellValueOf(folded, *valueCell, reader);
+    const auto *const n = std::get_if<std::int64_t>(&stored);
+    if (n != nullptr && !want.empty() &&
+        ((want.front().min && *n < *want.front().min) ||
+         (want.front().max && *n > *want.front().max))) {
+      GLEDITOR_LOG_WARN("xuzz.settings",
+                        "{} is {}, outside its range; the value is kept and "
+                        "the default applies until it is edited",
+                        spec.name, *n);
+    }
+  }
+  return cur;
+}
+} // namespace
+
 MicroversionId ensureSetting(Store &store,
                              const std::optional<MicroversionId> parent,
                              const SettingSpec &spec) {
@@ -2202,9 +2306,16 @@ MicroversionId ensureSetting(Store &store,
   // A dotted name is its own identity: its master cell is on d.vars already.
   // An explicit path is checked in its group below, because the same leaf may
   // legitimately exist in another group.
-  if (!spec.groupPath &&
-      cellNamed(zigzag::rankAfter(*m, *home, varsDim), *m, spec.name, reader)) {
-    return cur;
+  if (!spec.groupPath) {
+    if (const auto master = cellNamed(zigzag::rankAfter(*m, *home, varsDim), *m,
+                                      spec.name, reader)) {
+      // The row exists and its value is the user's. Its bounds and their text
+      // are the registry's, so they are written again from the spec: a store
+      // from before ranges gets them, and a changed registry reaches a row
+      // seeded earlier (design/projects/limits-as-settings.md §7.3).
+      return refreshBounds(store, cur, *master, spec,
+                           {schemasDim, minDim, maxDim, valuesDim, notesDim});
+    }
   }
   const auto lastMasterVar = zigzag::rankTail(*m, *home, varsDim);
 
@@ -2564,20 +2675,6 @@ SystemStoreModel::fromStore(const Store &store,
 }
 
 namespace {
-/// A cell's value as settings read it: its typed bits when it carries them
-/// (R6), its text otherwise. Never parses the text.
-template <typename ManifoldT>
-CellValue cellValueOf(const ManifoldT &manifold, const zigzag::CellRef cell,
-                      const SpanReader &reader) {
-  const auto asValue = [](const auto bits) { return CellValue{bits}; };
-  const auto typed =
-      manifold.asDouble(cell)
-          .transform(asValue)
-          .or_else([&] { return manifold.asInt64(cell).transform(asValue); })
-          .or_else([&] { return manifold.asBool(cell).transform(asValue); });
-  return typed ? *typed : CellValue{manifold.textOf(cell, reader)};
-}
-
 struct NullSpanReader final : public SpanReader {
   [[nodiscard]] std::string read(const PrimediaSpan & /*span*/) const override {
     return {};
@@ -3131,24 +3228,6 @@ void requireKeymapShape(const Store &store) {
         "the keymap has no d.args dimension: it was written before a "
         "binding's call arguments were cells, and it may name them in the "
         "binding's own name");
-  }
-}
-
-void requireSchemaRangeShape(const Store &store) {
-  if (store.opCount() == 0 || !store.homeCell()) return;
-  const auto manifold = store.rebuildManifold(store.primaryCurrentVersion());
-  const auto resolves = [&](const std::string_view name) {
-    return manifold.dimensionNamed(name, store).has_value();
-  };
-  const bool readable = std::ranges::all_of(
-      std::array{kDimVars, kDimValues, kDimGroups, kDimSubgroups, kDimClone,
-                 kDimSchemas, kDimDefault},
-      resolves);
-  if (readable && !(resolves(kDimMin) && resolves(kDimMax))) {
-    throw SystemStoreShapeUnreadable(
-        "the store has no d.min and d.max dimensions: it was written before "
-        "a setting's schema carried integer bounds, so it would accept values "
-        "its rows now refuse");
   }
 }
 

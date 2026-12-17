@@ -480,44 +480,104 @@ std::shared_ptr<xanadu::UserPermascroll> permascrollAt(const fs::path &dir) {
   return std::make_shared<xanadu::UserPermascroll>(std::move(config));
 }
 
-/// A settings store written before schemas carried bounds: the dimensions it
-/// had, the schema ones among them, and no d.min or d.max.
-std::unique_ptr<xanadu::Store>
-storeBeforeRanges(std::shared_ptr<xanadu::UserPermascroll> permascroll) {
-  auto old = std::make_unique<xanadu::Store>(std::move(permascroll));
+/// The settings store as it was written before ranges: every row there, with
+/// no bounds cells and no range text, and the user's values @p edits.
+std::unique_ptr<xanadu::Store> storeWithoutBounds(
+    const std::shared_ptr<xanadu::UserPermascroll> &permascroll,
+    const std::vector<std::pair<std::string, std::int64_t>> &edits = {}) {
+  auto old = std::make_unique<xanadu::Store>(permascroll);
   old->setSystem(true);
-  auto version = old->sliceGenesis({});
-  for (const auto name :
-       {xanadu::kDimVars, xanadu::kDimValues, xanadu::kDimGroups,
-        xanadu::kDimSubgroups, xanadu::kDimClone, xanadu::kDimNotes,
-        xanadu::kDimSchemas, xanadu::kDimAlternates, xanadu::kDimDefault,
-        xanadu::kDimArgs}) {
-    version = old->makeDimension(version, name).version;
+  auto version = xanadu::initializeSystemStoreGenesis(
+      *old, xanadu::SystemDocKind::Settings);
+  for (auto spec : seeded()) {
+    for (auto &shape : spec.schemas) shape.bounds.clear();
+    if (const auto at = spec.notes.rfind("; range: ");
+        at != std::string::npos) {
+      spec.notes.resize(at);
+    }
+    version = xanadu::ensureSetting(*old, version, spec);
+  }
+  for (const auto &[key, value] : edits) {
+    const auto model = xanadu::SystemStoreModel::fromStore(*old, version);
+    const auto entry = model.find(key);
+    EXPECT_TRUE(entry && entry->value.valueCells.size() == 1) << key;
+    if (entry && entry->value.valueCells.size() == 1) {
+      version = old->setScalar(version, entry->value.valueCells.front(), value);
+    }
   }
   old->repointCurrentVersion(version);
   return old;
 }
 
-TEST(SettingsRangeShapeTest, AStoreWithoutBoundsDimensionsIsRefusedByName) {
-  const auto old = storeBeforeRanges(nullptr);
-  EXPECT_THROW(xanadu::requireSchemaRangeShape(*old),
-               xanadu::SystemStoreShapeUnreadable);
-  EXPECT_NO_THROW(xanadu::requireSchemaRangeShape(*settingsStore()));
+TEST(SettingsRangeStartTest, AStoreWithoutBoundsGetsThemAndKeepsEveryValue) {
+  auto old = storeWithoutBounds(
+      nullptr, {{"vortex.frame.max_depth", 600}, {"vql.path.max_steps", 7}});
+  ASSERT_EQ(boundsInStore(*old, "vql.path.max_steps"),
+            (xanadu::IntegerBounds{}));
+  const auto before = xanadu::SystemStoreModel::fromStore(*old);
+  const auto head   = xanadu::ensureAllSettings(
+      *old, old->primaryCurrentVersion(), xanadu::SystemDocKind::Settings);
+  old->repointCurrentVersion(head);
+  for (const auto &row : xanadu::limitRegistry()) {
+    EXPECT_EQ(boundsInStore(*old, row.key),
+              (xanadu::IntegerBounds{.min = row.min, .max = row.max}))
+        << row.key;
+  }
+  const auto after = xanadu::SystemStoreModel::fromStore(*old);
+  EXPECT_TRUE(after.isValid());
+  for (const auto &entry : before.settings()) {
+    EXPECT_EQ(after.getValues(entry.name), before.getValues(entry.name))
+        << entry.name;
+  }
+  EXPECT_EQ(after.getInt64("vortex.frame.max_depth"), 600);
+  for (const auto &row : xanadu::limitRegistry()) {
+    EXPECT_THAT(after.find(row.key)->notes,
+                HasSubstr(std::format("range: {} to {}", row.min, row.max)))
+        << row.key;
+  }
+  // The editor now refuses what the bounds refuse.
+  EXPECT_THROW(xanadu::setSetting(*old, head, "vql.path.max_steps",
+                                  xanadu::CellValue{std::int64_t{0}}),
+               std::invalid_argument);
+  // A second start changes nothing.
+  EXPECT_EQ(
+      xanadu::ensureAllSettings(*old, head, xanadu::SystemDocKind::Settings),
+      head);
 }
 
-TEST(SettingsRangeShapeTest, TheReaderRefusesAnOldStoreAndLeavesItBe) {
-  Scratch scratch;
-  const auto scroll = permascrollAt(scratch.path / "permascroll");
-  storeBeforeRanges(scroll)->save((scratch.path / "settings").string());
-  const auto before = snapshotOf(scratch.path / "settings");
-  const auto opened =
-      xanadu::readSettingsStore(scratch.path / "settings", scroll);
-  ASSERT_FALSE(opened);
-  const auto *const unreadable =
-      std::get_if<xanadu::SettingsStoreUnreadable>(&opened.error());
-  ASSERT_NE(unreadable, nullptr);
-  EXPECT_THAT(unreadable->what, HasSubstr("d.min"));
-  EXPECT_EQ(snapshotOf(scratch.path / "settings"), before);
+TEST(SettingsRangeStartTest, ARegistryRangeChangeReachesAnAlreadySeededRow) {
+  auto store     = settingsStore({{"vql.path.max_steps", std::int64_t{9}}});
+  auto head      = store->primaryCurrentVersion();
+  auto spec      = *specNamed(seeded(), "vql.path.max_steps");
+  const auto row = xanadu::findLimit("vql.path.max_steps")->get();
+  // The registry now says 5 to 50.
+  spec.schemas.front().bounds = {{.min = 5, .max = 50}};
+  spec.notes.resize(spec.notes.rfind("; range: "));
+  spec.notes += "; range: 5 to 50";
+  head = xanadu::ensureSetting(*store, head, spec);
+  store->repointCurrentVersion(head);
+  EXPECT_EQ(boundsInStore(*store, row.key),
+            (xanadu::IntegerBounds{.min = 5, .max = 50}));
+  const auto model = xanadu::SystemStoreModel::fromStore(*store);
+  EXPECT_THAT(model.find(row.key)->notes, HasSubstr("; range: 5 to 50"));
+  EXPECT_THAT(model.find(row.key)->notes, StartsWith("Role: "));
+  EXPECT_EQ(model.getInt64(row.key), 9) << "the user's value is untouched";
+  EXPECT_THROW(xanadu::setSetting(*store, head, row.key,
+                                  xanadu::CellValue{std::int64_t{4}}),
+               std::invalid_argument);
+}
+
+TEST(SettingsRangeStartTest, AStoredValueOutsideTheRefreshedRangeStaysStored) {
+  auto store = handEditedSettingsStore({{"vortex.frame.max_depth", 0}});
+  auto head  = xanadu::ensureAllSettings(*store, store->primaryCurrentVersion(),
+                                         xanadu::SystemDocKind::Settings);
+  store->repointCurrentVersion(head);
+  const auto model = xanadu::SystemStoreModel::fromStore(*store);
+  EXPECT_EQ(model.getInt64("vortex.frame.max_depth", -1), 0);
+  const auto loaded = xanadu::EngineLimits::load(model);
+  ASSERT_EQ(loaded.refused.size(), 1U);
+  EXPECT_EQ(loaded.refused.front().key, "vortex.frame.max_depth");
+  EXPECT_EQ(loaded.limits.frame, xanadu::EngineLimits{}.frame);
 }
 
 TEST(SettingsStoreReaderTest, ADirectoryWithNoStoreIsAbsentAndStaysUntouched) {

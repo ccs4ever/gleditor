@@ -55,6 +55,11 @@ the cards; the arguments they close are in §6.
   among other criteria, which settings are safe for a user to tweak. It is not part of this run, so
   every row ships and none is deleted for being unused.
 
+- **R11 (L0b, 2026-12-17).** A row's range bounds (`d.min`/`d.max`) and the range text of its
+  notes are **system-owned**: a projection of the registry, not user data. Every start writes them
+  from the registry for every limit row, existing rows as well as new ones, and never touches the
+  user's value. Nothing is moved aside for lacking them. §7.3 says what this bends.
+
 Precedent in one paragraph: `vortex.frame.max_depth` is a named default beside the struct
 (`vortex/runtime_limits.hpp:22`), a seeded row whose default is that constant
 (`system_docs.cpp:924-934`), a positive-only reader in the host (`ui/vortex_host.cpp:134`,
@@ -679,29 +684,33 @@ cheaper, not dearer, with every read now on the one model.
    integer row, so the non-integer case in §2 is reachable only from a hand-edited store; the range
    cases (`0`, negative, above the member type) are not refused by the editor until L0b.
 
-### 7.3 Card L0b (built 2026-12-17)
+### 7.3 Card L0b (built 2026-12-17, reworked under R11)
 
 `SettingSchemaShape` gained `bounds` (one optional `min`/`max` per expected type). On disk each
 bound is a scalar cell posward from the schema type clone on two new dimensions, `d.min` and
 `d.max`, beside `d.default`. The range is written once, from the registry's `min`/`max`
-(`seedLimitSpecs`); the notes append `; range: <min> to <max>` from the same fields.
+(`seedLimitSpecs`); the notes end `; range: <min> to <max>` from the same fields.
 
-- **Version bump.** This layer has no version number: the store tables version (4) is for side
-  tables, and the ops segment is untouched. The repo's precedent for a schema-layer shape change is
-  a dimension that marks it (`d.args`, `KeymapShapeUnreadable`). A system store whose schema
-  dimensions resolve but which lacks `d.min`/`d.max` throws `SystemStoreShapeUnreadable`
-  (`requireSchemaRangeShape`); `Session::systemStoreIndex` moves it aside (`.unreadable`) and
-  writes the default, and `readSettingsStore` refuses it at once without retrying. There was no
-  range reader to delete; the gate is the only reader of the old shape, and it refuses it.
+- **No version bump and no refusal (R11).** The first build of L0b bumped the shape and moved an
+  old store aside; the owner ruled against it. The store tables version (4) is untouched and so is
+  the ops segment. `ensureSetting` now refreshes an existing row: it writes the bounds cells
+  (creating the dimensions and cells an old store lacks), replaces only the `; range:` tail of the
+  notes, and leaves the value alone. The session runs `ensureAllSettings` at start for the UI and
+  settings stores. A registry change reaches an already-seeded row by the same path.
+- **This bends "bump and refuse", and is not a compatibility shim.** There is no reader for an old
+  format: the bounds are derived data, rewritten the way any registry change is, so a store from
+  before ranges and a store from before a registry edit are the same case. User values are never
+  rewritten.
+- **A stored value outside a refreshed range** is kept as stored; the L0 reader refuses it and the
+  default applies. The refresh logs one `xuzz.settings` warning naming the row, once per start.
 - **Editor.** `validate` (the write path, `updateEntry`/`setSetting`) refuses a value outside the
   bounds: `Schema violation for setting 'k': No schema alternative matched (Element 0 (value 0) is
   below the minimum 1)` (or `above the maximum N`). A refused write leaves the store unchanged.
 - **Reader.** Model validity at read time checks types only, so one hand-edited out-of-range value
-  costs its own row (`EngineLimits::load` refuses it per row) and not the whole store. Reader and
-  editor take their bounds from the same registry fields; a test probes both at each edge.
-- **Findings.** (1) Every old system store (all five kinds, not only settings) is moved aside once,
-  because the gate is on the shared schema shape; user edits are kept in `.unreadable`. (2) A row
-  already seeded keeps its old bounds if the registry later changes them; `ensureAllSettings`
-  mints only missing rows. (3) L0's tests that seeded an out-of-range value through `setSetting`
-  now write the value cell directly, since the editor refuses it.
-
+  costs its own row, not the store. Reader and editor take their bounds from the same registry
+  fields; a test probes both at each edge. The read-only `readSettingsStore` cannot write and so
+  reads the registry's bounds, as it always did.
+- **Findings.** (1) Settings stores did not run `ensureAllSettings` at start before (only UI did),
+  so rows added by a later card never reached an existing settings store; they do now. (2) L0's
+  tests that seeded an out-of-range value through `setSetting` write the value cell directly, since
+  the editor refuses it.
