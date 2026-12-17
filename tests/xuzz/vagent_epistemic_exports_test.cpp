@@ -53,8 +53,8 @@ TEST(VagentEpistemicExports, SymbolsAreRealExecutableNumericGraphs) {
     ASSERT_TRUE(std::holds_alternative<double>(*value));
     EXPECT_DOUBLE_EQ(std::get<double>(*value), expected);
     // A host invocation may not reuse a previous argument on an arity error.
-    EXPECT_TRUE(library.call(*entry, {}).empty());
-    EXPECT_TRUE(library.call(*entry, {input, input}).empty());
+    EXPECT_TRUE(library.serviceHostOp(*entry, {}).empty());
+    EXPECT_TRUE(library.serviceHostOp(*entry, {input, input}).empty());
   }
 }
 } // namespace

@@ -394,8 +394,9 @@ TEST_F(VQLCompilerTest, ExportToStoreKeepsATypedCellsOwnSpelling) {
     const auto cell     = arena.makeCell(text);
     ASSERT_TRUE(arena.setValueBits(cell, inferred.kind, inferred.bits));
   }
-  // A computed scalar has no text, and one whose bits moved off its text no
-  // longer reads as it: both render.
+  // exportProgram restates both halves of every slot, so a computed scalar
+  // keeps its bits with no text, and text whose bits moved off it keeps both
+  // its spelling and its bits.
   arena.makeScalarCell(1000.0);
   const auto moved = arena.makeCell("12e2");
   ASSERT_TRUE(arena.setValueBits(moved, ValueKind::Int64, 7U));
@@ -419,13 +420,20 @@ TEST_F(VQLCompilerTest, ExportToStoreKeepsATypedCellsOwnSpelling) {
     EXPECT_EQ(manifold.valueKindOf(*cell), inferred.kind) << text;
     EXPECT_EQ(manifold.slot(*cell)->valueBits, inferred.bits) << text;
   }
-  const auto computed = find("1000");
+  const auto computed = [&]() -> std::optional<CellRef> {
+    for (CellRef c = 1; c < store.segmentedOps().size(); ++c) {
+      if (manifold.contains(c) && manifold.textOf(c, store).empty() &&
+          manifold.asDouble(c) == 1000.0)
+        return c;
+    }
+    return std::nullopt;
+  }();
   ASSERT_TRUE(computed);
-  EXPECT_EQ(manifold.asDouble(*computed), 1000.0);
-  EXPECT_FALSE(find("12e2"));
-  const auto rendered = find("7");
-  ASSERT_TRUE(rendered);
-  EXPECT_EQ(manifold.asInt64(*rendered), 7);
+  EXPECT_EQ(manifold.valueKindOf(*computed), ValueKind::Double);
+  const auto kept = find("12e2");
+  ASSERT_TRUE(kept);
+  EXPECT_EQ(manifold.valueKindOf(*kept), ValueKind::Int64);
+  EXPECT_EQ(manifold.asInt64(*kept), 7);
 }
 
 TEST_F(VQLCompilerTest, VortexVMExecutionEquivalence) {

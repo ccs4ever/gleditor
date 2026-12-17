@@ -106,7 +106,7 @@ struct EmitterState {
   CellRef mintOp(OpcodeKind kind) { return mintNamedOp(kind, {}); }
 
   // mintOp with caller-chosen content — the `#`-dispatch label a
-  // host-call Nop carries so VortexStdLib::call keys on it.
+  // host-call Nop carries so VortexStdLib::serviceHostOp keys on it.
   CellRef mintNamedOp(OpcodeKind kind, std::string_view label) {
     return mintImpl(kind, label, true);
   }

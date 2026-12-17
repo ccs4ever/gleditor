@@ -151,7 +151,7 @@ vagentOutputShape(const OpcodeKind kind) {
 /// A `#`-labelled Nop is a host call (#OPT_COALESCE, #BOOL_NOT, …): the VM's
 /// Nop arm hands its rendered inputs to the host-op handler and lands one
 /// result. Beside the row's bare (0, 0) shape VAgent admits these wings, up
-/// to the most inputs VortexStdLib::call reads.
+/// to the most inputs VortexStdLib::serviceHostOp reads.
 inline constexpr std::size_t kHostCallMaxInputs = 4;
 [[nodiscard]] constexpr bool vagentHostCallShape(const OpcodeKind kind,
                                                  const std::size_t inputs,

@@ -808,7 +808,7 @@ public:
   /// host function descriptor, not an inert marker. When a handler is
   /// registered the step loop forwards the op cell and its rendered
   /// inputs to it and writes the returned values onto the output wing —
-  /// the same contract `VortexStdLib::call(CellRef, args)` already
+  /// the same contract `VortexStdLib::serviceHostOp(CellRef, args)` already
   /// honours for module-resident ops. Without a handler the cell stays
   /// a Nop (pre-interception behaviour).
   using HostOpHandler = std::function<std::vector<CellValue>(
@@ -1368,6 +1368,9 @@ private:
   [[nodiscard]] std::optional<CellRef>
   referenceOperand(const std::vector<CellRef> &operands,
                    std::size_t index) const;
+  /// FieldSet's P39 payload-mark license: mark or clear the written slot.
+  void syncFieldPayloadMark(CellRef member,
+                            const std::vector<CellValue> &inputs);
   /// The value of the argument of @p term that fills field @p field, for Find
   /// and FieldSet. Names are read through Vlog::fieldNameOf, so there is one
   /// definition of a field, and a term is read as Vlog builds it: arguments off

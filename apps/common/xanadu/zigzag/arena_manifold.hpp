@@ -1470,6 +1470,9 @@ private:
   /// The refusal for releasing or discarding @p m now, if any.
   [[nodiscard]] std::optional<MarkRefusal>
   markOrderRefusal(const Mark &m) const noexcept;
+  /// Whether @p m would consume the sole hydration floor without being the
+  /// mark that floor was hydrated under.
+  [[nodiscard]] bool staleAgainstHydrationFloor(const Mark &m) const noexcept;
 
   // Federation storage (§5.7)
   std::vector<Space> spaces_;

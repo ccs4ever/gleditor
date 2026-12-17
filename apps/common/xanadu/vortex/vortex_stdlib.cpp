@@ -2342,9 +2342,9 @@ void VortexStdLib::buildLogicModule(abi::ModuleInstaller &mod) {
 // (design/vicon-goal-directed-language.md section 7), assembled per the
 // emission idioms pinned in design/vicon-implementation.md. Every export is
 // an entry opcode whose operand cells take the cell-arg convention: the
-// caller (call(), a test, or a compiled program's prologue) writes argument
-// values -- and refs where an operand names an op -- spawns a cursor at the
-// entry, and the graph obeys the shared suspension protocol:
+// caller (serviceHostOp(), a test, or a compiled program's prologue) writes
+// argument values -- and refs where an operand names an op -- spawns a cursor
+// at the entry, and the graph obeys the shared suspension protocol:
 //
 //   produce: write the result into the `out` operand, Jump to the op the
 //            `cont` operand names (prefilled with goalHalt_)
@@ -3037,9 +3037,10 @@ void VortexStdLib::buildGoalModule(abi::ModuleInstaller &mod) {
   }
 
   // Host-driven routines: the synchronous forms of the control structures
-  // the compiler emits inline, dispatched by routine cell inside call() --
-  // the same registry as the array and zigzag routines. Their operand cells
-  // carry entry-op and result-cell refs as CellReference values.
+  // the compiler emits inline, dispatched by routine cell inside
+  // serviceHostOp() -- the same registry as the array and zigzag routines.
+  // Their operand cells carry entry-op and result-cell refs as CellReference
+  // values.
   const auto hostRoutine =
       [this, &mod](std::string_view symbol, RoutineKind kind,
                    std::initializer_list<CellRef> ins, CellRef outCell) {
@@ -4722,8 +4723,8 @@ void VortexStdLib::buildShapeModule(abi::ModuleInstaller &mod) {
     CellRef handleRef = arena.makeCell();
     CellRef out       = arena.makeCell();
 
-    // call() refuses a cell-number opcode as an entry, so the routine opens on
-    // a Nop as the other std modules' dispatch entries do.
+    // serviceHostOp() refuses a cell-number opcode as an entry, so the routine
+    // opens on a Nop as the other std modules' dispatch entries do.
     CellRef enter = vm_.mintOpcode(OpcodeKind::Nop, "#SHAPE_HOLDS_ENTER");
     CellRef toRef = vm_.mintOpcode(OpcodeKind::CellOfInt, "#SHAPE_CELL_OF_INT");
     core_.bindInput(toRef, cand);

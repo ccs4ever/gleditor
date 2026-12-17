@@ -2,7 +2,7 @@
  * @file agent_tui.cpp
  * @brief Terminal User Interface dashboard implementation for vagent agents.
  */
-#include "common/xanadu/vagent/tui/agent_tui.hpp"
+#include "common/ui/tui/vagent/agent_tui.hpp"
 
 #include <algorithm>
 #include <charconv>

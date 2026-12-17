@@ -66,7 +66,7 @@ struct WorkerContext {
     // member, so the lambda stays valid for the context's lifetime.
     vm.setHostOpHandler(
         [this](CellRef opcode, const std::vector<CellValue> &inputs) {
-          return stdlib.call(opcode, inputs);
+          return stdlib.serviceHostOp(opcode, inputs);
         });
   }
 

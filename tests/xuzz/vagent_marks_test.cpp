@@ -35,6 +35,7 @@
 #include "common/xanadu/zigzag/arena_manifold.hpp"
 #include "common/xanadu/zigzag/dim_vector.hpp"
 #include "common/xanadu/zigzag/manifold.hpp"
+#include "common/xanadu/zigzag/vlog.hpp"
 
 namespace {
 
@@ -375,31 +376,39 @@ TEST_F(VagentMarksMeshTest, PublishImportMergeCarryTheMarkedReferent) {
 // cell index; the op gates the mint on isEphemeral and clears a stale
 // mark when the payload stops naming one.
 
-/// The term fixture FieldSet resolves: `subject -step→ member` with the
-/// member +d.name-labelled @p field. Each runSet mints a fresh op bound
-/// to the same term — #SET's operands are value cells (the subject
-/// renders int64(subject), the name the field text, the value the
-/// payload, the last input the raw marks bitmask).
+/// A one-field Vlog record `S(field: _)`, the term shape FieldSet resolves
+/// (a member chained straight on +d.step is no field of anything since
+/// V1c). @p member is set to the cell the field's position stands for,
+/// the one FieldSet writes.
+CellRef fieldTerm(VortexCore &core, const std::string_view field,
+                  CellRef &member) {
+  auto vlog       = core.vlog();
+  const auto term = vlog.makeRecord(
+      "S", {{core.arena().makeScalarCell(std::int64_t{0}), field}});
+  EXPECT_TRUE(term.has_value());
+  const auto position = vlog.fieldOf(*term, field);
+  EXPECT_TRUE(position.has_value());
+  member = vlog.deref(*position);
+  return *term;
+}
+
+/// The term fixture FieldSet resolves. Each runSet mints a fresh op bound
+/// to the same term — #SET's operands are value cells (a reference to the
+/// subject, the name the field text, the value the payload, the last input
+/// the raw marks bitmask).
 struct FieldSetFixture {
   StdHarness h;
   CellRef subject{noCell}, member{noCell}, wrote{noCell}, nameIn{noCell};
 
   void build(std::string_view field) {
-    subject          = h.arena.makeCell("subject");
-    member           = h.arena.makeCell();
-    nameIn           = h.arena.makeCell(field);
-    const auto label = h.arena.makeCell(field);
-    zigzag::expectWritten(
-        h.arena.link(subject, h.core.dims().step, Posward, member));
-    zigzag::expectWritten(
-        h.arena.link(member, h.core.dims().name, Posward, label));
-    wrote = h.arena.makeCell();
+    subject = fieldTerm(h.core, field, member);
+    nameIn  = h.arena.makeCell(field);
+    wrote   = h.arena.makeCell();
   }
 
   bool runSet(CellRef valueIn, std::int64_t marks) {
     const auto set = h.vm.mintOpcode(OpcodeKind::FieldSet, "#SET");
-    h.core.bindInput(
-        set, h.arena.makeScalarCell(static_cast<std::int64_t>(subject)));
+    h.core.bindInput(set, h.arena.makeReference(subject).value());
     h.core.bindInput(set, nameIn);
     h.core.bindInput(set, valueIn);
     h.core.bindInput(set, h.arena.makeScalarCell(marks));
@@ -456,14 +465,11 @@ TEST(VagentMarksTest, FieldSetMarkedPayloadPromotesAndRestates) {
   VortexVM vm{core};
 
   const auto referent = arena.makeCell("referent");
-  const auto subject  = arena.makeCell("subject");
-  const auto member   = arena.makeCell();
-  const auto label    = arena.makeCell("f");
-  zigzag::expectWritten(arena.link(subject, core.dims().step, Posward, member));
-  zigzag::expectWritten(arena.link(member, core.dims().name, Posward, label));
+  CellRef member{noCell};
+  const auto subject = fieldTerm(core, "f", member);
 
   const auto set = vm.mintOpcode(OpcodeKind::FieldSet, "#SET");
-  core.bindInput(set, arena.makeScalarCell(static_cast<std::int64_t>(subject)));
+  core.bindInput(set, arena.makeReference(subject).value());
   core.bindInput(set, arena.makeCell("f"));
   core.bindInput(set,
                  arena.makeScalarCell(static_cast<std::int64_t>(referent)));
@@ -571,7 +577,7 @@ TEST(VagentMarksTest, MapSetMarkedPayloadPromotesAndRestates) {
 // -- the P16 flag window
 // -------------------------------------------------------
 
-TEST(VagentMarksTest, P16WindowRekindsAndRestoresRecordlessMarkedSlots) {
+TEST(VagentMarksTest, P16WindowLeavesRecordlessMarkedSlotsAlone) {
   ArenaManifold arena;
   VortexCore core{arena};
   const auto agent   = arena.makeCell("agent");
@@ -619,9 +625,13 @@ TEST(VagentMarksTest, P16WindowRekindsAndRestoresRecordlessMarkedSlots) {
         return {};
       });
   ASSERT_TRUE(ceremony->onFlagged());
-  EXPECT_EQ(arena.valueKindOf(slot), ValueKind::OpHandle)
-      << "the recordless marked slot re-kinded with the window";
-  EXPECT_EQ(arena.handleTarget(slot).value_or(noCell), referent);
+  // The window re-kinds nothing: promote reaches the marked slot's
+  // referent through its relocation mark, so the payload keeps its
+  // Int64 spelling and every op may still read it.
+  EXPECT_EQ(arena.valueKindOf(slot), ValueKind::Int64)
+      << "the recordless marked slot keeps its kind through the window";
+  EXPECT_EQ(arena.asInt64(slot).value_or(-1),
+            static_cast<std::int64_t>(referent));
   EXPECT_EQ(arena.valueKindOf(binding), ValueKind::OpHandle);
 
   ASSERT_TRUE(ceremony->onFlaggedTurnEnd().has_value());
@@ -629,10 +639,11 @@ TEST(VagentMarksTest, P16WindowRekindsAndRestoresRecordlessMarkedSlots) {
   EXPECT_EQ(arena.valueKindOf(slot), ValueKind::Int64);
   EXPECT_EQ(arena.asInt64(slot).value_or(-1),
             static_cast<std::int64_t>(referent))
-      << "restore re-spells the original arena position";
+      << "the original arena position is still the payload";
   EXPECT_EQ(arena.valueKindOf(binding), ValueKind::OpHandle)
-      << "a native OpHandle binding was never Int64 — the restore set "
-         "must not reach it";
+      << "a native OpHandle binding was never Int64";
+  EXPECT_EQ(relocationTarget(arena, slot).value_or(noCell), referent)
+      << "the mark is what carries the slot across a publish";
 }
 
 } // namespace

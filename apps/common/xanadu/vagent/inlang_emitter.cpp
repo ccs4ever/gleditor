@@ -127,7 +127,7 @@ struct ScopedHostOp {
     vm = &v;
     vm->setHostOpHandler(
         [this](CellRef op, const std::vector<CellValue> &inputs) {
-          return stdlib->call(op, inputs);
+          return stdlib->serviceHostOp(op, inputs);
         });
   }
 

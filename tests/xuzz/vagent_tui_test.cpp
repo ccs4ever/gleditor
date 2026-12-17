@@ -10,6 +10,8 @@
 #include <string>
 #include <vector>
 
+#include "common/ui/tui/vagent/agent_tui.hpp"
+#include "common/ui/tui/vagent/ncurses_actor.hpp"
 #include "common/xanadu/store.hpp"
 #include "common/xanadu/system_docs.hpp"
 #include "common/xanadu/vagent/runtime/agent_executor.hpp"
@@ -17,8 +19,6 @@
 #include "common/xanadu/vagent/runtime/parser.hpp"
 #include "common/xanadu/vagent/runtime/program.hpp"
 #include "common/xanadu/vagent/runtime/runtime_abi.hpp"
-#include "common/xanadu/vagent/tui/agent_tui.hpp"
-#include "common/xanadu/vagent/tui/ncurses_actor.hpp"
 #include "common/xanadu/vortex/mesh_actor.hpp"
 #include "common/xanadu/vprolog/compiler.hpp"
 #include "common/xanadu/vprolog/parser.hpp"

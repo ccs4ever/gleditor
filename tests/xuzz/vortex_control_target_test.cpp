@@ -302,7 +302,7 @@ TEST(VortexControlTargetTest, ALiveChoicePointRefusesExportBeforeWriting) {
   EXPECT_EQ(store.latest(), before);
 }
 
-TEST(VortexControlTargetTest, TheTableNamesTheNineTargetsAndNothingElse) {
+TEST(VortexControlTargetTest, TheTableNamesTheSeventeenTargetsAndNothingElse) {
   using namespace zigzag::vortex;
   std::vector<OpcodeKind> withTarget;
   for (std::size_t ordinal = 0; ordinal < opcodeCount; ++ordinal) {
@@ -318,7 +318,13 @@ TEST(VortexControlTargetTest, TheTableNamesTheNineTargetsAndNothingElse) {
                   OpcodeKind::Jump, OpcodeKind::Branch, OpcodeKind::Call,
                   OpcodeKind::Choice, OpcodeKind::BranchFalseCell,
                   OpcodeKind::ScopedChoice, OpcodeKind::JumpIndirect,
-                  OpcodeKind::RunCall, OpcodeKind::RunResume));
+                  OpcodeKind::RunCall, OpcodeKind::RunResume,
+                  // The string scanner's moves jump to their failure
+                  // target when the subject doesn't match.
+                  OpcodeKind::ScanTab, OpcodeKind::ScanMove,
+                  OpcodeKind::ScanMatch, OpcodeKind::ScanMany,
+                  OpcodeKind::ScanUpto, OpcodeKind::ScanAny,
+                  OpcodeKind::ScanFind, OpcodeKind::ScanSubject));
   EXPECT_EQ(controlTargetOf(OpcodeKind::Branch)->operand, 1);
   EXPECT_FALSE(transferTargetOperand(OpcodeKind::Choice));
   EXPECT_FALSE(transferTargetOperand(OpcodeKind::ScopedChoice));

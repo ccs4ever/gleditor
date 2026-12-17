@@ -485,7 +485,7 @@ TEST(VortexCoreTest, DualWingCallingConventionAndSnapshotBeforeWrite) {
   EXPECT_EQ(h.core.render(outCell), CellValue(static_cast<std::int64_t>(20)));
 }
 
-TEST(VortexCoreTest, WingSlotsUseUniqueMarkedOpHandlesAndPromoteByTwin) {
+TEST(VortexCoreTest, WingSlotsAreUniqueReferenceCellsAndPromoteByTwin) {
   TestHarness h;
   const auto firstInput   = h.arena.makeCell("first input");
   const auto secondInput  = h.arena.makeCell("second input");
@@ -503,37 +503,35 @@ TEST(VortexCoreTest, WingSlotsUseUniqueMarkedOpHandlesAndPromoteByTwin) {
   EXPECT_EQ(h.core.outputsOf(opcode),
             (std::vector<CellRef>{firstOutput, secondOutput}));
 
-  const auto relocation = h.core.findDimension(xanadu::cellRelocationDimension);
-  ASSERT_TRUE(relocation);
-  EXPECT_FALSE(h.arena.dimensionNamed(xanadu::cellRelocationDimension));
-
+  // Each operand slot is a reference cell of its own: a handle naming its
+  // operand, which promotion carries by what it names.
   const auto inputSlots  = h.core.rawWingSlotsOf(opcode);
   const auto outputSlots = h.core.rawWingSlotsOf(opcode, true);
   ASSERT_EQ(inputSlots.size(), 2u);
   ASSERT_EQ(outputSlots.size(), 2u);
-  std::vector<CellRef> markers;
-  const auto checkWing = [&](const std::vector<CellRef> &slots,
+  std::vector<CellRef> slots;
+  const auto checkWing = [&](const std::vector<CellRef> &wing,
                              const std::vector<CellRef> &targets) {
-    for (std::size_t i = 0; i < slots.size(); ++i) {
-      EXPECT_EQ(h.arena.valueKindOf(slots[i]), xanadu::ValueKind::OpHandle);
-      EXPECT_EQ(h.arena.handleTarget(slots[i]), targets[i]);
-      const auto marker = h.arena.linked(slots[i], *relocation, DimVector::POS);
-      ASSERT_TRUE(marker);
-      EXPECT_EQ(h.arena.textOf(*marker), xanadu::cellRelocationMarker);
-      markers.push_back(*marker);
+    for (std::size_t i = 0; i < wing.size(); ++i) {
+      EXPECT_EQ(h.arena.valueKindOf(wing[i]), xanadu::ValueKind::OpHandle);
+      EXPECT_EQ(h.arena.handleTarget(wing[i]), targets[i]);
+      slots.push_back(wing[i]);
     }
   };
   checkWing(inputSlots, {firstInput, secondInput});
   checkWing(outputSlots, {firstOutput, secondOutput});
-  EXPECT_EQ(std::ranges::count_if(markers,
-                                  [&](const CellRef marker) {
-                                    return std::ranges::count(markers,
-                                                              marker) == 1;
+  EXPECT_EQ(std::ranges::count_if(slots,
+                                  [&](const CellRef slot) {
+                                    return std::ranges::count(slots, slot) == 1;
                                   }),
             4);
 
+  // The slots are vouched for, as a program's relocation map vouches for its
+  // reference holders, and each comes back naming its target's twin.
   xanadu::Store store;
-  const auto promoted = zigzag::promote(store, store.latest(), h.arena, opcode);
+  const auto promoted =
+      zigzag::promote(store, store.latest(), h.arena, opcode,
+                      zigzag::PromotionBudget{.relocatedHandles = slots});
   ASSERT_TRUE(promoted);
   const auto twinOf = [&](const CellRef ref) -> std::optional<CellRef> {
     const auto found = std::ranges::find(promoted->arena, ref);
@@ -557,13 +555,16 @@ TEST(VortexCoreTest, WingSlotsUseUniqueMarkedOpHandlesAndPromoteByTwin) {
   }
 }
 
-TEST(VortexCoreTest, LegacyInt64WingsDecodeAndUnmarkedIntegersStayUnharvested) {
+TEST(VortexCoreTest,
+     Int64WingsAreNotReferencesAndUnmarkedIntegersStayUnharvested) {
   TestHarness h;
-  const auto target = h.arena.makeCell("legacy target");
-  const auto opcode = h.vm.mintOpcode(OpcodeKind::Nop, "#LEGACY_WING");
-  const auto legacy = h.arena.makeScalarCell(static_cast<std::int64_t>(target));
-  ASSERT_TRUE(h.arena.link(opcode, h.core.dims().grab, DimVector::POS, legacy));
-  EXPECT_EQ(h.core.inputsOf(opcode), (std::vector<CellRef>{target}));
+  const auto target = h.arena.makeCell("a target");
+  const auto opcode = h.vm.mintOpcode(OpcodeKind::Nop, "#NUMBER_WING");
+  // A number in a wing names nothing: an operand slot is a reference cell, and
+  // no path reads a cell number out of an integer.
+  const auto number = h.arena.makeScalarCell(static_cast<std::int64_t>(target));
+  ASSERT_TRUE(h.arena.link(opcode, h.core.dims().grab, DimVector::POS, number));
+  EXPECT_THROW(std::ignore = h.core.inputsOf(opcode), std::runtime_error);
 
   const auto unmarked =
       h.arena.makeScalarCell(static_cast<std::int64_t>(target));

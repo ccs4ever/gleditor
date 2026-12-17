@@ -39,8 +39,8 @@ std::int64_t toInt64(const CellValue &v) {
 
 } // namespace
 
-std::vector<CellValue> VortexStdLib::call(CellRef fnOp,
-                                          const std::vector<CellValue> &args) {
+std::vector<CellValue>
+VortexStdLib::serviceHostOp(CellRef fnOp, const std::vector<CellValue> &args) {
   if (fnOp == noCell || !core_.arena().contains(fnOp)) return {};
   // A host-op re-entry for a routine entry currently mid-run is the entry
   // Nop's own step, not a nested call.

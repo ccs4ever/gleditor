@@ -345,8 +345,8 @@ private:
   }
 
   // Track 4C/4E's module-call table: a `std:<module>.<export>` callee
-  // lowers to the `#`-dispatch Nop VortexStdLib::call services. `label`
-  // is the op text; `result` the semantic Type the callsite reports;
+  // lowers to the `#`-dispatch Nop VortexStdLib::serviceHostOp services.
+  // `label` is the op text; `result` the semantic Type the callsite reports;
   // `arity` the fixed argument count (-1 = variadic, refused for now).
   struct ModuleCall {
     std::string_view label;
@@ -2367,7 +2367,7 @@ private:
     return op;
   }
   // mint() with a caller-chosen content label — the `#`-dispatch name a
-  // host-call Nop carries so VortexStdLib::call keys on it.
+  // host-call Nop carries so VortexStdLib::serviceHostOp keys on it.
   CellRef mintNamed(OpcodeKind kind, std::string_view label) {
     const auto op = own(vm_.mintOpcode(kind, label));
     ops_.insert(op);
@@ -2639,21 +2639,22 @@ private:
   }
   // Track 4C/4E's module host-call form. `std:map`/`std:zigzag`/
   // `std:hypertime` ops are `#`-named Nop cells dispatched host-side by
-  // VortexStdLib::call — inert inside vm.run. The lowering emits a
+  // VortexStdLib::serviceHostOp — inert inside vm.run. The lowering emits a
   // per-callsite Nop whose text is the dispatch label, whose +d.grab
   // input wing carries the argument cells in order, whose +d.grab NEG
   // output wing names the result cell, and whose +d.spin continues the
-  // statement — the inputsOf/outputsOf convention VortexStdLib::call's
+  // statement — the inputsOf/outputsOf convention VortexStdLib::serviceHostOp's
   // binding path already reads. A host driver intercepts the `#` op,
-  // renders each input to a CellValue, invokes call(op, args), and
+  // renders each input to a CellValue, invokes serviceHostOp(op, args), and
   // writes the result into the bound output cell; until that runtime
   // interception lands the op is a named no-op marker, never a raw
   // opcode the VM would mis-execute.
   CellRef hostCall(std::string_view label, const std::vector<CellRef> &args,
                    CellRef output, CellRef continuation) {
-    // The op cell's content is the `#`-dispatch label VortexStdLib::call
-    // keys on; its int64 kind slot stays Nop so the VM treats it as a
-    // marker until the runtime's host-op interception services it.
+    // The op cell's content is the `#`-dispatch label
+    // VortexStdLib::serviceHostOp keys on; its int64 kind slot stays Nop so the
+    // VM treats it as a marker until the runtime's host-op interception
+    // services it.
     const auto op = mintNamed(OpcodeKind::Nop, label);
     for (const CellRef arg : args) bindIn(op, arg);
     bindOut(op, output);

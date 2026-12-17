@@ -2,7 +2,7 @@
  * @file ncurses_actor.cpp
  * @brief Native actor implementation delegating to TerminalDevice.
  */
-#include "common/xanadu/vagent/tui/ncurses_actor.hpp"
+#include "common/ui/tui/vagent/ncurses_actor.hpp"
 
 namespace xanadu::vagent::tui {
 

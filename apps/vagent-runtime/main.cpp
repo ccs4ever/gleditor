@@ -35,6 +35,8 @@
 #include <variant>
 #include <vector>
 
+#include "common/ui/tui/vagent/agent_tui.hpp"
+#include "common/ui/tui/vagent/ncurses_actor.hpp"
 #include "common/xanadu/merkle_ledger.hpp"
 #include "common/xanadu/vagent/ast_bridge.hpp"
 #include "common/xanadu/vagent/checker.hpp"
@@ -46,8 +48,6 @@
 #include "common/xanadu/vagent/runtime/program.hpp"
 #include "common/xanadu/vagent/runtime/upgrade_schema.hpp"
 #include "common/xanadu/vagent/token.hpp"
-#include "common/xanadu/vagent/tui/agent_tui.hpp"
-#include "common/xanadu/vagent/tui/ncurses_actor.hpp"
 
 namespace {
 

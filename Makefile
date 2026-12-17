@@ -836,7 +836,8 @@ COMMON_XANADU_OBJS := $(call obj,$(COMMON_XANADU_SRCS))
 COMMON_UI_OBJS     := $(call obj,$(COMMON_UI_SRCS))
 COMMON_UI_TUI_SRCS := $(shell find apps/common/ui/tui -name '*.cpp' 2>/dev/null)
 COMMON_UI_TUI_OBJS := $(call obj,$(COMMON_UI_TUI_SRCS))
-# vagent/tui draws through common/ui/tui, so every core link carries it.
+# The vagent TUI (common/ui/tui/vagent) draws through common/ui/tui, so every
+# core link carries it.
 XUDU_CORE_OBJS  := $(COMMON_XANADU_OBJS) $(COMMON_UI_TUI_OBJS)
 # The rest of common/ui, for links that already carry XUDU_CORE_OBJS: naming
 # the terminal objects twice on one link line defines every symbol in them

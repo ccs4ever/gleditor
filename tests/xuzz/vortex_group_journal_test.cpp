@@ -377,19 +377,26 @@ std::string runRestoreSequence(const std::uint64_t seed,
   std::vector<CellRef> restores;
   for (std::size_t index = 0; index < restoreChoices; ++index) {
     RuntimeBindingSnapshot snapshot;
-    for (std::size_t slot = rng.below(4); slot > 0; --slot)
-      snapshot.cellReferences.emplace(
-          pick(), rng.below(3) == 0 ? std::nullopt : std::optional{pick()});
+    // Each draw is its own statement: the order a call's arguments are
+    // evaluated in is unspecified, and the transcript must not depend on it.
+    for (std::size_t slot = rng.below(4); slot > 0; --slot) {
+      const auto key = pick();
+      const auto target =
+          rng.below(3) == 0 ? std::nullopt : std::optional{pick()};
+      snapshot.cellReferences.emplace(key, target);
+    }
     for (std::size_t slot = rng.below(3); slot > 0; --slot) {
       std::vector<CellRef> members;
       for (std::size_t member = rng.below(4); member > 0; --member)
         members.push_back(pick());
       snapshot.streams.emplace(pick(), std::move(members));
     }
-    if (rng.below(2) == 0)
-      snapshot.iterators.emplace(
-          pick(), rng.below(2) == 0 ? ClosedIteratorState::Exhausted
-                                    : ClosedIteratorState::Unavailable);
+    if (rng.below(2) == 0) {
+      const auto key   = pick();
+      const auto state = rng.below(2) == 0 ? ClosedIteratorState::Exhausted
+                                           : ClosedIteratorState::Unavailable;
+      snapshot.iterators.emplace(key, state);
+    }
     const auto descriptor = s.vm.makeBindingsDescriptor(snapshot);
     if (!descriptor) continue;
     const auto made = s.op(OpcodeKind::RestoreBindings);

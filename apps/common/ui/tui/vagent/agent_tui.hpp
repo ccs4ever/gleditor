@@ -16,11 +16,11 @@
 #include <string_view>
 #include <vector>
 
+#include "common/ui/tui/vagent/ncurses_actor.hpp"
 #include "common/ui/tui/viewport.hpp"
 #include "common/xanadu/identity/identity_layout.hpp"
 #include "common/xanadu/vagent/runtime/agent_executor.hpp"
 #include "common/xanadu/vagent/runtime/wire.hpp"
-#include "common/xanadu/vagent/tui/ncurses_actor.hpp"
 #include "common/xanadu/vortex/mesh_actor.hpp"
 
 namespace xanadu {

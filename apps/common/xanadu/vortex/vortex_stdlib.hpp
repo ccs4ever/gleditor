@@ -280,7 +280,8 @@ public:
   /// (maps, ranks, ranges, hypertime, zigzag cell access, env, io), a native
   /// routine, or a wing routine, over @p args: its results, empty when it
   /// produced none. The VM's host-op handler is the caller (host_ops.cpp).
-  std::vector<CellValue> call(CellRef fnOp, const std::vector<CellValue> &args);
+  std::vector<CellValue> serviceHostOp(CellRef fnOp,
+                                       const std::vector<CellValue> &args);
 
   // -- Module 1: std:memoize --------------------------------------------------
   /// Opt @p op into memoization under @p cacheKey and answer its memo pin.
@@ -966,8 +967,8 @@ private:
   std::unordered_set<CellRef> installerModules_;
   bool ranInPlace_{false};
 
-  // Routine entries that are `#`-labelled Nops re-enter call() through the
-  // VM host-op bridge when their spawnCursor'd run steps the entry opcode.
+  // Routine entries that are `#`-labelled Nops re-enter serviceHostOp() through
+  // the VM host-op bridge when their spawnCursor'd run steps the entry opcode.
   // The stack names the entries currently mid-run so that re-entry returns
   // inert instead of recursing; the entry's own step is a marker, the bound
   // wings carry the call.

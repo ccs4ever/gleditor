@@ -23,6 +23,7 @@
 
 #include "common/xanadu/foreign_op_handle.hpp"
 #include "common/xanadu/multi_store.hpp"
+#include "common/xanadu/relocation_marks.hpp"
 #include "common/xanadu/vortex/numeric_coercion.hpp"
 #include "common/xanadu/vortex/shape_holds.hpp"
 #include "common/xanadu/zigzag/arena_savepoint.hpp"
@@ -548,6 +549,35 @@ std::optional<CellRef> VortexVM::fieldMemberOf(const CellRef term,
   if (const auto position = vlog.fieldOf(term, field))
     return vlog.deref(*position);
   return std::nullopt;
+}
+
+void VortexVM::syncFieldPayloadMark(const CellRef member,
+                                    const std::vector<CellValue> &inputs) {
+  // P39 deep-marks: FieldSet's optional fourth input licenses a relocation
+  // mark on the written payload — bit0 = the value may be a cell index. The
+  // write lands on the member's clone master, so the mark and its
+  // stale-clear check both address the master. A licensed payload that
+  // decodes to an ephemeral cell gets the mark; anything else drops a stale
+  // one, or the harvest would read the plain integer as a position at the
+  // next fold — the same discipline std:map:set applies per slot.
+  auto &arena = core_.arena();
+  const auto marks =
+      inputs.size() >= 4 ? requireInteger(inputs[3]) : std::int64_t{0};
+  const bool licensed = (marks & xanadu::fieldSetMarkValue) != 0;
+  const CellRef slot =
+      arena.cloneMaster(member, core_.dims().clone).value_or(member);
+  const auto target = xanadu::relocationTarget(arena, slot);
+  if (licensed && target && zigzag::isEphemeral(*target)) {
+    const auto reloc =
+        core_.findOrMintDimension(xanadu::cellRelocationDimension);
+    // markCellRelocation is not idempotent: the linked() guard decides.
+    if (!arena.linked(slot, reloc, zigzag::DimVector::POS))
+      xanadu::markCellRelocation(arena, core_, slot);
+  } else if (const auto reloc = xanadu::findDimensionByName(
+                 arena, xanadu::cellRelocationDimension, &core_)) {
+    if (arena.linked(slot, *reloc, zigzag::DimVector::POS))
+      zigzag::expectWritten(arena.unlink(slot, *reloc, zigzag::DimVector::POS));
+  }
 }
 
 std::optional<CellRef> VortexVM::resultCell(const CellRef slot) const {
@@ -3909,6 +3939,7 @@ ExecutionResult VortexVM::runOpcodeBody(OpcodeKind kind, CellRef opcode,
               core_.writeValue(*member, 0, std::nullopt, inputs[2], &fault);
           if (fault == WriteFault::OpcodeKind) return kindImmutabilityFault();
           wrote = res.has_value();
+          if (wrote) syncFieldPayloadMark(*member, inputs);
         }
       }
       outputs.push_back(wrote);
@@ -3983,21 +4014,16 @@ ExecutionResult VortexVM::runOpcodeBody(OpcodeKind kind, CellRef opcode,
         break;
       }
 
-      // The signature: the descriptor's +d.grab chain via +d.step, each
-      // member +d.name-labelled. §5.8's member convention: a `$owner`
-      // param is not an argument — the callee's #RESOLVE prologue finds
-      // the caller's own $owner binding on the shared vars rank. Arity
-      // and positional binding count the caller-supplied params only.
+      // The caller-bindable signature: the descriptor's +d.grab chain via
+      // +d.step, each member +d.name-labelled. Every parameter on it is the
+      // caller's to bind; a front end that binds one itself (VAgent's
+      // `$owner`) keeps it off this chain, so the VM reads no names here.
       std::vector<CellRef> boundParams;
       for (auto cell =
                core_.arena().linked(*descriptor, dims.grab, zigzag::Posward);
            cell && core_.arena().contains(*cell);
-           cell = core_.arena().linked(*cell, dims.step, zigzag::Posward)) {
-        const auto label =
-            core_.arena().linked(*cell, dims.name, zigzag::Posward);
-        if (label && core_.arena().textOf(*label) == "$owner") continue;
+           cell = core_.arena().linked(*cell, dims.step, zigzag::Posward))
         boundParams.push_back(*cell);
-      }
 
       // The caller-staged values ride the same convention: argsRank's
       // +d.grab chain via +d.step, each member the evaluated cell
@@ -4038,41 +4064,20 @@ ExecutionResult VortexVM::runOpcodeBody(OpcodeKind kind, CellRef opcode,
         zigzag::expectWritten(
             core_.arena().link(frame, dims.stack, zigzag::Posward, *oldStack));
       }
-      // P18: Record caller vars head on the frame cell along +d.vars so
-      // Return and RunResume can restore the caller's variable scope.
-      const auto callerVars =
-          core_.arena().linked(*cursor, dims.vars, zigzag::Posward);
-
-      // §5.8's member convention, continued: `$owner` is not an argument
-      // either — it is the caller's *own* owner binding, captured here
-      // before the frame severs this rank and re-bound below so a `run`
-      // or member callee that captures owner-relative fields resolves the
-      // same instance the caller sees. runFragment binds params name-keyed
-      // on this rank, so a member/clause caller already carries `$owner`;
-      // a caller without one forwards nothing and the callee's #RESOLVE
-      // falls back exactly as before.
-      // VAgent keeps `$owner` off the caller-bindable +d.grab chain (its
-      // full signature rides frontend-owned records the VM does not read),
-      // so a callee's want of it cannot be seen here: forward the caller's
-      // binding whenever it has one. A callee that never resolves `$owner`
-      // ignores the extra runtime-named var.
-      std::optional<CellValue> ownerArg;
-      {
-        const auto &arena     = core_.arena();
-        const auto namedOwner = [&](const CellRef var) {
-          return arena.textOf(var) == "$owner" &&
-                 zigzag::step(arena, var, dims.values).has_value();
-        };
-        if (const auto value =
-                zigzag::firstOf(zigzag::rankAfter(arena, *cursor, dims.vars) |
-                                std::views::filter(namedOwner))
-                    .and_then(zigzag::hop(arena, dims.values)))
-          ownerArg = core_.render(*value);
-      }
-
-      if (callerVars) {
+      // P18: the frame keeps a reference to the caller's +d.vars head so
+      // the callee's Return restores it — Call's shape. A reference, not
+      // the head itself: linking the head to the frame would move it off
+      // the cursor and hide the caller's bindings (a member caller's
+      // `$owner` among them) from the callee's #RESOLVE prologue.
+      if (const auto callerVars =
+              core_.arena().linked(*cursor, dims.vars, zigzag::Posward)) {
+        const auto saved = core_.makeReference(*callerVars);
+        if (!saved) {
+          failJump();
+          break;
+        }
         zigzag::expectWritten(
-            core_.arena().link(frame, dims.vars, zigzag::Posward, *callerVars));
+            core_.arena().link(frame, dims.vars, zigzag::Posward, *saved));
       }
 
       // Bind each value by its parameter's +d.name label — #BIND's
@@ -4115,10 +4120,6 @@ ExecutionResult VortexVM::runOpcodeBody(OpcodeKind kind, CellRef opcode,
                 std::string{core_.arena().textOf(static_cast<CellRef>(*n))}};
         if (!pushVar(name, value)) return kindImmutabilityFault();
       }
-      // …and the caller's forwarded `$owner`, innermost like the params —
-      // only when the callee declares it and the caller carried one.
-      if (ownerArg && !pushVar("$owner", *ownerArg))
-        return kindImmutabilityFault();
 
       setCursorOpcode(*cursor, *resolved);
       jumped = true;
@@ -5401,7 +5402,7 @@ ExecutionResult VortexVM::runOpcodeBody(OpcodeKind kind, CellRef opcode,
     // is a function descriptor the driver services through the
     // registered handler — the rendered inputs arrive on `inputs` and
     // the produced values land on `outputs`, the same contract
-    // `VortexStdLib::call(CellRef, args)` honours for module ops. An
+    // `VortexStdLib::serviceHostOp(CellRef, args)` honours for module ops. An
     // unlabelled Nop (or one with no handler) stays inert.
     if (hostOp_) {
       const auto label = core_.arena().textOf(opcode);

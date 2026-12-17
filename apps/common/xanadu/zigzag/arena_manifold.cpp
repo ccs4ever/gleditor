@@ -2758,9 +2758,16 @@ std::string toString(const MarkRefusal &refusal) {
       outstanding);
 }
 
+bool ArenaManifold::staleAgainstHydrationFloor(const Mark &m) const noexcept {
+  // The sole hydration floor is consumed only by the mark the prefix was
+  // exported under: releasing that mark rolls the hydrated arena back, while
+  // any other (stale) mark would otherwise reach the floor and undo it.
+  return hasHydrationFloor_ && outstandingMarks_ == 1 &&
+         (floors_.empty() || floors_.back().serial != m.serial);
+}
+
 MarkResult ArenaManifold::discard(const Mark &m) noexcept {
-  assert(!hasHydrationFloor_ || outstandingMarks_ > 1);
-  if (hasHydrationFloor_ && outstandingMarks_ == 1) {
+  if (staleAgainstHydrationFloor(m)) {
     return std::unexpected{
         MarkRefusal{.reason      = MarkRefusal::Reason::NotOutstanding,
                     .requested   = m.serial,
@@ -2784,8 +2791,7 @@ MarkResult ArenaManifold::discard(const Mark &m) noexcept {
 }
 
 MarkResult ArenaManifold::release(const Mark &m) noexcept {
-  assert(!hasHydrationFloor_ || outstandingMarks_ > 1);
-  if (hasHydrationFloor_ && outstandingMarks_ == 1) {
+  if (staleAgainstHydrationFloor(m)) {
     return std::unexpected{
         MarkRefusal{.reason      = MarkRefusal::Reason::NotOutstanding,
                     .requested   = m.serial,
@@ -3816,9 +3822,16 @@ promote(xanadu::Store &store, const xanadu::MicroversionId &parent,
     const auto scalarText = isScalarKind(kind)
                                 ? scalarTextOf(from, arena, spans, store)
                                 : ScalarText::Keep;
+    // Text that reads as some other scalar is not a role but a spelling the
+    // bits have moved off (R6): it renders. Only text that reads as no scalar
+    // at all, or as these very bits, is kept beside the value.
+    const bool keepsLabel =
+        labelledScalar && (ScalarText::Render != scalarText ||
+                           xanadu::inferTextValue(from.textOf(arena)).kind ==
+                               xanadu::ValueKind::None);
 
     xanadu::MicroversionId minted = out.version;
-    if (labelledScalar) {
+    if (keepsLabel) {
       if (spans.front().scroll == xanadu::scratchScroll)
         minted = store.makeCell(out.version, from.scratchTextOf(spans.front()));
       else
@@ -3868,7 +3881,7 @@ promote(xanadu::Store &store, const xanadu::MicroversionId &parent,
     const CellRef realCell = store.cellRefOf(minted).value();
     real.emplace(arena, realCell);
     out.cells.push_back(realCell);
-    if (ScalarText::KeepAndRestate == scalarText) {
+    if (!keepsLabel && ScalarText::KeepAndRestate == scalarText) {
       const auto held = *heldValue(from, arena);
       out.version     = store.setValue(out.version, realCell, spans.front(),
                                        held.kind, held.bits);

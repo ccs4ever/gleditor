@@ -38,6 +38,7 @@
 #include "common/xanadu/vortex/vortex_core.hpp"
 #include "common/xanadu/zigzag/arena_manifold.hpp"
 #include "common/xanadu/zigzag/arena_prefix_wire.hpp"
+#include "common/xanadu/zigzag/cell_views.hpp"
 #include "common/xanadu/zigzag/manifold.hpp"
 
 namespace {
@@ -1229,13 +1230,22 @@ TEST(ArenaManifoldTest, defaultPromotionDoesNotTraverseTheDimensionRegistry) {
   const auto promoted =
       zigzag::promote(store, MicroversionId{}, arena, core.home());
   ASSERT_TRUE(promoted);
-  ASSERT_EQ(promoted->cells.size(), 1U);
+  // Home brings its system roles along d.role, which a fold must keep, and
+  // the d.role cell that names their links; the d.dims registry rank, with
+  // every other dimension on it, stays behind.
+  const auto roles = static_cast<std::size_t>(std::ranges::distance(
+      zigzag::rankAfter(arena, core.home(), core.dims().role)));
+  for (const auto cell : promoted->arena)
+    EXPECT_TRUE(cell == core.home() || cell == core.dims().role ||
+                arena.linked(cell, core.dims().role, DimVector::NEG))
+        << arena.textOf(cell);
+  ASSERT_EQ(promoted->cells.size(), 2U + roles);
 
   const auto folded = store.rebuildManifold(promoted->version);
   ASSERT_TRUE(folded.home());
   EXPECT_EQ(*folded.home(), promoted->cells.front());
-  EXPECT_TRUE(folded.dimensions().empty());
   EXPECT_FALSE(folded.dimensionNamed("d.unused", store));
+  EXPECT_FALSE(folded.dimensionNamed("d.grab", store));
 }
 
 TEST(ArenaManifoldTest,
@@ -1938,7 +1948,9 @@ TEST(ArenaManifoldTest, externRefQuoteOccurrencesKeepLocalLinksAndRollback) {
   EXPECT_EQ(arena.linked(occurrence, dim, DimVector::POS), temporaryPos);
   EXPECT_EQ(arena.linked(occurrence, dim, DimVector::NEG), temporaryNeg);
   EXPECT_TRUE(arena.release(mark));
-  EXPECT_EQ(arena.valueKindOf(occurrence), ValueKind::ExternRef);
+  // An occurrence reads its value through its canonical proxy, so its kind
+  // is the quoted cell's whatever it holds locally; the edges are its own.
+  EXPECT_EQ(arena.valueKindOf(occurrence), arena.valueKindOf(proxy));
   EXPECT_EQ(arena.linked(occurrence, dim, DimVector::POS), localPos);
   EXPECT_EQ(arena.linked(occurrence, dim, DimVector::NEG), localNeg);
   EXPECT_FALSE(arena.contains(temporaryPos));
