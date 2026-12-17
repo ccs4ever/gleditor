@@ -151,7 +151,7 @@ ______________________________________________________________________
 | `graft`         | a `std:meta` verb that attaches a fragment head at a typed program point (clause rank, `where`, body, method symbol) and thereby *consumes* it                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                              |
 | installed       | the state of a `Code` after a successful `graft_*`: any of the head's `-d.grab`/`-d.spin`/`-d.values` install-dim backlinks is occupied (attach verbs reserve them — M14); a second `graft_*` of an installed fragment is refused                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           |
 | `learn`         | a `graft` variant that reifies the fragment, installs one copy, registers a *second* fresh `reify` on `d.code` and records a `d.patch` entry — durable across checkpoint/resume, conditional on P16                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         |
-| patch           | a cell on the agent's `d.patch` rank recording one durable graft: the serial ordinal, target descriptor record, a `+d.patch-head` link to a `+d.step` chain of recorded *registered-head* names, a `+d.name` label (the verb-minted `patch:<n>` — `<n>` a durable monotone serial off the *agent cell's* `d.vars` counter, never the rank position), the user `name` alias on the record — no session resolver consults it, `learn_plan`'s replay key and the `d.patch` rediscovery join do                                                                                                                                                                                                                                 |
+| patch           | a cell on the agent's `d.patch` rank recording one durable graft: the serial ordinal, target descriptor record, a `+d.patch-head` link to a `+d.step` chain of recorded *registered-head* references (each record's `+d.ref` names the head's own cell), a `+d.name` label (the verb-minted `patch:<n>` — `<n>` a durable monotone serial off the *agent cell's* `d.vars` counter, never the rank position), the user `name` alias on the record — no session resolver consults it, `learn_plan`'s replay key and the `d.patch` rediscovery join do                                                                                                                                                                         |
 | closed fragment | a fragment with **no program-side references that lack name-resolution**: every outside reference is a state-side cell — reached by a `cap$N` capture link (a captured field/member-var binding, §5.3) or carried as a ref-box slot's `int64` content on a `cells"…"` path — or is name-resolved by a `+d.refs` name-record carrying a qualified name (or, on a `run`-target record, the target head's label) or, for a dim referent, by `+d.name` on the paired ref-capture record — or, for a `dim` tuple field, on the field's own `+d.recipe` member record; a program-side reference carrying none is the refused class on every arm; the flag is set at emission and **re-verified by `learn` at accept time** (§6.6) |
 | session handle  | a `Cell`/`Code` value's ref-box `Int`: valid only while the named cell lives at that dense id — one arena, one incarnation, and unsafe carried between arenas at all (§4.5)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 |
 | graft point     | a typed attachment: a goal/event `d.clause` rank, a clause's `+d.grab` (test/`where`), a clause's `+d.spin` (body), a module `d.vars` symbol slot                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           |
@@ -407,11 +407,11 @@ post-installation symbols (`resume` overlays the folded manifold without `import
 `mesh_actor.cpp:260-271`). Without P16, `learn`/`d.patch`/`d.code` are session-only and the document
 says so wherever they appear. A patch entry on `d.patch` holds the ordinal (the durable serial off
 the *agent cell's* `d.vars` counter, never a rank position), target descriptor, a `+d.patch-head`
-chain of recorded head *names* and a `+d.name` label; `std:agent`'s genesis re-runs each patch's
-verb after resume. *Nelsonian wins — the patch list is an edit decision list, the same shape the
-test fixtures use.* *Price:* O(live fragment cells) promotion ops per checkpoint, the relocation
-pass O(refs) per promoted fragment each way, O(live patches) replay at genesis, and a `std:meta`
-closedness re-verification before `learn` accepts a fragment.
+chain of recorded registered-head *references* (`+d.ref`) and a `+d.name` label; `std:agent`'s
+genesis re-runs each patch's verb after resume. *Nelsonian wins — the patch list is an edit decision
+list, the same shape the test fixtures use.* *Price:* O(live fragment cells) promotion ops per
+checkpoint, the relocation pass O(refs) per promoted fragment each way, O(live patches) replay at
+genesis, and a `std:meta` closedness re-verification before `learn` accepts a fragment.
 
 **M12. Plasticity is structural mutation of behaviour, and its primitives are cells and ranks — no
 neural runtime is added.** A weight is a `Float` scalar on a state-side cell; a synapse is a
@@ -1125,6 +1125,7 @@ sits in the top half — `reflect` names the program-structure subset of it (`pr
 | `plan_named(qualified: Str): Opt<Cell>`                                            | pure          | `Opt<Cell>`                                                          | a clause cell by its qualified `module:Agent.plan` name — matches every clause `+d.name` label verbatim — learned clauses included, by their minted `patch:<n>` spelling, never by the user alias; declared handlers carry no `+d.name` to match (§6.6, spec V15)                                                                                                                                                                                                                                                                                                                                                                                     |
 | `code_named(label: Str): Opt<Code<Cell>>`                                          | pure          | `Opt<Code<Cell>>`                                                    | `d.code` rank lookup by `d.name` label, falling through on a miss to the program-image label walk — so literal heads re-resolve by the same call (§6.7); the space is *head labels only* — qualified names are `symbol_named`/`plan_named`'s space, clause labels `plan_named`'s                                                                                                                                                                                                                                                                                                                                                                      |
 | `label_of(c: Cell): Opt<Str>`                                                      | pure          | `Opt<Str>`                                                           | reads a `+d.name`-bearing cell's label — a head's `+d.name` or a learned clause's `patch:<n>` (the rediscovery read the `clauses_of` idiom ends in) — the cell reaching the `Cell` parameter through `cells"…"` (`cells"$a/+d.code"` over the registered rank, `a := agent_cell()` — `d.code` hangs on the agent cell, not arena `home`, so `##` reads an empty rank; `cells"$clause/+d.spin"` for an installed copy; a clause cell from `clauses_of` directly — all three paths yield `[Cell]`, so the caller indexes/`for`s down to the single `Cell`), since the head-producing reads yield `Code<Cell>` and no `Code`→`Cell` coercion exists (M3) |
+| `patch_heads(patch: Cell): List<Cell>`                                             | pure          | `List<Cell>`                                                         | the registered heads a `d.patch` record installed, in chain order — the `+d.ref` of each `+d.patch-head` chain record, read as cells (card PATCHHEAD)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 |
 | `validate(c: Cell): Bool`                                                          | pure          | `Bool`                                                               | the well-formedness walk of §7.2 — per-op `maxCycles`-bounded, seen-set on `d.validate`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               |
 | `weight_of(cell: Cell): Opt<Float>`                                                | pure          | `Opt<Float>`                                                         | a `d.weight`/`d.vars` scalar read (§8)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                |
 | `value_of(c: Cell): any`                                                           | pure          | `any`                                                                | reads a `Cell`'s content — the `Code<Cell>` companion: `run` yields the produced cell, `value_of` reads its bits (§6.2)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               |
@@ -1790,60 +1791,62 @@ nothing and no resolver on the symbol arm reads one — its `patch:<n>` likewise
 Replay and `unlearn` follow the same split: `learn_where`/`learn_body` re-point the target
 descriptor's resolved clause, `learn_method` re-runs its unlink-first symbol arm, and `unlearn`
 matches every verb by the recorded *target* name, never by the record's own label. The chain is
-`+d.step`-linked record cells, each `+d.values`-pointing at a fresh cell holding one **registered**
-head's `+d.name` label — the pristine `d.code`-resident original the patch names, never the
-installed copy (`learn_plan` records registered test head then registered body head, followed by any
-recorded prior head's name). Heads are recorded **by name, never by link**: a head is referenced by
-up to two patches (installed on one, prior on a later replace), and a second `+d.*` link to the head
-cell would sever the first record by eviction; `unlearn` and genesis replay resolve each name
-through `code_named`/ `plan_named` (§6.7). An `unlearn` re-point never installs the named head in
-place — it installs a `reify` of the named prior head, per the same never-graft-a-registered-head
-rule (§6.3). The target descriptor records the target's resolved name, and the convention has two
-arms: the **qualified** `[<module>:][<Agent>.]<member>` spelling for program-original clause and
-member targets (intentions' qualified names — two-part `module:Name` for goals and events,
-three-part where an `Agent.` member segment applies), and the clause's **verbatim `+d.name`** — the
-`patch:<n>` the learning verb minted — for learned-clause targets: a learned clause's name lives on
-its `+d.name` verbatim, so the record stores it exactly, never a canonicalized
-`<module>:<Agent>.patch:<n>` the `plan_named` match would then miss (§6.7). For graft verbs the
-descriptor also carries the parent the clause attaches under — the `goal`/`event` name replay needs
-to re-run the attach. *Where the name is read off* splits by verb, because the name lives on
-different dims for a clause than for a method/symbol. A **clause** target (`learn_plan`,
-`learn_where`, `learn_body`, `learn_handler`) resolves through `plan_named`: `plan_named` matches
-the clause's verbatim `+d.name` label (§6.7). A **method or symbol** target (`learn_method`)
-resolves through `symbol_named`: the qualified spelling is walked `module_named` on the qualifier,
-`symbol_named` on the module and the dotted remainder against the module's `d.vars` (§6.7's owner
-rule) — the argument's symbol cell stores bare `Agent.member` content while the record carries the
-composed qualified `module:Agent.member`, the same composition `unlearn`'s symbol arm must re-do — a
-method has no `+d.name` label to match, so `plan_named` cannot name it. A `learn_*` whose target has
-no resolvable name (an anonymous grafted clause) is refused, because a patch that cannot be re-found
-at genesis is a patch that lies — and the gap reaches declared handlers too: a kernel-emitted
-handler clause is anonymous under spec V15 (`on Event [guard] { }` mints no `+d.name` — only plan
-clauses are named), so `learn_where`/`learn_body` on a *declared* handler hits the same refusal —
-durable guard/body patching works on named plans and on learned handlers
-(`graft_handler`/`learn_handler` mint named clauses), never on declared ones, which are likewise
-un-*replaceable* and un-*removable* durably: dedupe-by-name cannot match a nameless clause, so
-`learn_handler` on the same event is always additive — it coexists with the declared clause under
-`priority` ordering rather than superseding it — `unlearn` has no recorded name to match, and
-`prune` is session-only; post-resume the image folds the declared clause back while the learned
-shadow replays alongside it. `unlearn(clause_or_symbol)` *matches* by the patch target's resolved
-name: the argument's clause/symbol cell resolves to its name by the reverse read — the clause's
-`+d.name` label cell, the symbol cell's own content — and the latest patch whose recorded target
-name equals it is undone. A **`d.patch` record argument is refused**: its `-d.patch` backlink names
-it a record rather than a clause/symbol, and letting its `patch:<n>` label through the reverse read
-would accidentally match the clause-arm patch that installed the same-named clause — kind-dependence
-refused, not exploited. Both arms deserve a line. The **clause arm** reads the minted `patch:<n>`
-off the label — under the unique mint every learned clause answers a *different* name, so `unlearn`
-picks a specific twin out of a same-alias stack in any order, and the surviving LIFO-by-name is only
-the undo order of stacked patches recording one target (`learn_where` re-points on one clause). The
-**symbol arm** composes the qualified spelling: the argument's symbol cell stores bare
-`Agent.member` content (`exportSymbol` mints `makeCell(name)`, `vortex_core.cpp:119-127`), while the
-patch recorded the target's qualified `module:Agent.member` — literal equality fails across the
-prefix unless the reverse read composes it, the owning module cell reached by the `-d.vars` walk
-back to the rank head and its content supplying the `module:` prefix — the same composition
-`learn_method`'s record wrote (§6.7's split; the qualified form is what `symbol_named`'s pre-split
-`owner` wants). Removing a patch never reclaims `<n>` — the agent cell's `d.vars` serial stays
-spent; a later `learn_*` on the same target mints the next ordinal, and replay-dropped patches
-likewise leave their serials consumed.
+`+d.step`-linked record cells, each `+d.ref`-pointing at one **registered** head — the pristine
+`d.code`-resident original the patch names, never the installed copy (`learn_plan` records
+registered test head then registered body head, followed by any recorded prior head). Heads are
+recorded **by reference, through a record's own `+d.ref` cell, never by a direct `+d.*` link or by
+label**: a head is referenced by up to two patches (installed on one, prior on a later replace), and
+a second `+d.*` link to the head cell would sever the first record by eviction, while a label can be
+renamed or shadowed by a same-labelled image head. `unlearn` and genesis replay resolve each record
+by cell and require the head still on `d.code` (`codeRegistered`); a head that left `d.code` is a
+fault, never a fall-through to `code_named`'s program-image walk. An `unlearn` re-point never
+installs the named head in place — it installs a `reify` of the named prior head, per the same
+never-graft-a-registered-head rule (§6.3). `code_named` stays the user-facing label lookup (§6.7).
+The target descriptor records the target's resolved name, and the convention has two arms: the
+**qualified** `[<module>:][<Agent>.]<member>` spelling for program-original clause and member
+targets (intentions' qualified names — two-part `module:Name` for goals and events, three-part where
+an `Agent.` member segment applies), and the clause's **verbatim `+d.name`** — the `patch:<n>` the
+learning verb minted — for learned-clause targets: a learned clause's name lives on its `+d.name`
+verbatim, so the record stores it exactly, never a canonicalized `<module>:<Agent>.patch:<n>` the
+`plan_named` match would then miss (§6.7). For graft verbs the descriptor also carries the parent
+the clause attaches under — the `goal`/`event` name replay needs to re-run the attach. *Where the
+name is read off* splits by verb, because the name lives on different dims for a clause than for a
+method/symbol. A **clause** target (`learn_plan`, `learn_where`, `learn_body`, `learn_handler`)
+resolves through `plan_named`: `plan_named` matches the clause's verbatim `+d.name` label (§6.7). A
+**method or symbol** target (`learn_method`) resolves through `symbol_named`: the qualified spelling
+is walked `module_named` on the qualifier, `symbol_named` on the module and the dotted remainder
+against the module's `d.vars` (§6.7's owner rule) — the argument's symbol cell stores bare
+`Agent.member` content while the record carries the composed qualified `module:Agent.member`, the
+same composition `unlearn`'s symbol arm must re-do — a method has no `+d.name` label to match, so
+`plan_named` cannot name it. A `learn_*` whose target has no resolvable name (an anonymous grafted
+clause) is refused, because a patch that cannot be re-found at genesis is a patch that lies — and
+the gap reaches declared handlers too: a kernel-emitted handler clause is anonymous under spec V15
+(`on Event [guard] { }` mints no `+d.name` — only plan clauses are named), so
+`learn_where`/`learn_body` on a *declared* handler hits the same refusal — durable guard/body
+patching works on named plans and on learned handlers (`graft_handler`/`learn_handler` mint named
+clauses), never on declared ones, which are likewise un-*replaceable* and un-*removable* durably:
+dedupe-by-name cannot match a nameless clause, so `learn_handler` on the same event is always
+additive — it coexists with the declared clause under `priority` ordering rather than superseding it
+— `unlearn` has no recorded name to match, and `prune` is session-only; post-resume the image folds
+the declared clause back while the learned shadow replays alongside it. `unlearn(clause_or_symbol)`
+*matches* by the patch target's resolved name: the argument's clause/symbol cell resolves to its
+name by the reverse read — the clause's `+d.name` label cell, the symbol cell's own content — and
+the latest patch whose recorded target name equals it is undone. A **`d.patch` record argument is
+refused**: its `-d.patch` backlink names it a record rather than a clause/symbol, and letting its
+`patch:<n>` label through the reverse read would accidentally match the clause-arm patch that
+installed the same-named clause — kind-dependence refused, not exploited. Both arms deserve a line.
+The **clause arm** reads the minted `patch:<n>` off the label — under the unique mint every learned
+clause answers a *different* name, so `unlearn` picks a specific twin out of a same-alias stack in
+any order, and the surviving LIFO-by-name is only the undo order of stacked patches recording one
+target (`learn_where` re-points on one clause). The **symbol arm** composes the qualified spelling:
+the argument's symbol cell stores bare `Agent.member` content (`exportSymbol` mints
+`makeCell(name)`, `vortex_core.cpp:119-127`), while the patch recorded the target's qualified
+`module:Agent.member` — literal equality fails across the prefix unless the reverse read composes
+it, the owning module cell reached by the `-d.vars` walk back to the rank head and its content
+supplying the `module:` prefix — the same composition `learn_method`'s record wrote (§6.7's split;
+the qualified form is what `symbol_named`'s pre-split `owner` wants). Removing a patch never
+reclaims `<n>` — the agent cell's `d.vars` serial stays spent; a later `learn_*` on the same target
+mints the next ordinal, and replay-dropped patches likewise leave their serials consumed.
 
 **`closed`, correctly.** A fragment is `closed` iff **no program-side reference lacks
 name-resolution**: every reference out of its own graph is one of (a) a *state-side* endpoint
@@ -3191,20 +3194,20 @@ source-level reflection, suspending fragments, generic deep-copy and prelude gra
 **1.1 — First review revision (r1 disposition, `projects/vagent-metaprogramming-review/`).** Repairs
 the flattened tables to GFM; replaces `+d.grab` head attachment with head indirection cells on a
 dedicated `d.entry` dim (M14 single-installation; `graft_method` links the head, patches record
-heads by `d.name` on `+d.patch-head` chains — links would sever each other by eviction); rewrites
-P15 to `opcodeMap_`-membership at the `writeValue`/`splice` funnel covering all VM writeback sites;
-adds P16 (checkpoint-time relocation of fragment-owned int64 ref cells to `OpHandle` + genesis
-rehydration — `learn`/`d.patch`/`d.code` durability is explicitly conditional on it); moves
-expansion into a dedicated `expand` stage with `cloneExpr` and `cap$N` binding-layer renaming
-(correcting the "no gensym" claim); makes `Code`-parameterized `def`s per-call-site templates (M13);
-gives `run` the signature `run(c: Code<T>, args: [Cell]): T` and descriptors a parameter arity
-table; rewrites `static` discipline (no-mark eval, cursor unlink, form-level closedness, scalar-only
-results); specifies the `reify` recipe (census + link tuples + old→new map; `Clone` refused), the
-focus-slot idiom, the drain-idiom containment (no bare `release` under live marks), `d.validate`
-seen-set, junction-cell synapses, `graft_method` redefinition-as-replacement, no-prior-head for
-program-original patches, monotonic patch replay with drops, qualified type identity, and
-`CheckLimits` expansion budgets; defines `reflect` as the read family; defers P17 and adds U-M9
-(`specialize`).
+heads on `+d.patch-head` chains (by `d.name` at 1.1; by `+d.ref` since card PATCHHEAD) — direct
+links would sever each other by eviction); rewrites P15 to `opcodeMap_`-membership at the
+`writeValue`/`splice` funnel covering all VM writeback sites; adds P16 (checkpoint-time relocation
+of fragment-owned int64 ref cells to `OpHandle` + genesis rehydration — `learn`/`d.patch`/`d.code`
+durability is explicitly conditional on it); moves expansion into a dedicated `expand` stage with
+`cloneExpr` and `cap$N` binding-layer renaming (correcting the "no gensym" claim); makes
+`Code`-parameterized `def`s per-call-site templates (M13); gives `run` the signature
+`run(c: Code<T>, args: [Cell]): T` and descriptors a parameter arity table; rewrites `static`
+discipline (no-mark eval, cursor unlink, form-level closedness, scalar-only results); specifies the
+`reify` recipe (census + link tuples + old→new map; `Clone` refused), the focus-slot idiom, the
+drain-idiom containment (no bare `release` under live marks), `d.validate` seen-set, junction-cell
+synapses, `graft_method` redefinition-as-replacement, no-prior-head for program-original patches,
+monotonic patch replay with drops, qualified type identity, and `CheckLimits` expansion budgets;
+defines `reflect` as the read family; defers P17 and adds U-M9 (`specialize`).
 
 **1.2 — Second review revision (r2 disposition, `projects/vagent-metaprogramming-review/`).**
 Re-scopes P16 from "new pass beside `publishValue`" to an **adapter-side ceremony over existing

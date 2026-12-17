@@ -462,19 +462,17 @@ CellRef latestPatch(ArenaManifold &arena, CellRef agentCell, DimRef patch) {
   return zigzag::rankTail(arena, agentCell, patch);
 }
 
-/// The head names a patch records on its +d.patch-head chain, in order —
-/// the registered-head identities genesis re-resolves by name.
-std::vector<std::string>
-patchHeadNames(ArenaManifold &arena,
-               const zigzag::vortex::SystemDimensions &dims, DimRef patchHead,
-               CellRef patch) {
-  std::vector<std::string> out;
+/// The registered heads a patch records on its +d.patch-head chain, in
+/// order — the cells genesis re-resolves, by +d.ref.
+std::vector<CellRef> patchHeads(ArenaManifold &arena,
+                                const zigzag::vortex::SystemDimensions &dims,
+                                DimRef patchHead, DimRef ref, CellRef patch) {
+  std::vector<CellRef> out;
   for (auto rec = arena.linked(patch, patchHead, Posward);
        rec && arena.contains(*rec);
-       rec = arena.linked(*rec, dims.step, Posward)) {
-    const auto name = arena.linked(*rec, dims.values, Posward);
-    out.push_back(name ? std::string{arena.textOf(*name)} : std::string{});
-  }
+       rec = arena.linked(*rec, dims.step, Posward))
+    if (const auto head = arena.linked(*rec, ref, Posward))
+      if (const auto target = arena.handleTarget(*head)) out.push_back(*target);
   return out;
 }
 
@@ -867,8 +865,10 @@ TEST(VagentPlasticityTest, LearnWhereTightensAPlansOwnWhere) {
   // registered head this install produced.
   const auto patch = latestPatch(h.arena, h.agentCell, h.binds.dims.patch);
   ASSERT_NE(patch, noCell);
-  EXPECT_EQ(patchHeadNames(h.arena, dims, h.binds.dims.patchHead, patch).size(),
-            1U)
+  EXPECT_EQ(
+      patchHeads(h.arena, dims, h.binds.dims.patchHead, h.binds.dims.ref, patch)
+          .size(),
+      1U)
       << "a program-original attach records no prior head";
 
   // The change affects the *next* plan selection: where is evaluated
@@ -887,8 +887,10 @@ TEST(VagentPlasticityTest, LearnWhereTightensAPlansOwnWhere) {
   const auto patch2 = latestPatch(h.arena, h.agentCell, h.binds.dims.patch);
   ASSERT_NE(patch2, noCell);
   EXPECT_NE(patch2, patch);
-  EXPECT_EQ(
-      patchHeadNames(h.arena, dims, h.binds.dims.patchHead, patch2).size(), 2U)
+  EXPECT_EQ(patchHeads(h.arena, dims, h.binds.dims.patchHead, h.binds.dims.ref,
+                       patch2)
+                .size(),
+            2U)
       << "replacing a learned attach records the prior's registered head";
 
   // Pure-required: the condition structure can grow and re-point but

@@ -647,4 +647,171 @@ TEST(VagentP16Test, WherePatchFollowsTheInstallingPatchAcrossGenesis) {
   EXPECT_TRUE(meta1.patchRetired(patches[0]));
 }
 
+/// A learned plan after one resume: the patch and the registered heads its
+/// chain names.
+struct ResumedPlan {
+  Resumed resumed;
+  CellRef patch{noCell};
+  std::vector<CellRef> heads;
+};
+
+std::optional<ResumedPlan> learnPlanAndResume(Image &f) {
+  auto s0 = makeSession(f);
+  MetaRuntime meta0(s0.core(), s0.ctx->vm, s0.binds);
+  const auto learned =
+      meta0.learnPlan({std::nullopt, "boot"}, "main", f.progHeadA, f.progHeadB);
+  EXPECT_TRUE(learned.has_value()) << (learned ? "" : learned.error());
+  auto r = checkpointAndResume(f, s0.arena(), s0.agentCell);
+  if (!r) return std::nullopt;
+  auto &a = r->cycle.context->arena;
+  const auto patches =
+      zigzag::rankAfter(a, r->cycle.agentCell, r->out.binds.dims.patch) |
+      std::ranges::to<std::vector>();
+  EXPECT_EQ(patches.size(), 1U);
+  if (patches.size() != 1U) return std::nullopt;
+  MetaRuntime meta(r->cycle.context->core, r->cycle.context->vm, r->out.binds);
+  auto heads = meta.patchHeads(patches.front());
+  return ResumedPlan{std::move(*r), patches.front(), std::move(heads)};
+}
+
+/// Run genesis again over the resumed fold's own arena, the way the tests
+/// above do: program-side shadows (the host's clause rank) are re-derived by
+/// the replay, which a promote would not carry.
+std::expected<GenesisOutcome, std::string> rerunGenesis(Image &f, Resumed &r) {
+  const GenesisRoots roots{
+      .programRoot = f.programRoot,
+      .agentCell   = r.cycle.agentCell,
+      .ownModule   = f.sysModule,
+      .imageRecord = f.imageRecord,
+      .imageExtent = f.imageExtent,
+  };
+  return runGenesis(f.store, f.store, r.cycle.context->arena,
+                    r.cycle.context->core, r.cycle.context->vm, roots);
+}
+
+// A chain record names the registered head by its cell: renaming the head
+// leaves the patch replaying, where a name-keyed record would drop it for a
+// head that "no longer resolves".
+TEST(VagentP16Test, PatchHeadIsTheHeadCellNotItsLabel) {
+  Image f;
+  buildImage(f);
+  auto r1 = learnPlanAndResume(f);
+  ASSERT_TRUE(r1.has_value());
+  auto &a          = r1->resumed.cycle.context->arena;
+  const auto b     = r1->resumed.out.binds;
+  const auto &dims = r1->resumed.cycle.context->core.dims();
+  MetaRuntime meta(r1->resumed.cycle.context->core,
+                   r1->resumed.cycle.context->vm, b);
+  ASSERT_EQ(r1->heads.size(), 2U);
+  for (const auto head : r1->heads)
+    EXPECT_TRUE(meta.codeRegistered(head))
+        << "the chain names a registered head";
+  for (const auto record : stepChain(a, r1->patch, b.dims.patchHead, dims.step))
+    EXPECT_FALSE(a.linked(record, dims.values, Posward).has_value())
+        << "a chain record carries a reference, never a name";
+
+  for (const auto head : r1->heads)
+    zigzag::expectWritten(
+        a.link(head, dims.name, Posward, a.makeCell("renamed-by-hand")));
+  // Remove the carried clause so the replay must resolve the renamed heads
+  // rather than recognise its own install.
+  const auto carried = patchClause(a, r1->patch, b.dims.patchClause);
+  ASSERT_TRUE(carried.has_value());
+  unlinkRank(a, *carried, dims.clause);
+  const auto r2 = rerunGenesis(f, r1->resumed);
+  ASSERT_TRUE(r2.has_value()) << (r2 ? "" : r2.error());
+  EXPECT_EQ(r2->patchesReplayed, 1U);
+  EXPECT_EQ(r2->patchesDropped, 0U) << "a renamed head is still the head";
+  EXPECT_EQ(meta.clausesOf(f.hostSym).size(), 1U);
+}
+
+// A head that left d.code is a fault named in the patch's drop, never a
+// replay against a same-labelled head of the program image.
+TEST(VagentP16Test, LostRegistrationDoesNotFallThroughToTheImage) {
+  Image f;
+  buildImage(f);
+  auto r1 = learnPlanAndResume(f);
+  ASSERT_TRUE(r1.has_value());
+  auto &a          = r1->resumed.cycle.context->arena;
+  const auto b     = r1->resumed.out.binds;
+  const auto &dims = r1->resumed.cycle.context->core.dims();
+  MetaRuntime meta(r1->resumed.cycle.context->core,
+                   r1->resumed.cycle.context->vm, b);
+  ASSERT_EQ(r1->heads.size(), 2U);
+  const auto lost  = r1->heads.front();
+  const auto label = meta.labelOf(lost).value_or("");
+
+  // An image-side head bearing the lost head's label: `codeNamed` falls
+  // through to it once the registration is gone.
+  const auto impostor = a.makeCell();
+  zigzag::expectWritten(a.link(impostor, b.dims.entry, Posward,
+                               *a.linked(lost, b.dims.entry, Posward)));
+  zigzag::expectWritten(
+      a.link(impostor, dims.name, Posward, a.makeCell(label)));
+  zigzag::expectWritten(a.link(f.programRoot, dims.step, Posward, impostor));
+  unlinkRank(a, lost, b.dims.code);
+  // The carried clause would make the replay a no-op (the install is already
+  // there); remove it so the replay has to resolve its heads.
+  const auto carried = patchClause(a, r1->patch, b.dims.patchClause);
+  ASSERT_TRUE(carried.has_value());
+  unlinkRank(a, *carried, dims.clause);
+  ASSERT_FALSE(meta.codeRegistered(lost));
+  ASSERT_EQ(meta.codeNamed(label), impostor)
+      << "the precondition: the label still resolves, to the wrong cell";
+
+  const auto r2 = rerunGenesis(f, r1->resumed);
+  ASSERT_TRUE(r2.has_value()) << (r2 ? "" : r2.error());
+  EXPECT_EQ(r2->patchesReplayed, 0U);
+  ASSERT_EQ(r2->patchesDropped, 1U);
+  ASSERT_EQ(r2->faults.size(), 1U);
+  EXPECT_NE(r2->faults.front().find("is no longer on d.code"),
+            std::string::npos)
+      << r2->faults.front();
+  EXPECT_NE(r2->faults.front().find(label), std::string::npos)
+      << "the fault names the lost head";
+  EXPECT_TRUE(meta.clausesOf(f.hostSym).empty())
+      << "no clause was installed from the image's head";
+}
+
+// Two patches name one registered head: a learn_where records the head it
+// replaced (its prior) beside its own, so the plan patch's test head is named
+// by both. Undoing the where leaves that head registered, since the plan patch
+// still names it, and drops only the where's own head; undoing the plan then
+// retires the rest. The comparison is by cell.
+TEST(VagentP16Test, SharedHeadSurvivesUnlearnOfOneNamer) {
+  Image f;
+  buildImage(f);
+  auto s0 = makeSession(f);
+  MetaRuntime meta(s0.core(), s0.ctx->vm, s0.binds);
+  const auto clause =
+      meta.learnPlan({std::nullopt, "boot"}, "main", f.progHeadA, f.progHeadB);
+  ASSERT_TRUE(clause.has_value()) << (clause ? "" : clause.error());
+  const auto patches = [&] {
+    return zigzag::rankAfter(s0.arena(), s0.agentCell, s0.binds.dims.patch) |
+           std::ranges::to<std::vector>();
+  };
+  ASSERT_EQ(patches().size(), 1U);
+  const auto planHeads = meta.patchHeads(patches().front());
+  ASSERT_EQ(planHeads.size(), 2U);
+  const auto shared = planHeads.front();
+  const auto where  = meta.learnWhere(*clause, f.progHeadA);
+  ASSERT_TRUE(where.has_value()) << (where ? "" : where.error());
+  ASSERT_EQ(patches().size(), 2U);
+  const auto whereHeads = meta.patchHeads(patches().back());
+  ASSERT_EQ(whereHeads.size(), 2U);
+  EXPECT_EQ(whereHeads.back(), shared)
+      << "the where's prior is the plan's registered test head, by cell";
+  EXPECT_NE(whereHeads.front(), shared);
+
+  ASSERT_TRUE(meta.unlearn(*clause).has_value());
+  EXPECT_TRUE(meta.codeRegistered(shared))
+      << "the plan patch still names the head";
+  EXPECT_FALSE(meta.codeRegistered(whereHeads.front()))
+      << "the where's own head has no namer left";
+  ASSERT_TRUE(meta.unlearn(*clause).has_value());
+  EXPECT_FALSE(meta.codeRegistered(shared))
+      << "no surviving patch names it: the registration drops";
+  EXPECT_FALSE(meta.codeRegistered(planHeads.back()));
+}
+
 } // namespace

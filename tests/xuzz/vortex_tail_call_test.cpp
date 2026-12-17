@@ -74,7 +74,7 @@ TEST(TailCallRowsTest, TheTwoRowsAreAppendedAndNameTheirExtension) {
 TEST(TailCallRowsTest, NothingPersistedChanged) {
   // Appended rows add integers to the opcode-kind space and change no
   // layout: the ops format, the module manifest and the ABI version stay.
-  EXPECT_EQ(xanadu::opsSegmentFormatVersion, 9U);
+  EXPECT_EQ(xanadu::opsSegmentFormatVersion, 10U);
   EXPECT_EQ(kModuleManifestFormat, 1);
   EXPECT_EQ(kAbiVersion, (AbiVersion{1, 0}));
   EXPECT_EQ(static_cast<int>(OpcodeKind::IsNumber), 110);
