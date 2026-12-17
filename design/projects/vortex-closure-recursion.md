@@ -1176,6 +1176,14 @@ positive case.
      read-only def's graph writes none (`frame_eligibility.cpp:1805-1845`: any closure
      invocation, lens, foreign callee, effect clause or functor path clears the candidate). No
      diagnostic or `CheckGuards` reads a guard's presence otherwise.
+   - *A real hole found and closed: projections write.* The scanner's read-only flag did not
+     clear on a shape projection (`$owner{*, +d.keep: ./d.bad}`, `$t{ *, +d.score: "bad" }`), which
+     links its rules' targets into the projected cell. Dropping the guard in such a def turned a
+     contract failure (`VQLProjectionFramesTest.TypedStructuralGuardFiltersMismatches...`,
+     `VQLTypedVariadicFrameTest.EveryRestGroupKeepsItsMutationGuard...`) into a silent write, so
+     the first cut of the elision was observable and wrong. `projectionShape` in
+     `frame_eligibility.cpp` now clears the flag; those tests pass unchanged and pin it. The flag's
+     other consumer, the computed-target check (`compile_projection.cpp:118`), only gets stricter.
    - *The one observable difference: the guard budget.* Each guard counts against
      `GuardLimits::maxGuards` (128, `vortex_vm.hpp:237`). A typed non-tail recursion deeper than
      128 was refused as "guard count budget limit exceeded" even when the depth setting allowed it;

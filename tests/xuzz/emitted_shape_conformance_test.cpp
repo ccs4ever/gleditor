@@ -171,6 +171,10 @@ TEST(EmittedShapeConformanceTest, VqlExecutableAndModule) {
       "def reveal($items: Stream<Cell { .: $title: String }>): String := "
       "$title; let $p := %\"paper\"; $p/d.items%\"first\"; "
       "reveal($p/d.items)",
+      // A def that writes keeps its parameter guard (a read-only def omits it,
+      // TAILGEN-a), so this case reaches the guard's cut barrier.
+      "def pure replace($owner: Cell { +d.keep: Int }): Cell := { "
+      "$owner{*, +d.keep: 1}; return $owner; }; replace(##)",
   };
   std::size_t cuts = 0;
   for (const auto &source : sources) {

@@ -137,11 +137,16 @@ TEST(VQLRecursiveFrameTest, RecursiveCallSitesAreFiniteAndDepthIsBudgeted) {
   const auto compiled = compiler.compile(
       "def pure loop($node: Cell): Cell := loop($node); loop(##)");
   ASSERT_TRUE(compiled.success) << compiled.errorMessage;
+  // The self-call is in tail position of a read-only typed def (TAILGEN-a): it
+  // is one TailInvokeFrame, so the loop is flat and the cycle budget ends it.
   std::size_t invocations = 0;
+  std::size_t tailCalls   = 0;
   for (const auto opcode : compiled.generatedOpcodes) {
     invocations += h.vm.getOpcodeKind(opcode) == OpcodeKind::InvokeFrame;
+    tailCalls += h.vm.getOpcodeKind(opcode) == OpcodeKind::TailInvokeFrame;
   }
   EXPECT_LE(invocations, 3u);
+  EXPECT_EQ(tailCalls, 1u);
 
   h.vm.setFrameLimits({.maxDepth = 6});
   QueryExecutor executor(h.coordinator, h.vm, {.maxCycles = 10'000});
@@ -149,7 +154,8 @@ TEST(VQLRecursiveFrameTest, RecursiveCallSitesAreFiniteAndDepthIsBudgeted) {
       "def pure loop($node: Cell): Cell := loop($node); loop(##)");
   ASSERT_FALSE(result);
   EXPECT_EQ(result.error().category, QueryExecutionError::Category::Budget);
-  EXPECT_NE(result.error().message.find("frame depth"), std::string::npos);
+  EXPECT_EQ(result.error().message.find("frame depth"), std::string::npos)
+      << result.error().message;
 }
 
 TEST(VQLRecursiveFrameTest, HostRouteExecutesNestedFrameCallsWithoutContext) {

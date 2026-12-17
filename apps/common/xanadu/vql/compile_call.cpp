@@ -1868,18 +1868,18 @@ void VQLCompiler::compileFrameDefinition(const DefDeclaration &definition,
            : std::string{});
   const CellRef returnOpcode = emitNativeFrameReturn(
       descriptor, "#RETURN_FRAME " + definition.name + suffix);
-  const auto emitMatch =
-      [&](const TypeExpr &type, const std::vector<CellRef> &subjects,
-          const std::optional<PreparedContractValidator> &prepared,
-          const std::string &diagnostic) {
-        const CellRef matched = emitContractMatch(type, subjects, true);
-        const CellRef branch =
-            emitOp(OpcodeKind::BranchFalseCell, "#FRAME_PARAM_FILTER");
-        emitInput(branch, matched);
-        emitInput(branch, returnOpcode);
-        if (prepared)
-          pushContractGuard(*prepared, diagnostic, "#FRAME_PARAM_GUARD");
-      };
+  const auto emitMatch = [&](const TypeExpr &type,
+                             const std::vector<CellRef> &subjects,
+                             const PreparedContractValidator &prepared,
+                             const std::string &diagnostic) {
+    const CellRef matched = emitContractMatch(type, subjects, true);
+    const CellRef branch =
+        emitOp(OpcodeKind::BranchFalseCell, "#FRAME_PARAM_FILTER");
+    emitInput(branch, matched);
+    emitInput(branch, returnOpcode);
+    if (!guardElided)
+      pushContractGuard(prepared, diagnostic, "#FRAME_PARAM_GUARD");
+  };
 
   for (std::size_t index = 0; index < definition.params.size(); ++index) {
     const auto &parameter      = definition.params[index];
@@ -2011,17 +2011,15 @@ void VQLCompiler::compileFrameDefinition(const DefDeclaration &definition,
       const auto emitRestMatch = [&](const TypeExpr &type,
                                      const CellRef group) {
         const auto prepared =
-            guardElided ? std::nullopt
-                        : std::optional{prepareContractValidator(
-                              type, std::span{&group, std::size_t{1}})};
+            prepareContractValidator(type, std::span{&group, std::size_t{1}});
         const CellRef matched =
             emitContractMatch(type, std::span{&group, std::size_t{1}}, false);
         const CellRef branch =
             emitOp(OpcodeKind::BranchFalseCell, "#FRAME_REST_PARAM_FILTER");
         emitInput(branch, matched);
         emitInput(branch, returnOpcode);
-        if (prepared)
-          pushContractGuard(*prepared, diagnostic, "#FRAME_REST_PARAM_GUARD");
+        if (!guardElided)
+          pushContractGuard(prepared, diagnostic, "#FRAME_REST_PARAM_GUARD");
       };
       if (key.runtimeRestGroups) {
         const CellRef iterator = core_.arena().makeCell();
@@ -2126,23 +2124,22 @@ void VQLCompiler::compileFrameDefinition(const DefDeclaration &definition,
     std::optional<PreparedContractValidator> typePrepared;
     std::optional<PreparedContractValidator> destructurePrepared;
     std::optional<TypeExpr> destructureType;
-    if (parameter.type && !guardElided)
+    if (parameter.type)
       typePrepared = prepareContractValidator(*parameter.type,
                                               std::span{&slot, std::size_t{1}});
     if (parameter.type)
-      emitMatch(*parameter.type, {slot}, typePrepared, diagnostic);
+      emitMatch(*parameter.type, {slot}, *typePrepared, diagnostic);
     if (const auto *pattern =
             std::get_if<DestructurePattern>(&parameter.target)) {
       destructureType.emplace(TypeExpr{
           .unionType =
               UnionType{.members = {PrimaryType{
                             .kind = ShapeType{.pattern = *pattern}}}}});
-      if (!guardElided)
-        destructurePrepared = prepareContractValidator(
-            *destructureType, std::span{&slot, std::size_t{1}});
+      destructurePrepared = prepareContractValidator(
+          *destructureType, std::span{&slot, std::size_t{1}});
     }
     if (destructureType) {
-      emitMatch(*destructureType, {slot}, destructurePrepared, diagnostic);
+      emitMatch(*destructureType, {slot}, *destructurePrepared, diagnostic);
     } else if (const auto *name = std::get_if<std::string>(&parameter.target)) {
       functorBindings_.erase(*name);
       streamBindings_[*name] = {slot};
