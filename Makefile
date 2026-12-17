@@ -1049,13 +1049,21 @@ xanadu_test: $(OBJDIR)/xanadu_test
 $(OBJDIR)/xanadu_test: $(OBJDIR)/xuzz_test
 	ln -sf xuzz_test $@
 
+# Programs the suites run as child processes (the E2E tests look for them
+# under build/), so a fresh checkout's `make test` builds them rather than
+# failing with "binary not found". xuzz_test also lists them as order-only
+# prerequisites, so running it directly after making it never hits a missing
+# program, and a rebuilt program does not relink the test.
+TEST_PROGRAMS := $(addprefix $(OBJDIR)/,gleditor xudu xuzz zigzag xudu-dump \
+	xudu-swarm-peer vql-rank-benchmark vquery vqueryc vpl vplc vprolog vlace vlacec vicon viconc vagent)
+
 xuzz_test: $(OBJDIR)/xuzz_test
 # lens_file_picker.o, vortex_host.o, vortex_stdlib_ui.o and xuzz_stdlib.o sit
 # with the UI and application sources (a FocusScope, the composition root over
 # the front ends, and the module catalogs the host and xuzz install), but all
 # are deliberately engine-only at link time -- no renderer, no Canvas -- so the
 # headless xuzz_test can drive them.
-$(OBJDIR)/xuzz_test: $(XUZZ_TEST_OBJS) $(XUDU_CORE_OBJS) $(OBJDIR)/src/mimetype.o $(OBJDIR)/src/source_grounder.o $(OBJDIR)/src/ui/focus_manager.o $(OBJDIR)/src/enfilade/layoutfilade.o $(OBJDIR)/apps/common/ui/lens_file_picker.o $(OBJDIR)/apps/common/ui/vortex_host.o $(OBJDIR)/apps/common/ui/vortex_stdlib_ui.o $(OBJDIR)/apps/xuzz/xuzz_stdlib.o
+$(OBJDIR)/xuzz_test: $(XUZZ_TEST_OBJS) $(XUDU_CORE_OBJS) $(OBJDIR)/src/mimetype.o $(OBJDIR)/src/source_grounder.o $(OBJDIR)/src/ui/focus_manager.o $(OBJDIR)/src/enfilade/layoutfilade.o $(OBJDIR)/apps/common/ui/lens_file_picker.o $(OBJDIR)/apps/common/ui/vortex_host.o $(OBJDIR)/apps/common/ui/vortex_stdlib_ui.o $(OBJDIR)/apps/xuzz/xuzz_stdlib.o | $(TEST_PROGRAMS)
 	$(CXX) $(LDFLAGS) -o $@ $^ $(XUDU_LIBS) $(TEST_LIBS)
 
 xudu_test: $(OBJDIR)/xudu_test
@@ -1456,12 +1464,6 @@ test: test/ux-journey-plans
 # Standalone xuzz_test skips these; tools/swarm-netns-test.sh runs them.
 SWARM_NETNS_TESTS := SwarmTest.*:MutableNameTest.*:PublicationOutboxNetworkTest.*:MeshCheckpointNetworkTest.*
 TEST_FILTER ?= -$(SWARM_NETNS_TESTS)
-
-# Programs the suites run as child processes (the E2E tests look for them
-# under build/), so a fresh checkout's `make test` builds them rather than
-# failing with "binary not found".
-TEST_PROGRAMS := $(addprefix $(OBJDIR)/,gleditor xudu xuzz zigzag xudu-dump \
-	xudu-swarm-peer vql-rank-benchmark vquery vpl vplc vprolog vlace vlacec vicon viconc vagent)
 
 # The suites' scratch files go under the build tree, not the shared /tmp: a
 # leak is then visible (and counted by tests/support/scratch_dir.cpp, which
