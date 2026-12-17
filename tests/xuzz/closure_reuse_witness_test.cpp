@@ -11,10 +11,6 @@
  * R1 to R6 are the routes of section 15.2; each asserts the named refusal (or
  * the reference) and that the closure that now lives at the old number never
  * ran. The controls at the end are holders that stay legal.
- *
- * The routes are DISABLED_ in the first stage (S1), where they are red: each
- * is enabled by the stage that makes it pass (S2 the reference slots, S3 the
- * two refusals).
  */
 #include <gmock/gmock.h>
 #include <gtest/gtest.h>
@@ -182,8 +178,7 @@ std::optional<Harness::Made> mintAt(Harness &h, const CellRef number,
 // The number is data below the mark; the closure it named is released and a
 // different closure takes the number. Converting the number back must not
 // yield that other closure, and must not run it.
-TEST(ClosureReuseWitnessTest,
-     DISABLED_R1ANumberKeptAcrossAReleaseNamesNoClosure) {
+TEST(ClosureReuseWitnessTest, R1ANumberKeptAcrossAReleaseNamesNoClosure) {
   Harness h;
   const auto offset = rootOffset(h);
   const auto kept   = h.arena.makeScalarCell(std::int64_t{0});
@@ -205,7 +200,7 @@ TEST(ClosureReuseWitnessTest,
 }
 
 // The source of such a number: IntOfCell of a closure root refuses by name.
-TEST(ClosureReuseWitnessTest, DISABLED_R1IntOfCellRefusesAClosureRoot) {
+TEST(ClosureReuseWitnessTest, R1IntOfCellRefusesAClosureRoot) {
   Harness h;
   const auto made   = h.makeClosure(5);
   const auto number = h.arena.makeCell();
@@ -217,8 +212,7 @@ TEST(ClosureReuseWitnessTest, DISABLED_R1IntOfCellRefusesAClosureRoot) {
 
 // -- R2: a number kept across a collection ---------------------------------
 
-TEST(ClosureReuseWitnessTest,
-     DISABLED_R2ANumberKeptAcrossACollectionNamesNoClosure) {
+TEST(ClosureReuseWitnessTest, R2ANumberKeptAcrossACollectionNamesNoClosure) {
   Harness h;
   const auto offset = rootOffset(h);
   const auto kept   = h.arena.makeScalarCell(std::int64_t{0});
@@ -252,8 +246,7 @@ TEST(ClosureReuseWitnessTest,
 
 // A copy of the slot's value takes the reference, which a release re-numbers
 // and a copy-out re-points; with a bare number it took a number.
-TEST(ClosureReuseWitnessTest,
-     R3CreateClosureWritesItsSlotAsAReference) {
+TEST(ClosureReuseWitnessTest, R3CreateClosureWritesItsSlotAsAReference) {
   Harness h;
   const auto slot = h.createClosure(h.bareDescriptor());
   ASSERT_TRUE(h.vm.resultCell(slot));
@@ -262,8 +255,7 @@ TEST(ClosureReuseWitnessTest,
   EXPECT_TRUE(h.vm.closureValue(*h.vm.resultCell(slot)));
 }
 
-TEST(ClosureReuseWitnessTest,
-     R4CheckClosureCallWritesItsSlotAsAReference) {
+TEST(ClosureReuseWitnessTest, R4CheckClosureCallWritesItsSlotAsAReference) {
   Harness h;
   const auto made = h.makeClosure(3);
   const auto out  = h.arena.makeCell("checked handle");
@@ -305,7 +297,7 @@ TEST(ClosureReuseWitnessTest, AClosureSlotIsCarriedOutOfAProgram) {
 // -- R6: a lens root named by a number -------------------------------------
 
 // A lens root is a closure root, so the same refusals cover it.
-TEST(ClosureReuseWitnessTest, DISABLED_R6ALensRootIsARuntimeObjectToo) {
+TEST(ClosureReuseWitnessTest, R6ALensRootIsARuntimeObjectToo) {
   Harness h;
   const auto made = h.makeClosure(2);
   EXPECT_TRUE(
@@ -320,8 +312,7 @@ TEST(ClosureReuseWitnessTest, DISABLED_R6ALensRootIsARuntimeObjectToo) {
 
 // -- every other claimed runtime object ------------------------------------
 
-TEST(ClosureReuseWitnessTest,
-     DISABLED_ADescriptorIsARuntimeObjectAndHasNoNumber) {
+TEST(ClosureReuseWitnessTest, ADescriptorIsARuntimeObjectAndHasNoNumber) {
   Harness h;
   const auto made = h.makeClosure(4);
   const auto out  = h.arena.makeCell();
@@ -336,7 +327,7 @@ TEST(ClosureReuseWitnessTest,
   EXPECT_THAT(from.errorMessage, HasSubstr("runtime object"));
 }
 
-TEST(ClosureReuseWitnessTest, DISABLED_ABindingsDescriptorHasNoNumberEither) {
+TEST(ClosureReuseWitnessTest, ABindingsDescriptorHasNoNumberEither) {
   Harness h;
   const RuntimeBindingSnapshot snapshot;
   const auto descriptor = h.vm.makeBindingsDescriptor(snapshot);
@@ -368,8 +359,7 @@ TEST(ClosureReuseWitnessTest, APlainCellStillRoundTrips) {
 
 // A reference to a closure is no number: CellOfInt over a reference slot is
 // still the identity, and the closure applies through it.
-TEST(ClosureReuseWitnessTest,
-     AReferenceToAClosureStillConvertsAndRuns) {
+TEST(ClosureReuseWitnessTest, AReferenceToAClosureStillConvertsAndRuns) {
   Harness h;
   const auto slot = h.createClosure(h.bareDescriptor());
   const auto back = h.arena.makeCell();
@@ -408,8 +398,7 @@ struct ScratchDir {
 // A saved program's descriptor is a base cell, fresh by definition, so no
 // epoch can refuse a number that names it; the number is refused for what the
 // cell is, and CreateClosure over it still writes a reference.
-TEST(ClosureReuseWitnessTest,
-     DISABLED_R5ANumberNamingAReloadedRuntimeObjectRefuses) {
+TEST(ClosureReuseWitnessTest, R5ANumberNamingAReloadedRuntimeObjectRefuses) {
   ScratchDir temporary;
   auto scroll = std::make_shared<xanadu::UserPermascroll>(
       xanadu::UserPermascroll::Config{.storageDir = temporary.path / "scroll"});

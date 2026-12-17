@@ -23,6 +23,7 @@
 #include "common/xanadu/multi_store.hpp"
 #include "common/xanadu/vortex/numeric_coercion.hpp"
 #include "common/xanadu/vortex/shape_holds.hpp"
+#include "common/xanadu/zigzag/arena_copy_out.hpp"
 #include "common/xanadu/zigzag/arena_savepoint.hpp"
 #include "common/xanadu/zigzag/cell_views.hpp"
 #include "common/xanadu/zigzag/vlog.hpp"
@@ -912,8 +913,12 @@ ExecutionResult VortexVM::executeCellOfInt(const CellRef opcode,
     // Value's output does, so an unwrapped box feeds this directly.
     auto operand = inputValue(inputs.front());
     // A reference already names its cell; the conversion is the identity on it.
-    if (const auto *const named = std::get_if<CellReference>(&operand))
-      operand = static_cast<std::int64_t>(named->cell);
+    // Only a bare number can be stale, so only a number is checked below.
+    bool isNumber = true;
+    if (const auto *const named = std::get_if<CellReference>(&operand)) {
+      operand  = static_cast<std::int64_t>(named->cell);
+      isNumber = false;
+    }
     const auto *const number = std::get_if<std::int64_t>(&operand);
     if (number == nullptr) return fail("CellOfInt operand must be an Int64");
     if (*number < 0) return fail("CellOfInt operand is negative");
@@ -931,6 +936,18 @@ ExecutionResult VortexVM::executeCellOfInt(const CellRef opcode,
     const auto candidate = static_cast<CellRef>(*number);
     const auto slot      = core_.arena().slot(candidate);
     const bool canonical = slot && slot->birthOp == candidate;
+    // A runtime object (a closure, a descriptor) moves with its cells and its
+    // number is reused after a release, so a number cannot name one: nothing
+    // the arena does to the object reaches an integer (REUSEWITNESS, arena-
+    // moves section 15). A reference to it is the holder, and is not refused.
+    if (isNumber && canonical &&
+        isRuntimeObject(core_.arena(), candidate,
+                        core_.dims().runtimeObjectClaim))
+      return fail(std::format(
+          "CellOfInt refuses {}: it is a runtime object (a closure or a "
+          "descriptor), which is held by reference and never named by a "
+          "number, because its number is reused once it is released",
+          candidate));
     outputs.emplace_back(canonical ? CellValue{*number} : absentAnswer());
     return {};
   } catch (const std::exception &error) {
@@ -976,6 +993,15 @@ ExecutionResult VortexVM::executeIntOfCell(const CellRef opcode,
     const auto cell =
         resolveCell(inputs, {}, cellReferences_, 0, core_.arena());
     if (!cell) return fail("IntOfCell operand is not a cell in the arena");
+    // The number would outlive the object: a release or a collection re-
+    // numbers it and later mints reuse its number, and only a reference is
+    // re-pointed (REUSEWITNESS, arena-moves section 15).
+    if (isRuntimeObject(core_.arena(), *cell, core_.dims().runtimeObjectClaim))
+      return fail(std::format(
+          "IntOfCell refuses {}: it is a runtime object (a closure or a "
+          "descriptor), which is held by reference and never given a "
+          "number, because its number is reused once it is released",
+          *cell));
     core_.arena().consumeWork();
     // Raw on purpose: the step writes it as a plain Int64 (not through
     // writeCellReferences), so the result is a number, not a reference.
