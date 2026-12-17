@@ -27,6 +27,131 @@ Read with [`vortex-nested-closures.md`](vortex-nested-closures.md) (§6.4 cycles
 [`vlace-functional-language.md`](../vlace-functional-language.md) and
 [`vicon-goal-directed-language.md`](../vicon-goal-directed-language.md).
 
+## 0. Rulings and the build record (2026-12-16)
+
+The note above was written before anything was built and before the arena moved closures. This
+section is the state it is built against; where it disagrees with sections 1 to 7, this section wins
+and the older text stays as the record of what was priced.
+
+### 0.1 Owner rulings, 2026-12-16 (recorded here)
+
+- **B2 approved.** A-R1: `ClosureInputSource::Self`, a descriptor role for it (written `input.self`,
+  beside the five `input.*` roles it joins), and the apply-time supply of `application.handle`.
+  A-R2: the VQL surface and its lowering to a `Self` port. The VQL spelling is **`$self`**: inside a
+  lambda body it names the closure being applied (Q2 answered).
+- **Mutual recursion is not required now.** REC4 is not built; A-R4a/b/c stay future (Q3 answered).
+- **T1 to T13 define "true closures"** (Q6 answered), restated for the arena model in 0.3.
+- **A-R3 is not approved.** If REC0 shows `FrameLimits::maxDepth` binds a recursion a user would
+  write, the work stops and reports before the limit becomes a setting (Q4 left to that report).
+- **Stage 4 includes the arena moving closures** (Q8 answered; cards ARENAMOVE and ARENAWITNESS,
+  `vortex-arena-moves-closures.md`): `held_closure.*` and the by-value held image are gone; captures
+  are shared by reference; `project($f, {*})` copies a closure as a new identity; every closure root
+  carries an epoch witness box on `d.vql.epoch` checked by `closureStaleReason`
+  (`vortex/closure_witness.cpp`) at apply, tail-apply, `CheckClosureCall`, `ApplyLens`, capture and
+  export. Accepted gap, from that note's section 14.2: an integer that held a closure number which was
+  released and re-minted by a later `CreateClosure` runs the new closure, because that number is
+  then a correctly witnessed fresh root. T8 below is stated around it.
+- Sections 3.2, 3.6 and 4 priced B1 and the cyclic family against a held image. With the image
+  deleted a cycle is only the arena's reachability problem; B2 is still chosen because it creates
+  none, so the choice does not move.
+
+Q1 (B2 is true recursion), Q5 (format) and Q7 (module ABI) are decided by what the build found:
+
+- **Q5, format.** See 0.5: no `Structure` operation changes meaning, so by the rule in AGENTS.md no
+  bump is owed for the role alone; the format number is therefore settled when the cards are done and
+  reported there.
+- **Q7, module ABI.** A `Self` source is a descriptor detail. `module_descriptor.cpp:187-212` derives
+  a routine's parameter classes from `Applied` and rest inputs only and ignores `Capture`,
+  `Context` and presence, so it ignores `Self` as well; no extension name is added. If a module-ABI
+  reader turns out to need one, the work stops there.
+
+### 0.2 What changed under the note, in one table
+
+| the note says                                        | the built state                                                                         |
+| ---------------------------------------------------- | --------------------------------------------------------------------------------------- |
+| "held image", `held_closure.*`, `heldClosureStaleReason` | deleted; the arena moves a closure; the witness is `closureStaleReason`             |
+| captured cells are copied by value when held (route (a)) | captured cells are shared by reference; a later write to one is seen                |
+| `nested_closure_test.cpp:255` forged-cycle pin       | gone with the image; a cell cycle is the arena's reachability problem                   |
+| `d.vortex.held` box, `d.vortex.uses` pair            | one epoch box on the root, `d.vql.epoch`                                                |
+| image node count equal                               | cells minted for the closure equal, and cells retained after a collection equal         |
+
+### 0.3 T1 to T13, restated for the arena model
+
+A closure is "true" when all of T1 to T10, T12 and T13 hold (T11 is conditional on mutual recursion,
+which is not required now, and is not built). Wherever a statement was phrased against a held image,
+the arena equivalent is stated: the cells the closure mints, the cells a collection retains, and
+refusal by the epoch witness.
+
+- **T1, first-class.** A closure is bound, passed, returned, stored in a result or binding and applied
+  from any of them. Unchanged.
+- **T2, lexical capture.** It sees the variables of its creation scope. Captures are **shared by
+  reference**: inside a program, and after settle or reclaim, the closure's capture is the very cell
+  (one cell per capture; a program-minted captured cell is carried once). A write to a captured cell
+  after the closure exists is seen by the closure. (Replaces "by value when held".)
+- **T3, escape.** It outlives its creating frame, its query (settle), a reclaim (collection moves
+  it), an export, save and load, applied afterwards with the same result and the same cycle count as
+  the live run.
+- **T4, direct recursion.** A closure applies itself by a name its own body can write (`$self` in
+  VQL); the result equals the same computation through a `def` or through the self-passing fixpoint
+  of option C, and the cycle counts are stated, not guessed.
+- **T5, recursion through an escape.** A recursive `make($d)` returns a recursive closure; it
+  survives settle, reclaim, copy-out, export and promote, and is applied after the program that made it
+  is gone.
+- **T6, identity.** Inside the body the self cell is `SameCell` as the callee, before and after a
+  reclaim move (the root changes number, the equality does not).
+- **T7, no cycle, no extra cells.** A `Self` closure mints exactly the cells of the same closure
+  without the `Self` port plus the one `input.self` descriptor record; a collection retains the same
+  difference and no more; and no cell reachable from the closure root over any dimension or
+  reference reaches the root again (no cell cycle through a recursive closure). (Replaces "image node
+  count equal" and the forged-cycle pin.)
+- **T8, staleness.** A stale recursive closure refuses by name at apply, tail-apply, capture and
+  export, with the words `closureStaleReason` uses (a released number is `NoCell`; an arena assigned
+  over is `Released`); `Self` never supplies a stale root, because the stale check runs on the very
+  handle that becomes `Self`. The one case the witness cannot see (a number released and re-minted by
+  a later `CreateClosure`) is the accepted gap above and is pinned as such, not hidden.
+- **T9, bounds.** Recursion past the frame depth limit refuses by name as a `Depth` budget stop,
+  leaves the arena as it was and uses no host stack (run under a small stack limit). Whether the
+  limit binds a recursion a user would write is measured in REC0; no setting is added (A-R3 is not
+  approved).
+- **T10, collection.** Dropping the last reference to a recursive closure lets a collection return
+  its cells: the cell count after equals the count before the closure existed (reachability).
+- **T11 (conditional, not built), mutual recursion.** Two roots in one collection, each refused stale
+  by name when either is.
+- **T12, nothing else moves.** `opcodeCount` is unchanged; the opcode table and vagent arity tests
+  pass untouched; no fixture is regenerated.
+- **T13, sealing is as before.** Sealing a program that applies a recursive closure refuses by the
+  closure rows' text; no new mesh row exists.
+
+### 0.4 T1 to T13 mapped to tests
+
+Filled in as the cards land; every row names a test that exists in the tree. Files:
+`tests/xuzz/closure_recursion_baseline_test.cpp` (REC0), `tests/xuzz/closure_self_test.cpp` (REC1 and
+REC2, `zigzag::vortex`), `tests/xuzz/vql_closure_self_test.cpp` (REC3).
+
+(rows are added with their cards)
+
+### 0.5 REC0 results (measured, `closure_recursion_baseline_test.cpp`)
+
+Built and run on `feature/vql-completion` at `46785da9` plus this note; every number below is from
+the test's own output, not read from code.
+
+| question                                                          | result                                                                                                                                                                       |
+| ----------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| self-passing fixpoint (option C), `sum` as `\($self, $n)`          | runs, is held by settle, survives a reclaim and is applied after the program is gone: 92 cycles per level, 0 closures created per level                                       |
+| `let $f := \($n) $f($n)`                                          | parses; `$f` is empty at run time and the apply refuses `CheckClosureCall requires exactly one closure handle`                                                                |
+| Z-style fixpoint through a recursive `def`                        | 2 closures and 10 environment cells per level (n=4: 9 closures, 45 cells; n=8: 17, 85) and 213 cycles per level: 2.3 times the cycles of self-passing and growing with depth     |
+| depth through `ApplyClosure` (the `FrameLimits::maxDepth` of 128) | `sum(127)` runs and `sum(128)` is refused `activation frame depth limit exceeded` (a `Depth` budget stop): the limit **binds a 128-level recursion**, and VQL emits no tail call |
+
+Two consequences. First, the Z form is the number `$self` is compared with: `$self` creates no
+closure per level and should cost about what self-passing costs, without the caller passing the
+closure. Second, **the depth limit binds**. A-R3 is not approved, so no setting is made; this is the
+report the ruling asks for before one is. VQL has no multiplication in a value expression, so the
+tests use the sum 1 + .. + n where the note said factorial, and Fibonacci for the tree shape.
+
+### 0.6 Format
+
+Recorded when REC1 is finished: see the report of that card.
+
 ## 1. Answer in brief
 
 - **The owner's ruling.** Recursion is part of "true closures". Nested closures (N1), sharing (N2)
