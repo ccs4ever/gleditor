@@ -188,21 +188,21 @@ TEST(VortexCallLimitsTest,
   const auto expect = [](const std::string_view key, const auto value) {
     EXPECT_EQ(settingDefault(key), static_cast<std::int64_t>(value)) << key;
   };
-  expect(keys::kVortexModuleMaxClosureCells, limits.moduleMaxClosureCells);
-  expect(keys::kVortexModuleMaxManifestBytes, limits.moduleMaxManifestBytes);
-  expect(keys::kVortexModuleMaxDescriptorRecords,
+  expect("vortex.module.max_closure_cells", limits.moduleMaxClosureCells);
+  expect("vortex.module.max_manifest_bytes", limits.moduleMaxManifestBytes);
+  expect("vortex.module.max_descriptor_records",
          limits.moduleMaxDescriptorRecords);
-  expect(keys::kVortexModuleMaxDependencies, limits.moduleMaxDependencies);
-  expect(keys::kVortexAbiMaxHandles, limits.abiMaxHandles);
-  expect(keys::kVortexAbiMaxScopeDepth, limits.abiMaxScopeDepth);
-  expect(keys::kVortexAbiReclaimCells, limits.abiReclaimCells);
-  expect(keys::kVortexCallMaxFuel, limits.callMaxFuel);
-  expect(keys::kVortexCallMaxCells, limits.callMaxCells);
-  expect(keys::kVortexCallMaxScratchBytes, limits.callMaxScratchBytes);
-  expect(keys::kVortexCallMaxDepth, limits.callMaxDepth);
-  expect(keys::kVortexCallMaxCycles, limits.callMaxCycles);
-  expect(keys::kVortexGoalMaxIterations, limits.goalMaxIterations);
-  expect(keys::kVortexMeshMaxArtifactNodes, limits.meshMaxArtifactNodes);
+  expect("vortex.module.max_dependencies", limits.moduleMaxDependencies);
+  expect("vortex.abi.max_handles", limits.abiMaxHandles);
+  expect("vortex.abi.max_scope_depth", limits.abiMaxScopeDepth);
+  expect("vortex.abi.reclaim_cells", limits.abiReclaimCells);
+  expect("vortex.call.max_fuel", limits.callMaxFuel);
+  expect("vortex.call.max_cells", limits.callMaxCells);
+  expect("vortex.call.max_scratch_bytes", limits.callMaxScratchBytes);
+  expect("vortex.call.max_depth", limits.callMaxDepth);
+  expect("vortex.call.max_cycles", limits.callMaxCycles);
+  expect("vortex.goal.max_iterations", limits.goalMaxIterations);
+  expect("vortex.mesh.max_artifact_nodes", limits.meshMaxArtifactNodes);
 }
 
 // Each default is the existing limit it inherits (§7.8), so moving a literal
@@ -218,8 +218,7 @@ TEST(VortexCallLimitsTest, EachDefaultIsTheLimitItInherits) {
   EXPECT_EQ(limits.callMaxCells, FrameLimits{}.maxBackingCells);
   EXPECT_EQ(limits.callMaxDepth, FrameLimits{}.maxDepth);
   EXPECT_EQ(limits.callMaxFuel,
-            10 * static_cast<std::uint64_t>(
-                     xanadu::settings::kVortexLogicMaxCyclesDefault));
+            10 * static_cast<std::uint64_t>(xanadu::LogicLimits{}.maxCycles));
   EXPECT_EQ(limits.meshMaxArtifactNodes, mesh::SyntaxLimits{}.artifactNodes);
 }
 
@@ -236,15 +235,15 @@ TEST(VortexCallLimitsTest, AHostReadsTheLimitsFromItsStoreAndAppliesThem) {
     spec.schemas.push_back({{"integer"}, {value}});
     head = xanadu::ensureSetting(store, head, spec);
   };
-  setting(xanadu::settings::kVortexCallMaxCycles, 7);
-  setting(xanadu::settings::kVortexGoalMaxIterations, 3);
-  setting(xanadu::settings::kVortexAbiMaxHandles, 0); // not positive: ignored
+  setting("vortex.call.max_cycles", 7);
+  setting("vortex.goal.max_iterations", 3);
+  setting("vortex.abi.max_handles", 0); // not positive: ignored
   store.repointCurrentVersion(head);
 
   const auto config = VortexHostConfig::fromStore(store);
-  EXPECT_EQ(config.runtimeLimits.callMaxCycles, 7U);
-  EXPECT_EQ(config.runtimeLimits.goalMaxIterations, 3U);
-  EXPECT_EQ(config.runtimeLimits.abiMaxHandles, RuntimeLimits{}.abiMaxHandles);
+  EXPECT_EQ(config.limits.abi.callMaxCycles, 7U);
+  EXPECT_EQ(config.limits.abi.goalMaxIterations, 3U);
+  EXPECT_EQ(config.limits.abi.abiMaxHandles, RuntimeLimits{}.abiMaxHandles);
 
   VortexHost host;
   host.loadConfigFromStore(store);
@@ -260,13 +259,13 @@ TEST(VortexCallLimitsTest, TheMeshArtifactSettingBoundsTheEvaluator) {
   auto head = xanadu::initializeSystemStoreGenesis(
       store, xanadu::SystemDocKind::Settings);
   xanadu::SettingSpec spec;
-  spec.name  = std::string{xanadu::settings::kVortexMeshMaxArtifactNodes};
+  spec.name  = std::string{"vortex.mesh.max_artifact_nodes"};
   spec.notes = "test";
   spec.schemas.push_back({{"integer"}, {std::int64_t{4}}});
   head = xanadu::ensureSetting(store, head, spec);
   store.repointCurrentVersion(head);
   const auto config = VortexHostConfig::fromStore(store);
-  ASSERT_EQ(config.runtimeLimits.meshMaxArtifactNodes, 4U);
+  ASSERT_EQ(config.limits.abi.meshMaxArtifactNodes, 4U);
 
   const mesh::VortexProgram addition{
       .cells        = {{},
@@ -281,7 +280,7 @@ TEST(VortexCallLimitsTest, TheMeshArtifactSettingBoundsTheEvaluator) {
   const auto sealed = mesh::sealVortexProgram(addition);
   ASSERT_TRUE(sealed) << sealed.error();
   constexpr mesh::EvaluationBudget budget{10'000, 10'000, 1, 1 << 20};
-  const auto capped = mesh::syntaxLimitsFor(config.runtimeLimits);
+  const auto capped = mesh::syntaxLimitsFor(config.limits.abi);
   EXPECT_EQ(capped.artifactNodes, 4U);
   EXPECT_EQ(capped.tokens, mesh::SyntaxLimits{}.tokens);
   const auto refused =
@@ -291,7 +290,7 @@ TEST(VortexCallLimitsTest, TheMeshArtifactSettingBoundsTheEvaluator) {
       << refused.error();
   EXPECT_TRUE(mesh::evaluateArtifact(
       *sealed, budget, nullptr, nullptr,
-      mesh::syntaxLimitsFor(VortexHostConfig{}.runtimeLimits)));
+      mesh::syntaxLimitsFor(VortexHostConfig{}.limits.abi)));
   EXPECT_FALSE(mesh::sealVortexProgram(addition, capped));
 }
 

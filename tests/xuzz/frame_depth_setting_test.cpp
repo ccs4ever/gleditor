@@ -28,7 +28,6 @@ namespace zigzag::vortex {
 namespace {
 
 using testing::HasSubstr;
-namespace keys = xanadu::settings;
 
 /// A settings store holding the one row @p name with @p value.
 std::unique_ptr<xanadu::Store>
@@ -70,12 +69,11 @@ std::optional<std::int64_t> runSum(VortexHost &host, const int n,
 TEST(FrameDepthSettingTest, TheDefaultIsTheOneHundredAndTwentyEightItWas) {
   EXPECT_EQ(defaultFrameMaxDepth, 128U);
   EXPECT_EQ(FrameLimits{}.maxDepth, defaultFrameMaxDepth);
-  EXPECT_EQ(VortexHostConfig{}.frameMaxDepth, defaultFrameMaxDepth);
+  EXPECT_EQ(VortexHostConfig{}.limits.frame.maxDepth, defaultFrameMaxDepth);
   const auto specs =
       xanadu::defaultSettingSpecs(xanadu::SystemDocKind::Settings);
-  const auto row =
-      std::ranges::find(specs, std::string{keys::kVortexFrameMaxDepth},
-                        &xanadu::SettingSpec::name);
+  const auto row = std::ranges::find(
+      specs, std::string{"vortex.frame.max_depth"}, &xanadu::SettingSpec::name);
   ASSERT_NE(row, specs.end()) << "the row is seeded";
   ASSERT_EQ(row->schemas.size(), 1U);
   EXPECT_EQ(row->schemas.front().expectedTypes,
@@ -96,8 +94,8 @@ TEST(FrameDepthSettingTest, ADefaultHostStopsARecursionWhereItAlwaysDid) {
 }
 
 TEST(FrameDepthSettingTest, AHigherConfiguredDepthLetsADeeperRecursionRun) {
-  const auto store = storeWith(keys::kVortexFrameMaxDepth, std::int64_t{600});
-  EXPECT_EQ(VortexHostConfig::fromStore(*store).frameMaxDepth, 600U);
+  const auto store = storeWith("vortex.frame.max_depth", std::int64_t{600});
+  EXPECT_EQ(VortexHostConfig::fromStore(*store).limits.frame.maxDepth, 600U);
   VortexHost host;
   host.loadConfigFromStore(*store);
   EXPECT_EQ(host.vm().frameLimits().maxDepth, 600U);
@@ -108,7 +106,7 @@ TEST(FrameDepthSettingTest, AHigherConfiguredDepthLetsADeeperRecursionRun) {
 }
 
 TEST(FrameDepthSettingTest, ALowerConfiguredDepthStopsARecursionSooner) {
-  const auto store = storeWith(keys::kVortexFrameMaxDepth, std::int64_t{10});
+  const auto store = storeWith("vortex.frame.max_depth", std::int64_t{10});
   VortexHost host;
   host.loadConfigFromStore(*store);
   EXPECT_EQ(runSum(host, 8), std::optional<std::int64_t>{36});
@@ -118,7 +116,7 @@ TEST(FrameDepthSettingTest, ALowerConfiguredDepthStopsARecursionSooner) {
 }
 
 TEST(FrameDepthSettingTest, AWorkerContextHoldsTheConfiguredDepthToo) {
-  const auto store = storeWith(keys::kVortexFrameMaxDepth, std::int64_t{42});
+  const auto store = storeWith("vortex.frame.max_depth", std::int64_t{42});
   VortexHost host;
   host.loadConfigFromStore(*store);
   EXPECT_EQ(host.makeWorkerContext().vm.frameLimits().maxDepth, 42U);
@@ -128,23 +126,22 @@ TEST(FrameDepthSettingTest, ASettingThatIsNotAPositiveIntegerIsNotTaken) {
   // Zero would refuse every call, and a negative number is not a depth: the
   // reader keeps the default, as it does for the other limits.
   for (const std::int64_t value : {std::int64_t{0}, std::int64_t{-5}}) {
-    const auto store = storeWith(keys::kVortexFrameMaxDepth, value);
-    EXPECT_EQ(VortexHostConfig::fromStore(*store).frameMaxDepth,
+    const auto store = storeWith("vortex.frame.max_depth", value);
+    EXPECT_EQ(VortexHostConfig::fromStore(*store).limits.frame.maxDepth,
               defaultFrameMaxDepth)
         << value;
   }
   const auto text =
-      storeWith(keys::kVortexFrameMaxDepth, std::string{"deep"}, "string");
-  EXPECT_EQ(VortexHostConfig::fromStore(*text).frameMaxDepth,
+      storeWith("vortex.frame.max_depth", std::string{"deep"}, "string");
+  EXPECT_EQ(VortexHostConfig::fromStore(*text).limits.frame.maxDepth,
             defaultFrameMaxDepth);
 }
 
 TEST(FrameDepthSettingTest, TheRowsSchemaRefusesAValueThatIsNotAnInteger) {
   const auto specs =
       xanadu::defaultSettingSpecs(xanadu::SystemDocKind::Settings);
-  const auto row =
-      std::ranges::find(specs, std::string{keys::kVortexFrameMaxDepth},
-                        &xanadu::SettingSpec::name);
+  const auto row = std::ranges::find(
+      specs, std::string{"vortex.frame.max_depth"}, &xanadu::SettingSpec::name);
   ASSERT_NE(row, specs.end());
   const xanadu::SettingSchema schema{.alternatives = row->schemas};
   std::string error;

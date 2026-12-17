@@ -19,6 +19,7 @@
 #include <variant>
 #include <vector>
 
+#include "common/xanadu/limits.hpp"
 #include "common/xanadu/microversion.hpp"
 #include "common/xanadu/store.hpp"
 #include "common/xanadu/system_docs.hpp"
@@ -73,8 +74,6 @@ using HostPromoteError =
 [[nodiscard]] std::string toString(const HostPromoteError &error);
 
 struct VortexHostConfig {
-  std::size_t schedulerCycleBudget{1000};
-  std::size_t gcIntervalFrames{300};
   std::string commandPromptHotkey{":"};
   std::string paletteHotkey{"F4"};
   std::string defaultBundle{"Execution"};
@@ -90,22 +89,10 @@ struct VortexHostConfig {
   /// §6.4 / design/vicon-andor-parallelism.md).
   bool orParallelSearch{false};
 
-  /// VM cycles one logic solve may spend (`vortex.logic_max_cycles`).
-  std::size_t logicMaxCycles{kDefaultLogicCycleBudget};
-
-  /// Ceilings every VQL shape and rootless path this host compiles is held to
-  /// (`vql.shape.max_rules`, `vql.shape.max_depth`, `vql.path.max_steps`).
-  zigzag::vortex::ShapeLimits shapeLimits{};
-
-  /// The module ABI's fourteen limits (`vortex.module.*`, `vortex.abi.*`,
-  /// `vortex.call.*`, `vortex.goal.max_iterations`,
-  /// `vortex.mesh.max_artifact_nodes`). The host applies the two its stdlib
-  /// reads, call cycles and goal iterations, to every context it holds.
-  zigzag::vortex::RuntimeLimits runtimeLimits{};
-
-  /// Activation frames a VM of this host may nest
-  /// (`vortex.frame.max_depth`).
-  std::size_t frameMaxDepth{zigzag::vortex::defaultFrameMaxDepth};
+  /// Every `system://settings` limit row (limits.hpp): the scheduler budget and
+  /// GC cadence this host reads itself, and the rest it applies to each
+  /// context and to its VQL engine.
+  xanadu::EngineLimits limits{};
 
   [[nodiscard]] static VortexHostConfig fromStore(const xanadu::Store &store);
 };
@@ -196,12 +183,10 @@ public:
   // -- Configuration ----------------------------------------------------------
   VortexHost *setConfig(VortexHostConfig config) {
     config_ = std::move(config);
-    vqlEngine_.setShapeLimits(config_.shapeLimits);
     // Rebuild the data-parallel worker pool so a worker_threads change takes
     // effect immediately (Stage 2/4).
     applyParallelConfig();
-    applyRuntimeLimits(primary_.stdlib);
-    applyFrameDepth(primary_.vm);
+    applyLimits();
     return this;
   }
   [[nodiscard]] const VortexHostConfig &config() const noexcept {
@@ -473,10 +458,10 @@ private:
   // config change can replace it; the stdlib borrows a raw pointer.
   std::unique_ptr<VortexWorkerPool> workerPool_;
   void applyParallelConfig();
-  /// The stdlib-read limits of config_.runtimeLimits, onto @p stdlib.
-  void applyRuntimeLimits(VortexStdLib &stdlib) const;
-  /// config_.frameMaxDepth onto @p vm, keeping its other frame limits.
-  void applyFrameDepth(VortexVM &vm) const;
+  /// config_.limits onto the primary context, every worker context and the VQL
+  /// engine: the one path a new host and a live settings edit both take
+  /// (limits-as-settings.md §3.2).
+  void applyLimits();
   /// The entry of export @p symbol of the live module at path @p module,
   /// resolved exactly by both names (module ABI §13.1).
   [[nodiscard]] std::optional<CellRef>

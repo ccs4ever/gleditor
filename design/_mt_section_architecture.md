@@ -114,8 +114,8 @@ The model is **M green cursors scheduled onto N OS workers (M:N)**:
   green-thread abstraction intact for the frontends.
 
 - **Worker count is configuration, read from a system xanadoc, never a literal.** The existing
-  `VortexHostConfig::fromStore()` already pulls `vortex.cycle_budget` and
-  `vortex.gc_interval_frames` out of `system://settings` via `xanadu::getSetting`
+  `VortexHostConfig::fromStore()` already pulls `vortex.scheduler.cycle_budget` and
+  `vortex.scheduler.gc_interval_frames` out of `system://settings` via `xanadu::getSetting`
   (`vortex_host.cpp`). Worker count joins them as `vortex.worker_threads` (0 or unset ⇒ probe
   `std::thread::hardware_concurrency()`, matching the render pool's "pool of one runs on the caller"
   degenerate case so single-threaded stays a first-class, allocation-free mode).
@@ -291,7 +291,7 @@ suite of programs including cut and negation; no arena mark/release crosses a wo
   caveat is unrelated.
 - No new magic numbers: every tunable (`vortex.worker_threads`, any fan-out threshold, the vprolog
   parallel-search flag) is a `defaultSettingSpecs()` entry read via `getSetting`, mirroring
-  `vortex.cycle_budget`.
+  `vortex.scheduler.cycle_budget`.
 - No change to `CompactOpNode`, the spool writer, Merkle piece size, or append-only ordering; if a
   stage would touch them it is out of scope and must be redesigned.
 - Determinism is a test, not a claim: `xudu-dump --section=ops` reproducibility and
