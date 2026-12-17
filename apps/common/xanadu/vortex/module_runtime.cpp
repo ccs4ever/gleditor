@@ -855,11 +855,16 @@ struct Context::Impl : std::enable_shared_from_this<Context::Impl> {
 
   /// Pops choice points down to @p base. A step that stops short leaves the
   /// VM and the arena disagreeing, which poisons the context.
+  ///
+  /// The VM pops a point only for its owner: a call's points belong to the
+  /// pooled cursor that ran it, a detached evaluation's to no cursor. Each
+  /// step names the top point's own owner, so the unwind reaches @p base
+  /// whichever ran above it; the caller idles the cursors afterwards.
   void unwindTo(const std::size_t base) {
     const auto floor = vm().cutFloor();
     vm().setCutFloor(0);
     while (vm().choiceDepth() > base)
-      if (!vm().backtrack(std::nullopt)) break;
+      if (!vm().backtrack(vm().choiceStack().back().cursor)) break;
     vm().setCutFloor(floor);
     if (vm().choiceDepth() != base) poison();
   }

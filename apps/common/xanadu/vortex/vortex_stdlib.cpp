@@ -960,13 +960,14 @@ VortexStdLib::dispatchRoutine(const RoutineKind routine,
     // !x over a rank: every element as a reference in a std:collections
     // list, eagerly. The lazy one-#Choice-per-step form is the inline
     // emission.
-    const auto head  = refArg(0);
+    // A head that names no cell fails: an empty list would be an answer,
+    // and createList answers the shared empty-list cell for no items.
+    const auto head = refArg(0);
+    if (!head || !core_.arena().contains(*head)) return {};
     const DimRef dim = refArg(1).value_or(core_.dims().step);
     std::vector<CellValue> items;
-    if (head && core_.arena().contains(*head)) {
-      for (const CellRef cell : zigzag::rank(core_.arena(), *head, dim)) {
-        items.emplace_back(CellReference{.cell = cell});
-      }
+    for (const CellRef cell : zigzag::rank(core_.arena(), *head, dim)) {
+      items.emplace_back(CellReference{.cell = cell});
     }
     return reference(createList(items));
   }

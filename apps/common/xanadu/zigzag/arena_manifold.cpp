@@ -55,8 +55,13 @@ ArenaManifold::ArenaManifold(ArenaManifold &&other) noexcept : ArenaManifold() {
 
 ArenaManifold &ArenaManifold::operator=(ArenaManifold &&other) noexcept {
   if (this != &other) {
+    // Assignment replaces the cells, so the epoch has to move strictly past
+    // both operands' (as the defaulted copy assignment does through
+    // EpochState): a witness taken before must not validate a reused id.
+    const EpochState prior = epochs_;
     ArenaManifold moved(std::move(other));
     swap(moved);
+    epochs_ = prior;
   }
   return *this;
 }
@@ -103,6 +108,11 @@ void ArenaManifold::swap(ArenaManifold &other) noexcept {
   swap(workRemaining_, other.workRemaining_);
   swap(scratchLimit_, other.scratchLimit_);
   swap(dimensionLookupLimits_, other.dimensionLookupLimits_);
+  // Field by field: EpochState's own assignment moves the epoch forward,
+  // which a plain exchange must not do.
+  swap(epochs_.epoch, other.epochs_.epoch);
+  swap(epochs_.floor, other.epochs_.floor);
+  swap(epochs_.runs, other.epochs_.runs);
 }
 
 std::uint32_t ArenaManifold::liveMarks() const noexcept {

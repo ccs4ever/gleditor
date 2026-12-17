@@ -5297,10 +5297,11 @@ void AgentExecutor::translateEpistemic(
       .fromAgent   = saved,
       .fromDims    = from,
       .intoSchema  = compiled->upgradeSchema(),
-      .registry    = TranslatorRegistry::of(ownedStateTranslator_ != nullptr),
-      .allowance   = ResumeAllowance{.epistemicCells = static_cast<std::size_t>(
+      .registry =
+          TranslatorRegistry::of(static_cast<bool>(ownedStateTranslator_)),
+      .allowance = ResumeAllowance{.epistemicCells = static_cast<std::size_t>(
                                        settings_.epistemic.cells),
-                                     .grant = ResumeLimits{grant.maxInstructions,
+                                   .grant = ResumeLimits{grant.maxInstructions,
                                                          grant.maxCells}},
       .healthReasons = settings_.epistemic.healthReasons,
       .healthActions = settings_.epistemic.healthActions};
@@ -5672,7 +5673,7 @@ std::optional<TransferRefusal> AgentExecutor::resumeRefusal(
     allowance.grant = *limits;
   }
   const auto registry =
-      TranslatorRegistry::of(ownedStateTranslator_ != nullptr);
+      TranslatorRegistry::of(static_cast<bool>(ownedStateTranslator_));
   const auto plan =
       planTranslation({.disposition   = Disposition::Resume,
                        .route         = TransferRoute::Resume,
@@ -5972,7 +5973,7 @@ std::optional<TransferRefusal> AgentExecutor::preflightUpgrade(
          .current = "the shared-pointer overload"});
   if (schema) {
     const auto registry =
-        TranslatorRegistry::of(ownedStateTranslator_ != nullptr);
+        TranslatorRegistry::of(static_cast<bool>(ownedStateTranslator_));
     std::optional<ResumeAllowance> allowance;
     if (grant)
       allowance = ResumeAllowance{

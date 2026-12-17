@@ -6,6 +6,7 @@
 
 #include <algorithm>
 #include <array>
+#include <charconv>
 #include <chrono>
 #include <cmath>
 #include <expected>
@@ -1381,8 +1382,8 @@ ExecutionResult VortexVM::executeShapeHolds(const CellRef opcode,
 VortexVM *VortexVM::setRelationProvider(std::string relation,
                                         RelationProvider provider) {
   if (provider)
-    relationProviders_.insert_or_assign(std::move(relation),
-                                        std::move(provider));
+    relationProviders_.insert_or_assign(
+        std::move(relation), HeldRelationProvider{std::move(provider)});
   else
     relationProviders_.erase(relation);
   return this;
@@ -1452,7 +1453,7 @@ ExecutionResult VortexVM::executeRelationNext(const CellRef opcode) {
                   *relationName + "'");
     // A copy: the provider may legitimately replace itself, which would
     // destroy the function this call is running inside.
-    const RelationProvider provider = registered->second;
+    const RelationProvider provider = registered->second.call;
 
     std::vector<CellRef> arguments;
     arguments.reserve(arity);
@@ -4660,15 +4661,14 @@ ExecutionResult VortexVM::runOpcodeBody(OpcodeKind kind, CellRef opcode,
       // the cell, never standing for it (writeOutput).
       const bool whole =
           repl && !inCells.empty() && *off == 0 && (!len || *len == -1);
-      // An empty place is still a place: a whole-value write to a slot that
+      // An empty place is still a place: a whole-value write to a cell that
       // holds the absence marker fills it (or empties it again) instead of
-      // finding no cell to write.
-      const auto emptyRef =
-          whole ? cellReferences_.find(inCells[0]) : cellReferences_.end();
-      const bool emptied =
-          whole && !c && core_.arena().contains(inCells[0]) &&
-          (core_.arena().holdsAbsent(inCells[0]) ||
-           (emptyRef != cellReferences_.end() && !emptyRef->second));
+      // finding no cell to write. A register that holds the empty reference
+      // (an entry in the table) names no place, and a write to it stays a
+      // no-op.
+      const bool emptied = whole && !c && core_.arena().contains(inCells[0]) &&
+                           core_.arena().holdsAbsent(inCells[0]) &&
+                           !cellReferences_.contains(inCells[0]);
       const bool rebinds =
           emptied || (whole && valueReferenceSlots_.contains(inCells[0]) &&
                       cellReferences_.contains(inCells[0]));
@@ -4677,8 +4677,6 @@ ExecutionResult VortexVM::runOpcodeBody(OpcodeKind kind, CellRef opcode,
         valueReferenceSlots_.erase(inCells[0]);
         WriteFault fault = WriteFault::None;
         const auto res   = core_.writeValue(inCells[0], 0, len, *repl, &fault);
-        if (std::holds_alternative<Absent>(*repl))
-          cellReferences_[inCells[0]] = std::nullopt;
         if (fault == WriteFault::OpcodeKind) return kindImmutabilityFault();
         outputs.emplace_back(res ? CellValue{static_cast<std::int64_t>(*res)}
                                  : absentAnswer());
@@ -4816,12 +4814,19 @@ ExecutionResult VortexVM::runOpcodeBody(OpcodeKind kind, CellRef opcode,
           zigzag::expectWritten(
               core_.arena().link(*frame, core_.dims().stack, false, *oldStack));
         }
-        // P18: Record caller vars head on the frame cell along +d.vars
+        // P18: the frame keeps the caller's +d.vars head so Return restores
+        // it. A Call keeps a reference to the head rather than the head
+        // itself: linking the head to the frame would move it off the cursor
+        // (a cell has one neighbour each way along a dimension) and hide the
+        // caller's bindings from the callee, and a Vicon call binds its
+        // arguments before its Call.
         const auto callerVars =
             core_.arena().linked(*cursor, core_.dims().vars, false);
         if (callerVars) {
-          zigzag::expectWritten(core_.arena().link(*frame, core_.dims().vars,
-                                                   false, *callerVars));
+          const auto saved = core_.makeReference(*callerVars);
+          if (!saved) return noControlTarget(kind);
+          zigzag::expectWritten(
+              core_.arena().link(*frame, core_.dims().vars, false, *saved));
         }
       }
       setCursorOpcode(*cursor, *targetOp);
@@ -4839,9 +4844,13 @@ ExecutionResult VortexVM::runOpcodeBody(OpcodeKind kind, CellRef opcode,
           return noControlTarget(kind);
         const auto nextStack =
             core_.arena().linked(*frame, core_.dims().stack, false);
-        // P18: Restore caller's +d.vars head recorded on frame
-        const auto callerVars =
+        // P18: Restore caller's +d.vars head recorded on frame: a Call's
+        // reference to it, or the head itself where the call moved it there.
+        const auto recorded =
             core_.arena().linked(*frame, core_.dims().vars, false);
+        const auto saved =
+            recorded ? core_.referenceTarget(*recorded) : std::nullopt;
+        const auto callerVars = saved ? saved : recorded;
         zigzag::expectWritten(
             core_.arena().link(*cursor, core_.dims().vars, false, callerVars));
         zigzag::expectWritten(

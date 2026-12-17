@@ -1417,7 +1417,15 @@ private:
     ExecutingScope(const ExecutingScope &)            = delete;
     ExecutingScope &operator=(const ExecutingScope &) = delete;
   };
-  std::unordered_map<std::string, RelationProvider> relationProviders_;
+  /// A provider is held in a struct of this namespace, not as the bare
+  /// std::function: libc++ looks for == on the map's iterators in the classes
+  /// their template arguments name, and the function type's std::expected
+  /// result then brings in an operator== whose constraint recurses through
+  /// std::optional's and stops the build.
+  struct HeldRelationProvider {
+    RelationProvider call;
+  };
+  std::unordered_map<std::string, HeldRelationProvider> relationProviders_;
   LogicalClosureLimits closureLimits_;
   std::size_t closureValuesCreated_{};
   std::size_t closureEnvironmentCellsCreated_{};

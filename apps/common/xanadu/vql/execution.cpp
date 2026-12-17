@@ -144,7 +144,11 @@ public:
         auto joint = zigzag::vortex::captureClosures(
             vm_, closures, heldClosureNodes_,
             zigzag::vortex::WorkCharge::Uncharged, mark_.cellCount);
-        for (const auto &outcome : joint.perRoot) {
+        // By position: a range-for compares the vector's iterators, which
+        // libc++ cannot compile for a vector of std::expected (the same
+        // operator== recursion held_closure.cpp avoids).
+        for (std::size_t at = 0; at < joint.perRoot.size(); ++at) {
+          const auto &outcome = joint.perRoot[at];
           if (outcome) continue;
           retain();
           return RetainedProgram{
