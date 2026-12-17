@@ -113,14 +113,15 @@ behavior Reporter {
   on OutgoingReport as o { send_payload(o.recipient, o.content) }
 }
 
+predicate sealed()
+
 agent Adaptive(alert_level: Int, key_id: Str) {
   install Loopback()
   behavior Reporter
-  var sealed: Bool := false
 
-  on SecurityAlert as a [a.level > alert_level & sealed == false] {
+  on SecurityAlert as a [a.level > alert_level & not believes sealed()] {
     install Sealed(key_id)
-    sealed := true
+    believe sealed()
   }
 }
 )vagent";

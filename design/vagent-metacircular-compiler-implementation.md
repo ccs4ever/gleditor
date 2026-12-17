@@ -1,5 +1,10 @@
 # VAgent Metacircular Compiler — Staged & Parallelizable Implementation Plan
 
+> **Superseded in part (4.1).** `Bool`, `true`, `false`, `Opt<T>`, `Some(v)`, `opt?`, `opt!`, `?.`
+> and `??` have since been removed from VAgent: success and failure are the only truth, and a place
+> initialised to `none` may be empty. Read the Option and Boolean-tier material below as history;
+> see [the goal-directed truth plan](vagent-goal-directed-truth.md).
+
 **Companion to:** `design/vagent-metacircular-compiler.md` (architecture & §1–§7, D1–D7, P1–P8),
 `design/vagent-metaprogramming.md` (the V10 specification),
 `design/vagent-metaprogramming-implementation.md` (Phases 0–7 baseline on `HEAD`), and

@@ -15,7 +15,7 @@ import std:compiler:compiler
 //
 // Residuals this module does not hide:
 // - The worker→coordinator report is not yet expressible: `tell`
-//   demands an Agent target while `parent` types Opt<Agent>, and both
+//   demands an Agent target while `parent` is an emptiable place, and both
 //   tell terms and emit payloads marshal literals only, so path and
 //   unit_version cannot ride either channel today. UnitCompiled stays
 //   the declared contract — the coordinator's tally clauses field it

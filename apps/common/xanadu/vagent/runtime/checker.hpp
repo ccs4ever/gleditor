@@ -56,7 +56,6 @@ enum class CheckErrorCode : std::uint8_t {
   NotAPlace,
   IfWithoutElse, ///< `if c then e` in a value position with a non-`()` `e`
   // Truth and purity (§8.2)
-  BoolCondition, ///< "compare with `== true`"
   ImpureCondition,
   ImpureAnswer,
   // Positions (§8.3, §6.6)

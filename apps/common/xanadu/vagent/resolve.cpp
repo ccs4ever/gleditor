@@ -499,10 +499,6 @@ void Resolver::walk(Expr &expression, Scope &env, WalkContext context,
   case ExprKind::Record:
   case ExprKind::Tuple:
   case ExprKind::Map:
-  case ExprKind::SafeNav:
-  case ExprKind::Coalesce:
-  case ExprKind::SoftUnwrap:
-  case ExprKind::HardUnwrap:
   case ExprKind::TuplePattern:
   case ExprKind::ListPattern:
   case ExprKind::RecordPattern:

@@ -1936,7 +1936,7 @@ different ones — **fail-until-resume** (the record rebinds at genesis if `L` l
 dropping like an unresolved name. The corollary narrows who can succeed: the only qualified
 `run`-role record that *ever* binds is one naming a `learn_method`-installed — head-valued — symbol,
 so `code_named("demo:Forager.f")` spelled at a declared `def` is a guaranteed patch-drop, never a
-durable spelling. There is **no `plan_named`/`symbol_named` arm** — both builtins return `Opt<Cell>`
+durable spelling. There is **no `plan_named`/`symbol_named` arm** — both builtins return `Cell`
 where `run` demands `Code<T>` and M3 bars the silent `Cell`→`Code` upgrade, so such a `run` never
 typechecks and nothing is recorded — the head-less `def` symbol it would name is the headless-`run`
 refusal class (§6.2); a `reflect`-born operand is a session-side wrapper with no durable referent,
@@ -2562,9 +2562,8 @@ agent Hebbian {                               // `on` is a member declaration �
     let a := agent_cell()                     // this agent's cell, for the $ anchor
     for s in cells"$a/+d.synapse" do {
       // reinforce associations whose pattern matched this percept —
-      // weight_of yields Opt<Float>: `!= none` tests presence, `!` unwraps
-      let w := weight_of(s)
-      if w != none then set_weight(s, w! + lr)
+      // weight_of fails when the cell has no weight, so `if` skips it
+      if weight_of(s) then set_weight(s, weight_of(s) + lr)
     }
   }
 }
@@ -2573,10 +2572,7 @@ agent Hebbian {                               // `on` is a member declaration �
 All scalar writes, all trailed, all inside one turn. The synapse rank is an ordinary rank of
 junction cells; the walk is `Linked`; the update is the focus-slot `Value` sequence on a state-side
 scalar — `s` is a `Cell` handle, and `set_weight` writes *through* it per §6.1's idiom, not to the
-box. The `w != none`/`w!` pair is the `Opt` presence-test/unwrap idiom (`stdlib/fragment.vagent`'s
-`head != none`/`head!`): `[w]` would parse as a one-element list literal — always succeeding, its
-`else` arm dead — and `w + lr` on the un-unwrapped `Opt<Float>` fails the checker's arithmetic gate
-(`checker.cpp:2467–2469`).
+box. `weight_of` fails on a cell with no weight, so the `if` skips it rather than writing a sentinel.
 
 ### 8.4 Structural plasticity
 
@@ -2726,8 +2722,8 @@ agent Forager {
 
   on Meal as m {   // it worked — strengthen
     for c in clauses_of(symbol_named("demo", "Feed")) do {
-      let w := weight_of(c)                 // Opt<Float> — `??` coalesces to Float:
-      set_weight(c, (w ?? 0.0) + 0.1)       //   seeds 0.1 on `none`, increments on Some
+      // weight_of fails on a cell with no weight, so `|` seeds 0.1
+      set_weight(c, (weight_of(c) | 0.0) + 0.1)
     }
   }
 }
@@ -2762,8 +2758,7 @@ agent Waiter {
 `static` runs `60 * 1000` in the compile arena; `splice` instantiates `policy` with the folded
 literal — both resolved before the artifact is sealed, nothing at run time. The fragment's free name
 `w` binds to `timed`'s plan parameter at the literal's own position — the `cap$0` rename binds it to
-that cell (§5.3) — and the splice produces an `Int`, so the `> 0` comparison satisfies the `Bool`
-rule rather than leaving a bare `Bool` in condition position. (The examples in §9.2–§9.4 assume the
+that cell (§5.3) — and the splice produces an `Int`, so the `> 0` comparison is the goal the condition tests. (The examples in §9.2–§9.4 assume the
 executor lowering for belief/action bodies — §4.1's scope note; only §9.1 is inside today's scalar
 subset, and the `believes`/`findall` reads above are the checker-admitted, compiler-refused phantoms
 the §9 preamble names.)

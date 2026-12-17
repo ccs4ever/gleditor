@@ -2,7 +2,7 @@
 
 | field         | value                                                                                                                                                                                                                                                                                                                                                                     |
 | ------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| version       | 4.0 (Harmonized & Metacircular; see [Appendix](#appendix-versioning-and-change-history))                                                                                                                                                                                                                                                                                  |
+| version       | 4.1 (Conditions without Booleans; see [Appendix](#appendix-versioning-and-change-history))                                                                                                                                                                                                                                                                                  |
 | status        | Implementation in progress: the source frontend and scalar/fragment lowering (`compiler.cpp`, `decls.cpp`) are built and tested; the actor executor and adapter integration remain unbuilt, as do the phantom and deferred surfaces catalogued in §10. See [progress](vagent-implementation.md).                                                                          |
 | compiles to   | Vortex opcode streams over an `ArenaManifold`, run one turn at a time by a Spool-Mesh actor executor                                                                                                                                                                                                                                                                      |
 | rests on      | Vortex ([runtime](vortex-hyperstructural-runtime.md)), Vlog ([logic](vlog-logic-extension.md)), vicon ([goals](vicon-goal-directed-language.md)), the Spool-Mesh actor runtime (`apps/common/xanadu/vortex/mesh_actor.hpp`)                                                                                                                                               |
@@ -128,9 +128,9 @@ unified with this pipeline.
 | Dynamic Image Spawning       | `spawn image(root: Cell \| MicroVersion, grant)` via `MeshActorRuntime::spawn`                               | **approved**, P29, P38                                               |
 | Algebraic Pattern Matching   | `match ... with`, `let Pattern := Expr else Block`, lowered to deterministic `#Equal`/`#Branch` trees        | **approved**, P30                                                    |
 | Universal 1-Based Indexing   | All sequences/lists/grids 1-based $[1, N]$; $N+1$ append; static `E101` on literal 0; negative indexing      | **approved**, P31                                                    |
-| Canonical `Opt<T>`           | Nominal `Opt<T>` (`Some(v)` / `none`); soft unwrap `opt?` (#Fail); hard unwrap `opt!`; safe nav `?.`, `??`   | **approved**, P32                                                    |
-| Lexical Disambiguation       | `TokenKind::LogicVariable`, `QuestionDot`, `DoubleQuestion`, `Ellipsis`; structured `scan with` & inline `?` | **approved**, P33                                                    |
-| Operator Hierarchy           | Banish `;` as disjunction; 4-tier evaluation (Sequencing, Boolean, Goal-directed, Relational Horn queries)   | **approved**, P34                                                    |
+| Places that may be empty     | `var x: T := none`; reading an empty place fails; `\|` supplies the fallback                                 | **4.1**, supersedes P32                                              |
+| Lexical Disambiguation       | `TokenKind::LogicVariable`, `Ellipsis`; no `?.`/`??` tokens; structured `scan with` & inline `?` | **approved**, P33                                                    |
+| Operator Hierarchy           | Banish `;` as disjunction; 3-tier evaluation (Sequencing, Goal-directed, Relational Horn queries)   | **approved**, P34                                                    |
 | Delimiter Orthogonality      | `(...)` tuples, `[...]` lists (spread `...`), `{...}` records/payloads/maps; `where` declaration guards      | **approved**, P35                                                    |
 | Multi-Arm Plan Guards        | `where =>`, `case =>`, `default =>` arms; intra-turn `m_arm`/`cp_arm` rollback; untried-arm scheduler loop   | **approved**, P36                                                    |
 | First-Class Tree-Backed Map  | 2-degree BST over orthogonal dimensions `d.left` & `d.right`; rotation-invariant `+d.step`; `Map<K, V>`      | **approved**, P37                                                    |
@@ -299,12 +299,12 @@ one mark per statement.
 **V14. The Three-Tier Evaluation Hierarchy (P34).** Expressions do not conflate procedural
 execution, backtracking search, and relational queries. Evaluation is partitioned into three
 orthogonal tiers: Tier 1 (Procedural sequencing via `;` and `\n` with `#CutChoiceDepth`), Tier 2
-(Pure Boolean logic via `and`, `or` producing 0 choice points; Bool-valued negation is the
-`bool_not` builtin), Tier 3 (Goal-directed execution via `&` conjunction, `|` alternation, and `not`
-negation→`Unit`; `!`-cut is descoped — prefix `!` is generation/unwrap), and Tier 4 (Relational
-belief queries via `believes (...)` over Horn clauses on `d.clause` — checker-admitted but
-compiler-refused today except the `holds believes … from self` maintain-goal form, §6.1). *Price:*
-Prolog's overload of semicolon for disjunction is banished.
+(Goal-directed execution via `&` conjunction, `|` alternation, and `not` negation→`Unit`; `!`-cut is
+descoped — prefix `!` is generation), and Tier 3 (Relational belief queries via `believes (...)`
+over Horn clauses on `d.clause` — checker-admitted but compiler-refused today except the
+`holds believes … from self` maintain-goal form, §6.1). There is no Boolean tier: `Bool`, `true`,
+`false`, `and` and `or` do not exist (4.1). *Price:* Prolog's overload of semicolon for disjunction
+is banished.
 
 **V15. Delimiter orthogonality and unified declaration guards (P35).** Delimiters are partitioned
 strictly by grammatical and semantic role: `(...)` for heterogeneous fixed-arity tuples (e.g.
@@ -335,14 +335,12 @@ It NEVER denotes logical disjunction. Alternation in goal-directed search is `|`
 is no Boolean `or`. Choice points are automatically cut at statement boundaries (`#CutChoiceDepth`).
 *Price:* Prolog semicolon syntax is banished from plans and guards.
 
-**V19. Canonical nominal Option types and goal-directed unwrap (P32).** Absence is represented
-exclusively by canonical nominal type `Opt<T>` with constructors `Some(v)` and `none`. Zero
-sentinels (`""`, `-1`) are banished from the language and standard library. Postfix `opt?` provides
-goal-directed soft unwrapping, yielding $v$ on `Some(v)` or emitting VM `#Fail` on `none`
-(participating in backtracking and `else` recovery without faulting the turn). Postfix `opt!` /
-`opt.unwrap()` provides assertive hard unwrapping, raising `ContractViolation` on `none` — note only
-the postfix `opt!` spelling lowers today. Safe navigation `?.` and null coalescing `??` provide
-non-backtracking fallbacks. *Price:* implicit truthiness `if opt then` is rejected.
+**V19. Places that may be empty, not an optional type (4.1, supersedes P32).** A value is never
+empty. A `var` or an annotated plan `let` initialised to `none` is a place that may be empty;
+reading it while empty fails, so `place | fallback` supplies a default and `if place then …` tests
+it. A `def` with no answer fails instead of returning a sentinel (`""`, `-1`), and a map read that
+misses fails. There is no `Opt<T>`, `Some(v)`, postfix `?` or `!`, `?.` or `??`. *Price:* every
+absence is a failure, so a caller that wants a default must say which.
 
 **V20. Multi-arm plan guards with intra-turn speculation isolation (P36).** Plans may bundle
 multiple guarded arms under one declaration header: `where Expr => Block`,
@@ -888,8 +886,7 @@ plan direct for Reach where believes battery(?level) & level > reserve_floor {
 
 // Multi-arm plan with where, case and default arms (P36)
 plan RouteCargo for DeliverPackage(?pkg, ?dest) {
-  // `and` is Tier-2 Bool logic; `<=` yields the right operand's value, not a
-  // Bool — goal conjunction here is `&`. `emit …(args)` with a Call operand
+  // `<=` succeeds with its right operand or fails; `&` conjoins the goals. `emit …(args)` with a Call operand
   // is refused outright, and `emit E{f: v}` field values must be literals or
   // ground terms (§8.6 marshal discipline) — `pkg.id` does not marshal.
   where pkg.weight <= 5 & drone_available() => {
@@ -1324,10 +1321,10 @@ ______________________________________________________________________
 
   ```text
   achieve adopt agent and answer ask await behavior believe believes by capacity case consume def
-  default do drop effect else emit event extends fail false findall for forget goal if implements
-  import in install key let Map match mount native none not on or plan predicate question record
-  return revise self skill spawn stop tell terminate then to true uninstall unmount untell uses var
-  where while with within yield
+  default do drop effect else emit event extends fail findall for forget goal if implements import
+  in install key let Map match mount native none not on plan predicate question record return
+  revise self skill spawn stop tell terminate then to uninstall unmount untell uses var where while
+  with within yield
   ```
 
   Contextual, reserved only in the position that uses them: `as`, `children`, `ensures`, `from`,
@@ -1346,44 +1343,25 @@ procedural control flow, goal-directed search, and relational Horn queries:
 | Tier       | Category                      | Operators        | Semantics & VM Lowering                                                                                                                                                                                                        |
 | :--------- | :---------------------------- | :--------------- | :----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | **Tier 1** | **Procedural Sequencing**     | `\n`, `;`        | Executes sequentially along `+d.spin`. Bounded by `#CutChoiceDepth`. Failure halts plan/handler.                                                                                                                               |
-| **Tier 2** | **Pure Boolean Logic**        | `and`, `or`      | Operates on `Bool` values eagerly — both operands evaluate (`#BOOL_AND`/`#BOOL_OR`). Emits 0 choice points; never backtracks. Bool-valued negation is the `bool_not` builtin, not an operator.                                 |
-| **Tier 3** | **Goal-Directed Execution**   | `&`, `\|`, `not` | `&` chains successes; `\|` introduces backtracking choice points (`#Choice`); `not` is goal-directed negation yielding `Unit` (`#Fail`-driven). `!`-cut is descoped — prefix `!` is generation/unwrap, not a choice-point cut. |
-| **Tier 4** | **Relational Belief Queries** | `believes (...)` | Unification queries over `d.clause` ranks. Multi-predicate queries compose via Tier 3 `&` and `\|`. **Checker-admitted, compiler-refused — phantom** except `holds believes … from self` on `maintain` goals (§6.1).           |
+| **Tier 2** | **Goal-Directed Execution**   | `&`, `\|`, `not` | `&` chains successes; `\|` introduces backtracking choice points (`#Choice`); `not` is goal-directed negation yielding `Unit` (`#Fail`-driven). `!`-cut is descoped — prefix `!` is generation, not  a choice-point cut. |
+| **Tier 3** | **Relational Belief Queries** | `believes (...)` | Unification queries over `d.clause` ranks. Multi-predicate queries compose via Tier 2 `&` and `\|`. **Checker-admitted, compiler-refused — phantom** except `holds believes … from self` on `maintain` goals (§6.1).           |
 
-#### Tier Semantics and Options
+#### Tier semantics
 
 - `a < b` produces `b` or fails; `a == b` produces `b` or fails. Comparison does not chain: write
   `a < b & b < c`. `==` compares values of one static type; `1 == 1.0` is a type error.
-- `true` and `false` are values of type `Bool`. In pure Boolean conditions (Tier 2), `and` and `or`
-  operate directly on `Bool` values without creating choice points; Bool-valued negation is the
-  `bool_not(b)` builtin. `not` is not a Bool operator — it is Tier-3 goal-directed negation yielding
-  `Unit`. In Tier 3 goal-directed expressions, a `Bool` operand whose outermost operator is not a
-  comparison gets an implicit truthiness gate at the consumption site: `if flag` behaves as
-  `if flag == true`, `flag & x` as `flag == true & x`, `flag | y` as `flag == true | y`, and
-  `not flag` as `not (flag == true)`. The gate applies only to `Bool` — `Int`, `Float`, and `Str`
-  keep their value semantics — and only at consumption: `let b := flag` still yields `false` as a
-  successful value. The same gate covers declaration-level conditions whose bodies emit as
-  condition-flagged fragments — clause `where` guards, handler `[guards]`, `await` guards, and goal
-  `succeed`/`drop`/`holds` conditions — so `where enabled` behaves as `where enabled == true`. Two
-  positions still require the explicit comparison: `match` arm guards (they lower as `left OP right`
-  and would misread a bare `Bool`) and method contracts (no gated emission path yet).
+- There is no `Bool`, `true`, `false`, `and` or `or` (4.1). A condition tests only whether an
+  expression succeeds, never the value it produces. A yes-or-no fact is a nullary predicate, and a
+  `def` used as a test succeeds or fails. `not e` succeeds with `()` when `e` fails.
 - `&` is goal conjunction: `e1 & e2` evaluates `e2` for each result of `e1` until `e2` succeeds. `|`
   is alternation (`#Choice`).
-- Postfix `opt?` is **goal-directed soft unwrapping** (P32): if `Some(v)`, yields $v$; if `none`,
-  emits VM `#Fail`, backtracking to the nearest choice point (`#Choice` / `|`) or recovering via
-  `else`. It never faults the turn.
-- Postfix `opt!` is **assertive hard unwrapping**: if `Some(v)`, yields $v$; if `none`, raises fatal
-  `ActorError::ContractViolation`, halting the turn. (`opt.unwrap()` has no lowering — only the
-  postfix `!` spelling works.)
-- Reading an `Opt<T>` value is **total**: an identifier or field of type `Opt<T>` always succeeds
-  and yields the `Opt` — `none` included. Presence must be tested explicitly with `x != none`, the
-  goal unwrap `x?`, or `match`; `if x` / `if not x` do not test presence (§8.7, §12.6).
-- Prefix `!e` is **force-unwrap**, distinct from both postfix unwraps and from the descoped `!`-cut.
-  On `Opt<T>` it force-unwraps to `T` — that arm lowers today. **Checker-admitted, compiler-refused
-  — phantom:** the `List<T>`/`Str` "generation" arms (type `T`/`Str`) have no scalar-lowering path;
-  the prefix `*` size operator is likewise checker-admitted but compiler-refused (§8.4).
-- Safe navigation `?.` propagates `none` on absent bases: `user?.address?.zip_code`.
-- Null coalescing `??` provides a fallback on `none`: `user?.nickname ?? "Anonymous"`.
+- Reading a place that may be empty (a `var` or annotated plan `let` initialised to `none`, or
+  the implicit `source`, `space` and `parent`) fails while it is empty, so `if courier then …` tests
+  it and `courier | fallback` reads it with a default. Assigning `none` empties it again (§8.7).
+- Prefix `!e` is **generation**, distinct from the descoped `!`-cut. **Checker-admitted,
+  compiler-refused — phantom:** the `List<T>`/`Str` arms (type `T`/`Str`) have no scalar-lowering
+  path; the prefix `*` size operator is likewise checker-admitted but compiler-refused (§8.4).
+- There is no postfix `?` or `!`, `?.`, `??` or `Some` pattern (4.1).
 - A statement is bounded: its first result is taken and its choice points are cut (V13,
   `#CutChoiceDepth`). A failing statement fails its block. A block's value is its last statement's
   value, or `()`.
@@ -1494,17 +1472,14 @@ operators associate left unless marked.
 | 2     | Infix String Scanning    | `?`                                 | above assignment, below choice; `s ? e1 & e2` parses as `s ? (e1 & e2)`                                                                                                                                                                  |
 | 3     | Alternation / Choice     | `\|`                                | introduces choice points (`#Choice`)                                                                                                                                                                                                     |
 | 4     | Goal Conjunction         | `&`                                 | chains goal-directed successes                                                                                                                                                                                                           |
-| 5     | Null Coalescing          | `??`                                | fallback if left is `none`                                                                                                                                                                                                               |
-| 6     | Logical Disjunction      | `or`                                | pure boolean value op, eager; 0 choice points                                                                                                                                                                                            |
-| 7     | Logical Conjunction      | `and`                               | pure boolean value op, eager; 0 choice points                                                                                                                                                                                            |
-| 8     | Equality & Comparison    | `==`, `!=`, `<`, `<=`, `>`, `>=`    | non-associative; compares static types                                                                                                                                                                                                   |
-| 9     | Range Construction       | `..`, `to` … `by`                   | inclusive interval / loop range                                                                                                                                                                                                          |
-| 10    | Additive & Concatenation | `+`, `-`, `++`                      | `++` concatenates strings and lists                                                                                                                                                                                                      |
-| 11    | Multiplicative           | `*`, `/`, `%`                       | arithmetic                                                                                                                                                                                                                               |
-| 12    | Unary & Unwrap           | `-`, `!`, `?` (postfix)             | prefix `-e` negation; prefix `!e` force-unwraps `Opt` only (List/Str generation is phantom); postfix `?` soft unwrap, `!` hard unwrap. `not` is **not** here — it binds at the comparison level (note below); prefix `*` size is phantom |
-| 13    | Primary (Highest)        | call `()`, `[]`, `.`, safe nav `?.` | subscripting is 1-based $[1, N]$                                                                                                                                                                                                         |
+| 5     | Equality & Comparison    | `==`, `!=`, `<`, `<=`, `>`, `>=`    | non-associative; compares static types                                                                                                                                                                                                   |
+| 6     | Range Construction       | `..`, `to` … `by`                   | inclusive interval / loop range                                                                                                                                                                                                          |
+| 7     | Additive & Concatenation | `+`, `-`, `++`                      | `++` concatenates strings and lists                                                                                                                                                                                                      |
+| 8     | Multiplicative           | `*`, `/`, `%`                       | arithmetic                                                                                                                                                                                                                               |
+| 9     | Unary                    | `-`, `!`, `*`                       | prefix `-e` negation; prefix `!e` generation (phantom today); prefix `*` size (phantom). `not` is **not** here — it binds at the comparison level (note below)                                                                           |
+| 10    | Primary (Highest)        | call `()`, `[]`, `.`                | subscripting is 1-based $[1, N]$                                                                                                                                                                                                         |
 
-`not` binds its operand at the **comparison level** (level 8), not at unary level: `not x == 2 | 3`
+`not` binds its operand at the **comparison level** (level 5), not at unary level: `not x == 2 | 3`
 parses as `(not (x == 2)) | 3`. The prefix `*` "size" operator is checker-admitted but
 compiler-refused (phantom); use `str_len`/`len`-style builtins or the map `len` method instead.
 
@@ -1647,17 +1622,13 @@ epoch and `Duration` a number of milliseconds, both `Int`-sized scalars, so `Clo
 no conversion and the turn time of §4.2 is a `Time` as read; durations finer than a millisecond are
 not expressible.
 
-#### Nominal Generic Option (`Opt<T>`, P32)
+#### Places that may be empty (4.1, supersedes P32)
 
-Absence is represented nominally by `Opt<T>` with constructors `Some(v)` and `none`. Zero sentinels
-(`""`, `-1`) are strictly banished from the standard library:
-
-- **Soft Unwrap (`opt?`)**: In goal-directed execution, yields $v$ if `Some(v)` or emits VM `#Fail`
-  if `none`, seamlessly participating in backtracking search or recovering via `else`.
-- **Hard Unwrap (`opt!`)**: In contract assertions, yields $v$ if `Some(v)` or raises
-  `ActorError::ContractViolation`, immediately halting the turn. (`opt.unwrap()` is not a lowering —
-  only postfix `!` works.)
-- **Safe Navigation (`?.`) & Null Coalescing (`??`)**: `user?.address?.zip_code ?? "Unknown"`.
+There is no optional type. A `var` or an annotated plan `let` initialised to `none` is a place that
+may be empty; reading it while empty fails, so `place | fallback` reads it with a default and
+`if place then …` tests it. Assigning `none` empties it again. Record and event fields are always
+present. A builtin or `def` with no answer fails rather than returning a sentinel (`""`, `-1`), and
+a map read that misses fails.
 
 #### First-Class Tree-Backed `Map<K, V>` (P37)
 
@@ -1806,19 +1777,15 @@ Expr          ::= Assign ;                                   -- loosest binding 
 Assign        ::= Scan [ ( ':=' | '<-' ) Assign ] ;          -- level 1, right-associative
 Scan          ::= Choice [ '?' Choice ] ;                   -- level 2, non-associative
 Choice        ::= Conj { '|' Conj } ;                        -- level 3, alternation
-Conj          ::= Coal { '&' Coal } ;                        -- level 4, goal conjunction
-Coal          ::= Disj { '??' Disj } ;                       -- level 5, null coalescing
-Disj          ::= Conj2 { 'or' Conj2 } ;                     -- level 6, Bool or
-Conj2         ::= NotExpr { 'and' NotExpr } ;                -- level 7, Bool and
-NotExpr       ::= 'not' Cmp | Cmp ;                          -- operand binds at level 8
-Cmp           ::= Range [ CmpOp Range ] ;                   -- level 8, non-associative
+Conj          ::= NotExpr { '&' NotExpr } ;                  -- level 4, goal conjunction
+NotExpr       ::= 'not' Cmp | Cmp ;                          -- operand binds at level 5
+Cmp           ::= Range [ CmpOp Range ] ;                   -- level 5, non-associative
 CmpOp         ::= '<' | '<=' | '>' | '>=' | '==' | '!=' ;
-Range         ::= Add [ ( 'to' Add [ 'by' Add ] | '..' Add ) ] ; -- level 9, non-associative
-Add           ::= Mul { ( '+' | '-' | '++' ) Mul } ;         -- level 10
-Mul           ::= Unary { ( '*' | '/' | '%' ) Unary } ;      -- level 11
-Unary         ::= ( '-' | '!' | '*' ) Unary | Postfix ;      -- operand minimum 13
-Postfix       ::= Primary { '(' [ ArgList ] ')' | '[' Expr ']' | '.' Word
-                | '?.' Word | '?' | '!' } ;
+Range         ::= Add [ ( 'to' Add [ 'by' Add ] | '..' Add ) ] ; -- level 6, non-associative
+Add           ::= Mul { ( '+' | '-' | '++' ) Mul } ;         -- level 7
+Mul           ::= Unary { ( '*' | '/' | '%' ) Unary } ;      -- level 8
+Unary         ::= ( '-' | '!' | '*' ) Unary | Postfix ;      -- operand minimum 10
+Postfix       ::= Primary { '(' [ ArgList ] ')' | '[' Expr ']' | '.' Word } ;
 Primary       ::= Ident | Literal | CellsLit | MicroVersionLiteral
                 | 'self' | 'parent' | 'inner' | 'outer' | 'occurrence'
                 | '(' [ ExprList ] ')' | Block | ListLit | RecordLit | MapLiteral
@@ -1914,17 +1881,9 @@ Notes the grammar cannot carry:
   `subject()`. Archaic Icon `&pos` and `&subject` are banished.
 - **Universal 1-based indexing (P31).** Subscripting `arr[i]` expects $1 \le i \le N$. Subscript `0`
   is statically rejected via `E101`. Negative indexing computes $N + 1 + k$.
-- **Option operations (P32).** Postfix `?` is soft unwrap (`#Fail` on `none`). Postfix `!` is hard
-  unwrap (`ContractViolation` on `none`). Safe navigation `?.` and null coalescing `??` avoid
-  backtracking.
-- **`?` scan/unwrap disambiguation (landed, `parser.cpp` postfix loop).** A postfix `?` becomes soft
-  unwrap only when the following token cannot start an operand; a `?` followed by an
-  operand-starting token is the level-2 infix scan `s ? e`. Concretely `opt? - 1`, `opt? * 2`,
-  `opt? (e)`, `opt? !e` and `a?[1]` all parse as scans — `-`, `*`, `(`, `!` and `[` start operands —
-  while `opt? + 1` parses as `(opt?) + 1` only because `+` does not start an operand.
-  Unwrap-then-index therefore requires parentheses: `(opt?)[1]`, never `opt?[1]` (a scan whose right
-  side is the list literal `[1]`). `??` and `?.` lex as single tokens and are consumed before `?` is
-  ever considered.
+- **No option operators (4.1).** There is no postfix `?` or `!`, `?.`, `??` or `Some` pattern; the
+  parser reports each as gone. A `?` is always the level-2 infix scan `s ? e`, so `a? - 1` scans `a`
+  for `-1`.
 - **Action operands are postfix expressions**, so `emit E{...} & next()` is
   `(emit E{...}) & next()`, and an `in`, `for`, `by`, `within`, `from` or `else` after an action
   belongs to it.
@@ -2038,9 +1997,6 @@ The last column names what each construct needs beyond `link`, `value` and the e
 | `requires`, `ensures`                   | the call site's `-d.contract`/`+d.contract` chains (Vortex §3)                                                                                                                                                     | none                                |
 | `e[i]` (1-based index)                  | test $1 \le i \le N$; if negative compute $N + 1 + k$; literal 0 rejected via `E101`; out-of-bounds emits `#Fail` (P31)                                                                                            | none                                |
 | `e[i] := v`                             | 1-based list update, or append if $i = N + 1$ (P31); for `Map<K, V>`, key insertion/update along `d.left`/`d.right` (P37)                                                                                          | none                                |
-| `opt?`                                  | soft unwrap: test for `Some(v)`; if `none`, emits `#Fail` (P32)                                                                                                                                                    | none                                |
-| `opt!`                                  | hard unwrap: test for `Some(v)`; if `none`, raises `ContractViolation` (P32)                                                                                                                                       | none                                |
-| `a ?. b`, `a ?? b`                      | safe navigation unwrap and null coalescing without choice points (P32)                                                                                                                                             | none                                |
 | `scan s with { ... }`, `s ? e`          | sets scanner state (`subject()`, `pos() = 1`); evaluates scanner expressions; restores previous subject/pos (P33)                                                                                                  | none                                |
 | `Map<K, V>` lookup / map literal        | 2-degree BST traversal along `d.left`/`d.right`; rotation-invariant in-order on `+d.step`; calls `consumeWork()` per step ($O(\log N)$) (P37)                                                                      | none                                |
 | `MicroVersion` literal `@<id>`          | validated hexadecimal microversion cell; $O(\log N)$ LCA, depth, jump via `Chronofilade` (P38)                                                                                                                     | none                                |
@@ -2153,7 +2109,7 @@ imported explicitly.
 | relay        | the host's fan-out into hosted spaces                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                |
 | capacities   | `Schedules` (`after(d: Duration, e: Event): Timer`, `periodic(d: Duration, e: Event): Timer`, `cancel(t: Timer)`); `Clock` (`now(): Time`); `Accepts` (`accepts(sender: Agent, goal_name: Str)`); `Logging` (`info(m: Str)`, `debug(m: Str)`) — **pseudo-capacities: checker-registered, lowering deferred** (§10 note)                                                                                                                                                                                                                              |
 | functions    | `intentions(): [Intention]` (top-level only; a drop covers their subgoals), `is_maintain(i: Intention)` (succeeds or fails), `restorers(i: Intention): [Intention]`, `members(s: Space): [Agent]`, `children(): [Agent]`, `text(x): Str` (built into the checker for every type) — **helper functions: checker-registered, several lack lowering** (§10 note)                                                                                                                                                                                        |
-| scalar funcs | `abs(i: Int): Int`, `min(a: Int, b: Int): Int`, `max(a: Int, b: Int): Int`, `clamp(v: Int, lo: Int, hi: Int): Int`, `bool_not(b: Bool): Bool` (Bool-valued negation — `not` is the Tier-3 goal combinator, not this), `trim(s: Str): Str`, `to_lower(s: Str): Str`, `to_upper(s: Str): Str`, `str_len(s: Str): Int`, `byte_at(s: Str, i: Int): Opt<Int>` (`none` out of range; the deliberate 0-based exception, §8.3), `str_slice(s: Str, from: Int, to: Int): Str`, `int_to_str(i: Int): Str`, `str_to_int(s: Str): Opt<Int>` (`none` on no parse) |
+| scalar funcs | `abs(i: Int): Int`, `min(a: Int, b: Int): Int`, `max(a: Int, b: Int): Int`, `clamp(v: Int, lo: Int, hi: Int): Int`, `trim(s: Str): Str`, `to_lower(s: Str): Str`, `to_upper(s: Str): Str`, `str_len(s: Str): Int`, `byte_at(s: Str, i: Int): Int` (fails out of range; the deliberate 0-based exception, §8.3), `str_slice(s: Str, from: Int, to: Int): Str`, `int_to_str(i: Int): Str`, `str_to_int(s: Str): Opt<Int>` (`none` on no parse) |
 | events       | `Initialize`, `Destroy`, `GoalAchieved{intention, goal}`, `GoalFailed{intention, goal, cause}`, `GoalDropped{intention, goal}`, `PlanFailed{intention, plan, cause}`, `EffectFailed{capacity, method, cause}`, `ConditionFault{intention, cause}`, `ChildDown{child}`, `ChildStopping{child, cause}`, `SpawnFailed{child}`, `DeliveryFailed{to, kind, cause}`, `Moved{name}`                                                                                                                                                                         |
 
 A timer is an entry in `$timers`: id, due time, period, and a copied event. When it falls due, the
@@ -2206,16 +2162,15 @@ def text_of(cell: Cell): Str
 def set_text(cell: Cell, text: Str): ()
 def set_value(cell: Cell, value: CellValue): ()
 def resolve_dim(name: Str): Cell
-def promote(root: Cell, budget: Opt<Int>): Opt<MicroVersion>
+def promote(root: Cell, budget: Int): MicroVersion
 ```
 
 - `make_cell` allocates an isolated cell in the agent's arena.
 - `text_of` reads cell text directly without sentinel comparisons.
 - `set_text` and `set_value` update cell contents, automatically trailed within the active turn.
 - `resolve_dim` resolves a dimension name along `d.dims`, minting it if absent.
-- `promote` commits the manifold rooted at `root` into an immutable OSMIC store microversion, or
-  yields `none` when the promote fails (no error value exists to carry); a `none` budget is
-  unbounded. The checker-registered signature is the two-argument form above; the `extraRoots` and
+- `promote` commits the manifold rooted at `root` into an immutable OSMIC store microversion, and
+  fails when the promote fails (no error value exists to carry); a `none` budget is unbounded. The checker-registered signature is the two-argument form above; the `extraRoots` and
   `repointCurrentVersion` options described here are aspirational extensions, not parameters the
   signature admits today.
 
@@ -2225,9 +2180,9 @@ def promote(root: Cell, budget: Opt<Int>): Opt<MicroVersion>
 across orthogonal dimensions `d.left` and `d.right`, with invariant in-order rank on `+d.step`:
 
 ```vagent
-def get(map: Map<K, V>, key: K): Opt<V>
+def get(map: Map<K, V>, key: K): V
 def set(map: Map<K, V>, key: K, val: V, marks: Int): Map<K, V>
-def has(map: Map<K, V>, key: K): Bool
+def has(map: Map<K, V>, key: K): ()
 def keys(map: Map<K, V>): [K]
 def len(map: Map<K, V>): Int
 ```
@@ -2425,7 +2380,7 @@ Harmonization specification. The design depends on all twenty-nine proposals. Fo
 | P30 | Algebraic Pattern Matching: `match ... with` and `let Pat := e else { b }` compiling to deterministic decision trees (`#Equal`, `#Branch`); zero `#Choice`/`#Fail` opcodes.                                                                                                                                    | `apps/common/xanadu/vagent/token.hpp`, `lexer.cpp`, `parser.cpp`, `checker.cpp`, `compiler.cpp`                                                                                                                                                       | Pattern matching cannot use backtracking choice points without corrupting the VM choice stack and destroying the arena trail. Must be deterministic decision tree.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                | Prolix 50-line nested `if/else if` cascades with manual field projections. Fragile AST traversals.                                                                                                                                                              | §8.8, §8.9, §9.1, §9.3               |
 | P31 | Strict 1-Based Indexing: Unify indexing across all collections to 1-based ($[1, N]$). Negative indexing $N + 1 + k$. Out-of-bounds yields `#Fail`. Static check `E101` rejects `[0]`. Update `ByteAt` and `StrSlice` opcodes to 1-based.                                                                       | `apps/common/xanadu/vagent/checker.cpp`, `compiler.cpp`, `apps/common/xanadu/vortex/vortex_vm.cpp`                                                                                                                                                    | VM and compiler must enforce 1-based indexing uniformly across all collections and string slicing. Indexing 0 must be rejected statically.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        | Sibling languages remain fragmented (VQL/VPL/VProlog/Vicon 1-based vs VAgent 0-based), causing off-by-one errors.                                                                                                                                               | §8.3, §9.1, V17                      |
 | P32 | Canonical `Opt<T>` and Goal-Directed Failure: superseded by 4.1. There is no `Opt<T>`; a place initialised to `none` may be empty and fails when read empty; `?.`, `??`, `opt?` and `opt!` are gone.                                                                                                           | `apps/common/xanadu/vagent/token.hpp`, `parser.cpp`, `checker.cpp`, `compiler.cpp`                                                                                                                                                                    | Superseded: reading an empty place emits `#Fail`, and `\|` supplies a fallback. Sentinels stay forbidden.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         | Fragile sentinel values and string leaks; inconsistent `is_some` checks across stdlib.                                                                                                                                                                          | §8.7, §9.1, V19                      |
-| P33 | Lexical Disambiguation of `?` & Dual-Form Scanning: Lexer emits `TokenKind::LogicVariable` for `?ident`, `TokenKind::QuestionDot` for `?.`, `TokenKind::DoubleQuestion` for `??`. Delete `allowScan_` parser modal state. Fix `?` precedence below `&`. Implement `scan subject with { ... }`.                 | `apps/common/xanadu/vagent/token.hpp`, `lexer.cpp`, `parser.cpp`                                                                                                                                                                                      | Modal parser state is fragile and context-dependent. The lexical scanner must distinguish `?ident`, `?.`, `??`, `?`, and `opt?` cleanly.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          | Fragile modal parser state hacks and inverted scanning operator precedence.                                                                                                                                                                                     | §8.1, §8.4, §8.9                     |
+| P33 | Lexical Disambiguation of `?` & Dual-Form Scanning: Lexer emits `TokenKind::LogicVariable` for `?ident`. (4.1 drops the `?.` and `??` tokens.) Delete `allowScan_` parser modal state. Fix `?` precedence below `&`. Implement `scan subject with { ... }`.                 | `apps/common/xanadu/vagent/token.hpp`, `lexer.cpp`, `parser.cpp`                                                                                                                                                                                      | Modal parser state is fragile and context-dependent. The lexical scanner must distinguish `?ident`, `?.`, `??`, `?`, and `opt?` cleanly.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          | Fragile modal parser state hacks and inverted scanning operator precedence.                                                                                                                                                                                     | §8.1, §8.4, §8.9                     |
 | P34 | Banishment of Semicolon as Disjunction: Enforce 4-tier operator hierarchy. Ban `;` as disjunction. Restrict `;` and `\n` to statement sequencing. Conjunction is `&`, alternation is `\|`. Automatically cut choice points at statement boundaries (`#CutChoiceDepth`).                                        | `apps/common/xanadu/vagent/parser.cpp`, `compiler.cpp`                                                                                                                                                                                                | Semicolons must not leak choice points across procedural plan steps. Disjunction in procedural blocks creates catastrophic ambiguity.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             | Choice point leaks across plan steps; syntactic ambiguity between plan steps and Prolog disjunctions.                                                                                                                                                           | §8.2, §8.4, V18                      |
 | P35 | Orthogonal Delimiter Partitioning: Free `[...]` from declaration headers: replace `on Event [guard]` with `on Event where guard`. Partition `(...)` tuples, `[...]` lists (with `...` spread), `{...}` records/maps.                                                                                           | `apps/common/xanadu/vagent/parser.cpp`, `ast.hpp`, `stdlib/*.vagent`                                                                                                                                                                                  | Overloaded brackets create syntactic ambiguity between guards, list literals, and subscriptions. Standardizing `where` unifies handler and plan guards.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           | Retain overloaded brackets in event handlers, plan headers, and pattern destructuring.                                                                                                                                                                          | §8.1, §8.5, §8.9                     |
 | P36 | Multi-Arm Plan Guards & Speculation Isolation: Multi-arm plans (`where =>`, `case =>`, `default =>`). Lower to contiguous `+d.clause` cells (`PlanName$k`). Speculation isolation via `m_arm = arena.mark()` and `cp_arm = vm.choiceStack().size()`, executing `vm.cut(cp_arm)` before `arena.release(m_arm)`. | `apps/common/xanadu/vagent/ast.hpp`, `parser.cpp`, `checker.cpp`, `compiler.cpp`, `agent_executor.cpp`                                                                                                                                                | Intra-turn rollback on arm failure requires coordinating VM choice stack unwinding and arena trail release to prevent choice stack desynchronization.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             | Verbose goal signature duplication; lack of untried-arm reconsideration at execution failure site.                                                                                                                                                              | §6.2, §6.3, §9.1, §9.4, V20          |
@@ -2532,7 +2487,7 @@ be windowed. The `if` has no `else`: until every partition has reported, its con
 > resolves it through `uses Transport` but scalar lowering refuses it (§8.5); the `emit`s inside the
 > skill `def` bodies are member-`def` positions with no host-verb spine and their field operands
 > (`data`, `key_id`, `dest`) do not marshal anyway (§8.6); `install Sealed(key_id)` carries a
-> variable argument → stub. The declarations and the `sealed == false` guard check.
+> variable argument → stub. The declarations and the `not believes sealed()` guard check.
 
 ```vagent
 event Payload { data: Str }
@@ -2680,11 +2635,11 @@ agent MarsSurveyor(hazard_limit: Int, reserve_floor: Float, leg_cost: Float, set
   // `p.at` is a field read — does not marshal; silent stub (§8.6).
   on Battery as b {
     revise battery(b.level)   // field read — silent stub (§8.6)
-    // `charging` is Opt<Intention>: reading it is total, so `not charging`
-    // would never fire. Presence is tested with `== none` / `!= none` (§8.2).
+    // `charging` may be empty: reading it fails while empty, so
+    // `not charging` tests that no intention is saved (§8.2).
     // `adopt KeepCharged(reserve_floor)` carries a variable arg — marshalArg
     // refuses identifiers, so this degrades to a silent stub (§8.6).
-    if charging == none then charging := adopt KeepCharged(reserve_floor)
+    if not charging then charging := adopt KeepCharged(reserve_floor)
   }
 
   on HazardDetected as h where h.severity > hazard_limit {
@@ -2965,7 +2920,7 @@ names this event; without it, the handler reads `occurrence.amount`. The paramet
 a field of the event, not an automatically imported local. `:=` is permitted here because each
 assignment is a bounded statement (§8.3). The local disappears after the turn; `total` survives it.
 
-#### `Bool` truthiness at conditions: `if`, guards, total `if`
+#### Conditions test success: `if`, guards, total `if`
 
 ```vagent
 event Enable
@@ -2976,19 +2931,16 @@ agent Switch {
   var count: Int := 0
   on Enable { believe enabled() }
   on Work {
-    if enabled then count := count + 1
+    if believes enabled() then count := count + 1
   }
 }
 ```
 
 A `Work{}` before `Enable{}` leaves `count` at 0 and the handler succeeds. After enabling, it
 increments. `if` without `else` succeeds with `()` when its condition fails; it does not fail the
-handler. A bare `Bool` test is gated by truthiness — `if enabled` behaves as `if enabled == true` —
-because a `false` value is a successful expression and would otherwise always take the then arm. The
-same gate applies to `not`, `&`, and `|` operands and to declaration-level conditions (`where`,
-handler `[guards]`, `await` guards, goal conditions); it does not apply in value positions, where
-`false` remains a legitimate result. `match` arm guards and method contracts still spell the
-comparison explicitly. Conditions and guards are pure; assignments belong in the body (§8.2).
+handler. The condition is the query itself, not a flag: there is no `Bool` value to compare with
+`true`, and the same rule covers `not`, `&` and `|` operands and declaration-level conditions
+(`where`, handler guards, `await` guards, goal conditions). Conditions and guards are pure; assignments belong in the body (§8.2).
 
 #### First result versus search: `|`, comparisons and parentheses
 
@@ -3246,11 +3198,10 @@ agent Maintain {
   var watch: Intention := none
   on Level as l {
     revise level(l.value)   // field read — silent stub (§8.6)
-    // `watch` is Opt<Intention>: reading it always succeeds (yielding the
-    // Opt, `none` included), so `not watch` would never fire. Presence is
-    // tested with `== none` (§8.2). `minimum` is a variable — the revise
-    // operand does not marshal → silent stub.
-    if watch == none then watch := adopt Enough(3)
+    // `watch` may be empty: `not watch` tests that no intention is saved
+    // (§8.2). `minimum` is a variable — the revise operand does not
+    // marshal → silent stub.
+    if not watch then watch := adopt Enough(3)
   }
   plan restore for Enough { revise level(minimum) }   // var operand — stub (§8.6)
 }
@@ -3285,7 +3236,7 @@ agent Waits {
   plan fact for WaitForFact { await ready(job_id) within 2s }
   plan wait_event for WaitForEvent {
     // event-await carries no term to marshal; the bracket guard is a
-    // scalar Bool head (field/var reads are fine there) and `2s` is a
+    // scalar comparison (field/var reads are fine there) and `2s` is a
     // literal — this form lowers.
     await Ready as r [r.job_id == job_id] within 2s
   }
@@ -3318,7 +3269,7 @@ agent Buyer {
   on Initialize { seller := spawn Seller(7) in inner }
   on Inspect { adopt InspectStock() }
   plan inspect for InspectStock {
-    // `seller` is an Opt<Agent> variable — `seller.stock` is a field
+    // `seller` is an Agent place that may be empty — `seller.stock` is a field
     // callee, not the Identifier `ask` requires → refuses/stub (§8.6).
     available := ask seller.stock() within 1s else 0
   }
@@ -3565,7 +3516,7 @@ agent Worker {
   plan compile for CompileUnit {
     // Ingestion and AST lowered into arena manifold; image promoted to store
     let image_root := parse_and_emit(source)
-    let Some(?ver) := promote(image_root, none) else {
+    let ver := promote(image_root, none) else {
       eprint("Promotion failed for " ++ path)
       fail
     }
@@ -3725,7 +3676,7 @@ ______________________________________________________________________
 | Cross-statement backtracking of side effects in plans (P36)   | commits at statement boundaries are final; intra-turn rollback is strictly isolated to the failing arm using `m_arm` and `cp_arm`                             |
 | Flat C++ `std::unordered_map` side tables for maps (P37)      | violates Nelsonian spatial transparency; maps must be represented as quotable ZigZag cell topologies over orthogonal dimensions `(d.left, d.right)`           |
 | Cross-arena ephemeral `Cell` transmission (P28)               | breaks Spool-Mesh share-nothing actor isolation; actors exchange sealed `MicroVersion` literals, never raw vector pointers                                    |
-| Sentinel integer or string values in surface APIs (P27, P32)  | sentinels leak invalid data across boundaries; APIs use nominal `Opt<T>` (`Some(v)` / `none`) and typed `Result<T, E>`                                        |
+| Sentinel integer or string values in surface APIs (P27, P32)  | sentinels leak invalid data across boundaries; an API with no answer fails, and typed `Result<T, E>` carries errors                                        |
 | vicon's `Bind` for assignment and calls                       | it prepends to the cursor's scope and is never unbound, so scope grows for the agent's life and nested calls see the wrong continuation                       |
 | A call convention of `#Jump` beside `#Call`                   | two stack protocols on `+d.stack` would corrupt each other; `#Call`/`#Return` already push and pop frames and unwind on backtrack                             |
 | Forbidding recursion                                          | spilling live temporaries to activation frames makes recursion safe at the cost of a copy per call                                                            |

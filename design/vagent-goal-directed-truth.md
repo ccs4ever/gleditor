@@ -13,7 +13,9 @@ Progress: phases 0 to 4 are done in the front end, so `Bool`, `true`, `false` an
 from the C++ checker, lowering, docs and tests. One phase 4 item is left: lowering a place that may
 be empty, so that reading it while empty fails at run time (§6, phase 4 step 4). The owner chose to
 leave that for later and move on to the self-hosted compiler, which is done on the branch
-`vagent/goal-directed-truth-selfhost` (§9).
+`vagent/goal-directed-truth-selfhost` (§9). A second pass on that branch, after merging `feature/vql-completion`
+and the epistemic arbitration work, removed them again together with the option operators and
+lowered the empty place (§9.1).
 
 ## Contents
 
@@ -269,3 +271,26 @@ What is left, and what the branch found:
 - The precedence tables in the design document and the guide put `&` above `|` and `?` below `&`,
   but the parser binds `&` loosest (`&` 1, `:=` 2, `?` 3, `to` 4, `|` 5, comparisons 7). That
   mismatch predates this work; the tables were only trimmed, not reordered.
+
+### 9.1 Second pass, after the merges
+
+`vagent/goal-directed-truth-selfhost` then merged `feature/vql-completion`, the epistemic
+arbitration branch and the owner's pushed metacircular changes, and removed `Bool` and `Opt` once,
+after the merges, rather than in each one. That pass:
+
+- removes `Bool`, `true`, `false`, `and`, `or` and `Opt` again wherever the merges brought them
+  back, in the C++ front end, the self-hosted modules, the tests and these documents;
+- removes the option operators from both parsers: `??`, postfix `?`, postfix `!`, `?.` and the
+  `Some` pattern are refused with a message that names the operator as gone, and `x ?? d` becomes
+  `x | d`. Prefix `!` stays as generation, and `a? - 1` is the scan `a ? (-1)`;
+- lowers a place that may be empty on `feature/vql-completion`'s absence marker, so reading it
+  while empty fails in the C++ lowering, and a map read that misses fails with the map's value type;
+- rewrites the self-hosted modules in the same pass, including the in-language emitter's `|`.
+
+Gaps found along the way:
+
+- The self-hosted emitter does not yet fail on reading an empty place.
+- The eager emitter's bare top-level comparison yields the VM's boolean, not the right operand.
+- In spine-bodied self-hosted code a meta verb under `|` or `not` inside a `let` or guard is refused
+  by lowering and the segment is stubbed without an error; `var` initialisers that are not literals
+  are stubbed the same way. Both should become errors.

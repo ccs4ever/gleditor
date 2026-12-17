@@ -4659,15 +4659,27 @@ ExecutionResult VortexVM::runOpcodeBody(OpcodeKind kind, CellRef opcode,
       // A whole-value write to a slot that holds a reference some op
       // produced replaces that value: the slot was only reading through to
       // the cell, never standing for it (writeOutput).
-      const bool rebinds = repl && !inCells.empty() && *off == 0 &&
-                           (!len || *len == -1) &&
-                           valueReferenceSlots_.contains(inCells[0]) &&
-                           cellReferences_.contains(inCells[0]);
+      const bool whole   = repl && !inCells.empty() && *off == 0 &&
+                         (!len || *len == -1);
+      // An empty place is still a place: a whole-value write to a slot that
+      // holds the absence marker fills it (or empties it again) instead of
+      // finding no cell to write.
+      const auto emptyRef = whole ? cellReferences_.find(inCells[0])
+                                  : cellReferences_.end();
+      const bool emptied =
+          whole && !c && core_.arena().contains(inCells[0]) &&
+          (core_.arena().holdsAbsent(inCells[0]) ||
+           (emptyRef != cellReferences_.end() && !emptyRef->second));
+      const bool rebinds = emptied ||
+                           (whole && valueReferenceSlots_.contains(inCells[0]) &&
+                            cellReferences_.contains(inCells[0]));
       if (rebinds) {
         cellReferences_.erase(inCells[0]);
         valueReferenceSlots_.erase(inCells[0]);
         WriteFault fault = WriteFault::None;
         const auto res   = core_.writeValue(inCells[0], 0, len, *repl, &fault);
+        if (std::holds_alternative<Absent>(*repl))
+          cellReferences_[inCells[0]] = std::nullopt;
         if (fault == WriteFault::OpcodeKind) return kindImmutabilityFault();
         outputs.emplace_back(res ? CellValue{static_cast<std::int64_t>(*res)}
                                  : absentAnswer());
@@ -5160,11 +5172,16 @@ ExecutionResult VortexVM::runOpcodeBody(OpcodeKind kind, CellRef opcode,
     // The value says it: Absent is a CellValue of its own, so a copy or a memo
     // hit that moved only the value still answers true. A reference to a cell
     // that was released names nothing either, which only the table knows.
+    // Only a reference asks the table: a number or text that is present is
+    // present, though it names no cell.
     const auto inCells = inputsOf(opcode);
     core_.arena().consumeWork();
+    const bool held    = !inputs.empty();
+    const bool absent  = held && std::holds_alternative<Absent>(inputs[0]);
+    const bool names   = !held || std::holds_alternative<CellReference>(inputs[0]);
     outputs.emplace_back(
-        (!inputs.empty() && std::holds_alternative<Absent>(inputs[0])) ||
-        !resolveCell(inCells, inputs, cellReferences_, 0, core_.arena()));
+        absent ||
+        (names && !resolveCell(inCells, inputs, cellReferences_, 0, core_.arena())));
     break;
   }
   case OpcodeKind::IsNumber:

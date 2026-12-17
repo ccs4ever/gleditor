@@ -44,7 +44,9 @@ enum class Scalar : std::uint8_t {
   // each maps to a `Type` on the resultTypes_ channel and lowers through
   // the module host-call form or a materialized graph shape, never through
   // the scalar opcode arms.
-  Opt,
+  // Absent is the `none` literal: only a place that may be empty takes
+  // it, and reading that place while it holds it fails.
+  Absent,
   Map,
   Tuple,
   List,
@@ -65,6 +67,12 @@ std::string canonicalMicroVersion(const std::string &literal) {
   }
 }
 
+// The type of what a place holds: a place that may be empty holds its
+// element type, or nothing.
+Type placeValue(const Type &type) {
+  return isEmptiable(type) ? type.arguments.front() : type;
+}
+
 std::optional<Scalar> scalarType(const Type &type) {
   if (type.name == "List" && type.arguments.size() == 1 &&
       type.arguments.front() == Type{"Cell", {}})
@@ -72,10 +80,13 @@ std::optional<Scalar> scalarType(const Type &type) {
   if (!type.arguments.empty()) {
     // Parameterized rich types carry their arguments on resultTypes_;
     // the Scalar arm only needs the constructor to route emission.
-    if (type.name == "Opt" && type.arguments.size() == 1) return Scalar::Opt;
     if (type.name == "Map" && type.arguments.size() == 2) return Scalar::Map;
     if (type.name == "Tuple") return Scalar::Tuple;
     if (type.name == "List" && type.arguments.size() == 1) return Scalar::List;
+    // A Code<T> value is a head-valued ref-box, so a binding of that type
+    // (a spine `let` over register, say) lowers as the Cell it boxes; the
+    // T rides resultTypes_ for a `run` of it.
+    if (type.name == "Code" && type.arguments.size() == 1) return Scalar::Cell;
     return std::nullopt;
   }
   if (type.name == "Int") return Scalar::Int;
@@ -103,8 +114,8 @@ std::optional<Type> resultType(Scalar type) {
     return Type{"Cell", {}};
   case Scalar::CellList:
     return Type{"List", {Type{"Cell", {}}}};
-  case Scalar::Opt:
-    return Type{"Opt", {Type{"<any>", {}}}};
+  case Scalar::Absent:
+    return Type{"none", {}};
   case Scalar::Map:
     return Type{"Map", {Type{"<any>", {}}, Type{"<any>", {}}}};
   case Scalar::Tuple:
@@ -365,6 +376,21 @@ private:
     }
     return abi;
   }
+  // The host ops that only read: they may stand in a condition.
+  static bool readsOnly(std::string_view label) {
+    static const std::unordered_set<std::string_view> kReads{
+        "#MAP_GET",        "#MAP_HAS",
+        "#MAP_KEYS",       "#MAP_LEN",
+        "#ZZ_TEXT_OF",     "#ZZ_FOLLOW",
+        "#ZZ_INT_OF",      "#ZZ_STEP",
+        "#HYPER_LCA",      "#HYPER_PATH",
+        "#HYPER_IS_ANCESTOR_OF", "#HYPER_DEPTH",
+        "#HYPER_JUMP_ANCESTOR",  "#HYPER_PARENT",
+        "#HYPER_NEXT",     "#HYPER_CHILDREN",
+        "#HYPER_TO_STR",   "#HYPER_BRANCH_LETTERS",
+    };
+    return kReads.contains(label);
+  }
   static const ModuleCall *moduleCall(std::string_view module,
                                       std::string_view symbol) {
     static const std::unordered_map<std::string, ModuleCall> kCalls{
@@ -547,7 +573,14 @@ private:
       const auto local = scope->find(expression.text);
       if (local != scope->end()) {
         localReferences_[&expression] = local->second.index;
-        if (local->second.rich) resultTypes_[&expression] = *local->second.rich;
+        if (local->second.rich) {
+          if (isEmptiable(*local->second.rich)) {
+            emptiableReads_.insert(&expression);
+            resultTypes_[&expression] = local->second.rich->arguments.front();
+          } else {
+            resultTypes_[&expression] = *local->second.rich;
+          }
+        }
         return local->second.type;
       }
     }
@@ -562,7 +595,7 @@ private:
           refuse(expression, DiagnosticCode::UnknownName,
                  "owner field '" + field->second + "' captured by " +
                      expression.text + " is not declared");
-        const auto type = scalarType(found->second);
+        const auto type = scalarType(placeValue(found->second));
         if (!type)
           refuse(expression, DiagnosticCode::InvalidDeclaration,
                  "owner field '" + field->second +
@@ -570,6 +603,7 @@ private:
                      typeName(found->second));
         ownerRefs_.insert(&expression);
         capFieldRefs_[&expression] = field->second;
+        if (isEmptiable(found->second)) emptiableReads_.insert(&expression);
         return *type;
       }
     }
@@ -581,13 +615,14 @@ private:
     if (ownerFields_) {
       if (const auto field = ownerFields_->find(expression.text);
           field != ownerFields_->end()) {
-        const auto type = scalarType(field->second);
+        const auto type = scalarType(placeValue(field->second));
         if (!type)
           refuse(expression, DiagnosticCode::InvalidDeclaration,
                  "owner field '" + expression.text +
                      "' has a type outside the scalar lowering subset: " +
                      typeName(field->second));
         ownerRefs_.insert(&expression);
+        if (isEmptiable(field->second)) emptiableReads_.insert(&expression);
         return *type;
       }
     }
@@ -595,16 +630,17 @@ private:
     if (found == bindings_.end())
       refuse(expression, DiagnosticCode::UnknownName,
              "unbound scalar name '" + expression.text + "'");
-    const auto type = scalarType(found->second.type);
+    const auto type = scalarType(placeValue(found->second.type));
     if (!type)
       refuse(expression, DiagnosticCode::InvalidDeclaration,
              "scalar lowering does not yet support binding type " +
                  typeName(found->second.type));
+    if (isEmptiable(found->second.type)) emptiableReads_.insert(&expression);
     // External bindings carry their declared Type just like locals —
     // without this an `m: Map<K,V>` identifier loses its arguments and
-    // `m[k]` degrades to Opt<any> (Track 4A's pattern payload types
+    // `m[k]` loses its value type (Track 4A's pattern payload types
     // read the same channel).
-    resultTypes_[&expression] = found->second.type;
+    resultTypes_[&expression] = placeValue(found->second.type);
     if (!core_.arena().contains(found->second.cell))
       refuse(expression, DiagnosticCode::UnknownName,
              "binding cell is not present in this arena");
@@ -637,9 +673,9 @@ private:
           // is what the type describes.
           *type == Scalar::CellList ||
           // Track 4C/4E's rich values are graph structures — a map root,
-          // an Opt term, a tuple/list rank, a MicroVersion descriptor —
-          // not scalar payloads, so they carry no render contract here.
-          *type == Scalar::Map || *type == Scalar::Opt ||
+          // a tuple/list rank, a MicroVersion descriptor — not scalar
+          // payloads, so they carry no render contract here.
+          *type == Scalar::Map ||
           *type == Scalar::Tuple || *type == Scalar::List ||
           *type == Scalar::MicroVersion || *type == Scalar::Range ||
           *type == Scalar::Any ||
@@ -688,23 +724,17 @@ private:
   }
 
   // Whether a record-field sub-pattern stays testable on #FIND's
-  // rendered output: scalars, `none`, variables and `Some(p)` of those
-  // are; a nested record — bare or inside `Some` — is not, because the
-  // field member's rendered content is its head-name text, not a cell
-  // ref a record pattern could walk. Positional constructors lower
-  // through the same #FIND chain, so they are unsafe here too; other
-  // ctor forms return true so preflightPattern still reports their
-  // own refusal.
+  // rendered output: scalars and variables are; a nested record is not,
+  // because the field member's rendered content is its head-name text,
+  // not a cell ref a record pattern could walk. Positional constructors
+  // lower through the same #FIND chain, so they are unsafe here too.
   static bool fieldPatternSafe(const Expr &pattern) {
     switch (pattern.kind) {
     case ExprKind::RecordPattern:
     case ExprKind::TuplePattern:
     case ExprKind::ListPattern:
-      return false;
     case ExprKind::CtorPattern:
-      return pattern.text == "Some" &&
-             (pattern.children.empty() ||
-              fieldPatternSafe(*pattern.children.front()));
+      return false;
     default:
       return true;
     }
@@ -712,7 +742,7 @@ private:
 
   // Recursive pattern preflight for `match` arms (Track 4A): literals
   // compare against the subject scalar, `?v` binds a local for the arm
-  // body, `Some(p)` recurses into the Opt payload type, `S{f: p}` and
+  // body, `S{f: p}` and
   // positional `S(p1,…,pn)` destructure record/event fields, and
   // tuple/list patterns read positions through the rank ops. Record-
   // field bindings still type as Any — #FIND yields rendered content,
@@ -729,7 +759,7 @@ private:
     case ExprKind::LogicVariable: {
       const auto index = localCount_++;
       // `rich` is the position's checker Type when the caller knows it
-      // (List<T> element, Opt<T> payload, the spread tail's List<T>) —
+      // (List<T> element, the spread tail's List<T>) —
       // recording it lets arm bodies index and re-match the binding.
       scopes_.back().emplace(pattern.text, Local{index, subject, rich});
       localReferences_[&pattern] = index;
@@ -741,37 +771,16 @@ private:
     case ExprKind::MicroVersionLiteral: {
       const auto patternType = preflight(pattern, false, depth + 1, true);
       // Any marks a position whose type the compiler cannot see (a
-      // record field, an unknown Opt payload) — the literal's check
+      // record field) — the literal's check
       // defers to run time rather than refusing statically.
       if (subject != Scalar::Any) requireSame(pattern, subject, patternType);
       return;
     }
     case ExprKind::None:
-      if (subject != Scalar::Opt && subject != Scalar::Any &&
-          subject != Scalar::Bottom && subject != Scalar::Cell)
-        refuse(pattern, DiagnosticCode::TypeMismatch,
-               "'none' pattern requires an Opt subject");
+      refuse(pattern, DiagnosticCode::TypeMismatch,
+             "'none' is not a pattern: a value is never empty");
       return;
     case ExprKind::CtorPattern: {
-      if (pattern.text == "Some") {
-        if (pattern.children.size() != 1 || !pattern.children[0]) {
-          refuse(pattern, DiagnosticCode::InvalidDeclaration,
-                 "'Some' pattern requires exactly one payload pattern");
-          return;
-        }
-        Scalar elem = Scalar::Any;
-        std::optional<Type> elemRich;
-        if (rich && rich->name == "Opt" && rich->arguments.size() == 1) {
-          elemRich = rich->arguments.front();
-          elem     = scalarType(*elemRich).value_or(Scalar::Any);
-        } else if (subject != Scalar::Opt && subject != Scalar::Any &&
-                   subject != Scalar::Bottom) {
-          refuse(pattern, DiagnosticCode::TypeMismatch,
-                 "'Some' pattern requires an Opt subject");
-        }
-        preflightPattern(*pattern.children[0], elem, elemRich, depth + 1);
-        return;
-      }
       // Positional `S(p1,…,pn)` — the record/event declaration's
       // parameter list supplies each position's name and type; the
       // checker's arity rule already ran against the same table.
@@ -783,7 +792,7 @@ private:
         return;
       }
       if (subject != Scalar::Cell && subject != Scalar::Any &&
-          subject != Scalar::Bottom && subject != Scalar::Opt)
+          subject != Scalar::Bottom)
         refuse(pattern, DiagnosticCode::TypeMismatch,
                "constructor pattern requires a record subject");
       if (pattern.children.size() != params->size())
@@ -802,7 +811,7 @@ private:
     }
     case ExprKind::RecordPattern: {
       if (subject != Scalar::Cell && subject != Scalar::Any &&
-          subject != Scalar::Bottom && subject != Scalar::Opt)
+          subject != Scalar::Bottom)
         refuse(pattern, DiagnosticCode::TypeMismatch,
                "record pattern requires a record subject");
       for (std::size_t i = 0; i < pattern.names.size(); ++i)
@@ -1002,52 +1011,10 @@ private:
         type = value;
       } else if (expression.text == "not") {
         type = Scalar::Unit;
-      } else if (expression.text == "?" || expression.text == "!") {
-        // Legacy `Unary "?"`/`"!"` spelling — the parser's postfix forms are
-        // SoftUnwrap/HardUnwrap kinds (own cases below); prefix `!` reaches
-        // here as generation/force-unwrap per the checker's Opt→T arm.
-        // `opt?` soft-unwraps (#Fail on none), `opt!`/`!opt` hard-unwraps
-        // (fault on none). Both yield the Opt's inner type.
-        if (value != Scalar::Opt && value != Scalar::Bottom)
-          refuse(expression, DiagnosticCode::TypeMismatch,
-                 "unwrap '?'/'!' requires an Opt operand");
-        if (const auto found = resultTypes_.find(&operand);
-            found != resultTypes_.end() && found->second.name == "Opt" &&
-            found->second.arguments.size() == 1)
-          resultTypes_[&expression] = found->second.arguments.front();
-        else if (const auto rt = resultType(value))
-          resultTypes_[&expression] = *rt;
-        type =
-            value == Scalar::Bottom
-                ? Scalar::Bottom
-                : scalarType(resultTypes_[&expression]).value_or(Scalar::Any);
       } else {
         refuse(expression, DiagnosticCode::InvalidDeclaration,
-               "scalar lowering supports only unary '-', 'not', '?' and "
-               " '!'");
+               "scalar lowering supports only unary '-' and 'not'");
       }
-      break;
-    }
-    case ExprKind::SoftUnwrap:
-    case ExprKind::HardUnwrap: {
-      // Postfix `expr?`/`expr!` (P32/P33): both unwrap `Opt<T>` to `T`.
-      // `?` fails the goal on none, `!` raises a contract violation — the
-      // distinction lives in emit, not the type.
-      arity(1);
-      const auto &operand = *expression.children.front();
-      const auto value    = preflight(operand, false, depth + 1, pure);
-      if (value != Scalar::Opt && value != Scalar::Bottom)
-        refuse(expression, DiagnosticCode::TypeMismatch,
-               "unwrap requires an Opt operand");
-      if (const auto found = resultTypes_.find(&operand);
-          found != resultTypes_.end() && found->second.name == "Opt" &&
-          found->second.arguments.size() == 1)
-        resultTypes_[&expression] = found->second.arguments.front();
-      else if (const auto rt = resultType(value))
-        resultTypes_[&expression] = *rt;
-      type = value == Scalar::Bottom
-                 ? Scalar::Bottom
-                 : scalarType(resultTypes_[&expression]).value_or(Scalar::Any);
       break;
     }
     case ExprKind::Binary: {
@@ -1088,7 +1055,15 @@ private:
           type = Scalar::Unit;
           break;
         }
-        requireSame(expression, leftType, rightType);
+        // none only empties a place that may be empty.
+        if (rightType == Scalar::Absent) {
+          if (!emptiableReads_.contains(&left))
+            refuse(expression, DiagnosticCode::TypeMismatch,
+                   "none can only be assigned to a var or let initialised "
+                   "to none");
+        } else {
+          requireSame(expression, leftType, rightType);
+        }
         // Only a cells literal can write a list head under the binding; a
         // generic CellList value would copy content and drop the rank.
         if (rightType == Scalar::CellList && right.kind != ExprKind::Cells)
@@ -1220,19 +1195,20 @@ private:
                "scalar local names must be snake_case and cannot be '_'");
       auto value =
           preflight(*expression.children.front(), false, depth + 1, pure);
-      bool promotedToOpt = false;
+      // `let x: T := none` declares a place that may be empty: it holds
+      // T values, and reading it while it holds none fails.
+      bool emptiablePlace = false;
       if (expression.annotation) {
         const auto annotated = scalarType(*expression.annotation);
         if (!annotated)
           refuse(expression, DiagnosticCode::InvalidDeclaration,
                  "scalar local annotation is unsupported");
-        // compatible() lifts T to Opt<T> and Opt's runtime form is the
-        // payload itself (Some(v) lowers to v), so a bare scalar under an
-        // Opt annotation needs no conversion — only the static type moves.
-        promotedToOpt = *annotated == Scalar::Opt && value != Scalar::Opt &&
-                        value != Scalar::Bottom && value != Scalar::Any;
-        if (!promotedToOpt) requireSame(expression, value, *annotated);
+        emptiablePlace = value == Scalar::Absent;
+        if (!emptiablePlace) requireSame(expression, value, *annotated);
         value = *annotated;
+      } else if (value == Scalar::Absent) {
+        refuse(expression, DiagnosticCode::TypeMismatch,
+               "a local initialised to none needs a type annotation");
       }
       if (scopes_.back().contains(expression.text))
         refuse(expression, DiagnosticCode::DuplicateName,
@@ -1245,7 +1221,7 @@ private:
                 resultTypes_.find(expression.children.front().get());
             rich != resultTypes_.end())
           local.rich = rich->second;
-        if (promotedToOpt) local.rich = *expression.annotation;
+        if (emptiablePlace) local.rich = emptiable(*expression.annotation);
         scopes_.back().emplace(expression.text, local);
         // A spine segment's top-level `let` exports name→{cell,type} so
         // later segments resolve it through the accumulated bindings —
@@ -1545,11 +1521,9 @@ private:
               refuse(expression, DiagnosticCode::TypeMismatch,
                      "'str_to_int' takes 1 argument");
             preflight(*expression.children[1], false, depth + 1, pure);
-            // Opt<Int>, matching the checker's signature: the parse can
-            // fail, and `??`/`!` are the unwrap paths. Typing it Int here
-            // made `str_to_int(x) ?? d` see a non-Opt left operand.
-            type                      = Scalar::Opt;
-            resultTypes_[&expression] = Type{"Opt", {Type{"Int", {}}}};
+            // StrToInt fails on text that is not an integer.
+            type                      = Scalar::Int;
+            resultTypes_[&expression] = Type{"Int", {}};
             break;
           }
           if (callee.text == "abs") {
@@ -1690,10 +1664,10 @@ private:
           // member defs and builtins always win, so a user `def get`
           // shadows the import.
           if (const auto *call = bareStdlibCall(callee.text)) {
-            if (pure)
+            if (pure && !readsOnly(call->label))
               refuse(expression, DiagnosticCode::InvalidPosition,
                      "'" + std::string(callee.text) +
-                         "' is a host op — it cannot appear in a "
+                         "' changes cells — it cannot appear in a "
                          "condition");
             const auto argc = expression.children.size() - 1;
             if (call->arity >= 0 &&
@@ -1750,10 +1724,14 @@ private:
           if (!call)
             refuse(expression, DiagnosticCode::InvalidDeclaration,
                    "unknown " + module + " export '" + symbol + "'");
-          if (pure)
+          // A condition is a goal, so a probe that only reads — a link
+          // followed, a cell's text, a map lookup — belongs there. Host
+          // ops that change cells stay refused: the arena's choice-point
+          // rollback cannot undo them.
+          if (pure && !readsOnly(call->label))
             refuse(expression, DiagnosticCode::InvalidPosition,
                    module + "." + symbol +
-                       "() is a host op — it cannot appear in a "
+                       "() changes cells — it cannot appear in a "
                        "condition");
           const auto argc = expression.children.size() - 1;
           if (call->arity >= 0 && argc != static_cast<std::size_t>(call->arity))
@@ -1783,10 +1761,10 @@ private:
                            (receiverRich != resultTypes_.end() &&
                             receiverRich->second.name == "Map");
         if (isMap) {
-          if (pure)
+          if (pure && !readsOnly(method->label))
             refuse(expression, DiagnosticCode::InvalidPosition,
                    "map method '" + std::string(callee.text) +
-                       "' is a host op — it cannot appear in a "
+                       "' changes cells — it cannot appear in a "
                        "condition");
           const auto argc = expression.children.size() - 1;
           if (argc != static_cast<std::size_t>(method->userArity))
@@ -1953,8 +1931,9 @@ private:
             scalarType(baseTypeName.arguments[0]) != Scalar::Any)
           refuse(index, DiagnosticCode::TypeMismatch,
                  "map index key type does not match the declared key type");
-        resultTypes_[&expression] = Type{"Opt", {baseTypeName.arguments[1]}};
-        type                      = Scalar::Opt;
+        // A key with no entry fails the read (emitIndex gates #MAP_GET).
+        resultTypes_[&expression] = baseTypeName.arguments[1];
+        type = scalarType(baseTypeName.arguments[1]).value_or(Scalar::Any);
       } else if (baseType == Scalar::CellList || baseType == Scalar::List) {
         if (indexType != Scalar::Int && indexType != Scalar::Bottom)
           refuse(index, DiagnosticCode::TypeMismatch,
@@ -1972,8 +1951,8 @@ private:
         resultTypes_[&expression] = Type{"Str", {}};
         type                      = Scalar::Str;
       } else if (baseType == Scalar::Map) {
-        resultTypes_[&expression] = Type{"Opt", {Type{"<any>", {}}}};
-        type                      = Scalar::Opt;
+        resultTypes_[&expression] = Type{"<any>", {}};
+        type                      = Scalar::Any;
       } else {
         refuse(expression, DiagnosticCode::TypeMismatch,
                "indexing requires a list, string or map");
@@ -1993,14 +1972,23 @@ private:
             preflight(*expression.children[i], false, depth + 1, pure);
         const auto v =
             preflight(*expression.children[i + 1], false, depth + 1, pure);
-        (void)k;
-        (void)v;
-        if (const auto kt = resultTypes_.find(expression.children[i].get());
-            kt != resultTypes_.end() && keyType.name == "<any>")
-          keyType = kt->second;
-        if (const auto vt = resultTypes_.find(expression.children[i + 1].get());
-            vt != resultTypes_.end() && valType.name == "<any>")
-          valType = vt->second;
+        // The first entry types the literal; a scalar entry types it by its
+        // scalar type, so `m[k]` on a literal map has the value type.
+        if (keyType.name == "<any>") {
+          if (const auto kt = resultTypes_.find(expression.children[i].get());
+              kt != resultTypes_.end())
+            keyType = kt->second;
+          else if (const auto rt = resultType(k))
+            keyType = *rt;
+        }
+        if (valType.name == "<any>") {
+          if (const auto vt =
+                  resultTypes_.find(expression.children[i + 1].get());
+              vt != resultTypes_.end())
+            valType = vt->second;
+          else if (const auto rt = resultType(v))
+            valType = *rt;
+        }
       }
       resultTypes_[&expression] = Type{"Map", {keyType, valType}};
       type                      = Scalar::Map;
@@ -2052,44 +2040,11 @@ private:
       break;
     }
     case ExprKind::None: {
+      // Only a place that may be empty takes none; the assignment and
+      // let arms check that.
       arity(0);
-      resultTypes_[&expression] = Type{"Opt", {Type{"<any>", {}}}};
-      type                      = Scalar::Opt;
-      break;
-    }
-    case ExprKind::SafeNav: {
-      // `base?.field` — propagates none: the result is always Opt.
-      arity(1);
-      const auto baseType =
-          preflight(*expression.children.front(), false, depth + 1, pure);
-      Type inner = baseType == Scalar::Opt ? Type{"<any>", {}} : Type{};
-      if (const auto found =
-              resultTypes_.find(expression.children.front().get());
-          found != resultTypes_.end() && found->second.name == "Opt" &&
-          found->second.arguments.size() == 1)
-        inner = found->second.arguments.front();
-      (void)baseType;
-      resultTypes_[&expression] = Type{"Opt", {inner}};
-      type                      = Scalar::Opt;
-      break;
-    }
-    case ExprKind::Coalesce: {
-      // `opt ?? fallback` — the left must be Opt; the result is its inner.
-      arity(2);
-      const auto optType =
-          preflight(*expression.children[0], false, depth + 1, pure);
-      const auto fallType =
-          preflight(*expression.children[1], false, depth + 1, pure);
-      if (optType != Scalar::Opt && optType != Scalar::Bottom)
-        refuse(*expression.children[0], DiagnosticCode::TypeMismatch,
-               "null coalescing requires an Opt left operand");
-      if (const auto found = resultTypes_.find(expression.children[0].get());
-          found != resultTypes_.end() && found->second.name == "Opt" &&
-          found->second.arguments.size() == 1)
-        resultTypes_[&expression] = found->second.arguments.front();
-      else if (const auto rt = resultType(fallType))
-        resultTypes_[&expression] = *rt;
-      type = optType == Scalar::Bottom ? Scalar::Bottom : fallType;
+      resultTypes_[&expression] = Type{"none", {}};
+      type                      = Scalar::Absent;
       break;
     }
     case ExprKind::MicroVersionLiteral: {
@@ -2705,41 +2660,10 @@ private:
   // scalar int64 can alias an ephemeral index, so definite scalars stay
   // unmarked. `any` marks because its payload is unknown — a missed
   // cell ref is certain corruption, a coincidental alias is not.
-  // Opt<scalar> stays unmarked deliberately: its none arm IS an
-  // ephemeral noneCell ref, but relocation restates sentinels to twins
-  // that never equal the per-arena mint (r3 zigzag MAJOR-1/2), so
-  // marking trades a narrow none-arm staleness window for alias risk
-  // on every Some(scalar) without healing either — sentinel persistence
-  // is the prerequisite that makes the Opt arm markable.
   bool payloadMayBeCellRef(const Expr *expr) const {
     const auto scalarIt = types_.find(expr);
     const auto scalar =
         scalarIt != types_.end() ? scalarIt->second : Scalar::Any;
-    if (scalar == Scalar::Opt) {
-      // The erased payload is the argument's own channel or the
-      // ephemeral noneCell ref; mark iff the argument can carry a cell
-      // index. A nested Opt always can — its none arm is noneCell.
-      const auto rt = resultTypes_.find(expr);
-      if (rt == resultTypes_.end() || rt->second.name != "Opt" ||
-          rt->second.arguments.size() != 1)
-        return true;
-      const auto arg = scalarType(rt->second.arguments.front());
-      if (!arg.has_value()) return true;
-      switch (*arg) {
-      case Scalar::Int:
-      case Scalar::Float:
-      case Scalar::Str:
-      case Scalar::MicroVersion:
-      case Scalar::Range:
-        return false;
-      default:
-        // Bottom is NOT a definite scalar: inferred-only results
-        // (`term.field`, unknown-`Code` run) carry whatever channel the
-        // produced payload has — a cell index is possible (r3
-        // codebase MAJOR-1), so it marks like Any.
-        return true;
-      }
-    }
     switch (scalar) {
     case Scalar::Cell:
     case Scalar::CellList:
@@ -2802,6 +2726,13 @@ private:
     return entry;
   }
   CellRef literal(const CellValue &value) {
+    // No cell is minted to hold absence, so the `none` literal is a plain
+    // cell that takes the absence marker.
+    if (std::holds_alternative<zigzag::vortex::Absent>(value)) {
+      const auto cell = own(core_.arena().makeCell());
+      zigzag::expectWritten(core_.arena().setAbsent(cell));
+      return cell;
+    }
     return own(zigzag::vortex::makeValueCell(core_.arena(), value));
   }
   // `literal` without the recipe literal record — for cells whose
@@ -2911,29 +2842,7 @@ private:
                         literalCell(literals_.at(&pattern)), matches,
                         gate(matches, entry, next));
     }
-    case ExprKind::None: {
-      // Opt is erased: `none` matches iff the subject's content is the
-      // canonical none cell, which #OPT_IS_SOME reports inverted.
-      const auto isSome = temporary();
-      return hostCall("#OPT_IS_SOME", {subject}, isSome,
-                      gate(isSome, next, entry));
-    }
     case ExprKind::CtorPattern: {
-      if (pattern.text == "Some" && pattern.children.size() == 1 &&
-          pattern.children[0]) {
-        // The payload IS the subject cell (the erased-Opt encoding
-        // carries the payload CellValue directly), so the sub-pattern
-        // tests against `subject` itself. A malformed `Some` never
-        // matches — preflight already reported it.
-        const auto isSome = temporary();
-        const auto &sub   = *pattern.children[0];
-        CellRef payload   = entry;
-        if (sub.kind != ExprKind::WildcardPattern)
-          payload = emitPatternTest(sub, subject, entry, next);
-        return hostCall("#OPT_IS_SOME", {subject}, isSome,
-                        gate(isSome, payload, next));
-      }
-      if (pattern.text == "Some") return next;
       // Positional `S(p1,…,pn)` resolves each position to its
       // parameter's field name, then emits the named-field chain —
       // identical to what `S{f: p}` produces for the same record.
@@ -3054,6 +2963,13 @@ private:
       // #FIND walks for the +d.name-matched field holder. A cap$N
       // capture of a field finds it by the field's own name — the
       // alias's text is never the +d.name.
+      // A place that may be empty reads through presentOrFail, so a read
+      // while it holds none fails.
+      if (emptiableReads_.contains(&expression)) {
+        const auto raw = temporary();
+        continuation   = presentOrFail(raw, output, continuation);
+        output         = raw;
+      }
       if (ownerRefs_.contains(&expression)) {
         const auto field = capFieldRefs_.find(&expression);
         return findOp(ownerCell(),
@@ -3078,19 +2994,6 @@ private:
         spin(op, jump(continuation));
         return emit(*expression.children.front(), input, op);
       }
-      if (expression.text == "?" || expression.text == "!") {
-        // Legacy `Unary "?"`/`"!"` spelling — the parser's postfix forms are
-        // SoftUnwrap/HardUnwrap kinds (own cases below); prefix `!` reaches
-        // here as generation/force-unwrap. The opt module's unwrap op
-        // yields the Some payload or the none degrade; both produce the
-        // Opt's inner type.
-        const auto inner = temporary();
-        const auto label =
-            expression.text == "?" ? "#OPT_UNWRAP_SOFT" : "#OPT_UNWRAP_HARD";
-        return emit(
-            *expression.children.front(), input,
-            hostCall(label, {input}, inner, copy(output, inner, continuation)));
-      }
       const auto depth     = scalar(std::int64_t{0});
       const auto readDepth = mint(OpcodeKind::ChoiceDepth);
       bindOut(readDepth, depth);
@@ -3101,36 +3004,6 @@ private:
       spin(choice, emit(*expression.children.front(), input,
                         cut(depth, cells_->fail)));
       return readDepth;
-    }
-    case ExprKind::SoftUnwrap: {
-      // `opt?` — goal-directed soft unwrap (P32): Some yields the payload,
-      // none fails the goal. #OPT_IS_SOME gates the unwrap arm against the
-      // shared fail continuation — no trap channel needed because failure
-      // IS the none semantics here.
-      const auto baseCell = temporary();
-      const auto inner    = temporary();
-      const auto isSome   = temporary();
-      const auto someArm  = hostCall("#OPT_UNWRAP", {baseCell}, inner,
-                                     copy(output, inner, continuation));
-      const auto branch   = gate(isSome, someArm, cells_->fail);
-      const auto check = hostCall("#OPT_IS_SOME", {baseCell}, isSome, branch);
-      return emit(*expression.children.front(), baseCell, check);
-    }
-    case ExprKind::HardUnwrap: {
-      // `opt!` — assertive unwrap (P32): Some yields the payload; none
-      // raises ContractViolation. The host-op ABI has no trap channel, so
-      // the guard is a -d.contract precondition on the unwrap op: an
-      // #OPT_IS_SOME clause over the same operand fails on none →
-      // ContractViolationKind::Precondition before #OPT_UNWRAP_HARD runs
-      // (its none→none degrade is then unreachable).
-      const auto baseCell = temporary();
-      const auto inner    = temporary();
-      const auto unwrap   = hostCall("#OPT_UNWRAP_HARD", {baseCell}, inner,
-                                     copy(output, inner, continuation));
-      const auto clause   = mintNamed(OpcodeKind::Nop, "#OPT_IS_SOME");
-      bindIn(clause, baseCell);
-      core_.attachPrecondition(unwrap, clause);
-      return emit(*expression.children.front(), baseCell, unwrap);
     }
     case ExprKind::Binary: {
       const auto &left  = *expression.children[0];
@@ -3605,9 +3478,9 @@ private:
       // surface form the hypertime module parses at run time.
       return copy(output, literalCell(literals_.at(&expression)), continuation);
     case ExprKind::None:
-      // `none` — the nullary Opt term. A cell named "none" with no
-      // +d.step children is the canonical empty-Option shape.
-      return copy(output, optNoneCell(), continuation);
+      // `none` empties the place it is assigned to: the place then holds
+      // the absence marker, which a read tells with IsAbsent.
+      return copy(output, absentCell(), continuation);
     case ExprKind::Index:
       return emitIndex(expression, output, continuation);
     case ExprKind::Map:
@@ -3615,13 +3488,6 @@ private:
     case ExprKind::Tuple:
     case ExprKind::List:
       return emitSequence(expression, output, continuation);
-    case ExprKind::SafeNav:
-    case ExprKind::Coalesce:
-      // Opt-consuming constructs — the none/Some term inspection needs
-      // the opt module's host ops; emit the host-call form so the
-      // runtime's #OPT_* interception (or a graph-bodied opt.vagent)
-      // services it. Until then the named op keeps the refusal honest.
-      return emitOptOp(expression, output, continuation);
     case ExprKind::Splice:
       refuse(expression, DiagnosticCode::InvalidDeclaration,
              "a residual splice reached lowering; the expand stage "
@@ -4416,20 +4282,34 @@ private:
     return jump(cells_->fail);
   }
 
-  // The canonical `none` Opt payload — the same noneCell reference the
-  // runtime's `#`-host empty arm and `#OPT_*` ops compare against.
-  // Cached per emitter so every `none` literal shares the one cell.
-  CellRef optNoneCell() {
-    if (!optNone_)
-      optNone_ =
-          literalCell(
-          CellValue{zigzag::vortex::CellReference{core_.noneCell()}});
-    return *optNone_;
+  // The absence marker a `none` assignment stores. Cached per emitter so
+  // every `none` literal shares the one cell.
+  CellRef absentCell() {
+    if (!absent_) absent_ = literalCell(CellValue{zigzag::vortex::Absent{}});
+    return *absent_;
+  }
+
+  // Copy `value` to `output` and go on, or fail when it holds the absence
+  // marker: how a read of a place that may be empty lowers.
+  CellRef presentOrFail(CellRef value, CellRef output, CellRef continuation) {
+    const auto empty = temporary();
+    return unaryOp(OpcodeKind::IsAbsent, value, empty,
+                   gate(empty, cells_->fail,
+                        copy(output, value, continuation)));
+  }
+
+  // The same for a host answer that reports "no answer" as the
+  // canonical none cell (#MAP_GET, #RANK_AT): its payload or failure.
+  CellRef answerOrFail(CellRef answer, CellRef output, CellRef continuation) {
+    const auto isSome = temporary();
+    const auto unwrap = hostCall("#OPT_UNWRAP", {answer}, output, continuation);
+    return hostCall("#OPT_IS_SOME", {answer}, isSome,
+                    gate(isSome, unwrap, cells_->fail));
   }
 
   // The canonical empty-list payload — the same emptyListCell reference
   // `createList({})` and the rank ops' empty arm share. Cached per
-  // emitter like optNoneCell.
+  // emitter like absentCell.
   CellRef emptyListRef() {
     if (!emptyList_)
       emptyList_ = literalCell(
@@ -4455,9 +4335,11 @@ private:
     if (isMap) {
       const auto mapCell = temporary();
       const auto keyCell = temporary();
-      // `i` is 1-based for sequences but a map key is used verbatim.
-      const auto op =
-          hostCall("#MAP_GET", {mapCell, keyCell}, output, continuation);
+      // `i` is 1-based for sequences but a map key is used verbatim. A
+      // key with no entry fails the read.
+      const auto answer = temporary();
+      const auto op     = hostCall("#MAP_GET", {mapCell, keyCell}, answer,
+                                   answerOrFail(answer, output, continuation));
       // Evaluate base then index, then the host call.
       return emit(base, mapCell, emit(index, keyCell, op));
     }
@@ -4507,10 +4389,12 @@ private:
     // List / CellList positional access — no scalar opcode walks a rank
     // to a position; emit the host-call form the runtime's rank-index
     // op will service (the parallel runtime's #RANK_AT / list.get).
+    // A position past either end fails the read.
     const auto listCell = temporary();
     const auto idxCell  = temporary();
-    const auto op =
-        hostCall("#RANK_AT", {listCell, idxCell}, output, continuation);
+    const auto answer   = temporary();
+    const auto op       = hostCall("#RANK_AT", {listCell, idxCell}, answer,
+                                   answerOrFail(answer, output, continuation));
     return emit(base, listCell, emit(index, idxCell, op));
   }
 
@@ -4577,37 +4461,6 @@ private:
     for (std::size_t i = n; i-- > 0;)
       entry = emit(*expression.children[i], temps[i], entry);
     return entry;
-  }
-
-  // SafeNav / Coalesce — Opt term inspection. Emit the host-call form
-  // the opt module's #OPT_* ops will service; the labels name the
-  // operation so the runtime's dispatch table can grow them without a
-  // compiler change.
-  CellRef emitOptOp(const Expr &expression, CellRef output,
-                    CellRef continuation) {
-    if (expression.kind == ExprKind::Coalesce) {
-      const auto optCell  = temporary();
-      const auto fallCell = temporary();
-      const auto op =
-          hostCall("#OPT_COALESCE", {optCell, fallCell}, output, continuation);
-      return emit(*expression.children[0], optCell,
-                  emit(*expression.children[1], fallCell, op));
-    }
-    // SafeNav `base?.field` — a none base propagates none WITHOUT
-    // unwrapping (?. never faults on none). #OPT_IS_SOME gates first;
-    // the Some arm unwraps then #FINDs the field, the none arm yields
-    // the `none` term.
-    const auto baseCell = temporary();
-    const auto inner    = temporary();
-    const auto found    = temporary();
-    const auto isSome   = temporary();
-    const auto noneOut  = copy(output, optNoneCell(), continuation);
-    const auto fieldOp  = findOp(inner, expression.text, found,
-                                 copy(output, found, continuation));
-    const auto unwrapOp = hostCall("#OPT_UNWRAP", {baseCell}, inner, fieldOp);
-    const auto gateOp   = gate(isSome, unwrapOp, noneOut);
-    const auto check    = hostCall("#OPT_IS_SOME", {baseCell}, isSome, gateOp);
-    return emit(*expression.children.front(), baseCell, check);
   }
 
   // The callsite label for +d.refs name-records — the fragment's own
@@ -4765,8 +4618,11 @@ private:
   // scalar arm keeps Cell while the descriptor and callsite types
   // carry Code<T>/T.
   std::unordered_map<const Expr *, Type> resultTypes_;
-  // The cached `none` Opt term cell (optNoneCell).
-  std::optional<CellRef> optNone_;
+  // Identifier reads of a place that may be empty (a `var` or `let`
+  // initialised to none): emit gates each on IsAbsent.
+  std::unordered_set<const Expr *> emptiableReads_;
+  // The cached absence marker cell (absentCell).
+  std::optional<CellRef> absent_;
   std::optional<CellRef> emptyList_;
 };
 

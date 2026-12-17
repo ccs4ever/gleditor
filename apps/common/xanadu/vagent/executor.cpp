@@ -1000,14 +1000,8 @@ VagentExecutor::operator()(const ActorExecution &exec, WorkerContext &ctx) {
           return static_cast<std::int64_t>(std::get<double>(cv));
         return 0;
       };
-      // Opt<T>-returning verbs must encode `none` as the canonical
-      // noneCell ref — the fragment's #OPT_IS_SOME/#OPT_COALESCE/
-      // #OPT_UNWRAP ops compare args[0] against it. Flattening none to
-      // a bare 0/"" /0.0 reads as *engaged* (none of those equal
-      // noneCell), so `x ?? d`/`x!` unwrap to the sentinel instead of
-      // the default/payload. Engaged keeps the payload's own
-      // representation (cellref int64 for Cell/code, the scalar for
-      // Str/Float) — the ops pass args[0] through untouched.
+      // A lookup with no answer reports it as the canonical empty
+      // marker, which the step below turns into failure.
       const auto noneRef = CellReference{core.noneCell()};
       const auto optCell = [&](std::optional<CellRef> v) -> CellValue {
         return v ? CellValue{CellReference{*v}} : CellValue{noneRef};
@@ -1369,6 +1363,21 @@ VagentExecutor::operator()(const ActorExecution &exec, WorkerContext &ctx) {
         resVal          = CellValue{ok};
       } else {
         return false;
+      }
+
+      // A verb with no answer fails its step, so the spine fails and the
+      // place it would bind keeps what it held. A verb that only acts
+      // succeeds with () and binds nothing. none_cell alone answers the
+      // empty marker itself: it is how an empty place is written.
+      if (resVal && metaVerb != "none_cell") {
+        if (const auto *done = std::get_if<bool>(&*resVal)) {
+          if (!*done) {
+            return false;
+          }
+          resVal.reset();
+        } else if (*resVal == CellValue{noneRef}) {
+          return false;
+        }
       }
 
       CellRef boundVarCell = field("out");

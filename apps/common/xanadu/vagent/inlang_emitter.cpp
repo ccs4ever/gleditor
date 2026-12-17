@@ -666,6 +666,23 @@ InlangEmitResult runInlangEmitter(zigzag::ArenaManifold &arena,
         return false;
       }
 
+      // A verb with no answer fails its step, so the spine fails and the
+      // place it would bind keeps what it held. A verb that only acts
+      // succeeds with () and binds nothing. none_cell alone answers the
+      // empty marker itself: it is how an empty place is written.
+      if (resVal && metaVerb != "none_cell") {
+        if (const auto *done = std::get_if<bool>(&*resVal)) {
+          if (!*done) {
+            spineError = std::format("{} has no answer", metaVerb);
+            return false;
+          }
+          resVal.reset();
+        } else if (*resVal == CellValue{noneRef}) {
+          spineError = std::format("{} has no answer", metaVerb);
+          return false;
+        }
+      }
+
       CellRef boundVarCell = field("out");
       if (boundVarCell == noCell) boundVarCell = field("result");
       if (boundVarCell != noCell && resVal) {

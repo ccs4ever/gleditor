@@ -823,14 +823,20 @@ TEST(VAgentEmitterTest, ScalarFragmentCorpusEquivalenceAndP16Survival) {
               },
       },
       {
-          .label  = "corpus:bool_gate",
-          .source = "((a > 0) & flag & 42) | 99",
-          .params = {{"a", "Int"}, {"flag", "Bool"}},
+          .label  = "corpus:goal_gate",
+          .source = "((a > 0) & (flag == 1) & 42) | 99",
+          .params = {{"a", "Int"}, {"flag", "Int"}},
           .vectors =
               {
-                  {{std::int64_t{5}, true}, true, CellValue{std::int64_t{42}}},
-                  {{std::int64_t{5}, false}, true, CellValue{std::int64_t{99}}},
-                  {{std::int64_t{-1}, true}, true, CellValue{std::int64_t{99}}},
+                  {{std::int64_t{5}, std::int64_t{1}},
+                   true,
+                   CellValue{std::int64_t{42}}},
+                  {{std::int64_t{5}, std::int64_t{0}},
+                   true,
+                   CellValue{std::int64_t{99}}},
+                  {{std::int64_t{-1}, std::int64_t{1}},
+                   true,
+                   CellValue{std::int64_t{99}}},
               },
       },
       {
@@ -869,7 +875,7 @@ TEST(VAgentEmitterTest, ScalarFragmentCorpusEquivalenceAndP16Survival) {
       },
       {
           .label  = "corpus:str_to_int_backtrack",
-          .source = "str_to_int(s)? | -1",
+          .source = "str_to_int(s) | -1",
           .params = {{"s", "Str"}},
           .vectors =
               {
@@ -878,9 +884,8 @@ TEST(VAgentEmitterTest, ScalarFragmentCorpusEquivalenceAndP16Survival) {
               },
       },
       {
-          .label  = "corpus:opt_coalesce",
-          .source = "{ let v := if k > 0 then str_to_int(\"42\") else none; "
-                    "v ?? -1 }",
+          .label  = "corpus:goal_fallback",
+          .source = "(k > 0 & str_to_int(\"42\")) | -1",
           .params = {{"k", "Int"}},
           .vectors =
               {
@@ -903,8 +908,8 @@ TEST(VAgentEmitterTest, ScalarFragmentCorpusEquivalenceAndP16Survival) {
               },
       },
       {
-          .label  = "corpus:opt_soft_unwrap",
-          .source = "(str_to_int(s)? + 10) | -7",
+          .label  = "corpus:failing_operand",
+          .source = "(str_to_int(s) + 10) | -7",
           .params = {{"s", "Str"}},
           .vectors =
               {
@@ -913,8 +918,8 @@ TEST(VAgentEmitterTest, ScalarFragmentCorpusEquivalenceAndP16Survival) {
               },
       },
       {
-          .label  = "corpus:opt_hard_unwrap",
-          .source = "(!str_to_int(s)) * 2",
+          .label  = "corpus:str_to_int_value",
+          .source = "str_to_int(s) * 2",
           .params = {{"s", "Str"}},
           .vectors =
               {
@@ -922,8 +927,8 @@ TEST(VAgentEmitterTest, ScalarFragmentCorpusEquivalenceAndP16Survival) {
               },
       },
       {
-          .label  = "corpus:opt_safenav",
-          .source = "(if k > 0 then Box { val: 12 }?.val else none?.val) ?? -5",
+          .label  = "corpus:record_field_fallback",
+          .source = "(k > 0 & Box { val: 12 }.val) | -5",
           .params = {{"k", "Int"}},
           .vectors =
               {
@@ -967,7 +972,7 @@ TEST(VAgentEmitterTest, ScalarFragmentCorpusEquivalenceAndP16Survival) {
       },
       {
           .label  = "corpus:index_map",
-          .source = "{ let m := Map { \"a\": 10, \"b\": 25 }; m[k] ?? -1 }",
+          .source = "{ let m := Map { \"a\": 10, \"b\": 25 }; m[k] | -1 }",
           .params = {{"k", "Str"}},
           .vectors =
               {
@@ -1223,88 +1228,58 @@ TEST(VAgentEmitterTest, CheckerAndEmitterPreserveUnrelatedRelocationMarkers) {
   }
 }
 
-TEST(VAgentEmitterTest, EmitsBoolLiteralAsNativeBool) {
+TEST(VAgentEmitterTest, EmitsComparisonsAsGoals) {
   EmitterHarness h;
   auto &arena      = h.arena;
   const auto &dims = h.core.dims();
 
-  // 1. Bare bool literals `true` / `false` and conditional bool result.
   const auto pX = arena.makeCell("x");
   zigzag::expectWritten(
       arena.link(pX, dims.values, Posward, arena.makeCell("Int")));
 
-  auto r1Cond = parseSourceToR1(arena, h.core, "if x > 0 then true else false");
-  ASSERT_TRUE(r1Cond.has_value()) << r1Cond.error();
-  auto chkCond =
-      runInlangChecker(arena, h.core, h.vm, h.rt(), *r1Cond, pX, true);
-  ASSERT_TRUE(chkCond.ok) << chkCond.error;
-  EXPECT_EQ(chkCond.resultType, "Bool");
+  const auto emit = [&](std::string_view key, std::string_view src) {
+    auto r1 = parseSourceToR1(arena, h.core, src);
+    EXPECT_TRUE(r1.has_value()) << r1.error();
+    auto chk = runInlangChecker(arena, h.core, h.vm, h.rt(), *r1, pX, true);
+    EXPECT_TRUE(chk.ok) << chk.error;
+    EXPECT_EQ(chk.resultType, "Int");
+    auto em = runInlangEmitter(arena, h.core, h.vm, h.rt(), key, *r1, pX);
+    EXPECT_TRUE(em.ok) << em.error;
+    std::ignore = h.rt().drainPendingRegisters();
+    return em.head;
+  };
 
-  auto emCond =
-      runInlangEmitter(arena, h.core, h.vm, h.rt(), "bool:cond", *r1Cond, pX);
-  ASSERT_TRUE(emCond.ok) << emCond.error;
-  ASSERT_TRUE(emCond.head.has_value());
-  std::ignore = h.rt().drainPendingRegisters();
+  // 1. A comparison as an if guard selects a branch by success alone.
+  const auto cond = emit("goal:cond", "if x > 0 then 1 else 0");
+  ASSERT_TRUE(cond.has_value());
+  const auto pos = h.rt().runFragment(*cond, {std::int64_t{5}});
+  ASSERT_TRUE(pos.produced && pos.result.has_value());
+  EXPECT_EQ(*pos.result, CellValue{std::int64_t{1}});
+  const auto neg = h.rt().runFragment(*cond, {std::int64_t{-2}});
+  ASSERT_TRUE(neg.produced && neg.result.has_value());
+  EXPECT_EQ(*neg.result, CellValue{std::int64_t{0}});
 
-  const auto outPos = h.rt().runFragment(*emCond.head, {std::int64_t{5}});
-  EXPECT_TRUE(outPos.produced);
-  ASSERT_TRUE(outPos.result.has_value());
-  ASSERT_TRUE(std::holds_alternative<bool>(*outPos.result))
-      << "expected native ValueKind::Bool for true literal";
-  EXPECT_TRUE(std::get<bool>(*outPos.result));
+  // 2. `value > 5 | value` — the guide's capped(): a comparison that holds
+  //    yields its right operand, and one that fails falls to the right arm.
+  const auto capped = emit("goal:capped", "x > 5 | x");
+  ASSERT_TRUE(capped.has_value());
+  const auto big = h.rt().runFragment(*capped, {std::int64_t{9}});
+  ASSERT_TRUE(big.produced && big.result.has_value());
+  EXPECT_EQ(*big.result, CellValue{std::int64_t{5}});
+  const auto small = h.rt().runFragment(*capped, {std::int64_t{3}});
+  ASSERT_TRUE(small.produced && small.result.has_value());
+  EXPECT_EQ(*small.result, CellValue{std::int64_t{3}});
 
-  const auto outNeg = h.rt().runFragment(*emCond.head, {std::int64_t{-2}});
-  EXPECT_TRUE(outNeg.produced);
-  ASSERT_TRUE(outNeg.result.has_value());
-  ASSERT_TRUE(std::holds_alternative<bool>(*outNeg.result))
-      << "expected native ValueKind::Bool for false literal";
-  EXPECT_FALSE(std::get<bool>(*outNeg.result));
-
-  // 2. Comparing a Bool parameter against `true`/`false` and matching bool
-  //    literals requires native ValueKind::Bool parity (Eq uses CellValue ==).
-  const auto pFlag = arena.makeCell("flag");
-  zigzag::expectWritten(
-      arena.link(pFlag, dims.values, Posward, arena.makeCell("Bool")));
-
-  auto r1Match = parseSourceToR1(arena, h.core,
-                                 "match flag with { true => 10; false => 20 }");
-  ASSERT_TRUE(r1Match.has_value()) << r1Match.error();
-  auto chkMatch =
-      runInlangChecker(arena, h.core, h.vm, h.rt(), *r1Match, pFlag, true);
-  ASSERT_TRUE(chkMatch.ok) << chkMatch.error;
-  auto emMatch = runInlangEmitter(arena, h.core, h.vm, h.rt(), "bool:match",
-                                  *r1Match, pFlag);
-  ASSERT_TRUE(emMatch.ok) << emMatch.error;
-  ASSERT_TRUE(emMatch.head.has_value());
-  std::ignore = h.rt().drainPendingRegisters();
-
-  const auto mTrue = h.rt().runFragment(*emMatch.head, {true});
-  EXPECT_TRUE(mTrue.produced);
-  ASSERT_TRUE(mTrue.result.has_value());
-  EXPECT_EQ(*mTrue.result, CellValue{std::int64_t{10}});
-
-  const auto mFalse = h.rt().runFragment(*emMatch.head, {false});
-  EXPECT_TRUE(mFalse.produced);
-  ASSERT_TRUE(mFalse.result.has_value());
-  EXPECT_EQ(*mFalse.result, CellValue{std::int64_t{20}});
-
-  auto r1Eq = parseSourceToR1(arena, h.core, "if flag == true then 1 else 0");
-  ASSERT_TRUE(r1Eq.has_value()) << r1Eq.error();
-  auto chkEq =
-      runInlangChecker(arena, h.core, h.vm, h.rt(), *r1Eq, pFlag, true);
-  ASSERT_TRUE(chkEq.ok) << chkEq.error;
-  auto emEq =
-      runInlangEmitter(arena, h.core, h.vm, h.rt(), "bool:eq", *r1Eq, pFlag);
-  ASSERT_TRUE(emEq.ok) << emEq.error;
-  ASSERT_TRUE(emEq.head.has_value());
-  std::ignore = h.rt().drainPendingRegisters();
-
-  const auto eqTrue = h.rt().runFragment(*emEq.head, {true});
-  EXPECT_TRUE(eqTrue.produced);
-  EXPECT_EQ(eqTrue.result, CellValue{std::int64_t{1}});
-  const auto eqFalse = h.rt().runFragment(*emEq.head, {false});
-  EXPECT_TRUE(eqFalse.produced);
-  EXPECT_EQ(eqFalse.result, CellValue{std::int64_t{0}});
+  // 3. Membership: `x == (1 | 2)` tries each alternative.
+  const auto member = emit("goal:member", "if x == (1 | 2) then 10 else 20");
+  ASSERT_TRUE(member.has_value());
+  for (const auto &[in, want] :
+       {std::pair<std::int64_t, std::int64_t>{1, 10}, {2, 10}, {3, 20}}) {
+    SCOPED_TRACE(in);
+    const auto out = h.rt().runFragment(*member, {in});
+    ASSERT_TRUE(out.produced && out.result.has_value());
+    EXPECT_EQ(*out.result, CellValue{want});
+  }
 }
 
 TEST(VAgentEmitterTest, EmitsLargeMatchAndNestedScanIfStdlibDefs) {
@@ -1397,7 +1372,7 @@ TEST(VAgentEmitterTest, EmitsLargeMatchAndNestedScanIfStdlibDefs) {
   binds->limits.maxRegisterOps = 4096;
   MetaRuntime meta{core, vm, *binds};
 
-  // 1. ast:kind_tag_id (91-arm match ending in `_ => -1`, well past 60 AST
+  // 1. ast:kind_tag_id (86-arm match ending in `_ => -1`, well past 60 AST
   //    nodes — verifies the wildcard arm emits `-1`, never `"__stack_nil__"`).
   {
     const auto def = extractFnFromStdlib(arena, core, "ast", "kind_tag_id");
@@ -1422,8 +1397,8 @@ TEST(VAgentEmitterTest, EmitsLargeMatchAndNestedScanIfStdlibDefs) {
     EXPECT_EQ(meta.registration(*em.head), "committed");
 
     const std::vector<std::pair<std::string, std::int64_t>> cases = {
-        {"lit.int", 0},      {"ident", 7},    {"for.believes", 30},
-        {"splice", 54},      {"program", 85}, {"goalclause", 90},
+        {"lit.int", 0},      {"ident", 6},    {"for.believes", 27},
+        {"splice", 51},      {"program", 80}, {"goalclause", 85},
         {"unknown_tag", -1},
     };
     for (const auto &[tag, expected] : cases) {
@@ -1435,8 +1410,9 @@ TEST(VAgentEmitterTest, EmitsLargeMatchAndNestedScanIfStdlibDefs) {
     }
   }
 
-  // 2. expand:is_cells_ident (sequential `?` scan lets + 3-level nested `if`
-  //    blocks — verifies op-chain validation and execution on true/false rows).
+  // 2. expand:is_cells_ident (sequential `?` scan lets + an `&` chain of
+  //    comparisons — verifies op-chain validation, that a matching row
+  //    yields the last comparison's right operand, and that the others fail).
   {
     const auto def =
         extractFnFromStdlib(arena, core, "expand", "is_cells_ident");
@@ -1447,7 +1423,7 @@ TEST(VAgentEmitterTest, EmitsLargeMatchAndNestedScanIfStdlibDefs) {
     const auto chk = runInlangChecker(arena, core, vm, meta, def->bodyRoot,
                                       def->paramChain, true);
     ASSERT_TRUE(chk.ok) << "expand:is_cells_ident check: " << chk.error;
-    EXPECT_EQ(chk.resultType, "Bool");
+    EXPECT_EQ(chk.resultType, "Str");
 
     const auto em =
         runInlangEmitter(arena, core, vm, meta, "stdlib:expand:is_cells_ident",
@@ -1465,14 +1441,16 @@ TEST(VAgentEmitterTest, EmitsLargeMatchAndNestedScanIfStdlibDefs) {
         {"tok\tKeyword\tcells", false},   {"err\tIdentifier\tcells", false},
         {"tok\tNewline\t", false},
     };
-    for (const auto &[line, expected] : cases) {
+    for (const auto &[line, matches] : cases) {
       SCOPED_TRACE(line);
       const auto out = meta.runFragment(*em.head, {line});
+      if (!matches) {
+        EXPECT_FALSE(out.produced);
+        continue;
+      }
       EXPECT_TRUE(out.produced);
       ASSERT_TRUE(out.result.has_value());
-      ASSERT_TRUE(std::holds_alternative<bool>(*out.result))
-          << "expected native Bool";
-      EXPECT_EQ(std::get<bool>(*out.result), expected);
+      EXPECT_EQ(*out.result, CellValue{std::string{"cells"}});
     }
   }
 

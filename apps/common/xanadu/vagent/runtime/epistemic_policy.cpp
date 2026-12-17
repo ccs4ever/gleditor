@@ -66,7 +66,7 @@ std::string_view literalTypeName(LiteralType t) {
   case LiteralType::Text:
     return "a string";
   case LiteralType::Flag:
-    return "true or false";
+    return "the key alone, with no value";
   }
   return "a literal";
 }

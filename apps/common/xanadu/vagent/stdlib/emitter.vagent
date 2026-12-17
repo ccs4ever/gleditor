@@ -7,8 +7,8 @@ import std:goal (tab, upto)
 
 // The staged-pipeline contract, re-declared module-locally — see
 // lexer.vagent for why the percept name is the cross-module channel.
-event StageRequest { stage: Str, module: Str, agent: Str, input: Opt<Cell> }
-event StageCompleted { stage: Str, product: Opt<Cell> }
+event StageRequest { stage: Str, module: Str, agent: Str, input: Cell }
+event StageCompleted { stage: Str, product: Cell }
 
 agent AstEmitter {
   var error_msg: Str := ""
@@ -175,9 +175,8 @@ agent AstEmitter {
   }
 
   // The scalar binary ops that lower to one Vortex opcode — the domain of
-  // compiler.cpp's operation(): `++` reuses #ADD (string concat), `and`/
-  // `or` are #BOOL_* host calls and `&`/`|` are goal combinators, so none
-  // of those tags belong here.
+  // compiler.cpp's operation(): `++` reuses #ADD (string concat), and
+  // `&`/`|` are goal combinators, so neither belongs here.
   def emit_binary_opcode(tag: Str): Str {
     match tag with {
       "+" => "#ADD"
@@ -207,20 +206,12 @@ agent AstEmitter {
     }
   }
 
-  def is_jump_opcode(kind: Int): Bool {
-    match kind with {
-      22 => true
-      23 => true
-      _ => false
-    }
+  def is_jump_opcode(kind: Int) {
+    kind == (22 | 23)
   }
 
-  def is_terminal_opcode(kind: Int): Bool {
-    match kind with {
-      25 => true
-      26 => true
-      _ => false
-    }
+  def is_terminal_opcode(kind: Int) {
+    kind == (25 | 26)
   }
 
   // -------------------------------------------------------------------------
@@ -284,7 +275,7 @@ agent AstEmitter {
     emit_instruction(opcode_kind("#CUT"), 0)
   }
 
-  def emit_epilogue_and_return(result_slot: Int, produced_flag: Bool): Int {
+  def emit_epilogue_and_return(result_slot: Int): Int {
     let prod_slot := alloc_slot()
     emit_instruction(opcode_kind("#VALUE"), prod_slot)
     emit_instruction(opcode_kind("#RETURN"), result_slot)
@@ -309,7 +300,7 @@ agent AstEmitter {
     emit_instruction(opcode_kind("#FIELDSET"), val_slot)
   }
 
-  def build_spec(spec: Cell): Opt<Cell> {
+  def build_spec(spec: Cell): Cell {
     build_fragment(spec)
   }
 
@@ -324,8 +315,8 @@ agent AstEmitter {
   // `Minus` deliberately stays a `tok`: `-` is binary #SUB in
   // `a - b` but unary #NEG in `-x`, and the flat stream has no
   // expression context to tell them apart — emitting #SUB for both
-  // would be silently wrong bytecode. Word operators (`and`/`or`/
-  // `not`) and structural punctuation (`:=`, `->`, `?`, `&`, `|`, …)
+  // would be silently wrong bytecode. The word operator `not` and
+  // structural punctuation (`:=`, `->`, `?`, `&`, `|`, …)
   // are not scalar binary ops and pass through untouched, as do
   // `sym`/`err`/non-tok records. Every str_slice end stays <= str_len
   // and each def body stays under the ~6 member-call-site budget —
@@ -345,21 +336,10 @@ agent AstEmitter {
 
   // The 11 punctuation kinds emit_binary_opcode covers unambiguously.
   // Minus is excluded — see the section comment.
-  def is_binary_op_kind(kind: Str): Bool {
-    match kind with {
-      "Plus" => true
-      "Concat" => true
-      "Star" => true
-      "Slash" => true
-      "Percent" => true
-      "Equal" => true
-      "NotEqual" => true
-      "Less" => true
-      "LessEqual" => true
-      "Greater" => true
-      "GreaterEqual" => true
-      _ => false
-    }
+  def is_binary_op_kind(kind: Str) {
+    kind == ("Plus" | "Concat" | "Star" | "Slash" | "Percent" | "Equal" |
+             "NotEqual" | "Less" | "LessEqual" | "Greater" |
+             "GreaterEqual")
   }
 
   // The op record carries the persisted ordinal alongside the name —
@@ -370,7 +350,7 @@ agent AstEmitter {
     emit_stream(src, pos, len,
                 acc ++ "op\t" ++ int_to_str(k) ++ "\t" ++ name ++ "\t" ++
                     text ++ "\n",
-                true)
+                "")
   }
 
   def emit_op(src: Str, pos: Int, len: Int, acc: Str, text: Str): Str {
@@ -378,55 +358,49 @@ agent AstEmitter {
   }
 
   // `-` is the one ambiguous kind: #SUB binary, #NEG unary. The flat
-  // stream carries no expression tree, but operand-expected state is
-  // recoverable — after an operand (identifier/literal/close) `-` is
-  // binary, anywhere else unary. eo threads through emit_stream.
+  // stream carries no expression tree, but the previous token tells them
+  // apart: after an operand (identifier/literal/close) `-` is binary,
+  // anywhere else unary. prev, the previous token's kind, threads
+  // through emit_stream; "" stands for no operand before.
   def emit_minus(src: Str, pos: Int, len: Int, acc: Str, text: Str,
-                 eo: Bool): Str {
-    if eo then {
-      emit_op_rec(src, pos, len, acc, "#NEG", text)
-    } else {
+                 prev: Str): Str {
+    if ends_operand(prev) then {
       emit_op_rec(src, pos, len, acc, "#SUB", text)
+    } else {
+      emit_op_rec(src, pos, len, acc, "#NEG", text)
     }
   }
 
+  // The token kinds that end an operand.
+  def ends_operand(kind: Str) {
+    kind == ("Identifier" | "Integer" | "Float" | "String" | "CellsPath" |
+             "CloseBrace" | "CloseParen" | "CloseBracket")
+  }
+
   // `tok\t<kind>\t<text>` — kind is field 2, surface text field 3;
-  // both extracted inline. The operand-expected update is an inline
-  // match (zero member calls): operand-yielding kinds end an
-  // operand-expecting run, every other kind expects one.
+  // both extracted inline; the kind becomes the next token's prev.
   def emit_tok(src: Str, pos: Int, len: Int, acc: Str, line: Str,
-               eo: Bool): Str {
+               prev: Str): Str {
     let f1 := line ? (tab(upto("\t")) | "")
     let r1 := str_slice(line, str_len(f1) + 1, str_len(line))
     let kind := r1 ? (tab(upto("\t")) | "")
     let text := str_slice(r1, str_len(kind) + 1, str_len(r1))
     if kind == "Minus" then {
-      emit_minus(src, pos, len, acc, text, eo)
+      emit_minus(src, pos, len, acc, text, prev)
     } else {
       if is_binary_op_kind(kind) then {
         emit_op(src, pos, len, acc, text)
       } else {
-        let eo2 := match kind with {
-          "Identifier" => false
-          "Integer" => false
-          "Float" => false
-          "String" => false
-          "CellsPath" => false
-          "CloseBrace" => false
-          "CloseParen" => false
-          "CloseBracket" => false
-          _ => true
-        }
-        emit_stream(src, pos, len, acc ++ line ++ "\n", eo2)
+        emit_stream(src, pos, len, acc ++ line ++ "\n", kind)
       }
     }
   }
 
   // The f1 dispatch is inlined here — it was a whole member call per
   // line. Non-tok records are `sym` decl headers: a body follows, so
-  // the operand-expecting state resets to true.
+  // no operand comes before the next token.
   def emit_stream(src: Str, pos: Int, len: Int, acc: Str,
-                  eo: Bool): Str {
+                  prev: Str): Str {
     if pos >= len then {
       acc
     } else {
@@ -435,9 +409,9 @@ agent AstEmitter {
       let next := line_next(pos, str_len(line), len)
       let f1 := line ? (tab(upto("\t")) | "")
       if f1 == "tok" then {
-        emit_tok(src, next, len, acc, line, eo)
+        emit_tok(src, next, len, acc, line, prev)
       } else {
-        emit_stream(src, next, len, acc ++ line ++ "\n", true)
+        emit_stream(src, next, len, acc ++ line ++ "\n", "")
       }
     }
   }
@@ -448,14 +422,14 @@ agent AstEmitter {
   def run_stage(c: Cell): Cell {
     let anchor := agent_cell()
     let t := zz.text_of(c)
-    let acc := emit_stream(t, 0, str_len(t), "", true)
+    let acc := emit_stream(t, 0, str_len(t), "", "")
     let cell := zz.make_cell(acc ++ "")
     cell
   }
 
   on StageRequest as a where a.agent == "AstEmitter" {
     let st := a.stage
-    let src := a.input ?? agent_cell()
+    let src := a.input
     let product := run_stage(src)
     emit_product_text := zz.text_of(product)
     emit StageCompleted{stage: st, product: product}

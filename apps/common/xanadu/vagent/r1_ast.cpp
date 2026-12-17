@@ -222,12 +222,6 @@ marshalAstToR1(zigzag::ArenaManifold &arena, zigzag::vortex::VortexCore &core,
   case ExprKind::MatchArm:
     kindTag = "match.arm";
     break;
-  case ExprKind::SafeNav:
-    kindTag = "safenav";
-    break;
-  case ExprKind::Coalesce:
-    kindTag = "coalesce";
-    break;
   case ExprKind::Map:
     kindTag = "map";
     break;
@@ -251,12 +245,6 @@ marshalAstToR1(zigzag::ArenaManifold &arena, zigzag::vortex::VortexCore &core,
     break;
   case ExprKind::MicroVersionLiteral:
     kindTag = "lit.microversion";
-    break;
-  case ExprKind::SoftUnwrap:
-    kindTag = "unwrap.soft";
-    break;
-  case ExprKind::HardUnwrap:
-    kindTag = "unwrap.hard";
     break;
   case ExprKind::Duration:
     kindTag = "lit.duration";
@@ -464,10 +452,6 @@ unmarshalR1ToAst(const zigzag::ArenaManifold &arena,
     kind = ExprKind::Match;
   } else if (kindTag == "match.arm") {
     kind = ExprKind::MatchArm;
-  } else if (kindTag == "safenav") {
-    kind = ExprKind::SafeNav;
-  } else if (kindTag == "coalesce") {
-    kind = ExprKind::Coalesce;
   } else if (kindTag == "map") {
     kind = ExprKind::Map;
   } else if (kindTag == "tuple") {
@@ -484,10 +468,6 @@ unmarshalR1ToAst(const zigzag::ArenaManifold &arena,
     kind = ExprKind::CtorPattern;
   } else if (kindTag == "lit.microversion") {
     kind = ExprKind::MicroVersionLiteral;
-  } else if (kindTag == "unwrap.soft") {
-    kind = ExprKind::SoftUnwrap;
-  } else if (kindTag == "unwrap.hard") {
-    kind = ExprKind::HardUnwrap;
   } else if (kindTag == "lit.duration") {
     kind = ExprKind::Duration;
   } else if (kindTag == "range") {

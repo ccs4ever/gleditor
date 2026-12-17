@@ -7,8 +7,8 @@ import std:goal (tab, upto)
 
 // The staged-pipeline contract, re-declared module-locally — see
 // lexer.vagent for why the percept name is the cross-module channel.
-event StageRequest { stage: Str, module: Str, agent: Str, input: Opt<Cell> }
-event StageCompleted { stage: Str, product: Opt<Cell> }
+event StageRequest { stage: Str, module: Str, agent: Str, input: Cell }
+event StageCompleted { stage: Str, product: Cell }
 
 agent AstExpander {
   var error_msg: Str := ""
@@ -18,20 +18,11 @@ agent AstExpander {
   var cells_paths_count: Int := 0
   var expand_product_text: Str := ""
 
-  def is_static_node(kind: Str): Bool {
-    if kind == "static" then true
-    else false
-  }
+  def is_static_node(kind: Str) { kind == "static" }
 
-  def is_splice_node(kind: Str): Bool {
-    if kind == "splice" then true
-    else false
-  }
+  def is_splice_node(kind: Str) { kind == "splice" }
 
-  def is_cells_node(kind: Str): Bool {
-    if kind == "cells" then true
-    else false
-  }
+  def is_cells_node(kind: Str) { kind == "cells" }
 
   // -------------------------------------------------------------------------
   // Path Desugaring (cells"path" -> ZigZag dimension traversal steps)
@@ -68,11 +59,8 @@ agent AstExpander {
 
   // "paren" is not an R1 kind — parenthesized expressions are transparent
   // in the AST, so the arm could never match; only "call" peels today.
-  def can_peel_splice(operand_kind: Str): Bool {
-    match operand_kind with {
-      "call" => true
-      _ => false
-    }
+  def can_peel_splice(operand_kind: Str) {
+    operand_kind == "call"
   }
 
   def record_static_eval(): Int {
@@ -117,34 +105,21 @@ agent AstExpander {
   }
 
   // `tok Identifier cells` — the first half of a cells-path pair.
-  // Branch tails must be literals or nested ifs: a bare `f(x) == "s"`
-  // comparison in tail position mis-parses (`expected Str, got Bool`).
-  def is_cells_ident(line: Str): Bool {
+  // Succeeds on that line and fails on any other.
+  def is_cells_ident(line: Str) {
     let f1 := line ? (tab(upto("\t")) | "")
     let r1 := str_slice(line, str_len(f1) + 1, str_len(line))
     let f2 := r1 ? (tab(upto("\t")) | "")
     let f3 := str_slice(r1, str_len(f2) + 1, str_len(r1))
-    if f1 == "tok" then {
-      if f2 == "Identifier" then {
-        if f3 == "cells" then true else false
-      } else {
-        false
-      }
-    } else {
-      false
-    }
+    f1 == "tok" & f2 == "Identifier" & f3 == "cells"
   }
 
   // `tok String "…"` — the second half.
-  def is_string_tok(line: Str): Bool {
+  def is_string_tok(line: Str) {
     let f1 := line ? (tab(upto("\t")) | "")
     let r1 := str_slice(line, str_len(f1) + 1, str_len(line))
     let f2 := r1 ? (tab(upto("\t")) | "")
-    if f1 == "tok" then {
-      if f2 == "String" then true else false
-    } else {
-      false
-    }
+    f1 == "tok" & f2 == "String"
   }
 
   // Strip the quotes off a String token's text; a lone `"` passes
@@ -229,7 +204,7 @@ agent AstExpander {
 
   on StageRequest as a where a.agent == "AstExpander" {
     let st := a.stage
-    let src := a.input ?? agent_cell()
+    let src := a.input
     let product := run_stage(src)
     expand_product_text := zz.text_of(product)
     emit StageCompleted{stage: st, product: product}

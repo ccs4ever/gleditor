@@ -149,14 +149,15 @@ behavior Reporter {
   on OutgoingReport as o { send_payload(o.recipient, o.content) }
 }
 
+predicate sealed()
+
 agent Adaptive(alert_level: Int, key_id: Str) {
   install Loopback()
   behavior Reporter
-  var sealed: Bool := false
 
-  on SecurityAlert as a [a.level > alert_level & sealed == false] {
+  on SecurityAlert as a [a.level > alert_level & not believes sealed()] {
     install Sealed(key_id)
-    sealed := true
+    believe sealed()
   }
 }
 )vagent";
@@ -235,8 +236,8 @@ agent MarsSurveyor(hazard_limit: Int, reserve_floor: Float, leg_cost: Float, set
   install TerrainPlanner(leg_cost)
   var budget: Float := 0.0
   var samples: Int := 0
-  var charging: Opt<Intention> := none
-  var beat: Opt<Timer> := none
+  var charging: Intention := none
+  var beat: Timer := none
 
   on Initialize { beat := Schedules.periodic(heartbeat, Heartbeat{}) }
   on Heartbeat { emit Alive{samples: samples} }
@@ -311,8 +312,8 @@ agent Courier {
 }
 
 agent Dispatcher(units: Int, deadline: Duration) {
-  var warehouse: Opt<Agent> := none
-  var courier: Opt<Agent> := none
+  var warehouse: Agent := none
+  var courier: Agent := none
 
   on Initialize {
     warehouse := spawn Warehouse(units) in inner
@@ -521,21 +522,11 @@ agent A {
 
 // -- accepted forms that look suspicious --------------------------------------
 
-TEST(VagentChecker, ComparisonWithFalseIsAccepted) {
+TEST(VagentChecker, EmptyPlacesStoreAndReadAsTheirElement) {
   expectClean(std::string(prelude) + R"vagent(
 agent A {
-  var sealed: Bool := false
-  on Ping [sealed == false] { consume }
-}
-)vagent",
-              "sealed == false");
-}
-
-TEST(VagentChecker, OptionalValuesStoreAndReadAsTheirElement) {
-  expectClean(std::string(prelude) + R"vagent(
-agent A {
-  var who: Opt<Agent> := none
-  var count: Opt<Int> := none
+  var who: Agent := none
+  var count: Int := none
   on Ping as p {
     who := p.source
     count := 3
@@ -725,8 +716,9 @@ TEST(VagentCheckerNames, EventExtendingARecord) {
 TEST(VagentCheckerTypes, FieldInitialiserMismatch) {
   neg("agent A {\n  var x: Int := \"s\"\n}\n", C::TypeMismatch, 2);
 }
-TEST(VagentCheckerTypes, NoneIsNotAnInt) {
-  neg("agent A {\n  var x: Int := none\n}\n", C::TypeMismatch, 2);
+TEST(VagentCheckerTypes, APlaceThatStartsFullCannotBeEmptied) {
+  neg("agent A {\n  var x: Int := 0\n  on Ping {\n    x := none\n  }\n}\n",
+      C::TypeMismatch, 4);
 }
 TEST(VagentCheckerTypes, IntAndFloatDoNotMix) {
   neg("agent A {\n  on Ping {\n    let a := 1 + 2.0\n  }\n}\n", C::TypeMismatch,
@@ -834,20 +826,6 @@ TEST(VagentCheckerTypes, NotCallable) {
 // -- truth, failure and purity (§8.2)
 // ------------------------------------------
 
-TEST(VagentCheckerTruth, BoolConditionMustBeCompared) {
-  neg("agent A {\n  var flag: Bool := false\n  on Ping {\n    if flag then "
-      "fail\n  }\n}\n",
-      C::BoolCondition, 4);
-}
-TEST(VagentCheckerTruth, BoolUnderNotMustBeCompared) {
-  neg("agent A {\n  var flag: Bool := false\n  on Ping {\n    if not flag then "
-      "fail\n  }\n}\n",
-      C::BoolCondition, 4);
-}
-TEST(VagentCheckerTruth, BoolGuard) {
-  neg("agent A {\n  var flag: Bool := false\n  on Ping [flag] { consume }\n}\n",
-      C::BoolCondition, 3);
-}
 TEST(VagentCheckerTruth, GuardMayNotBelieve) {
   neg("agent A {\n  on Ping [believe seen(\"a\", 1)] {\n    consume\n  }\n}\n",
       C::ImpureCondition, 2);

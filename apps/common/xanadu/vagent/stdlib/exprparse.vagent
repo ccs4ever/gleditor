@@ -61,11 +61,7 @@ agent ExprParser {
   }
 
   def named(n: Cell, text: Str): Cell {
-    let named_ok := if true then {
-      zz.set_link(n, "d.name", zz.make_cell(text))
-    } else {
-      false
-    }
+    zz.set_link(n, "d.name", zz.make_cell(text))
     n
   }
 
@@ -73,7 +69,7 @@ agent ExprParser {
   // first child hangs on +d.grab and later ones chain on the previous
   // child's +d.step. Returns the kid, the new `last`.
   def link_kid(node: Cell, last: Cell, kid: Cell): Cell {
-    let link_ok := if last == node then {
+    if last == node then {
       zz.set_link(node, "d.grab", kid)
     } else {
       zz.set_link(last, "d.step", kid)
@@ -82,11 +78,7 @@ agent ExprParser {
   }
 
   def set_values_cell(n: Cell, vcell: Cell): Cell {
-    let v_ok := if true then {
-      zz.set_link(n, "d.values", vcell)
-    } else {
-      false
-    }
+    zz.set_link(n, "d.values", vcell)
     n
   }
 
@@ -95,16 +87,8 @@ agent ExprParser {
   }
 
   def link_var_rec(tail: Cell, rec: Cell, val: Cell): Cell {
-    let v_ok := if true then {
-      zz.set_link(tail, "d.record-key", rec)
-    } else {
-      false
-    }
-    let vv_ok := if true then {
-      zz.set_link(rec, "d.values", val)
-    } else {
-      false
-    }
+    zz.set_link(tail, "d.record-key", rec)
+    zz.set_link(rec, "d.values", val)
     rec
   }
 
@@ -112,20 +96,11 @@ agent ExprParser {
     link_var_rec(tail, zz.make_cell(vkey), val)
   }
 
-  def is_pascal(s: Str): Bool {
-    if str_len(s) > 0 then {
-      let c := str_slice(s, 0, 1)
-      if c ? any("ABCDEFGHIJKLMNOPQRSTUVWXYZ") then true else false
-    } else {
-      false
-    }
+  def is_pascal(s: Str) {
+    str_slice(s, 0, 1) ? any("ABCDEFGHIJKLMNOPQRSTUVWXYZ")
   }
 
-  // 1 for an error node (kind "error"), else 0. Callers compare
-  // `err_flag(c) == 1`: a Bool-returning def used as a condition succeeds
-  // for `false` too (truth is success, not value), and a zz call inside a
-  // condition (even via a helper's `if`) read the wrong text — the read
-  // goes through kind_text and a let instead.
+  // 1 for an error node (kind "error"), else 0.
   def err_flag(c: Cell): Int {
     let ek := kind_text(c)
     if ek == "error" then 1 else 0
@@ -158,116 +133,34 @@ agent ExprParser {
 
   // expressionLayout()'s continuation test — the token after a newline
   // run that keeps the expression going (parser.cpp startsContinuation).
-  def continuation(kind: Str, text: Str): Bool {
-    match kind with {
-      "Ampersand" => true
-      "Alternation" => true
-      "Concat" => true
-      "Plus" => true
-      "Slash" => true
-      "Percent" => true
-      "Equal" => true
-      "NotEqual" => true
-      "Less" => true
-      "LessEqual" => true
-      "Greater" => true
-      "GreaterEqual" => true
-      "Dot" => true
-      "DotDot" => true
-      "QuestionDot" => true
-      "DoubleQuestion" => true
-      "Scan" => true
-      "Question" => true
-      _ => match text with {
-        "to" => true
-        "by" => true
-        "then" => true
-        "else" => true
-        "do" => true
-        "and" => true
-        "or" => true
-        _ => false
-      }
-    }
+  def continuation(kind: Str, text: Str) {
+    kind == ("Ampersand" | "Alternation" | "Concat" | "Plus" | "Slash" |
+             "Percent" | "Equal" | "NotEqual" | "Less" | "LessEqual" |
+             "Greater" | "GreaterEqual" | "Dot" | "DotDot" | "QuestionDot" |
+             "DoubleQuestion" | "Scan" | "Question") |
+      text == ("to" | "by" | "then" | "else" | "do")
   }
 
-  // parser.cpp startsOperand: disambiguates postfix `?` (soft unwrap)
-  // from infix `?` (scan operator).
-  def starts_operand(kind: Str, text: Str): Bool {
-    match kind with {
-      "Integer" => true
-      "Float" => true
-      "String" => true
-      "Duration" => true
-      "MicroVersion" => true
-      "LogicVariable" => true
-      "Identifier" => true
-      "OpenBrace" => true
-      "OpenBracket" => true
-      "OpenParen" => true
-      "Minus" => true
-      "Bang" => true
-      "Star" => true
-      "Keyword" => match text with {
-        "Map" => true
-        "match" => true
-        "true" => true
-        "false" => true
-        "none" => true
-        "if" => true
-        "while" => true
-        "for" => true
-        "believes" => true
-        "findall" => true
-        "splice" => true
-        "static" => true
-        "not" => true
-        "scan" => true
-        "self" => true
-        "terminate" => true
-        "yield" => true
-        "consume" => true
-        "fail" => true
-        "return" => true
-        "emit" => true
-        "tell" => true
-        "untell" => true
-        "believe" => true
-        "forget" => true
-        "revise" => true
-        "spawn" => true
-        "adopt" => true
-        "achieve" => true
-        "ask" => true
-        "await" => true
-        "drop" => true
-        "stop" => true
-        "install" => true
-        "uninstall" => true
-        "mount" => true
-        "unmount" => true
-        _ => false
-      }
-      _ => false
-    }
+  // parser.cpp startsOperand: an infix `?` (scan) needs an operand after
+  // it; a `?` with none is the retired postfix unwrap, which is refused.
+  def starts_operand(kind: Str, text: Str) {
+    kind == ("Integer" | "Float" | "String" | "Duration" | "MicroVersion" |
+             "LogicVariable" | "Identifier" | "OpenBrace" | "OpenBracket" |
+             "OpenParen" | "Minus" | "Bang" | "Star") |
+      kind == "Keyword" &
+        text == ("Map" | "match" | "none" | "if" | "while" | "for" |
+                 "believes" | "findall" | "splice" | "static" | "not" |
+                 "scan" | "self" | "terminate" | "yield" | "consume" |
+                 "fail" | "return" | "emit" | "tell" | "untell" | "believe" |
+                 "forget" | "revise" | "spawn" | "adopt" | "achieve" | "ask" |
+                 "await" | "drop" | "stop" | "install" | "uninstall" |
+                 "mount" | "unmount")
   }
 
-  def expr_ends_here(kind: Str, text: Str): Bool {
-    match kind with {
-      "Newline" => true
-      "Semicolon" => true
-      "CloseBrace" => true
-      "CloseParen" => true
-      "CloseBracket" => true
-      "Comma" => true
-      "EOF" => true
-      _ => match text with {
-        "else" => true
-        "then" => true
-        "do" => true
-        _ => false
-      }
-    }
+  def expr_ends_here(kind: Str, text: Str) {
+    kind == ("Newline" | "Semicolon" | "CloseBrace" | "CloseParen" |
+             "CloseBracket" | "Comma" | "EOF") |
+      text == ("else" | "then" | "do")
   }
 
   // expressionLayout(): at a Newline, skip the run only when newlines are
@@ -330,8 +223,6 @@ agent ExprParser {
       "Slash" => 11
       "Percent" => 11
       "Keyword" => match text with {
-        "or" => 6
-        "and" => 7
         "to" => 9
         _ => 0
       }
@@ -359,16 +250,10 @@ agent ExprParser {
     climb(src, len, minp, nl, lp, lc)
   }
 
-  def is_nonassoc(pr: Int): Bool {
-    if pr == 2 then true
-    else if pr == 8 then true
-    else if pr == 9 then true
-    else false
-  }
+  def is_nonassoc(pr: Int) { pr == (2 | 8 | 9) }
 
   def bin_tag(kind: Str, text: Str): Str {
     if text == ":=" then "assign"
-    else if kind == "DoubleQuestion" then "coalesce"
     else if kind == "DotDot" then "range"
     else if text == "to" then "range"
     else "binary"
@@ -376,7 +261,7 @@ agent ExprParser {
 
   def climb_tail(src: Str, len: Int, minp: Int, nl: Int, pr: Int,
                  op_text: Str, rp: Int, bin: Cell): (Int, Cell) {
-    if is_nonassoc(pr) == true then {
+    if is_nonassoc(pr) then {
       let ne := expr_layout(src, rp, len, nl)
       let nline := line_at(src, ne, len)
       if prec(kind_of(nline), text_of_line(nline)) == pr then {
@@ -396,7 +281,9 @@ agent ExprParser {
     let kind := kind_of(line)
     let text := text_of_line(line)
     let pr := prec(kind, text)
-    if pr < minp then {
+    if kind == "DoubleQuestion" & pr >= minp then {
+      bad(epos, "'??' is gone: write 'a | b', which takes b when a fails")
+    } else if pr < minp then {
       // minp is never 0, so pr == 0 lands here too. A skipped newline run
       // still advanced the position (expressionLayout moved it), so the
       // result carries epos even though the tree is unchanged.
@@ -406,8 +293,7 @@ agent ExprParser {
       let (rp, rc) := parse_expr(src, next_pos(epos, str_len(line), len), len,
                                  step, nl)
       let tag := bin_tag(kind, text)
-      let bname := if kind == "DoubleQuestion" then "" else text
-      let bin := mk(tag, bname)
+      let bin := mk(tag, text)
       let bin_l := link_kid(bin, bin, left)
       let bin_r := link_kid(bin, bin_l, rc)
       if text == "to" then {
@@ -543,7 +429,7 @@ agent ExprParser {
 
   def parse_ident_or_record(src: Str, np: Int, len: Int, name: Str,
                             nl: Int): (Int, Cell) {
-    if is_pascal(name) == true then {
+    if is_pascal(name) then {
       let lp := layout_pos(src, np, len, nl)
       let lline := line_at(src, lp, len)
       if kind_of(lline) == "OpenBrace" then {
@@ -559,8 +445,6 @@ agent ExprParser {
   def parse_kw_primary(src: Str, pos: Int, np: Int, len: Int, text: Str,
                        nl: Int): (Int, Cell) {
     match text with {
-      "true" => (np, mk("lit.bool", text))
-      "false" => (np, mk("lit.bool", text))
       "none" => (np, mk("lit.unit", text))
       "self" => (np, mk("ident", text))
       "if" => parse_if(src, np, len, nl)
@@ -771,8 +655,7 @@ agent ExprParser {
     if kind == "CloseBrace" then {
       (next_pos(p, str_len(line), len), node)
     } else {
-      let is_w := if kind == "Identifier" then true else if kind == "Keyword" then true else false
-      if is_w != true then {
+      if kind != "Identifier" & kind != "Keyword" then {
         bad(p, "expected a field or module-path word")
       } else {
         let cp := skip_nl(src, next_pos(p, str_len(line), len), len)
@@ -813,7 +696,7 @@ agent ExprParser {
 
   def parse_return(src: Str, np: Int, len: Int, nl: Int): (Int, Cell) {
     let line := line_at(src, np, len)
-    if expr_ends_here(kind_of(line), text_of_line(line)) == true then {
+    if expr_ends_here(kind_of(line), text_of_line(line)) then {
       (np, mk("return", ""))
     } else {
       let (vp, vcell) := parse_expr(src, np, len, 1, nl)
@@ -1006,29 +889,15 @@ agent ExprParser {
     } else if kind == "Dot" then {
       postfix_member(src, len, np, base, nl, "field")
     } else if kind == "QuestionDot" then {
-      postfix_member(src, len, np, base, nl, "safenav")
+      bad(epos, "'?.' is gone: a value is always present, so write '.' and let a read of an empty place fail")
     } else if kind == "Bang" then {
-      let un := mk("unwrap.hard", "!")
-      let uk := link_kid(un, un, base)
-      postfix(src, len, np, un, nl)
-    } else if kind == "Scan" then {
-      let nline := line_at(src, np, len)
-      if starts_operand(kind_of(nline), text_of_line(nline)) != true then {
-        let un := mk("unwrap.soft", "?")
-        let uk := link_kid(un, un, base)
-        postfix(src, len, np, un, nl)
-      } else {
-        (pos, base)
-      }
-    } else if kind == "Question" then {
-      let nline := line_at(src, np, len)
-      if starts_operand(kind_of(nline), text_of_line(nline)) != true then {
-        let un := mk("unwrap.soft", "?")
-        let uk := link_kid(un, un, base)
-        postfix(src, len, np, un, nl)
-      } else {
-        (pos, base)
-      }
+      // Prefix '!expr' is generation and never reaches here; a '!' after
+      // an operand was the old unwrap.
+      bad(epos, "postfix '!' is gone: a value is always present, and reading an empty place already fails")
+    } else if kind == ("Scan" | "Question") & not starts_operand(kind_of(line_at(src, np, len)), text_of_line(line_at(src, np, len))) then {
+      // A '?' followed by an operand is the infix scan 's ? e'; one that
+      // ends the operand was the old unwrap.
+      bad(epos, "postfix '?' is gone: a value is always present, and reading an empty place already fails")
     } else {
       (pos, base)
     }
@@ -1177,8 +1046,7 @@ agent ExprParser {
         bad(ap, "expected '}' after record pattern")
       }
     } else {
-      let is_w := if kind == "Identifier" then true else if kind == "Keyword" then true else false
-      if is_w != true then {
+      if kind != "Identifier" & kind != "Keyword" then {
         bad(p, "expected a field or module-path word")
       } else {
         let cp := skip_nl(src, next_pos(p, str_len(line), len), len)
@@ -1213,7 +1081,7 @@ agent ExprParser {
   }
 
   def parse_word_pattern(src: Str, np: Int, len: Int, text: Str): (Int, Cell) {
-    if is_pascal(text) == true then {
+    if is_pascal(text) then {
       let q := skip_nl(src, np, len)
       let qline := line_at(src, q, len)
       let qkind := kind_of(qline)
@@ -1260,10 +1128,6 @@ agent ExprParser {
       parse_tuple_pattern(src, np, len)
     } else if kind == "OpenBracket" then {
       parse_list_pattern(src, np, len)
-    } else if text == "true" then {
-      (np, mk("lit.bool", text))
-    } else if text == "false" then {
-      (np, mk("lit.bool", text))
     } else if text == "none" then {
       (np, mk("lit.unit", "none"))
     } else if kind == "Identifier" then {
@@ -1296,15 +1160,12 @@ agent ExprParser {
     }
   }
 
-  def match_is_call(src: Str, np: Int, len: Int): Bool {
+  def match_is_call(src: Str, np: Int, len: Int) {
     let line := line_at(src, np, len)
-    if kind_of(line) != "OpenParen" then {
-      false
-    } else {
-      let after_p := scan_parens(src, next_pos(np, str_len(line), len), len, 1)
-      let after := skip_nl(src, after_p, len)
-      if text_of_line(line_at(src, after, len)) != "with" then true else false
-    }
+    kind_of(line) == "OpenParen"
+    let after_p := scan_parens(src, next_pos(np, str_len(line), len), len, 1)
+    let after := skip_nl(src, after_p, len)
+    text_of_line(line_at(src, after, len)) != "with"
   }
 
   def parse_match_arm_body(src: Str, pos: Int, len: Int, arm: Cell,
@@ -1363,7 +1224,7 @@ agent ExprParser {
   }
 
   def parse_match(src: Str, np: Int, len: Int, nl: Int): (Int, Cell) {
-    if match_is_call(src, np, len) == true then {
+    if match_is_call(src, np, len) then {
       (np, mk("ident", "match"))
     } else {
       let (sp, subj) := parse_expr(src, np, len, 1, nl)
@@ -1493,17 +1354,9 @@ agent ExprParser {
     }
   }
 
-  def is_pat_let(src: Str, np: Int, len: Int, kind: Str, text: Str): Bool {
-    if text == "_" then true
-    else if kind == "LogicVariable" then true
-    else if kind == "OpenParen" then true
-    else if kind == "OpenBracket" then true
-    else if is_pascal(text) == true then {
-      let nkind := kind_of(line_at(src, np, len))
-      if nkind == "OpenParen" then true
-      else if nkind == "OpenBrace" then true
-      else false
-    } else false
+  def is_pat_let(src: Str, np: Int, len: Int, kind: Str, text: Str) {
+    text == "_" | kind == ("LogicVariable" | "OpenParen" | "OpenBracket") |
+      is_pascal(text) & kind_of(line_at(src, np, len)) == ("OpenParen" | "OpenBrace")
   }
 
   def parse_let_ident(src: Str, np: Int, len: Int, text: Str): (Int, Cell) {
@@ -1545,7 +1398,7 @@ agent ExprParser {
     let kind := kind_of(line)
     let text := text_of_line(line)
     let np := next_pos(pos, str_len(line), len)
-    if is_pat_let(src, np, len, kind, text) == true then {
+    if is_pat_let(src, np, len, kind, text) then {
       let (pp, pat) := parse_pattern(src, pos, len)
       if err_flag(pat) == 1 then {
         (pp, pat)

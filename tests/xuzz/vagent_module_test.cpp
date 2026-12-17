@@ -56,7 +56,7 @@ ActorExecution execution(WorkerContext &ctx,
   return exec;
 }
 
-constexpr std::string_view kGrafter = R"(module demo
+constexpr std::string_view kGrafter = R"vagent(module demo
 import std:meta
 
 event Boot
@@ -65,10 +65,10 @@ goal Feed() perform
 agent Forager {
   def probe(): Int { 7 }
   on Boot {
-    graft_plan("Feed", "near_water", code"true", code"{ }")
+    graft_plan("Feed", "near_water", code"()", code"{ }")
   }
 }
-)";
+)vagent";
 
 /// A lineage seeded the way the runner seeds it: the program lowers into a
 /// scratch context over the filed vocabulary, its module is instantiated in

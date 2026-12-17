@@ -5,6 +5,7 @@
 #include <memory>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <tuple>
 #include <utility>
 #include <vector>
@@ -30,7 +31,22 @@ struct Type {
   bool operator==(const Type &) const = default;
 };
 
+// A place that may be empty: a `var` or plan `let` whose initializer is
+// `none` (`var task: Intention := none`). The checker and the lowering
+// wrap the declared type in this marker; no source spelling names it, and
+// no value carries it — reading the place yields the inner type or fails.
+inline constexpr std::string_view emptiableMarker = "<emptiable>";
+
+[[nodiscard]] inline Type emptiable(Type type) {
+  return {std::string(emptiableMarker), {std::move(type)}};
+}
+[[nodiscard]] inline bool isEmptiable(const Type &type) {
+  return type.name == emptiableMarker && type.arguments.size() == 1;
+}
+
 [[nodiscard]] inline std::string typeName(const Type &type) {
+  if (isEmptiable(type))
+    return typeName(type.arguments.front()) + " (may be empty)";
   if (type.name == "List" && type.arguments.size() == 1) {
     return "[" + typeName(type.arguments.front()) + "]";
   }
@@ -101,8 +117,6 @@ enum class ExprKind : std::uint8_t {
   Static,
   Match,
   MatchArm,
-  SafeNav,
-  Coalesce,
   Map,
   Tuple,
   TuplePattern,
@@ -111,13 +125,6 @@ enum class ExprKind : std::uint8_t {
   WildcardPattern,
   CtorPattern,
   MicroVersionLiteral,
-  // Postfix unwraps (§8.4 level 12 / harmonization §3.2): `expr?` is the
-  // goal-directed soft unwrap (none emits #Fail/backtrack) and `expr!` the
-  // assertive hard unwrap (none raises ContractViolation). They are
-  // deliberately distinct from prefix `ExprKind::Unary "!"`, whose checker
-  // semantics are Tier-3 generation — `!x` and `x!` must not collide.
-  SoftUnwrap,
-  HardUnwrap,
 };
 
 struct Expr;
@@ -287,6 +294,15 @@ struct Program {
   std::vector<Import> imports;
   std::vector<Decl> declarations;
 };
+
+// The type a `var` declares for its place: emptiable when its initializer
+// is `none`.
+[[nodiscard]] inline std::optional<Type> placeType(const Decl &field) {
+  if (!field.result) return std::nullopt;
+  if (field.initializer && field.initializer->kind == ExprKind::None)
+    return emptiable(*field.result);
+  return field.result;
+}
 
 } // namespace xanadu::vagent
 

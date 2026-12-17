@@ -1104,7 +1104,7 @@ event StopMove {}
 
 agent Rover {
   uses RoverHardware
-  var stopped: Bool := false
+  var halts: Int := 0
   var last_error: Str := ""
 
   on StartMove as sm {
@@ -1113,7 +1113,7 @@ agent Rover {
 
   on StopMove {
     emergencyHalt()
-    stopped := true
+    halts := halts + 1
   }
 
   on EffectFailed as ef {
@@ -1246,11 +1246,11 @@ TEST(VagentNativeSkillEffectEndToEnd, PreemptingEffectCancelsInFlightEffect) {
   auto &c              = *host.executor().context(*pid);
   const auto &vd       = valueDims(c.core);
   const auto agentCell = *host.executor().agentCell(*pid);
-  const auto stopCell  = fieldValue(c.arena, vd, agentCell, "stopped");
+  const auto stopCell  = fieldValue(c.arena, vd, agentCell, "halts");
   ASSERT_TRUE(stopCell);
   const auto stopVal = readValue(c.arena, vd, *stopCell);
   ASSERT_TRUE(stopVal);
-  EXPECT_EQ(*stopVal, WireValue::boolean(true));
+  EXPECT_EQ(*stopVal, WireValue::integer(1));
 }
 
 TEST(VagentNativeSkillEffectEndToEnd,

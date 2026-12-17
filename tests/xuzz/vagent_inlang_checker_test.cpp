@@ -256,7 +256,6 @@ TEST(VAgentInlangCheckerTest, ScalarLiteralsAndArithmeticRules) {
 
   EXPECT_EQ(h.checkExpr("42").resultType, "Int");
   EXPECT_EQ(h.checkExpr("3.5").resultType, "Float");
-  EXPECT_EQ(h.checkExpr("true").resultType, "Bool");
   EXPECT_EQ(h.checkExpr("\"hello\"").resultType, "Str");
   EXPECT_EQ(h.checkExpr("()").resultType, "()");
 
@@ -269,57 +268,47 @@ TEST(VAgentInlangCheckerTest, ScalarLiteralsAndArithmeticRules) {
   h.expectRefused("1.5 % 1.0");
   h.expectRefused("\"a\" + 1");
 
-  // Comparisons & boolean operators
-  const auto cmpOk = h.checkExpr("(x < 10) and (x >= 0)", {{"x", "Int"}});
+  // A comparison yields its right operand, so a `&` chain of them is Int.
+  const auto cmpOk = h.checkExpr("(x < 10) & (x >= 0)", {{"x", "Int"}});
   EXPECT_TRUE(cmpOk.ok) << cmpOk.error;
-  EXPECT_EQ(cmpOk.resultType, "Bool");
+  EXPECT_EQ(cmpOk.resultType, "Int");
 
-  h.expectRefused("1 and 2");
-  h.expectRefused("true < false");
+  h.expectRefused("\"a\" < 1");
 
   const auto concatStr = h.checkExpr("\"hi\" ++ \"!\"");
   EXPECT_TRUE(concatStr.ok) << concatStr.error;
   EXPECT_EQ(concatStr.resultType, "Str");
 }
 
-TEST(VAgentInlangCheckerTest, OptionalsCoalesceUnwrapAndSafeNav) {
+TEST(VAgentInlangCheckerTest, EmptiablePlacesFallBackUnderAlternation) {
   CheckerHarness h;
 
-  const auto coal = h.checkExpr("x ?? 0", {{"x", "Opt<Int>"}});
+  // An empty place fails when read, so `|` supplies the fallback and the
+  // whole expression keeps the place's own type.
+  const auto coal = h.checkExpr("{ let b: Int := none; b | 0 }");
   EXPECT_TRUE(coal.ok) << coal.error;
   EXPECT_EQ(coal.resultType, "Int");
 
-  // Non-Opt on LHS of ?? is rejected
-  h.expectRefused("x ?? 0", {{"x", "Int"}});
+  // A map read that misses fails the same way; its type is the value type.
+  const auto idx = h.checkExpr("m[\"k\"] | 0", {{"m", "Map<Str, Int>"}});
+  EXPECT_TRUE(idx.ok) << idx.error;
+  EXPECT_EQ(idx.resultType, "Int");
 
-  // Soft (?) and hard (!) unwrap on Opt<Str>
-  const auto softU = h.checkExpr("s?", {{"s", "Opt<Str>"}});
-  EXPECT_TRUE(softU.ok) << softU.error;
-  EXPECT_EQ(softU.resultType, "Str");
-
-  const auto hardU = h.checkExpr("s!", {{"s", "Opt<Str>"}});
-  EXPECT_TRUE(hardU.ok) << hardU.error;
-  EXPECT_EQ(hardU.resultType, "Str");
-
-  // Safe navigation on Opt<Map<Str, Int>> and Map<Str, Int>
-  const auto snLen = h.checkExpr("m?.len", {{"m", "Opt<Map<Str, Int>>"}});
-  EXPECT_TRUE(snLen.ok) << snLen.error;
-  EXPECT_EQ(snLen.resultType, "Opt<Int>");
-
-  const auto snKeys = h.checkExpr("m?.keys", {{"m", "Map<Str, Int>"}});
-  EXPECT_TRUE(snKeys.ok) << snKeys.error;
-  EXPECT_EQ(snKeys.resultType, "Opt<List<Str>>");
+  const auto get = h.checkExpr("m.get(\"k\")", {{"m", "Map<Str, Int>"}});
+  EXPECT_TRUE(get.ok) << get.error;
+  EXPECT_EQ(get.resultType, "Int");
 }
 
 TEST(VAgentInlangCheckerTest, BlockLetScopingPromotionAndIfBranches) {
   CheckerHarness h;
 
-  // Let scoping with T -> Opt<T> promotion, none -> Opt<Int>, [] -> List<Int>
+  // Let scoping with an annotated empty place, an empty list, and a
+  // fallback read of the empty place.
   const auto promoted = h.checkExpr(R"({
-    let a: Opt<Int> := 42
-    let b: Opt<Int> := none
+    let a: Int := 42
+    let b: Int := none
     let xs: List<Int> := []
-    let y := a ?? 0
+    let y := b | a
     if y > 0 then y else 0
   })");
   EXPECT_TRUE(promoted.ok) << promoted.error;
@@ -374,14 +363,14 @@ TEST(VAgentInlangCheckerTest, ControlFlowWhileMatchAndAggregates) {
   // Local let assignment stays pure
   EXPECT_TRUE(whileOk.pure);
 
-  // Match on Opt<Int> with Some pattern, wildcard, and guard
+  // Match with a binding pattern, a guard, and a wildcard
   const auto matchOk = h.checkExpr(R"(
     match x with {
-      Some(?v) where v > 0 => v + 1
+      ?v where v > 0 => v + 1
       _ => 0
     }
   )",
-                                   {{"x", "Opt<Int>"}});
+                                   {{"x", "Int"}});
   EXPECT_TRUE(matchOk.ok) << matchOk.error;
   EXPECT_EQ(matchOk.resultType, "Int");
 
@@ -389,7 +378,7 @@ TEST(VAgentInlangCheckerTest, ControlFlowWhileMatchAndAggregates) {
   EXPECT_EQ(h.checkExpr("s[1]", {{"s", "Str"}}).resultType, "Str");
   EXPECT_EQ(h.checkExpr("xs[2]", {{"xs", "List<Int>"}}).resultType, "Int");
   EXPECT_EQ(h.checkExpr("m[\"k\"]", {{"m", "Map<Str, Int>"}}).resultType,
-            "Opt<Int>");
+            "Int");
   // 1-based indexing rejects index 0
   h.expectRefused("xs[0]", {{"xs", "List<Int>"}});
 
@@ -405,74 +394,54 @@ TEST(VAgentInlangCheckerTest, ControlFlowWhileMatchAndAggregates) {
 TEST(VAgentInlangCheckerTest, ConditionPositionValidation) {
   CheckerHarness h;
 
-  // Expression-level conditions (`if` / `while`) accept bare Bool literals,
-  // bare Bool identifiers, comparisons, negated Bool, & chains, and
-  // goal-directed tests (matching checker.cpp's `allowBareBool = true`).
-  const auto ifTrue = h.checkExpr("if true then 1 else 2");
-  EXPECT_TRUE(ifTrue.ok) << ifTrue.error;
-  EXPECT_EQ(ifTrue.resultType, "Int");
+  // A condition is a goal: whatever succeeds picks the then arm and a
+  // failure picks the else arm, so any well-typed expression is accepted
+  // in `if` and `while`, a bare value included.
+  const auto ifValue = h.checkExpr("if x then 1 else 2", {{"x", "Int"}});
+  EXPECT_TRUE(ifValue.ok) << ifValue.error;
+  EXPECT_EQ(ifValue.resultType, "Int");
 
-  const auto ifFalse = h.checkExpr("if false then 1 else 2");
-  EXPECT_TRUE(ifFalse.ok) << ifFalse.error;
-  EXPECT_EQ(ifFalse.resultType, "Int");
+  const auto ifLit = h.checkExpr("if 42 then 1 else 2");
+  EXPECT_TRUE(ifLit.ok) << ifLit.error;
+  EXPECT_EQ(ifLit.resultType, "Int");
 
-  const auto ifFlag = h.checkExpr("if flag then 1 else 2", {{"flag", "Bool"}});
-  EXPECT_TRUE(ifFlag.ok) << ifFlag.error;
-  EXPECT_EQ(ifFlag.resultType, "Int");
+  const auto whileCmp = h.checkExpr("while i < 10 do { () }", {{"i", "Int"}});
+  EXPECT_TRUE(whileCmp.ok) << whileCmp.error;
+  EXPECT_EQ(whileCmp.resultType, "()");
 
-  const auto whileTrue = h.checkExpr("while true do { () }");
-  EXPECT_TRUE(whileTrue.ok) << whileTrue.error;
-  EXPECT_EQ(whileTrue.resultType, "()");
-
-  const auto whileFlag =
-      h.checkExpr("while running do { () }", {{"running", "Bool"}});
-  EXPECT_TRUE(whileFlag.ok) << whileFlag.error;
-  EXPECT_EQ(whileFlag.resultType, "()");
-
-  EXPECT_TRUE(h.checkExpr("if flag & other then 1 else 2",
-                          {{"flag", "Bool"}, {"other", "Bool"}})
-                  .ok);
-  EXPECT_TRUE(h.checkExpr("if flag | other then 1 else 2",
-                          {{"flag", "Bool"}, {"other", "Bool"}})
-                  .ok);
   EXPECT_TRUE(h.checkExpr("if a > 0 then 1 else 2", {{"a", "Int"}}).ok);
-  EXPECT_TRUE(
-      h.checkExpr("if flag == true then 1 else 2", {{"flag", "Bool"}}).ok);
-  EXPECT_TRUE(h.checkExpr("if not flag then 1 else 2", {{"flag", "Bool"}}).ok);
+  EXPECT_TRUE(h.checkExpr("if not (a > 0) then 1 else 2", {{"a", "Int"}}).ok);
   EXPECT_TRUE(h.checkExpr("if (a > 0) & (b < 10) then 1 else 2",
                           {{"a", "Int"}, {"b", "Int"}})
                   .ok);
-  EXPECT_TRUE(h.checkExpr("while i < 10 do { () }", {{"i", "Int"}}).ok);
+  EXPECT_TRUE(h.checkExpr("if a > 0 | b < 10 then 1 else 2",
+                          {{"a", "Int"}, {"b", "Int"}})
+                  .ok);
 
-  // Goal-directed conditions (`?` scan and soft unwrap `x?`) pass in if/while.
+  // A string scan is a goal too.
   const auto ifScan =
       h.checkExpr("if s ? any(\"0123456789\") then 1 else 2", {{"s", "Str"}});
   EXPECT_TRUE(ifScan.ok) << ifScan.error;
   EXPECT_EQ(ifScan.resultType, "Int");
 
-  const auto ifSoft = h.checkExpr("if x? then 1 else 2", {{"x", "Opt<Int>"}});
-  EXPECT_TRUE(ifSoft.ok) << ifSoft.error;
-  EXPECT_EQ(ifSoft.resultType, "Int");
-
-  // Direct bare Bool parameter chain and exact `lexer:number_kind` body.
+  // An else-if chain over comparisons and the `lexer:number_kind` body,
+  // with membership written as a comparison against an alternation.
   const auto numKindShort = h.checkExpr(
-      "if is_hex then \"Integer\" else if is_dur then \"Duration\" else "
-      "\"Float\"",
-      {{"is_hex", "Bool"}, {"is_dur", "Bool"}});
+      "if p == \"0x\" then \"Integer\" else if t == \"s\" then \"Duration\" "
+      "else \"Float\"",
+      {{"p", "Str"}, {"t", "Str"}});
   EXPECT_TRUE(numKindShort.ok) << numKindShort.error;
   EXPECT_EQ(numKindShort.resultType, "Str");
 
   const auto numKindFull = h.checkExpr(R"({
     let n := str_len(tok)
     let p2 := if n >= 2 then str_slice(tok, 0, 2) else ""
-    let is_hex := if p2 == "0x" then true else if p2 == "0X" then true else false
-    if is_hex then {
+    if p2 == ("0x" | "0X") then {
       "Integer"
     } else {
       let tail1 := if n >= 1 then str_slice(tok, n - 1, n) else ""
       let tail3 := if n >= 3 then str_slice(tok, n - 3, n) else ""
-      let is_dur := if tail1 == "s" then true else if tail3 == "min" then true else false
-      if is_dur then {
+      if tail1 == "s" | tail3 == "min" then {
         "Duration"
       } else {
         let pre := tok ? (tab(upto(".eE")) | tok)
@@ -487,53 +456,27 @@ TEST(VAgentInlangCheckerTest, ConditionPositionValidation) {
   EXPECT_TRUE(numKindFull.closed);
   EXPECT_EQ(numKindFull.arity, 1u);
 
-  // Non-Bool bare literals, identifiers, and non-goal expressions are refused
-  // in `if` and `while` conditions.
-  h.expectRefused("if 42 then 1 else 2");
-  h.expectRefused("if 1 then 1 else 2");
-  h.expectRefused("if \"abc\" then 1 else 2");
-  h.expectRefused("if n then 1 else 2", {{"n", "Int"}});
-  h.expectRefused("if 1 + 2 then 1 else 2");
-  h.expectRefused("while 42 do { () }");
-  h.expectRefused("while n do { () }", {{"n", "Int"}});
+  // A condition that is not well typed is still refused.
+  h.expectRefused("if \"abc\" < 1 then 1 else 2");
+  h.expectRefused("while \"abc\" < 1 do { () }");
 
-  // `match ... where` guards keep the strict Bool gate (matching
-  // checker.cpp's `RejectsBareBoolMatchGuardsAndContracts`): bare Bool
-  // identifiers and literals are refused, while comparisons and predicates
-  // are accepted.
-  h.expectRefused("match x with {\n  ?n where flag => n\n  _ => 0\n}",
-                  {{"x", "Int"}, {"flag", "Bool"}});
-  h.expectRefused("match x with {\n  ?n where true => n\n  _ => 0\n}",
-                  {{"x", "Int"}});
-  h.expectRefused("match x with {\n  ?n where false => n\n  _ => 0\n}",
-                  {{"x", "Int"}});
-  h.expectRefused("match x with {\n  ?n where 1 => n\n  _ => 0\n}",
-                  {{"x", "Int"}});
-  h.expectRefused("match x with {\n  ?n where (n > 0) & flag => n\n  _ => 0\n}",
-                  {{"x", "Int"}, {"flag", "Bool"}});
-
-  const auto matchEq =
-      h.checkExpr("match x with {\n  ?n where flag == true => n\n  _ => 0\n}",
-                  {{"x", "Int"}, {"flag", "Bool"}});
-  EXPECT_TRUE(matchEq.ok) << matchEq.error;
-  EXPECT_EQ(matchEq.resultType, "Int");
-
+  // `match ... where` guards are goals the same way.
   const auto matchCmp = h.checkExpr(
       "match x with {\n  ?n where n > 0 => n\n  _ => 0\n}", {{"x", "Int"}});
   EXPECT_TRUE(matchCmp.ok) << matchCmp.error;
   EXPECT_EQ(matchCmp.resultType, "Int");
 
   const auto matchChain = h.checkExpr(
-      "match x with {\n  ?n where (n > 0) & (flag == true) => n\n  _ => 0\n}",
-      {{"x", "Int"}, {"flag", "Bool"}});
+      "match x with {\n  ?n where (n > 0) & (n < 9) => n\n  _ => 0\n}",
+      {{"x", "Int"}});
   EXPECT_TRUE(matchChain.ok) << matchChain.error;
   EXPECT_EQ(matchChain.resultType, "Int");
 
-  const auto matchPred =
-      h.checkExpr("match x with {\n  ?n where bool_not(flag) => n\n  _ => 0\n}",
-                  {{"x", "Int"}, {"flag", "Bool"}});
-  EXPECT_TRUE(matchPred.ok) << matchPred.error;
-  EXPECT_EQ(matchPred.resultType, "Int");
+  const auto matchNot = h.checkExpr(
+      "match x with {\n  ?n where not (n == 3) => n\n  _ => 0\n}",
+      {{"x", "Int"}});
+  EXPECT_TRUE(matchNot.ok) << matchNot.error;
+  EXPECT_EQ(matchNot.resultType, "Int");
 }
 
 TEST(VAgentInlangCheckerTest, BuiltinsScanMetaAndZigZagPurity) {
@@ -544,14 +487,13 @@ TEST(VAgentInlangCheckerTest, BuiltinsScanMetaAndZigZagPurity) {
     let n := str_len(s)
     let sub := str_slice(s, 0, n)
     let ch := byte_at(sub, 1)
-    let txt := int_to_str(ch ?? 0)
+    let txt := int_to_str(ch | 0)
     let parsed := str_to_int(txt)
-    let b := bool_not(parsed == none)
-    b
+    parsed
   })",
                                   {{"s", "Str"}});
   EXPECT_TRUE(dataOk.ok) << dataOk.error;
-  EXPECT_EQ(dataOk.resultType, "Bool");
+  EXPECT_EQ(dataOk.resultType, "Int");
   EXPECT_TRUE(dataOk.pure);
 
   // Scan builtins inside '?'
@@ -700,23 +642,25 @@ TEST(VAgentInlangCheckerTest,
 TEST(VAgentInlangCheckerTest, RecursiveNestedBracketTypeNormalization) {
   CheckerHarness h;
 
-  // Opt<[Int]> -> Opt<List<Int>>
-  const auto optListParam = h.checkExpr("x", {{"x", "Opt<[Int]>"}});
-  EXPECT_TRUE(optListParam.ok) << optListParam.error;
-  EXPECT_EQ(optListParam.resultType, "Opt<List<Int>>");
+  // [Int] -> List<Int>
+  const auto listParam = h.checkExpr("x", {{"x", "[Int]"}});
+  EXPECT_TRUE(listParam.ok) << listParam.error;
+  EXPECT_EQ(listParam.resultType, "List<Int>");
 
-  const auto optListLet = h.checkExpr(R"({
-    let x: Opt<[Int]> := [1, 2]
-    let y: Opt<[Int]> := none
-    x ?? (y ?? [3])
+  // An emptiable [Int] place falls back under alternation.
+  const auto listLet = h.checkExpr(R"({
+    let x: [Int] := [1, 2]
+    let y: [Int] := none
+    y | x | [3]
   })");
-  EXPECT_TRUE(optListLet.ok) << optListLet.error;
-  EXPECT_EQ(optListLet.resultType, "List<Int>");
+  EXPECT_TRUE(listLet.ok) << listLet.error;
+  EXPECT_EQ(listLet.resultType, "List<Int>");
 
-  // Map<Str, [Int]> -> Map<Str, List<Int>>
+  // Map<Str, [Int]> -> Map<Str, List<Int>>; a read has the value type and
+  // fails on a miss.
   const auto mapListParam = h.checkExpr("m[\"k\"]", {{"m", "Map<Str, [Int]>"}});
   EXPECT_TRUE(mapListParam.ok) << mapListParam.error;
-  EXPECT_EQ(mapListParam.resultType, "Opt<List<Int>>");
+  EXPECT_EQ(mapListParam.resultType, "List<Int>");
 
   const auto mapListLet = h.checkExpr(R"({
     let m: Map<Str, [Int]> := Map { "a": [1, 2], "b": [] }
@@ -742,10 +686,10 @@ TEST(VAgentInlangCheckerTest, RecursiveNestedBracketTypeNormalization) {
   EXPECT_TRUE(codeList.ok) << codeList.error;
   EXPECT_EQ(codeList.resultType, "List<Int>");
 
-  // Tuple types ([Int], Opt<[Str]>) and Tuple<[Int], [Str]>
-  const auto tupleParam = h.checkExpr("p", {{"p", "([Int], Opt<[Str]>)"}});
+  // Tuple types ([Int], [Str]) and Tuple<[Int], [Str]>
+  const auto tupleParam = h.checkExpr("p", {{"p", "([Int], [Str])"}});
   EXPECT_TRUE(tupleParam.ok) << tupleParam.error;
-  EXPECT_EQ(tupleParam.resultType, "Tuple<List<Int>, Opt<List<Str>>>");
+  EXPECT_EQ(tupleParam.resultType, "Tuple<List<Int>, List<Str>>");
 
   const auto tupleLet = h.checkExpr(R"({
     let p: ([Int], Str) := ([], "ok")
@@ -754,70 +698,56 @@ TEST(VAgentInlangCheckerTest, RecursiveNestedBracketTypeNormalization) {
   EXPECT_TRUE(tupleLet.ok) << tupleLet.error;
   EXPECT_EQ(tupleLet.resultType, "Tuple<List<Int>, Str>");
 
-  // Deep nesting: Opt<Map<Str, [[Int]]>>
-  const auto deepParam = h.checkExpr("d", {{"d", "Opt<Map<Str, [[Int]]>>"}});
+  // Deep nesting: Map<Str, [[Int]]>
+  const auto deepParam = h.checkExpr("d", {{"d", "Map<Str, [[Int]]>"}});
   EXPECT_TRUE(deepParam.ok) << deepParam.error;
-  EXPECT_EQ(deepParam.resultType, "Opt<Map<Str, List<List<Int>>>>");
+  EXPECT_EQ(deepParam.resultType, "Map<Str, List<List<Int>>>");
 }
 
-TEST(VAgentInlangCheckerTest, SafeNavMethodCallsLiftWithoutDoubleWrapping) {
+TEST(VAgentInlangCheckerTest, MapMethodCallsTypeAndRefuseMisuse) {
   CheckerHarness h;
   auto &arena      = h.arena;
   const auto &dims = h.core.dims();
 
-  // m?.get("k") on Opt<Map<Str, Int>> -> Opt<Int> (no Opt<Opt<Int>>)
-  CellRef getRoot  = noCell;
-  const auto snGet = h.checkExpr("m?.get(\"k\")", {{"m", "Opt<Map<Str, Int>>"}},
-                                 true, &getRoot);
-  EXPECT_TRUE(snGet.ok) << snGet.error;
-  EXPECT_EQ(snGet.resultType, "Opt<Int>");
+  // m.get("k") has the value type and fails on a miss; the callee carries
+  // the same annotation.
+  CellRef getRoot = noCell;
+  const auto get  = h.checkExpr("m.get(\"k\")", {{"m", "Map<Str, Int>"}},
+                                true, &getRoot);
+  EXPECT_TRUE(get.ok) << get.error;
+  EXPECT_EQ(get.resultType, "Int");
   const auto getCallee = arena.linked(getRoot, dims.grab, Posward);
   ASSERT_TRUE(getCallee.has_value());
-  EXPECT_EQ(arena.textOf(*getCallee), "safenav");
   const auto getCalleeTy = arena.linked(*getCallee, dims.values, Posward);
   ASSERT_TRUE(getCalleeTy.has_value());
-  EXPECT_EQ(arena.textOf(*getCalleeTy), "Opt<Int>");
+  EXPECT_EQ(arena.textOf(*getCalleeTy), "Int");
 
-  // Non-Opt Map receiver also lifts cleanly
-  const auto snGetRaw =
-      h.checkExpr("m?.get(\"k\")", {{"m", "Map<Str, [Int]>"}});
-  EXPECT_TRUE(snGetRaw.ok) << snGetRaw.error;
-  EXPECT_EQ(snGetRaw.resultType, "Opt<List<Int>>");
+  const auto getList = h.checkExpr("m.get(\"k\")", {{"m", "Map<Str, [Int]>"}});
+  EXPECT_TRUE(getList.ok) << getList.error;
+  EXPECT_EQ(getList.resultType, "List<Int>");
 
-  // m?.len(), m?.has("k"), m?.contains("k"), m?.keys()
-  CellRef lenRoot = noCell;
-  const auto snLen =
-      h.checkExpr("m?.len()", {{"m", "Opt<Map<Str, Int>>"}}, true, &lenRoot);
-  EXPECT_TRUE(snLen.ok) << snLen.error;
-  EXPECT_EQ(snLen.resultType, "Opt<Int>");
-  const auto lenCallee = arena.linked(lenRoot, dims.grab, Posward);
-  ASSERT_TRUE(lenCallee.has_value());
-  const auto lenCalleeTy = arena.linked(*lenCallee, dims.values, Posward);
-  ASSERT_TRUE(lenCalleeTy.has_value());
-  EXPECT_EQ(arena.textOf(*lenCalleeTy), "Opt<Int>");
+  const auto len = h.checkExpr("m.len()", {{"m", "Map<Str, Int>"}});
+  EXPECT_TRUE(len.ok) << len.error;
+  EXPECT_EQ(len.resultType, "Int");
 
-  const auto snHas =
-      h.checkExpr("m?.has(\"k\")", {{"m", "Opt<Map<Str, Int>>"}});
-  EXPECT_TRUE(snHas.ok) << snHas.error;
-  EXPECT_EQ(snHas.resultType, "Opt<Bool>");
+  // has and contains are goals: they succeed with unit or fail.
+  const auto has = h.checkExpr("m.has(\"k\")", {{"m", "Map<Str, Int>"}});
+  EXPECT_TRUE(has.ok) << has.error;
+  EXPECT_EQ(has.resultType, "()");
 
-  const auto snContains =
-      h.checkExpr("m?.contains(\"k\")", {{"m", "Opt<Map<Str, Int>>"}});
-  EXPECT_TRUE(snContains.ok) << snContains.error;
-  EXPECT_EQ(snContains.resultType, "Opt<Bool>");
+  const auto contains =
+      h.checkExpr("m.contains(\"k\")", {{"m", "Map<Str, Int>"}});
+  EXPECT_TRUE(contains.ok) << contains.error;
+  EXPECT_EQ(contains.resultType, "()");
 
-  const auto snKeys = h.checkExpr("m?.keys()", {{"m", "Opt<Map<Str, Int>>"}});
-  EXPECT_TRUE(snKeys.ok) << snKeys.error;
-  EXPECT_EQ(snKeys.resultType, "Opt<List<Str>>");
-
-  const auto snUnwrap = h.checkExpr("o?.unwrap()", {{"o", "Opt<Opt<Int>>"}});
-  EXPECT_TRUE(snUnwrap.ok) << snUnwrap.error;
-  EXPECT_EQ(snUnwrap.resultType, "Opt<Int>");
+  const auto keys = h.checkExpr("m.keys()", {{"m", "Map<Str, Int>"}});
+  EXPECT_TRUE(keys.ok) << keys.error;
+  EXPECT_EQ(keys.resultType, "List<Str>");
 
   // Mismatched key type, wrong arity, and unknown method are refused
-  h.expectRefused("m?.get(123)", {{"m", "Opt<Map<Str, Int>>"}});
-  h.expectRefused("m?.len(1)", {{"m", "Opt<Map<Str, Int>>"}});
-  h.expectRefused("m?.missing()", {{"m", "Opt<Map<Str, Int>>"}});
+  h.expectRefused("m.get(123)", {{"m", "Map<Str, Int>"}});
+  h.expectRefused("m.len(1)", {{"m", "Map<Str, Int>"}});
+  h.expectRefused("m.missing()", {{"m", "Map<Str, Int>"}});
 }
 
 TEST(VAgentInlangCheckerTest, CalleeAndPatternNodesCarryTypeAnnotations) {
@@ -825,17 +755,17 @@ TEST(VAgentInlangCheckerTest, CalleeAndPatternNodesCarryTypeAnnotations) {
   auto &arena      = h.arena;
   const auto &dims = h.core.dims();
 
-  // 1. Pattern nodes in match arms (pattern.ctor, ident ?v, lit.unit none,
-  //    pattern.wildcard _) all carry +d.values annotations.
+  // 1. Pattern nodes in match arms (bind ?v, lit.int 0, pattern.wildcard _)
+  //    all carry +d.values annotations.
   CellRef matchRoot = noCell;
   const auto mRes   = h.checkExpr(R"(
     match x with {
-      Some(?v) where v > 0 => v + 1
-      none => 0
+      ?v where v > 0 => v + 1
+      0 => 0
       _ => -1
     }
   )",
-                                  {{"x", "Opt<Int>"}}, true, &matchRoot);
+                                  {{"x", "Int"}}, true, &matchRoot);
   ASSERT_TRUE(mRes.ok) << mRes.error;
   EXPECT_EQ(mRes.resultType, "Int");
 
@@ -845,17 +775,9 @@ TEST(VAgentInlangCheckerTest, CalleeAndPatternNodesCarryTypeAnnotations) {
   ASSERT_TRUE(arm1.has_value());
   const auto pat1 = arena.linked(*arm1, dims.grab, Posward);
   ASSERT_TRUE(pat1.has_value());
-  EXPECT_EQ(arena.textOf(*pat1), "pattern.ctor");
   const auto pat1Ty = arena.linked(*pat1, dims.values, Posward);
   ASSERT_TRUE(pat1Ty.has_value());
-  EXPECT_EQ(arena.textOf(*pat1Ty), "Opt<Int>");
-
-  const auto pat1Inner = arena.linked(*pat1, dims.grab, Posward);
-  ASSERT_TRUE(pat1Inner.has_value());
-  EXPECT_EQ(arena.textOf(*pat1Inner), "ident");
-  const auto pat1InnerTy = arena.linked(*pat1Inner, dims.values, Posward);
-  ASSERT_TRUE(pat1InnerTy.has_value());
-  EXPECT_EQ(arena.textOf(*pat1InnerTy), "Int");
+  EXPECT_EQ(arena.textOf(*pat1Ty), "Int");
 
   const auto arm2 = arena.linked(*arm1, dims.step, Posward);
   ASSERT_TRUE(arm2.has_value());
@@ -863,7 +785,7 @@ TEST(VAgentInlangCheckerTest, CalleeAndPatternNodesCarryTypeAnnotations) {
   ASSERT_TRUE(pat2.has_value());
   const auto pat2Ty = arena.linked(*pat2, dims.values, Posward);
   ASSERT_TRUE(pat2Ty.has_value());
-  EXPECT_EQ(arena.textOf(*pat2Ty), "Opt<Int>");
+  EXPECT_EQ(arena.textOf(*pat2Ty), "Int");
 
   const auto arm3 = arena.linked(*arm2, dims.step, Posward);
   ASSERT_TRUE(arm3.has_value());
@@ -872,7 +794,7 @@ TEST(VAgentInlangCheckerTest, CalleeAndPatternNodesCarryTypeAnnotations) {
   EXPECT_EQ(arena.textOf(*pat3), "pattern.wildcard");
   const auto pat3Ty = arena.linked(*pat3, dims.values, Posward);
   ASSERT_TRUE(pat3Ty.has_value());
-  EXPECT_EQ(arena.textOf(*pat3Ty), "Opt<Int>");
+  EXPECT_EQ(arena.textOf(*pat3Ty), "Int");
 
   // 2. Callee ident and field nodes carry +d.values annotations across
   //    unqualified, qualified, and method calls.
@@ -909,7 +831,7 @@ TEST(VAgentInlangCheckerTest, CalleeAndPatternNodesCarryTypeAnnotations) {
   ASSERT_TRUE(methCallee.has_value());
   const auto methCalleeTy = arena.linked(*methCallee, dims.values, Posward);
   ASSERT_TRUE(methCalleeTy.has_value());
-  EXPECT_EQ(arena.textOf(*methCalleeTy), "Opt<Int>");
+  EXPECT_EQ(arena.textOf(*methCalleeTy), "Int");
 }
 
 } // namespace

@@ -7,8 +7,8 @@ import std:goal (tab, many, upto, any)
 
 // The staged-pipeline contract, re-declared module-locally — see
 // lexer.vagent for why the percept name is the cross-module channel.
-event StageRequest { stage: Str, module: Str, agent: Str, input: Opt<Cell> }
-event StageCompleted { stage: Str, product: Opt<Cell> }
+event StageRequest { stage: Str, module: Str, agent: Str, input: Cell }
+event StageCompleted { stage: Str, product: Cell }
 
 agent AstParser {
   var error_msg: Str := ""
@@ -35,8 +35,8 @@ agent AstParser {
   // Ambient scan fragments (P1/P3 idiom): no subject parameter — the
   // caller binds it with `c ? is_space()`. Returning Int (chars
   // consumed) keeps them usable both as `?` goals and inside `&`/`|`;
-  // the old `(c: Str): Bool` + `let res := c ? any(SET); if res > 0`
-  // wrapper was dead — `res` can only be > 0 when the scan succeeded,
+  // the old `let res := c ? any(SET); if res > 0` predicate wrapper
+  // was dead — `res` can only be > 0 when the scan succeeded,
   // so `c ? is_space()` in condition position already gates correctly.
   def is_space(): Int {
     any(WHITESPACE_CHARS)
@@ -86,30 +86,11 @@ agent AstParser {
   // see context, so statement-position `install` records as a decl (a
   // known approximation). `native` is a prefix modifier, not a head,
   // and stays out.
-  def is_decl_keyword(kw: Str): Bool {
-    match kw with {
-      "agent" => true
-      "event" => true
-      "record" => true
-      "goal" => true
-      "plan" => true
-      "believe" => true
-      "def" => true
-      "effect" => true
-      "answer" => true
-      "on" => true
-      "module" => true
-      "import" => true
-      "uses" => true
-      "install" => true
-      "behavior" => true
-      "skill" => true
-      "capacity" => true
-      "predicate" => true
-      "question" => true
-      "var" => true
-      _ => false
-    }
+  def is_decl_keyword(kw: Str) {
+    kw == ("agent" | "event" | "record" | "goal" | "plan" | "believe" |
+           "def" | "effect" | "answer" | "on" | "module" | "import" |
+           "uses" | "install" | "behavior" | "skill" | "capacity" |
+           "predicate" | "question" | "var")
   }
 
   // `var` declares an agent field (parser.cpp:868-871 -> DeclKind::Field
@@ -122,31 +103,11 @@ agent AstParser {
   // `install` is absent too: it resolved decl-first above. The sets
   // remain documented subsets of the 69-word oracle — full context
   // partitioning is Appendix A's.
-  def is_stmt_keyword(kw: Str): Bool {
-    match kw with {
-      "let" => true
-      "emit" => true
-      "tell" => true
-      "untell" => true
-      "adopt" => true
-      "spawn" => true
-      "await" => true
-      "return" => true
-      "fail" => true
-      "yield" => true
-      "consume" => true
-      "terminate" => true
-      "forget" => true
-      "revise" => true
-      "achieve" => true
-      "ask" => true
-      "drop" => true
-      "stop" => true
-      "mount" => true
-      "uninstall" => true
-      "unmount" => true
-      _ => false
-    }
+  def is_stmt_keyword(kw: Str) {
+    kw == ("let" | "emit" | "tell" | "untell" | "adopt" | "spawn" |
+           "await" | "return" | "fail" | "yield" | "consume" |
+           "terminate" | "forget" | "revise" | "achieve" | "ask" |
+           "drop" | "stop" | "mount" | "uninstall" | "unmount")
   }
 
   // -------------------------------------------------------------------------
@@ -156,8 +117,9 @@ agent AstParser {
   // Canonical 13-level hierarchy (parser.cpp:43–99, spec §8.4): lower
   // binds looser. `?` scan sits at 2 — the old table had it at 8, above
   // `|`/`&`, which inverted `s ? a & b`. `by` is not a binary operator
-  // (consumed inside the Range production); unknown ops return 0 so
-  // is_binary_operator's `> 0` test stays meaningful.
+  // (consumed inside the Range production); unknown ops return 0, which
+  // is_binary_operator reads as no operator. `??` keeps its level only so
+  // the parser can refuse it with a message, as parser.cpp does.
   def operator_precedence(op: Str): Int {
     match op with {
       ":=" => 1
@@ -166,8 +128,6 @@ agent AstParser {
       "|" => 3
       "&" => 4
       "??" => 5
-      "or" => 6
-      "and" => 7
       "==" => 8
       "!=" => 8
       "<" => 8
@@ -186,17 +146,10 @@ agent AstParser {
     }
   }
 
-  def is_binary_operator(op: Str): Bool {
-    if operator_precedence(op) > 0 then true else false
-  }
+  def is_binary_operator(op: Str) { operator_precedence(op) > 0 }
 
-  def is_unary_operator(op: Str): Bool {
-    match op with {
-      "-" => true
-      "!" => true
-      "not" => true
-      _ => false
-    }
+  def is_unary_operator(op: Str) {
+    op == ("-" | "!" | "not")
   }
 
   // -------------------------------------------------------------------------
@@ -268,44 +221,15 @@ agent AstParser {
 
   // Token kinds that cannot start a decl's name — what follows a decl
   // keyword that is really a field name or operand.
-  def names_no_decl(kind: Str): Bool {
-    match kind with {
-      "Colon" => true
-      "Dot" => true
-      "Comma" => true
-      "Assign" => true
-      "Equal" => true
-      "NotEqual" => true
-      "Less" => true
-      "Greater" => true
-      "LessEqual" => true
-      "GreaterEqual" => true
-      "Plus" => true
-      "Minus" => true
-      "Star" => true
-      "Slash" => true
-      "Percent" => true
-      "Concat" => true
-      "Ampersand" => true
-      "Alternation" => true
-      "Scan" => true
-      "Semicolon" => true
-      "CloseParen" => true
-      "CloseBracket" => true
-      "CloseBrace" => true
-      "OpenParen" => true
-      "OpenBracket" => true
-      "OpenBrace" => true
-      "FatArrow" => true
-      "DoubleQuestion" => true
-      "QuestionDot" => true
-      "DotDot" => true
-      "Ellipsis" => true
-      "RevAssign" => true
-      "Bang" => true
-      "Newline" => true
-      _ => false
-    }
+  def names_no_decl(kind: Str) {
+    kind == ("Colon" | "Dot" | "Comma" | "Assign" | "Equal" |
+             "NotEqual" | "Less" | "Greater" | "LessEqual" |
+             "GreaterEqual" | "Plus" | "Minus" | "Star" | "Slash" |
+             "Percent" | "Concat" | "Ampersand" | "Alternation" |
+             "Scan" | "Semicolon" | "CloseParen" | "CloseBracket" |
+             "CloseBrace" | "OpenParen" | "OpenBracket" | "OpenBrace" |
+             "FatArrow" | "DoubleQuestion" | "QuestionDot" | "DotDot" |
+             "Ellipsis" | "RevAssign" | "Bang" | "Newline")
   }
 
   def record_parsed_decl(): Int {
@@ -402,13 +326,7 @@ agent AstParser {
       let line := rest ? (tab(upto("\n")) | "")
       let kind := line ? (tab(upto("\t")) | "")
       let next := line_next(pos, str_len(line), len)
-      let term := match kind with {
-        "Newline" => true
-        "OpenBrace" => true
-        "CloseBrace" => true
-        _ => false
-      }
-      if term then {
+      if kind == ("Newline" | "OpenBrace" | "CloseBrace") then {
         parse_stream(src, pos, len,
                      acc ++ "decl\t" ++ kw ++ "\t" ++ nm ++ "\t" ++
                          int_to_str(depth) ++ "\n",
@@ -528,30 +446,14 @@ agent AstParser {
       let line := rest ? (tab(upto("\n")) | "")
       let kind := line ? (tab(upto("\t")) | "")
       let next := line_next(pos, str_len(line), len)
-      let term := match kind with {
-        "OpenBrace" => true
-        "CloseBrace" => true
-        "Newline" => true
-        _ => false
-      }
       // A Keyword line that heads a decl or stmt ends the signature —
       // same classification head_mark applies, so the reprocessed line
       // still becomes its decl/stmt record. Clause keywords (`where`,
       // `in`, `by`, …) are in neither set and remain signature text.
-      // Int flag, not Bool: an if-expression's else branch won't take
-      // a bare `> 0` comparison (it binds outside the branch and the
-      // arms mistype), so the test is `head != 0` like ismark.
-      let head := if kind == "Keyword" then {
-        let t := str_slice(line, str_len(kind) + 1, str_len(line))
-        if is_decl_keyword(t) then 1
-        else if str_len(classify_statement_kind(t)) > 0 then 1 else 0
-      } else {
-        0
-      }
-      if term then {
+      if kind == ("OpenBrace" | "CloseBrace" | "Newline") then {
         sig_finish(src, pos, len, acc, kw, name, depth, sigacc)
       } else {
-        if head != 0 then {
+        if heads_decl_or_stmt(kind, line) then {
           sig_finish(src, pos, len, acc, kw, name, depth, sigacc)
         } else {
           let text := str_slice(line, str_len(kind) + 1, str_len(line))
@@ -561,6 +463,13 @@ agent AstParser {
         }
       }
     }
+  }
+
+  // A Keyword line whose word heads a declaration or a statement.
+  def heads_decl_or_stmt(kind: Str, line: Str) {
+    kind == "Keyword"
+    let t := str_slice(line, str_len(kind) + 1, str_len(line))
+    is_decl_keyword(t) | classify_statement_kind(t) != ""
   }
 
   // After a statement keyword: `let` binds a name, so peek the next
@@ -652,7 +561,7 @@ agent AstParser {
 
   on StageRequest as a where a.agent == "AstParser" {
     let st := a.stage
-    let src := a.input ?? agent_cell()
+    let src := a.input
     let product := run_stage(src)
     parse_product_text := zz.text_of(product)
     emit StageCompleted{stage: st, product: product}

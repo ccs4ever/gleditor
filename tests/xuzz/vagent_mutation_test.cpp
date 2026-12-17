@@ -453,9 +453,14 @@ TEST(VagentMutationTest, GraftWhereRefusesImpureOrMismatchedTest) {
   // An impure-flagged test refuses the pure-required arm.
   const auto impure = mintFragmentHead(h, OpcodeKind::Return, "i", false, "()");
   EXPECT_FALSE(h.rt().graftWhere(clause, impure.head).has_value());
-  // A signature mismatch refuses against the clause's formals.
-  const auto wrong = mintFragmentHead(h, OpcodeKind::Return, "w", true, "Int");
+  // A formals mismatch refuses against the clause's formals.
+  const auto wrong = mintFragmentHead(h, OpcodeKind::Return, "w", true, "()",
+                                      {{"x", "Int"}});
   EXPECT_FALSE(h.rt().graftWhere(clause, wrong.head).has_value());
+  // A test is a goal whose value is never read, so a different result
+  // type with the same formals still grafts.
+  const auto valued = mintFragmentHead(h, OpcodeKind::Return, "v", true, "Int");
+  EXPECT_TRUE(h.rt().graftWhere(clause, valued.head).has_value());
 }
 
 TEST(VagentMutationTest, GraftBodyRepointsSpin) {

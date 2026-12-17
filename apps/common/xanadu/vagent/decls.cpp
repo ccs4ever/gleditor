@@ -423,7 +423,7 @@ struct Lowerer {
     return kVerbs.contains(name);
   }
 
-  static std::optional<std::string_view> metaVerbNameOf(const Expr &expr) {
+  std::optional<std::string_view> metaVerbNameOf(const Expr &expr) const {
     if (expr.kind != ExprKind::Call || expr.children.empty())
       return std::nullopt;
     const auto &callee = *expr.children.front();
@@ -436,15 +436,26 @@ struct Lowerer {
       // (`make_cell`, `program`, `head_of`, …) must not misclassify it.
       // Only an unqualified or non-module-qualified field reaches the
       // meta-verb table.
-      const auto &base           = *callee.children.front();
-      const bool moduleQualified = base.kind == ExprKind::Identifier &&
-                                   base.text.find(':') != std::string::npos;
+      // An `as` alias names its module too: `zz.set_link` is
+      // std:zigzag's set_link, never the meta verb of that name.
+      const auto &base = *callee.children.front();
+      const auto aliasOf = [&]() -> std::string_view {
+        if (base.kind != ExprKind::Identifier) return {};
+        const auto found = moduleAliases_.find(base.text);
+        return found != moduleAliases_.end() ? std::string_view(found->second)
+                                             : std::string_view{};
+      };
+      const auto aliased = aliasOf();
+      const bool moduleQualified =
+          base.kind == ExprKind::Identifier &&
+          (base.text.find(':') != std::string::npos ||
+           (!aliased.empty() && aliased != "std:meta"));
       if (!moduleQualified && isMetaVerb(callee.text)) return callee.text;
     }
     return std::nullopt;
   }
 
-  static bool isMetaCall(const Expr &expr) {
+  bool isMetaCall(const Expr &expr) const {
     return metaVerbNameOf(expr).has_value();
   }
 
@@ -454,18 +465,15 @@ struct Lowerer {
   // neither can back a scalar binding, so the name stays unbound
   // exactly as before rather than gaining a misleading type.
   static std::optional<Type> metaVerbResultType(std::string_view name) {
+    // A verb with no answer fails rather than producing an empty value,
+    // and a verb that only acts succeeds with () or fails.
     const auto cell = [] { return Type{"Cell", {}}; };
-    const auto opt  = [](Type t) { return Type{"Opt", {std::move(t)}}; };
     const auto code = [](Type t) { return Type{"Code", {std::move(t)}}; };
     const auto list = [](Type t) { return Type{"List", {std::move(t)}}; };
     const Type unit{"()", {}};
     if (name == "program" || name == "agent_cell" || name == "sprout_synapse" ||
         name == "head_of" || name == "make_cell" || name == "link_or")
       return cell();
-    if (name == "validate" || name == "join_batch" || name == "set_values" ||
-        name == "set_var" || name == "set_link" || name == "append_link" ||
-        name == "op_bind_in" || name == "op_bind_out")
-      return Type{"Bool", {}};
     if (name == "next_rand" || name == "none_cell") return Type{"Int", {}};
     if (name == "str_to_double") return Type{"Float", {}};
     if (name == "registration") return Type{"Str", {}};
@@ -473,16 +481,16 @@ struct Lowerer {
         name == "plan_named" || name == "dim_named" || name == "var_of" ||
         name == "build_fragment" || name == "link_of" || name == "grab_of" ||
         name == "step_of" || name == "values_of" || name == "mint_op")
-      return opt(cell());
-    if (name == "label_of") return opt(Type{"Str", {}});
-    if (name == "weight_of") return opt(Type{"Float", {}});
+      return cell();
+    if (name == "label_of") return Type{"Str", {}};
+    if (name == "weight_of") return Type{"Float", {}};
     if (name == "value_of") return Type{"<any>", {}};
     if (name == "clauses_of" || name == "links_of") return list(cell());
     if (name == "register" || name == "test_of" || name == "body_of" ||
         name == "code_named" || name == "compile_fragment")
-      return opt(code(cell()));
-    if (name == "register_all") return opt(list(code(cell())));
-    if (name == "as_body") return opt(code(unit));
+      return code(cell());
+    if (name == "register_all") return list(code(cell()));
+    if (name == "as_body") return code(unit);
     return std::nullopt;
   }
 
@@ -1364,7 +1372,7 @@ struct Lowerer {
     OwnerFields fields;
     for (const auto &member : owner.members)
       if (member.kind == DeclKind::Field && member.result)
-        fields.emplace(member.name, *member.result);
+        fields.emplace(member.name, *placeType(member));
     return fields;
   }
   // V6's effect surface: a capacity's `effect` methods keyed
@@ -3784,6 +3792,9 @@ void Lowerer::lowerDecl(const Decl &decl, bool insideAgent) {
         core.writeValue(holder, 0, std::nullopt, CellValue{init.text});
         break;
       case ExprKind::None:
+        // The place starts empty: it holds the absence marker, which a
+        // read tells with IsAbsent and fails on.
+        core.writeValue(holder, 0, std::nullopt, CellValue{zigzag::vortex::Absent{}});
         break;
       case ExprKind::Static:
         // §5.5's staged seed: the operand defers to the member-walk
@@ -3803,9 +3814,9 @@ void Lowerer::lowerDecl(const Decl &decl, bool insideAgent) {
         break;
       }
     }
-    bindings.emplace(name, CompilerBinding{holder,
-                                           decl.result.value_or(Type{"<any>"}),
-                                           /*stateSide=*/true});
+    bindings.emplace(
+        name, CompilerBinding{holder, placeType(decl).value_or(Type{"<any>"}),
+                              /*stateSide=*/true});
     return;
   }
   default:

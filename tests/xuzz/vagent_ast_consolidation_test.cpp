@@ -134,7 +134,6 @@ TEST(VagentAstConsolidationTest, ControlFlowAndActionExpressionsRoundtrip) {
     ifExpr.kind   = ExprKind::If;
     auto cond     = std::make_unique<Expr>();
     cond->kind    = ExprKind::Unit;
-    cond->text    = "()";
     auto thenArm  = std::make_unique<Expr>();
     thenArm->kind = ExprKind::Integer;
     thenArm->text = "1";
@@ -160,7 +159,6 @@ TEST(VagentAstConsolidationTest, ControlFlowAndActionExpressionsRoundtrip) {
     whileExpr.kind = ExprKind::While;
     auto cond      = std::make_unique<Expr>();
     cond->kind     = ExprKind::Unit;
-    cond->text     = "()";
     auto body      = std::make_unique<Expr>();
     body->kind     = ExprKind::Unit;
     whileExpr.children.push_back(std::move(cond));

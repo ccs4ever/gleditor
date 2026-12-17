@@ -179,7 +179,7 @@ TEST(VagentImageSpawnTest, CellArmSealsValidatesAndSpawns) {
 
   auto artifacts = compileArtifacts("module demo\nevent Boot\n"
                                     "agent A {\n"
-                                    "  var child: Opt<Agent> := none\n"
+                                    "  var child: Agent := none\n"
                                     "  on Boot { child := spawn A() }\n"
                                     "}");
   ASSERT_TRUE(artifacts.has_value());

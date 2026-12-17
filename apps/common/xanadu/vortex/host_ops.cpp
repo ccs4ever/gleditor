@@ -198,9 +198,9 @@ std::vector<CellValue> VortexStdLib::call(CellRef fnOp,
       CellRef root =
           args.empty() ? noCell : cellArg(args, 0);
       std::optional<std::size_t> maxOps;
-      // The budget is Opt<Int>: `none` arrives as the noneCell ref, a
-      // mint-order-dependent arena index that must read as unbounded, not
-      // as a small or large op count.
+      // A budget of 0 or less is unbounded. A noneCell ref from older
+      // callers is a mint-order-dependent arena index that must read as
+      // unbounded too, not as a small or large op count.
       if (args.size() > 1 && toInt64(args[1]) > 0 &&
           !isNone(args[1])) {
         maxOps = static_cast<std::size_t>(toInt64(args[1]));

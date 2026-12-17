@@ -404,7 +404,7 @@ InlangCheckResult runInlangChecker(zigzag::ArenaManifold &arena,
                        {CellValue{zigzag::vortex::CellReference{r1Root}},
                         CellValue{zigzag::vortex::CellReference{paramsArg}},
                         CellValue{static_cast<std::int64_t>(hasParams ? 1 : 0)},
-                        CellValue{importStdMeta}},
+                        CellValue{static_cast<std::int64_t>(importStdMeta ? 1 : 0)}},
                        std::nullopt, kCheckCycleBudget);
 
   if (outcome.refusal != MetaRunOutcome::Refusal::None) {

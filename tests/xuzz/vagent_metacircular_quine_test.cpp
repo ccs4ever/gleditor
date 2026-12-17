@@ -689,8 +689,9 @@ std::optional<ExtractedDef> extractDefFromStdlib(std::string_view moduleFile,
   const std::size_t braceOpen = src.find('{', paramsEnd);
   if (braceOpen == std::string::npos) return std::nullopt;
 
-  // Return type lives between "):" and "{".
-  std::string retType = "()";
+  // Return type lives between "):" and "{"; empty when the def leaves it to
+  // inference.
+  std::string retType;
   const std::string_view between =
       std::string_view(src).substr(paramsEnd + 1, braceOpen - paramsEnd - 1);
   if (const auto colon = between.find(':'); colon != std::string_view::npos) {
@@ -869,6 +870,8 @@ struct CompilerSliceItem {
   std::string defName;
   bool verifyAgainstDriverI1{false};
   std::vector<TestVector> vectors;
+  /// The checker's inferred result type, for a def that declares none.
+  std::string inferredType{};
 };
 
 // ---------------------------------------------------------------------------
@@ -1083,7 +1086,7 @@ TEST(VAgentMetacircularQuineTest, TwoGenerationMetacircularFixpointIsomorphic) {
   EXPECT_EQ(std::get<std::int64_t>(*out3.result), 23);
 }
 
-TEST(VAgentMetacircularQuineTest, BooleanLogicQuineFixpointIsomorphic) {
+TEST(VAgentMetacircularQuineTest, GoalLogicQuineFixpointIsomorphic) {
   QuineHarness h;
   auto &arena      = h.arena;
   const auto &dims = h.core.dims();
@@ -1108,7 +1111,7 @@ TEST(VAgentMetacircularQuineTest, BooleanLogicQuineFixpointIsomorphic) {
       runInlangChecker(arena, h.core, h.vm, h.rt(), *r1Ast1, pA, true);
   ASSERT_TRUE(check1.ok) << check1.error;
   auto emit1 =
-      runInlangEmitter(arena, h.core, h.vm, h.rt(), "quine:bool1", *r1Ast1, pA);
+      runInlangEmitter(arena, h.core, h.vm, h.rt(), "quine:goal1", *r1Ast1, pA);
   ASSERT_TRUE(emit1.ok) << emit1.error;
   ASSERT_TRUE(emit1.head.has_value());
   const CellRef head1 = *emit1.head;
@@ -1123,7 +1126,7 @@ TEST(VAgentMetacircularQuineTest, BooleanLogicQuineFixpointIsomorphic) {
       runInlangChecker(arena, h.core, h.vm, h.rt(), *r1Ast2, pA, true);
   ASSERT_TRUE(check2.ok) << check2.error;
   auto emit2 =
-      runInlangEmitter(arena, h.core, h.vm, h.rt(), "quine:bool2", *r1Ast2, pA);
+      runInlangEmitter(arena, h.core, h.vm, h.rt(), "quine:goal2", *r1Ast2, pA);
   ASSERT_TRUE(emit2.ok) << emit2.error;
   ASSERT_TRUE(emit2.head.has_value());
   const CellRef head2 = *emit2.head;
@@ -1139,7 +1142,7 @@ TEST(VAgentMetacircularQuineTest, BooleanLogicQuineFixpointIsomorphic) {
       runInlangChecker(arena, h.core, h.vm, h.rt(), *r1Ast3, pA, true);
   ASSERT_TRUE(check3.ok) << check3.error;
   auto emit3 =
-      runInlangEmitter(arena, h.core, h.vm, h.rt(), "quine:bool3", *r1Ast3, pA);
+      runInlangEmitter(arena, h.core, h.vm, h.rt(), "quine:goal3", *r1Ast3, pA);
   ASSERT_TRUE(emit3.ok) << emit3.error;
   ASSERT_TRUE(emit3.head.has_value());
   const CellRef head3 = *emit3.head;
@@ -1149,8 +1152,8 @@ TEST(VAgentMetacircularQuineTest, BooleanLogicQuineFixpointIsomorphic) {
   const auto snap3 = snapshotFragment(arena, h.core, h.vm, h.rt(), head3);
 
   // Full graph-isomorphism assertion (opKinds, wings, tuples, refs, descriptor)
-  expectFragmentsIsomorphic(snap2, snap3, "BooleanLogicComparisonGoal");
-  EXPECT_EQ(snap2.resultType, "Bool");
+  expectFragmentsIsomorphic(snap2, snap3, "GoalComparisonConjunction");
+  EXPECT_EQ(snap2.resultType, "Int");
 
   // Behavioral verification across all 3 generations: succeeding path yields
   // right operand 100 (Int64); failing paths set produced == false.
@@ -1205,11 +1208,12 @@ TEST(VAgentMetacircularQuineTest, FullStage7ToStage5MetacircularQuineFixpoint) {
           .verifyAgainstDriverI1 = true,
           .vectors =
               {
-                  {{std::string{"-"}}, true, CellValue{true}},
-                  {{std::string{"!"}}, true, CellValue{true}},
-                  {{std::string{"not"}}, true, CellValue{true}},
-                  {{std::string{"+"}}, true, CellValue{false}},
+                  {{std::string{"-"}}, true, CellValue{std::string{"-"}}},
+                  {{std::string{"!"}}, true, CellValue{std::string{"!"}}},
+                  {{std::string{"not"}}, true, CellValue{std::string{"not"}}},
+                  {{std::string{"+"}}, false, std::nullopt},
               },
+          .inferredType = "Str",
       },
       {
           .moduleFile            = "parser",
@@ -1270,11 +1274,12 @@ TEST(VAgentMetacircularQuineTest, FullStage7ToStage5MetacircularQuineFixpoint) {
           .verifyAgainstDriverI1 = true,
           .vectors =
               {
-                  {{std::int64_t{2}}, true, CellValue{true}},
-                  {{std::int64_t{8}}, true, CellValue{true}},
-                  {{std::int64_t{9}}, true, CellValue{true}},
-                  {{std::int64_t{10}}, true, CellValue{false}},
+                  {{std::int64_t{2}}, true, CellValue{std::int64_t{2}}},
+                  {{std::int64_t{8}}, true, CellValue{std::int64_t{8}}},
+                  {{std::int64_t{9}}, true, CellValue{std::int64_t{9}}},
+                  {{std::int64_t{10}}, false, std::nullopt},
               },
+          .inferredType = "Int",
       },
       {
           .moduleFile            = "exprparse",
@@ -1286,9 +1291,9 @@ TEST(VAgentMetacircularQuineTest, FullStage7ToStage5MetacircularQuineFixpoint) {
                   {{std::string{"Assign"}, std::string{":="}},
                    true,
                    CellValue{std::string{"assign"}}},
-                  {{std::string{"DoubleQuestion"}, std::string{"??"}},
+                  {{std::string{"To"}, std::string{"to"}},
                    true,
-                   CellValue{std::string{"coalesce"}}},
+                   CellValue{std::string{"range"}}},
                   {{std::string{"DotDot"}, std::string{".."}},
                    true,
                    CellValue{std::string{"range"}}},
@@ -1335,11 +1340,18 @@ TEST(VAgentMetacircularQuineTest, FullStage7ToStage5MetacircularQuineFixpoint) {
           .verifyAgainstDriverI1 = false,
           .vectors =
               {
-                  {{std::string{"result"}}, true, CellValue{true}},
-                  {{std::string{"produced"}}, true, CellValue{true}},
-                  {{std::string{"arity"}}, true, CellValue{true}},
-                  {{std::string{"tok"}}, true, CellValue{false}},
+                  {{std::string{"result"}},
+                   true,
+                   CellValue{std::string{"result"}}},
+                  {{std::string{"produced"}},
+                   true,
+                   CellValue{std::string{"produced"}}},
+                  {{std::string{"arity"}},
+                   true,
+                   CellValue{std::string{"arity"}}},
+                  {{std::string{"tok"}}, false, std::nullopt},
               },
+          .inferredType = "Str",
       },
       {
           .moduleFile            = "checker",
@@ -1566,7 +1578,9 @@ TEST(VAgentMetacircularQuineTest, FullStage7ToStage5MetacircularQuineFixpoint) {
       EXPECT_TRUE(chk.pure);
       EXPECT_TRUE(chk.closed);
       EXPECT_EQ(chk.arity, def.params.size());
-      EXPECT_EQ(chk.resultType, def.returnType);
+      EXPECT_EQ(chk.resultType, def.returnType.empty()
+                                    ? sliceSpec[i].inferredType
+                                    : def.returnType);
 
       prepared.push_back(PreparedDef{
           .r1Root     = *r1Root,
@@ -1689,14 +1703,10 @@ TEST(VAgentMetacircularQuineTest, FullStage7ToStage5MetacircularQuineFixpoint) {
     }
     EXPECT_EQ(cursorPos, streamLen);
 
-    // expr_emitter.vagent emits native ValueKind::Bool for lit.bool and bool
-    // match patterns, matching C++ compiler.cpp directly — assert strict
-    // variant + value equality across I_1, I_2, and expected vectors.
+    // Strict variant + value equality across I_1, I_2, and the expected
+    // vectors; a classifier that does not match fails in all of them.
     const auto expectEmittedValueMatches = [&](const CellValue &actual,
                                                const CellValue &expected) {
-      if (std::holds_alternative<bool>(expected)) {
-        EXPECT_TRUE(std::holds_alternative<bool>(actual));
-      }
       EXPECT_EQ(actual, expected);
     };
 
@@ -1713,6 +1723,11 @@ TEST(VAgentMetacircularQuineTest, FullStage7ToStage5MetacircularQuineFixpoint) {
         if (sliceSpec[i].verifyAgainstDriverI1) {
           const auto out1 = driver.invoke(sliceSpec[i].modulePath,
                                           sliceSpec[i].defName, vec.args);
+          if (!vec.expectProduced) {
+            EXPECT_EQ(out1.refusal, StageInvoke::Refusal::SoftFail)
+                << out1.detail;
+            continue;
+          }
           EXPECT_EQ(out1.refusal, StageInvoke::Refusal::None) << out1.detail;
           ASSERT_TRUE(out1.result.has_value());
           ASSERT_TRUE(out2.result.has_value());
@@ -1755,10 +1770,6 @@ TEST(VAgentMetacircularQuineTest, FullStage7ToStage5MetacircularQuineFixpoint) {
         ASSERT_TRUE(out2.result.has_value()) << item.defName;
         ASSERT_TRUE(out3.result.has_value()) << item.defName;
         EXPECT_EQ(*out2.result, *out3.result) << item.defName;
-        if (std::holds_alternative<bool>(*vec.expectedResult)) {
-          EXPECT_TRUE(std::holds_alternative<bool>(*out3.result))
-              << item.defName;
-        }
         EXPECT_EQ(*out3.result, *vec.expectedResult) << item.defName;
       }
     }
@@ -2010,7 +2021,7 @@ struct DiscoveredR1Def {
 };
 
 bool isScalarLeafType(std::string_view t) {
-  return t == "Str" || t == "Int" || t == "Float" || t == "Bool";
+  return t == "Str" || t == "Int" || t == "Float";
 }
 
 bool isStandaloneLeafExprR1(const ArenaManifold &arena, const VortexCore &core,
@@ -2105,10 +2116,12 @@ std::vector<DiscoveredR1Def> discoverStandaloneLeafDefsFromProgramR1(
       if (!nameCell) continue;
       const std::string fnName = arena.textOf(*nameCell);
 
+      // A def that declares no result type leaves it to inference; the
+      // checker pass keeps it only when it infers a scalar leaf type.
       const auto retCell = arena.linked(*mem, dims.values, Posward);
       const std::string retType =
-          retCell ? arena.textOf(*retCell) : std::string{"()"};
-      if (!isScalarLeafType(retType)) continue;
+          retCell ? arena.textOf(*retCell) : std::string{};
+      if (!retType.empty() && !isScalarLeafType(retType)) continue;
 
       std::vector<std::pair<std::string, std::string>> params;
       CellRef bodyRoot     = noCell;
@@ -2176,7 +2189,7 @@ TEST(VAgentMetacircularQuineTest, FullModuleSelfHostingQuineViaProgramCells) {
   const CellRef agentCell = arena.makeCell("quine_full_module_agent");
   auto binds = mintMetaBindSet(arena, core, core.home(), agentCell);
   ASSERT_TRUE(binds.has_value()) << binds.error();
-  // Large real compiler match tables (e.g. 91-arm ast:kind_tag_id and 69-arm
+  // Large real compiler match tables (e.g. 86-arm ast:kind_tag_id and 69-arm
   // lexer:is_keyword) exceed the 512-op default registration cap, so raise it
   // explicitly for full-module self-compilation.
   binds->limits.maxRegisterOps = 4096;
@@ -2216,68 +2229,68 @@ TEST(VAgentMetacircularQuineTest, FullModuleSelfHostingQuineViaProgramCells) {
 
   // Real execution vectors for every standalone leaf def across ast.vagent,
   // lexer.vagent, parser.vagent, and expand.vagent — verified with strict
-  // native ValueKind equality (including ValueKind::Bool) across I_1, I_2, and
-  // I_3.
+  // ValueKind equality across I_1, I_2, and I_3. A classifier that matches
+  // yields the alternative it matched; one that does not match fails.
   const std::unordered_map<std::string, std::vector<TestVector>> vectorsByDef =
       {
           {"std:compiler:ast:is_literal",
            {
-               {{std::string{"lit.int"}}, true, CellValue{true}},
-               {{std::string{"lit.duration"}}, true, CellValue{true}},
-               {{std::string{"ident"}}, true, CellValue{false}},
+               {{std::string{"lit.int"}}, true, CellValue{std::string{"lit.int"}}},
+               {{std::string{"lit.duration"}}, true, CellValue{std::string{"lit.duration"}}},
+               {{std::string{"ident"}}, false, std::nullopt},
            }},
           {"std:compiler:ast:is_expr",
            {
-               {{std::string{"lit.int"}}, true, CellValue{true}},
-               {{std::string{"match"}}, true, CellValue{true}},
-               {{std::string{"unwrap.hard"}}, true, CellValue{true}},
-               {{std::string{"decl.agent"}}, true, CellValue{false}},
+               {{std::string{"lit.int"}}, true, CellValue{std::string{"lit.int"}}},
+               {{std::string{"match"}}, true, CellValue{std::string{"match"}}},
+               {{std::string{"index"}}, true, CellValue{std::string{"index"}}},
+               {{std::string{"decl.agent"}}, false, std::nullopt},
            }},
           {"std:compiler:ast:is_stmt",
            {
-               {{std::string{"let"}}, true, CellValue{true}},
-               {{std::string{"terminate"}}, true, CellValue{true}},
-               {{std::string{"if"}}, true, CellValue{false}},
+               {{std::string{"let"}}, true, CellValue{std::string{"let"}}},
+               {{std::string{"terminate"}}, true, CellValue{std::string{"terminate"}}},
+               {{std::string{"if"}}, false, std::nullopt},
            }},
           {"std:compiler:ast:is_decl",
            {
-               {{std::string{"decl.agent"}}, true, CellValue{true}},
-               {{std::string{"decl.lifecycle"}}, true, CellValue{true}},
-               {{std::string{"program"}}, true, CellValue{false}},
+               {{std::string{"decl.agent"}}, true, CellValue{std::string{"decl.agent"}}},
+               {{std::string{"decl.lifecycle"}}, true, CellValue{std::string{"decl.lifecycle"}}},
+               {{std::string{"program"}}, false, std::nullopt},
            }},
           {"std:compiler:ast:is_control_flow",
            {
-               {{std::string{"if"}}, true, CellValue{true}},
-               {{std::string{"match"}}, true, CellValue{true}},
-               {{std::string{"let"}}, true, CellValue{false}},
+               {{std::string{"if"}}, true, CellValue{std::string{"if"}}},
+               {{std::string{"match"}}, true, CellValue{std::string{"match"}}},
+               {{std::string{"let"}}, false, std::nullopt},
            }},
           {"std:compiler:ast:is_meta_expr",
            {
-               {{std::string{"static"}}, true, CellValue{true}},
-               {{std::string{"code"}}, true, CellValue{true}},
-               {{std::string{"call"}}, true, CellValue{false}},
+               {{std::string{"static"}}, true, CellValue{std::string{"static"}}},
+               {{std::string{"code"}}, true, CellValue{std::string{"code"}}},
+               {{std::string{"call"}}, false, std::nullopt},
            }},
           {"std:compiler:ast:is_container_node",
            {
-               {{std::string{"program"}}, true, CellValue{true}},
-               {{std::string{"map"}}, true, CellValue{true}},
-               {{std::string{"ident"}}, true, CellValue{false}},
+               {{std::string{"program"}}, true, CellValue{std::string{"program"}}},
+               {{std::string{"map"}}, true, CellValue{std::string{"map"}}},
+               {{std::string{"ident"}}, false, std::nullopt},
            }},
           {"std:compiler:ast:kind_tag_id",
            {
                {{std::string{"lit.int"}}, true, CellValue{std::int64_t{0}}},
-               {{std::string{"await.term"}}, true, CellValue{std::int64_t{45}}},
-               {{std::string{"goalclause"}}, true, CellValue{std::int64_t{90}}},
+               {{std::string{"await.term"}}, true, CellValue{std::int64_t{42}}},
+               {{std::string{"goalclause"}}, true, CellValue{std::int64_t{85}}},
                {{std::string{"unknown.tag"}},
                 true,
                 CellValue{std::int64_t{-1}}},
            }},
           {"std:compiler:lexer:is_duration_suffix",
            {
-               {{std::string{"ms"}}, true, CellValue{true}},
-               {{std::string{"s"}}, true, CellValue{true}},
-               {{std::string{"min"}}, true, CellValue{true}},
-               {{std::string{"hr"}}, true, CellValue{false}},
+               {{std::string{"ms"}}, true, CellValue{std::string{"ms"}}},
+               {{std::string{"s"}}, true, CellValue{std::string{"s"}}},
+               {{std::string{"min"}}, true, CellValue{std::string{"min"}}},
+               {{std::string{"hr"}}, false, std::nullopt},
            }},
           {"std:compiler:lexer:number_kind",
            {
@@ -2294,10 +2307,10 @@ TEST(VAgentMetacircularQuineTest, FullModuleSelfHostingQuineViaProgramCells) {
            }},
           {"std:compiler:lexer:is_keyword",
            {
-               {{std::string{"agent"}}, true, CellValue{true}},
-               {{std::string{"match"}}, true, CellValue{true}},
-               {{std::string{"false"}}, true, CellValue{true}},
-               {{std::string{"foo_bar"}}, true, CellValue{false}},
+               {{std::string{"agent"}}, true, CellValue{std::string{"agent"}}},
+               {{std::string{"match"}}, true, CellValue{std::string{"match"}}},
+               {{std::string{"false"}}, true, CellValue{std::string{"false"}}},
+               {{std::string{"foo_bar"}}, false, std::nullopt},
            }},
           {"std:compiler:parser:scan_identifier",
            {
@@ -2308,15 +2321,15 @@ TEST(VAgentMetacircularQuineTest, FullModuleSelfHostingQuineViaProgramCells) {
            }},
           {"std:compiler:parser:is_decl_keyword",
            {
-               {{std::string{"agent"}}, true, CellValue{true}},
-               {{std::string{"var"}}, true, CellValue{true}},
-               {{std::string{"let"}}, true, CellValue{false}},
+               {{std::string{"agent"}}, true, CellValue{std::string{"agent"}}},
+               {{std::string{"var"}}, true, CellValue{std::string{"var"}}},
+               {{std::string{"let"}}, false, std::nullopt},
            }},
           {"std:compiler:parser:is_stmt_keyword",
            {
-               {{std::string{"emit"}}, true, CellValue{true}},
-               {{std::string{"return"}}, true, CellValue{true}},
-               {{std::string{"agent"}}, true, CellValue{false}},
+               {{std::string{"emit"}}, true, CellValue{std::string{"emit"}}},
+               {{std::string{"return"}}, true, CellValue{std::string{"return"}}},
+               {{std::string{"agent"}}, false, std::nullopt},
            }},
           {"std:compiler:parser:operator_precedence",
            {
@@ -2328,10 +2341,10 @@ TEST(VAgentMetacircularQuineTest, FullModuleSelfHostingQuineViaProgramCells) {
            }},
           {"std:compiler:parser:is_unary_operator",
            {
-               {{std::string{"-"}}, true, CellValue{true}},
-               {{std::string{"!"}}, true, CellValue{true}},
-               {{std::string{"not"}}, true, CellValue{true}},
-               {{std::string{"+"}}, true, CellValue{false}},
+               {{std::string{"-"}}, true, CellValue{std::string{"-"}}},
+               {{std::string{"!"}}, true, CellValue{std::string{"!"}}},
+               {{std::string{"not"}}, true, CellValue{std::string{"not"}}},
+               {{std::string{"+"}}, false, std::nullopt},
            }},
           {"std:compiler:parser:classify_statement_kind",
            {
@@ -2354,9 +2367,9 @@ TEST(VAgentMetacircularQuineTest, FullModuleSelfHostingQuineViaProgramCells) {
            }},
           {"std:compiler:parser:names_no_decl",
            {
-               {{std::string{"Colon"}}, true, CellValue{true}},
-               {{std::string{"Newline"}}, true, CellValue{true}},
-               {{std::string{"Identifier"}}, true, CellValue{false}},
+               {{std::string{"Colon"}}, true, CellValue{std::string{"Colon"}}},
+               {{std::string{"Newline"}}, true, CellValue{std::string{"Newline"}}},
+               {{std::string{"Identifier"}}, false, std::nullopt},
            }},
           {"std:compiler:parser:line_next",
            {
@@ -2369,18 +2382,18 @@ TEST(VAgentMetacircularQuineTest, FullModuleSelfHostingQuineViaProgramCells) {
            }},
           {"std:compiler:expand:is_static_node",
            {
-               {{std::string{"static"}}, true, CellValue{true}},
-               {{std::string{"splice"}}, true, CellValue{false}},
+               {{std::string{"static"}}, true, CellValue{std::string{"static"}}},
+               {{std::string{"splice"}}, false, std::nullopt},
            }},
           {"std:compiler:expand:is_splice_node",
            {
-               {{std::string{"splice"}}, true, CellValue{true}},
-               {{std::string{"static"}}, true, CellValue{false}},
+               {{std::string{"splice"}}, true, CellValue{std::string{"splice"}}},
+               {{std::string{"static"}}, false, std::nullopt},
            }},
           {"std:compiler:expand:is_cells_node",
            {
-               {{std::string{"cells"}}, true, CellValue{true}},
-               {{std::string{"record"}}, true, CellValue{false}},
+               {{std::string{"cells"}}, true, CellValue{std::string{"cells"}}},
+               {{std::string{"record"}}, false, std::nullopt},
            }},
           {"std:compiler:expand:parse_path_head",
            {
@@ -2397,8 +2410,8 @@ TEST(VAgentMetacircularQuineTest, FullModuleSelfHostingQuineViaProgramCells) {
            }},
           {"std:compiler:expand:can_peel_splice",
            {
-               {{std::string{"call"}}, true, CellValue{true}},
-               {{std::string{"ident"}}, true, CellValue{false}},
+               {{std::string{"call"}}, true, CellValue{std::string{"call"}}},
+               {{std::string{"ident"}}, false, std::nullopt},
            }},
           {"std:compiler:expand:line_next",
            {
@@ -2411,22 +2424,20 @@ TEST(VAgentMetacircularQuineTest, FullModuleSelfHostingQuineViaProgramCells) {
            }},
           {"std:compiler:expand:is_cells_ident",
            {
-               {{std::string{"tok\tIdentifier\tcells"}}, true, CellValue{true}},
-               {{std::string{"tok\tIdentifier\tother"}},
+               {{std::string{"tok\tIdentifier\tcells"}},
                 true,
-                CellValue{false}},
-               {{std::string{"tok\tKeyword\tcells"}}, true, CellValue{false}},
-               {{std::string{"decl\tdef\tcells"}}, true, CellValue{false}},
+                CellValue{std::string{"cells"}}},
+               {{std::string{"tok\tIdentifier\tother"}}, false, std::nullopt},
+               {{std::string{"tok\tKeyword\tcells"}}, false, std::nullopt},
+               {{std::string{"decl\tdef\tcells"}}, false, std::nullopt},
            }},
           {"std:compiler:expand:is_string_tok",
            {
                {{std::string{"tok\tString\t\"d.values\""}},
                 true,
-                CellValue{true}},
-               {{std::string{"tok\tIdentifier\tcells"}},
-                true,
-                CellValue{false}},
-               {{std::string{"decl\tString\tfoo"}}, true, CellValue{false}},
+                CellValue{std::string{"String"}}},
+               {{std::string{"tok\tIdentifier\tcells"}}, false, std::nullopt},
+               {{std::string{"decl\tString\tfoo"}}, false, std::nullopt},
            }},
           {"std:compiler:expand:strip_quotes",
            {
@@ -2499,7 +2510,6 @@ TEST(VAgentMetacircularQuineTest, FullModuleSelfHostingQuineViaProgramCells) {
 
       for (auto &def : discovered) {
         SCOPED_TRACE(std::format("{}:{}", genTag, def.qualifiedKey()));
-        gen.totalAstNodes += countR1Nodes(arena, core, def.bodyRoot);
 
         const CellRef pChain = buildParamChain(arena, core, def.params);
         const std::optional<CellRef> pOpt =
@@ -2507,6 +2517,12 @@ TEST(VAgentMetacircularQuineTest, FullModuleSelfHostingQuineViaProgramCells) {
 
         const auto chk =
             runInlangChecker(arena, core, vm, meta, def.bodyRoot, pOpt, true);
+        if (def.returnType.empty()) {
+          // Inferred result: only scalar leaf defs take part.
+          if (!chk.ok || !isScalarLeafType(chk.resultType)) continue;
+          def.returnType = chk.resultType;
+        }
+        gen.totalAstNodes += countR1Nodes(arena, core, def.bodyRoot);
         EXPECT_TRUE(chk.ok) << def.qualifiedKey() << ": " << chk.error;
         EXPECT_TRUE(chk.pure) << def.qualifiedKey();
         EXPECT_TRUE(chk.closed) << def.qualifiedKey();
@@ -2656,10 +2672,10 @@ TEST(VAgentMetacircularQuineTest, FullModuleSelfHostingQuineViaProgramCells) {
 
   // -------------------------------------------------------------------------
   // Terminal Fixpoint Assertion: I_2 ≅ I_3 Isomorphism + I_1 == I_2 == I_3
-  // Strict Execution Parity (including native ValueKind::Bool)
+  // Strict Execution Parity, failures included
   // -------------------------------------------------------------------------
   std::size_t totalVectorsChecked = 0;
-  std::size_t nativeBoolChecks    = 0;
+  std::size_t failingChecks       = 0;
   for (std::size_t i = 0; i < gen2.defs.size(); ++i) {
     const auto &def = gen2.defs[i];
     const auto key  = def.qualifiedKey();
@@ -2678,13 +2694,19 @@ TEST(VAgentMetacircularQuineTest, FullModuleSelfHostingQuineViaProgramCells) {
 
     for (const auto &vec : vecIt->second) {
       const auto out1 = driver.invoke(def.modulePath, def.name, vec.args);
-      EXPECT_EQ(out1.refusal, StageInvoke::Refusal::None) << out1.detail;
-      ASSERT_TRUE(out1.result.has_value());
-
       const auto out2 = meta.runFragment(gen2.heads[i], vec.args);
       const auto out3 = meta.runFragment(gen3.heads[i], vec.args);
       EXPECT_EQ(out2.produced, vec.expectProduced);
       EXPECT_EQ(out3.produced, vec.expectProduced);
+      ++totalVectorsChecked;
+      if (!vec.expectProduced) {
+        // A classifier that does not match fails in every image.
+        EXPECT_EQ(out1.refusal, StageInvoke::Refusal::SoftFail) << out1.detail;
+        ++failingChecks;
+        continue;
+      }
+      EXPECT_EQ(out1.refusal, StageInvoke::Refusal::None) << out1.detail;
+      ASSERT_TRUE(out1.result.has_value());
       ASSERT_TRUE(out2.result.has_value());
       ASSERT_TRUE(out3.result.has_value());
 
@@ -2693,19 +2715,12 @@ TEST(VAgentMetacircularQuineTest, FullModuleSelfHostingQuineViaProgramCells) {
       EXPECT_EQ(*out3.result, *out1.result);
       EXPECT_EQ(*out2.result, *out3.result);
       if (vec.expectedResult) {
-        if (std::holds_alternative<bool>(*vec.expectedResult)) {
-          EXPECT_TRUE(std::holds_alternative<bool>(*out1.result));
-          EXPECT_TRUE(std::holds_alternative<bool>(*out2.result));
-          EXPECT_TRUE(std::holds_alternative<bool>(*out3.result));
-          ++nativeBoolChecks;
-        }
         EXPECT_EQ(*out3.result, *vec.expectedResult);
       }
-      ++totalVectorsChecked;
     }
   }
   EXPECT_EQ(totalVectorsChecked, 93u);
-  EXPECT_EQ(nativeBoolChecks, 58u);
+  EXPECT_EQ(failingChecks, 0u);
 }
 
 } // namespace

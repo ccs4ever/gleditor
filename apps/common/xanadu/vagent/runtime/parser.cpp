@@ -4,6 +4,7 @@
  */
 #include "common/xanadu/vagent/runtime/parser.hpp"
 
+#include <format>
 #include <utility>
 
 namespace xanadu::vagent::runtime {
@@ -457,6 +458,27 @@ TopDecl Parser::parseTopDecl() {
   }
 }
 
+namespace {
+
+/// A `var` or annotated `let` initialised to `none` is a place that may be
+/// empty. The front end keeps it as the internal `Opt` type, which reads
+/// with the value or fails; source code cannot spell `Opt` (§8.7).
+bool startsEmpty(const Expr &init) {
+  const auto *lit = std::get_if<ELiteral>(&init.node);
+  return lit != nullptr && lit->kind == ELiteral::Kind::None;
+}
+
+TypeExpr mayBeEmpty(TypeExpr t) {
+  TypeExpr wrapped;
+  wrapped.kind = TypeExpr::Kind::Named;
+  wrapped.name = "Opt";
+  wrapped.loc  = t.loc;
+  wrapped.args.push_back(std::move(t));
+  return wrapped;
+}
+
+} // namespace
+
 TypeExpr Parser::parseType() {
   const Depth guard(*this);
   TypeExpr t;
@@ -477,6 +499,13 @@ TypeExpr Parser::parseType() {
              "expected a type, found " + describe(cur()));
   }
   t.name = std::string(advance().text);
+  if (t.name == "Bool" || t.name == "Opt") {
+    fail(ParseErrorCode::ExpectedType,
+         t.name == "Bool"
+             ? "`Bool` is gone: a condition is a goal that succeeds or fails"
+             : "`Opt` is gone: declare a place that may be empty with `:= none`",
+         t.loc);
+  }
   if (accept(TokenKind::Less)) {
     t.args.push_back(parseType());
     while (accept(TokenKind::Comma)) {
@@ -495,6 +524,13 @@ std::vector<Field> Parser::parseFieldList() {
     f.name = expectWord("a field name");
     expect(TokenKind::Colon, "':' after the field name");
     f.type = parseType();
+    // `name: T := none` is a field that may be left out or empty; reading it
+    // when empty fails. No other default is allowed here.
+    if (accept(TokenKind::Assign)) {
+      expect(TokenKind::None,
+             "`none` after ':=': a record or event field may only start empty");
+      f.type = mayBeEmpty(std::move(f.type));
+    }
     fields.push_back(std::move(f));
     if (!accept(TokenKind::Comma)) {
       break;
@@ -574,6 +610,17 @@ PredicateDecl Parser::parsePredicate() {
       PolicyArg arg;
       arg.loc = cur().loc;
       arg.key = expectName("a policy key");
+      // A key alone, such as `allow_untested`, switches that option on;
+      // leaving it out leaves it off. There is no `true` or `false` to write.
+      if (at(TokenKind::Comma) || at(TokenKind::CloseParen)) {
+        arg.value.kind      = ELiteral::Kind::Bool;
+        arg.value.boolValue = true;
+        clause.args.push_back(std::move(arg));
+        if (!accept(TokenKind::Comma)) {
+          break;
+        }
+        continue;
+      }
       expect(TokenKind::Colon, "':' after the policy key");
       // A leading minus is part of the constant, so a negative value reaches
       // the checker's domain rule rather than failing to parse.
@@ -784,6 +831,9 @@ Member Parser::parseMember(Container c) {
     expect(TokenKind::Assign,
            "':=' and an initial value (a field requires one)");
     v.init = parseExpr();
+    if (startsEmpty(*v.init)) {
+      v.type = mayBeEmpty(std::move(v.type));
+    }
     return v;
   }
   case TokenKind::On:
@@ -1055,6 +1105,9 @@ Stmt Parser::parseStmt() {
     expect(TokenKind::Assign, "':=' in a let");
   }
   s.value = parseExpr();
+  if (s.isLet && s.type && startsEmpty(*s.value)) {
+    s.type = mayBeEmpty(std::move(*s.type));
+  }
   return s;
 }
 
@@ -1263,12 +1316,12 @@ ExprPtr Parser::parsePrimary() {
     return mk(std::move(l), loc);
   }
   case TokenKind::True:
-  case TokenKind::False: {
-    ELiteral l  = literal(ELiteral::Kind::Bool);
-    l.boolValue = t.kind == TokenKind::True;
-    advance();
-    return mk(std::move(l), loc);
-  }
+  case TokenKind::False:
+    fail(ParseErrorCode::ExpectedExpression,
+         t.kind == TokenKind::True
+             ? "`true` is gone: a condition is a goal that succeeds or fails"
+             : "`false` is gone: a condition is a goal that succeeds or fails",
+         loc);
   case TokenKind::None:
     advance();
     return mk(literal(ELiteral::Kind::None), loc);

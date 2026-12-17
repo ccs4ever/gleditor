@@ -42,7 +42,7 @@ predicate at(key who: Str, x: Float)
     prior_alpha: 1, prior_beta: 1, clock: "wall", max_age: 10s,
     cluster_tolerance: 0.5, frame: "enu", units: "m",
     min_variance: 0.0001, max_variance: 100.0)
-predicate door(key id: Str, open: Bool)
+predicate door(key id: Str, state: Str)
   arbitrated by ranked(model: "beta_reputation", min_confidence: 0.5,
     prior_alpha: 2, prior_beta: 2, clock: "wall", max_age: 10s)
 predicate odo(key id: Str, n: Int)
@@ -497,13 +497,13 @@ TEST_F(VagentEpistemicAdapter, TheTupleIsTypedByTheDeclaration) {
   ASSERT_FALSE(mistyped);
   EXPECT_EQ(mistyped.error(), EpistemicRefusal::InvalidValue);
   EXPECT_EQ(code(outcome(a, "e1")), "InvalidValue");
-  // A Bool is 0 or 1.
+  // Text is the declared kind: an integer in its place is refused.
   ObservationPayload door = at("e2", policyOf(a, "door"));
   door.predicate          = "door";
   door.frame.clear();
   door.units.clear();
   door.variance.reset();
-  door.tuple = {std::string("front"), std::int64_t{1}};
+  door.tuple = {std::string("front"), std::string("open")};
   ASSERT_TRUE(ingest(a, seal(header(audienceOf(a), 2), door)));
   EXPECT_EQ(code(outcome(a, "e2")), "Committed");
   door.eventId   = "e3";

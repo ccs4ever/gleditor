@@ -7,8 +7,8 @@ import std:goal (tab, upto)
 
 // The staged-pipeline contract, re-declared module-locally — see
 // lexer.vagent for why the percept name is the cross-module channel.
-event StageRequest { stage: Str, module: Str, agent: Str, input: Opt<Cell> }
-event StageCompleted { stage: Str, product: Opt<Cell> }
+event StageRequest { stage: Str, module: Str, agent: Str, input: Cell }
+event StageCompleted { stage: Str, product: Cell }
 
 agent ScopeResolver {
   var error_msg: Str := ""
@@ -161,33 +161,34 @@ agent ScopeResolver {
 
   // `let x := e` — the initializer resolves first, then the name binds
   // (resolve.cpp:551-568). kind tags follow the binding's syntactic form.
-  def bind_let(name: Str): Bool {
+  def bind_let(name: Str) {
     bind_symbol(name, "let")
   }
 
   // A term's LogicVariable in binding position introduces the query
   // variable (resolve.cpp:term, bind=true). "_" is the anonymous wildcard
-  // and binds nothing.
-  def bind_term_var(name: Str): Bool {
-    if name == "_" then true else bind_symbol(name, "term_var")
+  // and binds nothing. Each bind_* succeeds, or fails when the eight
+  // slots are full.
+  def bind_term_var(name: Str) {
+    if name != "_" then bind_symbol(name, "term_var")
   }
 
   // `await E as x` / `await T` — the await binding stays bound in the same
   // scope after resumption (resolve.cpp:706-719). AwaitTerm binds through
   // term vars; AwaitEvent mints the named binding directly.
-  def bind_await(name: Str): Bool {
-    if name == "" then true else bind_symbol(name, "await")
+  def bind_await(name: Str) {
+    if name != "" then bind_symbol(name, "await")
   }
 
   // `for x in coll` and `for (k, v) in coll` — the loop variable plus each
   // destructured name bind in the loop's child scope only
   // (resolve.cpp:607-620). Call once per name while the for-scope is
   // current; "_" slots bind nothing.
-  def bind_for(name: Str): Bool {
-    if name == "_" then true else bind_symbol(name, "for")
+  def bind_for(name: Str) {
+    if name != "_" then bind_symbol(name, "for")
   }
 
-  def bind_symbol(name: Str, kind: Str): Bool {
+  def bind_symbol(name: Str, kind: Str) {
     local_bindings_count := local_bindings_count + 1
     // Mint order is the ScopeStamp ordinal: each binding in the current
     // scope takes the next ordinal, exactly like Resolver::mint.
@@ -195,29 +196,21 @@ agent ScopeResolver {
     scope_ordinal := scope_ordinal + 1
     if s1_scope == -1 then {
       s1_name := name; s1_kind := kind; s1_scope := cur_scope_id; s1_ord := ord
-      true
     } else if s2_scope == -1 then {
       s2_name := name; s2_kind := kind; s2_scope := cur_scope_id; s2_ord := ord
-      true
     } else if s3_scope == -1 then {
       s3_name := name; s3_kind := kind; s3_scope := cur_scope_id; s3_ord := ord
-      true
     } else if s4_scope == -1 then {
       s4_name := name; s4_kind := kind; s4_scope := cur_scope_id; s4_ord := ord
-      true
     } else if s5_scope == -1 then {
       s5_name := name; s5_kind := kind; s5_scope := cur_scope_id; s5_ord := ord
-      true
     } else if s6_scope == -1 then {
       s6_name := name; s6_kind := kind; s6_scope := cur_scope_id; s6_ord := ord
-      true
     } else if s7_scope == -1 then {
       s7_name := name; s7_kind := kind; s7_scope := cur_scope_id; s7_ord := ord
-      true
     } else if s8_scope == -1 then {
       s8_name := name; s8_kind := kind; s8_scope := cur_scope_id; s8_ord := ord
-      true
-    } else false
+    } else fail
   }
 
   // -------------------------------------------------------------------------
@@ -270,23 +263,11 @@ agent ScopeResolver {
     else -1
   }
 
-  def is_local_variable(name: Str): Bool {
-    let k := lookup_kind(name)
-    match k with {
-      "let" => true
-      "term_var" => true
-      "await" => true
-      "for" => true
-      "param" => true
-      _ => false
-    }
+  def is_local_variable(name: Str) {
+    lookup_kind(name) == ("let" | "term_var" | "await" | "for" | "param")
   }
 
-  def is_agent_field(name: Str): Bool {
-    let k := lookup_kind(name)
-    if k == "field" then true
-    else false
-  }
+  def is_agent_field(name: Str) { lookup_kind(name) == "field" }
 
   // Resolves a name and records the ScopeStamp it would annotate: an env
   // hit yields the binding's (scope, ordinal); a miss keeps (-1, -1) so
@@ -404,7 +385,7 @@ agent ScopeResolver {
 
   on StageRequest as a where a.agent == "ScopeResolver" {
     let st := a.stage
-    let src := a.input ?? agent_cell()
+    let src := a.input
     let product := run_stage(src)
     resolve_product_text := zz.text_of(product)
     emit StageCompleted{stage: st, product: product}

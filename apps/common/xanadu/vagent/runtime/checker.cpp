@@ -84,8 +84,6 @@ std::string_view checkErrorName(CheckErrorCode code) noexcept {
     return "NotAPlace";
   case C::IfWithoutElse:
     return "IfWithoutElse";
-  case C::BoolCondition:
-    return "BoolCondition";
   case C::ImpureCondition:
     return "ImpureCondition";
   case C::ImpureAnswer:
@@ -1303,24 +1301,7 @@ private:
   /// an `if` or `while` (§8.2).
   Type checkCondition(const Expr &e) {
     const Restore purity(purity_, Purity::Strict);
-    const Type t = infer(e, operandPos);
-    checkTruth(e, t);
-    return t;
-  }
-
-  void checkTruth(const Expr &e, const Type &t) {
-    // `&` and `|` already checked each operand; their own type is the last
-    // operand's, which is not a new place a Bool can be mistaken for a test.
-    if (const auto *b = std::get_if<EBinary>(&e.node);
-        b != nullptr &&
-        (b->op == EBinary::Op::And || b->op == EBinary::Op::Alt)) {
-      return;
-    }
-    if (t.kind == K::Bool && !isComparison(e)) {
-      err(CheckErrorCode::BoolCondition, e.loc,
-          "a `Bool` value is a success even when false: compare with "
-          "`== true`");
-    }
+    return infer(e, operandPos);
   }
 
   void checkGoalClauses(const GoalDecl &g,
@@ -1835,8 +1816,7 @@ private:
   Type node(const EUnary &n, const Expr &e, Pos) {
     if (n.op == EUnary::Op::Not) {
       const Restore neg(inNegatedBelief_, true);
-      const Type t = infer(*n.operand, operandPos);
-      checkTruth(*n.operand, t);
+      (void)infer(*n.operand, operandPos);
       return basic(K::Unit);
     }
     const Type t = infer(*n.operand, operandPos);
@@ -1935,8 +1915,6 @@ private:
     case Op::Alt: {
       const Type l = infer(*n.left, operandPos);
       const Type r = infer(*n.right, operandPos);
-      checkTruth(*n.left, l);
-      checkTruth(*n.right, r);
       if (n.op == Op::And) {
         return r;
       }

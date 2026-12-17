@@ -8,8 +8,8 @@ import std:goal (tab, upto)
 
 // The staged-pipeline contract, re-declared module-locally — see
 // lexer.vagent for why the percept name is the cross-module channel.
-event StageRequest { stage: Str, module: Str, agent: Str, input: Opt<Cell> }
-event StageCompleted { stage: Str, product: Opt<Cell> }
+event StageRequest { stage: Str, module: Str, agent: Str, input: Cell }
+event StageCompleted { stage: Str, product: Cell }
 
 agent FragmentAssembler {
   var error_msg: Str := ""
@@ -19,31 +19,26 @@ agent FragmentAssembler {
   var result_slot_id: Int := 0
   var produced_slot_id: Int := 0
   var result_type_name: Str := "Int"
-  var is_pure: Bool := true
-  var is_closed: Bool := true
+  // Descriptor flags: () when the descriptor is impure or not closed,
+  // empty while it is pure and closed.
+  var impure: () := none
+  var unclosed: () := none
   var parameter_count: Int := 0
   var internal_refs_count: Int := 0
   var recipe_tuples_count: Int := 0
   var assemble_product_text: Str := ""
 
-  def is_pure_descriptor(pure_flag: Int): Bool {
-    if pure_flag != 0 then true else false
-  }
-
-  def is_closed_descriptor(closed_flag: Int): Bool {
-    if closed_flag != 0 then true else false
-  }
-
-  def configure_descriptor(label: Str, entry: Int, res_slot: Int, prod_slot: Int, res_type: Str, pure_val: Int, closed_val: Int, arity_val: Int): Bool {
+  def configure_descriptor(label: Str, entry: Int, res_slot: Int, prod_slot: Int, res_type: Str, pure_val: Int, closed_val: Int, arity_val: Int) {
     current_fragment_label := label
     entry_opcode_id := entry
     result_slot_id := res_slot
     produced_slot_id := prod_slot
     result_type_name := res_type
-    is_pure := is_pure_descriptor(pure_val)
-    is_closed := is_closed_descriptor(closed_val)
+    impure := none
+    if pure_val == 0 then impure := ()
+    unclosed := none
+    if closed_val == 0 then unclosed := ()
     parameter_count := arity_val
-    true
   }
 
   def add_internal_ref(ref_id: Int): Int {
@@ -56,36 +51,41 @@ agent FragmentAssembler {
     recipe_tuples_count
   }
 
-  def validate_descriptor_invariants(): Bool {
+  // Succeeds when the descriptor holds together; otherwise records why
+  // in error_msg and fails.
+  def validate_descriptor_invariants() {
     if current_fragment_label == "" then {
       error_msg := "fragment label cannot be empty"
-      false
+      fail
     } else if entry_opcode_id < 0 then {
       error_msg := "invalid entry opcode id"
-      false
+      fail
     } else if result_slot_id < 0 then {
       error_msg := "invalid result slot id"
-      false
-    } else true
+      fail
+    }
   }
 
-  def build_and_register(spec: Cell): Opt<Cell> {
-    let head := build_fragment(spec)
-    if head != none then {
-      let h := head!
-      let val := validate(h)
-      if val == true then {
-        register(h)
-        registered_count := registered_count + 1
-        head
-      } else {
-        error_msg := "validation failed"
-        none
-      }
-    } else {
-      error_msg := "build_fragment failed"
-      none
-    }
+  // Records why a step failed, and fails.
+  def refuse(msg: Str): Cell {
+    error_msg := msg
+    fail
+  }
+
+  // Builds, validates and registers the fragment, answering its head;
+  // fails, with error_msg set, when a step fails. Each host verb is a
+  // plain spine step, which fails the def when it has no answer, so the
+  // message naming that step is set just before it and put back after.
+  def build_and_register(spec: Cell): Cell {
+    let prev_msg := error_msg
+    error_msg := "build_fragment failed"
+    let h := build_fragment(spec)
+    error_msg := "validation failed"
+    validate(h)
+    error_msg := prev_msg
+    register(h)
+    registered_count := registered_count + 1
+    h
   }
 
   def status_of(h: Cell): Str {
@@ -99,8 +99,8 @@ agent FragmentAssembler {
     result_slot_id := 0
     produced_slot_id := 0
     result_type_name := "Int"
-    is_pure := true
-    is_closed := true
+    impure := none
+    unclosed := none
     parameter_count := 0
     internal_refs_count := 0
     recipe_tuples_count := 0
@@ -170,9 +170,8 @@ agent FragmentAssembler {
   // `frag\t<ord>\t<canonical>\t<name>\t<parent>`; the decl's own ordinal
   // becomes `pending` so the next OpenBrace can push it, and its parent
   // is the top of the open-decl stack ("-" when empty). Parentage comes
-  // from brace tracking, not the depth field — str_to_int can't feed
-  // `??` (the compiler types it Int, the checker Opt<Int>), and the
-  // stack-top answer is what nesting actually means anyway. Two member
+  // from brace tracking, not the depth field: the stack-top answer is
+  // what nesting actually means. Two member
   // calls — csv_nth, frag_stream — well under the per-def budget.
   def frag_decl(src: Str, pos: Int, len: Int, acc: Str, ord: Int,
                 line: Str, bd: Int, bflags: Str, stack: Str): Str {
@@ -365,14 +364,11 @@ agent FragmentAssembler {
       let next := frag_next(pos, str_len(line), len)
       let f1 := line ? (tab(upto("\t")) | "")
       // stmt|sig share frag_mark so frag_stream stays at four member
-      // call sites; the mark test is an Int flag — a Bool let from an
-      // if-expression mistypes ("expected Bool, got Str") and bare
-      // Bool conditions are gated anyway.
-      let ismark := if f1 == "stmt" then 1 else if f1 == "sig" then 1 else 0
+      // call sites.
       if f1 == "decl" then {
         frag_decl(src, next, len, acc, ord, line, bd, bflags, stack)
       } else {
-        if ismark != 0 then {
+        if f1 == ("stmt" | "sig") then {
           frag_mark(src, next, len, acc, ord, line, bd, bflags,
                     pending, stack)
         } else {
@@ -402,7 +398,7 @@ agent FragmentAssembler {
 
   on StageRequest as a where a.agent == "FragmentAssembler" {
     let st := a.stage
-    let src := a.input ?? agent_cell()
+    let src := a.input
     let product := run_stage(src)
     assemble_product_text := zz.text_of(product)
     emit StageCompleted{stage: st, product: product}

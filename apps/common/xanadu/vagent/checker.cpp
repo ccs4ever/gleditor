@@ -23,10 +23,6 @@ namespace {
 
 Type named(std::string name) { return {std::move(name), {}}; }
 Type list(Type element) { return {"List", {std::move(element)}}; }
-Type optional(Type element) { return {"Opt", {std::move(element)}}; }
-// `Option<T>` is not a spelling: the compiler's scalarType lowers only
-// "Opt", so an alias that checked would refuse at lowering.
-inline bool isOptType(std::string_view name) noexcept { return name == "Opt"; }
 inline bool isLiteralZero(const Expr &expr) noexcept {
   if (expr.kind != ExprKind::Integer) return false;
   auto text = expr.text;
@@ -74,7 +70,7 @@ const Type unit    = named("()");
 const Type bottom  = named("<bottom>");
 const Type unknown = named("<unknown>");
 const Type any     = named("<any>");
-const Type absent  = named("<none>");
+const Type absent  = named("none");
 
 bool snake(std::string_view name) {
   return !name.empty() &&
@@ -176,6 +172,13 @@ bool directWaitPosition(const Expr &expression) {
          expression.kind == ExprKind::Ask ||
          expression.kind == ExprKind::AwaitTerm ||
          expression.kind == ExprKind::AwaitEvent;
+}
+
+// Reading an emptiable place yields its value's type; an empty place
+// fails the read.
+Type read(Type type) {
+  if (isEmptiable(type)) return type.arguments.front();
+  return type;
 }
 
 struct Binding {
@@ -305,11 +308,8 @@ private:
   bool subtype(std::string_view actual, std::string_view expected) const;
   bool compatible(const Type &actual, const Type &expected) const;
   void expectType(const Type &actual, const Type &expected, SourceLocation loc);
-  // A delivery target names a member that may be absent — `spawn`/`adopt`
-  // yield Opt<Agent>/Opt<Intention>, and `for <opt>` delivers when the opt
-  // carries its payload, nowhere when it's none. The runtime stores the
-  // bare member ref for Some and the none term for none, so resolvePeer
-  // already routes correctly once the checker admits the shape.
+  // A delivery target names a member, or a place that may hold one:
+  // `for p` with p empty fails as any read of an empty place does.
   bool deliveryTarget(const Type &type, std::string_view base) const;
   void expectDelivery(const Type &actual, std::string_view base,
                       SourceLocation loc);
@@ -775,15 +775,11 @@ bool Checker::compatible(const Type &actual, const Type &expected) const {
   if (actual == bottom || actual == unknown || expected == unknown ||
       actual == any || expected == any)
     return true;
-  if (isOptType(expected.name) && expected.arguments.size() == 1) {
+  // An emptiable place accepts `none` and its value type; a value is
+  // never emptiable, so only a place-to-place copy sees one on the left.
+  if (isEmptiable(expected)) {
     if (actual == absent) return true;
-    if (isOptType(actual.name) && actual.arguments.size() == 1)
-      return compatible(actual.arguments.front(), expected.arguments.front());
-    return compatible(actual, expected.arguments.front());
-  }
-  if (isOptType(actual.name) && actual.arguments.size() == 1 &&
-      isOptType(expected.name) && expected.arguments.size() == 1) {
-    return compatible(actual.arguments.front(), expected.arguments.front());
+    return compatible(read(actual), expected.arguments.front());
   }
   // §10.4's CellValue is the surface spelling of the scalar union
   // {Str, Int, Float}: a member type fits the union slot, the union
@@ -794,7 +790,7 @@ bool Checker::compatible(const Type &actual, const Type &expected) const {
   }
   // Bare Code is the §6.1 parameterized wildcard: it accepts a fragment of
   // any result type. Code<T> is covariant in T through the pairwise
-  // compatible() recursion below (Code<Int> fits Code<Opt<Int>>), though a
+  // compatible() recursion below (Code<Int> fits Code<Any>), though a
   // Code<Int> still never fits a Str slot or a Code<Str>.
   if (expected.name == "Code" && expected.arguments.empty() &&
       actual.name == "Code")
@@ -814,22 +810,11 @@ void Checker::expectType(const Type &actual, const Type &expected,
   }
 }
 bool Checker::deliveryTarget(const Type &type, std::string_view base) const {
-  // Peel Opt wrappers — `Opt<Agent>`, `Opt<list<Agent>>`, `Opt<Opt<Agent>>` —
-  // then defer to compatible() so bottom/unknown/any and subtype admission
+  // Defer to compatible() so bottom/unknown/any and subtype admission
   // still apply to the bare member and its list form.
-  Type t = type;
-  while (isOptType(t.name) && t.arguments.size() == 1) t = t.arguments.front();
+  const Type t = read(type);
   const Type bare{std::string{base}, {}};
-  if (compatible(t, bare) || compatible(t, list(bare))) return true;
-  // A list may itself hold optionals — `list<Opt<Agent>>` delivers to each
-  // member the opt carries.
-  if (t.name == "List" && t.arguments.size() == 1) {
-    Type inner = t.arguments.front();
-    while (isOptType(inner.name) && inner.arguments.size() == 1)
-      inner = inner.arguments.front();
-    return compatible(inner, bare);
-  }
-  return false;
+  return compatible(t, bare) || compatible(t, list(bare));
 }
 void Checker::expectDelivery(const Type &actual, std::string_view base,
                              SourceLocation loc) {
@@ -881,9 +866,9 @@ void Checker::validateType(const Type &type, SourceLocation loc,
   // shadows Event in deferredMapValueCategory — `record Result` stays an
   // ordinary value type rather than inheriting the 2-argument arity.
   const bool builtinResult = type.name == "Result" && !user;
-  std::size_t arity        = type.name == "List" || isOptType(type.name) ? 1U
-                             : type.name == "Map" || builtinResult       ? 2U
-                                                                         : 0U;
+  std::size_t arity        = type.name == "List"                    ? 1U
+                             : type.name == "Map" || builtinResult ? 2U
+                                                                   : 0U;
   // §5.2's arity chain: Code maps to 0-or-1 — Code<T> the typed fragment,
   // bare Code the §6.1 wildcard.
   const bool codeArity = type.name == "Code" && type.arguments.size() <= 1;
@@ -930,7 +915,7 @@ Environment Checker::environment(const Decl *owner) const {
   auto cached = ownerEnvironments_.find(owner);
   if (cached == ownerEnvironments_.end()) {
     Environment env{{"self", {named("Agent"), false, 0}},
-                    {"parent", {optional(named("Agent")), false, 0}},
+                    {"parent", {emptiable(named("Agent")), false, 0}},
                     {"inner", {named("Space"), false, 0}},
                     {"outer", {named("Space"), false, 0}}};
     if (owner) {
@@ -941,7 +926,7 @@ Environment Checker::environment(const Decl *owner) const {
       for (const auto &item : owner->members) {
         resolutionWork(item.loc);
         if (item.kind == DeclKind::Field && item.result)
-          env[item.name] = {*item.result, true, 0};
+          env[item.name] = {*placeType(item), true, 0};
       }
     }
     cached = ownerEnvironments_.emplace(owner, std::move(env)).first;
@@ -999,8 +984,8 @@ void Checker::capacityMethods(const Decl &capacity,
 std::optional<Type> Checker::fieldType(const Type &type,
                                        std::string_view name) const {
   if (event(type.name)) {
-    if (name == "source") return optional(named("Agent"));
-    if (name == "space") return optional(named("Space"));
+    if (name == "source") return emptiable(named("Agent"));
+    if (name == "space") return emptiable(named("Space"));
     if (name == "time") return named("Time");
     if (name == "ordinal") return named("Int");
     if (type.name == "GoalAchieved" || type.name == "GoalFailed" ||
@@ -1145,12 +1130,12 @@ std::optional<Function> Checker::function(const Expr &callee, const Decl *owner,
       return builtin({named("Str")}, named("Str"));
     if (name == "str_len") return builtin({named("Str")}, named("Int"));
     if (name == "byte_at")
-      return builtin({named("Str"), named("Int")}, optional(named("Int")));
+      return builtin({named("Str"), named("Int")}, named("Int"));
     if (name == "str_slice")
       return builtin({named("Str"), named("Int"), named("Int")}, named("Str"));
     if (name == "int_to_str") return builtin({named("Int")}, named("Str"));
     if (name == "str_to_int")
-      return builtin({named("Str")}, optional(named("Int")));
+      return builtin({named("Str")}, named("Int"));
   }
   if ((!qualifier || *qualifier == "Clock") && name == "now")
     return builtin({}, named("Time"));
@@ -1225,7 +1210,7 @@ std::optional<Function> Checker::function(const Expr &callee, const Decl *owner,
       return builtin({named("MicroVersion")}, unit, false);
     if (name == "to_str") return builtin({named("MicroVersion")}, named("Str"));
     if (name == "parse")
-      return builtin({named("Str")}, optional(named("MicroVersion")));
+      return builtin({named("Str")}, named("MicroVersion"));
   }
   // §10.4's ZigZag surface is qualifier-keyed only: nothing here answers
   // an unqualified name, so std:meta's own `make_cell` keeps its
@@ -1254,15 +1239,15 @@ std::optional<Function> Checker::function(const Expr &callee, const Decl *owner,
     if (name == "resolve_dim")
       return builtin({named("Str")}, named("Cell"), false);
     if (name == "follow")
-      return builtin({named("Cell"), named("Str")}, optional(named("Cell")));
+      return builtin({named("Cell"), named("Str")}, named("Cell"));
     if (name == "set_link")
       return builtin({named("Cell"), named("Str"), named("Cell")},
                      unit, false);
     if (name == "int_of")
-      return builtin({named("Cell")}, optional(named("Int")), false);
+      return builtin({named("Cell")}, named("Int"), false);
     if (name == "promote")
-      return builtin({named("Cell"), optional(named("Int"))},
-                     optional(named("MicroVersion")), false);
+      return builtin({named("Cell"), named("Int")},
+                     named("MicroVersion"), false);
   }
   // §6.1's read surface: the reflect family plus the value reads, keyed
   // by the std:meta import exactly like std:goal's member rows.
@@ -1289,59 +1274,54 @@ std::optional<Function> Checker::function(const Expr &callee, const Decl *owner,
       return builtin({}, named("Cell"));
     if (name == "none_cell") return builtin({}, named("Int"));
     if (name == "str_to_double") return builtin({named("Str")}, named("Float"));
-    if (name == "module_named")
-      return builtin({named("Str")}, optional(named("Cell")));
+    if (name == "module_named") return builtin({named("Str")}, named("Cell"));
     if (name == "symbol_named")
-      return builtin({named("Str"), named("Str")}, optional(named("Cell")));
+      return builtin({named("Str"), named("Str")}, named("Cell"));
     if (name == "clauses_of")
       return builtin({named("Cell")}, list(named("Cell")));
     if (name == "test_of" || name == "body_of")
-      return builtin({named("Cell")}, optional(code(named("Cell"))));
-    if (name == "plan_named")
-      return builtin({named("Str")}, optional(named("Cell")));
+      return builtin({named("Cell")}, code(named("Cell")));
+    if (name == "plan_named") return builtin({named("Str")}, named("Cell"));
     if (name == "code_named")
-      return builtin({named("Str")}, optional(code(named("Cell"))));
-    if (name == "label_of")
-      return builtin({named("Cell")}, optional(named("Str")));
+      return builtin({named("Str")}, code(named("Cell")));
+    if (name == "label_of") return builtin({named("Cell")}, named("Str"));
     if (name == "validate") return builtin({named("Cell")}, unit);
-    if (name == "weight_of")
-      return builtin({named("Cell")}, optional(named("Float")));
+    if (name == "weight_of") return builtin({named("Cell")}, named("Float"));
     if (name == "value_of") return builtin({named("Cell")}, any);
     if (name == "next_rand") return builtin({named("Cell")}, named("Int"));
     if (name == "register")
-      return builtin({named("Cell")}, optional(code(named("Cell"))), false);
+      return builtin({named("Cell")}, code(named("Cell")), false);
     if (name == "register_all")
-      return builtin({list(named("Cell"))}, optional(list(code(named("Cell")))),
+      return builtin({list(named("Cell"))}, list(code(named("Cell"))),
                      false);
     if (name == "registration") return builtin({named("Cell")}, named("Str"));
     if (name == "dim_named")
-      return builtin({named("Str")}, optional(named("Cell")));
-    if (name == "as_body") return builtin({fragment}, optional(bodyCode));
+      return builtin({named("Str")}, named("Cell"));
+    if (name == "as_body") return builtin({fragment}, bodyCode);
     if (name == "head_of") return builtin({fragment}, named("Cell"));
     if (name == "var_of")
-      return builtin({named("Cell"), named("Str")}, optional(named("Cell")));
+      return builtin({named("Cell"), named("Str")}, named("Cell"));
     if (name == "make_cell") return builtin({any}, named("Cell"), false);
     if (name == "boot_writer" || name == "boot_linker")
       return builtin({}, code(named("Cell")));
     if (name == "join_batch")
       return builtin({named("Cell")}, unit, false);
     if (name == "build_fragment")
-      return builtin({named("Cell")}, optional(named("Cell")), false);
+      return builtin({named("Cell")}, named("Cell"), false);
     if (name == "compile_fragment")
       return builtin({named("Str"), any, named("Str"), named("Cell")},
-                     optional(code(named("Cell"))), false);
+                     code(named("Cell")), false);
     if (name == "grab_of" || name == "step_of" || name == "values_of")
-      return builtin({named("Cell")}, optional(named("Cell")));
+      return builtin({named("Cell")}, named("Cell"));
     if (name == "set_values")
       return builtin({named("Cell"), named("Cell")}, unit, false);
     if (name == "set_var")
       return builtin({named("Cell"), named("Str"), named("Cell")},
                      unit, false);
     if (name == "link_of")
-      return builtin({named("Cell"), named("Str")}, optional(named("Cell")));
-    // link_or is link_of's guard-free form: spine-bodied defs can't
-    // consume Opt<Cell> through their scalar guard fragments, so the
-    // emitter reads fields as `link_or(cell, dim, fallback)` → Cell.
+      return builtin({named("Cell"), named("Str")}, named("Cell"));
+    // link_of fails when the cell has no link along dim; link_or answers
+    // the fallback instead, so a read that may miss never fails.
     if (name == "link_or")
       return builtin({named("Cell"), named("Str"), named("Cell")},
                      named("Cell"), false);
@@ -1355,7 +1335,7 @@ std::optional<Function> Checker::function(const Expr &callee, const Decl *owner,
     // bind verbs wire one operand through the OpHandle slot protocol.
     // All three mutate arena state — impure like every cell writer.
     if (name == "mint_op")
-      return builtin({any}, optional(named("Cell")), false);
+      return builtin({any}, named("Cell"), false);
     if (name == "op_bind_in" || name == "op_bind_out")
       return builtin({named("Cell"), named("Cell")}, unit, false);
     // §6.1's mutation half (phase 4): the graft verbs, their durable
@@ -1651,7 +1631,8 @@ Type Checker::call(const Expr &expression, Environment &env, Context context) {
           expectType(infer(*expression.children[1], env, operand(context)),
                      baseType.arguments[0], expression.children[1]->loc);
         }
-        return optional(baseType.arguments[1]);
+        // A key with no entry fails the get.
+        return baseType.arguments[1];
       }
       if (calleeExpr->text == "set") {
         require(expression.children.size() == 3, DiagnosticCode::TypeMismatch,
@@ -1683,58 +1664,6 @@ Type Checker::call(const Expr &expression, Environment &env, Context context) {
         require(expression.children.size() == 1, DiagnosticCode::TypeMismatch,
                 "map.len takes no arguments", expression.loc);
         return named("Int");
-      }
-    }
-    if (isOptType(baseType.name) && baseType.arguments.size() == 1) {
-      if (calleeExpr->text == "unwrap") {
-        require(expression.children.size() == 1, DiagnosticCode::TypeMismatch,
-                "opt.unwrap takes no arguments", expression.loc);
-        return baseType.arguments.front();
-      }
-    }
-  }
-  if (calleeExpr && calleeExpr->kind == ExprKind::SafeNav &&
-      !calleeExpr->children.empty()) {
-    auto rawBase = infer(*calleeExpr->children.front(), env, operand(context));
-    Type inner   = isOptType(rawBase.name) && rawBase.arguments.size() == 1
-                       ? rawBase.arguments.front()
-                       : rawBase;
-    if (inner.name == "Map" && inner.arguments.size() == 2) {
-      if (calleeExpr->text == "get") {
-        require(expression.children.size() == 2, DiagnosticCode::TypeMismatch,
-                "map?.get requires 1 argument", expression.loc);
-        if (expression.children.size() >= 2) {
-          expectType(infer(*expression.children[1], env, operand(context)),
-                     inner.arguments[0], expression.children[1]->loc);
-        }
-        return optional(inner.arguments[1]);
-      }
-      if (calleeExpr->text == "contains" || calleeExpr->text == "has") {
-        require(expression.children.size() == 2, DiagnosticCode::TypeMismatch,
-                "map?." + calleeExpr->text + " requires 1 argument",
-                expression.loc);
-        if (expression.children.size() >= 2) {
-          expectType(infer(*expression.children[1], env, operand(context)),
-                     inner.arguments[0], expression.children[1]->loc);
-        }
-        return optional(unit);
-      }
-      if (calleeExpr->text == "keys") {
-        require(expression.children.size() == 1, DiagnosticCode::TypeMismatch,
-                "map?.keys takes no arguments", expression.loc);
-        return optional(list(inner.arguments[0]));
-      }
-      if (calleeExpr->text == "len") {
-        require(expression.children.size() == 1, DiagnosticCode::TypeMismatch,
-                "map?.len takes no arguments", expression.loc);
-        return optional(named("Int"));
-      }
-    }
-    if (isOptType(inner.name) && inner.arguments.size() == 1) {
-      if (calleeExpr->text == "unwrap") {
-        require(expression.children.size() == 1, DiagnosticCode::TypeMismatch,
-                "opt?.unwrap takes no arguments", expression.loc);
-        return optional(inner.arguments.front());
       }
     }
   }
@@ -1853,7 +1782,7 @@ Type Checker::term(const Expr &expression, Environment &env, Context context,
                          argument.text + "'",
                      argument.loc);
           } else
-            expectType(found->second.type, expected, argument.loc);
+            expectType(read(found->second.type), expected, argument.loc);
           return;
         }
         if (argument.kind == ExprKind::Identifier && argument.text == "_") {
@@ -2185,11 +2114,8 @@ void Checker::checkPattern(const Expr &pat, const Type &targetType,
     expectType(named("Str"), targetType, pat.loc);
     break;
   case ExprKind::None:
-    if (isOptType(targetType.name) && targetType.arguments.size() == 1) {
-      coveredConstructors.push_back("none");
-    } else {
-      expectType(absent, targetType, pat.loc);
-    }
+    // A scrutinee is a value, and a value is never empty.
+    expectType(absent, targetType, pat.loc);
     break;
   case ExprKind::MicroVersionLiteral:
     expectType(named("MicroVersion"), targetType, pat.loc);
@@ -2238,21 +2164,7 @@ void Checker::checkPattern(const Expr &pat, const Type &targetType,
     break;
   }
   case ExprKind::CtorPattern: {
-    if (pat.text == "Some" && isOptType(targetType.name) &&
-        targetType.arguments.size() == 1) {
-      coveredConstructors.push_back("Some");
-      if (pat.children.size() == 1 && pat.children[0]) {
-        // `Some` is one variant of `Opt`: the payload's own wildcard-ness
-        // must not promote this arm to a catch-all — `Some(_)` still
-        // refuses `none`, so the arm stays refutable for exhaustiveness.
-        bool payloadWildcard = false;
-        checkPattern(*pat.children[0], targetType.arguments.front(), armEnv,
-                     context, coveredConstructors, payloadWildcard);
-      } else {
-        report(DiagnosticCode::TypeMismatch,
-               "constructor 'Some' requires exactly 1 argument", pat.loc);
-      }
-    } else if (const auto *decl = global(pat.text)) {
+    if (const auto *decl = global(pat.text)) {
       if (decl->kind == DeclKind::Record || decl->kind == DeclKind::Event) {
         expectType(named(decl->name), targetType, pat.loc);
         coveredConstructors.push_back(decl->name);
@@ -2353,7 +2265,7 @@ Type Checker::infer(const Expr &expression, Environment &env, Context context) {
   case ExprKind::Identifier:
   case ExprKind::LogicVariable: {
     auto found = env.find(expression.text);
-    if (found != env.end()) return found->second.type;
+    if (found != env.end()) return read(found->second.type);
     report(DiagnosticCode::UnknownName,
            "unknown name '" + std::string(displayName(expression.text)) + "'",
            expression.loc);
@@ -2395,51 +2307,17 @@ Type Checker::infer(const Expr &expression, Environment &env, Context context) {
               "size requires a string, list or map", expression.loc);
       return named("Int");
     }
-    if (expression.text == "?") {
-      if (isOptType(value.name) && value.arguments.size() == 1) {
-        return value.arguments.front();
-      }
-      report(DiagnosticCode::TypeMismatch,
-             "soft unwrap '?' requires an Opt operand, got " + typeName(value),
-             expression.loc);
-      return unknown;
-    }
     if (expression.text == "!") {
-      if (isOptType(value.name) && value.arguments.size() == 1) {
-        return value.arguments.front();
-      }
       if (value.name == "Str") return value;
       if (value.name == "List" && value.arguments.size() == 1)
         return value.arguments.front();
       report(DiagnosticCode::TypeMismatch,
-             "force unwrap or generation requires an Opt, string or list",
+             "generation '!' requires a string or list, got " +
+                 typeName(value),
              expression.loc);
       return unknown;
     }
     report(DiagnosticCode::InvalidDeclaration, "unknown unary operator",
-           expression.loc);
-    return unknown;
-  }
-  case ExprKind::SoftUnwrap: {
-    // Postfix `expr?` (P32): goal-directed unwrap — `Opt<T>` yields `T`,
-    // `none` emits #Fail at run time. Prefix `!` generation keeps its
-    // Unary "!" node; this kind is unwrap-only.
-    auto value = child(0, operand(context));
-    if (isOptType(value.name) && value.arguments.size() == 1)
-      return value.arguments.front();
-    report(DiagnosticCode::TypeMismatch,
-           "soft unwrap '?' requires an Opt operand, got " + typeName(value),
-           expression.loc);
-    return unknown;
-  }
-  case ExprKind::HardUnwrap: {
-    // Postfix `expr!` (P32): assertive unwrap — `Opt<T>` yields `T`,
-    // `none` raises ContractViolation. Not the prefix-`!` generation op.
-    auto value = child(0, operand(context));
-    if (isOptType(value.name) && value.arguments.size() == 1)
-      return value.arguments.front();
-    report(DiagnosticCode::TypeMismatch,
-           "hard unwrap '!' requires an Opt operand, got " + typeName(value),
            expression.loc);
     return unknown;
   }
@@ -2567,15 +2445,16 @@ Type Checker::infer(const Expr &expression, Environment &env, Context context) {
     }
     if (value.name == "List" && value.arguments.size() == 1) {
       expectType(index, named("Int"), expression.loc);
-      return value.arguments.front();
+      return read(value.arguments.front());
     }
     if (value.name == "Str") {
       expectType(index, named("Int"), expression.loc);
       return value;
     }
     if (value.name == "Map" && value.arguments.size() == 2) {
+      // A key with no entry fails the index.
       expectType(index, value.arguments.front(), expression.loc);
-      return optional(value.arguments[1]);
+      return read(value.arguments[1]);
     }
     report(DiagnosticCode::TypeMismatch,
            "indexing requires a list, string or map", expression.loc);
@@ -2583,51 +2462,11 @@ Type Checker::infer(const Expr &expression, Environment &env, Context context) {
   }
   case ExprKind::Field: {
     auto base = child(0, operand(context));
-    if (auto type = fieldType(base, expression.text)) return *type;
+    if (auto type = fieldType(base, expression.text)) return read(*type);
     report(DiagnosticCode::UnknownName,
            "unknown field '" + expression.text + "' on " + typeName(base),
            expression.loc);
     return unknown;
-  }
-  case ExprKind::SafeNav: {
-    auto base  = child(0, operand(context));
-    Type inner = isOptType(base.name) && base.arguments.size() == 1
-                     ? base.arguments.front()
-                     : base;
-    if (auto type = fieldType(inner, expression.text)) {
-      return optional(*type);
-    }
-    if (inner.name == "Map" && inner.arguments.size() == 2) {
-      if (expression.text == "len") return optional(named("Int"));
-      if (expression.text == "keys") return optional(list(inner.arguments[0]));
-    }
-    report(DiagnosticCode::UnknownName,
-           "unknown field '" + expression.text + "' on " + typeName(inner),
-           expression.loc);
-    return unknown;
-  }
-  case ExprKind::Coalesce: {
-    if (expression.children.size() != 2) {
-      report(DiagnosticCode::InvalidDeclaration,
-             "null coalescing needs two operands", expression.loc);
-      return unknown;
-    }
-    auto optType      = infer(*expression.children[0], env, operand(context));
-    auto fallbackType = infer(*expression.children[1], env, operand(context));
-    if (isOptType(optType.name) && optType.arguments.size() == 1) {
-      expectType(fallbackType, optType.arguments.front(),
-                 expression.children[1]->loc);
-      return optType.arguments.front();
-    }
-    if (optType != unknown) {
-      report(DiagnosticCode::TypeMismatch,
-             "null coalescing '?"
-             "?"
-             "' requires an Opt left operand, got " +
-                 typeName(optType),
-             expression.children[0]->loc);
-    }
-    return fallbackType;
   }
   case ExprKind::Block: {
     auto local = copyEnvironment(env, expression.loc);
@@ -2677,13 +2516,18 @@ Type Checker::infer(const Expr &expression, Environment &env, Context context) {
     if (expression.annotation) {
       validateType(*expression.annotation, expression.loc);
       // The annotation is the initializer's expected type — literals
-      // that need one (empty Map/List, none) read it from result.
+      // that need one (empty Map/List) read it from result.
       rhs.result = *expression.annotation;
     }
     auto value = child(0, rhs);
     if (expression.annotation) {
-      expectType(value, *expression.annotation, expression.loc);
-      value = *expression.annotation;
+      if (value == absent) {
+        // `let x: T := none` declares an emptiable local.
+        value = emptiable(*expression.annotation);
+      } else {
+        expectType(value, *expression.annotation, expression.loc);
+        value = *expression.annotation;
+      }
     } else if (value == absent || (value.name == "List" &&
                                    value.arguments == std::vector<Type>{any})) {
       report(DiagnosticCode::TypeMismatch,
@@ -2817,27 +2661,7 @@ Type Checker::infer(const Expr &expression, Environment &env, Context context) {
     }
 
     if (!hasUnguardedWildcard) {
-      if (isOptType(targetType.name) &&
-                 targetType.arguments.size() == 1) {
-        bool hasSome = false;
-        bool hasNone = false;
-        for (const auto &c : coveredConstructors) {
-          if (c == "Some") hasSome = true;
-          if (c == "none") hasNone = true;
-        }
-        if (!hasSome || !hasNone) {
-          std::string missing;
-          if (!hasSome && !hasNone)
-            missing = "Some, none";
-          else if (!hasSome)
-            missing = "Some";
-          else
-            missing = "none";
-          report(DiagnosticCode::TypeMismatch,
-                 "Non-exhaustive match; missing variants: " + missing,
-                 expression.loc);
-        }
-      } else if (targetType != unknown && targetType != bottom) {
+      if (targetType != unknown && targetType != bottom) {
         report(DiagnosticCode::TypeMismatch,
                "Non-exhaustive match; missing wildcard or variable arm",
                expression.loc);
@@ -2871,7 +2695,7 @@ Type Checker::infer(const Expr &expression, Environment &env, Context context) {
         report(DiagnosticCode::UnknownName,
                "cells anchor '$" + name + "' is not bound", expression.loc);
       } else {
-        expectType(binding->second.type, named("Cell"), expression.loc);
+        expectType(read(binding->second.type), named("Cell"), expression.loc);
       }
     }
     return list(named("Cell"));
@@ -3550,7 +3374,7 @@ void Checker::declaration(const Decl &decl, const Decl *owner) {
     context.pure = true;
     if (decl.initializer)
       expectType(infer(*decl.initializer, env, context),
-                 decl.result.value_or(unknown), decl.loc);
+                 placeType(decl).value_or(unknown), decl.loc);
     break;
   case DeclKind::Uses:
     for (const auto &name : decl.names) {
@@ -3813,7 +3637,7 @@ std::expected<void, std::vector<Diagnostic>> Checker::run() try {
   static const std::set<std::string_view> builtinTypes{
       "Int",   "Float",        "Str",       "Duration",    "Time",
       "Agent", "Space",        "Intention", "Timer",       "Event",
-      "List",  "Map",          "Opt",       "Code",        "Cell",
+      "List",  "Map",          "Code",      "Cell",
       "MicroVersion", "CellValue", "ZigzagError", "Tuple"};
   for (const auto &decl : program_.declarations) {
     require(!builtinTypes.contains(decl.name), DiagnosticCode::DuplicateName,

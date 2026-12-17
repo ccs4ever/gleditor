@@ -69,10 +69,18 @@ and [docs/testing.md](docs/testing.md).
 
 ## Writing `.vagent` stdlib modules
 
-- `.vagent` is goal-directed: a successful comparison yields its right operand. Inside an `&` chain
-  the last comparison's value is what the guard tests, so `flag == false` is falsy exactly when it
-  holds — end chains with `!= true` / `!= 1`. A comparison standing alone as an `if` condition is
-  fine.
+- `.vagent` is goal-directed and has no `Bool`, `true`, `false`, `and`, `or` or `Opt`. An
+  expression succeeds with a value or fails; a comparison succeeds with its right operand. Write
+  tests as goals: `value > 5 | value`, not `if value > 5 then return 5`; `x == ("a" | "b")` for
+  membership; `not e` for negation; `str_to_int(s) | 0` for a default. A def that answers a
+  question succeeds or fails instead of returning a flag or a sentinel such as `-1` or `""`.
+- A place that may be empty is declared `var x: T := none`; reading it while empty fails, so
+  `x | fallback` reads it with a default. A map read that misses fails. There is no `??`, postfix
+  `?` or `!`, `?.` or `Some` pattern.
+- In spine-bodied self-hosted code an `if`/`else` branch re-evaluates its guard before each of its
+  statements: pin the guard in a `let` before the `if`. A meta verb with no answer fails its step;
+  write meta verbs as plain statements, not under `|` or `not` in a `let` or guard, where lowering
+  refuses them and the segment is silently stubbed.
 - Within one agent, `let`s bound to a meta-verb result (`link_of`, `make_cell`, `mint_op`, …) are
   stored by name on the agent's shared vars record. Two defs reusing a name corrupt each other, and
   `vagent check` does not notice; give each def its own prefix. Plain `let`s (no meta call) are
@@ -91,6 +99,5 @@ and [docs/testing.md](docs/testing.md).
 - A stage whose product is a cell tree (`exprparse.vagent`) returns `(Int, Cell)` from scalar defs
   and the host runs it with `invoke` (not `invokeScoped`, whose release would dangle the result).
   A def with a top-level `let x := zz.*(...)` is spine-bodied and `invoke` refuses it: put cell
-  writes in a helper behind an `if`. A Bool-returning def as an `if` condition succeeds for
-  `false` too — return an `Int` and compare `== 1`; read cell text through a helper def and a `let`,
-  not inline in a condition.
+  writes in a helper behind an `if`. Read cell text through a helper def and a `let`, not inline in
+  a condition.

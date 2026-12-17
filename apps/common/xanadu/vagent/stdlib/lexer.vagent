@@ -8,8 +8,8 @@ import std:goal (tab, move, many, match, upto, any, pos)
 // event symbols are per-module, and route() dispatches on the percept
 // name — compiler.vagent's orchestrator and this agent meet on
 // "StageRequest"/"StageCompleted" across the directory boundary.
-event StageRequest { stage: Str, module: Str, agent: Str, input: Opt<Cell> }
-event StageCompleted { stage: Str, product: Opt<Cell> }
+event StageRequest { stage: Str, module: Str, agent: Str, input: Cell }
+event StageCompleted { stage: Str, product: Cell }
 
 agent Lexer {
   var error_msg: Str := ""
@@ -103,8 +103,7 @@ agent Lexer {
       i
     } else {
       let ch := str_slice(s, i, i + 1)
-      let exp := if ch == "e" then true else if ch == "E" then true else false
-      if exp then {
+      if ch == ("e" | "E") then {
         let j := if i + 1 < n then {
           let sgn := str_slice(s, i + 1, i + 2)
           if sgn == "+" then i + 2 else if sgn == "-" then i + 2 else i + 1
@@ -126,13 +125,8 @@ agent Lexer {
     }
   }
 
-  def is_duration_suffix(suf: Str): Bool {
-    match suf with {
-      "ms" => true
-      "s" => true
-      "min" => true
-      _ => false
-    }
+  def is_duration_suffix(suf: Str) {
+    suf == ("ms" | "s" | "min")
   }
 
   // Mirror lexer.cpp:171-178: collect the full identifier-part suffix after a
@@ -144,7 +138,7 @@ agent Lexer {
     } else {
       let tail := str_slice(s, i, n)
       let suf := tail ? (tab(many(IDENT_PART_CHARS)) | "")
-      if is_duration_suffix(suf) == true then {
+      if is_duration_suffix(suf) then {
         i + str_len(suf)
       } else {
         i
@@ -155,8 +149,7 @@ agent Lexer {
   def scan_number(rest: Str): Str {
     let n := str_len(rest)
     let p2 := if n >= 2 then str_slice(rest, 0, 2) else ""
-    let is_hex := if p2 == "0x" then true else if p2 == "0X" then true else false
-    if is_hex then {
+    if p2 == ("0x" | "0X") then {
       if n >= 3 then {
         if str_slice(rest, 2, 3) ? is_hex_digit() then {
           str_slice(rest, 0, scan_hex_end(rest, 2, n))
@@ -190,14 +183,12 @@ agent Lexer {
   def number_kind(tok: Str): Str {
     let n := str_len(tok)
     let p2 := if n >= 2 then str_slice(tok, 0, 2) else ""
-    let is_hex := if p2 == "0x" then true else if p2 == "0X" then true else false
-    if is_hex then {
+    if p2 == ("0x" | "0X") then {
       "Integer"
     } else {
       let tail1 := if n >= 1 then str_slice(tok, n - 1, n) else ""
       let tail3 := if n >= 3 then str_slice(tok, n - 3, n) else ""
-      let is_dur := if tail1 == "s" then true else if tail3 == "min" then true else false
-      if is_dur then {
+      if tail1 == "s" | tail3 == "min" then {
         "Duration"
       } else {
         let pre := tok ? (tab(upto(".eE")) | tok)
@@ -256,82 +247,22 @@ agent Lexer {
     }
   }
 
-  // The 69-word isReservedWord oracle (token.cpp:9–79) — the stale
+  // The 65-word isReservedWord oracle (token.cpp:9–73) — the stale
   // 30-disjunct table omitted goal/predicate/believe/for/in/with and
   // the decl keywords; match keeps the dispatch deterministic.
-  def is_keyword(w: Str): Bool {
-    match w with {
-      "achieve" => true
-      "adopt" => true
-      "agent" => true
-      "and" => true
-      "answer" => true
-      "ask" => true
-      "await" => true
-      "behavior" => true
-      "believe" => true
-      "believes" => true
-      "by" => true
-      "capacity" => true
-      "case" => true
-      "consume" => true
-      "default" => true
-      "def" => true
-      "do" => true
-      "drop" => true
-      "effect" => true
-      "else" => true
-      "emit" => true
-      "event" => true
-      "extends" => true
-      "fail" => true
-      "findall" => true
-      "for" => true
-      "forget" => true
-      "goal" => true
-      "if" => true
-      "implements" => true
-      "import" => true
-      "in" => true
-      "install" => true
-      "key" => true
-      "let" => true
-      "Map" => true
-      "match" => true
-      "mount" => true
-      "native" => true
-      "none" => true
-      "not" => true
-      "on" => true
-      "or" => true
-      "plan" => true
-      "predicate" => true
-      "question" => true
-      "record" => true
-      "return" => true
-      "revise" => true
-      "self" => true
-      "skill" => true
-      "spawn" => true
-      "stop" => true
-      "tell" => true
-      "terminate" => true
-      "then" => true
-      "to" => true
-      "uninstall" => true
-      "unmount" => true
-      "untell" => true
-      "uses" => true
-      "var" => true
-      "where" => true
-      "while" => true
-      "with" => true
-      "within" => true
-      "yield" => true
-      "true" => true
-      "false" => true
-      _ => false
-    }
+  def is_keyword(w: Str) {
+    w == ("achieve" | "adopt" | "agent" | "answer" | "ask" |
+          "await" | "behavior" | "believe" | "believes" | "by" |
+          "capacity" | "case" | "consume" | "default" | "def" | "do" |
+          "drop" | "effect" | "else" | "emit" | "event" | "extends" |
+          "fail" | "findall" | "for" | "forget" | "goal" | "if" |
+          "implements" | "import" | "in" | "install" | "key" | "let" |
+          "Map" | "match" | "mount" | "native" | "none" | "not" |
+          "on" | "plan" | "predicate" | "question" | "record" |
+          "return" | "revise" | "self" | "skill" | "spawn" | "stop" |
+          "tell" | "terminate" | "then" | "to" | "uninstall" |
+          "unmount" | "untell" | "uses" | "var" | "where" | "while" |
+          "with" | "within" | "yield")
   }
 
   def punct_kind(c: Str, rest: Str, next2: Str, next3: Str): Str {
@@ -390,7 +321,7 @@ agent Lexer {
         "Newline"
       } else if c ? is_ident_start() then {
         let id := rest ? (tab(many(IDENT_PART_CHARS)) | "")
-        if is_keyword(id) == true then "Keyword" else "Identifier"
+        if is_keyword(id) then "Keyword" else "Identifier"
       } else if c ? is_digit() then {
         number_kind(scan_number(rest))
       } else {
@@ -466,10 +397,9 @@ agent Lexer {
       // `//` is the C++ lexer's line comment; the slice stays inside the
       // text because StrSlice backtracks past the end.
       let two := if str_len(rest) >= 2 then str_slice(rest, 0, 2) else ""
-      let is_comment := if c == "#" then true else if two == "//" then true else false
       if c ? is_whitespace() then {
         skip_whitespace_and_comments(src, p + 1, len)
-      } else if is_comment then {
+      } else if c == "#" | two == "//" then {
         let line_rest := rest ? (tab(upto("\n")) | "")
         if str_len(line_rest) > 0 then {
           skip_whitespace_and_comments(src, p + str_len(line_rest), len)
@@ -533,7 +463,7 @@ agent Lexer {
 
   on StageRequest as a where a.agent == "Lexer" {
     let st := a.stage
-    let src := a.input ?? agent_cell()
+    let src := a.input
     let product := run_stage(src)
     lex_product_text := zz.text_of(product)
     emit StageCompleted{stage: st, product: product}

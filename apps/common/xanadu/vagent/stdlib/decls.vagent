@@ -7,8 +7,8 @@ import std:goal (tab, upto)
 
 // The staged-pipeline contract, re-declared module-locally — see
 // lexer.vagent for why the percept name is the cross-module channel.
-event StageRequest { stage: Str, module: Str, agent: Str, input: Opt<Cell> }
-event StageCompleted { stage: Str, product: Opt<Cell> }
+event StageRequest { stage: Str, module: Str, agent: Str, input: Cell }
+event StageCompleted { stage: Str, product: Cell }
 
 agent DeclLowerer {
   var error_msg: Str := ""
@@ -55,68 +55,33 @@ agent DeclLowerer {
     }
   }
 
-  def should_lower(kind: Str): Bool {
-    let disp := decl_disposition(kind)
-    if disp == "lower" then true
-    else false
-  }
+  def should_lower(kind: Str) { decl_disposition(kind) == "lower" }
 
-  def should_stub(kind: Str): Bool {
-    let disp := decl_disposition(kind)
-    if disp == "stub" then true
-    else false
-  }
+  def should_stub(kind: Str) { decl_disposition(kind) == "stub" }
 
   // -------------------------------------------------------------------------
   // Semantic Classification
   // -------------------------------------------------------------------------
 
-  def is_callable_decl(kind: Str): Bool {
-    match kind with {
-      "decl.plan" => true
-      "decl.fn" => true
-      "decl.handler" => true
-      _ => false
-    }
+  def is_callable_decl(kind: Str) {
+    kind == ("decl.plan" | "decl.fn" | "decl.handler")
   }
 
-  def is_structural_decl(kind: Str): Bool {
-    match kind with {
-      "decl.agent" => true
-      "decl.field" => true
-      "decl.record" => true
-      "decl.belief" => true
-      _ => false
-    }
+  def is_structural_decl(kind: Str) {
+    kind == ("decl.agent" | "decl.field" | "decl.record" | "decl.belief")
   }
 
-  def is_event_decl(kind: Str): Bool {
-    match kind with {
-      "decl.event" => true
-      "decl.question" => true
-      "decl.answer" => true
-      _ => false
-    }
+  def is_event_decl(kind: Str) {
+    kind == ("decl.event" | "decl.question" | "decl.answer")
   }
 
-  def is_modular_decl(kind: Str): Bool {
-    match kind with {
-      "decl.behavior" => true
-      "decl.skill" => true
-      "decl.uses" => true
-      "decl.install" => true
-      "decl.behavioruse" => true
-      _ => false
-    }
+  def is_modular_decl(kind: Str) {
+    kind == ("decl.behavior" | "decl.skill" | "decl.uses" |
+             "decl.install" | "decl.behavioruse")
   }
 
-  def is_state_decl(kind: Str): Bool {
-    match kind with {
-      "decl.field" => true
-      "decl.belief" => true
-      "decl.record" => true
-      _ => false
-    }
+  def is_state_decl(kind: Str) {
+    kind == ("decl.field" | "decl.belief" | "decl.record")
   }
 
   // -------------------------------------------------------------------------
@@ -124,7 +89,7 @@ agent DeclLowerer {
   // -------------------------------------------------------------------------
 
   def record_lowered_decl(kind: Str, name: Str): Int {
-    if should_lower(kind) == true then {
+    if should_lower(kind) then {
       lowered_count := lowered_count + 1
       if kind == "decl.agent" then agent_count := agent_count + 1
       else if kind == "decl.event" then event_count := event_count + 1
@@ -278,7 +243,7 @@ agent DeclLowerer {
 
   on StageRequest as a where a.agent == "DeclLowerer" {
     let st := a.stage
-    let src := a.input ?? agent_cell()
+    let src := a.input
     let product := run_stage(src)
     lower_product_text := zz.text_of(product)
     emit StageCompleted{stage: st, product: product}

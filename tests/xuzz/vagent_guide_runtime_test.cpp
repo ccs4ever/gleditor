@@ -181,7 +181,7 @@ event StopTicks
 event HeartbeatPulse { count: Int }
 
 agent Heartbeat(period: Duration) {
-  var timer: Opt<Timer> := none
+  var timer: Timer := none
   var count: Int := 0
 
   on Initialize {
@@ -260,7 +260,7 @@ agent Child {
 }
 
 agent Parent {
-  var child: Opt<Agent> := none
+  var child: Agent := none
   var replies: Int := 0
 
   on Initialize {
@@ -520,8 +520,8 @@ agent Courier {
 }
 
 agent Dispatcher(units: Int, deadline: Duration) {
-  var warehouse: Opt<Agent> := none
-  var courier: Opt<Agent> := none
+  var warehouse: Agent := none
+  var courier: Agent := none
   var completed: Int := 0
 
   on Initialize {

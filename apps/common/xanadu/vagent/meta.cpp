@@ -949,7 +949,11 @@ MetaRunOutcome MetaRuntime::runFragment(CellRef head,
   // twin per kernel-side run (guards, conditions, arm speculation).
   if (spawned) vm_.disposeCursor(cur);
 
-  const auto produced = arena.asBool(*producedCell).value_or(false);
+  // The produced flag is a truthiness flag: a comparison op's own bool
+  // output, or an Int 1/0 the self-hosted emitter mints (vagent has no
+  // Bool literal).
+  const auto produced = arena.asBool(*producedCell).value_or(
+      arena.asInt64(*producedCell).value_or(0) != 0);
   MetaRunOutcome report;
   report.produced = produced;
   if (!outcome.success) {
@@ -2121,7 +2125,10 @@ MetaRuntime::matchAttach(CellRef clause, DimRef dim, CellRef head,
   if (!attach) return {}; // a clause with no current attach has no formals
   const auto canonical = signatureOf(*attach);
   if (!canonical.descriptor) return {};
-  if (sig.params != canonical.params || sig.resultType != canonical.resultType)
+  // A test is a goal: success is its verdict and its value is never read,
+  // so only the formals have to agree. A body's result shape still does.
+  if (sig.params != canonical.params ||
+      (bodyArm && sig.resultType != canonical.resultType))
     return std::unexpected(std::format(
         "graft {}: signature does not match the clause's formals", role));
   return {};
@@ -2188,8 +2195,9 @@ MetaRuntime::graftPlan(const SymbolTarget &goal, std::string_view name,
           std::format("graft_plan: {} must be Code<()>-shaped (result '{}')",
                        role, sig.resultType));
     if (!canonical.descriptor) return {};
-    if (sig.params != canonical.params ||
-        (testArm && sig.resultType != canonical.resultType))
+    // A test arm's value is never read (success is the verdict), so only
+    // its formals must match the goal's.
+    if (sig.params != canonical.params)
       return std::unexpected(std::format(
           "graft_plan: {} signature does not match the goal's clause "
            "formals",

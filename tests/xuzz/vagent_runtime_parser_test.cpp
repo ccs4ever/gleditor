@@ -152,14 +152,15 @@ behavior Reporter {
   on OutgoingReport as o { send_payload(o.recipient, o.content) }
 }
 
+predicate sealed()
+
 agent Adaptive(alert_level: Int, key_id: Str) {
   install Loopback()
   behavior Reporter
-  var sealed: Bool := false
 
-  on SecurityAlert as a [a.level > alert_level & sealed == false] {
+  on SecurityAlert as a [a.level > alert_level & not believes sealed()] {
     install Sealed(key_id)
-    sealed := true
+    believe sealed()
   }
 }
 )vagent";
@@ -238,8 +239,8 @@ agent MarsSurveyor(hazard_limit: Int, reserve_floor: Float, leg_cost: Float, set
   install TerrainPlanner(leg_cost)
   var budget: Float := 0.0
   var samples: Int := 0
-  var charging: Opt<Intention> := none
-  var beat: Opt<Timer> := none
+  var charging: Intention := none
+  var beat: Timer := none
 
   on Initialize { beat := Schedules.periodic(heartbeat, Heartbeat{}) }
   on Heartbeat { emit Alive{samples: samples} }
@@ -314,8 +315,8 @@ agent Courier {
 }
 
 agent Dispatcher(units: Int, deadline: Duration) {
-  var warehouse: Opt<Agent> := none
-  var courier: Opt<Agent> := none
+  var warehouse: Agent := none
+  var courier: Agent := none
 
   on Initialize {
     warehouse := spawn Warehouse(units) in inner
@@ -836,6 +837,34 @@ TEST(VagentParser, MembersAreCheckedAgainstTheirContainer) {
 TEST(VagentParser, ReservedWordCannotBeAParameter) {
   EXPECT_EQ(refusal("agent A(goal: Int) { }").code,
             ParseErrorCode::ExpectedName);
+}
+
+TEST(VagentParser, BoolOptAndTheirLiteralsAreGone) {
+  EXPECT_EQ(refusal("agent A { var f: Bool := 0 }").code,
+            ParseErrorCode::ExpectedType);
+  EXPECT_EQ(refusal("agent A { var f: Opt<Int> := none }").code,
+            ParseErrorCode::ExpectedType);
+  EXPECT_EQ(refusal("record R { v: Opt<Int> }").code,
+            ParseErrorCode::ExpectedType);
+  EXPECT_EQ(refusal("agent A { var f: Int := 0\n on E { f := true } }").code,
+            ParseErrorCode::ExpectedExpression);
+  EXPECT_EQ(refusal("agent A { var f: Int := 0\n on E { f := false } }").code,
+            ParseErrorCode::ExpectedExpression);
+  // A place or a field that may be empty starts as `none`.
+  expectParses("record R { v: Int := none, w: Int }\n"
+               "agent A { var t: Timer := none }\n",
+               "places that may be empty");
+  EXPECT_FALSE(parseUnit("record R { v: Int := 3 }\n").has_value());
+}
+
+TEST(VagentParser, APolicyFlagIsTheKeyAlone) {
+  auto u = parseUnit("predicate at(key who: Str, x: Float)\n"
+                     "  arbitrated by truest(max_age: 3s, allow_untested)\n");
+  ASSERT_TRUE(u.has_value()) << formatParseError(u.error());
+  const auto &p = std::get<PredicateDecl>(u->decls.at(0));
+  ASSERT_TRUE(p.arbitration.has_value());
+  ASSERT_EQ(p.arbitration->args.size(), 2U);
+  EXPECT_EQ(p.arbitration->args[1].key, "allow_untested");
 }
 
 TEST(VagentParser, DeeplyNestedInputIsRefusedNotCrashed) {

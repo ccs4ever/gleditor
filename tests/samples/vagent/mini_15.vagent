@@ -6,11 +6,11 @@ agent Seller(units: Int) {
   answer stock(): Int { units }
 }
 agent Buyer {
-  var seller: Opt<Agent> := none
+  var seller: Agent := none
   var available: Int := -1
   on Initialize { seller := spawn Seller(7) in inner }
   on Inspect { adopt InspectStock() }
   plan inspect for InspectStock {
-    available := ask seller!.stock() within 1s else 0
+    available := ask seller.stock() within 1s else 0
   }
 }

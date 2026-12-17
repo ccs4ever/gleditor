@@ -1,5 +1,10 @@
 # Vagent Shared Program Manifold (`U-A14`) and Live Agent Upgrade
 
+> **Superseded in part (4.1).** `Bool`, `true`, `false`, `Opt<T>`, `Some(v)`, `opt?`, `opt!`, `?.`
+> and `??` have since been removed from VAgent: success and failure are the only truth, and a place
+> initialised to `none` may be empty. Read the Option and Boolean-tier material below as history;
+> see [the goal-directed truth plan](vagent-goal-directed-truth.md).
+
 **Status:** Approved Specification (Proposals P17.1–P17.5 approved; Open Questions 1–3 resolved with
 Option B; companion to [`vagent-agent-language.md`](vagent-agent-language.md) v3.12, §11.1, §11.2,
 and §18 `U-A14`, [`vagent-native-agent.md`](vagent-native-agent.md) P20, and

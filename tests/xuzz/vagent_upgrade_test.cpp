@@ -394,7 +394,7 @@ event UpgradedReport { ver: Str, old_key: Str, count: Int }
 agent Worker {
   var count: Int := 0
   var note: Str := "running_v2"
-  var new_feature: Bool := true
+  var new_feature: Int := 1
 
   on Upgrade as u {
     emit UpgradedReport{ver: u.from_version, old_key: dropped_field("deprecated_key"), count: count} in outer

@@ -14,7 +14,6 @@ inline constexpr std::string_view kR1AstKinds[] = {
     // Literals and atoms.
     "lit.int",
     "lit.float",
-    "lit.bool",
     "lit.str",
     "lit.unit",
     "lit.microversion",
@@ -26,8 +25,6 @@ inline constexpr std::string_view kR1AstKinds[] = {
     "assign",
     "call",
     "field",
-    "safenav",
-    "coalesce",
     // Compound expressions.
     "let",
     "if",
@@ -82,9 +79,6 @@ inline constexpr std::string_view kR1AstKinds[] = {
     "pattern.record",
     "pattern.wildcard",
     "pattern.ctor",
-    // Postfix unwraps.
-    "unwrap.soft",
-    "unwrap.hard",
     // Declarations — one tag per DeclKind so marshalDeclToR1 stays lossless.
     "decl.agent",
     "decl.event",

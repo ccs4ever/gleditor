@@ -358,8 +358,8 @@ event Synthesize { target: Cell, src_cell: Cell }
 event Execute { a: Int, b: Int }
 
 agent ArithmeticAgent {
-  var writer_done: Bool := false
-  var linker_done: Bool := false
+  var writer_done: Int := 0
+  var linker_done: Int := 0
   var synth_result: Int := 0
 
   on Synthesize as ev {
@@ -368,12 +368,12 @@ agent ArithmeticAgent {
 
     // Test runtime execution of boot:writer inside turn
     let w_res := run(bw, [ev.target, ev.src_cell])
-    writer_done := true
+    writer_done := 1
 
     // Test runtime execution of boot:linker inside turn
     let d_seen := dim_named("d.seen")
     let l_res := run(bl, [ev.target, d_seen, 1, ev.src_cell])
-    linker_done := true
+    linker_done := 1
 
     // Synthesize a 3-op arithmetic fragment:
     // Op 0: Add, Op 1: Return, wrapped and built via build_fragment
@@ -565,7 +565,7 @@ TEST(VAgentR1AstTest, VocabularyFilingIsIdempotentAndMatchesCanonicalArray) {
   EXPECT_EQ(rank2.size(), std::size(kR1AstKinds));
 }
 
-TEST(VAgentR1AstTest, RoundTripAll18KindsWithRankGeometry) {
+TEST(VAgentR1AstTest, RoundTripAll17KindsWithRankGeometry) {
   MetaTestFixture f;
 
   struct KindSpec {
@@ -594,7 +594,7 @@ TEST(VAgentR1AstTest, RoundTripAll18KindsWithRankGeometry) {
       {ExprKind::Code, "code", "code"},
   };
 
-  ASSERT_EQ(sizeof(specs) / sizeof(specs[0]), 18u);
+  ASSERT_EQ(sizeof(specs) / sizeof(specs[0]), 17u);
 
   for (const auto &spec : specs) {
     Expr expr;

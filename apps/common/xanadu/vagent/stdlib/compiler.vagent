@@ -16,14 +16,14 @@ import std:compiler:decls
 // StageRequest naming the pass module and agent that owns it, carrying
 // the previous stage's product as `input`, and the pass agent answers
 // StageCompleted with its own product — which the orchestrator's
-// guarded clause unwraps and hands to the next request. Sibling
+// guarded clause reads and hands to the next request. Sibling
 // std:compiler:* units check standalone — imports are capability gates,
 // so each pass module re-declares the request/completion records and
 // the percept name is the only legal cross-module channel until
 // inter-module def dispatch lands.
 event CompileRequested { text: Str }
-event StageRequest { stage: Str, module: Str, agent: Str, input: Opt<Cell> }
-event StageCompleted { stage: Str, product: Opt<Cell> }
+event StageRequest { stage: Str, module: Str, agent: Str, input: Cell }
+event StageCompleted { stage: Str, product: Cell }
 event CompileRefused { stage: Str, message: Str }
 event CompileCompleted { image: Str, stages: Int }
 
@@ -45,8 +45,8 @@ event CompileCompleted { image: Str, stages: Int }
 behavior StagedCompiler {
   var stage_index: Int := -1
   var current_stage: Str := "idle"
-  var failed: Bool := false
-  var completed: Bool := false
+  var failed: () := none
+  var completed: () := none
   var failure_stage: Str := ""
   var failure_message: Str := ""
   var request_count: Int := 0
@@ -69,8 +69,8 @@ behavior StagedCompiler {
   on CompileRequested as a where a.text == "" {
     stage_index := -1
     current_stage := "idle"
-    failed := true
-    completed := false
+    failed := ()
+    completed := none
     failure_stage := "lex"
     failure_message := "empty source"
     request_count := 0
@@ -78,13 +78,13 @@ behavior StagedCompiler {
   }
 
   // The kickoff: hand the source text downstream as the lex stage's
-  // Opt<Cell> input. Every later hop waits on the pass agent's
+  // input cell. Every later hop waits on the pass agent's
   // StageCompleted — the product IS the next request's input.
   on CompileRequested as a where a.text != "" {
     stage_index := 0
     current_stage := "lex"
-    failed := false
-    completed := false
+    failed := none
+    completed := none
     failure_stage := ""
     failure_message := ""
     request_count := 1
@@ -100,7 +100,7 @@ behavior StagedCompiler {
     stage_index := 1
     current_stage := "parse"
     request_count := request_count + 1
-    let c := a.product ?? agent_cell()
+    let c := a.product
     emit StageRequest{stage: "parse",
                       module: "std:compiler:parser",
                       agent: "AstParser",
@@ -111,7 +111,7 @@ behavior StagedCompiler {
     stage_index := 2
     current_stage := "resolve"
     request_count := request_count + 1
-    let c := a.product ?? agent_cell()
+    let c := a.product
     emit StageRequest{stage: "resolve",
                       module: "std:compiler:resolve",
                       agent: "ScopeResolver",
@@ -122,7 +122,7 @@ behavior StagedCompiler {
     stage_index := 3
     current_stage := "expand"
     request_count := request_count + 1
-    let c := a.product ?? agent_cell()
+    let c := a.product
     emit StageRequest{stage: "expand",
                       module: "std:compiler:expand",
                       agent: "AstExpander",
@@ -133,7 +133,7 @@ behavior StagedCompiler {
     stage_index := 4
     current_stage := "check"
     request_count := request_count + 1
-    let c := a.product ?? agent_cell()
+    let c := a.product
     emit StageRequest{stage: "check",
                       module: "std:compiler:checker",
                       agent: "AstChecker",
@@ -144,7 +144,7 @@ behavior StagedCompiler {
     stage_index := 5
     current_stage := "emit"
     request_count := request_count + 1
-    let c := a.product ?? agent_cell()
+    let c := a.product
     emit StageRequest{stage: "emit",
                       module: "std:compiler:emitter",
                       agent: "AstEmitter",
@@ -161,8 +161,8 @@ behavior StagedCompiler {
   on StageCompleted as a where a.stage == "check-failed" {
     stage_index := 4
     current_stage := "idle"
-    failed := true
-    completed := false
+    failed := ()
+    completed := none
     failure_stage := "check"
     failure_message := "checker reported errors"
     emit CompileRefused{stage: "check", message: "checker reported errors"}
@@ -172,7 +172,7 @@ behavior StagedCompiler {
     stage_index := 6
     current_stage := "lower"
     request_count := request_count + 1
-    let c := a.product ?? agent_cell()
+    let c := a.product
     emit StageRequest{stage: "lower",
                       module: "std:compiler:decls",
                       agent: "DeclLowerer",
@@ -183,7 +183,7 @@ behavior StagedCompiler {
     stage_index := 7
     current_stage := "assemble"
     request_count := request_count + 1
-    let c := a.product ?? agent_cell()
+    let c := a.product
     emit StageRequest{stage: "assemble",
                       module: "std:compiler:fragment",
                       agent: "FragmentAssembler",
@@ -192,12 +192,12 @@ behavior StagedCompiler {
 
   on StageCompleted as a where a.stage == "assemble" {
     current_stage := "idle"
-    completed := true
+    completed := ()
     // The assemble product IS the image — its frag manifest
     // serialization rides the completion record instead of a
     // placeholder literal. let-bound Str works in emit payloads the
     // same way `stage: st` does in the pass clauses.
-    let c := a.product ?? agent_cell()
+    let c := a.product
     let img := zz.text_of(c)
     emit CompileCompleted{image: img, stages: 8}
   }

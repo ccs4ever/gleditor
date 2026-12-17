@@ -45,10 +45,7 @@ struct Operator {
 //   Assign   ::= Scan [ ':=' | '<-' Assign ]              right-associative (1)
 //   Scan     ::= Choice [ '?' Choice ]                    non-associative (2)
 //   Choice   ::= Conj { '|' Conj }                        alternation (3)
-//   Conj     ::= Coal { '&' Coal }                        goal conjunction (4)
-//   Coal     ::= Disj { '??' Disj }                       null coalescing (5)
-//   Disj     ::= Conj2 { 'or' Conj2 }                     logical or (6)
-//   Conj2    ::= Cmp { 'and' Cmp }                        logical and (7)
+//   Conj     ::= Cmp { '&' Cmp }                          goal conjunction (4)
 //   Cmp      ::= Range [ CmpOp Range ]                    non-associative (8)
 //   Range    ::= Add [ 'to' Add [ 'by' Add ] | '..' Add ] non-associative (9)
 //   Add      ::= Mul { ('+' | '-' | '++') Mul }           additive/concat (10)
@@ -455,14 +452,14 @@ std::vector<std::string> Parser::identifierList() {
 
 Type Parser::type() {
   Depth depth(*this);
-  // Postfix '?'/'??' are expression unwraps and the scan operator, never
-  // type suffixes: an optional type spells Opt<T> (harmonization §5.1),
-  // so `Int?` is a parse error rather than a silent Opt<Int>. The check
-  // runs at every return so `[T]?`, `()?` and `Name<...>?` all refuse.
+  // A type has no '?' suffix: no type holds emptiness, and a place that
+  // may be empty is a var or let initialised to none. The check runs at
+  // every return so `[T]?`, `()?` and `Name<...>?` all refuse.
   const auto rejectQuestionSuffix = [&] {
     layout();
     if (at(TokenKind::Question) || at(TokenKind::DoubleQuestion))
-      fail("postfix '?' is not a type suffix; optional types spell Opt<T>");
+      fail("postfix '?' is not a type suffix; a place that may be empty "
+           "is a var initialised to none");
   };
   if (accept(TokenKind::OpenBracket)) {
     Type result{"List", {type()}};
@@ -1202,7 +1199,7 @@ ExprPtr Parser::expression(int minimum) {
     const auto token = take();
     ExprPtr result;
     if (token.kind == TokenKind::DoubleQuestion) {
-      result = make(ExprKind::Coalesce, left->loc);
+      fail("'?\?' is gone: write 'a | b', which takes b when a fails");
     } else if (token.text == "to" || token.kind == TokenKind::DotDot) {
       // `to … by` and `..` share the level-9 Range node; '..' is also the
       // slice operator — an Index whose index child is a Range.
@@ -1276,34 +1273,19 @@ ExprPtr Parser::postfix(ExprPtr base, TokenKind *lastSuffix) {
       accessed->children.push_back(std::move(base));
       base = finish(std::move(accessed));
       last = TokenKind::Dot;
-    } else if (accept(TokenKind::QuestionDot)) {
-      const auto field = anyWord();
-      auto safenav     = make(ExprKind::SafeNav, base->loc, field.text);
-      safenav->children.push_back(std::move(base));
-      base = finish(std::move(safenav));
-      last = TokenKind::QuestionDot;
+    } else if (at(TokenKind::QuestionDot)) {
+      fail("'?.' is gone: a value is always present, so write '.' and let "
+           "a read of an empty place fail");
     } else if (at(TokenKind::Bang)) {
-      // Postfix hard unwrap `expr!` — assertive: `none!` raises
-      // ContractViolation. Distinct from prefix `!expr` (Unary "!",
-      // Tier-3 generation), which never reaches this branch.
-      take();
-      auto unwrap = make(ExprKind::HardUnwrap, base->loc, "!");
-      unwrap->children.push_back(std::move(base));
-      base = finish(std::move(unwrap));
-      last = TokenKind::Bang;
+      // Prefix `!expr` is generation and never reaches here; a `!` after
+      // an operand was the old unwrap.
+      fail("postfix '!' is gone: a value is always present, and reading "
+           "an empty place already fails");
     } else if (at(TokenKind::Question) && !startsOperand(peek(1))) {
-      // Postfix soft unwrap `expr?` — goal-directed: `none?` emits #Fail
-      // and backtracks. The lookahead is the scan/unwrap disambiguation
-      // (harmonization §4.1): a `?` followed by an operand-starting token
-      // is the level-2 infix scan `s ? e`, handled by binaryOperator —
-      // so `opt? - 1` parses as the scan `opt ? (-1)`, not unwrap-then-
-      // subtract; `(opt?) - 1` is the unwrap spelling. A `?` followed by
-      // a separator, delimiter, operator or newline is the unwrap.
-      take();
-      auto unwrap = make(ExprKind::SoftUnwrap, base->loc, "?");
-      unwrap->children.push_back(std::move(base));
-      base = finish(std::move(unwrap));
-      last = TokenKind::Question;
+      // A `?` followed by an operand is the infix scan `s ? e`; one that
+      // ends the operand was the old unwrap.
+      fail("postfix '?' is gone: a value is always present, and reading "
+           "an empty place already fails");
     } else
       break;
   }

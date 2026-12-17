@@ -53,17 +53,17 @@ struct PatternHarness {
   }
 };
 
-TEST(VAgentPatternMatchTest, BoolLiteralsSelectDeterministically) {
+TEST(VAgentPatternMatchTest, IntLiteralsSelectDeterministically) {
   PatternHarness h;
   const struct {
     const char *source;
     CellValue expected;
   } cases[] = {
-      {"match true with { true => { 1 }; false => { 0 } }",
+      {"match 1 with { 1 => { 1 }; 0 => { 0 } }",
        CellValue(std::int64_t{1})},
-      {"match false with { true => { 1 }; false => { 0 } }",
+      {"match 0 with { 1 => { 1 }; 0 => { 0 } }",
        CellValue(std::int64_t{0})},
-      {"match true with { true => { 1 }; _ => { 9 } }",
+      {"match 1 with { 1 => { 1 }; _ => { 9 } }",
        CellValue(std::int64_t{1})},
   };
   for (const auto &testCase : cases) {
@@ -80,8 +80,9 @@ TEST(VAgentPatternMatchTest, BoolLiteralsSelectDeterministically) {
 }
 
 TEST(VAgentPatternMatchTest, GuardedArmsComposeWithCtorPatterns) {
-  // `Some(?x) where …` narrows the payload before the arm body runs;
-  // a refused guard falls through to the next arm's pattern test.
+  // `?x where …` narrows the value before the arm body runs; a refused
+  // guard falls through to the next arm. A map read fails on a miss, so
+  // `|` supplies the fallback: there is no `Some` or `none` arm.
   zigzag::vortex::WorkerContext ctx;
   Compiler compiler{ctx.core, ctx.vm};
   const auto compileRun = [&](std::string_view source,
@@ -113,24 +114,24 @@ TEST(VAgentPatternMatchTest, GuardedArmsComposeWithCtorPatterns) {
       {"m", {map.result, Type{"Map", {Type{"Int", {}}, Type{"Int", {}}}}}}};
 
   // 41 passes the guard; the arm binds x and yields it.
-  auto hit = compileRun("match m[1] with { Some(?x) where x > 40 => { x }; "
-                        "Some(?x) => { 0 }; none => { -1 } }",
+  auto hit = compileRun("(match m[1] with { ?x where x > 40 => { x }; "
+                        "?x => { 0 } }) | -1",
                         bindings);
   ASSERT_TRUE(produced(hit));
   EXPECT_EQ(ctx.core.render(hit.result), CellValue(std::int64_t{41}));
   EXPECT_EQ(ctx.vm.choiceDepth(), 0U);
 
-  // 7 fails the guard — the unguarded Some arm wins.
-  auto guarded = compileRun("match m[2] with { Some(?x) where x > 40 => { x }; "
-                            "Some(?x) => { x * 10 }; none => { -1 } }",
+  // 7 fails the guard — the unguarded arm wins.
+  auto guarded = compileRun("(match m[2] with { ?x where x > 40 => { x }; "
+                            "?x => { x * 10 } }) | -1",
                             bindings);
   ASSERT_TRUE(produced(guarded));
   EXPECT_EQ(ctx.core.render(guarded.result), CellValue(std::int64_t{70}));
   EXPECT_EQ(ctx.vm.choiceDepth(), 0U);
 
-  // A missing key falls to none.
-  auto miss = compileRun("match m[9] with { Some(?x) where x > 40 => { x }; "
-                         "Some(?x) => { x * 10 }; none => { -1 } }",
+  // A missing key fails the read, and `|` yields the fallback.
+  auto miss = compileRun("(match m[9] with { ?x where x > 40 => { x }; "
+                         "?x => { x * 10 } }) | -1",
                          bindings);
   ASSERT_TRUE(produced(miss));
   EXPECT_EQ(ctx.core.render(miss.result), CellValue(std::int64_t{-1}));
@@ -184,7 +185,8 @@ TEST(VAgentPatternMatchTest, UnsupportedPatternsRefuseRatherThanMiscompile) {
       "match Point{x: 1, y: 2} with { [?a, ?b] => { a }; _ => { 0 } }",
       // Positional constructor patterns need declaration metadata.
       "match Point{x: 1, y: 2} with { Point(1, 2) => { 1 }; _ => { 0 } }",
-      // Some/record patterns require their subject kinds.
+      // There is no `Some` pattern; record patterns require their subject
+      // kinds.
       "match 5 with { Some(?x) => { x }; _ => { 0 } }",
       "match 5 with { Point{x: ?a} => { a }; _ => { 0 } }",
       // Nested record patterns await cell-ref field extraction: #FIND

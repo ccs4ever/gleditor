@@ -148,7 +148,7 @@ TEST(VAgentHarmonizationTest, LiteralZeroIndexIsAStaticRefusal) {
   }
 }
 
-TEST(VAgentHarmonizationTest, CoalesceYieldsPayloadOrFallback) {
+TEST(VAgentHarmonizationTest, AMapMissFallsBackThroughAlternation) {
   zigzag::vortex::WorkerContext ctx;
   Compiler compiler{ctx.core, ctx.vm};
   const auto compileRun = [&](std::string_view source,
@@ -170,32 +170,17 @@ TEST(VAgentHarmonizationTest, CoalesceYieldsPayloadOrFallback) {
     return ctx.arena.asBool(s.produced).value_or(false);
   };
 
-  // `none ?? v` yields the fallback; a map hit yields the payload.
-  auto fallback = compileRun("none ?? 42");
-  ASSERT_TRUE(produced(fallback));
-  EXPECT_EQ(ctx.core.render(fallback.result), CellValue(std::int64_t{42}));
-
-  auto hit = compileRun("Map{\"a\": 41}[\"a\"] ?? 0");
+  // A map read fails on a miss, so `|` supplies the fallback; a hit yields
+  // the value. There is no `??`.
+  auto hit = compileRun("Map{\"a\": 41}[\"a\"] | 0");
   ASSERT_TRUE(produced(hit));
   EXPECT_EQ(ctx.core.render(hit.result), CellValue(std::int64_t{41}));
 
-  auto miss = compileRun("Map{\"a\": 41}[\"b\"] ?? 7");
+  auto miss = compileRun("Map{\"a\": 41}[\"b\"] | 7");
   ASSERT_TRUE(produced(miss));
   EXPECT_EQ(ctx.core.render(miss.result), CellValue(std::int64_t{7}));
   EXPECT_EQ(ctx.vm.choiceDepth(), 0U);
   EXPECT_EQ(ctx.arena.outstandingMarks(), 0U);
-}
-
-TEST(VAgentHarmonizationTest, SafeNavPropagatesNoneWithoutUnwrapping) {
-  // `none?.field` never faults: the none arm yields the none term.
-  HarmHarness h;
-  auto statement = h.compile("none?.anything");
-  ASSERT_TRUE(statement) << (statement ? ""
-                                       : formatDiagnostic(statement.error()));
-  h.run(*statement);
-  EXPECT_TRUE(h.produced(*statement));
-  EXPECT_EQ(h.vm.choiceDepth(), 0U);
-  EXPECT_EQ(h.arena.outstandingMarks(), 0U);
 }
 
 TEST(VAgentHarmonizationTest, DelimiterOrthogonalityTupleListRecord) {

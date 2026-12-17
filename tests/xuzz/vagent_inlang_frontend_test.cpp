@@ -254,8 +254,6 @@ TEST(VAgentInlangFrontendTest,
       "0x1f",
       "3.14",
       "1.5e-2",
-      "true",
-      "false",
       "\"hello\"",
       "\"a\\\"b\\tc\\nd\\\\e\\u{0d}\"",
       "()",
@@ -270,23 +268,16 @@ TEST(VAgentInlangFrontendTest,
       "1 to 10",
       "1 to 10 by 2 + 1",
       "a < b & c <= d & e > f & g >= h & i == j & k != l",
-      "a & b | c and d or e",
-      "a ?? b ?? c",
+      "a & b | c & d | e",
       "s ? (a | b)",
       "a := b := 3",
       // Postfix operators
       "f(a, b)",
       "zz.make_cell(x)",
       "a.b.c",
-      "a?.b",
-      "a?",
-      "a? - 1",
-      "(a?) - 1",
-      "a?.b?",
-      "x!",
       "a[i]",
       "s[1..3]",
-      "f(x).y[0]?.z!",
+      "f(x).y[0].z",
       // Collections & records
       "[1, 2, ...xs]",
       "(1, a + 2)",
@@ -299,12 +290,12 @@ TEST(VAgentInlangFrontendTest,
       "if c\nthen a\nelse b",
       "{ let x := 1; let y := x + 2; y }",
       "{ let x: Int := 5\n x }",
-      "{ let opt: Opt<Cell> := none\n opt }",
+      "{ let opt: Cell := none\n opt }",
       "{ let m: Map<Str, [Int]> := Map{}\n m }",
       "{ let (a, b) := pair\n a + b }",
       "{ let _ := f()\n 1 }",
       "match x with { 0 => \"zero\"; _ => \"other\" }",
-      "match opt with { Some(?v) where v > 0 => v\n none => 0 }",
+      "match x with { ?v where v > 0 => v\n 0 => 0 }",
       ("match v with { (a, b) => { let s := a + b; s }\n"
        " [h, ...t] => h; _ => 0 }"),
       "match pt with { Point{x: ?px, y: ?py} => px + py }",
@@ -340,6 +331,18 @@ TEST(VAgentInlangFrontendTest,
     ASSERT_TRUE(unmarshaledWant) << unmarshaledWant.error();
     std::string why;
     EXPECT_TRUE(exprEq(**unmarshaledGot, **unmarshaledWant, why)) << why;
+  }
+
+  // The retired Opt operators are refused by both front ends.
+  static constexpr const char *kRetired[] = {
+      "a ?? b", "a?.b", "a?", "(a?) - 1", "x!", "f(x).y[0]?.z",
+  };
+  for (const char *source : kRetired) {
+    SCOPED_TRACE(source);
+    const auto tokens = driver.lexAll(source);
+    ASSERT_TRUE(tokens) << tokens.error().detail;
+    EXPECT_FALSE(driver.exprCells(*tokens));
+    EXPECT_FALSE(parseSourceToR1(ctx.arena, ctx.core, source));
   }
 }
 
@@ -418,7 +421,7 @@ agent Worker {
   def bounded(x: Int): Int requires x < 10 ensures x >= 0 {
     x + 1
   }
-  answer query(k: Str): Bool {
+  answer query(k: Str): Str {
     k == "ok"
   }
 }
@@ -470,7 +473,7 @@ agent Worker {
 
   // Verify parser.vagent also skips `effect preempts` cleanly before `answer`.
   const std::string ansSrc =
-      "agent A {\n  effect preempts answer q(k: Str): Bool { true }\n}\n";
+      "agent A {\n  effect preempts answer q(k: Str): Str { k }\n}\n";
   const auto ansTokens = driver.lexAll(ansSrc);
   ASSERT_TRUE(ansTokens) << ansTokens.error().detail;
   const auto ansParsed = driver.parseAll(*ansTokens);

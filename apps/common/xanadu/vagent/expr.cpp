@@ -60,7 +60,6 @@ std::optional<BinOp> binOpAt(std::span<const ExprToken> t, std::size_t pos) {
 
   if (pos + 1 < t.size()) {
     const auto &n = t[pos + 1];
-    if (k == "Scan" && n.kind == "Scan") return BinOp{5, false, true, 2, "??"};
     if (k == "Dot" && n.kind == "Dot") return BinOp{9, false, true, 2, ".."};
     // `&&`/`||` are not operators in the reference grammar — the lexer
     // has no combined kinds and `&`/`|` can't start an operand, so the
@@ -234,18 +233,6 @@ struct Parser {
     return other();
   }
 
-  // `?.name` safe navigation — the staged lexer has no QuestionDot
-  // kind, so `?.` arrives as Scan+Dot; `.name` can't start an operand,
-  // so the triple is unambiguous against the `?` scan/unwrap operators.
-  bool atSafeNav() const {
-    const auto *q = peek();
-    if (!q || q->kind != "Scan") return false;
-    const auto *d = peek(1);
-    if (!d || d->kind != "Dot") return false;
-    const auto *m = peek(2);
-    return m && (m->kind == "Identifier" || m->kind == "Keyword");
-  }
-
   // parser.cpp's startsOperand over the extent vocabulary — decides
   // whether a postfix `?` is the soft unwrap or the infix scan op.
   bool startsOperandTok(const ExprToken &tok) const {
@@ -259,7 +246,7 @@ struct Parser {
       return true;
     if (k == "Keyword") {
       const auto &x = tok.text;
-      return x == "true" || x == "false" || x == "none" || x == "if" ||
+      return x == "none" || x == "fail" || x == "if" ||
              x == "while" || x == "for" || x == "not" || x == "scan" ||
              x == "match" || x == "map" || x == "static" || x == "splice" ||
              x == "findall" || x == "believes" || x == "self";
@@ -271,42 +258,19 @@ struct Parser {
     for (;;) {
       const auto *tok = peek();
       if (!tok) return;
-      if (atSafeNav()) {
-        pos += 3; // Scan + Dot + name
-        ManifestExpr a;
-        a.kind = ManifestExprKind::SafeNav;
-        a.text = std::string{t[pos - 1].text};
-        a.args.push_back(std::move(e));
-        e = std::move(a);
-        continue;
-      }
       if (tok->kind == "Scan") {
-        // `expr?` soft unwrap — a following operand-start means the
-        // infix `?` scan op instead (and `??` is the coalesce pair);
-        // SafeNav's Scan+Dot was consumed above. End-of-extent counts
-        // as a separator: `let y := x?` has nothing after the `?`.
+        // `?.`, `??` and postfix `?` are gone: a value is always present.
+        // A Scan here either starts the infix scan `s ? e` (an operand
+        // follows) or is one of the removed Opt forms, which fail.
         const auto *n = peek(1);
-        const bool dotName =
-            n && n->kind == "Dot" && peek(2) &&
-            (peek(2)->kind == "Identifier" || peek(2)->kind == "Keyword");
-        if ((!n || (n->kind != "Scan" && !dotName && !startsOperandTok(*n)))) {
-          ++pos;
-          ManifestExpr a;
-          a.kind = ManifestExprKind::SoftUnwrap;
-          a.args.push_back(std::move(e));
-          e = std::move(a);
-          continue;
-        }
+        if (!n || n->kind == "Scan" || n->kind == "Dot" || !startsOperandTok(*n))
+          failed = true;
         return;
       }
       if (tok->kind == "Bang") {
-        // Postfix hard unwrap `expr!` — prefix `!` is parsePrefix's.
-        ++pos;
-        ManifestExpr a;
-        a.kind = ManifestExprKind::HardUnwrap;
-        a.args.push_back(std::move(e));
-        e = std::move(a);
-        continue;
+        // Postfix `!` is gone; prefix `!` (generation) is parsePrefix's.
+        failed = true;
+        return;
       }
       if (atAccess()) {
         pos += 2; // Dot + name
@@ -393,7 +357,7 @@ struct Parser {
       e.text = std::string{x};
       return e;
     }
-    if (k == "Keyword" && (x == "true" || x == "false" || x == "none")) {
+    if (k == "Keyword" && (x == "none" || x == "fail")) {
       ++pos;
       ManifestExpr e;
       e.kind = ManifestExprKind::Literal;

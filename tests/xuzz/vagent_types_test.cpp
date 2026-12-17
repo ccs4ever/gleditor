@@ -1,6 +1,6 @@
 /**
  * @file vagent_types_test.cpp
- * @brief `Opt<T>`, the built-in events of the implicit prelude and the unit of
+ * @brief Places that may be empty, the built-in events of the implicit prelude and the unit of
  *        `Time` and `Duration` (design §5.9, §8.2, §8.7, §10), driven end to
  *        end through `CompiledProgram` and `LocalHost`.
  */
@@ -105,7 +105,7 @@ protected:
   }
 };
 
-// -- Opt<T>
+// -- Places that may be empty
 // ---------------------------------------------------------------------
 
 constexpr const char *kOpt = R"vagent(
@@ -115,11 +115,11 @@ event Probe { }
 event Fire { }
 event Drop { }
 
-record Box { v: Opt<Int>, w: Int }
+record Box { v: Int := none, w: Int }
 
 agent A {
-  var beat: Opt<Timer> := none
-  var count: Opt<Int> := none
+  var beat: Timer := none
+  var count: Int := none
   var box: Box := Box{w: 1}
   var fired: Int := 0
   var present: Int := 0
@@ -198,7 +198,7 @@ TEST_F(VagentTypes, AssigningATToAnOptStoresItAndCancelClearsIt) {
 
 TEST_F(VagentTypes, ARecordFieldLeftOutIsNone) {
   load(R"vagent(
-record Box { v: Opt<Int>, w: Int }
+record Box { v: Int := none, w: Int }
 event Make { }
 event Q { }
 agent B {
@@ -230,7 +230,7 @@ agent Child {
 }
 agent Parent {
   var host_src: Int := 0
-  var from_kid: Opt<Agent> := none
+  var from_kid: Agent := none
   var outer_hits: Int := 0
   var parent_set: Int := 0
   on Initialize { spawn Child() in inner }
@@ -298,7 +298,7 @@ TEST(VagentPrelude, EveryBuiltInEventOfTheDesignIsDeclared) {
 TEST(VagentPrelude, AHandlerForABuiltInEventChecksAndCompiles) {
   const auto ok = CompiledProgram::fromSource(R"vagent(
 agent A {
-  var c: Opt<Agent> := none
+  var c: Agent := none
   var t: Str := ""
   on ChildDown as d { c := d.child }
   on ChildStopping as s { c := s.child; t := s.cause }
@@ -326,7 +326,7 @@ event Stop { }
 event Kill { }
 
 agent Leaf {
-  var former: Opt<Agent> := none
+  var former: Agent := none
   var orphaned: Int := 0
   var has_parent: Int := 0
   on Orphaned as o {
@@ -338,8 +338,8 @@ agent Leaf {
 
 agent Top {
   var kid: [Agent] := []
-  var down: Opt<Agent> := none
-  var stopping: Opt<Agent> := none
+  var down: Agent := none
+  var stopping: Agent := none
   var why: Str := ""
   on Initialize { kid := kid ++ [spawn Leaf() in inner] }
   on Stop { stop kid[0] }
@@ -393,7 +393,7 @@ TEST_F(VagentTypes, OnChildDownFiresForAChildThatVanishedWithoutAWord) {
 TEST_F(VagentTypes, OnSpawnFailedDispatchesWithItsChildField) {
   load(R"vagent(
 agent Top {
-  var failed: Opt<Agent> := none
+  var failed: Agent := none
   on SpawnFailed as f { failed := f.child }
 }
 )vagent");
@@ -415,7 +415,7 @@ agent Leaf {
 }
 agent Top {
   var kid: [Agent] := []
-  var dest: Opt<Agent> := none
+  var dest: Agent := none
   var kind: Str := ""
   var cause: Str := ""
   on Initialize {

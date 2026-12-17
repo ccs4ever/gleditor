@@ -7,8 +7,8 @@ import std:goal (tab, upto)
 
 // The staged-pipeline contract, re-declared module-locally — see
 // lexer.vagent for why the percept name is the cross-module channel.
-event StageRequest { stage: Str, module: Str, agent: Str, input: Opt<Cell> }
-event StageCompleted { stage: Str, product: Opt<Cell> }
+event StageRequest { stage: Str, module: Str, agent: Str, input: Cell }
+event StageCompleted { stage: Str, product: Cell }
 
 agent AstChecker {
   var error_msg: Str := ""
@@ -17,84 +17,34 @@ agent AstChecker {
   var capture_count: Int := 0
   var check_product_text: Str := ""
 
-  def is_reserved_param(name: Str): Bool {
-    match name with {
-      "result" => true
-      "produced" => true
-      "pure" => true
-      "closed" => true
-      "arity" => true
-      _ => false
-    }
+  def is_reserved_param(name: Str) {
+    name == ("result" | "produced" | "pure" | "closed" | "arity")
   }
 
   // The 29-name isStdMetaReservedName oracle (checker.cpp); keep in step.
   // "reify"/"validate" were extra arms — not in the oracle (validate is a
   // builtin signature, reify a kVerbs member; neither is shadow-refused).
-  def is_meta_reserved(name: Str): Bool {
-    match name with {
-      "run" => true
-      "value_of" => true
-      "register" => true
-      "register_all" => true
-      "registration" => true
-      "dim_named" => true
-      "as_body" => true
-      "head_of" => true
-      "var_of" => true
-      "make_cell" => true
-      "boot_writer" => true
-      "boot_linker" => true
-      "join_batch" => true
-      "build_fragment" => true
-      "compile_fragment" => true
-      "grab_of" => true
-      "step_of" => true
-      "values_of" => true
-      "set_values" => true
-      "set_var" => true
-      "link_of" => true
-      "links_of" => true
-      "set_link" => true
-      "append_link" => true
-      "mint_op" => true
-      "op_bind_in" => true
-      "op_bind_out" => true
-      "none_cell" => true
-      "str_to_double" => true
-      _ => false
-    }
+  def is_meta_reserved(name: Str) {
+    name == ("run" | "value_of" | "register" | "register_all" |
+             "registration" | "dim_named" | "as_body" | "head_of" |
+             "var_of" | "make_cell" | "boot_writer" | "boot_linker" |
+             "join_batch" | "build_fragment" | "compile_fragment" |
+             "grab_of" | "step_of" | "values_of" | "set_values" |
+             "set_var" | "link_of" | "links_of" | "set_link" |
+             "append_link" | "mint_op" | "op_bind_in" | "op_bind_out" |
+             "none_cell" | "str_to_double")
   }
 
-  def is_numeric(t: Str): Bool {
-    match t with {
-      "Int" => true
-      "Float" => true
-      _ => false
-    }
+  def is_numeric(t: Str) {
+    t == ("Int" | "Float")
   }
 
-  def is_comparison_op(op: Str): Bool {
-    match op with {
-      "<" => true
-      "<=" => true
-      ">" => true
-      ">=" => true
-      "==" => true
-      "!=" => true
-      _ => false
-    }
+  def is_comparison_op(op: Str) {
+    op == ("<" | "<=" | ">" | ">=" | "==" | "!=")
   }
 
-  def is_arithmetic_op(op: Str): Bool {
-    match op with {
-      "+" => true
-      "-" => true
-      "*" => true
-      "/" => true
-      "%" => true
-      _ => false
-    }
+  def is_arithmetic_op(op: Str) {
+    op == ("+" | "-" | "*" | "/" | "%")
   }
 
   // Impure std:meta builtins — the builtin(…, false) purity flag in
@@ -102,63 +52,35 @@ agent AstChecker {
   // sprout_synapse family was missing entirely. Qualifier-scoped impure
   // builtins from other modules (Schedules/Logging/zigzag/hypertime)
   // need a qualifier channel this classifier doesn't have.
-  def is_impure_call(name: Str): Bool {
-    match name with {
-      "make_cell" => true
-      "register" => true
-      "register_all" => true
-      "join_batch" => true
-      "build_fragment" => true
-      "compile_fragment" => true
-      "set_values" => true
-      "set_var" => true
-      "set_link" => true
-      "append_link" => true
-      "mint_op" => true
-      "op_bind_in" => true
-      "op_bind_out" => true
-      "graft_plan" => true
-      "learn_plan" => true
-      "graft_handler" => true
-      "learn_handler" => true
-      "graft_where" => true
-      "learn_where" => true
-      "graft_body" => true
-      "learn_body" => true
-      "graft_method" => true
-      "learn_method" => true
-      "prune" => true
-      "unlearn" => true
-      "set_weight" => true
-      "sprout_synapse" => true
-      _ => false
-    }
+  def is_impure_call(name: Str) {
+    name == ("make_cell" | "register" | "register_all" | "join_batch" |
+             "build_fragment" | "compile_fragment" | "set_values" |
+             "set_var" | "set_link" | "append_link" | "mint_op" |
+             "op_bind_in" | "op_bind_out" | "graft_plan" | "learn_plan" |
+             "graft_handler" | "learn_handler" | "graft_where" |
+             "learn_where" | "graft_body" | "learn_body" |
+             "graft_method" | "learn_method" | "prune" | "unlearn" |
+             "set_weight" | "sprout_synapse")
   }
 
-  def validate_param_name(name: Str, meta_imported: Bool): Str {
-    if is_reserved_param(name) == true then "reserved_descriptor_key"
-    else if meta_imported == true then {
-      if is_meta_reserved(name) == true then "unimported_meta_keyword"
-      else "ok"
-    } else "ok"
+  def validate_param_name(name: Str, meta_imported: Int): Str {
+    if is_reserved_param(name) then "reserved_descriptor_key"
+    else if meta_imported == 1 & is_meta_reserved(name) then "unimported_meta_keyword"
+    else "ok"
   }
 
-  def is_subtype(actual: Str, expected: Str): Bool {
-    if actual == expected then true
-    else if actual == "Bottom" then true
-    else false
+  def is_subtype(actual: Str, expected: Str) {
+    actual == (expected | "Bottom")
   }
 
   // Mirrors compiler.cpp's preflight typing: goal combinators & and |
   // yield operand types (right and left respectively — NOT bitwise Int,
   // there are no bitwise operators in the grammar); comparisons yield
-  // the right operand's value; and/or are the Bool operators; ++ is Str;
-  // ? is the scan's right type. MicroVersion comparisons type Bool in
-  // the real checker — invisible to this simplified tag set.
+  // the right operand's value; ++ is Str; ? is the scan's right type.
   def infer_binary_type(op: Str, left: Str, right: Str): Str {
-    if is_arithmetic_op(op) == true then {
-      if is_numeric(left) == true then {
-        if is_numeric(right) == true then {
+    if is_arithmetic_op(op) then {
+      if is_numeric(left) then {
+        if is_numeric(right) then {
           if left == "Float" then "Float"
           else if right == "Float" then "Float"
           else "Int"
@@ -169,8 +91,6 @@ agent AstChecker {
         "&" => right
         "|" => left
         "?" => if left == "Str" then right else "type_error"
-        "and" => if left == "Bool" & right == "Bool" then "Bool" else "type_error"
-        "or" => if left == "Bool" & right == "Bool" then "Bool" else "type_error"
         "++" => if left == "Str" & right == "Str" then "Str" else "type_error"
         "==" => if left == right | left == "Cell" | right == "Cell" then right else "type_error"
         "!=" => if left == right | left == "Cell" | right == "Cell" then right else "type_error"
@@ -184,8 +104,7 @@ agent AstChecker {
   }
 
   // Ordered comparisons need same-typed numeric-or-Str operands and yield
-  // the right operand's value. `==` can't appear in a `|` with Bool goals
-  // (it yields the operand, not Bool), so the operand-kind test is a match.
+  // the right operand's value.
   def infer_ordered_type(left: Str, right: Str): Str {
     if left == right then {
       match left with {
@@ -199,8 +118,8 @@ agent AstChecker {
 
   def infer_unary_type(op: Str, arg: Str): Str {
     match op with {
-      "-" => if is_numeric(arg) == true then arg else "type_error"
-      "not" => if arg == "Bool" then "Unit" else "type_error"
+      "-" => if is_numeric(arg) then arg else "type_error"
+      "not" => "()"
       _ => "unknown_operator"
     }
   }
@@ -336,34 +255,18 @@ agent AstChecker {
   }
 
   // Refusal propagation: has_err scans the finished product for the
-  // first `err` record (early exit — ~2 calls/line), and stage_tag
-  // renders the StageCompleted stage field. Emitting
+  // first `err` record (early exit — ~2 calls/line), and the handler
+  // renders the StageCompleted stage field from it. Emitting
   // StageCompleted{stage: "check-failed"} instead of "check" lets the
   // orchestrator refuse WITHOUT a conditional emit — clause bodies are
   // flat statement sequences and `emit` inside `if` stubs silently, so
   // the verdict rides the stage string the way `st` already does.
-  def has_err(src: Str, pos: Int, len: Int): Bool {
-    if pos >= len then {
-      false
-    } else {
-      let rest := str_slice(src, pos, len)
-      let line := rest ? (tab(upto("\n")) | "")
-      let next := line_next(pos, str_len(line), len)
-      let f1 := line ? (tab(upto("\t")) | "")
-      if f1 == "err" then {
-        true
-      } else {
-        has_err(src, next, len)
-      }
-    }
-  }
-
-  def stage_tag(bad: Bool): Str {
-    if bad then {
-      "check-failed"
-    } else {
-      "check"
-    }
+  def has_err(src: Str, pos: Int, len: Int): Str {
+    pos < len
+    let rest := str_slice(src, pos, len)
+    let line := rest ? (tab(upto("\n")) | "")
+    let f1 := line ? (tab(upto("\t")) | "")
+    f1 == "err" | has_err(src, line_next(pos, str_len(line), len), len)
   }
 
   // Stage-entry: the check stage's real body — structural validation
@@ -378,12 +281,11 @@ agent AstChecker {
   }
 
   on StageRequest as a where a.agent == "AstChecker" {
-    let src := a.input ?? agent_cell()
+    let src := a.input
     let product := run_stage(src)
     check_product_text := zz.text_of(product)
     let t := zz.text_of(product)
-    let bad := has_err(t, 0, str_len(t))
-    let out := stage_tag(bad)
+    let out := if has_err(t, 0, str_len(t)) then "check-failed" else "check"
     emit StageCompleted{stage: out, product: product}
   }
 
@@ -412,65 +314,43 @@ agent AstChecker {
   }
 
   def r1_link(a: Cell, dim: Str, b: Cell): () {
-    let ok := if true then { zz.set_link(a, dim, b) } else { false }
-    ()
+    zz.set_link(a, dim, b)
   }
 
   def r1_tag(node: Cell): Str {
-    let n := zz.follow(node, "d.name")
-    if n != none then zz.text_of(n!) else ""
+    zz.text_of(zz.follow(node, "d.name")) | ""
   }
 
+  // The first error wins: a later one leaves the recorded message alone.
   def r1_err(st: Cell, msg: Str): Str {
     let ec := zz.follow(st, "d.name")
-    if ec != none then {
-      let cur := zz.text_of(ec!)
-      if cur == "" then {
-        zz.set_text(ec!, msg)
-      }
-    }
+    if zz.text_of(ec) == "" then zz.set_text(ec, msg)
     ""
   }
 
-  def r1_has_err(st: Cell): Bool {
-    let ec := zz.follow(st, "d.name")
-    if ec != none then {
-      let cur := zz.text_of(ec!)
-      if cur != "" then true else false
-    } else {
-      false
-    }
+  def r1_has_err(st: Cell) {
+    zz.text_of(zz.follow(st, "d.name")) != ""
   }
 
   def r1_set_impure(st: Cell): () {
-    let pc := zz.follow(st, "d.grab")
-    if pc != none then zz.set_text(pc!, "0")
+    zz.set_text(zz.follow(st, "d.grab"), "0")
   }
 
   def r1_next_cap(st: Cell): Int {
+    zz.set_text(zz.follow(st, "d.step"), "0")
     let cc := zz.follow(st, "d.spin")
-    let cl := zz.follow(st, "d.step")
-    if cl != none then zz.set_text(cl!, "0")
-    if cc != none then {
-      let cur := zz.int_of(cc!) ?? 0
-      let nxt := cur + 1
-      zz.set_value(cc!, nxt)
-      nxt
-    } else {
-      1
-    }
+    let nxt := (zz.int_of(cc) | 0) + 1
+    zz.set_value(cc, nxt)
+    nxt
   }
 
   def r1_set_type(node: Cell, t: Str): Str {
-    if t != "" then {
-      r1_link(node, "d.values", r1_mk(t))
-    }
+    if t != "" then r1_link(node, "d.values", r1_mk(t))
     t
   }
 
   def r1_vars_tail(c: Cell): Cell {
-    let nxt := zz.follow(c, "d.record-key")
-    if nxt != none then r1_vars_tail(nxt!) else c
+    r1_vars_tail(zz.follow(c, "d.record-key")) | c
   }
 
   def r1_add_var(owner: Cell, vkey: Str, val_cell: Cell): () {
@@ -480,42 +360,27 @@ agent AstChecker {
     r1_link(rec, "d.values", val_cell)
   }
 
-  def r1_find_var_in(cur_opt: Opt<Cell>, vkey: Str): Opt<Cell> {
-    if cur_opt == none then {
-      let empty: Opt<Cell> := none
-      empty
-    } else {
-      let c := cur_opt!
-      let k := zz.text_of(c)
-      if k == vkey then zz.follow(c, "d.values")
-      else r1_find_var_in(zz.follow(c, "d.record-key"), vkey)
-    }
+  // The value recorded under vkey; fails when the chain has none.
+  def r1_find_var_in(c: Cell, vkey: Str): Cell {
+    if zz.text_of(c) == vkey then zz.follow(c, "d.values")
+    else r1_find_var_in(zz.follow(c, "d.record-key"), vkey)
   }
 
-  def r1_find_var(owner: Cell, vkey: Str): Opt<Cell> {
+  def r1_find_var(owner: Cell, vkey: Str): Cell {
     r1_find_var_in(zz.follow(owner, "d.record-key"), vkey)
   }
 
   // --- String & Type Algebra Helpers ---
 
-  def r1_starts_with(s: Str, p: Str): Bool {
-    let ls := str_len(s)
-    let lp := str_len(p)
-    if ls >= lp then {
-      if str_slice(s, 0, lp) == p then true else false
-    } else {
-      false
-    }
+  def r1_starts_with(s: Str, p: Str) {
+    str_len(s) >= str_len(p)
+    str_slice(s, 0, str_len(p)) == p
   }
 
-  def r1_ends_with(s: Str, suf: Str): Bool {
+  def r1_ends_with(s: Str, suf: Str) {
     let ls := str_len(s)
-    let lq := str_len(suf)
-    if ls >= lq then {
-      if str_slice(s, ls - lq, ls) == suf then true else false
-    } else {
-      false
-    }
+    ls >= str_len(suf)
+    str_slice(s, ls - str_len(suf), ls) == suf
   }
 
   def r1_strip_wrap(s: Str, prefix: Str): Str {
@@ -582,8 +447,6 @@ agent AstChecker {
     let lt := str_len(t)
     if lt >= 2 & str_slice(t, 0, 1) == "[" & str_slice(t, lt - 1, lt) == "]" then {
       "List<" ++ r1_norm_type(str_slice(t, 1, lt - 1)) ++ ">"
-    } else if r1_starts_with(t, "Opt<") & r1_ends_with(t, ">") then {
-      "Opt<" ++ r1_norm_type(r1_strip_wrap(t, "Opt<")) ++ ">"
     } else if r1_starts_with(t, "List<") & r1_ends_with(t, ">") then {
       "List<" ++ r1_norm_type(r1_strip_wrap(t, "List<")) ++ ">"
     } else if r1_starts_with(t, "Code<") & r1_ends_with(t, ">") then {
@@ -629,88 +492,47 @@ agent AstChecker {
     }
   }
 
-  def r1_is_ordered(t: Str): Bool {
-    match t with {
-      "Int" => true
-      "Float" => true
-      "Str" => true
-      "Time" => true
-      "Duration" => true
-      "MicroVersion" => true
-      "Cell" => true
-      _ => false
-    }
+  def r1_is_ordered(t: Str) {
+    t == ("Int" | "Float" | "Str" | "Time" | "Duration" |
+          "MicroVersion" | "Cell")
   }
 
-  def r1_is_map_key(t: Str): Bool {
-    match t with {
-      "Str" => true
-      "Int" => true
-      "Bool" => true
-      "Cell" => true
-      "<any>" => true
-      _ => false
-    }
+  def r1_is_map_key(t: Str) {
+    t == ("Str" | "Int" | "Cell" | "<any>")
   }
 
-  def r1_is_lit_expr(t: Str): Bool {
-    match t with {
-      "Int" => true
-      "Float" => true
-      "Str" => true
-      "Bool" => true
-      "()" => true
-      "Cell" => true
-      _ => false
-    }
+  def r1_is_lit_expr(t: Str) {
+    t == ("Int" | "Float" | "Str" | "()" | "Cell")
   }
 
-  def r1_tuple_compat(a: Str, b: Str): Bool {
+  def r1_tuple_compat(a: Str, b: Str): () {
     let la := str_len(a)
     let lb := str_len(b)
     let ca := r1_find_comma(a, 0, la, 0)
     let cb := r1_find_comma(b, 0, lb, 0)
     if ca == -1 & cb == -1 then {
       r1_is_compatible(r1_trim(a), r1_trim(b))
-    } else if ca != -1 & cb != -1 then {
-      let ha := r1_trim(str_slice(a, 0, ca))
-      let hb := r1_trim(str_slice(b, 0, cb))
-      if r1_is_compatible(ha, hb) == true then {
-        let ta := if ca + 1 < la then str_slice(a, ca + 1, la) else ""
-        let tb := if cb + 1 < lb then str_slice(b, cb + 1, lb) else ""
-        r1_tuple_compat(ta, tb)
-      } else {
-        false
-      }
     } else {
-      false
+      ca != -1 & cb != -1
+      r1_is_compatible(r1_trim(str_slice(a, 0, ca)), r1_trim(str_slice(b, 0, cb)))
+      r1_tuple_compat(if ca + 1 < la then str_slice(a, ca + 1, la) else "",
+                      if cb + 1 < lb then str_slice(b, cb + 1, lb) else "")
     }
   }
 
-  def r1_is_compatible(actual: Str, expected: Str): Bool {
-    if actual == expected then true
-    else if actual == "<bottom>" | actual == "<unknown>" |
-            expected == "<unknown>" | actual == "<any>" |
-            expected == "<any>" then true
-    else if r1_starts_with(expected, "Opt<") then {
-      let exp_in := r1_strip_wrap(expected, "Opt<")
-      if actual == "<none>" then true
-      else if r1_starts_with(actual, "Opt<") then {
-        r1_is_compatible(r1_strip_wrap(actual, "Opt<"), exp_in)
-      } else {
-        r1_is_compatible(actual, exp_in)
-      }
-    } else if r1_starts_with(actual, "List<") &
-              r1_starts_with(expected, "List<") then {
+  // Succeeds when a value of type actual fits a slot of type expected.
+  def r1_is_compatible(actual: Str, expected: Str): () {
+    if actual == expected then ()
+    else if actual == ("<bottom>" | "<unknown>" | "<any>") then ()
+    else if expected == ("<unknown>" | "<any>") then ()
+    else if r1_starts_with(actual, "List<") &
+            r1_starts_with(expected, "List<") then {
       r1_is_compatible(r1_strip_wrap(actual, "List<"),
                        r1_strip_wrap(expected, "List<"))
     } else if r1_starts_with(actual, "Map<") &
               r1_starts_with(expected, "Map<") then {
-      if r1_is_compatible(r1_map_key_type(actual), r1_map_key_type(expected)) == true then {
-        r1_is_compatible(r1_map_val_type(actual), r1_map_val_type(expected))
-      } else {
-        false
-      }
+      r1_is_compatible(r1_map_key_type(actual), r1_map_key_type(expected))
+      r1_is_compatible(r1_map_val_type(actual), r1_map_val_type(expected))
     } else if r1_starts_with(actual, "Tuple<") &
               r1_starts_with(expected, "Tuple<") then {
       r1_tuple_compat(r1_strip_wrap(actual, "Tuple<"),
@@ -719,37 +541,29 @@ agent AstChecker {
               r1_starts_with(expected, "Code<") then {
       r1_is_compatible(r1_strip_wrap(actual, "Code<"),
                        r1_strip_wrap(expected, "Code<"))
-    } else if expected == "Code" then {
-      r1_starts_with(actual, "Code<")
-    } else if expected == "CellValue" then {
-      if actual == "Str" | actual == "Int" | actual == "Float" |
-         actual == "Bool" | actual == "CellValue" then true else false
-    } else {
-      false
-    }
+    } else if expected == "Code" & r1_starts_with(actual, "Code<") then ()
+    else if expected == "CellValue" &
+            actual == ("Str" | "Int" | "Float" | "CellValue") then ()
+    else fail
   }
 
-  def r1_compat_or_cell(a: Str, b: Str): Bool {
-    if a == "Cell" | b == "Cell" then true
-    else if r1_is_compatible(a, b) == true then true
-    else false
+  def r1_compat_or_cell(a: Str, b: Str): () {
+    if a == "Cell" | b == "Cell" then () else r1_is_compatible(a, b)
+  }
+
+  // A place accepts `none` (it empties the place) as well as a value
+  // that fits its type.
+  def r1_place_accepts(actual: Str, expected: Str): () {
+    if actual == "<none>" then () else r1_compat_or_cell(actual, expected)
   }
 
   def r1_unify(a: Str, b: Str): Str {
     if a == "" | b == "" then ""
     else if a == b then a
-    else if a == "<bottom>" | a == "<any>" then b
-    else if b == "<bottom>" | b == "<any>" then a
+    else if a == ("<bottom>" | "<any>") then b
+    else if b == ("<bottom>" | "<any>") then a
     else if a == "Cell" then b
     else if b == "Cell" then a
-    else if a == "<none>" & r1_starts_with(b, "Opt<") then b
-    else if b == "<none>" & r1_starts_with(a, "Opt<") then a
-    else if a == "<none>" then "Opt<" ++ b ++ ">"
-    else if b == "<none>" then "Opt<" ++ a ++ ">"
-    else if r1_starts_with(a, "Opt<") &
-            r1_is_compatible(b, r1_strip_wrap(a, "Opt<")) then a
-    else if r1_starts_with(b, "Opt<") &
-            r1_is_compatible(a, r1_strip_wrap(b, "Opt<")) then b
     else if r1_starts_with(a, "List<") & r1_starts_with(b, "List<") then {
       let u := r1_unify(r1_strip_wrap(a, "List<"), r1_strip_wrap(b, "List<"))
       if u != "" then "List<" ++ u ++ ">" else ""
@@ -774,75 +588,54 @@ agent AstChecker {
 
   def r1_env_find(env: Cell, name: Str): Str {
     let ek := zz.text_of(env)
-    if ek == "__env_nil__" then {
-      ""
-    } else if ek == name then {
-      let v := zz.follow(env, "d.values")
-      if v != none then zz.text_of(v!) else "Cell"
-    } else {
-      let nxt := zz.follow(env, "d.step")
-      if nxt != none then r1_env_find(nxt!, name) else ""
-    }
+    if ek == "__env_nil__" then ""
+    else if ek == name then (zz.text_of(zz.follow(env, "d.values")) | "Cell")
+    else (r1_env_find(zz.follow(env, "d.step"), name) | "")
   }
 
-  def r1_env_is_local(env: Cell, name: Str): Bool {
+  // Succeeds when name's nearest binding is a `let`.
+  def r1_env_is_local(env: Cell, name: Str): () {
     let ek := zz.text_of(env)
-    if ek == "__env_nil__" then {
-      false
-    } else if ek == name then {
-      let k := zz.follow(env, "d.name")
-      if k != none then {
-        let kv := zz.text_of(k!)
-        if kv == "let" then true else false
-      } else {
-        false
-      }
-    } else {
-      let nxt := zz.follow(env, "d.step")
-      if nxt != none then r1_env_is_local(nxt!, name) else false
-    }
+    ek != "__env_nil__"
+    if ek == name then {
+      zz.text_of(zz.follow(env, "d.name")) == "let"
+      ()
+    } else r1_env_is_local(zz.follow(env, "d.step"), name)
   }
 
-  def r1_bind_param_chain(cur: Cell, im: Bool, st: Cell, env: Cell,
+  def r1_bind_param_chain(cur: Cell, im: Int, st: Cell, env: Cell,
                           ar_cnt: Int): Cell {
     let pn := zz.text_of(cur)
-    if is_reserved_param(pn) == true then {
+    if is_reserved_param(pn) then {
       let e := r1_err(st, "parameter name '" ++ pn ++ "' is reserved descriptor key")
       env
-    } else if is_meta_reserved(pn) == true then {
-      let e := if im != true then {
+    } else if is_meta_reserved(pn) then {
+      let e := if im != 1 then {
         r1_err(st, "unimported std:meta identifier '" ++ pn ++ "' reserved")
       } else {
         r1_err(st, "parameter name '" ++ pn ++ "' is reserved std:meta keyword")
       }
       env
     } else {
-      let pt_opt := zz.follow(cur, "d.values")
-      let pt := if pt_opt != none then r1_norm_type(zz.text_of(pt_opt!)) else "Cell"
+      let pt := r1_norm_type(zz.text_of(zz.follow(cur, "d.values"))) | "Cell"
       let env2 := r1_env_push(env, pn, pt, "param")
-      let ar_cell := zz.follow(st, "d.vars")
-      if ar_cell != none then zz.set_value(ar_cell!, ar_cnt + 1)
-      let nxt := zz.follow(cur, "d.step")
-      if nxt != none then r1_bind_param_chain(nxt!, im, st, env2, ar_cnt + 1) else env2
+      zz.set_value(zz.follow(st, "d.vars"), ar_cnt + 1)
+      if zz.follow(cur, "d.step") then {
+        r1_bind_param_chain(zz.follow(cur, "d.step"), im, st, env2, ar_cnt + 1)
+      } else env2
     }
   }
 
   // --- Cells path helpers ---
 
-  def r1_scan_colon(s: Str, pos: Int, len: Int, in_q: Int): Bool {
-    if pos >= len then {
-      false
-    } else {
-      let ch := str_slice(s, pos, pos + 1)
-      if ch == "\"" | ch == "'" then {
-        let nq := if in_q == 0 then 1 else 0
-        r1_scan_colon(s, pos + 1, len, nq)
-      } else if ch == ":" & in_q != 1 then {
-        true
-      } else {
-        r1_scan_colon(s, pos + 1, len, in_q)
-      }
-    }
+  // Succeeds when s holds a ':' outside quotes.
+  def r1_scan_colon(s: Str, pos: Int, len: Int, in_q: Int): () {
+    pos < len
+    let ch := str_slice(s, pos, pos + 1)
+    if ch == ("\"" | "'") then {
+      r1_scan_colon(s, pos + 1, len, if in_q == 0 then 1 else 0)
+    } else if ch == ":" & in_q != 1 then ()
+    else r1_scan_colon(s, pos + 1, len, in_q)
   }
 
   def r1_read_ident(s: Str, pos: Int, len: Int, acc: Str): Str {
@@ -861,476 +654,262 @@ agent AstChecker {
 
   // --- Argument inspection helpers for Call ---
 
-  def r1_arg_cell(cur_opt: Opt<Cell>, idx: Int): Opt<Cell> {
-    if cur_opt != none then {
-      if idx == 0 then cur_opt
-      else r1_arg_cell(zz.follow(cur_opt!, "d.step"), idx - 1)
-    } else {
-      let empty: Opt<Cell> := none
-      empty
-    }
+  // --- Argument inspection helpers for Call ---
+
+  def r1_arg_cell(c: Cell, idx: Int): Cell {
+    if idx == 0 then c else r1_arg_cell(zz.follow(c, "d.step"), idx - 1)
   }
 
-  def r1_arg_t(a1_opt: Opt<Cell>, idx: Int): Str {
-    let c := r1_arg_cell(a1_opt, idx)
-    if c == none then {
-      ""
-    } else {
-      let v := zz.follow(c!, "d.values")
-      if v != none then zz.text_of(v!) else ""
-    }
+  // The inferred type of the callee's idx-th argument, "" when the call
+  // has fewer arguments.
+  def r1_arg_t(callee: Cell, idx: Int): Str {
+    zz.text_of(zz.follow(r1_arg_cell(zz.follow(callee, "d.step"), idx),
+                         "d.values")) | ""
   }
 
   // --- R1 AST Type Inference ---
+  //
+  // Any expression may stand as a condition: a condition holds when it
+  // produces a value and does not hold when it fails, whatever its type.
 
-  def r1_infer_lit(node: Cell, kind: Str, st: Cell, in_cond: Int): Str {
-    if in_cond == 1 then {
-      r1_err(st, "bare literal is not allowed in condition position")
-    } else {
-      let t := match kind with {
-        "lit.int" => "Int"
-        "lit.float" => "Float"
-        "lit.bool" => "Bool"
-        "lit.str" => "Str"
-        "lit.duration" => "Duration"
-        "lit.microversion" => "MicroVersion"
-        "lit.none" => "<none>"
-        "lit.unit" => if r1_tag(node) == "none" then "<none>" else "()"
-        _ => ""
-      }
-      r1_set_type(node, t)
+  def r1_infer_lit(node: Cell, kind: Str): Str {
+    let t := match kind with {
+      "lit.int" => "Int"
+      "lit.float" => "Float"
+      "lit.str" => "Str"
+      "lit.duration" => "Duration"
+      "lit.microversion" => "MicroVersion"
+      "lit.none" => "<none>"
+      "lit.unit" => if r1_tag(node) == "none" then "<none>" else "()"
+      _ => ""
     }
+    r1_set_type(node, t)
   }
 
-  def r1_infer_ident(node: Cell, env: Cell, st: Cell, in_cond: Int,
-                     im: Bool): Str {
+  def r1_infer_ident(node: Cell, env: Cell, st: Cell, im: Int): Str {
     let tag := r1_tag(node)
     let found := r1_env_find(env, tag)
     if found != "" then {
-      if in_cond == 1 then {
-        if found == "Bool" then {
-          r1_err(st, "a Bool condition must compare with '== true' or '== false'")
-        } else {
-          r1_err(st, "condition must have Bool type, got " ++ found)
-        }
-      } else {
-        r1_set_type(node, found)
-      }
-    } else if im != true & is_meta_reserved(tag) == true then {
+      r1_set_type(node, found)
+    } else if im != 1 & is_meta_reserved(tag) then {
       r1_err(st, "unimported std:meta identifier '" ++ tag ++ "' reserved")
     } else {
       let cap_n := r1_next_cap(st)
-      let cap_name := "cap$" ++ int_to_str(cap_n)
-      r1_add_var(node, "capture", r1_mk(cap_name))
-      if in_cond == 1 then {
-        r1_err(st, "condition cannot be an untyped capture")
-      } else {
-        r1_set_type(node, "Cell")
-      }
+      r1_add_var(node, "capture", r1_mk("cap$" ++ int_to_str(cap_n)))
+      r1_set_type(node, "Cell")
     }
   }
 
-  def r1_infer_unary(node: Cell, env: Cell, st: Cell, im: Bool): Str {
+  def r1_infer_unary(node: Cell, env: Cell, st: Cell, im: Int): Str {
     let op := r1_tag(node)
-    let c_opt := zz.follow(node, "d.grab")
-    if c_opt == none then {
-      r1_err(st, "unary expression missing operand")
-    } else {
-      let t := r1_infer(c_opt!, env, st, 0, im)
-      if t == "" then {
-        ""
-      } else if op == "-" then {
-        if is_numeric(t) == true then {
-          r1_set_type(node, t)
-        } else if t == "Duration" | t == "Cell" then {
-          r1_set_type(node, t)
-        } else {
-          r1_err(st, "unary '-' requires numeric or Duration operand, got " ++ t)
-        }
-      } else if op == "not" then {
-        if t == "Bool" | t == "Cell" then {
-          r1_set_type(node, "Bool")
-        } else {
-          r1_err(st, "unary 'not' requires Bool operand, got " ++ t)
-        }
-      } else if op == "!" then {
-        if r1_starts_with(t, "Opt<") then {
-          r1_set_type(node, r1_strip_wrap(t, "Opt<"))
-        } else if t == "Str" then {
-          r1_set_type(node, "Str")
-        } else if r1_starts_with(t, "List<") then {
-          r1_set_type(node, r1_strip_wrap(t, "List<"))
-        } else if t == "Bool" | t == "Cell" then {
-          r1_set_type(node, "Bool")
-        } else {
-          r1_err(st, "unary '!' requires Opt, Str, List or Bool operand")
-        }
-      } else if op == "*" then {
-        if t == "Str" | t == "Cell" then {
-          r1_set_type(node, "Int")
-        } else if r1_starts_with(t, "List<") then {
-          r1_set_type(node, "Int")
-        } else if r1_starts_with(t, "Map<") then {
-          r1_set_type(node, "Int")
-        } else {
-          r1_err(st, "unary '*' requires Str, List or Map operand")
-        }
+    let t := r1_infer(zz.follow(node, "d.grab"), env, st, im) |
+             r1_err(st, "unary expression missing operand")
+    if t == "" then {
+      ""
+    } else if op == "-" then {
+      if is_numeric(t) | t == ("Duration" | "Cell") then {
+        r1_set_type(node, t)
       } else {
-        r1_err(st, "unknown unary operator: " ++ op)
+        r1_err(st, "unary '-' requires numeric or Duration operand, got " ++ t)
       }
+    } else if op == "not" then {
+      // Negation as failure: `not e` holds, as (), exactly when e fails.
+      r1_set_type(node, "()")
+    } else if op == "!" then {
+      if t == ("Str" | "Cell") then {
+        r1_set_type(node, t)
+      } else if r1_starts_with(t, "List<") then {
+        r1_set_type(node, r1_strip_wrap(t, "List<"))
+      } else {
+        r1_err(st, "generation '!' requires a string or list, got " ++ t)
+      }
+    } else if op == "*" then {
+      if t == ("Str" | "Cell") | r1_starts_with(t, "List<") |
+         r1_starts_with(t, "Map<") then {
+        r1_set_type(node, "Int")
+      } else {
+        r1_err(st, "unary '*' requires Str, List or Map operand")
+      }
+    } else {
+      r1_err(st, "unknown unary operator: " ++ op)
     }
   }
 
-  def r1_is_num_or_cell(t: Str): Bool {
-    if is_numeric(t) == true then true
-    else if t == "Cell" then true
-    else false
+  def r1_is_num_or_cell(t: Str) {
+    is_numeric(t) | t == "Cell"
   }
 
-  def r1_is_str_or_list_or_cell(t: Str): Bool {
-    if t == "Str" | t == "Cell" then true
-    else if r1_starts_with(t, "List<") then true
-    else false
+  def r1_is_str_or_list_or_cell(t: Str) {
+    t == ("Str" | "Cell") | r1_starts_with(t, "List<")
   }
 
   def r1_infer_arith(op: Str, tl: Str, tr: Str, st: Cell): Str {
-    if (op == "+" | op == "-") & tl == "Time" & tr == "Duration" then {
+    if op == ("+" | "-") & tl == "Time" & tr == "Duration" then {
       "Time"
     } else if op == "-" & tl == "Time" & tr == "Time" then {
       "Duration"
-    } else if (op == "+" | op == "-") & tl == "Duration" & tr == "Duration" then {
+    } else if op == ("+" | "-") & tl == "Duration" & tr == "Duration" then {
       "Duration"
     } else if op == "%" then {
-      if (tl == "Int" | tl == "Cell") & (tr == "Int" | tr == "Cell") then {
+      if tl == ("Int" | "Cell") & tr == ("Int" | "Cell") then {
         if tl != "Cell" then tl else tr
       } else {
         r1_err(st, "'%' requires Int operands")
       }
+    } else if not (r1_is_num_or_cell(tl) & r1_is_num_or_cell(tr)) then {
+      r1_err(st, "arithmetic requires numeric operands, got " ++ tl ++ " and " ++ tr)
+    } else if tl != "Cell" & tr != "Cell" & tl != tr then {
+      r1_err(st, "numeric types do not coerce: " ++ tl ++ " vs " ++ tr)
     } else {
-      let okl := r1_is_num_or_cell(tl)
-      let okr := r1_is_num_or_cell(tr)
-      if okl != true | okr != true then {
-        r1_err(st, "arithmetic requires numeric operands, got " ++ tl ++ " and " ++ tr)
-      } else if tl != "Cell" & tr != "Cell" & tl != tr then {
-        r1_err(st, "numeric types do not coerce: " ++ tl ++ " vs " ++ tr)
-      } else {
-        if tl != "Cell" then tl else tr
-      }
+      if tl != "Cell" then tl else tr
     }
   }
 
-  def r1_types_comparable(tl: Str, tr: Str): Bool {
-    if tl == "Cell" | tr == "Cell" then true
-    else if r1_is_compatible(tl, tr) == true then true
-    else if r1_is_compatible(tr, tl) == true then true
-    else false
+  def r1_types_comparable(tl: Str, tr: Str): () {
+    if tl == "Cell" | tr == "Cell" then ()
+    else r1_is_compatible(tl, tr) | r1_is_compatible(tr, tl)
   }
 
+  // A comparison yields its right operand when it holds; `&` yields its
+  // right operand; `|` yields whichever operand produced a value.
   def r1_infer_binary_op(op: Str, tl: Str, tr: Str, st: Cell): Str {
-    if is_arithmetic_op(op) == true then {
+    if is_arithmetic_op(op) then {
       r1_infer_arith(op, tl, tr, st)
-    } else if op == "==" | op == "!=" then {
-      if r1_types_comparable(tl, tr) == true then {
-        "Bool"
-      } else {
-        r1_err(st, "cannot compare incompatible types " ++ tl ++ " and " ++ tr)
-      }
-    } else if is_comparison_op(op) == true then {
-      let compat := r1_types_comparable(tl, tr)
-      let ord := if r1_is_ordered(tl) == true then r1_is_ordered(tr) else false
-      if compat != true | ord != true then {
-        r1_err(st, "ordered comparison requires compatible ordered operands")
-      } else {
-        "Bool"
-      }
+    } else if op == ("==" | "!=") then {
+      if r1_types_comparable(tl, tr) then tr
+      else r1_err(st, "cannot compare incompatible types " ++ tl ++ " and " ++ tr)
+    } else if is_comparison_op(op) then {
+      if r1_types_comparable(tl, tr) & r1_is_ordered(tl) & r1_is_ordered(tr) then tr
+      else r1_err(st, "ordered comparison requires compatible ordered operands")
     } else if op == "++" then {
-      let okl := r1_is_str_or_list_or_cell(tl)
-      let okr := r1_is_str_or_list_or_cell(tr)
-      if okl != true | okr != true then {
+      if not (r1_is_str_or_list_or_cell(tl) & r1_is_str_or_list_or_cell(tr)) then {
         r1_err(st, "'++' requires Str or List operands")
       } else {
         let u := r1_unify(tl, tr)
         if u != "" then u else r1_err(st, "'++' operand type mismatch")
       }
-    } else if op == "and" | op == "or" | op == "&&" | op == "||" then {
-      if (tl == "Bool" | tl == "Cell") & (tr == "Bool" | tr == "Cell") then {
-        "Bool"
-      } else {
-        r1_err(st, "'and'/'or' require Bool operands")
-      }
     } else if op == "&" then {
-      if tl == "Bool" & tr == "Bool" then "Bool" else tr
+      tr
     } else if op == "|" then {
       let u := r1_unify(tl, tr)
       if u != "" then u else r1_err(st, "'|' branches have incompatible types")
     } else if op == "?" then {
-      if tl == "Str" | tl == "Cell" then tr else r1_err(st, "scan '?' requires Str subject")
+      if tl == ("Str" | "Cell") then tr else r1_err(st, "scan '?' requires Str subject")
     } else {
       r1_err(st, "unknown binary operator: " ++ op)
     }
   }
 
-  def r1_infer_binary(node: Cell, env: Cell, st: Cell, in_cond: Int,
-                      im: Bool): Str {
+  def r1_infer_binary(node: Cell, env: Cell, st: Cell, im: Int): Str {
     let op := r1_tag(node)
-    let l_opt := zz.follow(node, "d.grab")
-    if l_opt == none then {
-      r1_err(st, "binary missing left operand")
-    } else {
-      let r_opt := zz.follow(l_opt!, "d.step")
-      if r_opt == none then {
-        r1_err(st, "binary missing right operand")
-      } else {
-        let sc := if in_cond == 1 &
-                     (op == "&" | op == "|" | op == "and" | op == "or") then 1
-                  else 0
-        let tl := r1_infer(l_opt!, env, st, sc, im)
-        if tl == "" then {
-          ""
-        } else {
-          let tr := r1_infer(r_opt!, env, st, sc, im)
-          if tr == "" then {
-            ""
-          } else {
-            let res := r1_infer_binary_op(op, tl, tr, st)
-            r1_set_type(node, res)
-          }
-        }
-      }
-    }
-  }
-
-  def r1_infer_coalesce(node: Cell, env: Cell, st: Cell, im: Bool): Str {
-    let l_opt := zz.follow(node, "d.grab")
-    if l_opt == none then {
-      r1_err(st, "coalesce missing left operand")
-    } else {
-      let r_opt := zz.follow(l_opt!, "d.step")
-      if r_opt == none then {
-        r1_err(st, "coalesce missing fallback operand")
-      } else {
-        let tl := r1_infer(l_opt!, env, st, 0, im)
-        let tr := if tl != "" then r1_infer(r_opt!, env, st, 0, im) else ""
-        if tl == "" | tr == "" then {
-          ""
-        } else if r1_starts_with(tl, "Opt<") then {
-          let inner := r1_strip_wrap(tl, "Opt<")
-          if r1_compat_or_cell(tr, inner) == true then {
-            let res := if inner != "Cell" & inner != "<any>" then inner else tr
-            r1_set_type(node, res)
-          } else {
-            r1_err(st, "coalesce fallback incompatible with " ++ tl)
-          }
-        } else if tl == "<none>" | tl == "Cell" then {
-          r1_set_type(node, tr)
-        } else {
-          r1_err(st, "null coalescing '??' requires Opt operand, got " ++ tl)
-        }
-      }
-    }
-  }
-
-  def r1_infer_range_kids(cur_opt: Opt<Cell>, env: Cell, st: Cell,
-                          im: Bool): Bool {
-    if cur_opt == none then {
-      true
-    } else {
-      let t := r1_infer(cur_opt!, env, st, 0, im)
-      if t == "Int" | t == "Cell" then {
-        r1_infer_range_kids(zz.follow(cur_opt!, "d.step"), env, st, im)
-      } else {
-        let e := if t != "" then r1_err(st, "range bounds must be Int") else ""
-        false
-      }
-    }
-  }
-
-  def r1_infer_range(node: Cell, env: Cell, st: Cell, im: Bool): Str {
-    let ok := r1_infer_range_kids(zz.follow(node, "d.grab"), env, st, im)
-    if ok == true then {
-      r1_set_type(node, "List<Int>")
-    } else {
+    let tl := r1_infer(zz.follow(node, "d.grab"), env, st, im) |
+              r1_err(st, "binary missing left operand")
+    if tl == "" then {
       ""
+    } else {
+      let tr := r1_infer(zz.follow(zz.follow(node, "d.grab"), "d.step"), env,
+                         st, im) |
+                r1_err(st, "binary missing right operand")
+      if tr == "" then "" else r1_set_type(node, r1_infer_binary_op(op, tl, tr, st))
     }
   }
 
-  def r1_is_scan_builtin_name(name: Str): Bool {
-    match name with {
-      "any" => true
-      "many" => true
-      "upto" => true
-      "match" => true
-      "find" => true
-      "move" => true
-      "tab" => true
-      "bal" => true
-      _ => false
+  // Succeeds when every bound in the chain from c types Int.
+  def r1_infer_range_kids(c: Cell, env: Cell, st: Cell, im: Int): () {
+    let t := r1_infer(c, env, st, im)
+    if t == ("Int" | "Cell") then {
+      if zz.follow(c, "d.step") then {
+        r1_infer_range_kids(zz.follow(c, "d.step"), env, st, im)
+      } else ()
+    } else {
+      let e := if t != "" then r1_err(st, "range bounds must be Int") else ""
+      fail
     }
+  }
+
+  def r1_infer_range(node: Cell, env: Cell, st: Cell, im: Int): Str {
+    (r1_infer_range_kids(zz.follow(node, "d.grab"), env, st, im) &
+       r1_set_type(node, "List<Int>")) | ""
   }
 
   def r1_node_type(node: Cell): Str {
-    let v := zz.follow(node, "d.values")
-    if v != none then zz.text_of(v!) else ""
+    zz.text_of(zz.follow(node, "d.values")) | ""
   }
 
-  // Expression-level conditions (`if` / `while`) accept any `Bool` expression
-  // (including bare Bool literals and identifiers, matching checker.cpp's
-  // `allowBareBool = true`) as well as goal-directed expressions (`?` scan,
-  // soft unwrap `x?`, `fail`, scan builtins, and `&`/`|` over valid
-  // conditions). Non-Bool bare expressions like `if 42 then ...` are rejected.
-  def r1_is_valid_expr_cond(node: Cell, t: Str): Bool {
-    if t == "Bool" | t == "<bottom>" then {
-      true
+  def r1_infer_if(node: Cell, env: Cell, st: Cell, im: Int): Str {
+    let tc := r1_infer(zz.follow(node, "d.grab"), env, st, im) |
+              r1_err(st, "if missing condition")
+    if tc == "" then {
+      ""
+    } else if not zz.follow(zz.follow(node, "d.grab"), "d.step") then {
+      r1_err(st, "if missing then branch")
     } else {
-      let kind := zz.text_of(node)
-      if kind == "unwrap.soft" | kind == "fail" then {
-        true
-      } else if kind == "binary" then {
-        let op := r1_tag(node)
-        if op == "?" then {
-          true
-        } else if op == "&" | op == "|" then {
-          let l_opt := zz.follow(node, "d.grab")
-          if l_opt != none then {
-            let r_opt := zz.follow(l_opt!, "d.step")
-            if r_opt != none then {
-              let lok := r1_is_valid_expr_cond(l_opt!, r1_node_type(l_opt!))
-              if lok == true then {
-                r1_is_valid_expr_cond(r_opt!, r1_node_type(r_opt!))
-              } else {
-                false
-              }
-            } else {
-              false
-            }
-          } else {
-            false
-          }
+      let th := zz.follow(zz.follow(node, "d.grab"), "d.step")
+      let t_th := r1_infer(th, env, st, im)
+      if t_th == "" then {
+        ""
+      } else if zz.follow(th, "d.step") then {
+        let t_el := r1_infer(zz.follow(th, "d.step"), env, st, im)
+        if t_el == "" then {
+          ""
         } else {
-          false
+          let u := r1_unify(t_th, t_el)
+          if u != "" then r1_set_type(node, u)
+          else r1_err(st, "if branches have incompatible types " ++ t_th ++ " and " ++ t_el)
         }
-      } else if kind == "call" then {
-        let callee_opt := zz.follow(node, "d.grab")
-        if callee_opt != none then {
-          let ck := zz.text_of(callee_opt!)
-          if ck == "ident" then {
-            r1_is_scan_builtin_name(r1_tag(callee_opt!))
-          } else if ck == "field" then {
-            let base_opt := zz.follow(callee_opt!, "d.grab")
-            if base_opt != none then {
-              if r1_tag(base_opt!) == "std:goal" then {
-                r1_is_scan_builtin_name(r1_tag(callee_opt!))
-              } else {
-                false
-              }
-            } else {
-              false
-            }
-          } else {
-            false
-          }
-        } else {
-          false
-        }
+      } else if t_th == ("()" | "<bottom>" | "Cell") then {
+        r1_set_type(node, "()")
       } else {
-        false
+        r1_err(st, "if without else must produce ()")
       }
     }
   }
 
-  def r1_infer_if(node: Cell, env: Cell, st: Cell, im: Bool): Str {
-    let c_opt := zz.follow(node, "d.grab")
-    if c_opt == none then {
-      r1_err(st, "if missing condition")
-    } else {
-      let th_opt := zz.follow(c_opt!, "d.step")
-      if th_opt == none then {
-        r1_err(st, "if missing then branch")
-      } else {
-        let tc := r1_infer(c_opt!, env, st, 0, im)
-        if tc == "" then {
-          ""
-        } else if r1_is_valid_expr_cond(c_opt!, tc) != true then {
-          let e := if r1_has_err(st) != true then {
-            r1_err(st, "if condition must have Bool type")
-          } else {
-            ""
-          }
-          ""
-        } else {
-          let t_th := r1_infer(th_opt!, env, st, 0, im)
-          if t_th == "" then {
-            ""
-          } else {
-            let el_opt := zz.follow(th_opt!, "d.step")
-            if el_opt == none then {
-              if t_th == "()" | t_th == "<bottom>" | t_th == "Cell" then {
-                r1_set_type(node, "()")
-              } else {
-                r1_err(st, "if without else must produce ()")
-              }
-            } else {
-              let t_el := r1_infer(el_opt!, env, st, 0, im)
-              if t_el == "" then {
-                ""
-              } else {
-                let u := r1_unify(t_th, t_el)
-                if u != "" then r1_set_type(node, u)
-                else r1_err(st, "if branches have incompatible types " ++ t_th ++ " and " ++ t_el)
-              }
-            }
-          }
-        }
-      }
-    }
-  }
-
-  def r1_check_let(node: Cell, env: Cell, st: Cell, im: Bool): Cell {
+  def r1_check_let(node: Cell, env: Cell, st: Cell, im: Int): Cell {
     let lname := r1_tag(node)
     if lname == "_" then {
       let e := r1_err(st, "local name cannot be '_'")
       env
-    } else if is_reserved_param(lname) == true then {
+    } else if is_reserved_param(lname) then {
       let e := r1_err(st, "local name '" ++ lname ++ "' is reserved descriptor key")
       env
-    } else if im == true & lname != "" & is_meta_reserved(lname) == true then {
+    } else if im == 1 & lname != "" & is_meta_reserved(lname) then {
       let e := r1_err(st, "local name '" ++ lname ++ "' is reserved std:meta keyword")
       env
+    } else if not zz.follow(node, "d.grab") then {
+      let e := r1_err(st, "let missing initializer")
+      env
     } else {
-      let ann_opt := zz.follow(node, "d.values")
-      let ann := if ann_opt != none then r1_norm_type(zz.text_of(ann_opt!)) else ""
-      let c0_opt := zz.follow(node, "d.grab")
-      if c0_opt == none then {
-        let e := r1_err(st, "let missing initializer")
-        env
-      } else if lname == "" then {
-        let c1_opt := zz.follow(c0_opt!, "d.step")
-        if c1_opt == none then {
+      let ann := r1_norm_type(zz.text_of(zz.follow(node, "d.values"))) | ""
+      let c0 := zz.follow(node, "d.grab")
+      if lname == "" then {
+        if not zz.follow(c0, "d.step") then {
           let e := r1_err(st, "destructuring let missing initializer")
           env
         } else {
-          let tv := r1_infer(c1_opt!, env, st, 0, im)
+          let tv := r1_infer(zz.follow(c0, "d.step"), env, st, im)
           if tv == "" then {
             env
           } else {
             r1_set_type(node, "()")
-            r1_bind_pattern(c0_opt!, tv, env, st, im)
+            r1_bind_pattern(c0, tv, env, st, im)
           }
         }
       } else {
-        let tv := r1_infer(c0_opt!, env, st, 0, im)
+        let tv := r1_infer(c0, env, st, im)
         if tv == "" then {
           env
         } else if ann != "" then {
-          if r1_compat_or_cell(tv, ann) == true then {
+          // `let x: T := none` declares an emptiable place: reading it
+          // yields a T, or fails while it is empty.
+          if r1_place_accepts(tv, ann) then {
             r1_set_type(node, "()")
             r1_env_push(env, lname, ann, "let")
           } else {
             let e := r1_err(st, "let annotation mismatch: expected " ++ ann ++ ", got " ++ tv)
             env
           }
-        } else if tv == "<none>" | tv == "List<<any>>" |
-                  tv == "Map<<any>, <any>>" then {
+        } else if tv == ("<none>" | "List<<any>>" | "Map<<any>, <any>>") then {
           let e := r1_err(st, "none and empty list/map require a type annotation")
           env
         } else {
@@ -1341,56 +920,44 @@ agent AstChecker {
     }
   }
 
-  def r1_infer_block_seq(cur: Cell, env: Cell, st: Cell, im: Bool): Str {
-    let kind := zz.text_of(cur)
-    let nxt_opt := zz.follow(cur, "d.step")
-    if kind == "let" then {
+  def r1_infer_block_seq(cur: Cell, env: Cell, st: Cell, im: Int): Str {
+    if zz.text_of(cur) == "let" then {
       let env2 := r1_check_let(cur, env, st, im)
-      if r1_has_err(st) == true then {
-        ""
-      } else if nxt_opt != none then {
-        r1_infer_block_seq(nxt_opt!, env2, st, im)
-      } else {
-        "()"
-      }
+      if r1_has_err(st) then ""
+      else if zz.follow(cur, "d.step") then {
+        r1_infer_block_seq(zz.follow(cur, "d.step"), env2, st, im)
+      } else "()"
     } else {
-      let t := r1_infer(cur, env, st, 0, im)
-      if t == "" then {
-        ""
-      } else if r1_has_err(st) == true then {
-        ""
-      } else if nxt_opt != none then {
-        r1_infer_block_seq(nxt_opt!, env, st, im)
-      } else {
-        t
-      }
+      let t := r1_infer(cur, env, st, im)
+      if t == "" | r1_has_err(st) then ""
+      else if zz.follow(cur, "d.step") then {
+        r1_infer_block_seq(zz.follow(cur, "d.step"), env, st, im)
+      } else t
     }
   }
 
-  def r1_infer_block(node: Cell, env: Cell, st: Cell, im: Bool): Str {
-    let first := zz.follow(node, "d.grab")
-    if first == none then {
+  def r1_infer_block(node: Cell, env: Cell, st: Cell, im: Int): Str {
+    if not zz.follow(node, "d.grab") then {
       r1_set_type(node, "()")
     } else {
-      let t := r1_infer_block_seq(first!, env, st, im)
+      let t := r1_infer_block_seq(zz.follow(node, "d.grab"), env, st, im)
       if t != "" then r1_set_type(node, t) else ""
     }
   }
 
-  def r1_infer_static(node: Cell, env: Cell, st: Cell, im: Bool): Str {
-    let c_opt := zz.follow(node, "d.grab")
-    if c_opt == none then {
+  def r1_infer_static(node: Cell, env: Cell, st: Cell, im: Int): Str {
+    if not zz.follow(node, "d.grab") then {
       r1_err(st, "'static' requires one operand")
     } else {
       let pc := zz.follow(st, "d.grab")
-      let pure_before := if pc != none then zz.text_of(pc!) else "1"
-      let t := r1_infer(c_opt!, env, st, 0, im)
-      let pure_after := if pc != none then zz.text_of(pc!) else "1"
+      let pure_before := zz.text_of(pc)
+      let t := r1_infer(zz.follow(node, "d.grab"), env, st, im)
+      let pure_after := zz.text_of(pc)
       if t == "" then {
         ""
       } else if pure_before == "1" & pure_after == "0" then {
         r1_err(st, "'static' operand must be pure")
-      } else if r1_is_lit_expr(t) != true then {
+      } else if not r1_is_lit_expr(t) then {
         r1_err(st, "'static' result must be literal-expressible scalar, not " ++ t)
       } else {
         r1_set_type(node, t)
@@ -1398,347 +965,255 @@ agent AstChecker {
     }
   }
 
-  def r1_infer_assign(node: Cell, env: Cell, st: Cell, im: Bool): Str {
-    let l_opt := zz.follow(node, "d.grab")
-    if l_opt == none then {
+  def r1_infer_assign(node: Cell, env: Cell, st: Cell, im: Int): Str {
+    if not zz.follow(node, "d.grab") then {
       r1_err(st, "assignment missing target")
+    } else if not zz.follow(zz.follow(node, "d.grab"), "d.step") then {
+      r1_err(st, "assignment missing value")
     } else {
-      let r_opt := zz.follow(l_opt!, "d.step")
-      if r_opt == none then {
-        r1_err(st, "assignment missing value")
-      } else {
-        let lhs := l_opt!
-        let lk := zz.text_of(lhs)
-        let tr := r1_infer(r_opt!, env, st, 0, im)
-        if tr == "" then {
-          ""
-        } else if lk == "ident" then {
-          let lname := r1_tag(lhs)
-          let lt := r1_env_find(env, lname)
-          if lt != "" then {
-            if r1_env_is_local(env, lname) != true then {
-              r1_set_impure(st)
-            }
-            r1_set_type(lhs, lt)
-            if r1_compat_or_cell(tr, lt) == true then {
-              r1_set_type(node, "()")
-            } else {
-              r1_err(st, "assignment type mismatch: expected " ++ lt ++ ", got " ++ tr)
-            }
-          } else if im != true & is_meta_reserved(lname) == true then {
-            r1_err(st, "unimported std:meta identifier '" ++ lname ++ "' reserved")
-          } else {
-            // Non-local outer/owner field target: impure + capture
-            r1_set_impure(st)
-            let cap_n := r1_next_cap(st)
-            r1_add_var(lhs, "capture", r1_mk("cap$" ++ int_to_str(cap_n)))
-            r1_set_type(lhs, "Cell")
+      let lhs := zz.follow(node, "d.grab")
+      let lk := zz.text_of(lhs)
+      let tr := r1_infer(zz.follow(lhs, "d.step"), env, st, im)
+      if tr == "" then {
+        ""
+      } else if lk == "ident" then {
+        let lname := r1_tag(lhs)
+        let lt := r1_env_find(env, lname)
+        if lt != "" then {
+          if not r1_env_is_local(env, lname) then r1_set_impure(st)
+          r1_set_type(lhs, lt)
+          if r1_place_accepts(tr, lt) then {
             r1_set_type(node, "()")
+          } else {
+            r1_err(st, "assignment type mismatch: expected " ++ lt ++ ", got " ++ tr)
           }
+        } else if im != 1 & is_meta_reserved(lname) then {
+          r1_err(st, "unimported std:meta identifier '" ++ lname ++ "' reserved")
         } else {
+          // Non-local outer/owner field target: impure + capture
           r1_set_impure(st)
-          let lt := r1_infer(lhs, env, st, 0, im)
-          if lt == "" then {
-            ""
-          } else if r1_compat_or_cell(tr, lt) == true then {
-            r1_set_type(node, "()")
-          } else {
-            r1_err(st, "assignment type mismatch")
-          }
+          let cap_n := r1_next_cap(st)
+          r1_add_var(lhs, "capture", r1_mk("cap$" ++ int_to_str(cap_n)))
+          r1_set_type(lhs, "Cell")
+          r1_set_type(node, "()")
+        }
+      } else {
+        r1_set_impure(st)
+        let lt := r1_infer(lhs, env, st, im)
+        if lt == "" then {
+          ""
+        } else if r1_place_accepts(tr, lt) then {
+          r1_set_type(node, "()")
+        } else {
+          r1_err(st, "assignment type mismatch")
         }
       }
     }
   }
 
-  def r1_infer_field(node: Cell, env: Cell, st: Cell, im: Bool): Str {
+  def r1_infer_field(node: Cell, env: Cell, st: Cell, im: Int): Str {
     let fname := r1_tag(node)
-    let b_opt := zz.follow(node, "d.grab")
-    if b_opt == none then {
-      r1_err(st, "field access missing base")
-    } else {
-      let tb := r1_infer(b_opt!, env, st, 0, im)
-      if tb == "" then {
-        ""
-      } else if r1_starts_with(tb, "Map<") then {
-        if fname == "len" then r1_set_type(node, "Int")
-        else if fname == "keys" then {
-          r1_set_type(node, "List<" ++ r1_map_key_type(tb) ++ ">")
-        } else {
-          r1_set_type(node, "Cell")
-        }
+    let tb := r1_infer(zz.follow(node, "d.grab"), env, st, im) |
+              r1_err(st, "field access missing base")
+    if tb == "" then {
+      ""
+    } else if r1_starts_with(tb, "Map<") then {
+      if fname == "len" then r1_set_type(node, "Int")
+      else if fname == "keys" then {
+        r1_set_type(node, "List<" ++ r1_map_key_type(tb) ++ ">")
       } else {
         r1_set_type(node, "Cell")
       }
-    }
-  }
-
-  def r1_infer_safenav(node: Cell, env: Cell, st: Cell, im: Bool): Str {
-    let fname := r1_tag(node)
-    let b_opt := zz.follow(node, "d.grab")
-    if b_opt == none then {
-      r1_err(st, "safe navigation missing base")
     } else {
-      let tb := r1_infer(b_opt!, env, st, 0, im)
-      if tb == "" then {
-        ""
-      } else {
-        let inner := if r1_starts_with(tb, "Opt<") then {
-          r1_strip_wrap(tb, "Opt<")
-        } else {
-          tb
-        }
-        if r1_starts_with(inner, "Map<") then {
-          if fname == "len" then r1_set_type(node, "Opt<Int>")
-          else if fname == "keys" then {
-            r1_set_type(node, "Opt<List<" ++ r1_map_key_type(inner) ++ ">>")
-          } else {
-            r1_set_type(node, "Opt<Cell>")
-          }
-        } else {
-          r1_set_type(node, "Opt<Cell>")
-        }
-      }
+      r1_set_type(node, "Cell")
     }
   }
 
-  def r1_infer_unwrap(node: Cell, kind: Str, env: Cell, st: Cell,
-                      im: Bool): Str {
-    let c_opt := zz.follow(node, "d.grab")
-    if c_opt == none then {
-      r1_err(st, "unwrap missing operand")
-    } else {
-      let t := r1_infer(c_opt!, env, st, 0, im)
-      if t == "" then {
-        ""
-      } else if r1_starts_with(t, "Opt<") then {
-        r1_set_type(node, r1_strip_wrap(t, "Opt<"))
-      } else if t == "Cell" then {
-        r1_set_type(node, "Cell")
-      } else {
-        r1_err(st, kind ++ " requires an Opt operand, got " ++ t)
-      }
-    }
-  }
-
-  def r1_infer_index(node: Cell, env: Cell, st: Cell, im: Bool): Str {
-    let c_opt := zz.follow(node, "d.grab")
-    if c_opt == none then {
+  // A list or map index that misses fails, so the result is the element
+  // or value type itself.
+  def r1_infer_index(node: Cell, env: Cell, st: Cell, im: Int): Str {
+    if not zz.follow(node, "d.grab") then {
       r1_err(st, "index missing collection")
+    } else if not zz.follow(zz.follow(node, "d.grab"), "d.step") then {
+      r1_err(st, "index missing index expression")
     } else {
-      let i_opt := zz.follow(c_opt!, "d.step")
-      if i_opt == none then {
-        r1_err(st, "index missing index expression")
+      let coll := zz.follow(node, "d.grab")
+      let idx := zz.follow(coll, "d.step")
+      let ik := zz.text_of(idx)
+      if ik == "lit.int" & r1_tag(idx) == "0" then {
+        r1_err(st, "Index 0 is invalid in 1-based indexing; indices start at 1")
       } else {
-        let idx := i_opt!
-        let ik := zz.text_of(idx)
-        let itag := r1_tag(idx)
-        if ik == "lit.int" & itag == "0" then {
-          r1_err(st, "Index 0 is invalid in 1-based indexing; indices start at 1")
-        } else {
-          let tc := r1_infer(c_opt!, env, st, 0, im)
-          let ti := if tc != "" then r1_infer(idx, env, st, 0, im) else ""
-          if tc == "" | ti == "" then {
-            ""
-          } else if ik == "range" then {
-            if r1_is_str_or_list_or_cell(tc) == true then {
-              r1_set_type(node, tc)
-            } else {
-              r1_err(st, "range indexing supports Str and List only")
-            }
-          } else if tc == "Str" then {
-            if ti == "Int" | ti == "Cell" then r1_set_type(node, "Str")
-            else r1_err(st, "Str index must be Int, got " ++ ti)
-          } else if r1_starts_with(tc, "List<") then {
-            if ti == "Int" | ti == "Cell" then {
-              r1_set_type(node, r1_strip_wrap(tc, "List<"))
-            } else {
-              r1_err(st, "List index must be Int, got " ++ ti)
-            }
-          } else if r1_starts_with(tc, "Map<") then {
-            let kt := r1_map_key_type(tc)
-            let vt := r1_map_val_type(tc)
-            if r1_compat_or_cell(ti, kt) == true then {
-              r1_set_type(node, "Opt<" ++ vt ++ ">")
-            } else {
-              r1_err(st, "Map index must be " ++ kt ++ ", got " ++ ti)
-            }
-          } else if tc == "Cell" then {
-            r1_set_type(node, "Cell")
+        let tc := r1_infer(coll, env, st, im)
+        let ti := if tc != "" then r1_infer(idx, env, st, im) else ""
+        if tc == "" | ti == "" then {
+          ""
+        } else if ik == "range" then {
+          if r1_is_str_or_list_or_cell(tc) then {
+            r1_set_type(node, tc)
           } else {
-            r1_err(st, "indexing requires List, Str or Map, got " ++ tc)
+            r1_err(st, "range indexing supports Str and List only")
           }
-        }
-      }
-    }
-  }
-
-  def r1_infer_list_elem(cur_opt: Opt<Cell>, elem_t: Str, env: Cell, st: Cell,
-                         im: Bool): Str {
-    if cur_opt == none then {
-      elem_t
-    } else {
-      let t := r1_infer(cur_opt!, env, st, 0, im)
-      if t == "" then {
-        ""
-      } else {
-        let u := r1_unify(elem_t, t)
-        if u == "" then {
-          r1_err(st, "list elements have incompatible types " ++ elem_t ++ " and " ++ t)
+        } else if tc == "Str" then {
+          if ti == ("Int" | "Cell") then r1_set_type(node, "Str")
+          else r1_err(st, "Str index must be Int, got " ++ ti)
+        } else if r1_starts_with(tc, "List<") then {
+          if ti == ("Int" | "Cell") then {
+            r1_set_type(node, r1_strip_wrap(tc, "List<"))
+          } else {
+            r1_err(st, "List index must be Int, got " ++ ti)
+          }
+        } else if r1_starts_with(tc, "Map<") then {
+          let kt := r1_map_key_type(tc)
+          if r1_compat_or_cell(ti, kt) then {
+            r1_set_type(node, r1_map_val_type(tc))
+          } else {
+            r1_err(st, "Map index must be " ++ kt ++ ", got " ++ ti)
+          }
+        } else if tc == "Cell" then {
+          r1_set_type(node, "Cell")
         } else {
-          r1_infer_list_elem(zz.follow(cur_opt!, "d.step"), u, env, st, im)
+          r1_err(st, "indexing requires List, Str or Map, got " ++ tc)
         }
       }
     }
   }
 
-  def r1_infer_list(node: Cell, env: Cell, st: Cell, im: Bool): Str {
-    let first := zz.follow(node, "d.grab")
-    if first == none then {
+  def r1_infer_list_elem(c: Cell, elem_t: Str, env: Cell, st: Cell,
+                         im: Int): Str {
+    let t := r1_infer(c, env, st, im)
+    if t == "" then {
+      ""
+    } else {
+      let u := r1_unify(elem_t, t)
+      if u == "" then {
+        r1_err(st, "list elements have incompatible types " ++ elem_t ++ " and " ++ t)
+      } else if zz.follow(c, "d.step") then {
+        r1_infer_list_elem(zz.follow(c, "d.step"), u, env, st, im)
+      } else {
+        u
+      }
+    }
+  }
+
+  def r1_infer_list(node: Cell, env: Cell, st: Cell, im: Int): Str {
+    if not zz.follow(node, "d.grab") then {
       r1_set_type(node, "List<<any>>")
     } else {
-      let elem := r1_infer_list_elem(first, "<any>", env, st, im)
+      let elem := r1_infer_list_elem(zz.follow(node, "d.grab"), "<any>", env, st, im)
       if elem != "" then r1_set_type(node, "List<" ++ elem ++ ">") else ""
     }
   }
 
-  def r1_infer_tuple_elems(cur_opt: Opt<Cell>, acc: Str, env: Cell, st: Cell,
-                           im: Bool): Str {
-    if cur_opt == none then {
-      acc
+  def r1_infer_tuple_elems(c: Cell, acc: Str, env: Cell, st: Cell,
+                           im: Int): Str {
+    let t := r1_infer(c, env, st, im)
+    if t == "" then {
+      ""
     } else {
-      let t := r1_infer(cur_opt!, env, st, 0, im)
-      if t == "" then {
-        ""
+      let sep := if acc == "" then t else acc ++ ", " ++ t
+      if zz.follow(c, "d.step") then {
+        r1_infer_tuple_elems(zz.follow(c, "d.step"), sep, env, st, im)
       } else {
-        let sep := if acc == "" then t else acc ++ ", " ++ t
-        r1_infer_tuple_elems(zz.follow(cur_opt!, "d.step"), sep, env, st, im)
+        sep
       }
     }
   }
 
-  def r1_infer_tuple(node: Cell, env: Cell, st: Cell, im: Bool): Str {
-    let first := zz.follow(node, "d.grab")
-    if first == none then {
+  def r1_infer_tuple(node: Cell, env: Cell, st: Cell, im: Int): Str {
+    if not zz.follow(node, "d.grab") then {
       r1_set_type(node, "()")
     } else {
-      let body := r1_infer_tuple_elems(first, "", env, st, im)
+      let body := r1_infer_tuple_elems(zz.follow(node, "d.grab"), "", env, st, im)
       if body != "" then r1_set_type(node, "Tuple<" ++ body ++ ">") else ""
     }
   }
 
-  def r1_infer_map_pairs(k_opt: Opt<Cell>, kt: Str, vt: Str, env: Cell,
-                         st: Cell, im: Bool): Str {
-    if k_opt == none then {
-      if r1_is_map_key(kt) != true then {
-        r1_err(st, "map key type must be Str, Int, Bool or Cell, got " ++ kt)
-      } else {
-        "Map<" ++ kt ++ ", " ++ vt ++ ">"
-      }
+  def r1_map_type(kt: Str, vt: Str, st: Cell): Str {
+    if not r1_is_map_key(kt) then {
+      r1_err(st, "map key type must be Str, Int or Cell, got " ++ kt)
     } else {
-      let v_opt := zz.follow(k_opt!, "d.step")
-      if v_opt == none then {
-        r1_err(st, "malformed map literal")
+      "Map<" ++ kt ++ ", " ++ vt ++ ">"
+    }
+  }
+
+  def r1_infer_map_pairs(k: Cell, kt: Str, vt: Str, env: Cell,
+                         st: Cell, im: Int): Str {
+    if not zz.follow(k, "d.step") then {
+      r1_err(st, "malformed map literal")
+    } else {
+      let v := zz.follow(k, "d.step")
+      let tk := r1_infer(k, env, st, im)
+      let tv := if tk != "" then r1_infer(v, env, st, im) else ""
+      if tk == "" | tv == "" then {
+        ""
       } else {
-        let tk := r1_infer(k_opt!, env, st, 0, im)
-        let tv := if tk != "" then r1_infer(v_opt!, env, st, 0, im) else ""
-        if tk == "" | tv == "" then {
-          ""
+        let uk := r1_unify(kt, tk)
+        let uv := r1_unify(vt, tv)
+        if uk == "" | uv == "" then {
+          r1_err(st, "map entries have incompatible key/value types")
+        } else if zz.follow(v, "d.step") then {
+          r1_infer_map_pairs(zz.follow(v, "d.step"), uk, uv, env, st, im)
         } else {
-          let uk := r1_unify(kt, tk)
-          let uv := r1_unify(vt, tv)
-          if uk == "" | uv == "" then {
-            r1_err(st, "map entries have incompatible key/value types")
-          } else {
-            r1_infer_map_pairs(zz.follow(v_opt!, "d.step"), uk, uv, env, st, im)
-          }
+          r1_map_type(uk, uv, st)
         }
       }
     }
   }
 
-  def r1_infer_map(node: Cell, env: Cell, st: Cell, im: Bool): Str {
-    let first := zz.follow(node, "d.grab")
-    if first == none then {
+  def r1_infer_map(node: Cell, env: Cell, st: Cell, im: Int): Str {
+    if not zz.follow(node, "d.grab") then {
       r1_set_type(node, "Map<<any>, <any>>")
     } else {
-      let mt := r1_infer_map_pairs(first, "<any>", "<any>", env, st, im)
+      let mt := r1_infer_map_pairs(zz.follow(node, "d.grab"), "<any>", "<any>", env, st, im)
       if mt != "" then r1_set_type(node, mt) else ""
     }
   }
 
-  def r1_infer_record_kids(cur_opt: Opt<Cell>, env: Cell, st: Cell,
-                           im: Bool): Bool {
-    if cur_opt == none then {
-      true
+  // Succeeds when every field value in the chain from c types.
+  def r1_infer_record_kids(c: Cell, env: Cell, st: Cell, im: Int): () {
+    r1_infer(c, env, st, im) != ""
+    if zz.follow(c, "d.step") then {
+      r1_infer_record_kids(zz.follow(c, "d.step"), env, st, im)
+    } else ()
+  }
+
+  def r1_infer_record(node: Cell, env: Cell, st: Cell, im: Int): Str {
+    let rname := r1_tag(node)
+    let rt := if rname != "" then rname else "Cell"
+    if not zz.follow(node, "d.grab") then {
+      r1_set_type(node, rt)
     } else {
-      let t := r1_infer(cur_opt!, env, st, 0, im)
-      if t == "" then false
-      else r1_infer_record_kids(zz.follow(cur_opt!, "d.step"), env, st, im)
+      (r1_infer_record_kids(zz.follow(node, "d.grab"), env, st, im) &
+         r1_set_type(node, rt)) | ""
     }
   }
 
-  def r1_infer_record(node: Cell, env: Cell, st: Cell, im: Bool): Str {
-    let ok := r1_infer_record_kids(zz.follow(node, "d.grab"), env, st, im)
-    if ok == true then {
-      let rname := r1_tag(node)
-      r1_set_type(node, if rname != "" then rname else "Cell")
-    } else {
-      ""
-    }
-  }
-
-  def r1_bind_pattern(pat: Cell, tt: Str, env: Cell, st: Cell, im: Bool): Cell {
+  def r1_bind_pattern(pat: Cell, tt: Str, env: Cell, st: Cell, im: Int): Cell {
     let pk := zz.text_of(pat)
     let ptag := r1_tag(pat)
     if pk == "pattern.wildcard" then {
       r1_set_type(pat, tt)
       env
     } else if pk == "ident" then {
-      if ptag == "_" | ptag == "" then {
+      if ptag == ("_" | "") then {
         r1_set_type(pat, tt)
         env
-      } else if is_reserved_param(ptag) == true |
-                (im == true & is_meta_reserved(ptag) == true) then {
+      } else if is_reserved_param(ptag) | im == 1 & is_meta_reserved(ptag) then {
         let e := r1_err(st, "pattern binding '" ++ ptag ++ "' is reserved")
         env
       } else {
         r1_set_type(pat, tt)
         r1_env_push(env, ptag, tt, "let")
       }
-    } else if pk == "lit.int" | pk == "lit.float" | pk == "lit.str" |
-              pk == "lit.bool" then {
-      let lt := r1_infer_lit(pat, pk, st, 0)
-      if r1_is_compatible(lt, tt) != true & tt != "Cell" then {
+    } else if pk == ("lit.int" | "lit.float" | "lit.str" | "lit.unit" |
+                     "lit.none") then {
+      // A scrutinee is a value, and a value is never empty, so a none
+      // pattern only ever matches an untyped cell.
+      let lt := r1_infer_lit(pat, pk)
+      if tt != "Cell" & not r1_is_compatible(lt, tt) then {
         let e := r1_err(st, "pattern literal type mismatch: " ++ lt ++ " vs " ++ tt)
         env
       } else {
-        env
-      }
-    } else if pk == "lit.unit" | pk == "lit.none" then {
-      if r1_starts_with(tt, "Opt<") != true & tt != "Cell" then {
-        let e := r1_err(st, "none pattern requires Opt target, got " ++ tt)
-        env
-      } else {
-        r1_set_type(pat, tt)
-        env
-      }
-    } else if pk == "pattern.ctor" then {
-      if ptag == "Some" then {
-        if r1_starts_with(tt, "Opt<") == true then {
-          r1_set_type(pat, tt)
-          let inner := r1_strip_wrap(tt, "Opt<")
-          let c_opt := zz.follow(pat, "d.grab")
-          if c_opt != none then r1_bind_pattern(c_opt!, inner, env, st, im) else env
-        } else if tt == "Cell" then {
-          r1_set_type(pat, tt)
-          let c_opt := zz.follow(pat, "d.grab")
-          if c_opt != none then r1_bind_pattern(c_opt!, "Cell", env, st, im) else env
-        } else {
-          let e := r1_err(st, "Some pattern requires Opt target, got " ++ tt)
-          env
-        }
-      } else {
-        r1_set_type(pat, tt)
         env
       }
     } else {
@@ -1747,110 +1222,71 @@ agent AstChecker {
     }
   }
 
-  def r1_arm_guard(arm: Cell): Opt<Cell> {
+  def r1_arm_guard(arm: Cell): Cell {
     r1_find_var(arm, "guard")
   }
 
-  def r1_infer_match_arms(arm_opt: Opt<Cell>, tt: Str, acc_t: Str, env: Cell,
-                          st: Cell, im: Bool): Str {
-    if arm_opt == none then {
-      if acc_t == "<bottom>" then "()" else acc_t
+  def r1_infer_match_arms(arm: Cell, tt: Str, acc_t: Str, env: Cell,
+                          st: Cell, im: Int): Str {
+    if not zz.follow(arm, "d.grab") then {
+      r1_err(st, "match arm missing pattern")
     } else {
-      let arm := arm_opt!
-      let pat_opt := zz.follow(arm, "d.grab")
-      if pat_opt == none then {
-        r1_err(st, "match arm missing pattern")
+      let pat := zz.follow(arm, "d.grab")
+      let arm_env := r1_bind_pattern(pat, tt, env, st, im)
+      if r1_has_err(st) then {
+        ""
       } else {
-        let arm_env := r1_bind_pattern(pat_opt!, tt, env, st, im)
-        if r1_has_err(st) == true then {
+        let tg := if r1_arm_guard(arm) then r1_infer(r1_arm_guard(arm), arm_env, st, im)
+                  else "()"
+        let tb := if tg == "" then ""
+                  else if zz.follow(pat, "d.step") then r1_infer(zz.follow(pat, "d.step"), arm_env, st, im)
+                  else "()"
+        if tb == "" then {
           ""
         } else {
-          let gd := r1_arm_guard(arm)
-          if gd != none then {
-            // Match guards enforce the strict Bool gate (in_cond == 1),
-            // matching checker.cpp's `allowBareBool = false`.
-            let tg := r1_infer(gd!, arm_env, st, 1, im)
-            if tg != "Bool" then {
-              let e := if r1_has_err(st) != true then {
-                r1_err(st, "match guard must have Bool type")
-              } else {
-                ""
-              }
-              ""
-            } else {
-              let body_opt := zz.follow(pat_opt!, "d.step")
-              let tb := if body_opt != none then r1_infer(body_opt!, arm_env, st, 0, im)
-                        else "()"
-              if tb == "" then ""
-              else {
-                r1_set_type(arm, tb)
-                let u := r1_unify(acc_t, tb)
-                if u == "" then r1_err(st, "match arm types do not unify")
-                else r1_infer_match_arms(zz.follow(arm, "d.step"), tt, u, env, st, im)
-              }
-            }
-          } else {
-            let body_opt := zz.follow(pat_opt!, "d.step")
-            let tb := if body_opt != none then r1_infer(body_opt!, arm_env, st, 0, im)
-                      else "()"
-            if tb == "" then ""
-            else {
-              r1_set_type(arm, tb)
-              let u := r1_unify(acc_t, tb)
-              if u == "" then r1_err(st, "match arm types do not unify")
-              else r1_infer_match_arms(zz.follow(arm, "d.step"), tt, u, env, st, im)
-            }
-          }
+          r1_set_type(arm, tb)
+          let u := r1_unify(acc_t, tb)
+          if u == "" then r1_err(st, "match arm types do not unify")
+          else if zz.follow(arm, "d.step") then {
+            r1_infer_match_arms(zz.follow(arm, "d.step"), tt, u, env, st, im)
+          } else if u == "<bottom>" then "()"
+          else u
         }
       }
     }
   }
 
-  def r1_infer_match(node: Cell, env: Cell, st: Cell, im: Bool): Str {
-    let t_opt := zz.follow(node, "d.grab")
-    if t_opt == none then {
-      r1_err(st, "empty match expression")
+  def r1_infer_match(node: Cell, env: Cell, st: Cell, im: Int): Str {
+    let tt := r1_infer(zz.follow(node, "d.grab"), env, st, im) |
+              r1_err(st, "empty match expression")
+    if tt == "" then {
+      ""
+    } else if not zz.follow(zz.follow(node, "d.grab"), "d.step") then {
+      r1_set_type(node, "()")
     } else {
-      let tt := r1_infer(t_opt!, env, st, 0, im)
-      if tt == "" then {
-        ""
-      } else {
-        let res := r1_infer_match_arms(zz.follow(t_opt!, "d.step"), tt,
-                                       "<bottom>", env, st, im)
-        if res != "" then r1_set_type(node, res) else ""
-      }
+      let res := r1_infer_match_arms(zz.follow(zz.follow(node, "d.grab"), "d.step"),
+                                     tt, "<bottom>", env, st, im)
+      if res != "" then r1_set_type(node, res) else ""
     }
   }
 
-  def r1_infer_while(node: Cell, env: Cell, st: Cell, im: Bool): Str {
-    let c_opt := zz.follow(node, "d.grab")
-    if c_opt == none then {
-      r1_err(st, "while missing condition")
+  def r1_infer_while(node: Cell, env: Cell, st: Cell, im: Int): Str {
+    let tc := r1_infer(zz.follow(node, "d.grab"), env, st, im) |
+              r1_err(st, "while missing condition")
+    if tc == "" then {
+      ""
+    } else if zz.follow(zz.follow(node, "d.grab"), "d.step") then {
+      let tb := r1_infer(zz.follow(zz.follow(node, "d.grab"), "d.step"), env, st, im)
+      if tb != "" then r1_set_type(node, "()") else ""
     } else {
-      let tc := r1_infer(c_opt!, env, st, 0, im)
-      if tc == "" then {
-        ""
-      } else if r1_is_valid_expr_cond(c_opt!, tc) != true then {
-        if r1_has_err(st) != true then r1_err(st, "while condition must be Bool")
-        else ""
-      } else {
-        let b_opt := zz.follow(c_opt!, "d.step")
-        if b_opt != none then {
-          let tb := r1_infer(b_opt!, env, st, 0, im)
-          if tb != "" then r1_set_type(node, "()") else ""
-        } else {
-          r1_set_type(node, "()")
-        }
-      }
+      r1_set_type(node, "()")
     }
   }
 
   def r1_infer_cells(node: Cell, env: Cell, st: Cell): Str {
     let path := r1_tag(node)
     let len := str_len(path)
-    if r1_scan_colon(path, 0, len, 0) == true then {
-      r1_set_impure(st)
-    }
+    if r1_scan_colon(path, 0, len, 0) then r1_set_impure(st)
     if r1_starts_with(path, "$") then {
       let anchor := r1_read_ident(path, 1, len, "")
       if anchor != "" then {
@@ -1864,7 +1300,7 @@ agent AstChecker {
         }
       }
     }
-    if r1_has_err(st) == true then "" else r1_set_type(node, "List<Cell>")
+    if r1_has_err(st) then "" else r1_set_type(node, "List<Cell>")
   }
 
   // --- Builtin Call Typecheckers ---
@@ -1876,14 +1312,14 @@ agent AstChecker {
                    else r1_err(st, "str_len expects (Str)")
       "int_to_str" => if argc == 1 & (a1 == "Int" | a1 == "Cell") then "Str"
                       else r1_err(st, "int_to_str expects (Int)")
-      "str_to_int" => if argc == 1 & (a1 == "Str" | a1 == "Cell") then "Opt<Int>"
+      "str_to_int" => if argc == 1 & (a1 == "Str" | a1 == "Cell") then "Int"
                       else r1_err(st, "str_to_int expects (Str)")
       "str_slice" => if argc == 3 & (a1 == "Str" | a1 == "Cell") &
                         (a2 == "Int" | a2 == "Cell") &
                         (a3 == "Int" | a3 == "Cell") then "Str"
                      else r1_err(st, "str_slice expects (Str, Int, Int)")
       "byte_at" => if argc == 2 & (a1 == "Str" | a1 == "Cell") &
-                      (a2 == "Int" | a2 == "Cell") then "Opt<Int>"
+                      (a2 == "Int" | a2 == "Cell") then "Int"
                    else r1_err(st, "byte_at expects (Str, Int)")
       "trim" => if argc == 1 & (a1 == "Str" | a1 == "Cell") then "Str"
                 else r1_err(st, "trim expects (Str)")
@@ -1903,8 +1339,6 @@ agent AstChecker {
                     (a2 == "Int" | a2 == "Cell") &
                     (a3 == "Int" | a3 == "Cell") then "Int"
                  else r1_err(st, "clamp expects (Int, Int, Int)")
-      "bool_not" => if argc == 1 & (a1 == "Bool" | a1 == "Cell") then "Bool"
-                    else r1_err(st, "bool_not expects (Bool)")
       "text" => if argc == 1 then "Str" else r1_err(st, "text expects 1 arg")
       "intentions" => if argc == 0 then "List<Intention>" else r1_err(st, "intentions takes 0 args")
       "children" => if argc == 0 then "List<Agent>" else r1_err(st, "children takes 0 args")
@@ -1945,29 +1379,29 @@ agent AstChecker {
       "agent_cell" => if argc == 0 then "Cell" else r1_err(st, "agent_cell takes 0 args")
       "none_cell" => if argc == 0 then "Int" else r1_err(st, "none_cell takes 0 args")
       "str_to_double" => if argc == 1 then "Float" else r1_err(st, "str_to_double expects 1 arg")
-      "module_named" => if argc == 1 then "Opt<Cell>" else r1_err(st, "module_named expects 1 arg")
-      "symbol_named" => if argc == 2 then "Opt<Cell>" else r1_err(st, "symbol_named expects 2 args")
+      "module_named" => if argc == 1 then "Cell" else r1_err(st, "module_named expects 1 arg")
+      "symbol_named" => if argc == 2 then "Cell" else r1_err(st, "symbol_named expects 2 args")
       "clauses_of" => if argc == 1 then "List<Cell>" else r1_err(st, "clauses_of expects 1 arg")
-      "test_of" => if argc == 1 then "Opt<Code<Cell>>" else r1_err(st, "test_of expects 1 arg")
-      "body_of" => if argc == 1 then "Opt<Code<Cell>>" else r1_err(st, "body_of expects 1 arg")
-      "plan_named" => if argc == 1 then "Opt<Cell>" else r1_err(st, "plan_named expects 1 arg")
-      "code_named" => if argc == 1 then "Opt<Code<Cell>>" else r1_err(st, "code_named expects 1 arg")
-      "label_of" => if argc == 1 then "Opt<Str>" else r1_err(st, "label_of expects 1 arg")
-      "validate" => if argc == 1 then "Bool" else r1_err(st, "validate expects 1 arg")
-      "weight_of" => if argc == 1 then "Opt<Float>" else r1_err(st, "weight_of expects 1 arg")
+      "test_of" => if argc == 1 then "Code<Cell>" else r1_err(st, "test_of expects 1 arg")
+      "body_of" => if argc == 1 then "Code<Cell>" else r1_err(st, "body_of expects 1 arg")
+      "plan_named" => if argc == 1 then "Cell" else r1_err(st, "plan_named expects 1 arg")
+      "code_named" => if argc == 1 then "Code<Cell>" else r1_err(st, "code_named expects 1 arg")
+      "label_of" => if argc == 1 then "Str" else r1_err(st, "label_of expects 1 arg")
+      "validate" => if argc == 1 then "()" else r1_err(st, "validate expects 1 arg")
+      "weight_of" => if argc == 1 then "Float" else r1_err(st, "weight_of expects 1 arg")
       "value_of" => if argc == 1 then "Cell" else r1_err(st, "value_of expects 1 arg")
       "next_rand" => if argc == 1 then "Int" else r1_err(st, "next_rand expects 1 arg")
       "registration" => if argc == 1 then "Str" else r1_err(st, "registration expects 1 arg")
-      "dim_named" => if argc == 1 then "Opt<Cell>" else r1_err(st, "dim_named expects 1 arg")
-      "as_body" => if argc == 1 then "Opt<Code<()>>" else r1_err(st, "as_body expects 1 arg")
+      "dim_named" => if argc == 1 then "Cell" else r1_err(st, "dim_named expects 1 arg")
+      "as_body" => if argc == 1 then "Code<()>" else r1_err(st, "as_body expects 1 arg")
       "head_of" => if argc == 1 then "Cell" else r1_err(st, "head_of expects 1 arg")
-      "var_of" => if argc == 2 then "Opt<Cell>" else r1_err(st, "var_of expects 2 args")
+      "var_of" => if argc == 2 then "Cell" else r1_err(st, "var_of expects 2 args")
       "boot_writer" => if argc == 0 then "Code<Cell>" else r1_err(st, "boot_writer takes 0 args")
       "boot_linker" => if argc == 0 then "Code<Cell>" else r1_err(st, "boot_linker takes 0 args")
-      "grab_of" => if argc == 1 then "Opt<Cell>" else r1_err(st, "grab_of expects 1 arg")
-      "step_of" => if argc == 1 then "Opt<Cell>" else r1_err(st, "step_of expects 1 arg")
-      "values_of" => if argc == 1 then "Opt<Cell>" else r1_err(st, "values_of expects 1 arg")
-      "link_of" => if argc == 2 then "Opt<Cell>" else r1_err(st, "link_of expects 2 args")
+      "grab_of" => if argc == 1 then "Cell" else r1_err(st, "grab_of expects 1 arg")
+      "step_of" => if argc == 1 then "Cell" else r1_err(st, "step_of expects 1 arg")
+      "values_of" => if argc == 1 then "Cell" else r1_err(st, "values_of expects 1 arg")
+      "link_of" => if argc == 2 then "Cell" else r1_err(st, "link_of expects 2 args")
       "links_of" => if argc == 2 then "List<Cell>" else r1_err(st, "links_of expects 2 args")
       _ => ""
     }
@@ -1976,19 +1410,19 @@ agent AstChecker {
   def r1_check_meta_impure(name: Str, a1: Str, argc: Int, st: Cell): Str {
     let t := match name with {
       "make_cell" => if argc == 1 then "Cell" else r1_err(st, "make_cell expects 1 arg")
-      "register" => if argc == 1 then "Opt<Code<Cell>>" else r1_err(st, "register expects 1 arg")
-      "register_all" => if argc == 1 then "Opt<List<Code<Cell>>>" else r1_err(st, "register_all expects 1 arg")
-      "join_batch" => if argc == 1 then "Bool" else r1_err(st, "join_batch expects 1 arg")
-      "build_fragment" => if argc == 1 then "Opt<Cell>" else r1_err(st, "build_fragment expects 1 arg")
-      "compile_fragment" => if argc == 4 then "Opt<Code<Cell>>" else r1_err(st, "compile_fragment expects 4 args")
-      "set_values" => if argc == 2 then "Bool" else r1_err(st, "set_values expects 2 args")
-      "set_var" => if argc == 3 then "Bool" else r1_err(st, "set_var expects 3 args")
+      "register" => if argc == 1 then "Code<Cell>" else r1_err(st, "register expects 1 arg")
+      "register_all" => if argc == 1 then "List<Code<Cell>>" else r1_err(st, "register_all expects 1 arg")
+      "join_batch" => if argc == 1 then "()" else r1_err(st, "join_batch expects 1 arg")
+      "build_fragment" => if argc == 1 then "Cell" else r1_err(st, "build_fragment expects 1 arg")
+      "compile_fragment" => if argc == 4 then "Code<Cell>" else r1_err(st, "compile_fragment expects 4 args")
+      "set_values" => if argc == 2 then "()" else r1_err(st, "set_values expects 2 args")
+      "set_var" => if argc == 3 then "()" else r1_err(st, "set_var expects 3 args")
       "link_or" => if argc == 3 then "Cell" else r1_err(st, "link_or expects 3 args")
-      "set_link" => if argc == 3 then "Bool" else r1_err(st, "set_link expects 3 args")
-      "append_link" => if argc == 3 then "Bool" else r1_err(st, "append_link expects 3 args")
-      "mint_op" => if argc == 1 then "Opt<Cell>" else r1_err(st, "mint_op expects 1 arg")
-      "op_bind_in" => if argc == 2 then "Bool" else r1_err(st, "op_bind_in expects 2 args")
-      "op_bind_out" => if argc == 2 then "Bool" else r1_err(st, "op_bind_out expects 2 args")
+      "set_link" => if argc == 3 then "()" else r1_err(st, "set_link expects 3 args")
+      "append_link" => if argc == 3 then "()" else r1_err(st, "append_link expects 3 args")
+      "mint_op" => if argc == 1 then "Cell" else r1_err(st, "mint_op expects 1 arg")
+      "op_bind_in" => if argc == 2 then "()" else r1_err(st, "op_bind_in expects 2 args")
+      "op_bind_out" => if argc == 2 then "()" else r1_err(st, "op_bind_out expects 2 args")
       "graft_plan" => if argc == 4 then "()" else r1_err(st, "graft_plan expects 4 args")
       "learn_plan" => if argc == 4 then "()" else r1_err(st, "learn_plan expects 4 args")
       "graft_handler" => if argc == 5 then "()" else r1_err(st, "graft_handler expects 5 args")
@@ -2009,7 +1443,7 @@ agent AstChecker {
         else r1_err(st, "run expects Code operand")
       } else r1_err(st, "run expects 1 or 2 args")
       "reify" => if argc == 1 then {
-        if r1_starts_with(a1, "Code<") == true then a1
+        if r1_starts_with(a1, "Code<") then a1
         else if a1 == "Code" | a1 == "Cell" then a1
         else r1_err(st, "reify expects Code operand")
       } else r1_err(st, "reify expects 1 arg")
@@ -2020,21 +1454,14 @@ agent AstChecker {
   }
 
   def r1_check_meta_builtin(name: Str, a1: Str, argc: Int, st: Cell,
-                            im: Bool): Str {
+                            im: Int): Str {
     let mp := r1_check_meta_pure(name, a1, argc, st)
-    if mp != "" then {
-      if im != true then r1_err(st, "unimported std:meta identifier '" ++ name ++ "'") else mp
-    } else if r1_has_err(st) == true then {
-      if im != true then r1_err(st, "unimported std:meta identifier '" ++ name ++ "'") else ""
+    let t := if mp != "" | r1_has_err(st) then mp
+             else r1_check_meta_impure(name, a1, argc, st)
+    if (t != "" | r1_has_err(st)) & im != 1 then {
+      r1_err(st, "unimported std:meta identifier '" ++ name ++ "'")
     } else {
-      let mi := r1_check_meta_impure(name, a1, argc, st)
-      if mi != "" then {
-        if im != true then r1_err(st, "unimported std:meta identifier '" ++ name ++ "'") else mi
-      } else if r1_has_err(st) == true then {
-        if im != true then r1_err(st, "unimported std:meta identifier '" ++ name ++ "'") else ""
-      } else {
-        ""
-      }
+      t
     }
   }
 
@@ -2042,7 +1469,7 @@ agent AstChecker {
                           st: Cell): Str {
     match name with {
       "text_of" => if argc == 1 then "Str" else r1_err(st, "zz.text_of expects 1 arg")
-      "follow" => if argc == 2 then "Opt<Cell>" else r1_err(st, "zz.follow expects 2 args")
+      "follow" => if argc == 2 then "Cell" else r1_err(st, "zz.follow expects 2 args")
       "step" => if argc == 2 then "Cell" else r1_err(st, "zz.step expects 2 args")
       "make_cell" => {
         r1_set_impure(st)
@@ -2062,20 +1489,20 @@ agent AstChecker {
       }
       "set_link" => {
         r1_set_impure(st)
-        if argc == 3 then "Bool" else r1_err(st, "zz.set_link expects 3 args")
+        if argc == 3 then "()" else r1_err(st, "zz.set_link expects 3 args")
       }
       "int_of" => {
         r1_set_impure(st)
-        if argc == 1 then "Opt<Int>" else r1_err(st, "zz.int_of expects 1 arg")
+        if argc == 1 then "Int" else r1_err(st, "zz.int_of expects 1 arg")
       }
       "promote" => {
         r1_set_impure(st)
-        if argc == 2 then "Opt<MicroVersion>" else r1_err(st, "zz.promote expects 2 args")
+        if argc == 2 then "MicroVersion" else r1_err(st, "zz.promote expects 2 args")
       }
       "insert" => { r1_set_impure(st); "Cell" }
-      "unlink" => { r1_set_impure(st); "Bool" }
-      "link" => { r1_set_impure(st); "Bool" }
-      "delete" => { r1_set_impure(st); "Bool" }
+      "unlink" => { r1_set_impure(st); "()" }
+      "link" => { r1_set_impure(st); "()" }
+      "delete" => { r1_set_impure(st); "()" }
       "clone_chain" => { r1_set_impure(st); "Cell" }
       "duplicate" => { r1_set_impure(st); "Cell" }
       _ => r1_err(st, "unknown std:zigzag builtin '" ++ name ++ "'")
@@ -2086,15 +1513,15 @@ agent AstChecker {
                            st: Cell): Str {
     match name with {
       "create" => if argc == 0 then "Map<<any>, <any>>" else r1_err(st, "std:map.create takes 0 args")
-      "get" => if argc == 2 & r1_starts_with(a1, "Map<") then "Opt<" ++ r1_map_val_type(a1) ++ ">"
-               else if argc == 2 & a1 == "Cell" then "Opt<Cell>"
+      "get" => if argc == 2 & r1_starts_with(a1, "Map<") then r1_map_val_type(a1)
+               else if argc == 2 & a1 == "Cell" then "Cell"
                else r1_err(st, "std:map.get expects (Map, key)")
       "set" => if argc == 3 then {
-                 if r1_starts_with(a1, "Map<") == true then a1
+                 if r1_starts_with(a1, "Map<") then a1
                  else if a1 == "Cell" then a1
                  else r1_err(st, "std:map.set expects (Map, key, val)")
                } else r1_err(st, "std:map.set expects (Map, key, val)")
-      "has" => if argc == 2 then "Bool" else r1_err(st, "std:map.has expects 2 args")
+      "has" => if argc == 2 then "()" else r1_err(st, "std:map.has expects 2 args")
       "keys" => if argc == 1 & r1_starts_with(a1, "Map<") then "List<" ++ r1_map_key_type(a1) ++ ">"
                 else if argc == 1 & a1 == "Cell" then "List<Cell>"
                 else r1_err(st, "std:map.keys expects 1 arg")
@@ -2104,8 +1531,8 @@ agent AstChecker {
   }
 
   def r1_check_qualified_call(qual: Str, method: Str, a1: Str, a2: Str, a3: Str,
-                              argc: Int, st: Cell, im: Bool): Str {
-    if qual == "zz" | qual == "std:zigzag" then {
+                              argc: Int, st: Cell, im: Int): Str {
+    if qual == ("zz" | "std:zigzag") then {
       r1_check_zz_builtin(method, a1, a2, a3, argc, st)
     } else if qual == "std:meta" then {
       r1_check_meta_builtin(method, a1, argc, st, im)
@@ -2113,13 +1540,11 @@ agent AstChecker {
       r1_check_map_builtin(method, a1, a2, a3, argc, st)
     } else if qual == "std:goal" then {
       let gs := r1_check_scan_builtin(method, a1, argc, st)
-      if gs != "" then gs
-      else if r1_has_err(st) == true then ""
+      if gs != "" | r1_has_err(st) then gs
       else r1_err(st, "unknown std:goal builtin '" ++ method ++ "'")
     } else if qual == "std:agent" then {
       let ds := r1_check_data_builtin(method, a1, a2, a3, argc, st)
-      if ds != "" then ds
-      else if r1_has_err(st) == true then ""
+      if ds != "" | r1_has_err(st) then ds
       else r1_err(st, "unknown std:agent builtin '" ++ method ++ "'")
     } else if qual == "Clock" & method == "now" then {
       "Time"
@@ -2135,7 +1560,7 @@ agent AstChecker {
       match method with {
         "lca" => "MicroVersion"
         "path" => "List<MicroVersion>"
-        "is_ancestor_of" => "Bool"
+        "is_ancestor_of" => "()"
         "depth" => "Int"
         "jump_ancestor" => "MicroVersion"
         "parent" => "MicroVersion"
@@ -2148,7 +1573,7 @@ agent AstChecker {
         "heads" => "List<MicroVersion>"
         "repoint_head" => { r1_set_impure(st); "()" }
         "to_str" => "Str"
-        "parse" => "Opt<MicroVersion>"
+        "parse" => "MicroVersion"
         _ => r1_err(st, "unknown std:hypertime builtin '" ++ method ++ "'")
       }
     } else {
@@ -2156,163 +1581,103 @@ agent AstChecker {
     }
   }
 
-  def r1_is_known_qual(q: Str): Bool {
-    match q with {
-      "zz" => true
-      "std:zigzag" => true
-      "std:meta" => true
-      "std:map" => true
-      "std:goal" => true
-      "std:agent" => true
-      "std:hypertime" => true
-      "Clock" => true
-      "Schedules" => true
-      "Logging" => true
-      "Accepts" => true
-      _ => false
-    }
+  def r1_is_known_qual(q: Str) {
+    q == ("zz" | "std:zigzag" | "std:meta" | "std:map" | "std:goal" |
+          "std:agent" | "std:hypertime" | "Clock" | "Schedules" |
+          "Logging" | "Accepts")
   }
 
+  // A get whose key has no entry fails, so get yields the value type; has
+  // and contains hold, as (), exactly when the key has an entry.
   def r1_check_method_call(recv_t: Str, method: Str, a1: Str, a2: Str,
                            argc: Int, st: Cell): Str {
     if r1_starts_with(recv_t, "Map<") then {
       let kt := r1_map_key_type(recv_t)
       let vt := r1_map_val_type(recv_t)
       match method with {
-        "get" => if argc == 1 then {
-                   if r1_compat_or_cell(a1, kt) == true then "Opt<" ++ vt ++ ">"
-                   else r1_err(st, "map.get key type mismatch")
-                 } else r1_err(st, "map.get key type mismatch")
-        "set" => if argc == 2 then {
-                   if r1_compat_or_cell(a1, kt) == true &
-                      r1_compat_or_cell(a2, vt) == true then recv_t
-                   else r1_err(st, "map.set key/value type mismatch")
-                 } else r1_err(st, "map.set key/value type mismatch")
-        "has" => if argc == 1 then {
-                   if r1_compat_or_cell(a1, kt) == true then "Bool"
-                   else r1_err(st, "map.has key type mismatch")
-                 } else r1_err(st, "map.has key type mismatch")
-        "contains" => if argc == 1 then {
-                        if r1_compat_or_cell(a1, kt) == true then "Bool"
-                        else r1_err(st, "map.contains key type mismatch")
-                      } else r1_err(st, "map.contains key type mismatch")
+        "get" => if argc == 1 & r1_compat_or_cell(a1, kt) then vt
+                 else r1_err(st, "map.get key type mismatch")
+        "set" => if argc == 2 & r1_compat_or_cell(a1, kt) &
+                    r1_compat_or_cell(a2, vt) then recv_t
+                 else r1_err(st, "map.set key/value type mismatch")
+        "has" => if argc == 1 & r1_compat_or_cell(a1, kt) then "()"
+                 else r1_err(st, "map.has key type mismatch")
+        "contains" => if argc == 1 & r1_compat_or_cell(a1, kt) then "()"
+                      else r1_err(st, "map.contains key type mismatch")
         "keys" => if argc == 0 then "List<" ++ kt ++ ">" else r1_err(st, "map.keys takes 0 args")
         "len" => if argc == 0 then "Int" else r1_err(st, "map.len takes 0 args")
         _ => r1_err(st, "unknown Map method '" ++ method ++ "'")
       }
-    } else if r1_starts_with(recv_t, "Opt<") & method == "unwrap" then {
-      if argc == 0 then r1_strip_wrap(recv_t, "Opt<")
-      else r1_err(st, "opt.unwrap takes 0 args")
     } else {
       r1_err(st, "unknown method '" ++ method ++ "' on " ++ recv_t)
     }
   }
 
   def r1_check_unqualified_call(name: Str, a1: Str, a2: Str, a3: Str,
-                                argc: Int, st: Cell, im: Bool): Str {
+                                argc: Int, st: Cell, im: Int): Str {
     let dt := r1_check_data_builtin(name, a1, a2, a3, argc, st)
-    if dt != "" then {
-      dt
-    } else if r1_has_err(st) == true then {
-      ""
+    let sc := if dt != "" | r1_has_err(st) then dt
+              else r1_check_scan_builtin(name, a1, argc, st)
+    let mt := if sc != "" | r1_has_err(st) then sc
+              else r1_check_meta_builtin(name, a1, argc, st, im)
+    if mt != "" | r1_has_err(st) then mt
+    else r1_err(st, "unknown method/function '" ++ name ++ "'")
+  }
+
+  // The argument count, or -1 when an argument fails to type.
+  def r1_infer_args(c: Cell, env: Cell, st: Cell, im: Int, cnt: Int): Int {
+    let t := r1_infer(c, env, st, im)
+    if t == "" then -1
+    else if zz.follow(c, "d.step") then {
+      r1_infer_args(zz.follow(c, "d.step"), env, st, im, cnt + 1)
     } else {
-      let sc := r1_check_scan_builtin(name, a1, argc, st)
-      if sc != "" then {
-        sc
-      } else if r1_has_err(st) == true then {
-        ""
-      } else {
-        let mt := r1_check_meta_builtin(name, a1, argc, st, im)
-        if mt != "" then {
-          mt
-        } else if r1_has_err(st) == true then {
-          ""
-        } else {
-          r1_err(st, "unknown method/function '" ++ name ++ "'")
-        }
-      }
+      cnt + 1
     }
   }
 
-  def r1_infer_args(cur_opt: Opt<Cell>, env: Cell, st: Cell, im: Bool,
-                    cnt: Int): Int {
-    if cur_opt == none then {
-      cnt
-    } else {
-      let t := r1_infer(cur_opt!, env, st, 0, im)
-      if t == "" then -1
-      else r1_infer_args(zz.follow(cur_opt!, "d.step"), env, st, im, cnt + 1)
-    }
-  }
-
-  def r1_wrap_opt(t: Str): Str {
-    if t == "" then ""
-    else if r1_starts_with(t, "Opt<") then t
-    else "Opt<" ++ t ++ ">"
-  }
-
-  def r1_infer_call(node: Cell, env: Cell, st: Cell, im: Bool): Str {
-    let callee_opt := zz.follow(node, "d.grab")
-    if callee_opt == none then {
+  def r1_infer_call(node: Cell, env: Cell, st: Cell, im: Int): Str {
+    if not zz.follow(node, "d.grab") then {
       r1_err(st, "call has no callee")
     } else {
-      let callee := callee_opt!
-      let a1_opt := zz.follow(callee, "d.step")
-      let argc := r1_infer_args(a1_opt, env, st, im, 0)
+      let callee := zz.follow(node, "d.grab")
+      let argc := if zz.follow(callee, "d.step") then {
+        r1_infer_args(zz.follow(callee, "d.step"), env, st, im, 0)
+      } else {
+        0
+      }
       if argc < 0 then {
         ""
-      } else if r1_has_err(st) == true then {
+      } else if r1_has_err(st) then {
         ""
       } else {
-        let a1 := r1_arg_t(a1_opt, 0)
-        let a2 := r1_arg_t(a1_opt, 1)
-        let a3 := r1_arg_t(a1_opt, 2)
-        let ck := zz.text_of(callee)
-        if ck == "field" then {
+        let a1 := r1_arg_t(callee, 0)
+        let a2 := r1_arg_t(callee, 1)
+        let a3 := r1_arg_t(callee, 2)
+        if zz.text_of(callee) == "field" then {
           let mname := r1_tag(callee)
-          let base_opt := zz.follow(callee, "d.grab")
-          if base_opt == none then {
+          if not zz.follow(callee, "d.grab") then {
             r1_err(st, "qualified call missing base")
           } else {
-            let bk := zz.text_of(base_opt!)
-            let btag := r1_tag(base_opt!)
-            if bk == "ident" & r1_is_known_qual(btag) == true then {
+            let base := zz.follow(callee, "d.grab")
+            let btag := r1_tag(base)
+            if zz.text_of(base) == "ident" & r1_is_known_qual(btag) then {
               let res := r1_check_qualified_call(btag, mname, a1, a2, a3, argc, st, im)
-              if res != "" then {
-                r1_set_type(base_opt!, "Module")
-                ()
-              }
+              let m := if res != "" then r1_set_type(base, "Module") else ""
               r1_set_type(callee, res)
               r1_set_type(node, res)
             } else {
-              let rt := r1_infer(base_opt!, env, st, 0, im)
-              if rt == "" then ""
-              else {
+              let rt := r1_infer(base, env, st, im)
+              if rt == "" then {
+                ""
+              } else {
                 let res := r1_check_method_call(rt, mname, a1, a2, argc, st)
                 r1_set_type(callee, res)
                 r1_set_type(node, res)
               }
             }
           }
-        } else if ck == "safenav" then {
-          let mname := r1_tag(callee)
-          let base_opt := zz.follow(callee, "d.grab")
-          if base_opt == none then {
-            r1_err(st, "safe navigation call missing base")
-          } else {
-            let rt := r1_infer(base_opt!, env, st, 0, im)
-            if rt == "" then ""
-            else {
-              let inner := if r1_starts_with(rt, "Opt<") then r1_strip_wrap(rt, "Opt<") else rt
-              let raw := r1_check_method_call(inner, mname, a1, a2, argc, st)
-              let res := r1_wrap_opt(raw)
-              r1_set_type(callee, res)
-              r1_set_type(node, res)
-            }
-          }
         } else {
-          let cname := r1_tag(callee)
-          let res := r1_check_unqualified_call(cname, a1, a2, a3, argc, st, im)
+          let res := r1_check_unqualified_call(r1_tag(callee), a1, a2, a3, argc, st, im)
           r1_set_type(callee, res)
           r1_set_type(node, res)
         }
@@ -2320,10 +1685,9 @@ agent AstChecker {
     }
   }
 
-  def r1_infer_return(node: Cell, env: Cell, st: Cell, im: Bool): Str {
-    let c_opt := zz.follow(node, "d.grab")
-    if c_opt != none then {
-      let t := r1_infer(c_opt!, env, st, 0, im)
+  def r1_infer_return(node: Cell, env: Cell, st: Cell, im: Int): Str {
+    if zz.follow(node, "d.grab") then {
+      let t := r1_infer(zz.follow(node, "d.grab"), env, st, im)
       if t == "" then "" else r1_set_type(node, "<bottom>")
     } else {
       r1_set_type(node, "<bottom>")
@@ -2331,18 +1695,14 @@ agent AstChecker {
   }
 
   def r1_infer_compound(node: Cell, kind: Str, env: Cell, st: Cell,
-                        im: Bool): Str {
+                        im: Int): Str {
     match kind with {
-      "coalesce" => r1_infer_coalesce(node, env, st, im)
       "range" => r1_infer_range(node, env, st, im)
       "if" => r1_infer_if(node, env, st, im)
       "block" => r1_infer_block(node, env, st, im)
       "static" => r1_infer_static(node, env, st, im)
       "assign" => r1_infer_assign(node, env, st, im)
       "field" => r1_infer_field(node, env, st, im)
-      "safenav" => r1_infer_safenav(node, env, st, im)
-      "unwrap.soft" => r1_infer_unwrap(node, kind, env, st, im)
-      "unwrap.hard" => r1_infer_unwrap(node, kind, env, st, im)
       "index" => r1_infer_index(node, env, st, im)
       "list" => r1_infer_list(node, env, st, im)
       "tuple" => r1_infer_tuple(node, env, st, im)
@@ -2357,46 +1717,38 @@ agent AstChecker {
     }
   }
 
-  def r1_infer(node: Cell, env: Cell, st: Cell, in_cond: Int, im: Bool): Str {
+  def r1_infer(node: Cell, env: Cell, st: Cell, im: Int): Str {
     let kind := zz.text_of(node)
     let t := match kind with {
-      "lit.int" => r1_infer_lit(node, kind, st, in_cond)
-      "lit.float" => r1_infer_lit(node, kind, st, in_cond)
-      "lit.bool" => r1_infer_lit(node, kind, st, in_cond)
-      "lit.str" => r1_infer_lit(node, kind, st, in_cond)
-      "lit.unit" => r1_infer_lit(node, kind, st, in_cond)
-      "lit.none" => r1_infer_lit(node, kind, st, in_cond)
-      "lit.duration" => r1_infer_lit(node, kind, st, in_cond)
-      "lit.microversion" => r1_infer_lit(node, kind, st, in_cond)
-      "ident" => r1_infer_ident(node, env, st, in_cond, im)
+      "lit.int" => r1_infer_lit(node, kind)
+      "lit.float" => r1_infer_lit(node, kind)
+      "lit.str" => r1_infer_lit(node, kind)
+      "lit.unit" => r1_infer_lit(node, kind)
+      "lit.none" => r1_infer_lit(node, kind)
+      "lit.duration" => r1_infer_lit(node, kind)
+      "lit.microversion" => r1_infer_lit(node, kind)
+      "ident" => r1_infer_ident(node, env, st, im)
       "unary" => r1_infer_unary(node, env, st, im)
-      "binary" => r1_infer_binary(node, env, st, in_cond, im)
+      "binary" => r1_infer_binary(node, env, st, im)
       "call" => r1_infer_call(node, env, st, im)
       "let" => {
         let e2 := r1_check_let(node, env, st, im)
-        if r1_has_err(st) == true then "" else "()"
+        if r1_has_err(st) then "" else "()"
       }
       _ => r1_infer_compound(node, kind, env, st, im)
     }
-    if t == "" then {
-      ""
-    } else if r1_has_err(st) == true then {
-      ""
-    } else if in_cond == 1 & t != "Bool" then {
-      r1_err(st, "condition must have Bool type, got " ++ t)
-    } else {
-      t
-    }
+    if t == "" | r1_has_err(st) then "" else t
   }
 
   // Entry point for R1 AST checking:
   // st carries: +d.name -> err_cell, +d.grab -> pure_cell ("1"/"0"),
   // +d.step -> closed_cell ("1"/"0"), +d.spin -> cap_count_cell (Int),
-  // +d.vars -> arity_cell (Int).
+  // +d.vars -> arity_cell (Int). import_meta is 1 when the program
+  // imports std:meta, 0 otherwise.
   // Returns a report cell: text "ok"/"err", +d.name -> result_type or err,
   // +d.values -> pure (1/0), +d.grab -> closed (1/0), +d.step -> arity (Int).
   def check_r1(root: Cell, params_node: Cell, has_params: Int,
-               import_meta: Bool): Cell {
+               import_meta: Int): Cell {
     let st := r1_mk("state")
     let err_c := r1_mk("")
     let pure_c := r1_mk("1")
@@ -2410,14 +1762,13 @@ agent AstChecker {
     r1_link(st, "d.vars", arity_c)
     let nil_env := r1_mk("__env_nil__")
     let env := if has_params == 1 then {
-      let g := zz.follow(params_node, "d.grab")
-      let first := if g != none then g! else params_node
-      r1_bind_param_chain(first, import_meta, st, nil_env, 0)
+      r1_bind_param_chain(zz.follow(params_node, "d.grab") | params_node,
+                          import_meta, st, nil_env, 0)
     } else {
       nil_env
     }
-    let res_t := if r1_has_err(st) == true then ""
-                 else r1_infer(root, env, st, 0, import_meta)
+    let res_t := if r1_has_err(st) then ""
+                 else r1_infer(root, env, st, import_meta)
     let msg := zz.text_of(err_c)
     if msg != "" | res_t == "" then {
       let rep := r1_mk("err")
@@ -2425,11 +1776,9 @@ agent AstChecker {
       r1_link(rep, "d.name", r1_mk(emsg))
       rep
     } else {
-      let pt := zz.text_of(pure_c)
-      let ct := zz.text_of(closed_c)
-      let pv := if pt == "1" then 1 else 0
-      let cv := if ct == "1" then 1 else 0
-      let av := zz.int_of(arity_c) ?? 0
+      let pv := if zz.text_of(pure_c) == "1" then 1 else 0
+      let cv := if zz.text_of(closed_c) == "1" then 1 else 0
+      let av := zz.int_of(arity_c) | 0
       r1_add_var(root, "result_type", r1_mk(res_t))
       r1_add_var(root, "pure", r1_mk_int(pv))
       r1_add_var(root, "closed", r1_mk_int(cv))

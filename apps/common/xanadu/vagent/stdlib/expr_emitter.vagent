@@ -49,27 +49,27 @@ import std:zigzag as zz
 // dbg/optrace are traversal and opcode-order diagnostics kept for audit.
 
 // Coverage frontier: emit_expr now lowers every scalar literal (lit.int/
-// str/bool/unit/none/float), binary (+ - * / % == != < <= > >= & && | ||
-// or/++), coalesce (?? → #OPT_COALESCE), range (.. / to [by] →
-// #RANGE_LIST), unary (- → Neg, not → Not, ! → #OPT_UNWRAP_HARD), the
-// data builtins plus the nine scan builtins (tab/move/upto/any/many/
-// match/find/pos/subject) in the call arm, ident (post-resolve),
-// if/block/let/static, field (base.name → Find), and — in deferred
-// fragment mode (EmitExprFrag) — goal-directed `|`/`&` with boolGate
-// (reading the Stage 6 `+d.values` type channel so falsy Bool operands
-// fail and backtrack), `s ? body` scan (`Binary "?"` via ScanPush/
-// ChoiceDepth/Choice/ScanPop/Cut), safenav (`base?.field`), soft unwrap
-// (`base?`), type-directed `index` (#MAP_GET/StrSlice/#RANK_AT/
-// #RANK_SLICE selected via the base node's `+d.values` type annotation),
+// str/unit/float), binary (+ - * / % ++ and the comparisons, which are
+// goal checks: the right operand or a failure), `&` (sequencing: the
+// right operand) and `|` (alternation: the left operand, else the
+// right), range (.. / to [by] → #RANGE_LIST), unary (- → Neg, `not` →
+// negation as failure yielding ()), the data builtins plus the nine scan
+// builtins (tab/move/upto/any/many/match/find/pos/subject) in the call
+// arm, ident (post-resolve), if/block/let/static, field (base.name →
+// Find), and, in deferred fragment mode (EmitExprFrag), `s ? body` scan
+// (`Binary "?"` via ScanPush/ChoiceDepth/Choice/ScanPop/Cut),
+// type-directed `index` (#MAP_GET/StrSlice/#RANK_AT/#RANK_SLICE selected
+// via the base node's `+d.values` type annotation; a miss fails),
 // `list`/`tuple`/`record`/`map` cell-graph construction (head-grab→step
 // rank materialization and #MAP_CREATE/#MAP_SET), `match` (literal,
-// some/none, tuple, list/spread, record patterns, and guards), `while`
-// loops, `assign` (local slot copy and map index `#MAP_SET`), `run`
+// tuple, list/spread, record patterns, and guards), `while` loops,
+// `assign` (local slot copy and map index `#MAP_SET`), `run`
 // (RunCall/RunResume plus direct 4-input Value/Link emission for the
 // `boot_writer`/`boot_linker` bootstrap pair), and `cells"..."`
-// (`Linked` step traversal and anchor ref boxes). Only postfix
-// `unwrap.hard` (`-d.contract` precondition graphs, which `validate`
-// refuses in v1) remains outside the v1 fragment emission surface.
+// (`Linked` step traversal and anchor ref boxes). The language has no
+// Bool or Opt: success and failure are the only truth. The host ABI
+// still answers some lookups as a Maybe, which emit_answer_gate_f turns
+// into the value or a failure.
 //
 // The goal-failure capability, concretely: frag_start pre-mints one
 // unchained `Fail` op (`fragfail`) and its scalar cell ref (`fragfailref`)
@@ -92,19 +92,17 @@ import std:zigzag as zz
 // inside each other's arms. Cells a construct needs after a later
 // recursion ride the xctx frame stack, because agent vars and meta-call
 // lets are shared across emit_expr frames.
-//   if c then a else b   Branch{c, ref(thenHead)} falls through to the
-//                        else arm; arms copy into one result cell.
-//   base?.field          the same two-way join: some arm #OPT_UNWRAP →
-//                        Find, none arm yields the none cell.
-//   base?                some arm #OPT_UNWRAP; the none arm runs into
-//                        Fail, backtracking to the nearest choicepoint.
+//   if c then a else b   Choice{in0 = elseHead} runs c; reaching the
+//                        join Cuts the choice and runs the then arm, a
+//                        failure in c resumes the else arm; arms copy
+//                        into one result cell.
+//   not e                Choice{in0 = unit arm} runs e; reaching the
+//                        join Cuts and Fails, a failure yields ().
 //   a | b                Choice{in0 = rightHead} runs the left arm; its
 //                        choicepoint stays open past the join, so a
 //                        failure anywhere later resumes the right arm
-//                        (generator semantics, as C++ lowers `|`), with
-//                        boolGate on Bool-typed operands via `+d.values`.
-//   a & b                sequencing with boolGate on Bool-typed operands
-//                        via `+d.values`; yields right's value.
+//                        (generator semantics, as C++ lowers `|`).
+//   a & b                sequencing; yields right's value.
 // Root metadata (`result_type`, `pure`, `closed`) is read from the R1
 // root's `+d.values` / `+d.vars` annotations populated by Stage 6
 // (`checker.vagent`), falling back to `frtrt` when unannotated.
@@ -121,7 +119,6 @@ agent ExprEmitter {
   var xpop: Cell := agent_cell()
   var xnostack: Cell := agent_cell()
   var xifstack: Cell := agent_cell()
-  var xsnstack: Cell := agent_cell()
   var lnode_s: Cell := agent_cell()
   var rnode_s: Cell := agent_cell()
   var xres3: Cell := agent_cell()
@@ -129,13 +126,21 @@ agent ExprEmitter {
   var xblkkeep: Cell := agent_cell()
   var xblknext: Cell := agent_cell()
   var blkend: Cell := agent_cell()
-  var xhead: Opt<Cell> := none
+  var xhead: Cell := agent_cell()
+  var xcres: Cell := none
   var nk: Str := ""
   var opname: Str := ""
   var opcname: Str := ""
   var payload: Str := ""
   var ival: Int := 0
-  var xbool: Bool := false
+  // Eager-mode goal state: cmpok drops to 0 when a comparison (or a
+  // `not` over a success) fails; `if`, `|` and `not` save and restore it
+  // around the part they test. notok/altok/altres hold a reading across
+  // a pop where a spine `let` would not survive the recursion.
+  var cmpok: Int := 1
+  var notok: Int := 0
+  var altok: Int := 0
+  var altres: Cell := agent_cell()
   var depth: Int := 0
   var dbg: Str := ""
   var optrace: Str := ""
@@ -143,7 +148,7 @@ agent ExprEmitter {
   // deferred emit_op_f path; fraghead is the fragment entry and ops chain
   // on d.spin from ctail; frtresult/frtrt name the result cell and result
   // type; frtrefs/frtrtail/fragrefs accumulate the d.refs inventory.
-  var fragbuild: Bool := false
+  var fragbuild: Int := 0
   var fragcount: Int := 0
   var fraghead: Cell := agent_cell()
   var frtresult: Cell := agent_cell()
@@ -198,15 +203,10 @@ agent ExprEmitter {
   // Set and read straight after emit_op_f, with no recursion between: a
   // `let` there would not be visible to the nested guard.
   var cgk: Int := 0
-  var cmpraw: Int := 0
   // 1 when the just-emitted deferred expression already self-gated as a
-  // goal check (comparison, `base?`, `not`, or `&`/`|`/`if` ending in one).
+  // goal check (comparison, `not`, or `&`/`|`/`if` ending in one). Every
+  // cond is a goal now, so the joins no longer branch on it.
   var cgself: Int := 0
-  // safenav's base value cell and field-name cell cross the
-  // emit_safenav → emit_safenav_some member:call boundary, so they ride
-  // agent vars like the operand staging cells rather than def-local lets.
-  var sn_base: Cell := agent_cell()
-  var sn_name: Cell := agent_cell()
   // Stage 6 metadata, parameter prologue, lexical env, and Stage 5 deferred
   // form state (EmitExprFrag / runInlangEmitter).
   var in_params: Cell := agent_cell()
@@ -271,30 +271,30 @@ agent ExprEmitter {
     if ls < lp then 0 else if str_slice(s, 0, lp) == pfx then 1 else 0
   }
 
-  def env_find(cur: Cell, target: Str): Opt<Cell> {
+  // The value of cur's `rk` record on its record-key rank, or failure:
+  // var_of as a scalar read, so a lookup that may miss composes under
+  // `|` without failing the spine.
+  def record_of(cur: Cell, rk: Str): Cell {
+    let r := zz.follow(cur, "d.record-key")
+    (zz.text_of(r) == rk & zz.follow(r, "d.values")) | record_of(r, rk)
+  }
+
+  // 1 when cur carries an `rk` record, else 0.
+  def has_record(cur: Cell, rk: Str): Int {
+    (record_of(cur, rk) & 1) | 0
+  }
+
+  // The cell bound to target in the lexical env chain, or failure.
+  def env_find(cur: Cell, target: Str): Cell {
     let ek := zz.text_of(cur)
-    if ek == "__env_nil__" then {
-      let empty: Opt<Cell> := none
-      empty
-    } else if ek == target then {
-      zz.follow(cur, "d.values")
-    } else {
-      let nxt := zz.follow(cur, "d.step")
-      if nxt != none then {
-        env_find(nxt!, target)
-      } else {
-        let empty2: Opt<Cell> := none
-        empty2
-      }
-    }
+    if ek == "__env_nil__" then fail
+    else if ek == target then zz.follow(cur, "d.values")
+    else env_find(zz.follow(cur, "d.step"), target)
   }
 
   def type_may_be_ref(ty: Str): Int {
-    if ty == "Int" | ty == "Float" | ty == "Str" | ty == "Bool" |
+    if ty == "Int" | ty == "Float" | ty == "Str" |
        ty == "MicroVersion" | ty == "Duration" | ty == "()" then {
-      0
-    } else if ty == "Opt<Int>" | ty == "Opt<Float>" | ty == "Opt<Str>" |
-              ty == "Opt<Bool>" | ty == "Opt<MicroVersion>" then {
       0
     } else {
       1
@@ -344,31 +344,23 @@ agent ExprEmitter {
   }
 
   def is_ext_call(cnode: Cell): Int {
-    let co := zz.follow(cnode, "d.grab")
-    if co == none then {
+    let ck := zz.text_of(zz.follow(cnode, "d.grab")) | ""
+    if ck == "" then {
       0
     } else {
-      let ck := zz.text_of(co!)
       if ck == "field" then {
         1
       } else {
-        let nm_opt := zz.follow(co!, "d.name")
-        let nm := if nm_opt != none then zz.text_of(nm_opt!) else ""
+        let nm := zz.text_of(zz.follow(zz.follow(cnode, "d.grab"), "d.name")) | ""
         if nm == "run" | nm == "get" | nm == "set" | nm == "has" |
            nm == "keys" | nm == "len" then 1 else 0
       }
     }
   }
 
-  def emit_expr() {
+  def emit_expr(): () {
     nk := zz.text_of(in_node)
     let nk2 := nk
-    // `not` negates a comparison's truth, so it asks its operand for the
-    // raw Bool instead of the goal check (negation as failure over a
-    // value). The request is consumed at entry: a spine-local survives the
-    // operand recursion where the shared var would not.
-    let cgraw := cmpraw
-    cmpraw := 0
     depth := depth + 1
     dbg := dbg ++ nk ++ ";"
     // Deferred `a | b` / `a & b` are goal-directed alternation and
@@ -379,24 +371,27 @@ agent ExprEmitter {
     // spine lowering the way a fragment verb inside a guard would.
     if nk2 == "binary" then {
       let boptd := link_of(in_node, "d.name")
-      opname := value_of(boptd!)
+      opname := value_of(boptd)
     }
     if nk2 == "unary" then {
       let uoptd := link_of(in_node, "d.name")
-      opname := value_of(uoptd!)
+      opname := value_of(uoptd)
     }
     // kalt/kand/kscan/knot/krun/kext are spine-locals fixed before any recursion:
     // opname is an agent var the operands overwrite, so a later guard reading
     // it could re-dispatch on a nested node's operator.
-    let kcall_ext := if nk2 == "call" & fragbuild == true then is_ext_call(in_node) else 0
-    let kalt := if nk2 == "binary" & opname == "|" & fragbuild == true then 1 else 0
-    let kand := if nk2 == "binary" & opname == "&" & fragbuild == true then 1 else 0
-    let kscan := if nk2 == "binary" & opname == "?" & fragbuild == true then 1 else 0
-    let knot := if nk2 == "unary" & opname == "not" & fragbuild == true then 1 else 0
+    let kcall_ext := if nk2 == "call" & fragbuild == 1 then is_ext_call(in_node) else 0
+    let kalt := if nk2 == "binary" & opname == "|" & fragbuild == 1 then 1 else 0
+    let kand := if nk2 == "binary" & opname == "&" & fragbuild == 1 then 1 else 0
+    let kscan := if nk2 == "binary" & opname == "?" & fragbuild == 1 then 1 else 0
+    let knot := if nk2 == "unary" & opname == "not" & fragbuild == 1 then 1 else 0
+    let kealt := if nk2 == "binary" & opname == "|" & fragbuild != 1 then 1 else 0
+    let keand := if nk2 == "binary" & opname == "&" & fragbuild != 1 then 1 else 0
+    let kenot := if nk2 == "unary" & opname == "not" & fragbuild != 1 then 1 else 0
     let kext_kind := if nk2 == "index" | nk2 == "list" | nk2 == "tuple" |
                         nk2 == "map" | nk2 == "record" | nk2 == "while" |
                         nk2 == "assign" | nk2 == "match" | nk2 == "cells" then 1 else 0
-    let kext := if fragbuild == true & (kext_kind == 1 | kcall_ext == 1) then 1 else 0
+    let kext := if fragbuild == 1 & (kext_kind == 1 | kcall_ext == 1) then 1 else 0
     if kext == 1 then {
       emit_ext_f()
     }
@@ -412,21 +407,26 @@ agent ExprEmitter {
     if knot == 1 then {
       emit_not_f()
     }
-    if nk2 == "lit.int" | nk2 == "lit.str" | nk2 == "lit.bool" |
+    if kealt == 1 then {
+      emit_alt_eager()
+    }
+    if keand == 1 then {
+      emit_and_eager()
+    }
+    if kenot == 1 then {
+      emit_not_eager()
+    }
+    if nk2 == "lit.int" | nk2 == "lit.str" |
        nk2 == "lit.unit" | nk2 == "lit.float" then {
       emit_lit()
     }
-    // `coalesce` (`??`) shares binary's two-operand staging — opt then
-    // fallback — but carries no operator text (d.name is empty), so its
-    // kindTag is the selector and it lowers to the #OPT_COALESCE host
-    // call rather than an ABI opcode.
     // `!= 1` at the end of the `&` chain, never `== 0`: a comparison
     // yields its right operand on success, so `kalt == 0` is falsy
     // exactly when it holds.
-    if (nk2 == "binary" | nk2 == "coalesce") & depth < 256 &
-       kalt != 1 & kand != 1 & kscan != 1 then {
+    if nk2 == "binary" & depth < 256 &
+       kalt != 1 & kand != 1 & kscan != 1 & kealt != 1 & keand != 1 then {
       let oopt := link_of(in_node, "d.name")
-      opname := value_of(oopt!)
+      opname := value_of(oopt)
       opcname := match opname with {
         "+" => "Add"
         "++" => "Add"
@@ -440,23 +440,14 @@ agent ExprEmitter {
         "<=" => "Lte"
         ">" => "Gt"
         ">=" => "Gte"
-        "&" => "And"
-        "&&" => "And"
-        "and" => "And"
-        "|" => "Or"
-        "||" => "Or"
-        "or" => "Or"
         _ => "Add"
-      }
-      if nk2 == "coalesce" then {
-        opcname := "#OPT_COALESCE"
       }
       xo := make_cell(opcname)
       push_result()
       let lopt := link_of(in_node, "d.grab")
-      lnode_s := lopt!
+      lnode_s := lopt
       let ropt := link_of(lnode_s, "d.step")
-      rnode_s := ropt!
+      rnode_s := ropt
       set_link(rnode_s, "d.spin", xnostack)
       xnostack := rnode_s
       set_link(lnode_s, "d.spin", xnostack)
@@ -473,12 +464,12 @@ agent ExprEmitter {
       lres := xpop
       pop_result()
       opcname := value_of(xpop)
-      if fragbuild == true then {
+      if fragbuild == 1 then {
         emit_op_f()
-        // A comparison is a goal check, not a Bool producer: its right
-        // operand or failure. The Bool emit_op_f minted only steers the
-        // gate emit_cmp_goal_f builds (the eager emit_op path runs each
-        // op as it goes and has no goal to fail into).
+        // A comparison is a goal check: its right operand or failure.
+        // The truth output emit_op_f minted only steers the gate
+        // emit_cmp_goal_f builds (the eager emit_op path tracks the
+        // same outcome in cmpok).
         cgk := match opcname with {
           "Eq" => 1
           "Neq" => 1
@@ -487,9 +478,6 @@ agent ExprEmitter {
           "Gt" => 1
           "Gte" => 1
           _ => 0
-        }
-        if cgraw == 1 then {
-          cgk := 0
         }
         if cgk == 1 then {
           emit_cmp_goal_f()
@@ -508,14 +496,13 @@ agent ExprEmitter {
     // not an agent var — a nested range's own arm must not re-push it.
     if nk2 == "range" & depth < 256 then {
       let lo_opt := link_of(in_node, "d.grab")
-      lnode_s := lo_opt!
+      lnode_s := lo_opt
       let hi_opt := link_of(lnode_s, "d.step")
-      rnode_s := hi_opt!
-      let st_opt := link_of(rnode_s, "d.step")
+      rnode_s := hi_opt
       let fs := make_cell("lit.int")
       let fsp := make_cell("1")
       set_link(fs, "d.name", fsp)
-      xnode3 := st_opt ?? fs
+      xnode3 := zz.follow(rnode_s, "d.step") | fs
       opcname := "#RANGE_LIST"
       xo := make_cell(opcname)
       push_result()
@@ -542,30 +529,21 @@ agent ExprEmitter {
       lres := xpop
       pop_result()
       opcname := value_of(xpop)
-      if fragbuild == true then {
+      if fragbuild == 1 then {
         emit_op_f()
       } else {
         emit_op()
       }
     }
-    if nk2 == "unary" & depth < 256 & knot != 1 then {
+    if nk2 == "unary" & depth < 256 & knot != 1 & kenot != 1 then {
       let oopt := link_of(in_node, "d.name")
-      opname := value_of(oopt!)
-      // "not" lowers to the dedicated Not opcode — its
-      // evaluateTruthiness handles Bool/Int/Str uniformly, where the old
-      // Eq(false,·) desugar compared raw CellValues and mis-negated
-      // non-Bool operands. "!" is force-unwrap/generation per the
-      // checker, not boolean negation — it lowers to the #OPT_UNWRAP_HARD
-      // host call (payload-or-none degrade, matching compiler.cpp's
-      // prefix-`!` arm; the faulting form is the postfix HardUnwrap kind).
-      // "-" lowers to Neg and unknown unary ops keep the Sub(0,·)
-      // desugar. Neg, Not and #OPT_UNWRAP_HARD are arity-1, so the staged
-      // constant below is a tracked-but-unbound dummy for them and Sub's
-      // real in0 for it.
+      opname := value_of(oopt)
+      // `not` has its own arms (emit_not_f, emit_not_eager). "-" lowers
+      // to Neg and unknown unary ops keep the Sub(0,·) desugar. Neg is
+      // arity-1, so the staged constant below is a tracked-but-unbound
+      // dummy for it and Sub's real in0 for the desugar.
       opcname := match opname with {
         "-" => "Neg"
-        "!" => "#OPT_UNWRAP_HARD"
-        "not" => "Not"
         _ => "Sub"
       }
       xo := make_cell(opcname)
@@ -573,10 +551,7 @@ agent ExprEmitter {
       xo := make_cell(0)
       push_result()
       let copt := link_of(in_node, "d.grab")
-      in_node := copt!
-      if opname == "not" then {
-        cmpraw := 1
-      }
+      in_node := copt
       emit_expr()
       // Pop operand→rres, const→lres, name→opcname in Sub's order.
       // opcname is re-read off the stack cell, so the operand recursion's
@@ -588,7 +563,7 @@ agent ExprEmitter {
       lres := xpop
       pop_result()
       opcname := value_of(xpop)
-      // Neg/Not are arity-1: swap the Sub-order staging so the operand
+      // Neg is arity-1: swap the Sub-order staging so the operand
       // lands in lres/in0 and the staged 0 stays an unbound dummy in
       // rres. notop is fixed here, after the pops, from that
       // stack-resident name — reading opcname before emit_expr would see
@@ -596,8 +571,6 @@ agent ExprEmitter {
       // staging an arity-1 op as Sub and binding the 0 constant as in0.
       notop := match opcname with {
         "Neg" => 1
-        "Not" => 1
-        "#OPT_UNWRAP_HARD" => 1
         _ => 0
       }
       if notop >= 1 then {
@@ -605,7 +578,7 @@ agent ExprEmitter {
         lres := rres
         rres := xres3
       }
-      if fragbuild == true then {
+      if fragbuild == 1 then {
         emit_op_f()
       } else {
         emit_op()
@@ -628,10 +601,10 @@ agent ExprEmitter {
       xo := make_cell("Find")
       push_result()
       let fnopt := link_of(in_node, "d.name")
-      xo := fnopt!
+      xo := fnopt
       push_result()
       let fopt := link_of(in_node, "d.grab")
-      in_node := fopt!
+      in_node := fopt
       emit_expr()
       pop_result()
       rres := xpop
@@ -642,33 +615,11 @@ agent ExprEmitter {
       xres3 := lres
       lres := rres
       rres := xres3
-      if fragbuild == true then {
+      if fragbuild == 1 then {
         emit_op_f()
       } else {
         emit_op()
       }
-    }
-    // safenav (`base?.field`): the some arm unwraps+Finds the field and
-    // the none arm yields noneCell — both value producers, so the eager
-    // path folds #OPT_IS_SOME like `if` folds its condition.
-    if nk2 == "safenav" & fragbuild != true & depth < 256 then {
-      emit_safenav()
-    }
-    // Deferred safenav is a value-producing two-way branch — some Finds
-    // the field, none yields noneCell — closed by emit_if_join.
-    if nk2 == "safenav" & fragbuild == true then {
-      emit_safenav_f()
-    }
-    // unwrap.soft (`base?`) is the goal-directed fail-edge: the some arm
-    // unwraps to the value, the none arm runs into Fail — no choicepoint
-    // means the run refuses, which IS `none?`'s contract. Eager mode has
-    // no choicepoint to catch a Fail, so it yields unit.
-    if nk2 == "unwrap.soft" & fragbuild != true & depth < 256 then {
-      xo := make_cell(())
-      push_result()
-    }
-    if nk2 == "unwrap.soft" & fragbuild == true then {
-      emit_unwrap_soft_f()
     }
     if nk2 == "ident" & depth < 256 then {
       emit_ident()
@@ -682,9 +633,8 @@ agent ExprEmitter {
       // Operand staging is arity-agnostic: all three slots are always
       // emitted and emit_op binds only the opcode's real input count.
       let callee_opt := link_of(in_node, "d.grab")
-      let name_opt := link_of(callee_opt!, "d.name")
-      opname := value_of(name_opt!)
-      let a1_opt := link_of(callee_opt!, "d.step")
+      let name_opt := link_of(callee_opt, "d.name")
+      opname := value_of(name_opt)
       opcname := match opname with {
         "min" => "Min"
         "max" => "Max"
@@ -698,7 +648,6 @@ agent ExprEmitter {
         "byte_at" => "ByteAt"
         "clamp" => "Clamp"
         "str_slice" => "StrSlice"
-        "bool_not" => "#BOOL_NOT"
         "tab" => "ScanTab"
         "move" => "ScanMove"
         "upto" => "ScanUpto"
@@ -706,7 +655,7 @@ agent ExprEmitter {
         "many" => "ScanMany"
         "match" => "ScanMatch"
         "find" => "ScanFind"
-        "pos" => if a1_opt != none then "ScanPos" else "ScanPos0"
+        "pos" => (zz.follow(callee_opt, "d.step") & "ScanPos") | "ScanPos0"
         "subject" => "ScanSubject"
         _ => "Add"
       }
@@ -736,11 +685,11 @@ agent ExprEmitter {
       set_link(f3, "d.name", fp3)
       xo := make_cell(opcname)
       push_result()
-      lnode_s := a1_opt ?? f1
-      let a2_opt := link_of(lnode_s, "d.step")
-      rnode_s := a2_opt ?? f2
-      let a3_opt := link_of(rnode_s, "d.step")
-      xnode3 := a3_opt ?? f3
+      lnode_s := zz.follow(callee_opt, "d.step") | f1
+      let a2_opt := zz.follow(lnode_s, "d.step") | f2
+      rnode_s := a2_opt
+      let a3_opt := zz.follow(rnode_s, "d.step") | f3
+      xnode3 := a3_opt
       set_link(xnode3, "d.spin", xnostack)
       xnostack := xnode3
       set_link(rnode_s, "d.spin", xnostack)
@@ -784,7 +733,7 @@ agent ExprEmitter {
         if opcname == "ByteAt" then {
           emit_byte_at()
         } else {
-          if fragbuild == true then {
+          if fragbuild == 1 then {
             emit_op_f()
           } else {
             emit_op()
@@ -798,16 +747,15 @@ agent ExprEmitter {
     // instead, at any depth. Two disjoint single-branch guards, not an
     // if/else: a member:call dispatches from a bare `if` guard but the
     // if/else form doesn't reach the callee.
-    if nk2 == "if" & fragbuild == true then {
+    if nk2 == "if" & fragbuild == 1 then {
       emit_if_f()
     }
-    if nk2 == "if" & fragbuild != true & depth < 256 then {
+    if nk2 == "if" & fragbuild != 1 & depth < 256 then {
       // if children are [cond, then, else]. The eager model folds the
-      // condition at emit time: emit cond, read the Bool it produced,
+      // condition at emit time: emit cond, see whether it held (cmpok),
       // and emit only the taken branch — the branch's result cell is the
-      // if's value, so no emit_op/Branch opcode is needed. `else` is
-      // optional in the grammar; a missing else unwraps to none and
-      // traps like any other unsupported shape for now.
+      // if's value, so no emit_op/Branch opcode is needed. A missing
+      // else yields () like any other unsupported shape for now.
       //
       // All three children are navigated BEFORE the cond recursion while
       // in_node still names the if node. link_of results go through
@@ -821,31 +769,35 @@ agent ExprEmitter {
       // the two chains disjoint — links are per-cell, so cond's d.spin
       // writes on its own nodes never reach then/else.
       let cnd_opt := link_of(in_node, "d.grab")
-      rnode_s := cnd_opt!
-      let th_opt := link_of(rnode_s, "d.step")
-      lnode_s := th_opt ?? agent_cell()
-      let el_opt := link_of(lnode_s, "d.step")
-      rres := el_opt ?? agent_cell()
+      rnode_s := cnd_opt
+      let th_opt := zz.follow(rnode_s, "d.step") | agent_cell()
+      lnode_s := th_opt
+      let el_opt := zz.follow(lnode_s, "d.step") | agent_cell()
+      rres := el_opt
       set_link(rres, "d.spin", xifstack)
       xifstack := rres
       set_link(lnode_s, "d.spin", xifstack)
       xifstack := lnode_s
+      // The cond runs with cmpok reset to 1 and the outer value saved on
+      // xstack: a comparison that fails drops cmpok, which picks the else
+      // arm. then is on top of xifstack, else one d.spin below; the arm
+      // node is read straight off that stack, since holding a popped node
+      // in an agent var across the link_or pops would let the metaVerb
+      // calls clobber it before emit_expr reads it.
+      xo := make_cell(cmpok)
+      push_result()
+      cmpok := 1
       in_node := rnode_s
       emit_expr()
       pop_result()
       lres := xpop
-      // then is on top, else one d.spin below. value_of yields <any>,
-      // which a match can't discriminate against `true`, so the Bool is
-      // first bound into the typed xbool var and an if/else picks the
-      // node straight off the dedicated stack — holding a popped node
-      // in an agent var across the link_or pops would let the metaVerb
-      // calls clobber it before emit_expr reads it.
-      xbool := value_of(lres)
-      if xbool == true then {
+      if cmpok == 1 then {
         in_node := xifstack
       } else {
         in_node := link_or(xifstack, "d.spin", agent_cell())
       }
+      pop_result()
+      cmpok := zz.int_of(xpop) | 1
       emit_expr()
       xifstack := link_or(xifstack, "d.spin", agent_cell())
       xifstack := link_or(xifstack, "d.spin", agent_cell())
@@ -853,10 +805,10 @@ agent ExprEmitter {
     if nk2 == "block" & depth < 256 then {
       emit_block()
     }
-    if nk2 == "let" & fragbuild == true then {
+    if nk2 == "let" & fragbuild == 1 then {
       emit_let_f()
     }
-    if nk2 == "let" & fragbuild != true then {
+    if nk2 == "let" & fragbuild != 1 then {
       // let yields unit. Its value is discarded either way — the bound
       // name's cell is resolver-static, already sitting in the ident's
       // d.grab — so the initializer is emitted only so its traversal
@@ -867,8 +819,8 @@ agent ExprEmitter {
       // first child via d.step is unreliable one level down (a nested
       // child's sibling link can alias an ancestor), so only the head
       // child is visited.
-      let linit_opt := link_of(in_node, "d.grab")
-      in_node := linit_opt ?? agent_cell()
+      let linit_opt := zz.follow(in_node, "d.grab") | agent_cell()
+      in_node := linit_opt
       emit_expr()
       xstack := link_or(xstack, "d.step", agent_cell())
       xo := make_cell(())
@@ -881,7 +833,7 @@ agent ExprEmitter {
       // delegate to the single d.grab child and let its push stand as
       // this node's.
       let sopt := link_of(in_node, "d.grab")
-      in_node := sopt!
+      in_node := sopt
       emit_expr()
     }
     // Catch-all: a node kind emit_expr does not lower yet still owes
@@ -889,13 +841,11 @@ agent ExprEmitter {
     // discard pop would underflow and a parent op would bind garbage.
     // Yield unit — the visit is already recorded in dbg — until the
     // kind's real lowering lands.
-    if nk2 != "lit.int" & nk2 != "lit.str" & nk2 != "lit.bool" &
+    if nk2 != "lit.int" & nk2 != "lit.str" &
        nk2 != "lit.unit" & nk2 != "lit.float" & nk2 != "binary" &
-       nk2 != "coalesce" &
        nk2 != "range" & nk2 != "unary" & nk2 != "field" & nk2 != "call" &
        nk2 != "ident" & nk2 != "if" & nk2 != "block" & nk2 != "let" &
-       nk2 != "static" & nk2 != "safenav" & nk2 != "unwrap.soft" &
-       kext != 1 then {
+       nk2 != "static" & kext != 1 then {
       xo := make_cell(())
       cgself := 0
       push_result()
@@ -904,12 +854,12 @@ agent ExprEmitter {
   }
 
   def emit_block() {
-    let bfirst_opt := link_of(in_node, "d.grab")
-    let blk_has := if bfirst_opt != none then 1 else 0
+    let blk_has := (zz.follow(in_node, "d.grab") & 1) | 0
     if blk_has == 1 then {
+      let bfirst_opt := link_of(in_node, "d.grab")
       ctxv := xenv
       ctx_push()
-      xblkkeep := bfirst_opt!
+      xblkkeep := bfirst_opt
       emit_block_stmt()
       ctx_pop()
       xenv := ctxv
@@ -931,11 +881,10 @@ agent ExprEmitter {
   // block's own walk pushes and pops its continuations without touching
   // this frame's. blkend is a text sentinel marking chain end: real
   // siblings are always AST kind-tag cells, never "END".
-  def emit_block_stmt() {
+  def emit_block_stmt(): () {
     let cur0 := xblkkeep
-    let nxt0_opt := link_of(cur0, "d.step")
     let blke := make_cell("END")
-    let cont := nxt0_opt ?? blke
+    let cont := zz.follow(cur0, "d.step") | blke
     set_link(cont, "d.spin", xblknext)
     xblknext := cont
     in_node := cur0
@@ -956,10 +905,10 @@ agent ExprEmitter {
   def emit_lit() {
     let lnk := zz.text_of(in_node)
     let popt := link_of(in_node, "d.name")
-    let pcell := popt!
+    let pcell := popt
     payload := value_of(pcell)
     if lnk == "lit.int" then {
-      ival := str_to_int(payload) ?? 0
+      ival := str_to_int(payload) | 0
       xo := make_cell(ival)
       frtrt := "Int"
     }
@@ -967,23 +916,14 @@ agent ExprEmitter {
       xo := make_cell(payload)
       frtrt := "Str"
     }
-    if lnk == "lit.bool" then {
-      xbool := match payload with {
-        "true" => true
-        _ => false
-      }
-      xo := make_cell(xbool)
-      frtrt := "Bool"
-    }
     if lnk == "lit.unit" then {
       // `()` and `none` share the lit.unit kindTag — expr.text rides
-      // d.name, so payload splits them: "" is unit, "none" is the Opt
-      // payload. none mints the canonical noneCell ref (the same
-      // int64 #OPT_* ops compare args[0] against) so `none ?? x` reads
-      // as absent; () keeps the unit cell the old catch-all yielded.
-      // Str `==` is the same test the lit.int/str/bool dispatch above
-      // relies on, and the none payload is hoisted into a let so the
-      // make_cell arg stays a plain var like every other arm's.
+      // d.name, so payload splits them: "" is unit, "none" is the empty
+      // initializer of an emptiable place (`var x: T := none`), which
+      // mints the canonical noneCell ref the host's empty-place reads
+      // test; () keeps the unit cell the old catch-all yielded. The
+      // none payload is hoisted into a let so the make_cell arg stays a
+      // plain var like every other arm's.
       let nc := none_cell()
       if payload == "none" then {
         xo := make_cell(nc)
@@ -1006,6 +946,89 @@ agent ExprEmitter {
     push_result()
   }
 
+  // Eager `a & b`: both run in order and the result is b's; a failing
+  // comparison on either side has already dropped cmpok. b's node rides
+  // xnostack across a's recursion.
+  def emit_and_eager() {
+    let eago := link_of(in_node, "d.grab")
+    lnode_s := eago
+    let ebgo := link_of(lnode_s, "d.step")
+    rnode_s := ebgo
+    set_link(rnode_s, "d.spin", xnostack)
+    xnostack := rnode_s
+    in_node := lnode_s
+    emit_expr()
+    pop_result()
+    in_node := xnostack
+    xnostack := link_or(xnostack, "d.spin", agent_cell())
+    emit_expr()
+  }
+
+  // Eager `a | b`: a runs with cmpok reset; if it held, a is the result
+  // and b never runs, else b runs and decides. The outer cmpok is saved
+  // on xstack and restored, then dropped if neither side held.
+  def emit_alt_eager() {
+    let eaao := link_of(in_node, "d.grab")
+    lnode_s := eaao
+    let eabo := link_of(lnode_s, "d.step")
+    rnode_s := eabo
+    set_link(rnode_s, "d.spin", xnostack)
+    xnostack := rnode_s
+    xo := make_cell(cmpok)
+    push_result()
+    cmpok := 1
+    in_node := lnode_s
+    emit_expr()
+    // A branch's guard is re-read before each of its statements, and both
+    // arms assign cmpok, so the verdict is pinned in a spine-local first.
+    let eaheld := cmpok
+    if eaheld == 1 then {
+      xnostack := link_or(xnostack, "d.spin", agent_cell())
+      pop_result()
+      altres := xpop
+      pop_result()
+      cmpok := zz.int_of(xpop) | 1
+      xo := altres
+      push_result()
+    } else {
+      pop_result()
+      cmpok := 1
+      in_node := xnostack
+      xnostack := link_or(xnostack, "d.spin", agent_cell())
+      emit_expr()
+      pop_result()
+      altres := xpop
+      altok := cmpok
+      pop_result()
+      cmpok := zz.int_of(xpop) | 1
+      if altok != 1 then {
+        cmpok := 0
+      }
+      xo := altres
+      push_result()
+    }
+  }
+
+  // Eager `not e`: e runs with cmpok reset and its value is dropped; the
+  // result is () when e failed, and a failure (cmpok 0) when it held.
+  def emit_not_eager() {
+    let eno := link_of(in_node, "d.grab")
+    xo := make_cell(cmpok)
+    push_result()
+    cmpok := 1
+    in_node := eno
+    emit_expr()
+    pop_result()
+    notok := cmpok
+    pop_result()
+    cmpok := zz.int_of(xpop) | 1
+    if notok == 1 then {
+      cmpok := 0
+    }
+    xo := make_cell(())
+    push_result()
+  }
+
   def push_result() {
     let xrw := make_cell(xo)
     set_link(xrw, "d.step", xstack)
@@ -1024,7 +1047,7 @@ agent ExprEmitter {
     // mintOpNamed resolves it to the labeled Nop the VM's host-op
     // dispatch reads, so the single mint_op call covers both.
     let baopt := mint_op(opcname)
-    let baop := baopt ?? agent_cell()
+    let baop := baopt | agent_cell()
     // The input count is re-derived from the opcode name here — after
     // every operand recursion has returned and opcname was re-read off
     // xstack — so a nested call cannot skew it the way a shared agent
@@ -1041,19 +1064,13 @@ agent ExprEmitter {
       "ToLower" => 1
       "ToUpper" => 1
       "Neg" => 1
-      "Not" => 1
-      "#BOOL_NOT" => 1
-      "#OPT_UNWRAP_HARD" => 1
-      "#OPT_IS_SOME" => 1
-      "#OPT_UNWRAP" => 1
       "Clamp" => 3
       "StrSlice" => 3
       "#RANGE_LIST" => 3
       _ => 2
     }
-    // op_bind_in yields Bool, which a bare `if` branch rejects (it must
-    // return unit), so each conditional bind routes through a let — the
-    // same discard shape `let valid_ok := validate(bh)` uses below.
+    // Each conditional bind routes through a let — the same discard
+    // shape `let valid_ok := validate(bh)` uses below.
     if xar >= 1 then {
       let bok1 := op_bind_in(baop, lres)
     }
@@ -1064,15 +1081,28 @@ agent ExprEmitter {
       let bok3 := op_bind_in(baop, xres3)
     }
     op_bind_out(baop, bdst)
-    let bprod := make_cell(false)
+    // A comparison is a goal check: its own truth output is the produced
+    // flag, so the run fails when it does not hold, and the value it
+    // yields is its right operand. Every other op produces 1.
+    let bcmp := match opcname with {
+      "Eq" => 1
+      "Neq" => 1
+      "Lt" => 1
+      "Lte" => 1
+      "Gt" => 1
+      "Gte" => 1
+      _ => 0
+    }
+    let bprod := make_cell(0)
     let bzero := make_cell(0)
     let bmone := make_cell(-1)
-    let btv := make_cell(true)
+    let bone := make_cell(1)
+    let btv := if bcmp == 1 then bdst else bone
     let btsucc := make_cell(0)
     let bvopt := mint_op("Value")
-    let bvop := bvopt ?? agent_cell()
+    let bvop := bvopt | agent_cell()
     let bropt := mint_op("Return")
-    let brop := bropt ?? agent_cell()
+    let brop := bropt | agent_cell()
     op_bind_in(bvop, bprod)
     op_bind_in(bvop, bzero)
     op_bind_in(bvop, bmone)
@@ -1085,17 +1115,6 @@ agent ExprEmitter {
     let brb := make_cell(bdst)
     let bpb := make_cell(bprod)
     let rt := match opcname with {
-      "Eq" => "Bool"
-      "Neq" => "Bool"
-      "Lt" => "Bool"
-      "Lte" => "Bool"
-      "Gt" => "Bool"
-      "Gte" => "Bool"
-      "And" => "Bool"
-      "Or" => "Bool"
-      "Not" => "Bool"
-      "#BOOL_NOT" => "Bool"
-      "#OPT_IS_SOME" => "Bool"
       "IntToStr" => "Str"
       "Trim" => "Str"
       "ToLower" => "Str"
@@ -1158,12 +1177,23 @@ agent ExprEmitter {
     let brx3 := make_cell(xres3)
     set_link(br18, "d.step", brx3)
     let bhopt := build_fragment(bspec)
-    let bh := bhopt!
+    let bh := bhopt
     let valid_ok := validate(bh)
     let codeopt := register(bh)
     xhead := bhopt
-    let cres := run(codeopt!)
-    xo := make_cell(cres)
+    let bok := if bcmp == 1 then ((run(codeopt) & 1) | 0) else 1
+    if bcmp == 1 then {
+      if bok != 1 then {
+        cmpok := 0
+      }
+      xo := rres
+    } else {
+      // An agent var, not a branch `let`: a let nested under the else
+      // guard stays segment-private, so the make_cell host step after it
+      // could not resolve it.
+      xcres := run(codeopt)
+      xo := make_cell(xcres)
+    }
     push_result()
   }
 
@@ -1184,7 +1214,7 @@ agent ExprEmitter {
     // Same `#`-label host-call resolution as emit_op — mintOpNamed maps
     // the `#` name to its labeled Nop for the deferred fragment too.
     let zopt := mint_op(zname)
-    let zop := zopt ?? agent_cell()
+    let zop := zopt | agent_cell()
     let zar := match opcname with {
       "Abs" => 1
       "StrLen" => 1
@@ -1194,11 +1224,6 @@ agent ExprEmitter {
       "ToLower" => 1
       "ToUpper" => 1
       "Neg" => 1
-      "Not" => 1
-      "#BOOL_NOT" => 1
-      "#OPT_UNWRAP_HARD" => 1
-      "#OPT_IS_SOME" => 1
-      "#OPT_UNWRAP" => 1
       "Clamp" => 3
       "StrSlice" => 3
       "#RANGE_LIST" => 3
@@ -1280,11 +1305,6 @@ agent ExprEmitter {
       "Lte" => frtrt
       "Gt" => frtrt
       "Gte" => frtrt
-      "And" => "Bool"
-      "Or" => "Bool"
-      "Not" => "Bool"
-      "#BOOL_NOT" => "Bool"
-      "#OPT_IS_SOME" => "Bool"
       "IntToStr" => "Str"
       "Trim" => "Str"
       "ToLower" => "Str"
@@ -1299,7 +1319,7 @@ agent ExprEmitter {
       "#MAP_KEYS" => "List"
       "#MAP_CREATE" => "Map"
       "#MAP_SET" => "Map"
-      "#MAP_HAS" => "Bool"
+      "#MAP_HAS" => "()"
       _ => "Int"
     }
     cgself := if zsc >= 1 then 1 else 0
@@ -1308,8 +1328,8 @@ agent ExprEmitter {
   }
 
   // Deferred comparison goal check: emit_op_f just minted the comparison
-  // op whose Bool result sits on top of xstack, while rres holds the right
-  // operand. A true comparison copies rres into cmres and continues; false
+  // op whose truth output sits on top of xstack, while rres holds the right
+  // operand. A holding comparison copies rres into cmres and continues; else
   // falls through Branch into Fail, backtracking to any enclosing Choice.
   // `cm`-prefixed lets keep stateSide bindings disjoint across defs.
   def emit_cmp_goal_f() {
@@ -1320,16 +1340,16 @@ agent ExprEmitter {
     let cmm := make_cell(-1)
     let cmt := make_cell(0)
     let cmcpopt := mint_op("Value")
-    let cmcp := cmcpopt ?? agent_cell()
+    let cmcp := cmcpopt | agent_cell()
     op_bind_in(cmcp, cmres)
     op_bind_in(cmcp, cmz)
     op_bind_in(cmcp, cmm)
     op_bind_in(cmcp, rres)
     op_bind_out(cmcp, cmt)
     let cmfailopt := mint_op("Fail")
-    let cmfail := cmfailopt ?? agent_cell()
+    let cmfail := cmfailopt | agent_cell()
     let cmbopt := mint_op("Branch")
-    let cmb := cmbopt ?? agent_cell()
+    let cmb := cmbopt | agent_cell()
     let cmcpref := make_cell(cmcp)
     op_bind_in(cmb, cmbool)
     op_bind_in(cmb, cmcpref)
@@ -1359,6 +1379,110 @@ agent ExprEmitter {
     push_result()
   }
 
+  // A host answer that may be empty (#MAP_GET, #RANK_AT): #OPT_IS_SOME
+  // gates #OPT_UNWRAP against Fail, so a miss backtracks and a hit yields
+  // the value itself (materialize.cpp's answerOrFail). The host ABI still
+  // speaks Maybe; the language never sees it.
+  def emit_answer_gate_f() {
+    pop_result()
+    let agans := xpop
+    let agis := make_cell(0)
+    let agval := make_cell(0)
+    let agisopt := mint_op("#OPT_IS_SOME")
+    let agisop := agisopt | agent_cell()
+    op_bind_in(agisop, agans)
+    op_bind_out(agisop, agis)
+    let aguopt := mint_op("#OPT_UNWRAP")
+    let aguop := aguopt | agent_cell()
+    op_bind_in(aguop, agans)
+    op_bind_out(aguop, agval)
+    let agfopt := mint_op("Fail")
+    let agf := agfopt | agent_cell()
+    let agbopt := mint_op("Branch")
+    let agb := agbopt | agent_cell()
+    let aguref := make_cell(aguop)
+    op_bind_in(agb, agis)
+    op_bind_in(agb, aguref)
+    let agl1 := set_link(ctail, "d.spin", agisop)
+    let agl2 := set_link(agisop, "d.spin", agb)
+    let agl3 := set_link(agb, "d.spin", agf)
+    frtin := agis
+    track_f()
+    frtin := agval
+    track_f()
+    frtin := agisop
+    track_f()
+    frtin := aguop
+    track_f()
+    frtin := agf
+    track_f()
+    frtin := agb
+    track_f()
+    frtin := aguref
+    track_f()
+    ctail := aguop
+    fragcount := fragcount + 1
+    fragpure := 0
+    frtresult := agval
+    cgself := 1
+    xo := agval
+    push_result()
+  }
+
+  // A truth host answer (#MAP_HAS): () when it holds, a failure when it
+  // does not (materialize.cpp's truthOrFail).
+  def emit_truth_gate_f() {
+    pop_result()
+    let tgtruth := xpop
+    let tgres := make_cell(())
+    let tgz := make_cell(0)
+    let tgm := make_cell(-1)
+    let tgunit := make_cell(())
+    let tgt := make_cell(0)
+    let tgcpopt := mint_op("Value")
+    let tgcp := tgcpopt | agent_cell()
+    op_bind_in(tgcp, tgres)
+    op_bind_in(tgcp, tgz)
+    op_bind_in(tgcp, tgm)
+    op_bind_in(tgcp, tgunit)
+    op_bind_out(tgcp, tgt)
+    let tgfopt := mint_op("Fail")
+    let tgf := tgfopt | agent_cell()
+    let tgbopt := mint_op("Branch")
+    let tgb := tgbopt | agent_cell()
+    let tgcpref := make_cell(tgcp)
+    op_bind_in(tgb, tgtruth)
+    op_bind_in(tgb, tgcpref)
+    let tgl1 := set_link(ctail, "d.spin", tgb)
+    let tgl2 := set_link(tgb, "d.spin", tgf)
+    frtin := tgres
+    track_f()
+    frtin := tgz
+    track_f()
+    frtin := tgm
+    track_f()
+    frtin := tgunit
+    track_f()
+    frtin := tgt
+    track_f()
+    frtin := tgcp
+    track_f()
+    frtin := tgf
+    track_f()
+    frtin := tgb
+    track_f()
+    frtin := tgcpref
+    track_f()
+    ctail := tgcp
+    fragcount := fragcount + 1
+    fragpure := 0
+    frtresult := tgres
+    frtrt := "()"
+    cgself := 1
+    xo := tgres
+    push_result()
+  }
+
   // str_slice's desugar: lres/rres/xres3 arrive as str/start/end from the
   // call arm's three-slot staging. The source contract is 0-based
   // end-exclusive but the VM's StrSlice is a 1-based closed interval, so
@@ -1378,7 +1502,7 @@ agent ExprEmitter {
     lres := ssst
     rres := ssone
     xres3 := ssst
-    if fragbuild == true then {
+    if fragbuild == 1 then {
       emit_op_f()
     } else {
       emit_op()
@@ -1389,7 +1513,7 @@ agent ExprEmitter {
     lres := ssstr
     rres := ssadj
     xres3 := ssen
-    if fragbuild == true then {
+    if fragbuild == 1 then {
       emit_op_f()
     } else {
       emit_op()
@@ -1418,7 +1542,7 @@ agent ExprEmitter {
     lres := bbi
     rres := bbm1
     xres3 := bbi
-    if fragbuild == true then {
+    if fragbuild == 1 then {
       emit_op_f()
     } else {
       emit_op()
@@ -1429,7 +1553,7 @@ agent ExprEmitter {
     lres := bbclamped
     rres := bbone
     xres3 := bbclamped
-    if fragbuild == true then {
+    if fragbuild == 1 then {
       emit_op_f()
     } else {
       emit_op()
@@ -1440,80 +1564,11 @@ agent ExprEmitter {
     lres := bbs
     rres := bbadj
     xres3 := bbs
-    if fragbuild == true then {
+    if fragbuild == 1 then {
       emit_op_f()
     } else {
       emit_op()
     }
-  }
-
-  // safenav (`base?.field`) eager lowering. Unlike unwrap.soft — whose
-  // none arm fails the goal and needs the deferred Fail edge — safenav
-  // PROPAGATES none as a value: some unwraps then #FINDs the field,
-  // none yields the canonical noneCell. Both arms produce a value, so
-  // the eager model folds #OPT_IS_SOME at emit time exactly like the
-  // eager `if` folds its condition: emit base, run the is_some probe,
-  // then emit only the taken arm. The deferred form is emit_safenav_f.
-  //
-  // The safenav NODE rides a dedicated xsnstack d.spin head across the
-  // emit_expr(base) recursion — the same reason `if` parks its arms on
-  // xifstack. emit_safenav_some is a member:call, so sn_name/sn_base
-  // cross that boundary as agent vars; but a nested safenav in the base
-  // (`a?.b?.c`) re-enters emit_safenav and would overwrite sn_name
-  // before the outer some-arm reads it. Pushing the node and re-reading
-  // d.name AFTER the base returns makes the field name immune to that
-  // clobbering; sn_base is likewise re-read from xstack post-recursion.
-  // All operand/opcode writes sit at def-body level for the
-  // member:calls.
-  def emit_safenav() {
-    set_link(in_node, "d.spin", xsnstack)
-    xsnstack := in_node
-    let sbopt := link_of(in_node, "d.grab")
-    in_node := sbopt!
-    emit_expr()
-    let sn := xsnstack
-    xsnstack := link_or(xsnstack, "d.spin", agent_cell())
-    let nmopt := link_of(sn, "d.name")
-    sn_name := nmopt!
-    pop_result()
-    sn_base := xpop
-    lres := sn_base
-    rres := sn_base
-    xres3 := sn_base
-    opcname := "#OPT_IS_SOME"
-    emit_op()
-    pop_result()
-    let sis := xpop
-    xbool := value_of(sis)
-    if xbool == true then {
-      emit_safenav_some()
-    } else {
-      let snc := none_cell()
-      xo := make_cell(snc)
-      push_result()
-    }
-  }
-
-  // safenav's some arm, reached only when #OPT_IS_SOME proved the base
-  // non-none: #OPT_UNWRAP hands back the payload cell (some → the arg
-  // itself), then Find walks its +d.step rank for the +d.name-matched
-  // member — the same subject/name operand order the `field` arm lands
-  // after its swap. Def-body level keeps lres/rres/xres3/opcname writes
-  // visible to the member:calls; sn_base/sn_name are the agent vars
-  // emit_safenav staged.
-  def emit_safenav_some() {
-    lres := sn_base
-    rres := sn_base
-    xres3 := sn_base
-    opcname := "#OPT_UNWRAP"
-    emit_op()
-    pop_result()
-    let sinner := xpop
-    lres := sinner
-    rres := sn_name
-    xres3 := sinner
-    opcname := "Find"
-    emit_op()
   }
 
   // Appends one cell to the deferred fragment's d.refs inventory — the
@@ -1546,22 +1601,22 @@ agent ExprEmitter {
   // stateSide bindings off emit_op's `b*` and emit_op_f's `z*` names on
   // the shared agent vars record.
   def seal_frag() {
-    let vprod := make_cell(false)
+    let vprod := make_cell(0)
     let vzero := make_cell(0)
     let vmone := make_cell(-1)
-    let vtv := make_cell(true)
+    let vtv := make_cell(1)
     let vtsucc := make_cell(0)
     let vvopt := mint_op("Value")
-    let vvop := vvopt ?? agent_cell()
+    let vvop := vvopt | agent_cell()
     let vropt := mint_op("Return")
-    let vrop := vropt ?? agent_cell()
+    let vrop := vropt | agent_cell()
     op_bind_in(vvop, vprod)
     op_bind_in(vvop, vzero)
     op_bind_in(vvop, vmone)
     op_bind_in(vvop, vtv)
     op_bind_out(vvop, vtsucc)
     let vcutopt := mint_op("Cut")
-    let vcut := vcutopt ?? agent_cell()
+    let vcut := vcutopt | agent_cell()
     op_bind_in(vcut, fragdepth)
     set_link(ctail, "d.spin", vcut)
     set_link(vcut, "d.spin", vvop)
@@ -1601,7 +1656,7 @@ agent ExprEmitter {
     }
     set_link(vspec, "d.refs", frtrefs)
     let vhopt := build_fragment(vspec)
-    let vh := vhopt!
+    let vh := vhopt
     let vvalid := validate(vh)
     let vcodeopt := register(vh)
     xhead := vhopt
@@ -1625,7 +1680,7 @@ agent ExprEmitter {
   // target, which becomes the tail the arm's ops append to.
   def chain_arm() {
     let canopt := mint_op("Nop")
-    ctail := canopt ?? agent_cell()
+    ctail := canopt | agent_cell()
     frtin := ctail
     track_f()
   }
@@ -1637,11 +1692,11 @@ agent ExprEmitter {
   // by scan ops and fail-side jumps.
   def frag_start() {
     let fsopt := mint_op("ChoiceDepth")
-    let fscd := fsopt ?? agent_cell()
+    let fscd := fsopt | agent_cell()
     fragdepth := make_cell(0)
     op_bind_out(fscd, fragdepth)
     let fsfopt := mint_op("Fail")
-    fragfail := fsfopt ?? agent_cell()
+    fragfail := fsfopt | agent_cell()
     fragfailref := make_cell(fragfail)
     if fparams_cnt == 0 then {
       fraghead := fscd
@@ -1674,28 +1729,28 @@ agent ExprEmitter {
     let sjt1 := make_cell(0)
     let sjt2 := make_cell(0)
     let sjctopt := mint_op("Value")
-    let sjct := sjctopt ?? agent_cell()
+    let sjct := sjctopt | agent_cell()
     op_bind_in(sjct, sjres)
     op_bind_in(sjct, sjz)
     op_bind_in(sjct, sjm)
     op_bind_in(sjct, jtr)
     op_bind_out(sjct, sjt1)
     let sjceopt := mint_op("Value")
-    let sjce := sjceopt ?? agent_cell()
+    let sjce := sjceopt | agent_cell()
     op_bind_in(sjce, sjres)
     op_bind_in(sjce, sjz)
     op_bind_in(sjce, sjm)
     op_bind_in(sjce, jer)
     op_bind_out(sjce, sjt2)
     let sjbopt := mint_op("Branch")
-    let sjb := sjbopt ?? agent_cell()
+    let sjb := sjbopt | agent_cell()
     let sjthref := make_cell(jth)
     op_bind_in(sjb, jcond)
     op_bind_in(sjb, sjthref)
     let sjjnopt := mint_op("Nop")
-    let sjjn := sjjnopt ?? agent_cell()
+    let sjjn := sjjnopt | agent_cell()
     let sjjpopt := mint_op("Jump")
-    let sjjp := sjjpopt ?? agent_cell()
+    let sjjp := sjjpopt | agent_cell()
     let sjjref := make_cell(sjjn)
     op_bind_in(sjjp, sjjref)
     let sjl1 := set_link(jpre, "d.spin", sjb)
@@ -1743,10 +1798,9 @@ agent ExprEmitter {
 
   // `if`'s join, over the Choice emit_if_f opened before the cond: the
   // cond either fails (a goal check — the Choice resumes at the else arm)
-  // or succeeds, and then a Branch on its truthiness gates the then arm
-  // (a comparison cond already gated itself, so its Branch reads a
-  // constant true). Success cuts the Choice, so the else arm is reachable
-  // only by the cond's failure. Arms copy into one result and meet at a
+  // or succeeds and reaches the join, whose Branch reads a constant 1
+  // (every cond is a goal; there is no truth value to test). Success cuts
+  // the Choice, so the else arm is reachable only by the cond's failure. Arms copy into one result and meet at a
   // Nop; the then arm reaches it by Jump, the else arm by fall-through.
   def emit_if_join() {
     let ijres := make_cell(0)
@@ -1754,40 +1808,38 @@ agent ExprEmitter {
     let ijm := make_cell(-1)
     let ijt1 := make_cell(0)
     let ijt2 := make_cell(0)
-    let ijtrue := make_cell(true)
+    let ijtrue := make_cell(1)
     let ijctopt := mint_op("Value")
-    let ijct := ijctopt ?? agent_cell()
+    let ijct := ijctopt | agent_cell()
     op_bind_in(ijct, ijres)
     op_bind_in(ijct, ijz)
     op_bind_in(ijct, ijm)
     op_bind_in(ijct, jtr)
     op_bind_out(ijct, ijt1)
     let ijceopt := mint_op("Value")
-    let ijce := ijceopt ?? agent_cell()
+    let ijce := ijceopt | agent_cell()
     op_bind_in(ijce, ijres)
     op_bind_in(ijce, ijz)
     op_bind_in(ijce, ijm)
     op_bind_in(ijce, jer)
     op_bind_out(ijce, ijt2)
     let ijcutopt := mint_op("Cut")
-    let ijcut := ijcutopt ?? agent_cell()
+    let ijcut := ijcutopt | agent_cell()
     op_bind_in(ijcut, jdepth)
     let ijfopt := mint_op("Fail")
-    let ijf := ijfopt ?? agent_cell()
-    let ijfopt0 := zz.int_of(jflagc)
-    let ijfv := ijfopt0 ?? 0
-    let ijcc := if ijfv == 1 then ijtrue else jcond
+    let ijf := ijfopt | agent_cell()
+    let ijcc := ijtrue
     let ijbopt := mint_op("Branch")
-    let ijb := ijbopt ?? agent_cell()
+    let ijb := ijbopt | agent_cell()
     let ijcutref := make_cell(ijcut)
     op_bind_in(ijb, ijcc)
     op_bind_in(ijb, ijcutref)
     let ijalt := make_cell(jeh)
     op_bind_in(jchoice, ijalt)
     let ijjnopt := mint_op("Nop")
-    let ijjn := ijjnopt ?? agent_cell()
+    let ijjn := ijjnopt | agent_cell()
     let ijjpopt := mint_op("Jump")
-    let ijjp := ijjpopt ?? agent_cell()
+    let ijjp := ijjpopt | agent_cell()
     let ijjref := make_cell(ijjn)
     op_bind_in(ijjp, ijjref)
     let ijl1 := set_link(jpre, "d.spin", ijb)
@@ -1850,21 +1902,21 @@ agent ExprEmitter {
   // an `if` (or any construct) inside an arm or operand nests cleanly.
   def emit_if_f() {
     let gco := link_of(in_node, "d.grab")
-    let gcnode := gco!
-    let gto := link_of(gcnode, "d.step")
-    lnode_s := gto ?? agent_cell()
-    let geo := link_of(lnode_s, "d.step")
-    rres := geo ?? agent_cell()
+    let gcnode := gco
+    let gto := zz.follow(gcnode, "d.step") | agent_cell()
+    lnode_s := gto
+    let geo := zz.follow(lnode_s, "d.step") | agent_cell()
+    rres := geo
     set_link(rres, "d.spin", xifstack)
     xifstack := rres
     set_link(lnode_s, "d.spin", xifstack)
     xifstack := lnode_s
     let ifdopt := mint_op("ChoiceDepth")
-    let ifd := ifdopt ?? agent_cell()
+    let ifd := ifdopt | agent_cell()
     let ifdc := make_cell(0)
     op_bind_out(ifd, ifdc)
     let ifcopt := mint_op("Choice")
-    let ifc := ifcopt ?? agent_cell()
+    let ifc := ifcopt | agent_cell()
     let ifl1 := set_link(ctail, "d.spin", ifd)
     let ifl2 := set_link(ifd, "d.spin", ifc)
     frtin := ifd
@@ -1922,8 +1974,8 @@ agent ExprEmitter {
     ctx_pop()
     jeh := ctxv
     ctx_pop()
-    let iftcg_out := zz.int_of(ctxv)
-    let iftcgv := iftcg_out ?? 0
+    let iftcg_out := zz.int_of(ctxv) | 0
+    let iftcgv := iftcg_out
     ctx_pop()
     jtr := ctxv
     ctx_pop()
@@ -1944,157 +1996,10 @@ agent ExprEmitter {
     emit_if_join()
   }
 
-  // Deferred safenav (`base?.field`): #OPT_IS_SOME on the base gates a
-  // some arm (#OPT_UNWRAP then Find) against a none arm whose value is
-  // the none cell — the two-way value shape, so emit_sn_join closes it.
-  // The node rides xsnstack across the base recursion for its field name.
-  def emit_safenav_f() {
-    set_link(in_node, "d.spin", xsnstack)
-    xsnstack := in_node
-    let sfbopt := link_of(in_node, "d.grab")
-    in_node := sfbopt!
-    emit_expr()
-    let sfn := xsnstack
-    xsnstack := link_or(xsnstack, "d.spin", agent_cell())
-    let sfnmopt := link_of(sfn, "d.name")
-    sn_name := sfnmopt!
-    pop_result()
-    sn_base := xpop
-    lres := sn_base
-    rres := sn_base
-    xres3 := sn_base
-    opcname := "#OPT_IS_SOME"
-    emit_op_f()
-    pop_result()
-    jcond := xpop
-    jpre := ctail
-    chain_arm()
-    jth := ctail
-    lres := sn_base
-    rres := sn_base
-    xres3 := sn_base
-    opcname := "#OPT_UNWRAP"
-    emit_op_f()
-    pop_result()
-    let sfinner := xpop
-    lres := sfinner
-    rres := sn_name
-    xres3 := sfinner
-    opcname := "Find"
-    emit_op_f()
-    jtt := ctail
-    pop_result()
-    jtr := xpop
-    chain_arm()
-    jeh := ctail
-    jet := ctail
-    let sfnone := none_cell()
-    jer := make_cell(sfnone)
-    emit_sn_join()
-  }
-
-  // Deferred soft unwrap (`base?`): the some arm unwraps to the value,
-  // the none arm runs into Fail, backtracking to the nearest choicepoint
-  // (an enclosing `|`) or failing the run when there is none.
-  def emit_unwrap_soft_f() {
-    let ubopt := link_of(in_node, "d.grab")
-    in_node := ubopt!
-    emit_expr()
-    pop_result()
-    let ubase := xpop
-    lres := ubase
-    rres := ubase
-    xres3 := ubase
-    opcname := "#OPT_IS_SOME"
-    emit_op_f()
-    pop_result()
-    jcond := xpop
-    jpre := ctail
-    chain_arm()
-    jth := ctail
-    lres := ubase
-    rres := ubase
-    xres3 := ubase
-    opcname := "#OPT_UNWRAP"
-    emit_op_f()
-    jtt := ctail
-    pop_result()
-    jtr := xpop
-    chain_arm()
-    jeh := ctail
-    emit_unwrap_soft_join()
-  }
-
-  def emit_unwrap_soft_join() {
-    let ujres := make_cell(0)
-    let ujz := make_cell(0)
-    let ujm := make_cell(-1)
-    let ujt := make_cell(0)
-    let ujcopt := mint_op("Value")
-    let ujc := ujcopt ?? agent_cell()
-    op_bind_in(ujc, ujres)
-    op_bind_in(ujc, ujz)
-    op_bind_in(ujc, ujm)
-    op_bind_in(ujc, jtr)
-    op_bind_out(ujc, ujt)
-    let ujbopt := mint_op("Branch")
-    let ujb := ujbopt ?? agent_cell()
-    let ujthref := make_cell(jth)
-    op_bind_in(ujb, jcond)
-    op_bind_in(ujb, ujthref)
-    let ujfopt := mint_op("Fail")
-    let ujf := ujfopt ?? agent_cell()
-    let ujjnopt := mint_op("Nop")
-    let ujjn := ujjnopt ?? agent_cell()
-    let ujl1 := set_link(jpre, "d.spin", ujb)
-    let ujl2 := set_link(ujb, "d.spin", jeh)
-    let ujl3 := set_link(jeh, "d.spin", ujf)
-    let ujl4 := set_link(jtt, "d.spin", ujc)
-    let ujl5 := set_link(ujc, "d.spin", ujjn)
-    frtin := ujres
-    track_f()
-    frtin := ujz
-    track_f()
-    frtin := ujm
-    track_f()
-    frtin := ujt
-    track_f()
-    frtin := ujc
-    track_f()
-    frtin := ujb
-    track_f()
-    frtin := ujthref
-    track_f()
-    frtin := ujf
-    track_f()
-    frtin := ujjn
-    track_f()
-    ctail := ujjn
-    fragcount := fragcount + 1
-    fragpure := 0
-    cgself := 1
-    xo := ujres
-    push_result()
-  }
-
-  // Deferred `not e`: negation-as-failure matching compiler.cpp, with
-  // cmpraw asking an immediate comparison operand for its raw Bool so
-  // `not (a < b)` still records `Lt;Not;` and `not 0` / `not 1` read
-  // evaluateTruthiness. Any failure inside `e` backtracks to the Choice
-  // opened before `e` and succeeds with Unit; if `e` succeeds without
-  // self-gating (`cgself == 0`), `Not` negates its value and Branch
-  // either cuts-and-succeeds (truthy) or cuts-and-fails (falsy); if `e`
-  // already self-gated (`cgself == 1`, e.g. `not (a & b)` or `not x?`),
-  // reaching the join means `e` succeeded so `not` cuts and fails.
-  def emit_not_op_f() {
-    pop_result()
-    lres := xpop
-    rres := lres
-    xres3 := lres
-    opcname := "Not"
-    emit_op_f()
-  }
-
+  // Deferred `not e`: negation-as-failure matching materialize.cpp. Any
+  // failure inside `e` backtracks to the Choice opened before `e` and
+  // succeeds with (); reaching the join means `e` succeeded, so the
+  // Branch (on a constant 0) falls through to Cut and Fail.
   def emit_not_join() {
     let njres := make_cell(())
     let njz := make_cell(0)
@@ -2102,41 +2007,41 @@ agent ExprEmitter {
     let njt1 := make_cell(0)
     let njt2 := make_cell(0)
     let njunit := make_cell(())
-    let njfalse := make_cell(false)
+    let njfalse := make_cell(0)
     let njcaopt := mint_op("Value")
-    let njca := njcaopt ?? agent_cell()
+    let njca := njcaopt | agent_cell()
     op_bind_in(njca, njres)
     op_bind_in(njca, njz)
     op_bind_in(njca, njm)
     op_bind_in(njca, njunit)
     op_bind_out(njca, njt1)
     let njcbopt := mint_op("Value")
-    let njcb := njcbopt ?? agent_cell()
+    let njcb := njcbopt | agent_cell()
     op_bind_in(njcb, njres)
     op_bind_in(njcb, njz)
     op_bind_in(njcb, njm)
     op_bind_in(njcb, njunit)
     op_bind_out(njcb, njt2)
     let njc1opt := mint_op("Cut")
-    let njc1 := njc1opt ?? agent_cell()
+    let njc1 := njc1opt | agent_cell()
     op_bind_in(njc1, jdepth)
     let njc2opt := mint_op("Cut")
-    let njc2 := njc2opt ?? agent_cell()
+    let njc2 := njc2opt | agent_cell()
     op_bind_in(njc2, jdepth)
     let njfopt := mint_op("Fail")
-    let njf := njfopt ?? agent_cell()
-    let njcc := if ifflag == 1 then njfalse else jcond
+    let njf := njfopt | agent_cell()
+    let njcc := njfalse
     let njbopt := mint_op("Branch")
-    let njb := njbopt ?? agent_cell()
+    let njb := njbopt | agent_cell()
     let njc1ref := make_cell(njc1)
     op_bind_in(njb, njcc)
     op_bind_in(njb, njc1ref)
     let njalt := make_cell(njca)
     op_bind_in(jchoice, njalt)
     let njjnopt := mint_op("Nop")
-    let njjn := njjnopt ?? agent_cell()
+    let njjn := njjnopt | agent_cell()
     let njjpopt := mint_op("Jump")
-    let njjp := njjpopt ?? agent_cell()
+    let njjp := njjpopt | agent_cell()
     let njjref := make_cell(njjn)
     op_bind_in(njjp, njjref)
     let njl1 := set_link(jpre, "d.spin", njb)
@@ -2194,13 +2099,13 @@ agent ExprEmitter {
 
   def emit_not_f() {
     let ntcopt := link_of(in_node, "d.grab")
-    let ntcnode := ntcopt!
+    let ntcnode := ntcopt
     let ntdopt := mint_op("ChoiceDepth")
-    let ntd := ntdopt ?? agent_cell()
+    let ntd := ntdopt | agent_cell()
     let ntdc := make_cell(0)
     op_bind_out(ntd, ntdc)
     let ntcopt2 := mint_op("Choice")
-    let ntc := ntcopt2 ?? agent_cell()
+    let ntc := ntcopt2 | agent_cell()
     let ntl1 := set_link(ctail, "d.spin", ntd)
     let ntl2 := set_link(ntd, "d.spin", ntc)
     frtin := ntd
@@ -2216,13 +2121,8 @@ agent ExprEmitter {
     ctx_push()
     ctxv := ntdc
     ctx_push()
-    cmpraw := 1
     in_node := ntcnode
     emit_expr()
-    let nt_self := cgself
-    if nt_self == 0 then {
-      emit_not_op_f()
-    }
     pop_result()
     jcond := xpop
     jpre := ctail
@@ -2230,7 +2130,6 @@ agent ExprEmitter {
     jdepth := ctxv
     ctx_pop()
     jchoice := ctxv
-    ifflag := nt_self
     emit_not_join()
   }
 
@@ -2242,13 +2141,9 @@ agent ExprEmitter {
   // seal_frag's Cut retires any choicepoint still open at the end.
   def emit_alt_f() {
     let aflopt := link_of(in_node, "d.grab")
-    let alnode := aflopt!
+    let alnode := aflopt
     let afropt := link_of(alnode, "d.step")
-    let arnode := afropt!
-    let aflty_opt := link_of(alnode, "d.values")
-    let aflty := if aflty_opt != none then zz.text_of(aflty_opt!) else ""
-    let aflb := if aflty == "Bool" then 1 else 0
-    let aflbc := make_cell(aflb)
+    let arnode := afropt
     set_link(arnode, "d.spin", xnostack)
     xnostack := arnode
     ctxv := ctail
@@ -2256,16 +2151,8 @@ agent ExprEmitter {
     chain_arm()
     ctxv := ctail
     ctx_push()
-    ctxv := aflbc
-    ctx_push()
     in_node := alnode
     emit_expr()
-    ctx_pop()
-    let aflb_out := zz.int_of(ctxv)
-    let aflbv := aflb_out ?? 0
-    if aflbv == 1 & cgself != 1 then {
-      emit_bool_gate_keep()
-    }
     let aflcg := make_cell(cgself)
     ctxv := ctail
     ctx_push()
@@ -2274,25 +2161,12 @@ agent ExprEmitter {
     ctx_push()
     ctxv := aflcg
     ctx_push()
-    let afrn2 := xnostack
-    let afrty_opt := link_of(afrn2, "d.values")
-    let afrty := if afrty_opt != none then zz.text_of(afrty_opt!) else ""
-    let afrb := if afrty == "Bool" then 1 else 0
-    let afrbc := make_cell(afrb)
     chain_arm()
     ctxv := ctail
-    ctx_push()
-    ctxv := afrbc
     ctx_push()
     in_node := xnostack
     xnostack := link_or(xnostack, "d.spin", agent_cell())
     emit_expr()
-    ctx_pop()
-    let afrb_out := zz.int_of(ctxv)
-    let afrbv := afrb_out ?? 0
-    if afrbv == 1 & cgself != 1 then {
-      emit_bool_gate_keep()
-    }
     let afrcg := cgself
     jet := ctail
     pop_result()
@@ -2300,8 +2174,8 @@ agent ExprEmitter {
     ctx_pop()
     jeh := ctxv
     ctx_pop()
-    let aflcg_out := zz.int_of(ctxv)
-    let aflcgv := aflcg_out ?? 0
+    let aflcg_out := zz.int_of(ctxv) | 0
+    let aflcgv := aflcg_out
     ctx_pop()
     jtr := ctxv
     ctx_pop()
@@ -2321,14 +2195,14 @@ agent ExprEmitter {
     let ajt1 := make_cell(0)
     let ajt2 := make_cell(0)
     let ajlcopt := mint_op("Value")
-    let ajlc := ajlcopt ?? agent_cell()
+    let ajlc := ajlcopt | agent_cell()
     op_bind_in(ajlc, ajres)
     op_bind_in(ajlc, ajz)
     op_bind_in(ajlc, ajm)
     op_bind_in(ajlc, jtr)
     op_bind_out(ajlc, ajt1)
     let ajrcopt := mint_op("Value")
-    let ajrc := ajrcopt ?? agent_cell()
+    let ajrc := ajrcopt | agent_cell()
     op_bind_in(ajrc, ajres)
     op_bind_in(ajrc, ajz)
     op_bind_in(ajrc, ajm)
@@ -2336,13 +2210,13 @@ agent ExprEmitter {
     op_bind_out(ajrc, ajt2)
     // Choice in0 is the alternative's raw int64 cell index, not a refCell.
     let ajcopt := mint_op("Choice")
-    let ajc := ajcopt ?? agent_cell()
+    let ajc := ajcopt | agent_cell()
     let ajre := make_cell(jeh)
     op_bind_in(ajc, ajre)
     let ajjnopt := mint_op("Nop")
-    let ajjn := ajjnopt ?? agent_cell()
+    let ajjn := ajjnopt | agent_cell()
     let ajjpopt := mint_op("Jump")
-    let ajjp := ajjpopt ?? agent_cell()
+    let ajjp := ajjpopt | agent_cell()
     let ajjref := make_cell(ajjn)
     op_bind_in(ajjp, ajjref)
     let ajl1 := set_link(jpre, "d.spin", ajc)
@@ -2392,45 +2266,17 @@ agent ExprEmitter {
   // a failure on either side backtracks to whatever encloses the `&`.
   def emit_and_f() {
     let anlopt := link_of(in_node, "d.grab")
-    let anlnode := anlopt!
+    let anlnode := anlopt
     let anropt := link_of(anlnode, "d.step")
-    let anrnode := anropt!
-    let anlty_opt := link_of(anlnode, "d.values")
-    let anlty := if anlty_opt != none then zz.text_of(anlty_opt!) else ""
-    let anlb := if anlty == "Bool" then 1 else 0
-    let anlbc := make_cell(anlb)
+    let anrnode := anropt
     set_link(anrnode, "d.spin", xnostack)
     xnostack := anrnode
-    ctxv := anlbc
-    ctx_push()
     in_node := anlnode
     emit_expr()
-    ctx_pop()
-    let anlb_out := zz.int_of(ctxv)
-    let anlbv := anlb_out ?? 0
-    let an_gatel := if anlbv == 1 & cgself != 1 then 1 else 0
-    if an_gatel == 1 then {
-      emit_bool_gate_drop()
-    }
-    if an_gatel != 1 then {
-      xstack := link_or(xstack, "d.step", agent_cell())
-    }
-    let anrn2 := xnostack
-    let anrty_opt := link_of(anrn2, "d.values")
-    let anrty := if anrty_opt != none then zz.text_of(anrty_opt!) else ""
-    let anrb := if anrty == "Bool" then 1 else 0
-    let anrbc := make_cell(anrb)
-    ctxv := anrbc
-    ctx_push()
+    xstack := link_or(xstack, "d.step", agent_cell())
     in_node := xnostack
     xnostack := link_or(xnostack, "d.spin", agent_cell())
     emit_expr()
-    ctx_pop()
-    let anrb_out := zz.int_of(ctxv)
-    let anrbv := anrb_out ?? 0
-    if anrbv == 1 & cgself != 1 then {
-      emit_bool_gate_keep()
-    }
   }
 
   // Deferred `s ? body` (`Binary "?"`): evaluates subject `s`, plants a
@@ -2441,9 +2287,9 @@ agent ExprEmitter {
   // into `sqres` before a join Nop.
   def emit_scan_f() {
     let sclopt := link_of(in_node, "d.grab")
-    let sclnode := sclopt!
+    let sclnode := sclopt
     let scropt := link_of(sclnode, "d.step")
-    let scrnode := scropt!
+    let scrnode := scropt
     set_link(scrnode, "d.spin", xnostack)
     xnostack := scrnode
     in_node := sclnode
@@ -2451,22 +2297,22 @@ agent ExprEmitter {
     pop_result()
     let scsubj := xpop
     let scpushopt := mint_op("ScanPush")
-    let scpush := scpushopt ?? agent_cell()
+    let scpush := scpushopt | agent_cell()
     let sccur := make_cell(0)
     op_bind_in(scpush, scsubj)
     op_bind_out(scpush, sccur)
     let scdpopt := mint_op("ChoiceDepth")
-    let scdp := scdpopt ?? agent_cell()
+    let scdp := scdpopt | agent_cell()
     let scdc := make_cell(0)
     op_bind_out(scdp, scdc)
     let scpfopt := mint_op("ScanPop")
-    let scpf := scpfopt ?? agent_cell()
+    let scpf := scpfopt | agent_cell()
     op_bind_in(scpf, sccur)
     let scfjopt := mint_op("Jump")
-    let scfj := scfjopt ?? agent_cell()
+    let scfj := scfjopt | agent_cell()
     op_bind_in(scfj, fragfailref)
     let scchopt := mint_op("Choice")
-    let scch := scchopt ?? agent_cell()
+    let scch := scchopt | agent_cell()
     let scchref := make_cell(scpf)
     op_bind_in(scch, scchref)
     set_link(ctail, "d.spin", scpush)
@@ -2514,24 +2360,24 @@ agent ExprEmitter {
     pop_result()
     let sqbr := xpop
     let sqpopopt := mint_op("ScanPop")
-    let sqpop := sqpopopt ?? agent_cell()
+    let sqpop := sqpopopt | agent_cell()
     op_bind_in(sqpop, jcond)
     let sqcutopt := mint_op("Cut")
-    let sqcut := sqcutopt ?? agent_cell()
+    let sqcut := sqcutopt | agent_cell()
     op_bind_in(sqcut, jdepth)
     let sqres := make_cell(0)
     let sqz := make_cell(0)
     let sqm := make_cell(-1)
     let sqt := make_cell(0)
     let sqcpopt := mint_op("Value")
-    let sqcp := sqcpopt ?? agent_cell()
+    let sqcp := sqcpopt | agent_cell()
     op_bind_in(sqcp, sqres)
     op_bind_in(sqcp, sqz)
     op_bind_in(sqcp, sqm)
     op_bind_in(sqcp, sqbr)
     op_bind_out(sqcp, sqt)
     let sqjnopt := mint_op("Nop")
-    let sqjn := sqjnopt ?? agent_cell()
+    let sqjn := sqjnopt | agent_cell()
     set_link(ctail, "d.spin", sqpop)
     set_link(sqpop, "d.spin", sqcut)
     set_link(sqcut, "d.spin", sqcp)
@@ -2557,7 +2403,7 @@ agent ExprEmitter {
     ctail := sqjn
     fragcount := fragcount + 1
     fragpure := 0
-    cgself := if ifflag != 1 then (if frtrt == "Bool" then 0 else 1) else 1
+    cgself := 1
     xo := sqres
     push_result()
   }
@@ -2577,57 +2423,44 @@ agent ExprEmitter {
     if rm_nk != "" then {
       root_nonempty := 1
     }
-    let rm_vt := link_of(in_node, "d.values")
-    if rm_vt != none then {
-      let rm_s := zz.text_of(rm_vt!)
-      if rm_s != "" then {
-        root_ty := rm_s
+    let rm_s := zz.text_of(zz.follow(in_node, "d.values")) | ""
+    if rm_s != "" then {
+      root_ty := rm_s
+      has_root_ty := 1
+    }
+    if has_root_ty != 1 then {
+      let rm_rs := zz.text_of(record_of(in_node, "result_type")) | ""
+      if rm_rs != "" then {
+        root_ty := rm_rs
         has_root_ty := 1
       }
     }
-    if has_root_ty != 1 then {
-      let rm_rt := var_of(in_node, "result_type")
-      if rm_rt != none then {
-        let rm_rs := zz.text_of(rm_rt!)
-        if rm_rs != "" then {
-          root_ty := rm_rs
-          has_root_ty := 1
-        }
-      }
+    let rm_pv := zz.int_of(record_of(in_node, "pure")) | 1
+    if rm_pv != 1 then {
+      fragpure := 0
     }
-    let rm_pu := var_of(in_node, "pure")
-    if rm_pu != none then {
-      let rm_pv := zz.int_of(rm_pu!)
-      if (rm_pv ?? 1) != 1 then {
-        fragpure := 0
-      }
-    }
-    let rm_cl := var_of(in_node, "closed")
-    if rm_cl != none then {
-      let rm_cv := zz.int_of(rm_cl!)
-      if (rm_cv ?? 1) != 1 then {
-        fragclosed := 0
-      }
+    let rm_cv := zz.int_of(record_of(in_node, "closed")) | 1
+    if rm_cv != 1 then {
+      fragclosed := 0
     }
   }
 
   def emit_params_f() {
-    let pm_g := link_of(in_params, "d.grab")
-    pcur := pm_g ?? in_params
+    let pm_g := zz.follow(in_params, "d.grab") | in_params
+    pcur := pm_g
     let pm_t := zz.text_of(pcur)
     if pm_t != "" then {
       emit_param_step()
     }
   }
 
-  def emit_param_step() {
+  def emit_param_step(): () {
     let ps_name := zz.text_of(pcur)
-    let ps_ty_opt := link_of(pcur, "d.values")
-    let ps_ty := if ps_ty_opt != none then zz.text_of(ps_ty_opt!) else "Cell"
+    let ps_ty := zz.text_of(zz.follow(pcur, "d.values")) | "Cell"
     let ps_nc := make_cell(ps_name)
     let ps_sc := make_cell(0)
     let ps_rop_opt := mint_op("Resolve")
-    let ps_rop := ps_rop_opt ?? agent_cell()
+    let ps_rop := ps_rop_opt | agent_cell()
     op_bind_in(ps_rop, ps_nc)
     op_bind_out(ps_rop, ps_sc)
     if fparams_cnt == 0 then {
@@ -2659,18 +2492,18 @@ agent ExprEmitter {
       fparams_tail := ps_pc
     }
     fparams_cnt := fparams_cnt + 1
-    let ps_nxt := link_of(pcur, "d.step")
-    if ps_nxt != none then {
-      pcur := ps_nxt!
+    let ps_more := (zz.follow(pcur, "d.step") & 1) | 0
+    if ps_more == 1 then {
+      let ps_nxt := link_of(pcur, "d.step")
+      pcur := ps_nxt
       emit_param_step()
     }
   }
 
   def emit_ident() {
-    let id_grab := link_of(in_node, "d.grab")
-    let id_hg := if id_grab != none then 1 else 0
+    let id_hg := (zz.follow(in_node, "d.grab") & 1) | 0
     if id_hg == 1 then {
-      xo := id_grab!
+      xo := link_of(in_node, "d.grab")
       cgself := 0
       push_result()
     }
@@ -2680,18 +2513,15 @@ agent ExprEmitter {
   }
 
   def emit_ident_env() {
-    let id_nopt := link_of(in_node, "d.name")
-    let id_name := if id_nopt != none then zz.text_of(id_nopt!) else ""
-    let id_env := env_find(xenv, id_name)
-    let id_he := if id_env != none then 1 else 0
+    let id_name := zz.text_of(zz.follow(in_node, "d.name")) | ""
+    let id_he := (env_find(xenv, id_name) & 1) | 0
     if id_he == 1 then {
-      xo := id_env!
+      xo := env_find(xenv, id_name)
       cgself := 0
       push_result()
     }
     if id_he != 1 then {
-      let id_cap := var_of(in_node, "capture")
-      if id_cap != none then {
+      if has_record(in_node, "capture") == 1 then {
         fragclosed := 0
       }
       xo := make_cell(id_name)
@@ -2705,7 +2535,7 @@ agent ExprEmitter {
     let cs_m := make_cell(-1)
     let cs_t := make_cell(0)
     let cs_vopt := mint_op("Value")
-    let cs_vop := cs_vopt ?? agent_cell()
+    let cs_vop := cs_vopt | agent_cell()
     op_bind_in(cs_vop, cs_dst)
     op_bind_in(cs_vop, cs_z)
     op_bind_in(cs_vop, cs_m)
@@ -2729,8 +2559,7 @@ agent ExprEmitter {
   }
 
   def emit_let_f() {
-    let lt_nopt := link_of(in_node, "d.name")
-    let lt_name := if lt_nopt != none then zz.text_of(lt_nopt!) else ""
+    let lt_name := zz.text_of(zz.follow(in_node, "d.name")) | ""
     let lt_has_nm := if lt_name != "" then 1 else 0
     if lt_has_nm == 1 then {
       emit_let_named()
@@ -2741,13 +2570,12 @@ agent ExprEmitter {
   }
 
   def emit_let_named() {
-    let ltn_nopt := link_of(in_node, "d.name")
     let ltn_emp := make_cell("")
-    let ltn_nc := ltn_nopt ?? ltn_emp
-    let ltn_iopt := link_of(in_node, "d.grab")
+    let ltn_nc := zz.follow(in_node, "d.name") | ltn_emp
+    let ltn_iopt := zz.follow(in_node, "d.grab") | agent_cell()
     ctxv := ltn_nc
     ctx_push()
-    in_node := ltn_iopt ?? agent_cell()
+    in_node := ltn_iopt
     emit_expr()
     pop_result()
     let ltn_val := xpop
@@ -2768,9 +2596,9 @@ agent ExprEmitter {
 
   def emit_let_pat() {
     let ltp_popt := link_of(in_node, "d.grab")
-    let ltp_pat := ltp_popt!
+    let ltp_pat := ltp_popt
     let ltp_diopt := link_of(ltp_pat, "d.step")
-    let ltp_dinit := ltp_diopt!
+    let ltp_dinit := ltp_diopt
     ctxv := ltp_pat
     ctx_push()
     in_node := ltp_dinit
@@ -2784,69 +2612,6 @@ agent ExprEmitter {
     emit_pat_test()
     xo := make_cell(())
     cgself := 0
-    push_result()
-  }
-
-  def emit_bool_gate_drop() {
-    pop_result()
-    let bgd_val := xpop
-    let bgd_nop_opt := mint_op("Nop")
-    let bgd_nop := bgd_nop_opt ?? agent_cell()
-    let bgd_nref := make_cell(bgd_nop)
-    let bgd_bopt := mint_op("Branch")
-    let bgd_b := bgd_bopt ?? agent_cell()
-    op_bind_in(bgd_b, bgd_val)
-    op_bind_in(bgd_b, bgd_nref)
-    let bgd_jopt := mint_op("Jump")
-    let bgd_j := bgd_jopt ?? agent_cell()
-    op_bind_in(bgd_j, fragfailref)
-    let bgd_l1 := set_link(ctail, "d.spin", bgd_b)
-    let bgd_l2 := set_link(bgd_b, "d.spin", bgd_j)
-    ctail := bgd_nop
-    fragcount := fragcount + 1
-    fragpure := 0
-    frtin := bgd_val
-    track_f()
-    frtin := bgd_nop
-    track_f()
-    frtin := bgd_nref
-    track_f()
-    frtin := bgd_b
-    track_f()
-    frtin := bgd_j
-    track_f()
-  }
-
-  def emit_bool_gate_keep() {
-    pop_result()
-    let bgk_val := xpop
-    let bgk_nop_opt := mint_op("Nop")
-    let bgk_nop := bgk_nop_opt ?? agent_cell()
-    let bgk_nref := make_cell(bgk_nop)
-    let bgk_bopt := mint_op("Branch")
-    let bgk_b := bgk_bopt ?? agent_cell()
-    op_bind_in(bgk_b, bgk_val)
-    op_bind_in(bgk_b, bgk_nref)
-    let bgk_jopt := mint_op("Jump")
-    let bgk_j := bgk_jopt ?? agent_cell()
-    op_bind_in(bgk_j, fragfailref)
-    let bgk_l1 := set_link(ctail, "d.spin", bgk_b)
-    let bgk_l2 := set_link(bgk_b, "d.spin", bgk_j)
-    ctail := bgk_nop
-    fragcount := fragcount + 1
-    fragpure := 0
-    cgself := 1
-    frtin := bgk_val
-    track_f()
-    frtin := bgk_nop
-    track_f()
-    frtin := bgk_nref
-    track_f()
-    frtin := bgk_b
-    track_f()
-    frtin := bgk_j
-    track_f()
-    xo := bgk_val
     push_result()
   }
 
@@ -2883,11 +2648,10 @@ agent ExprEmitter {
 
   def emit_index_f() {
     let ix_bopt := link_of(in_node, "d.grab")
-    let ix_bnode := ix_bopt!
+    let ix_bnode := ix_bopt
     let ix_iopt := link_of(ix_bnode, "d.step")
-    let ix_inode := ix_iopt!
-    let ix_tyopt := link_of(ix_bnode, "d.values")
-    let ix_bty_s := if ix_tyopt != none then zz.text_of(ix_tyopt!) else ""
+    let ix_inode := ix_iopt
+    let ix_bty_s := zz.text_of(zz.follow(ix_bnode, "d.values")) | ""
     let ix_ik := zz.text_of(ix_inode)
     let ix_is_range := if ix_ik == "range" then 1 else 0
     let ix_bty_c := make_cell(ix_bty_s)
@@ -2915,9 +2679,9 @@ agent ExprEmitter {
 
   def emit_index_range_f() {
     let ixr_lo_opt := link_of(ix_idx, "d.grab")
-    let ixr_lo := ixr_lo_opt!
+    let ixr_lo := ixr_lo_opt
     let ixr_hi_opt := link_of(ixr_lo, "d.step")
-    let ixr_hi := ixr_hi_opt!
+    let ixr_hi := ixr_hi_opt
     let ixr_bty_c := make_cell(ix_bty)
     ctxv := ixr_bty_c
     ctx_push()
@@ -2965,6 +2729,12 @@ agent ExprEmitter {
                       else if ixs_bty_s == "Map" then 1 else 0
     opcname := if ixs_is_map == 1 then "#MAP_GET" else (if ixs_bty_s == "Str" then "StrSlice" else "#RANK_AT")
     emit_op_f()
+    if opcname == "#MAP_GET" | opcname == "#RANK_AT" then {
+      emit_answer_gate_f()
+    }
+    if opcname == "#MAP_HAS" then {
+      emit_truth_gate_f()
+    }
   }
 
   def emit_empty_list_f() {
@@ -2979,16 +2749,17 @@ agent ExprEmitter {
 
   def emit_list_f() {
     let ls_k := zz.text_of(in_node)
-    let ls_first := link_of(in_node, "d.grab")
-    if ls_first == none & ls_k == "list" then {
+    let ls_first_has := (zz.follow(in_node, "d.grab") & 1) | 0
+    if ls_first_has != 1 & ls_k == "list" then {
       emit_empty_list_f()
     }
-    if ls_first == none & ls_k != "list" then {
+    if ls_first_has != 1 & ls_k != "list" then {
       xo := make_cell(())
       cgself := 0
       push_result()
     }
-    if ls_first != none then {
+    if ls_first_has == 1 then {
+      let ls_first := link_of(in_node, "d.grab")
       let ls_h := make_cell("")
       frtin := ls_h
       track_f()
@@ -3002,13 +2773,13 @@ agent ExprEmitter {
       ls_head := ls_h
       ls_tail := ls_h
       ls_cnt := 0
-      ls_cur := ls_first!
+      ls_cur := ls_first
       emit_list_step()
       let ls_rh := make_cell(ls_head)
       frtin := ls_rh
       track_f()
       ctx_pop()
-      ls_cnt := zz.int_of(ctxv) ?? 0
+      ls_cnt := zz.int_of(ctxv) | 0
       ctx_pop()
       ls_tail := ctxv
       ctx_pop()
@@ -3019,10 +2790,10 @@ agent ExprEmitter {
     }
   }
 
-  def emit_list_step() {
+  def emit_list_step(): () {
     let lss_cur := ls_cur
-    let lss_nxt := link_of(lss_cur, "d.step")
-    let lss_nc := lss_nxt ?? blkend
+    let lss_nxt := zz.follow(lss_cur, "d.step") | blkend
+    let lss_nc := lss_nxt
     ctxv := lss_nc
     ctx_push()
     in_node := lss_cur
@@ -3051,9 +2822,9 @@ agent ExprEmitter {
   }
 
   def emit_map_f() {
-    let mp_first := link_of(in_node, "d.grab")
+    let mp_first := zz.follow(in_node, "d.grab") | blkend
     let mp_dum := make_cell(0)
-    ctxv := mp_first ?? blkend
+    ctxv := mp_first
     ctx_push()
     lres := mp_dum
     rres := mp_dum
@@ -3084,22 +2855,20 @@ agent ExprEmitter {
     }
   }
 
-  def emit_map_pair() {
+  def emit_map_pair(): () {
     let mpp_k := mp_cur
     let mpp_vopt := link_of(mpp_k, "d.step")
-    let mpp_v := mpp_vopt!
-    let mpp_nxt := link_of(mpp_v, "d.step")
-    let mpp_ktopt := link_of(mpp_k, "d.values")
-    let mpp_vtopt := link_of(mpp_v, "d.values")
-    let mpp_kt := if mpp_ktopt != none then zz.text_of(mpp_ktopt!) else ""
-    let mpp_vt := if mpp_vtopt != none then zz.text_of(mpp_vtopt!) else ""
+    let mpp_v := mpp_vopt
+    let mpp_nxt := zz.follow(mpp_v, "d.step") | blkend
+    let mpp_kt := zz.text_of(zz.follow(mpp_k, "d.values")) | ""
+    let mpp_vt := zz.text_of(zz.follow(mpp_v, "d.values")) | ""
     let mpp_mk := type_may_be_ref(mpp_kt)
     let mpp_mv := type_may_be_ref(mpp_vt)
     let mpp_mask := mpp_mk + (mpp_mv * 2)
     let mpp_mc := make_cell(mpp_mask)
     ctxv := mpp_mc
     ctx_push()
-    ctxv := mpp_nxt ?? blkend
+    ctxv := mpp_nxt
     ctx_push()
     ctxv := mpp_v
     ctx_push()
@@ -3118,7 +2887,7 @@ agent ExprEmitter {
     ctx_pop()
     let mpp_mc2 := ctxv
     let mpp_opopt := mint_op("#MAP_SET")
-    let mpp_op := mpp_opopt ?? agent_cell()
+    let mpp_op := mpp_opopt | agent_cell()
     op_bind_in(mpp_op, mp_root)
     op_bind_in(mpp_op, mpp_kv)
     op_bind_in(mpp_op, mpp_vv)
@@ -3143,13 +2912,13 @@ agent ExprEmitter {
   }
 
   def emit_record_f() {
-    let rc_nopt := link_of(in_node, "d.name")
-    let rc_nm := if rc_nopt != none then zz.text_of(rc_nopt!) else "Record"
+    let rc_nm := zz.text_of(zz.follow(in_node, "d.name")) | "Record"
     let rc_h := make_cell(rc_nm)
     frtin := rc_h
     track_f()
-    let rc_first := link_of(in_node, "d.grab")
-    if rc_first != none then {
+    let rc_first_has := (zz.follow(in_node, "d.grab") & 1) | 0
+    if rc_first_has == 1 then {
+      let rc_first := link_of(in_node, "d.grab")
       ctxv := rc_head
       ctx_push()
       ctxv := rc_tail
@@ -3162,12 +2931,12 @@ agent ExprEmitter {
       rc_head := rc_h
       rc_tail := rc_h
       rc_idx := 0
-      rc_cur := rc_first!
+      rc_cur := rc_first
       emit_record_field()
       ctx_pop()
       in_node := ctxv
       ctx_pop()
-      rc_idx := zz.int_of(ctxv) ?? 0
+      rc_idx := zz.int_of(ctxv) | 0
       ctx_pop()
       rc_tail := ctxv
       ctx_pop()
@@ -3181,17 +2950,16 @@ agent ExprEmitter {
     push_result()
   }
 
-  def emit_record_field() {
+  def emit_record_field(): () {
     let rcf_cur := rc_cur
-    let rcf_nxt := link_of(rcf_cur, "d.step")
-    let rcf_fnopt := var_of(in_node, "name." ++ int_to_str(rc_idx))
-    let rcf_fn := if rcf_fnopt != none then zz.text_of(rcf_fnopt!) else ""
+    let rcf_nxt := zz.follow(rcf_cur, "d.step") | blkend
+    let rcf_fn := zz.text_of(record_of(in_node, "name." ++ int_to_str(rc_idx))) | ""
     let rcf_fnc := make_cell(rcf_fn)
     ctxv := in_node
     ctx_push()
     ctxv := rcf_fnc
     ctx_push()
-    ctxv := rcf_nxt ?? blkend
+    ctxv := rcf_nxt
     ctx_push()
     in_node := rcf_cur
     emit_expr()
@@ -3225,14 +2993,14 @@ agent ExprEmitter {
 
   def emit_while_f() {
     let wh_copt := link_of(in_node, "d.grab")
-    let wh_cnd := wh_copt!
-    let wh_bopt := link_of(wh_cnd, "d.step")
+    let wh_cnd := wh_copt
+    let wh_bopt := zz.follow(wh_cnd, "d.step") | blkend
     let wh_dpopt := mint_op("ChoiceDepth")
-    let wh_dp := wh_dpopt ?? agent_cell()
+    let wh_dp := wh_dpopt | agent_cell()
     let wh_dc := make_cell(0)
     op_bind_out(wh_dp, wh_dc)
     let wh_chopt := mint_op("Choice")
-    let wh_ch := wh_chopt ?? agent_cell()
+    let wh_ch := wh_chopt | agent_cell()
     let wh_l1 := set_link(ctail, "d.spin", wh_dp)
     let wh_l2 := set_link(wh_dp, "d.spin", wh_ch)
     ctail := wh_ch
@@ -3250,7 +3018,7 @@ agent ExprEmitter {
     ctx_push()
     ctxv := wh_dc
     ctx_push()
-    ctxv := wh_bopt ?? blkend
+    ctxv := wh_bopt
     ctx_push()
     in_node := wh_cnd
     emit_expr()
@@ -3260,18 +3028,18 @@ agent ExprEmitter {
     let wh_dc2 := ctxv
     pop_result()
     let wh_cval := xpop
-    let wh_true := make_cell(true)
-    let wh_cc := if cgself == 1 then wh_true else wh_cval
+    let wh_true := make_cell(1)
+    let wh_cc := wh_true
     let wh_cutopt := mint_op("Cut")
-    let wh_cut := wh_cutopt ?? agent_cell()
+    let wh_cut := wh_cutopt | agent_cell()
     op_bind_in(wh_cut, wh_dc2)
     let wh_cref := make_cell(wh_cut)
     let wh_bropt := mint_op("Branch")
-    let wh_br := wh_bropt ?? agent_cell()
+    let wh_br := wh_bropt | agent_cell()
     op_bind_in(wh_br, wh_cc)
     op_bind_in(wh_br, wh_cref)
     let wh_fjopt := mint_op("Jump")
-    let wh_fj := wh_fjopt ?? agent_cell()
+    let wh_fj := wh_fjopt | agent_cell()
     op_bind_in(wh_fj, fragfailref)
     let wh_l3 := set_link(ctail, "d.spin", wh_br)
     let wh_l4 := set_link(wh_br, "d.spin", wh_fj)
@@ -3304,10 +3072,10 @@ agent ExprEmitter {
     let whj_dp := ctxv
     let whj_dref := make_cell(whj_dp)
     let whj_jopt := mint_op("Jump")
-    let whj_j := whj_jopt ?? agent_cell()
+    let whj_j := whj_jopt | agent_cell()
     op_bind_in(whj_j, whj_dref)
     let whj_exopt := mint_op("Nop")
-    let whj_ex := whj_exopt ?? agent_cell()
+    let whj_ex := whj_exopt | agent_cell()
     let whj_alt := make_cell(whj_ex)
     op_bind_in(whj_ch, whj_alt)
     let whj_l1 := set_link(ctail, "d.spin", whj_j)
@@ -3327,9 +3095,9 @@ agent ExprEmitter {
 
   def emit_assign_f() {
     let as_lopt := link_of(in_node, "d.grab")
-    let as_lhs := as_lopt!
+    let as_lhs := as_lopt
     let as_ropt := link_of(as_lhs, "d.step")
-    let as_rhs := as_ropt!
+    let as_rhs := as_ropt
     let as_lk := zz.text_of(as_lhs)
     if as_lk == "index" then {
       emit_assign_map()
@@ -3341,9 +3109,9 @@ agent ExprEmitter {
 
   def emit_assign_var() {
     let asv_lopt := link_of(in_node, "d.grab")
-    let asv_lhs := asv_lopt!
+    let asv_lhs := asv_lopt
     let asv_ropt := link_of(asv_lhs, "d.step")
-    let asv_rhs := asv_ropt!
+    let asv_rhs := asv_ropt
     ctxv := asv_lhs
     ctx_push()
     in_node := asv_rhs
@@ -3352,19 +3120,16 @@ agent ExprEmitter {
     let asv_rval := xpop
     ctx_pop()
     let asv_lhs2 := ctxv
-    let asv_grab := link_of(asv_lhs2, "d.grab")
-    let asv_nopt := link_of(asv_lhs2, "d.name")
-    let asv_nm := if asv_nopt != none then zz.text_of(asv_nopt!) else ""
-    let asv_env := if asv_grab != none then asv_grab else env_find(xenv, asv_nm)
-    if asv_env == none then {
-      let asv_cap := var_of(asv_lhs2, "capture")
-      if asv_cap != none then {
+    let asv_nm := zz.text_of(zz.follow(asv_lhs2, "d.name")) | ""
+    let asv_has := (zz.follow(asv_lhs2, "d.grab") & 1) | (env_find(xenv, asv_nm) & 1) | 0
+    if asv_has != 1 then {
+      if has_record(asv_lhs2, "capture") == 1 then {
         fragclosed := 0
       }
       fragpure := 0
     }
     let asv_fb := make_cell(asv_nm)
-    let asv_dst := asv_env ?? asv_fb
+    let asv_dst := zz.follow(asv_lhs2, "d.grab") | env_find(xenv, asv_nm) | asv_fb
     cs_dst := asv_dst
     cs_src := asv_rval
     copy_slot_f()
@@ -3375,17 +3140,15 @@ agent ExprEmitter {
 
   def emit_assign_map() {
     let asm_lopt := link_of(in_node, "d.grab")
-    let asm_lhs := asm_lopt!
+    let asm_lhs := asm_lopt
     let asm_ropt := link_of(asm_lhs, "d.step")
-    let asm_rhs := asm_ropt!
+    let asm_rhs := asm_ropt
     let asm_mopt := link_of(asm_lhs, "d.grab")
-    let asm_mn := asm_mopt!
+    let asm_mn := asm_mopt
     let asm_kopt := link_of(asm_mn, "d.step")
-    let asm_kn := asm_kopt!
-    let asm_ktopt := link_of(asm_kn, "d.values")
-    let asm_vtopt := link_of(asm_rhs, "d.values")
-    let asm_kt := if asm_ktopt != none then zz.text_of(asm_ktopt!) else ""
-    let asm_vt := if asm_vtopt != none then zz.text_of(asm_vtopt!) else ""
+    let asm_kn := asm_kopt
+    let asm_kt := zz.text_of(zz.follow(asm_kn, "d.values")) | ""
+    let asm_vt := zz.text_of(zz.follow(asm_rhs, "d.values")) | ""
     let asm_mask := type_may_be_ref(asm_kt) + (type_may_be_ref(asm_vt) * 2)
     let asm_mc := make_cell(asm_mask)
     ctxv := asm_mc
@@ -3414,7 +3177,7 @@ agent ExprEmitter {
     let asm_mc2 := ctxv
     let asm_out := make_cell(0)
     let asm_opopt := mint_op("#MAP_SET")
-    let asm_op := asm_opopt ?? agent_cell()
+    let asm_op := asm_opopt | agent_cell()
     op_bind_in(asm_op, asm_mv)
     op_bind_in(asm_op, asm_kv)
     op_bind_in(asm_op, asm_vv)
@@ -3443,9 +3206,8 @@ agent ExprEmitter {
 
   def emit_match_f() {
     let mt_sopt := link_of(in_node, "d.grab")
-    let mt_snode := mt_sopt!
-    let mt_aopt := link_of(mt_snode, "d.step")
-    let mt_has_a := if mt_aopt != none then 1 else 0
+    let mt_snode := mt_sopt
+    let mt_has_a := (zz.follow(mt_snode, "d.step") & 1) | 0
     if mt_has_a != 1 then {
       xo := make_cell(())
       cgself := 0
@@ -3453,7 +3215,7 @@ agent ExprEmitter {
     }
     if mt_has_a == 1 then {
       mt_subj := mt_snode
-      mt_arm_cur := mt_aopt!
+      mt_arm_cur := link_of(mt_snode, "d.step")
       emit_match_body()
     }
   }
@@ -3471,7 +3233,7 @@ agent ExprEmitter {
     xnostack := link_or(xnostack, "d.spin", agent_cell())
     let mtb_r := make_cell(0)
     let mtb_jopt := mint_op("Nop")
-    let mtb_j := mtb_jopt ?? agent_cell()
+    let mtb_j := mtb_jopt | agent_cell()
     frtin := mtb_sv
     track_f()
     frtin := mtb_r
@@ -3508,26 +3270,26 @@ agent ExprEmitter {
     push_result()
   }
 
-  def emit_match_arms() {
+  def emit_match_arms(): () {
     let mta_cur := mt_arm_cur
-    let mta_nopt := link_of(mta_cur, "d.step")
+    let mta_nopt := zz.follow(mta_cur, "d.step") | blkend
     let mta_popt := link_of(mta_cur, "d.grab")
-    let mta_pat := mta_popt!
-    let mta_bopt := link_of(mta_pat, "d.step")
-    let mta_gopt := var_of(mta_cur, "guard")
+    let mta_pat := mta_popt
+    let mta_bopt := zz.follow(mta_pat, "d.step") | blkend
+    let mta_gopt := record_of(mta_cur, "guard") | blkend
     let mta_fopt := mint_op("Nop")
-    let mta_fnop := mta_fopt ?? agent_cell()
+    let mta_fnop := mta_fopt | agent_cell()
     frtin := mta_fnop
     track_f()
     ctxv := xenv
     ctx_push()
-    ctxv := mta_nopt ?? blkend
+    ctxv := mta_nopt
     ctx_push()
     ctxv := mta_fnop
     ctx_push()
-    ctxv := mta_bopt ?? blkend
+    ctxv := mta_bopt
     ctx_push()
-    ctxv := mta_gopt ?? blkend
+    ctxv := mta_gopt
     ctx_push()
     mt_next := mta_fnop
     pt_node := mta_pat
@@ -3557,11 +3319,11 @@ agent ExprEmitter {
   def emit_match_guard() {
     let mtg_gn := in_node
     let mtg_dopt := mint_op("ChoiceDepth")
-    let mtg_d := mtg_dopt ?? agent_cell()
+    let mtg_d := mtg_dopt | agent_cell()
     let mtg_dc := make_cell(0)
     op_bind_out(mtg_d, mtg_dc)
     let mtg_copt := mint_op("Choice")
-    let mtg_c := mtg_copt ?? agent_cell()
+    let mtg_c := mtg_copt | agent_cell()
     let mtg_fref := make_cell(mt_next)
     op_bind_in(mtg_c, mtg_fref)
     let mtg_l1 := set_link(ctail, "d.spin", mtg_d)
@@ -3579,7 +3341,6 @@ agent ExprEmitter {
     ctx_push()
     ctxv := mtg_dc
     ctx_push()
-    cmpraw := 1
     in_node := mtg_gn
     emit_expr()
     ctx_pop()
@@ -3588,20 +3349,20 @@ agent ExprEmitter {
     mt_next := ctxv
     pop_result()
     let mtg_gv := xpop
-    let mtg_true := make_cell(true)
-    let mtg_cc := if cgself == 1 then mtg_true else mtg_gv
+    let mtg_true := make_cell(1)
+    let mtg_cc := mtg_true
     let mtg_cutopt := mint_op("Cut")
-    let mtg_cut := mtg_cutopt ?? agent_cell()
+    let mtg_cut := mtg_cutopt | agent_cell()
     op_bind_in(mtg_cut, mtg_dc2)
     let mtg_okopt := mint_op("Nop")
-    let mtg_ok := mtg_okopt ?? agent_cell()
+    let mtg_ok := mtg_okopt | agent_cell()
     let mtg_cutref := make_cell(mtg_cut)
     let mtg_bropt := mint_op("Branch")
-    let mtg_br := mtg_bropt ?? agent_cell()
+    let mtg_br := mtg_bropt | agent_cell()
     op_bind_in(mtg_br, mtg_cc)
     op_bind_in(mtg_br, mtg_cutref)
     let mtg_jopt := mint_op("Jump")
-    let mtg_j := mtg_jopt ?? agent_cell()
+    let mtg_j := mtg_jopt | agent_cell()
     op_bind_in(mtg_j, fragfailref)
     let mtg_l3 := set_link(ctail, "d.spin", mtg_br)
     let mtg_l4 := set_link(mtg_br, "d.spin", mtg_j)
@@ -3631,7 +3392,7 @@ agent ExprEmitter {
     copy_slot_f()
     let mtd_jref := make_cell(mt_join)
     let mtd_jopt := mint_op("Jump")
-    let mtd_j := mtd_jopt ?? agent_cell()
+    let mtd_j := mtd_jopt | agent_cell()
     op_bind_in(mtd_j, mtd_jref)
     let mtd_l1 := set_link(ctail, "d.spin", mtd_j)
     frtin := mtd_jref
@@ -3658,7 +3419,7 @@ agent ExprEmitter {
 
   def emit_match_tail_fail() {
     let mtf_fjopt := mint_op("Jump")
-    let mtf_fj := mtf_fjopt ?? agent_cell()
+    let mtf_fj := mtf_fjopt | agent_cell()
     op_bind_in(mtf_fj, fragfailref)
     let mtf_l := set_link(ctail, "d.spin", mtf_fj)
     frtin := mtf_fj
@@ -3666,8 +3427,7 @@ agent ExprEmitter {
   }
 
   def emit_pat_ident() {
-    let pti_nopt := link_of(pt_node, "d.name")
-    let pti_nm := if pti_nopt != none then zz.text_of(pti_nopt!) else ""
+    let pti_nm := zz.text_of(zz.follow(pt_node, "d.name")) | ""
     if pti_nm != "_" & pti_nm != "" then {
       let pti_ev := make_cell(pti_nm)
       let pti_l1 := set_link(pti_ev, "d.values", pt_subj)
@@ -3676,29 +3436,13 @@ agent ExprEmitter {
     }
   }
 
-  def emit_pat_unit_or_none() {
-    let ptu_k := zz.text_of(pt_node)
-    let ptu_unopt := link_of(pt_node, "d.name")
-    let ptu_unm := if ptu_unopt != none then zz.text_of(ptu_unopt!) else ""
-    if ptu_k == "lit.none" | ptu_unm == "none" then {
-      emit_pat_none()
-    }
-  }
-
-  def emit_pat_test() {
+  def emit_pat_test(): () {
     let pt_k := zz.text_of(pt_node)
     if pt_k == "ident" then {
       emit_pat_ident()
     }
-    if pt_k == "lit.int" | pt_k == "lit.str" | pt_k == "lit.bool" |
-       pt_k == "lit.float" then {
+    if pt_k == "lit.int" | pt_k == "lit.str" | pt_k == "lit.float" then {
       emit_pat_lit()
-    }
-    if pt_k == "lit.unit" | pt_k == "lit.none" then {
-      emit_pat_unit_or_none()
-    }
-    if pt_k == "pattern.ctor" then {
-      emit_pat_some()
     }
     if pt_k == "pattern.tuple" then {
       emit_pat_tuple()
@@ -3713,33 +3457,30 @@ agent ExprEmitter {
 
   def emit_pat_lit() {
     let ptl_k := zz.text_of(pt_node)
-    let ptl_nopt := link_of(pt_node, "d.name")
-    let ptl_s := if ptl_nopt != none then zz.text_of(ptl_nopt!) else ""
-    let ptl_iv := make_cell(str_to_int(ptl_s) ?? 0)
-    let ptl_bv := make_cell(if ptl_s == "true" then true else false)
+    let ptl_s := zz.text_of(zz.follow(pt_node, "d.name")) | ""
+    let ptl_iv := make_cell(str_to_int(ptl_s) | 0)
     let ptl_fnum := str_to_double(ptl_s)
     let ptl_fv := make_cell(ptl_fnum)
     let ptl_sv := make_cell(ptl_s)
     let ptl_lc := if ptl_k == "lit.int" then ptl_iv
-                  else if ptl_k == "lit.bool" then ptl_bv
                   else if ptl_k == "lit.float" then ptl_fv
                   else ptl_sv
     let ptl_eqopt := mint_op("Eq")
-    let ptl_eq := ptl_eqopt ?? agent_cell()
+    let ptl_eq := ptl_eqopt | agent_cell()
     let ptl_eqout := make_cell(0)
     op_bind_in(ptl_eq, pt_subj)
     op_bind_in(ptl_eq, ptl_lc)
     op_bind_out(ptl_eq, ptl_eqout)
     let ptl_okopt := mint_op("Nop")
-    let ptl_ok := ptl_okopt ?? agent_cell()
+    let ptl_ok := ptl_okopt | agent_cell()
     let ptl_okref := make_cell(ptl_ok)
     let ptl_bropt := mint_op("Branch")
-    let ptl_br := ptl_bropt ?? agent_cell()
+    let ptl_br := ptl_bropt | agent_cell()
     op_bind_in(ptl_br, ptl_eqout)
     op_bind_in(ptl_br, ptl_okref)
     let ptl_fref := make_cell(mt_next)
     let ptl_jopt := mint_op("Jump")
-    let ptl_j := ptl_jopt ?? agent_cell()
+    let ptl_j := ptl_jopt | agent_cell()
     op_bind_in(ptl_j, ptl_fref)
     let ptl_l1 := set_link(ctail, "d.spin", ptl_eq)
     let ptl_l2 := set_link(ptl_eq, "d.spin", ptl_br)
@@ -3763,96 +3504,10 @@ agent ExprEmitter {
     track_f()
   }
 
-  def emit_pat_none() {
-    let ptn_isopt := mint_op("#OPT_IS_SOME")
-    let ptn_is := ptn_isopt ?? agent_cell()
-    let ptn_out := make_cell(0)
-    op_bind_in(ptn_is, pt_subj)
-    op_bind_out(ptn_is, ptn_out)
-    let ptn_fref := make_cell(mt_next)
-    let ptn_bropt := mint_op("Branch")
-    let ptn_br := ptn_bropt ?? agent_cell()
-    op_bind_in(ptn_br, ptn_out)
-    op_bind_in(ptn_br, ptn_fref)
-    let ptn_okopt := mint_op("Nop")
-    let ptn_ok := ptn_okopt ?? agent_cell()
-    let ptn_l1 := set_link(ctail, "d.spin", ptn_is)
-    let ptn_l2 := set_link(ptn_is, "d.spin", ptn_br)
-    let ptn_l3 := set_link(ptn_br, "d.spin", ptn_ok)
-    ctail := ptn_ok
-    frtin := ptn_is
-    track_f()
-    frtin := ptn_out
-    track_f()
-    frtin := ptn_fref
-    track_f()
-    frtin := ptn_br
-    track_f()
-    frtin := ptn_ok
-    track_f()
-  }
-
-  def emit_pat_some() {
-    let pts_isopt := mint_op("#OPT_IS_SOME")
-    let pts_is := pts_isopt ?? agent_cell()
-    let pts_out := make_cell(0)
-    op_bind_in(pts_is, pt_subj)
-    op_bind_out(pts_is, pts_out)
-    let pts_okopt := mint_op("Nop")
-    let pts_ok := pts_okopt ?? agent_cell()
-    let pts_okref := make_cell(pts_ok)
-    let pts_bropt := mint_op("Branch")
-    let pts_br := pts_bropt ?? agent_cell()
-    op_bind_in(pts_br, pts_out)
-    op_bind_in(pts_br, pts_okref)
-    let pts_fref := make_cell(mt_next)
-    let pts_jopt := mint_op("Jump")
-    let pts_j := pts_jopt ?? agent_cell()
-    op_bind_in(pts_j, pts_fref)
-    let pts_l1 := set_link(ctail, "d.spin", pts_is)
-    let pts_l2 := set_link(pts_is, "d.spin", pts_br)
-    let pts_l3 := set_link(pts_br, "d.spin", pts_j)
-    ctail := pts_ok
-    frtin := pts_is
-    track_f()
-    frtin := pts_out
-    track_f()
-    frtin := pts_ok
-    track_f()
-    frtin := pts_okref
-    track_f()
-    frtin := pts_br
-    track_f()
-    frtin := pts_fref
-    track_f()
-    frtin := pts_j
-    track_f()
-    let pts_sub := link_of(pt_node, "d.grab")
-    if pts_sub != none then {
-      pt_node := pts_sub!
-      emit_pat_some_inner()
-    }
-  }
-
-  def emit_pat_some_inner() {
-    let ptsi_u := make_cell(0)
-    let ptsi_uopt := mint_op("#OPT_UNWRAP")
-    let ptsi_uop := ptsi_uopt ?? agent_cell()
-    op_bind_in(ptsi_uop, pt_subj)
-    op_bind_out(ptsi_uop, ptsi_u)
-    let ptsi_lu := set_link(ctail, "d.spin", ptsi_uop)
-    ctail := ptsi_uop
-    frtin := ptsi_u
-    track_f()
-    frtin := ptsi_uop
-    track_f()
-    pt_subj := ptsi_u
-    emit_pat_test()
-  }
-
   def emit_pat_tuple() {
-    let ptt_first := link_of(pt_node, "d.grab")
-    if ptt_first != none then {
+    let ptt_first_has := (zz.follow(pt_node, "d.grab") & 1) | 0
+    if ptt_first_has == 1 then {
+      let ptt_first := link_of(pt_node, "d.grab")
       ctxv := pt_cur
       ctx_push()
       let ptt_ic := make_cell(pt_idx)
@@ -3860,25 +3515,25 @@ agent ExprEmitter {
       ctx_push()
       ctxv := pt_subj
       ctx_push()
-      pt_cur := ptt_first!
+      pt_cur := ptt_first
       pt_idx := 1
       emit_pat_tuple_step()
       ctx_pop()
       pt_subj := ctxv
       ctx_pop()
-      pt_idx := zz.int_of(ctxv) ?? 0
+      pt_idx := zz.int_of(ctxv) | 0
       ctx_pop()
       pt_cur := ctxv
     }
   }
 
-  def emit_pat_tuple_step() {
+  def emit_pat_tuple_step(): () {
     let ptts_cur := pt_cur
-    let ptts_nxt := link_of(ptts_cur, "d.step")
+    let ptts_nxt := zz.follow(ptts_cur, "d.step") | blkend
     let ptts_ic := make_cell(pt_idx)
     let ptts_el := make_cell(0)
     let ptts_opopt := mint_op("#RANK_AT")
-    let ptts_op := ptts_opopt ?? agent_cell()
+    let ptts_op := ptts_opopt | agent_cell()
     op_bind_in(ptts_op, pt_subj)
     op_bind_in(ptts_op, ptts_ic)
     op_bind_out(ptts_op, ptts_el)
@@ -3892,7 +3547,7 @@ agent ExprEmitter {
     track_f()
     ctxv := pt_subj
     ctx_push()
-    ctxv := ptts_nxt ?? blkend
+    ctxv := ptts_nxt
     ctx_push()
     let ptts_ic2 := make_cell(pt_idx + 1)
     ctxv := ptts_ic2
@@ -3901,7 +3556,7 @@ agent ExprEmitter {
     pt_subj := ptts_el
     emit_pat_test()
     ctx_pop()
-    pt_idx := zz.int_of(ctxv) ?? 1
+    pt_idx := zz.int_of(ctxv) | 1
     ctx_pop()
     let ptts_nx2 := ctxv
     ctx_pop()
@@ -3913,59 +3568,47 @@ agent ExprEmitter {
     }
   }
 
-  def count_list_pat_fixed(cur_opt: Opt<Cell>, cnt: Int): Int {
-    if cur_opt == none then {
-      cnt
-    } else {
-      let c := cur_opt!
-      let k := zz.text_of(c)
-      let nm_opt := zz.follow(c, "d.name")
-      let nm := if nm_opt != none then zz.text_of(nm_opt!) else ""
-      if k == "unary" & nm == "..." then cnt
-      else count_list_pat_fixed(zz.follow(c, "d.step"), cnt + 1)
-    }
+  def count_list_pat_fixed(c: Cell, cnt: Int): Int {
+    let k := zz.text_of(c)
+    let nm := zz.text_of(zz.follow(c, "d.name")) | ""
+    if k == "unary" & nm == "..." then cnt
+    else count_list_pat_fixed(zz.follow(c, "d.step"), cnt + 1) | cnt + 1
   }
 
-  def has_list_pat_spread(cur_opt: Opt<Cell>): Int {
-    if cur_opt == none then {
-      0
-    } else {
-      let c := cur_opt!
-      let k := zz.text_of(c)
-      let nm_opt := zz.follow(c, "d.name")
-      let nm := if nm_opt != none then zz.text_of(nm_opt!) else ""
-      if k == "unary" & nm == "..." then 1
-      else has_list_pat_spread(zz.follow(c, "d.step"))
-    }
+  def has_list_pat_spread(c: Cell): Int {
+    let k := zz.text_of(c)
+    let nm := zz.text_of(zz.follow(c, "d.name")) | ""
+    if k == "unary" & nm == "..." then 1
+    else has_list_pat_spread(zz.follow(c, "d.step")) | 0
   }
 
   def emit_pat_list() {
-    let ptls_first := link_of(pt_node, "d.grab")
-    let ptls_fixed := count_list_pat_fixed(ptls_first, 0)
-    let ptls_sp := has_list_pat_spread(ptls_first)
+    let ptls_first_has := (zz.follow(pt_node, "d.grab") & 1) | 0
+    let ptls_fixed := if ptls_first_has == 1 then count_list_pat_fixed(zz.follow(pt_node, "d.grab"), 0) else 0
+    let ptls_sp := if ptls_first_has == 1 then has_list_pat_spread(zz.follow(pt_node, "d.grab")) else 0
     let ptls_sz := make_cell(0)
     let ptls_szop_opt := mint_op("#RANK_SIZE")
-    let ptls_szop := ptls_szop_opt ?? agent_cell()
+    let ptls_szop := ptls_szop_opt | agent_cell()
     op_bind_in(ptls_szop, pt_subj)
     op_bind_out(ptls_szop, ptls_sz)
     let ptls_fc := make_cell(ptls_fixed)
     let ptls_cmp_nm := if ptls_sp == 1 then "Gte" else "Eq"
     let ptls_cmp_opt := mint_op(ptls_cmp_nm)
-    let ptls_cmp := ptls_cmp_opt ?? agent_cell()
+    let ptls_cmp := ptls_cmp_opt | agent_cell()
     let ptls_cmpo := make_cell(0)
     op_bind_in(ptls_cmp, ptls_sz)
     op_bind_in(ptls_cmp, ptls_fc)
     op_bind_out(ptls_cmp, ptls_cmpo)
     let ptls_okopt := mint_op("Nop")
-    let ptls_ok := ptls_okopt ?? agent_cell()
+    let ptls_ok := ptls_okopt | agent_cell()
     let ptls_okref := make_cell(ptls_ok)
     let ptls_bropt := mint_op("Branch")
-    let ptls_br := ptls_bropt ?? agent_cell()
+    let ptls_br := ptls_bropt | agent_cell()
     op_bind_in(ptls_br, ptls_cmpo)
     op_bind_in(ptls_br, ptls_okref)
     let ptls_fref := make_cell(mt_next)
     let ptls_jopt := mint_op("Jump")
-    let ptls_j := ptls_jopt ?? agent_cell()
+    let ptls_j := ptls_jopt | agent_cell()
     op_bind_in(ptls_j, ptls_fref)
     let ptls_l1 := set_link(ctail, "d.spin", ptls_szop)
     let ptls_l2 := set_link(ptls_szop, "d.spin", ptls_cmp)
@@ -3992,35 +3635,35 @@ agent ExprEmitter {
     track_f()
     frtin := ptls_j
     track_f()
-    if ptls_first != none then {
+    if ptls_first_has == 1 then {
+      let ptls_first := link_of(pt_node, "d.grab")
       ctxv := pt_cur
       ctx_push()
       ctxv := make_cell(pt_idx)
       ctx_push()
       ctxv := pt_subj
       ctx_push()
-      pt_cur := ptls_first!
+      pt_cur := ptls_first
       pt_idx := 1
       emit_pat_list_elems()
       ctx_pop()
       pt_subj := ctxv
       ctx_pop()
-      pt_idx := zz.int_of(ctxv) ?? 0
+      pt_idx := zz.int_of(ctxv) | 0
       ctx_pop()
       pt_cur := ctxv
     }
   }
 
-  def emit_pat_list_elems() {
+  def emit_pat_list_elems(): () {
     let ptle_cur := pt_cur
     let ptle_k := zz.text_of(ptle_cur)
-    let ptle_nopt := link_of(ptle_cur, "d.name")
-    let ptle_nm := if ptle_nopt != none then zz.text_of(ptle_nopt!) else ""
+    let ptle_nm := zz.text_of(zz.follow(ptle_cur, "d.name")) | ""
     let ptle_is_sp := if ptle_k == "unary" & ptle_nm == "..." then 1 else 0
+    let ptle_hg := (zz.follow(ptle_cur, "d.grab") & 1) | 0
     if ptle_is_sp == 1 then {
-      let ptle_inopt := link_of(ptle_cur, "d.grab")
-      if ptle_inopt != none then {
-        pt_node := ptle_inopt!
+      if ptle_hg == 1 then {
+        pt_node := link_of(ptle_cur, "d.grab")
         emit_pat_list_spread()
       }
     }
@@ -4033,7 +3676,7 @@ agent ExprEmitter {
     let ptsp_fc := make_cell(pt_idx - 1)
     let ptsp_tl := make_cell(0)
     let ptsp_topopt := mint_op("#RANK_TAIL")
-    let ptsp_top := ptsp_topopt ?? agent_cell()
+    let ptsp_top := ptsp_topopt | agent_cell()
     op_bind_in(ptsp_top, pt_subj)
     op_bind_in(ptsp_top, ptsp_fc)
     op_bind_out(ptsp_top, ptsp_tl)
@@ -4051,11 +3694,11 @@ agent ExprEmitter {
 
   def emit_pat_list_elem() {
     let ptel_cur := pt_cur
-    let ptel_nxt := link_of(ptel_cur, "d.step")
+    let ptel_nxt := zz.follow(ptel_cur, "d.step") | blkend
     let ptel_ic := make_cell(pt_idx)
     let ptel_el := make_cell(0)
     let ptel_opopt := mint_op("#RANK_AT")
-    let ptel_op := ptel_opopt ?? agent_cell()
+    let ptel_op := ptel_opopt | agent_cell()
     op_bind_in(ptel_op, pt_subj)
     op_bind_in(ptel_op, ptel_ic)
     op_bind_out(ptel_op, ptel_el)
@@ -4069,7 +3712,7 @@ agent ExprEmitter {
     track_f()
     ctxv := pt_subj
     ctx_push()
-    ctxv := ptel_nxt ?? blkend
+    ctxv := ptel_nxt
     ctx_push()
     ctxv := make_cell(pt_idx + 1)
     ctx_push()
@@ -4077,7 +3720,7 @@ agent ExprEmitter {
     pt_subj := ptel_el
     emit_pat_test()
     ctx_pop()
-    pt_idx := zz.int_of(ctxv) ?? 1
+    pt_idx := zz.int_of(ctxv) | 1
     ctx_pop()
     let ptel_nx2 := ctxv
     ctx_pop()
@@ -4090,8 +3733,9 @@ agent ExprEmitter {
   }
 
   def emit_pat_rec() {
-    let ptr_first := link_of(pt_node, "d.grab")
-    if ptr_first != none then {
+    let ptr_first_has := (zz.follow(pt_node, "d.grab") & 1) | 0
+    if ptr_first_has == 1 then {
+      let ptr_first := link_of(pt_node, "d.grab")
       ctxv := pt_cur
       ctx_push()
       ctxv := make_cell(pt_idx)
@@ -4100,7 +3744,7 @@ agent ExprEmitter {
       ctx_push()
       ctxv := pt_node
       ctx_push()
-      pt_cur := ptr_first!
+      pt_cur := ptr_first
       pt_idx := 0
       emit_pat_rec_step()
       ctx_pop()
@@ -4108,21 +3752,20 @@ agent ExprEmitter {
       ctx_pop()
       pt_subj := ctxv
       ctx_pop()
-      pt_idx := zz.int_of(ctxv) ?? 0
+      pt_idx := zz.int_of(ctxv) | 0
       ctx_pop()
       pt_cur := ctxv
     }
   }
 
-  def emit_pat_rec_step() {
+  def emit_pat_rec_step(): () {
     let ptrs_cur := pt_cur
-    let ptrs_nxt := link_of(ptrs_cur, "d.step")
-    let ptrs_fnopt := var_of(pt_node, "name." ++ int_to_str(pt_idx))
-    let ptrs_fn := if ptrs_fnopt != none then zz.text_of(ptrs_fnopt!) else ""
+    let ptrs_nxt := zz.follow(ptrs_cur, "d.step") | blkend
+    let ptrs_fn := zz.text_of(record_of(pt_node, "name." ++ int_to_str(pt_idx))) | ""
     let ptrs_fnc := make_cell(ptrs_fn)
     let ptrs_fld := make_cell(0)
     let ptrs_opopt := mint_op("Find")
-    let ptrs_op := ptrs_opopt ?? agent_cell()
+    let ptrs_op := ptrs_opopt | agent_cell()
     op_bind_in(ptrs_op, pt_subj)
     op_bind_in(ptrs_op, ptrs_fnc)
     op_bind_out(ptrs_op, ptrs_fld)
@@ -4138,7 +3781,7 @@ agent ExprEmitter {
     ctx_push()
     ctxv := pt_subj
     ctx_push()
-    ctxv := ptrs_nxt ?? blkend
+    ctxv := ptrs_nxt
     ctx_push()
     ctxv := make_cell(pt_idx + 1)
     ctx_push()
@@ -4146,7 +3789,7 @@ agent ExprEmitter {
     pt_subj := ptrs_fld
     emit_pat_test()
     ctx_pop()
-    pt_idx := zz.int_of(ctxv) ?? 0
+    pt_idx := zz.int_of(ctxv) | 0
     ctx_pop()
     let ptrs_nx2 := ctxv
     ctx_pop()
@@ -4162,25 +3805,23 @@ agent ExprEmitter {
 
   def emit_boot_writer_f() {
     let bw_copt := link_of(in_node, "d.grab")
-    let bw_ce := bw_copt!
+    let bw_ce := bw_copt
     let bw_code_opt := link_of(bw_ce, "d.step")
-    let bw_code := bw_code_opt!
+    let bw_code := bw_code_opt
     let bw_args_opt := link_of(bw_code, "d.step")
-    let bw_args := bw_args_opt!
+    let bw_args := bw_args_opt
     let bw_a0_opt := link_of(bw_args, "d.grab")
-    let bw_a0 := bw_a0_opt!
+    let bw_a0 := bw_a0_opt
     let bw_a1_opt := link_of(bw_a0, "d.step")
-    let bw_a1 := bw_a1_opt!
-    let bw_n0_opt := link_of(bw_a0, "d.name")
-    let bw_n0 := if bw_n0_opt != none then zz.text_of(bw_n0_opt!) else "target"
-    let bw_n1_opt := link_of(bw_a1, "d.name")
-    let bw_n1 := if bw_n1_opt != none then zz.text_of(bw_n1_opt!) else "source"
+    let bw_a1 := bw_a1_opt
+    let bw_n0 := zz.text_of(zz.follow(bw_a0, "d.name")) | "target"
+    let bw_n1 := zz.text_of(zz.follow(bw_a1, "d.name")) | "source"
     let bw_t_opt := env_find(xenv, bw_n0)
     let bw_s_opt := env_find(xenv, bw_n1)
     let bw_tfb := make_cell(0)
     let bw_sfb := make_cell(0)
-    let bw_t := bw_t_opt ?? bw_tfb
-    let bw_s := bw_s_opt ?? bw_sfb
+    let bw_t := bw_t_opt | bw_tfb
+    let bw_s := bw_s_opt | bw_sfb
     // The writer's target and source operands sit in the Value op's wing
     // themselves, as bootstrap's writer slots do: each is a reference cell
     // the run's copy points at the caller's cell. Until then it names the
@@ -4193,7 +3834,7 @@ agent ExprEmitter {
     let bw_mr := make_cell(bw_m)
     let bw_cpt_out := make_cell(0)
     let bw_cpt_opt := mint_op("Value")
-    let bw_cpt := bw_cpt_opt ?? agent_cell()
+    let bw_cpt := bw_cpt_opt | agent_cell()
     op_bind_in(bw_cpt, bw_tc)
     op_bind_in(bw_cpt, bw_z)
     op_bind_in(bw_cpt, bw_m)
@@ -4201,7 +3842,7 @@ agent ExprEmitter {
     op_bind_out(bw_cpt, bw_cpt_out)
     let bw_cps_out := make_cell(0)
     let bw_cps_opt := mint_op("Value")
-    let bw_cps := bw_cps_opt ?? agent_cell()
+    let bw_cps := bw_cps_opt | agent_cell()
     op_bind_in(bw_cps, bw_sc)
     op_bind_in(bw_cps, bw_z)
     op_bind_in(bw_cps, bw_m)
@@ -4209,7 +3850,7 @@ agent ExprEmitter {
     op_bind_out(bw_cps, bw_cps_out)
     let bw_out := make_cell(0)
     let bw_vopt := mint_op("Value")
-    let bw_vop := bw_vopt ?? agent_cell()
+    let bw_vop := bw_vopt | agent_cell()
     set_link(bw_vop, "d.grab", bw_tc)
     set_link(bw_tc, "d.step", bw_zr)
     set_link(bw_zr, "d.step", bw_mr)
@@ -4258,27 +3899,23 @@ agent ExprEmitter {
 
   def emit_boot_linker_f() {
     let bl_copt := link_of(in_node, "d.grab")
-    let bl_ce := bl_copt!
+    let bl_ce := bl_copt
     let bl_code_opt := link_of(bl_ce, "d.step")
-    let bl_code := bl_code_opt!
+    let bl_code := bl_code_opt
     let bl_args_opt := link_of(bl_code, "d.step")
-    let bl_args := bl_args_opt!
+    let bl_args := bl_args_opt
     let bl_a0_opt := link_of(bl_args, "d.grab")
-    let bl_a0 := bl_a0_opt!
+    let bl_a0 := bl_a0_opt
     let bl_a1_opt := link_of(bl_a0, "d.step")
-    let bl_a1 := bl_a1_opt!
+    let bl_a1 := bl_a1_opt
     let bl_a2_opt := link_of(bl_a1, "d.step")
-    let bl_a2 := bl_a2_opt!
+    let bl_a2 := bl_a2_opt
     let bl_a3_opt := link_of(bl_a2, "d.step")
-    let bl_a3 := bl_a3_opt!
-    let bl_n0_opt := link_of(bl_a0, "d.name")
-    let bl_n0 := if bl_n0_opt != none then zz.text_of(bl_n0_opt!) else "from"
-    let bl_n1_opt := link_of(bl_a1, "d.name")
-    let bl_n1 := if bl_n1_opt != none then zz.text_of(bl_n1_opt!) else "dim"
-    let bl_n2_opt := link_of(bl_a2, "d.name")
-    let bl_n2 := if bl_n2_opt != none then zz.text_of(bl_n2_opt!) else "dir"
-    let bl_n3_opt := link_of(bl_a3, "d.name")
-    let bl_n3 := if bl_n3_opt != none then zz.text_of(bl_n3_opt!) else "to"
+    let bl_a3 := bl_a3_opt
+    let bl_n0 := zz.text_of(zz.follow(bl_a0, "d.name")) | "from"
+    let bl_n1 := zz.text_of(zz.follow(bl_a1, "d.name")) | "dim"
+    let bl_n2 := zz.text_of(zz.follow(bl_a2, "d.name")) | "dir"
+    let bl_n3 := zz.text_of(zz.follow(bl_a3, "d.name")) | "to"
     let bl_f_opt := env_find(xenv, bl_n0)
     let bl_dm_opt := env_find(xenv, bl_n1)
     let bl_dr_opt := env_find(xenv, bl_n2)
@@ -4287,10 +3924,10 @@ agent ExprEmitter {
     let bl_dmfb := make_cell(0)
     let bl_drfb := make_cell(0)
     let bl_tfb := make_cell(0)
-    let bl_f := bl_f_opt ?? bl_ffb
-    let bl_dm := bl_dm_opt ?? bl_dmfb
-    let bl_dr := bl_dr_opt ?? bl_drfb
-    let bl_t := bl_t_opt ?? bl_tfb
+    let bl_f := bl_f_opt | bl_ffb
+    let bl_dm := bl_dm_opt | bl_dmfb
+    let bl_dr := bl_dr_opt | bl_drfb
+    let bl_t := bl_t_opt | bl_tfb
     // As in the writer: the from/to operands are reference cells in the Link
     // op's wing, naming the fallbacks until the run's copies retarget them.
     let bl_fc := make_cell(bl_ffb)
@@ -4299,7 +3936,7 @@ agent ExprEmitter {
     let bl_m := make_cell(-1)
     let bl_cpf_out := make_cell(0)
     let bl_cpf_opt := mint_op("Value")
-    let bl_cpf := bl_cpf_opt ?? agent_cell()
+    let bl_cpf := bl_cpf_opt | agent_cell()
     op_bind_in(bl_cpf, bl_fc)
     op_bind_in(bl_cpf, bl_z)
     op_bind_in(bl_cpf, bl_m)
@@ -4307,7 +3944,7 @@ agent ExprEmitter {
     op_bind_out(bl_cpf, bl_cpf_out)
     let bl_cpt_out := make_cell(0)
     let bl_cpt_opt := mint_op("Value")
-    let bl_cpt := bl_cpt_opt ?? agent_cell()
+    let bl_cpt := bl_cpt_opt | agent_cell()
     op_bind_in(bl_cpt, bl_tc)
     op_bind_in(bl_cpt, bl_z)
     op_bind_in(bl_cpt, bl_m)
@@ -4317,7 +3954,7 @@ agent ExprEmitter {
     let bl_drr := make_cell(bl_dr)
     let bl_out := make_cell("")
     let bl_lopt := mint_op("Link")
-    let bl_lop := bl_lopt ?? agent_cell()
+    let bl_lop := bl_lopt | agent_cell()
     set_link(bl_lop, "d.grab", bl_fc)
     set_link(bl_fc, "d.step", bl_dmr)
     set_link(bl_dmr, "d.step", bl_drr)
@@ -4370,17 +4007,15 @@ agent ExprEmitter {
 
   def emit_run_f() {
     let rnf_copt := link_of(in_node, "d.grab")
-    let rnf_ce := rnf_copt!
+    let rnf_ce := rnf_copt
     let rnf_code_opt := link_of(rnf_ce, "d.step")
-    let rnf_code := rnf_code_opt!
-    let rnf_args_opt := link_of(rnf_code, "d.step")
+    let rnf_code := rnf_code_opt
     let rnf_ck := zz.text_of(rnf_code)
-    let rnf_cal_opt := link_of(rnf_code, "d.grab")
-    let rnf_cal := rnf_cal_opt ?? agent_cell()
-    let rnf_cn_opt := link_of(rnf_cal, "d.name")
-    let rnf_cn := if rnf_ck == "call" & rnf_cn_opt != none then zz.text_of(rnf_cn_opt!) else ""
-    let rnf_bw := if rnf_cn == "boot_writer" & rnf_args_opt != none then 1 else 0
-    let rnf_bl := if rnf_cn == "boot_linker" & rnf_args_opt != none then 1 else 0
+    let rnf_cal_opt := zz.follow(rnf_code, "d.grab") | agent_cell()
+    let rnf_cal := rnf_cal_opt
+    let rnf_cn := (rnf_ck == "call" & zz.text_of(zz.follow(rnf_cal, "d.name"))) | ""
+    let rnf_bw := (rnf_cn == "boot_writer" & zz.follow(rnf_code, "d.step") & 1) | 0
+    let rnf_bl := (rnf_cn == "boot_linker" & zz.follow(rnf_code, "d.step") & 1) | 0
     let rnf_gen := if rnf_bw != 1 & rnf_bl != 1 then 1 else 0
     if rnf_bw == 1 then {
       emit_boot_writer_f()
@@ -4395,11 +4030,11 @@ agent ExprEmitter {
 
   def emit_run_generic_f() {
     let rn_copt := link_of(in_node, "d.grab")
-    let rn_ce := rn_copt!
+    let rn_ce := rn_copt
     let rn_code_opt := link_of(rn_ce, "d.step")
-    let rn_code := rn_code_opt!
-    let rn_args_opt := link_of(rn_code, "d.step")
-    ctxv := rn_args_opt ?? blkend
+    let rn_code := rn_code_opt
+    let rn_args_opt := zz.follow(rn_code, "d.step") | blkend
+    ctxv := rn_args_opt
     ctx_push()
     in_node := rn_code
     emit_expr()
@@ -4413,9 +4048,9 @@ agent ExprEmitter {
     ctxv := rn_box
     ctx_push()
     let rn_an_s := zz.text_of(rn_an)
+    let rn_an_hg := (zz.follow(rn_an, "d.grab") & 1) | 0
     if rn_an_s != "END" then {
-      let rn_afirst := link_of(rn_an, "d.grab")
-      if rn_afirst != none then {
+      if rn_an_hg == 1 then {
         ctxv := rn_args_head
         ctx_push()
         ctxv := rn_args_tail
@@ -4425,10 +4060,10 @@ agent ExprEmitter {
         rn_args_head := rn_rank
         rn_args_tail := rn_rank
         rn_args_cnt := 0
-        rn_arg_cur := rn_afirst!
+        rn_arg_cur := link_of(rn_an, "d.grab")
         emit_run_arg()
         ctx_pop()
-        rn_args_cnt := zz.int_of(ctxv) ?? 0
+        rn_args_cnt := zz.int_of(ctxv) | 0
         ctx_pop()
         rn_args_tail := ctxv
         ctx_pop()
@@ -4438,18 +4073,18 @@ agent ExprEmitter {
     ctx_pop()
     let rn_box2 := ctxv
     let rn_dopt := dim_named("d.entry")
-    let rn_d := rn_dopt ?? agent_cell()
+    let rn_d := rn_dopt | agent_cell()
     let rn_dref := make_cell(rn_d)
     let rn_rref := make_cell(rn_rank)
     let rn_out := make_cell(0)
     let rn_rcopt := mint_op("RunCall")
-    let rn_rc := rn_rcopt ?? agent_cell()
+    let rn_rc := rn_rcopt | agent_cell()
     op_bind_in(rn_rc, rn_box2)
     op_bind_in(rn_rc, rn_dref)
     op_bind_in(rn_rc, fragfailref)
     op_bind_in(rn_rc, rn_rref)
     let rn_rropt := mint_op("RunResume")
-    let rn_rr := rn_rropt ?? agent_cell()
+    let rn_rr := rn_rropt | agent_cell()
     op_bind_in(rn_rr, rn_box2)
     op_bind_in(rn_rr, fragfailref)
     op_bind_out(rn_rr, rn_out)
@@ -4475,10 +4110,10 @@ agent ExprEmitter {
     push_result()
   }
 
-  def emit_run_arg() {
+  def emit_run_arg(): () {
     let rna_cur := rn_arg_cur
-    let rna_nxt := link_of(rna_cur, "d.step")
-    ctxv := rna_nxt ?? blkend
+    let rna_nxt := zz.follow(rna_cur, "d.step") | blkend
+    ctxv := rna_nxt
     ctx_push()
     in_node := rna_cur
     emit_expr()
@@ -4507,10 +4142,9 @@ agent ExprEmitter {
 
   def emit_call_ext_f() {
     let ce_copt := link_of(in_node, "d.grab")
-    let ce_cal := ce_copt!
+    let ce_cal := ce_copt
     let ce_ck := zz.text_of(ce_cal)
-    let ce_nopt := link_of(ce_cal, "d.name")
-    let ce_nm := if ce_nopt != none then zz.text_of(ce_nopt!) else ""
+    let ce_nm := zz.text_of(zz.follow(ce_cal, "d.name")) | ""
     let ce_is_run := if ce_ck == "ident" & ce_nm == "run" then 1 else 0
     if ce_is_run == 1 then {
       emit_run_f()
@@ -4522,23 +4156,14 @@ agent ExprEmitter {
 
   def emit_call_ext_op() {
     let ceo_copt := link_of(in_node, "d.grab")
-    let ceo_cal := ceo_copt!
+    let ceo_cal := ceo_copt
     let ceo_ck := zz.text_of(ceo_cal)
-    let ceo_nopt := link_of(ceo_cal, "d.name")
-    let ceo_nm := if ceo_nopt != none then zz.text_of(ceo_nopt!) else ""
-    let ceo_a1opt := link_of(ceo_cal, "d.step")
-    let ceo_recv := if ceo_ck == "field" then link_of(ceo_cal, "d.grab") else ceo_a1opt
-    let ceo_is_qual := if ceo_ck == "field" & ceo_recv != none then {
-      if zz.text_of(ceo_recv!) == "ident" then {
-        let ceo_rnopt := link_of(ceo_recv!, "d.name")
-        let ceo_rn := if ceo_rnopt != none then zz.text_of(ceo_rnopt!) else ""
-        if ceo_rn == "std:map" | ceo_rn == "zz" | ceo_rn == "std:zigzag" then 1 else 0
-      } else 0
-    } else 0
-    let ceo_arg0 := if ceo_is_qual == 1 then ceo_a1opt else ceo_recv
-    let ceo_arg1 := if ceo_is_qual == 1 then (if ceo_a1opt != none then link_of(ceo_a1opt!, "d.step") else none)
-                    else if ceo_ck == "field" then ceo_a1opt
-                    else if ceo_a1opt != none then link_of(ceo_a1opt!, "d.step") else none
+    let ceo_nm := zz.text_of(zz.follow(ceo_cal, "d.name")) | ""
+    // A qualified call (`zz.f(a, b)`) takes its arguments after the
+    // callee; a method call (`m.f(b)`) takes the receiver first.
+    let ceo_rk := if ceo_ck == "field" then (zz.text_of(zz.follow(ceo_cal, "d.grab")) | "") else ""
+    let ceo_rn := if ceo_rk == "ident" then (zz.text_of(zz.follow(zz.follow(ceo_cal, "d.grab"), "d.name")) | "") else ""
+    let ceo_is_qual := if ceo_rn == ("std:map" | "zz" | "std:zigzag") then 1 else 0
     let ceo_opc := match ceo_nm with {
       "create" => "#MAP_CREATE"
       "get" => "#MAP_GET"
@@ -4546,7 +4171,6 @@ agent ExprEmitter {
       "contains" => "#MAP_HAS"
       "keys" => "#MAP_KEYS"
       "len" => "#MAP_LEN"
-      "unwrap" => "#OPT_UNWRAP"
       _ => "Add"
     }
     let ceo_f1 := make_cell("lit.int")
@@ -4560,8 +4184,8 @@ agent ExprEmitter {
     set_link(ceo_f3, "d.name", ceo_fp3)
     xo := make_cell(ceo_opc)
     push_result()
-    lnode_s := ceo_arg0 ?? ceo_f1
-    rnode_s := ceo_arg1 ?? ceo_f2
+    lnode_s := (if ceo_is_qual != 1 & ceo_ck == "field" then zz.follow(ceo_cal, "d.grab") else zz.follow(ceo_cal, "d.step")) | ceo_f1
+    rnode_s := (if ceo_is_qual != 1 & ceo_ck == "field" then zz.follow(ceo_cal, "d.step") else zz.follow(zz.follow(ceo_cal, "d.step"), "d.step")) | ceo_f2
     xnode3 := ceo_f3
     set_link(xnode3, "d.spin", xnostack)
     xnostack := xnode3
@@ -4587,11 +4211,16 @@ agent ExprEmitter {
     pop_result()
     opcname := value_of(xpop)
     emit_op_f()
+    if opcname == "#MAP_GET" | opcname == "#RANK_AT" then {
+      emit_answer_gate_f()
+    }
+    if opcname == "#MAP_HAS" then {
+      emit_truth_gate_f()
+    }
   }
 
   def emit_cells_f() {
-    let cl_nopt := link_of(in_node, "d.name")
-    let cl_s := if cl_nopt != none then zz.text_of(cl_nopt!) else ""
+    let cl_s := zz.text_of(zz.follow(in_node, "d.name")) | ""
     let cl_l := str_len(cl_s)
     let cl_p0 := cells_skip_ws(cl_s, 0, cl_l)
     let cl_w := cells_read_word(cl_s, cl_p0, cl_l, "")
@@ -4604,7 +4233,7 @@ agent ExprEmitter {
       cl_path := cl_w
       emit_cells_var()
     } else {
-      cl_subj := make_cell(str_to_int(cl_w) ?? 0)
+      cl_subj := make_cell(str_to_int(cl_w) | 0)
       cl_follow := 0
     }
     cl_path := cl_s
@@ -4620,16 +4249,15 @@ agent ExprEmitter {
 
   def emit_cells_var() {
     let clv_vn := str_slice(cl_path, 1, str_len(cl_path))
-    let clv_ve := env_find(xenv, clv_vn)
-    if clv_ve == none then {
+    if not env_find(xenv, clv_vn) then {
       fragclosed := 0
     }
     let clv_fb := make_cell(clv_vn)
-    cl_subj := clv_ve ?? clv_fb
+    cl_subj := env_find(xenv, clv_vn) | clv_fb
     cl_follow := 1
   }
 
-  def emit_cells_step() {
+  def emit_cells_step(): () {
     let cls_p := cells_skip_ws(cl_path, cl_pos, cl_len)
     if cls_p < cl_len then {
       cl_pos := cls_p
@@ -4650,7 +4278,7 @@ agent ExprEmitter {
     let clso_scell := make_cell(if clso_neg == 1 then -1 else 0)
     let clso_fcell := make_cell(cl_follow)
     let clso_lop_opt := mint_op("Linked")
-    let clso_lop := clso_lop_opt ?? agent_cell()
+    let clso_lop := clso_lop_opt | agent_cell()
     op_bind_in(clso_lop, cl_subj)
     op_bind_in(clso_lop, clso_dcell)
     op_bind_in(clso_lop, clso_scell)
@@ -4721,15 +4349,13 @@ agent ExprEmitter {
     xstack := make_cell("__stack_nil__")
     xnostack := make_cell("__nostack_nil__")
     xifstack := make_cell("__ifstack_nil__")
-    xsnstack := make_cell("__snstack_nil__")
     xctx := make_cell("__ctx_nil__")
     xenv := make_cell("__env_nil__")
     xblkkeep := make_cell("__blkkeep_nil__")
     xblknext := make_cell("__blknext_nil__")
     blkend := make_cell("END")
-    xhead := none
-    fragbuild := false
-    cmpraw := 0
+    xhead := agent_cell()
+    fragbuild := 0
     cgself := 0
     emit_expr()
   }
@@ -4747,15 +4373,13 @@ agent ExprEmitter {
     xstack := make_cell("__stack_nil__")
     xnostack := make_cell("__nostack_nil__")
     xifstack := make_cell("__ifstack_nil__")
-    xsnstack := make_cell("__snstack_nil__")
     xctx := make_cell("__ctx_nil__")
     xenv := make_cell("__env_nil__")
     xblkkeep := make_cell("__blkkeep_nil__")
     xblknext := make_cell("__blknext_nil__")
     blkend := make_cell("END")
-    xhead := none
-    fragbuild := true
-    cmpraw := 0
+    xhead := agent_cell()
+    fragbuild := 1
     cgself := 0
     fragcount := 0
     fragpure := 1
@@ -4787,7 +4411,7 @@ agent ExprEmitter {
     if do_seal == 1 then {
       seal_frag()
     }
-    fragbuild := false
+    fragbuild := 0
   }
 
 }

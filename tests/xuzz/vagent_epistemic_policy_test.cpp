@@ -32,7 +32,7 @@ constexpr std::string_view kContinuous =
     max_slew: 15))";
 
 constexpr std::string_view kDiscrete =
-    R"(predicate door(key id: Str, open: Bool)
+    R"(predicate door(key id: Str, state: Str)
   arbitrated by ranked(model: "beta_reputation", min_confidence: 0.5,
     prior_alpha: 2, prior_beta: 2, clock: "wall", max_age: 10s))";
 
@@ -104,11 +104,11 @@ TEST(VagentEpistemicPolicy, ContextualWordsStayUsableAsNames) {
 TEST(VagentEpistemicPolicy, HashIgnoresKeyOrderAndTracksEveryValue) {
   auto a = checkSource(withAgent(kDiscrete));
   auto b = checkSource(withAgent(
-      R"(predicate door(key id: Str, open: Bool)
+      R"(predicate door(key id: Str, state: Str)
   arbitrated by ranked(max_age: 10s, clock: "wall", prior_beta: 2,
     prior_alpha: 2.0, min_confidence: 0.5, model: "beta_reputation"))"));
   auto c = checkSource(withAgent(
-      R"(predicate door(key id: Str, open: Bool)
+      R"(predicate door(key id: Str, state: Str)
   arbitrated by ranked(model: "beta_reputation", min_confidence: 0.5,
     prior_alpha: 2, prior_beta: 2, clock: "wall", max_age: 11s))"));
   ASSERT_TRUE(a && b && c);
@@ -119,7 +119,7 @@ TEST(VagentEpistemicPolicy, HashIgnoresKeyOrderAndTracksEveryValue) {
 }
 
 TEST(VagentEpistemicPolicy, EveryKeyRuleRefusesWithItsCode) {
-  const std::string base = R"(predicate door(key id: Str, open: Bool)
+  const std::string base = R"(predicate door(key id: Str, state: Str)
   arbitrated by ranked(model: "beta_reputation", min_confidence: 0.5,
     prior_alpha: 2, prior_beta: 2, clock: "wall", max_age: 10s)";
   const auto bad         = [&](std::string_view extra) {
@@ -187,11 +187,11 @@ TEST(VagentEpistemicPolicy, ProgramWritesAndAliasFiltersAreIngressOnly) {
   const auto on = [&](std::string_view body) {
     return withAgent(decls, "on Go { " + std::string(body) + " }");
   };
-  EXPECT_TRUE(refuses(on("believe door(\"a\", true)"), ingress));
-  EXPECT_TRUE(refuses(on("forget door(\"a\", true)"), ingress));
-  EXPECT_TRUE(refuses(on("revise door(\"a\", false)"), ingress));
+  EXPECT_TRUE(refuses(on("believe door(\"a\", \"open\")"), ingress));
+  EXPECT_TRUE(refuses(on("forget door(\"a\", \"open\")"), ingress));
+  EXPECT_TRUE(refuses(on("revise door(\"a\", \"closed\")"), ingress));
   EXPECT_TRUE(
-      refuses(withAgent(decls, "on Initialize { believe door(\"a\", true) }"),
+      refuses(withAgent(decls, "on Initialize { believe door(\"a\", \"open\") }"),
               ingress));
   EXPECT_TRUE(
       refuses(on("if believes door(\"a\", ?o) from self then ()"), ingress));
@@ -241,11 +241,11 @@ TEST(VagentEpistemicPolicy, CompiledPredicateHeadsItsPolicyMaster) {
 
 TEST(VagentEpistemicPolicy, PeerTellCannotWriteAnArbitratedPredicate) {
   constexpr auto source = R"vagent(
-predicate ready(key who: Str, ok: Bool)
+predicate ready(key who: Str, task: Str)
   arbitrated by ranked(model: "beta_reputation", min_confidence: 0.5,
     prior_alpha: 1, prior_beta: 1, clock: "wall", max_age: 5s)
 agent Worker {
-  on Initialize { tell parent ready("x", true) }
+  on Initialize { tell parent ready("x", "build") }
 }
 agent Hub {
   var plus: Int := 0
@@ -280,7 +280,7 @@ std::map<std::string, std::string> fullPolicy() {
           {"decay", "1s"},
           {"alignment", "50ms"},
           {"score_tolerance", "0.001"},
-          {"allow_untested", "true"},
+          {"allow_untested", ""},
           {"cluster_tolerance", "0.25"},
           {"frame", "\"enu\""},
           {"units", "\"m\""},
@@ -295,7 +295,9 @@ std::string render(const std::map<std::string, std::string> &keys,
                    std::string_view strategy = "truest") {
   std::string args;
   for (const auto &[key, value] : keys)
-    args += (args.empty() ? "" : ", ") + key + ": " + value;
+    // An empty value writes the key alone, which switches the option on.
+    args += (args.empty() ? "" : ", ") + key +
+            (value.empty() ? std::string() : ": " + value);
   return withAgent("predicate at(key who: Str, x: Float)\n  arbitrated by " +
                    std::string(strategy) + "(" + args + ")");
 }
@@ -321,7 +323,6 @@ TEST(VagentEpistemicPolicy, HashChangesWithEveryFieldAndOptionalPresence) {
       {"decay", "2s"},
       {"alignment", "60ms"},
       {"score_tolerance", "0.002"},
-      {"allow_untested", "false"},
       {"cluster_tolerance", "0.3"},
       {"frame", "\"ned\""},
       {"units", "\"km\""},
@@ -355,7 +356,7 @@ TEST(VagentEpistemicPolicy, HashChangesWithEveryFieldAndOptionalPresence) {
   explicitDefaults["score_tolerance"] = "1e-9";
   explicitDefaults["clock_skew"]      = "0s";
   explicitDefaults["max_uncertainty"] = "3s"; // max_age
-  explicitDefaults["allow_untested"]  = "false";
+  explicitDefaults.erase("allow_untested");
   auto omitted                        = fullPolicy();
   for (const auto *key : {"score_tolerance", "clock_skew", "allow_untested"})
     omitted.erase(key);
@@ -433,7 +434,7 @@ TEST(VagentEpistemicPolicy, EveryDomainBoundaryAcceptsOrRefuses) {
   EXPECT_TRUE(refuses(render(fullPolicy(), "consensus"),
                       CheckErrorCode::InvalidEpistemicPolicy));
   auto tested              = fullPolicy();
-  tested["allow_untested"] = "false";
+  tested.erase("allow_untested");
   EXPECT_TRUE(checkSource(render(tested, "consensus")));
   // A non-numeric value cannot be negated.
   auto negatedText     = fullPolicy();
@@ -524,7 +525,7 @@ TEST(VagentEpistemicPolicy, UpgradeSchemaCarriesAndComparesThePolicy) {
   EXPECT_NE(change->oldHash, change->newHash);
   // Dropping the policy is a change too, never a silent downgrade.
   const auto dropped = compareUpgradeSchemas(
-      before, schemaOf(withAgent("predicate door(key id: Str, open: Bool)")));
+      before, schemaOf(withAgent("predicate door(key id: Str, state: Str)")));
   EXPECT_EQ(policyChanges(dropped), 1);
 }
 

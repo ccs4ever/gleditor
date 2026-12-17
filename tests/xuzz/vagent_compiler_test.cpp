@@ -622,7 +622,7 @@ TEST(VAgentCompilerTest, MicroVersionComparisonsUseMicroversionIdOrder) {
 
 TEST(VAgentCompilerTest, UnsupportedSyntaxAndNamesRefuseBeforeMinting) {
   ScalarHarness h;
-  // `[1, 2]` (List), `none` (Opt), `while`, single-binding `for x in
+  // `[1, 2]` (List), `while`, single-binding `for x in
   // list`/`map`, `for (k, v) in map`, `for i in a..b`/`a to b [by c]`
   // and standalone range literals (now List<Int> via #RANGE_LIST) all
   // have lowerings — they compile rather than refuse, so they left this
@@ -1414,22 +1414,14 @@ TEST(VAgentCompilerTest, MatchLowersToEqBranchChainWithoutChoicePoints) {
   }
 }
 
-// Track 4A: `none`/`Some(p)` discriminate the erased Opt encoding and
-// `S{f: p}` destructures record fields through #FIND — both lowering to
-// the same Eq/gate chain with zero #Choice.
-TEST(VAgentCompilerTest, MatchLowersOptAndRecordPatterns) {
+// Track 4A: `S{f: p}` destructures record fields through #FIND,
+// lowering to the Eq/gate chain with zero #Choice.
+TEST(VAgentCompilerTest, MatchLowersRecordPatterns) {
   ScalarHarness h;
   const struct {
     const char *source;
     CellValue expected;
   } cases[] = {
-      // `none`'s payload type is Opt<any> — a bound `?x` is honestly
-      // Any, so arms yield literals; payload typing is covered by
-      // MatchSomeBindsTheOptPayload's Opt<Int> map index.
-      {"match none with { none => { 7 }; Some(?x) => { 3 } }",
-       CellValue(std::int64_t{7})},
-      {"match none with { Some(?x) => { 3 }; none => { 9 } }",
-       CellValue(std::int64_t{9})},
       {"match Point{x: 3, y: 4} with { Point{x: 3, y: 4} => { 42 }; "
        "Point{x: ?a, y: ?b} => { 1 }; _ => { 0 } }",
        CellValue(std::int64_t{42})},
@@ -1682,11 +1674,9 @@ TEST(VAgentCompilerTest, EmptyListIsTheCanonicalCell) {
        CellValue(std::int64_t{7})},
       {"match [9] with { [?a] => { a }; _ => { 0 } }",
        CellValue(std::int64_t{9})},
-      // A positional read is the Opt empty arm, same as out-of-range.
-      // (`List<any>` indexes as `any`, so the none/Some patterns check;
-      // a typed List<Int> index yields Int directly.)
-      {"match [][1] with { none => { 5 }; Some(?x) => { 6 } }",
-       CellValue(std::int64_t{5})},
+      // A positional read past the end fails, so the alternation's
+      // right side supplies the answer.
+      {"[9][2] | 5", CellValue(std::int64_t{5})},
       {"[9, 8][2]", CellValue(std::int64_t{8})},
       // `#MAP_KEYS` on an empty map produces the same canonical cell —
       // the [] pattern matches it identically.
@@ -1706,7 +1696,7 @@ TEST(VAgentCompilerTest, EmptyListIsTheCanonicalCell) {
   }
 }
 
-TEST(VAgentCompilerTest, MatchSomeBindsTheOptPayload) {
+TEST(VAgentCompilerTest, IndexHitAnswersAndMissFailsToTheAlternative) {
   zigzag::vortex::WorkerContext ctx;
   Compiler compiler{ctx.core, ctx.vm};
   const auto compileRun = [&](std::string_view source,
@@ -1736,19 +1726,19 @@ TEST(VAgentCompilerTest, MatchSomeBindsTheOptPayload) {
   const CompilerBindings bindings{
       {"m", {map.result, Type{"Map", {Type{"Int", {}}, Type{"Int", {}}}}}}};
 
-  // `m[1]` hits — Some(?x) binds the payload and `x + 1` runs on it.
-  auto hit = compileRun("match m[1] with { Some(?x) => { x + 1 }; "
-                        "none => { 0 } }",
-                        bindings);
+  // `m[1]` hits, so the arithmetic runs on the answer.
+  auto hit = compileRun("m[1] + 1 | 0", bindings);
   ASSERT_TRUE(produced(hit));
   EXPECT_EQ(ctx.core.render(hit.result), CellValue(std::int64_t{42}));
 
-  // `m[2]` misses — the none arm wins and Some never binds.
-  auto miss = compileRun("match m[2] with { Some(?x) => { x + 1 }; "
-                         "none => { 7 } }",
-                         bindings);
+  // `m[2]` misses, so the left side fails and `| 7` answers.
+  auto miss = compileRun("m[2] + 1 | 7", bindings);
   ASSERT_TRUE(produced(miss));
   EXPECT_EQ(ctx.core.render(miss.result), CellValue(std::int64_t{7}));
+
+  // With no alternative the miss fails the statement.
+  auto bare = compileRun("m[2] + 1", bindings);
+  EXPECT_FALSE(produced(bare));
 }
 
 // Track 4A residual: `let Pattern := expr else block` reuses the
@@ -1775,8 +1765,8 @@ TEST(VAgentCompilerTest, LetPatternBindsAndElseDiverges) {
   EXPECT_TRUE(h.produced(*record));
   EXPECT_EQ(h.core.render(record->result), CellValue(std::int64_t{20}));
 
-  // `Some(?x)` over an Opt<Int> map index needs the WorkerContext's
-  // stdlib handler for `Map {…}`/`m[k]` — hit binds, miss fails.
+  // `?x` over a map index needs the WorkerContext's stdlib handler for
+  // `Map {…}`/`m[k]`: a hit binds, a miss fails the statement.
   zigzag::vortex::WorkerContext ctx;
   Compiler ctxCompiler{ctx.core, ctx.vm};
   const auto compileRun = [&](std::string_view source,
@@ -1802,16 +1792,16 @@ TEST(VAgentCompilerTest, LetPatternBindsAndElseDiverges) {
       {"m", {map.result, Type{"Map", {Type{"Int", {}}, Type{"Int", {}}}}}}};
 
   auto hit =
-      compileRun("{ let Some(?x) := m[1] else { fail }; x + 1 }", bindings);
+      compileRun("{ let ?x := m[1]; x + 1 }", bindings);
   const auto hitCursor = ctx.vm.spawnCursor(hit.entry);
   ctx.vm.setCursorOpcode(hitCursor, hit.entry);
   ASSERT_TRUE(ctx.vm.run(hitCursor).success);
   EXPECT_EQ(ctx.core.render(hit.result), CellValue(std::int64_t{42}));
 
   // The statement wrapper turns a body failure into produced=false +
-  // Halt — the else-block's `fail` surfaces as an unproduced halt,
-  // not a VM error.
-  auto miss = compileRun("{ let Some(?x) := m[2] else { fail }; x }", bindings);
+  // Halt: the failed index surfaces as an unproduced halt, not a VM
+  // error.
+  auto miss = compileRun("{ let ?x := m[2]; x }", bindings);
   const auto missCursor = ctx.vm.spawnCursor(miss.entry);
   ctx.vm.setCursorOpcode(missCursor, miss.entry);
   ASSERT_TRUE(ctx.vm.run(missCursor).success);
@@ -1819,8 +1809,8 @@ TEST(VAgentCompilerTest, LetPatternBindsAndElseDiverges) {
 }
 
 // Track 4C/4E: `#`-labelled host ops execute through the WorkerContext's
-// stdlib handler — the path `m[k]`, `Map {…}`, `m.len()`, `has(m,k)` and
-// the `none`/`??` Opt ops all lower onto.
+// stdlib handler — the path `m[k]`, `Map {…}`, `m.len()` and `has(m,k)`
+// all lower onto.
 TEST(VAgentCompilerTest, MapAndStdlibHostOpsExecuteThroughTheVm) {
   zigzag::vortex::WorkerContext ctx;
   Compiler compiler{ctx.core, ctx.vm};
@@ -1853,19 +1843,17 @@ TEST(VAgentCompilerTest, MapAndStdlibHostOpsExecuteThroughTheVm) {
 
   const CompilerBindings bindings{{"m", {map.result, mapType}}};
 
-  // `m["a"]` is the logarithmic #MAP_GET — the Opt payload on a hit.
+  // `m["a"]` is the logarithmic #MAP_GET — the value on a hit.
   auto hit = compileRun("m[\"a\"]", bindings);
   ASSERT_TRUE(produced(hit));
   EXPECT_EQ(ctx.core.render(hit.result), CellValue(std::int64_t{1}));
 
-  // A miss carries the canonical `none` cell ref, not a stale wing.
+  // A miss fails the statement: there is no answer to carry.
   auto miss = compileRun("m[\"missing\"]", bindings);
-  ASSERT_TRUE(produced(miss));
-  EXPECT_EQ(ctx.core.render(miss.result),
-            CellValue(zigzag::vortex::CellReference{ctx.core.noneCell()}));
+  EXPECT_FALSE(produced(miss));
 
-  // `m["missing"] ?? 99` coalesces the none arm to the default.
-  auto coal = compileRun("m[\"missing\"] ?? 99", bindings);
+  // `m["missing"] | 99` takes the alternative when the index fails.
+  auto coal = compileRun("m[\"missing\"] | 99", bindings);
   ASSERT_TRUE(produced(coal));
   EXPECT_EQ(ctx.core.render(coal.result), CellValue(std::int64_t{99}));
 
@@ -1878,77 +1866,11 @@ TEST(VAgentCompilerTest, MapAndStdlibHostOpsExecuteThroughTheVm) {
   EXPECT_TRUE(produced(has));
   auto hasMiss = compileRun("has(m, \"zzz\")", bindings);
   EXPECT_FALSE(produced(hasMiss));
-
-  // The bare `none` literal is the same noneCell payload.
-  auto none = compileRun("none");
-  ASSERT_TRUE(produced(none));
-  EXPECT_EQ(ctx.core.render(none.result),
-            CellValue(zigzag::vortex::CellReference{ctx.core.noneCell()}));
-}
-
-TEST(VAgentCompilerTest, PostfixUnwrapSoftFailsHardViolates) {
-  // P32/P33: `opt?` soft-unwraps — Some yields the payload, none fails the
-  // goal (#Fail → the statement wrapper's produced=false halt). `opt!`
-  // hard-unwraps — Some yields the payload, none raises a contract
-  // violation via a -d.contract precondition on the unwrap op.
-  zigzag::vortex::WorkerContext ctx;
-  Compiler compiler{ctx.core, ctx.vm};
-  const auto compile = [&](std::string_view source,
-                           const CompilerBindings &bindings = {}) {
-    auto expression = Parser(source).parseExpression();
-    EXPECT_TRUE(expression.has_value());
-    auto statement =
-        compiler.compileStatement(**expression, bindings, ResultUse::Value);
-    EXPECT_TRUE(statement.has_value())
-        << (statement ? "" : formatDiagnostic(statement.error()));
-    return statement;
-  };
-  const auto run = [&](const CompiledStatement &statement) {
-    const auto cursor = ctx.vm.spawnCursor(statement.entry);
-    ctx.vm.setCursorOpcode(cursor, statement.entry);
-    return ctx.vm.run(cursor);
-  };
-  const auto produced = [&](const CompiledStatement &s) {
-    return ctx.arena.asBool(s.produced).value_or(false);
-  };
-
-  auto mapStmt = compile("Map { \"a\": 1, \"b\": 2 }");
-  ASSERT_TRUE(mapStmt.has_value());
-  ASSERT_TRUE(run(*mapStmt).success);
-  const auto mapType = Type{"Map", {Type{"Str", {}}, Type{"Int", {}}}};
-  const CompilerBindings bindings{{"m", {mapStmt->result, mapType}}};
-
-  // `?` on a hit unwraps to the payload; on a miss the goal fails —
-  // produced=false + Halt, not a VM error.
-  auto softHit = compile("m[\"a\"]?", bindings);
-  ASSERT_TRUE(softHit.has_value());
-  ASSERT_TRUE(run(*softHit).success);
-  EXPECT_TRUE(produced(*softHit));
-  EXPECT_EQ(ctx.core.render(softHit->result), CellValue(std::int64_t{1}));
-
-  auto softMiss = compile("m[\"missing\"]?", bindings);
-  ASSERT_TRUE(softMiss.has_value());
-  ASSERT_TRUE(run(*softMiss).success);
-  EXPECT_FALSE(produced(*softMiss));
-
-  // `!` on a hit unwraps identically; on a miss the precondition fails —
-  // a real ContractViolation, not a graceful produced=false.
-  auto hardHit = compile("m[\"a\"]!", bindings);
-  ASSERT_TRUE(hardHit.has_value());
-  ASSERT_TRUE(run(*hardHit).success);
-  EXPECT_TRUE(produced(*hardHit));
-  EXPECT_EQ(ctx.core.render(hardHit->result), CellValue(std::int64_t{1}));
-
-  auto hardMiss = compile("m[\"missing\"]!", bindings);
-  ASSERT_TRUE(hardMiss.has_value());
-  const auto violated = run(*hardMiss);
-  EXPECT_FALSE(violated.success);
-  EXPECT_EQ(violated.contractViolation, ContractViolationKind::Precondition);
 }
 
 TEST(VAgentCompilerTest, MapSetMarksReflectPayloadCellChannels) {
   // r2 vortex/codebase: #MAP_SET's marks bitmask must mark every payload
-  // kind that can carry a cell index — Map/Opt(cell)/List/Tuple — not
+  // kind that can carry a cell index — Map/Cell/List/Tuple — not
   // just Scalar::Cell, or ephemeral refs stored through them go stale
   // across promote. Definite scalars must stay unmarked: syncMark decodes
   // the bits as a CellRef, so a marked int64 could alias an ephemeral
@@ -2005,8 +1927,8 @@ TEST(VAgentCompilerTest, MapSetMarksReflectPayloadCellChannels) {
   EXPECT_NE(std::ranges::find(nested, 0), nested.end());
   EXPECT_NE(std::ranges::find(nested, 2), nested.end());
 
-  // Opt<V> marks iff V can carry a cell index: `mc["a"]` is Opt<Cell>
-  // (marks), `mi["a"]` is Opt<Int> (scalar payload — unmarked).
+  // An index answer marks iff it can carry a cell index: `mc["a"]` is a
+  // Cell (marks), `mi["a"]` is an Int (scalar payload — unmarked).
   const auto cellMapType = Type{"Map", {Type{"Str", {}}, Type{"Cell", {}}}};
   const auto intMapType  = Type{"Map", {Type{"Str", {}}, Type{"Int", {}}}};
   const auto anchor      = h.arena.makeCell();
