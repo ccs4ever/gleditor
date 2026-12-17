@@ -253,7 +253,7 @@ TEST(ClosureReuseWitnessTest,
 // A copy of the slot's value takes the reference, which a release re-numbers
 // and a copy-out re-points; with a bare number it took a number.
 TEST(ClosureReuseWitnessTest,
-     DISABLED_R3CreateClosureWritesItsSlotAsAReference) {
+     R3CreateClosureWritesItsSlotAsAReference) {
   Harness h;
   const auto slot = h.createClosure(h.bareDescriptor());
   ASSERT_TRUE(h.vm.resultCell(slot));
@@ -263,7 +263,7 @@ TEST(ClosureReuseWitnessTest,
 }
 
 TEST(ClosureReuseWitnessTest,
-     DISABLED_R4CheckClosureCallWritesItsSlotAsAReference) {
+     R4CheckClosureCallWritesItsSlotAsAReference) {
   Harness h;
   const auto made = h.makeClosure(3);
   const auto out  = h.arena.makeCell("checked handle");
@@ -282,7 +282,7 @@ TEST(ClosureReuseWitnessTest,
 // A closure in a result slot is carried out of a program like any result: its
 // reference is re-pointed at the copy. A bare number naming the closure is
 // refused by copy-out ("integer naming a runtime object the program minted").
-TEST(ClosureReuseWitnessTest, DISABLED_AClosureSlotIsCarriedOutOfAProgram) {
+TEST(ClosureReuseWitnessTest, AClosureSlotIsCarriedOutOfAProgram) {
   Harness h;
   const auto floor = h.arena.mark();
   const auto slot  = h.createClosure(h.bareDescriptor());
@@ -369,7 +369,7 @@ TEST(ClosureReuseWitnessTest, APlainCellStillRoundTrips) {
 // A reference to a closure is no number: CellOfInt over a reference slot is
 // still the identity, and the closure applies through it.
 TEST(ClosureReuseWitnessTest,
-     DISABLED_AReferenceToAClosureStillConvertsAndRuns) {
+     AReferenceToAClosureStillConvertsAndRuns) {
   Harness h;
   const auto slot = h.createClosure(h.bareDescriptor());
   const auto back = h.arena.makeCell();

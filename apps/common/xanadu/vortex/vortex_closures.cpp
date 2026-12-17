@@ -1295,8 +1295,10 @@ ExecutionResult VortexVM::executeClosureOpcodeBody(const OpcodeKind kind,
         refused.fault = value.error().fault;
         return refused;
       }
-      writeCellReferences(outputs,
-                          {CellValue{static_cast<std::int64_t>(*value)}});
+      // A reference, not the number: a copy of the slot's value takes the
+      // reference, which a release re-numbers and a copy-out re-points
+      // (REUSEWITNESS, arena-moves section 15).
+      writeCellReferences(outputs, {CellValue{CellReference{*value}}});
       setCursorOpcode(cursor, continuation);
       savepoint.commit();
       return {};
@@ -1422,8 +1424,7 @@ ExecutionResult VortexVM::executeClosureOpcodeBody(const OpcodeKind kind,
     programCounters.touch(cursor);
     try {
       zigzag::ArenaSavepoint savepoint(arena);
-      writeCellReferences(outputs,
-                          {CellValue{static_cast<std::int64_t>(*handle)}});
+      writeCellReferences(outputs, {CellValue{CellReference{*handle}}});
       setCursorOpcode(cursor, continuation);
       savepoint.commit();
       return {};
