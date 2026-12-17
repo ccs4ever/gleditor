@@ -64,18 +64,18 @@ bindings records are `OpHandle` cells, ops format 8),
 
 ## 2. What the code does today
 
-| site                                             | what it does with a closure                                                                                                                                                                                  |
-| ------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `zigzag/arena_copy_out.cpp:12-34, :74-82`        | `runtimeObjectOf`: a cell with a link on the claim dimension, or an `Int64` naming one. `capture` refuses it as `RuntimeObject` unless it is an older object an integer names and the VM says every cell is older |
-| `zigzag/arena_topology_copy.cpp:114`             | `copyTopology` refuses a claimed subject as `RuntimeObject`                                                                                                                                                  |
-| `zigzag/arena_manifold.cpp:2989`                 | `reclaim` asks `mayMove(ref)` for every cell it reaches and answers `Unmovable` on "no"                                                                                                                      |
-| `vortex/reclaim_roots.cpp:36-92`                 | for each held root, `captureClosures`, collect without it, `rekeyAfterReclaim`, `pruneAssemblyState`, `assembleClosures`; `mayMove` is "not claimed"                                                         |
-| `vql/execution.cpp:120-215`                      | settle: capture every claimed result and binding into one image, release, `CopyOut` the rest, `assembleClosures`, add the new roots to `replacements`                                                        |
-| `vortex/held_closure.cpp` (1,208 lines)          | a by-value image of the closure (eight node kinds), its capture refusals, its assembler, `d.vortex.held` and `d.vortex.uses`                                                                                |
-| `vortex/vortex_closures.cpp:1350, :1477`         | `CheckClosureCall` and `ApplyClosure` read `heldClosureStaleReason` before they apply                                                                                                                        |
-| `vortex/vortex_apply_lens.cpp:49, :68`           | the same check for a lens's get and put                                                                                                                                                                      |
-| `vortex/program_export.cpp:223-232`              | export walks every cell's `d.vortex.held` witness and refuses a stale held closure                                                                                                                           |
-| `vortex/vortex_closures.cpp:1276, :1403`         | `CreateClosure` and `ApplyClosure` write the closure's result slot as an `Int64` holding the root, beside the `cellReferences_` entry                                                                        |
+| site                                      | what it does with a closure                                                                                                                                                                                       |
+| ----------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `zigzag/arena_copy_out.cpp:12-34, :74-82` | `runtimeObjectOf`: a cell with a link on the claim dimension, or an `Int64` naming one. `capture` refuses it as `RuntimeObject` unless it is an older object an integer names and the VM says every cell is older |
+| `zigzag/arena_topology_copy.cpp:114`      | `copyTopology` refuses a claimed subject as `RuntimeObject`                                                                                                                                                       |
+| `zigzag/arena_manifold.cpp:2989`          | `reclaim` asks `mayMove(ref)` for every cell it reaches and answers `Unmovable` on "no"                                                                                                                           |
+| `vortex/reclaim_roots.cpp:36-92`          | for each held root, `captureClosures`, collect without it, `rekeyAfterReclaim`, `pruneAssemblyState`, `assembleClosures`; `mayMove` is "not claimed"                                                              |
+| `vql/execution.cpp:120-215`               | settle: capture every claimed result and binding into one image, release, `CopyOut` the rest, `assembleClosures`, add the new roots to `replacements`                                                             |
+| `vortex/held_closure.cpp` (1,208 lines)   | a by-value image of the closure (eight node kinds), its capture refusals, its assembler, `d.vortex.held` and `d.vortex.uses`                                                                                      |
+| `vortex/vortex_closures.cpp:1350, :1477`  | `CheckClosureCall` and `ApplyClosure` read `heldClosureStaleReason` before they apply                                                                                                                             |
+| `vortex/vortex_apply_lens.cpp:49, :68`    | the same check for a lens's get and put                                                                                                                                                                           |
+| `vortex/program_export.cpp:223-232`       | export walks every cell's `d.vortex.held` witness and refuses a stale held closure                                                                                                                                |
+| `vortex/vortex_closures.cpp:1276, :1403`  | `CreateClosure` and `ApplyClosure` write the closure's result slot as an `Int64` holding the root, beside the `cellReferences_` entry                                                                             |
 
 What a closure is in the arena today (`vortex/vortex_closures.cpp:795-880`): a root cell with text
 `<runtime-object>`, a link on the claim dimension to a tag cell, and a chain of record cells on
@@ -190,6 +190,11 @@ every holder the arena or the engine can see is re-pointed with it:
   unprotected-number hazard of every cell (`vortex/opcode_kind.hpp:215-250`), which the user closes
   with `EpochOfCell`. A closure is not special.
 
+**Superseded by section 14.** The owner ruled on 2026-12-16 that this was a loss, not a
+simplification: a stale closure must refuse by name, so the witness is back, as one box on the
+root (section 14). What follows is the reasoning of the first build, kept because section 14's
+refusal of a *holder* witness rests on it.
+
 So the by-name staleness of a *held closure* (message "held closure N is stale") has no remaining
 case, and the three readers and their pins are deleted, not re-spelled. A stale closure number now
 reads as what it is: no cell, or a cell that is not a closure value ("invalid Vortex closure value
@@ -231,21 +236,21 @@ probe's cases.
 
 ## 7. Recursion (`vortex-closure-recursion.md`) after this card
 
-| test | statement                                  | after this card                                                                                                                                      |
-| ---- | ------------------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------- |
-| T1   | first-class                                | unchanged: bound, passed, returned, applied through `env_` and results                                                                               |
-| T2   | lexical capture, by value when held        | **changes by section 6.1**: shared inside a program, by reference after it; the note's T2 should be restated as "by reference, one cell per capture" |
-| T3   | escape, same result and cycle count        | holds: settle, reclaim, export, promote carry the cells; cycles are the interpreter's                                                                |
-| T4   | direct recursion                           | B2 unchanged: `Self` is `application.handle`                                                                                                         |
-| T5   | recursion through an escape                | holds through the arena: the recursive closure is one root, moved like any                                                                           |
-| T6   | identity before and after a reclaim move   | holds: `Self` is supplied from the handle applied, which the holder was re-pointed to                                                                |
-| T7   | no cycle, no extra image                   | stronger: there is no image; B2 creates no cell cycle; if B1 were chosen a cycle is the arena's reachability problem, which `reach` already solves   |
-| T8   | stale refusal by name                      | restated: no held witness exists; a stale *integer* is the ordinary non-closure refusal (section 5)                                                  |
-| T9   | bounds                                     | unaffected (frame depth)                                                                                                                             |
-| T10  | collection returns a dropped closure's cells | holds and is now free: reachability, no image to release                                                                                           |
-| T11  | mutual recursion (conditional)             | unaffected; a pair is two roots in one collection with no joint capture to maintain                                                                  |
-| T12  | `opcodeCount`, vagent arity, no fixture    | unaffected by REC1; **this card** regenerates fixtures (section 8)                                                                                   |
-| T13  | sealing as before                          | unchanged: the closure rows refuse the mesh (`vortex/opcode_table.hpp:366`)                                                                              |
+| test | statement                                    | after this card                                                                                                                                      |
+| ---- | -------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------- |
+| T1   | first-class                                  | unchanged: bound, passed, returned, applied through `env_` and results                                                                               |
+| T2   | lexical capture, by value when held          | **changes by section 6.1**: shared inside a program, by reference after it; the note's T2 should be restated as "by reference, one cell per capture" |
+| T3   | escape, same result and cycle count          | holds: settle, reclaim, export, promote carry the cells; cycles are the interpreter's                                                                |
+| T4   | direct recursion                             | B2 unchanged: `Self` is `application.handle`                                                                                                         |
+| T5   | recursion through an escape                  | holds through the arena: the recursive closure is one root, moved like any                                                                           |
+| T6   | identity before and after a reclaim move     | holds: `Self` is supplied from the handle applied, which the holder was re-pointed to                                                                |
+| T7   | no cycle, no extra image                     | stronger: there is no image; B2 creates no cell cycle; if B1 were chosen a cycle is the arena's reachability problem, which `reach` already solves   |
+| T8   | stale refusal by name                        | restored by section 14: a root's epoch box, checked at every apply, capture, lens use and export                                                     |
+| T9   | bounds                                       | unaffected (frame depth)                                                                                                                             |
+| T10  | collection returns a dropped closure's cells | holds and is now free: reachability, no image to release                                                                                             |
+| T11  | mutual recursion (conditional)               | unaffected; a pair is two roots in one collection with no joint capture to maintain                                                                  |
+| T12  | `opcodeCount`, vagent arity, no fixture      | unaffected by REC1; **this card** regenerates fixtures (section 8)                                                                                   |
+| T13  | sealing as before                            | unchanged: the closure rows refuse the mesh (`vortex/opcode_table.hpp:366`)                                                                          |
 
 REC1 adds `ClosureInputSource::Self` and a descriptor role, in `vortex_vm.hpp` and
 `vortex_closures.cpp`. This card edits neither of those for behaviour (section 12 lists the files),
@@ -293,12 +298,12 @@ Each stage is a commit that builds and passes its own tests.
 
 ## 10. Approvals and what would stop the card
 
-| id   | what                                                                                        | status                          |
-| ---- | ------------------------------------------------------------------------------------------- | ------------------------------- |
-| A-AM | the arena moves closures: copy-out, topology copy, reclaim, the image and its wrappers gone | approved 2026-12-16 (the card)  |
-| A-AM1 | the VM carries `opcodeMap_` and `memoizedOps_` across a copy-out (section 4.2)             | inside A-AM: arena-move bookkeeping |
-| A-AM2 | the closure result slot as a `CellReference` (section 4.1, answer A)                       | **not taken**; stop and ask if a measured case needs it |
-| A-AM3 | ops format 8 to 9 and fixture regeneration (section 8)                                      | inside A-AM: it deletes a reader |
+| id    | what                                                                                        | status                                                  |
+| ----- | ------------------------------------------------------------------------------------------- | ------------------------------------------------------- |
+| A-AM  | the arena moves closures: copy-out, topology copy, reclaim, the image and its wrappers gone | approved 2026-12-16 (the card)                          |
+| A-AM1 | the VM carries `opcodeMap_` and `memoizedOps_` across a copy-out (section 4.2)              | inside A-AM: arena-move bookkeeping                     |
+| A-AM2 | the closure result slot as a `CellReference` (section 4.1, answer A)                        | **not taken**; stop and ask if a measured case needs it |
+| A-AM3 | ops format 8 to 9 and fixture regeneration (section 8)                                      | inside A-AM: it deletes a reader                        |
 
 The card stops and reports, building nothing, if the work shows a new opcode, a VM semantic beyond
 the two table members, a new dimension, or a format change beyond the bump.
@@ -326,6 +331,7 @@ Built as two commits after the design: S1 and S2 together (the topology copy sha
 - **Also deleted.** `OpcodeInfo::captureRefusal`, which no row set and only the image read.
 - **Format.** Ops segment 8 to 9; 18 fixtures regenerated with both scripts; a version 8 segment is
   refused naming both versions.
+- **Stale-closure detection.** Dropped here, restored by section 14 (card ARENAWITNESS).
 
 ## 12. Files, for conflict planning with the recursion cards
 
@@ -349,3 +355,132 @@ No VQL lambda front-end file (`vql/closure_lambda_syntax.*`, `vql/compile_call.c
   remove.
 - **Refuse a closure whose capture is linked, to keep by-value.** It would keep the image's
   refusal list alive for no reader.
+
+## 14. The closure witness: stale closures refuse by name (card ARENAWITNESS)
+
+**Owner ruling, 2026-12-16 (recorded here).** Option (a) of section 6.1 is **accepted**: a closure
+shares what it captures by reference, and `project($f, {*})` copies a closure as a new identity.
+Stale-closure detection, which section 5 dropped, is **restored** and approved. The requirement is
+the accepted "true closures" criteria of `vortex-closure-recursion.md` (T8, and the staleness
+clauses of T1 to T13): a closure value or number whose cell was reclaimed, or whose arena was
+assigned over or reset, and which may have been re-minted since, refuses **by name** where it is
+applied, captured or used as a lens, and never silently runs whatever now occupies its number.
+
+### 14.1 What the witness is, and where it lives
+
+It is the machinery the tree already has, not a new one. `ArenaManifold` answers
+`epochOfCell(n)` (`zigzag/arena_manifold.cpp:2563`): the release epoch a cell was minted in; a base
+cell, and a shadow of one, answers 0 and never changes. `mintWitness(n)` makes a scalar box holding
+that epoch; `freshness(n, box)` is "the one reader" (`:2595`): `Fresh` for a base cell always, for an
+arena cell exactly while its epoch is the recorded one, and `NoCell`, `Unrecorded`, `NotANumber` or
+`Released` otherwise. Views, shapes and paths already keep such a box on `d.vql.epoch`
+(`vortex/view_cells.hpp:49`); the deleted held-closure box (`d.vortex.held`) was the same scalar on
+another dimension (`git show a42405fe^:apps/common/xanadu/vortex/held_closure.cpp` l.1138-1200).
+
+**The root of a closure value carries one Int64 box, linked on `d.vql.epoch`, holding
+`epochOfCell(root)` taken when the root was minted** (`vortex/closure_witness.cpp`
+`witnessClosureRoot`, called at the end of `makeClosureValue`). Cells and one dimension, no side
+table; the dimension is already named, in the engine's constructor for shapes and paths, so it is
+below every mark and copy-out does not meet a dimension minted under one (the refusal at
+`zigzag/arena_copy_out.cpp:128`). A VM used with no engine mints it with its first closure, as it
+mints the lens dimension, and the tests make one closure first for that reason. No new opcode, no new dimension, no format change: a root with one
+more link is a cell with one more link, and ops format 9 already writes both. The 18 fixtures are
+unchanged because none holds a closure value.
+
+**Refused: a witness on the holder.** The tempting version records the epoch beside every integer
+that names a closure (the slot, the variable, the table entry). It was priced against the code and
+refused: a slot's number is rewritten by every opcode that writes a slot, so a box beside it either
+goes stale on a legal overwrite (a false refusal) or every write must clear it (a cost on the hottest
+path in the VM); the holders that can outlive a collection are already renumbered with the cell
+(references, `env_`, `hostRoots_`, results) or already carry their own epoch (`hostRoots_`
+`vql/reclaim.cpp:86`, the module callable's `closureEpoch` `module_runtime.cpp:2657`,
+`heldEpochs_` for shape variables). A bare integer a *user* keeps is the documented
+unprotected-number hazard of every cell (`vortex/opcode_kind.hpp:215-250`), closed with
+`EpochOfCell`, and is not made worse here.
+
+### 14.2 What it catches, and what it does not
+
+The box says which epoch the *cell* was minted in; the arena says which epoch the cell *is* in. They
+differ exactly when the arena made the cell over without the closure's own minting having run:
+
+- the arena was assigned over or reset (assignment lands strictly above both epochs): every
+  closure root refuses, `Released`;
+- a cell that was moved, copied or re-minted by anything that copies cells and did not take the
+  witness again: stale until it does (this is why every mover below takes it);
+- a number whose cell was released refuses `NoCell`; one re-minted as an unrelated cell is no closure
+  and is refused by `closureValue`'s own words ("invalid Vortex closure value header"); one
+  re-minted as a closure root with no box (a hand-built value) is `Unrecorded`.
+
+It does **not** catch a number that was released and then re-minted *by `CreateClosure`*, because
+that is a fresh, correctly witnessed closure and the number is the only thing the holder still has.
+Saying that would be a lie of omission, so it is stated here: that case is the bare-integer hazard
+above and needs the holder's epoch, which section 14.1 refuses to put on every slot. The tests pin
+the cases above, and the one this leaves open is named in the report that accompanies the card.
+
+### 14.3 Who checks, and what it costs
+
+One function, `closureStaleReason(core, cell)` (`vortex/closure_witness.cpp`), returns the reason or
+nothing. A base cell is fresh without reading anything; an arena cell reads one link and one scalar
+and asks `epochOfCell` (a binary search over the epoch runs): about three reads per apply, and the
+apply already reads the closure's records. The slow path (a mismatch, a missing box) also reads the
+claim tag, so a plain cell that is not a closure is not called "stale". Callers:
+
+| site                                                      | where                                                                             |
+| --------------------------------------------------------- | --------------------------------------------------------------------------------- |
+| `ApplyClosure`, `TailApplyClosure`, `ApplyLens` callbacks | `applyClosureValue`, the one function they all run (`vortex/vortex_closures.cpp`) |
+| `CheckClosureCall`                                        | its own handle read, before the descriptor is parsed                              |
+| `ApplyLens` on a write                                    | the lens root (the put is checked by `applyClosureValue`)                         |
+| capture (`CreateClosure` over a closure)                  | `makeClosureValue`'s capture loop                                                 |
+| export                                                    | `walkProgram`'s claimed-cell loop, before anything is written                     |
+
+A handle that names no cell now says "closure N is stale: NoCell ..." instead of "does not resolve
+to a cell". Promote is unchanged: it only reads the arena and the promoted cells are base cells.
+
+### 14.4 Who takes the witness again
+
+Whatever puts a closure root under a new number must record the epoch of the new cell, because
+the copy carried the old box's value:
+
+- **settle** (`vql/execution.cpp`, beside the view, shape and path refreshes, over `replaced`);
+- **reclaim** (`vortex/reclaim_roots.cpp`, over `Reclaimed::moved`, after the VM's tables are
+  renamed: a number the VM still registered is not a cell this may write);
+- **topology copy**, hence `project($f, {*})` (`vortex/vortex_streams.cpp`; `copyTopology` returns
+  every cell it minted through one optional out parameter). A copy is a new identity with a witness
+  of its own: it is fresh, it applies, and the source keeps its box.
+
+`refreshClosureWitnesses` writes a box only for a cell that is a closure root *and* has one, so a
+view handle's or a path's epoch scalar, which records another cell's epoch, is never touched.
+
+**A defect found on the way.** `VortexVM::registrationsOf` registered any copied cell whose Int64
+content *decodes* as an opcode kind, not only cells that are registered. A witness box holding epoch
+31 was registered as `ReturnFrame`; rewriting it then desynchronised the table (P15's own rule: a
+write to a registered cell desyncs its kind). It now carries only registered cells; an unregistered
+cell is decoded from its own content, which its copy has too.
+
+### 14.5 Mesh, export, reload
+
+Closures are not mesh-pure (`kMeshClosures`, every closure-family row), so the box adds nothing the
+mesh could disagree on. Export writes the box with the closure like any linked cell and refuses a
+stale root by name, writing nothing. A reloaded program's cells are base cells, fresh by definition
+(`freshness`), so there is no load step that re-mints a witness; the test reads the box back from the
+loaded arena to show it travelled.
+
+### 14.6 Tests
+
+Restored from the deleted three (adapted to the box on the root): a forged stale box refuses
+`ApplyClosure`, a capture over it, and export (`ExportCarriesTheWitnessAndRefusesAStaleClosure`);
+new: the root records its own epoch; an arena assigned over refuses; a released number is `NoCell`
+and a re-minted plain one is no closure; copy-out is stale until the witness is taken and fresh
+after; reclaim and topology copy are fresh at their new numbers; `ApplyLens` refuses a stale lens or
+put; a session variable holding a number that outlived its closure never runs what holds it; a
+projected copy applies (through a collection too); and the accepted semantics is pinned: a later
+write to a captured cell **is** seen by the closure.
+
+### 14.7 Refused alternatives
+
+- **Re-keying `d.vortex.held` and `d.vortex.uses`.** A second dimension and a chain of boxes for what
+  one scalar on an existing dimension does; the reference cells need no `uses` box now.
+- **A per-closure serial in the box** (to catch a re-mint by `CreateClosure`). The holder still has
+  only the number; the serial would have to travel with it.
+- **A mutation of `ArenaManifold::release` to retire closure numbers.** A number that is never
+  reused is a ceiling users work around, and the arena's epoch already says what is needed.
