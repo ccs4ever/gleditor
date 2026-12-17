@@ -35,20 +35,17 @@ TEST(VagentLexerTest, ReservedAndContextualWordsStayDistinct) {
 
 TEST(VagentLexerTest, EveryReservedWordInTheSpecificationIsClassified) {
   constexpr std::string_view words[] = {
-      "achieve",  "adopt",    "agent",     "answer",
-      "ask",      "await",    "behavior",  "believe", "believes",
-      "by",       "capacity", "case",      "consume", "def",
-      "default",  "do",       "drop",      "effect",  "else",
-      "emit",     "event",    "extends",   "fail",    "findall",
-      "for",      "forget",   "goal",      "if",      "implements",
-      "import",   "in",       "install",   "key",     "let",
-      "Map",      "match",    "mount",     "native",  "none",
-      "not",      "on",       "plan",    "predicate",
-      "question", "record",   "return",    "revise",  "self",
-      "skill",    "spawn",    "stop",      "tell",    "terminate",
-      "then",     "to",       "uninstall", "unmount", "untell",
-      "uses",     "var",      "where",     "while",   "with",
-      "within",   "yield"};
+      "achieve",   "adopt",     "agent",    "answer",  "ask",        "await",
+      "behavior",  "believe",   "believes", "by",      "capacity",   "case",
+      "consume",   "def",       "default",  "do",      "drop",       "effect",
+      "else",      "emit",      "event",    "extends", "fail",       "findall",
+      "for",       "forget",    "goal",     "if",      "implements", "import",
+      "in",        "install",   "key",      "let",     "Map",        "match",
+      "mount",     "native",    "none",     "not",     "on",         "plan",
+      "predicate", "question",  "record",   "return",  "revise",     "self",
+      "skill",     "spawn",     "stop",     "tell",    "terminate",  "then",
+      "to",        "uninstall", "unmount",  "untell",  "uses",       "var",
+      "where",     "while",     "with",     "within",  "yield"};
   for (const auto word : words) EXPECT_TRUE(isReservedWord(word)) << word;
   EXPECT_FALSE(isReservedWord("maintain"));
   EXPECT_FALSE(isReservedWord("ensures"));

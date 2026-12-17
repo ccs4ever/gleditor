@@ -158,8 +158,8 @@ StageInvoke StagedDriver::invoke(std::string_view module, std::string_view def,
   if (outcome.result) {
     // A typed reference names its cell directly; an int64 result is the
     // older position channel a host op may still write.
-    if (const auto *r = std::get_if<zigzag::vortex::CellReference>(
-            &*outcome.result);
+    if (const auto *r =
+            std::get_if<zigzag::vortex::CellReference>(&*outcome.result);
         r && meta.resultIsRefTyped(*head))
       out.resultCell = r->cell;
     else if (const auto *i = std::get_if<std::int64_t>(&*outcome.result);
@@ -772,9 +772,9 @@ StagedDriver::runExprParseStage(std::string_view def,
       return std::unexpected(std::format("{}: {}", contextLabel, msg));
     }
     const auto recordDim = ctx_->core.findDimension(kRecordKeyDimName);
-    for (auto rec = recordDim ? arena.linked(node, *recordDim,
-                                             zigzag::DimVector::POS)
-                              : std::nullopt;
+    for (auto rec = recordDim
+                        ? arena.linked(node, *recordDim, zigzag::DimVector::POS)
+                        : std::nullopt;
          rec; rec = arena.linked(*rec, *recordDim, zigzag::DimVector::POS)) {
       if (!isAstVarsSlot(arena.textOf(*rec))) continue;
       if (const auto sub =

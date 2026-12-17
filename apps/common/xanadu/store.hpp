@@ -1429,8 +1429,7 @@ private:
   [[nodiscard]] MicroversionId
   resolveTextContext(const MicroversionId &parent,
                      const std::optional<MicroversionId> &context) const;
-  [[nodiscard]] PrimediaSpan
-  appendLocalPrimedia(std::string_view text) const;
+  [[nodiscard]] PrimediaSpan appendLocalPrimedia(std::string_view text) const;
 
   [[nodiscard]] std::optional<std::uint32_t>
   resolveXanadocBirth(const MicroversionId &version,

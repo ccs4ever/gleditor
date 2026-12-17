@@ -237,8 +237,7 @@ BaseDimension makeBaseDimension(xanadu::Store &store) {
           .manifold = store.rebuildManifold(minted.version)};
 }
 
-TEST(MeshResultPublicationGuardTest,
-     CrossStoreBaseDimensionTravelsByName) {
+TEST(MeshResultPublicationGuardTest, CrossStoreBaseDimensionTravelsByName) {
   xanadu::Store source;
   const auto base = makeBaseDimension(source);
   ArenaManifold arena(&base.manifold);
@@ -260,12 +259,12 @@ TEST(MeshResultPublicationGuardTest,
   EXPECT_EQ(after.linked(promoted->mapping.at(root), realDim, DimVector::POS),
             promoted->mapping.at(field));
   // Filed on the destination's own d.dims rank, so a by-name lookup finds it.
-  const auto filed = zigzag::firstOf(
-      zigzag::rank(after, *destination.homeCell(),
-                   *destination.dimsDimension()) |
-      std::views::filter([&](const CellRef dim) {
-        return after.textOf(dim, destination) == "d.payload";
-      }));
+  const auto filed =
+      zigzag::firstOf(zigzag::rank(after, *destination.homeCell(),
+                                   *destination.dimsDimension()) |
+                      std::views::filter([&](const CellRef dim) {
+                        return after.textOf(dim, destination) == "d.payload";
+                      }));
   ASSERT_TRUE(filed);
   EXPECT_EQ(*filed, realDim);
 }
@@ -280,8 +279,8 @@ TEST(MeshResultPublicationGuardTest,
   ASSERT_TRUE(arena.link(root, base.dim, DimVector::POS, field));
 
   xanadu::Store destination;
-  const auto genesis = destination.sliceGenesis({});
-  const auto own     = destination.makeDimension(genesis, "d.payload");
+  const auto genesis  = destination.sliceGenesis({});
+  const auto own      = destination.makeDimension(genesis, "d.payload");
   const auto promoted = promote(destination, own.version, arena, root);
   ASSERT_TRUE(promoted);
   EXPECT_EQ(promoted->mapping.at(base.dim), own.dim);

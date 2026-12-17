@@ -246,10 +246,10 @@ struct Parser {
       return true;
     if (k == "Keyword") {
       const auto &x = tok.text;
-      return x == "none" || x == "fail" || x == "if" ||
-             x == "while" || x == "for" || x == "not" || x == "scan" ||
-             x == "match" || x == "map" || x == "static" || x == "splice" ||
-             x == "findall" || x == "believes" || x == "self";
+      return x == "none" || x == "fail" || x == "if" || x == "while" ||
+             x == "for" || x == "not" || x == "scan" || x == "match" ||
+             x == "map" || x == "static" || x == "splice" || x == "findall" ||
+             x == "believes" || x == "self";
     }
     return false;
   }
@@ -263,7 +263,8 @@ struct Parser {
         // A Scan here either starts the infix scan `s ? e` (an operand
         // follows) or is one of the removed Opt forms, which fail.
         const auto *n = peek(1);
-        if (!n || n->kind == "Scan" || n->kind == "Dot" || !startsOperandTok(*n))
+        if (!n || n->kind == "Scan" || n->kind == "Dot" ||
+            !startsOperandTok(*n))
           failed = true;
         return;
       }

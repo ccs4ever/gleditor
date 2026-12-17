@@ -37,15 +37,17 @@ bool hasTranslatableEpistemicState(
 }
 
 std::optional<std::int64_t> programShape(const UpgradeSchema &schema) {
-  const bool arbitrated = std::ranges::any_of(
-      schema.predicates,
-      [](const auto &p) { return p.second.epistemicPolicy.has_value(); });
+  const bool arbitrated =
+      std::ranges::any_of(schema.predicates, [](const auto &p) {
+        return p.second.epistemicPolicy.has_value();
+      });
   return arbitrated ? std::optional{kEpistemicShapeVersion} : std::nullopt;
 }
 
-std::optional<TransferRefusal> checkShape(const EpistemicStateProbe &saved,
-                                          const std::optional<std::int64_t> current,
-                                          const TransferRoute route) {
+std::optional<TransferRefusal>
+checkShape(const EpistemicStateProbe &saved,
+           const std::optional<std::int64_t> current,
+           const TransferRoute route) {
   if (!saved.populated) return std::nullopt;
   if (saved.shape && (!current || *saved.shape == *current))
     return std::nullopt;

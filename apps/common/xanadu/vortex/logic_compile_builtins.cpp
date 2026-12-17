@@ -22,7 +22,7 @@ namespace zigzag::vortex::logic {
 
 namespace {
 
-constexpr std::string_view kNegation       = "\\+";
+constexpr std::string_view kNegation = "\\+";
 /// `not/1`, the older spelling of `\\+/1`.
 constexpr std::string_view kNegationWord   = "not";
 constexpr std::string_view kNotUnifiable   = "\\=";
@@ -445,7 +445,8 @@ void emitControlBuiltin(CompileContext &ctx, FrameScope &scope, Chain &chain,
     emitGoal(ctx, scope, chain, args[0]);
     emitGoal(ctx, scope, chain, args[1]);
   } else if (isNegation(key.name)) {
-    if (key.name == kNegationWord) emitFlounderGuard(ctx, scope, chain, args[0]);
+    if (key.name == kNegationWord)
+      emitFlounderGuard(ctx, scope, chain, args[0]);
     emitNegated(ctx, scope, chain,
                 [&] { emitGoal(ctx, scope, chain, args[0]); });
   } else if (key.name == kNotUnifiable) {

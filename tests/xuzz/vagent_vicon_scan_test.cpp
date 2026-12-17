@@ -40,7 +40,9 @@ struct ScanHarness {
     EXPECT_TRUE(result.success) << result.errorMessage;
     const auto pc = vm.getCursorOpcode(cursor);
     EXPECT_TRUE(pc);
-    if (pc) EXPECT_EQ(vm.getOpcodeKind(*pc), OpcodeKind::Halt);
+    if (pc) {
+      EXPECT_EQ(vm.getOpcodeKind(*pc), OpcodeKind::Halt);
+    }
     return cursor;
   }
 

@@ -1071,7 +1071,9 @@ TEST(VagentMetaTest, ReifyRefusesDimensionMintUnderMarks) {
   const auto mark = h.arena.mark();
   const auto copy = h.rt().reify(head);
   EXPECT_FALSE(copy.has_value());
-  if (!copy) EXPECT_NE(copy.error().find("live marks"), std::string::npos);
+  if (!copy) {
+    EXPECT_NE(copy.error().find("live marks"), std::string::npos);
+  }
   EXPECT_TRUE(h.arena.release(mark));
 
   // Outside marks the same dim mints and the replay proceeds.
@@ -1245,8 +1247,8 @@ TEST(VagentMetaTest, AsBodyDimNamedVarOf) {
   const auto rec = h.arena.makeCell("my_var");
   const auto val = h.arena.makeCell("value_text");
   zigzag::expectWritten(h.arena.link(rec, h.core.dims().values, Posward, val));
-  zigzag::expectWritten(h.arena.link(owner, xanadu::vagent::recordKeyDim(h.core),
-                                     Posward, rec));
+  zigzag::expectWritten(
+      h.arena.link(owner, xanadu::vagent::recordKeyDim(h.core), Posward, rec));
   EXPECT_EQ(h.rt().varOf(owner, "my_var"), val);
 
   // asBody
@@ -1358,8 +1360,7 @@ TEST(VagentMetaTest, LearnGateValidatesOpGraphAndPurity) {
       arena.link(programRoot, core.dims().stdlib, Posward, demo));
   binds->ownModule = demo;
   const auto goal  = arena.makeCell("Feed");
-  zigzag::expectWritten(
-      arena.link(demo, declarationDim(core), Posward, goal));
+  zigzag::expectWritten(arena.link(demo, declarationDim(core), Posward, goal));
   MetaRuntime rt(core, vm, *binds);
 
   const auto &dims        = core.dims();

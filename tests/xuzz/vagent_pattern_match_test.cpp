@@ -41,7 +41,9 @@ struct PatternHarness {
     EXPECT_TRUE(result.success) << result.errorMessage;
     const auto pc = vm.getCursorOpcode(cursor);
     EXPECT_TRUE(pc.has_value());
-    if (pc) EXPECT_EQ(vm.getOpcodeKind(*pc), zigzag::vortex::OpcodeKind::Halt);
+    if (pc) {
+      EXPECT_EQ(vm.getOpcodeKind(*pc), zigzag::vortex::OpcodeKind::Halt);
+    }
   }
 
   bool produced(const CompiledStatement &statement) {
@@ -59,12 +61,9 @@ TEST(VAgentPatternMatchTest, IntLiteralsSelectDeterministically) {
     const char *source;
     CellValue expected;
   } cases[] = {
-      {"match 1 with { 1 => { 1 }; 0 => { 0 } }",
-       CellValue(std::int64_t{1})},
-      {"match 0 with { 1 => { 1 }; 0 => { 0 } }",
-       CellValue(std::int64_t{0})},
-      {"match 1 with { 1 => { 1 }; _ => { 9 } }",
-       CellValue(std::int64_t{1})},
+      {"match 1 with { 1 => { 1 }; 0 => { 0 } }", CellValue(std::int64_t{1})},
+      {"match 0 with { 1 => { 1 }; 0 => { 0 } }", CellValue(std::int64_t{0})},
+      {"match 1 with { 1 => { 1 }; _ => { 9 } }", CellValue(std::int64_t{1})},
   };
   for (const auto &testCase : cases) {
     SCOPED_TRACE(testCase.source);
@@ -236,7 +235,7 @@ TEST(VAgentPatternMatchTest, PositionalCtorPatternsBindByDeclOrder) {
        {Parameter{"x", Type{"Int", {}}, false, {}},
         Parameter{"y", Type{"Int", {}}, false, {}}}}};
   FragmentContext fragments;
-  fragments.ctorParams = &decls;
+  fragments.ctorParams  = &decls;
   const auto compileRun = [&](std::string_view source) {
     auto expression = Parser(source).parseExpression();
     EXPECT_TRUE(expression.has_value());
@@ -289,7 +288,7 @@ TEST(VAgentPatternMatchTest, PositionalCtorPatternsRefuseWithoutMetadata) {
        {Parameter{"x", Type{"Int", {}}, false, {}},
         Parameter{"y", Type{"Int", {}}, false, {}}}}};
   FragmentContext fragments;
-  fragments.ctorParams = &decls;
+  fragments.ctorParams  = &decls;
   const auto tryCompile = [&](std::string_view source,
                               const FragmentContext *ctx) {
     auto expression = Parser(source).parseExpression();

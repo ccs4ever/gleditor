@@ -105,7 +105,7 @@ TEST(VagentAstConsolidationTest, ExpressionLiteralsAndOperatorsRoundtrip) {
 
   // Binary operations
   for (const std::string op : {"+", "-", "*", "/", "%", "++", "<", "<=", ">",
-                                ">=", "==", "!=", "|", "?", ":=", "<-", "&"}) {
+                               ">=", "==", "!=", "|", "?", ":=", "<-", "&"}) {
     Expr bExpr;
     bExpr.kind = ExprKind::Binary;
     bExpr.text = op;

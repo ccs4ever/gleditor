@@ -19,10 +19,10 @@ struct VagentGuestContext {
 };
 
 using VagentManifestFn   = int (*)(const VagentGuestContext *ctx,
-                                   char *out_manifest, size_t max_len);
+                                 char *out_manifest, size_t max_len);
 using VagentTurnFn       = int (*)(const VagentGuestContext *ctx,
-                                   const uint8_t *in_turn, size_t in_len,
-                                   uint8_t *out_turn, size_t *out_len);
+                             const uint8_t *in_turn, size_t in_len,
+                             uint8_t *out_turn, size_t *out_len);
 using VagentApiVersionFn = uint32_t (*)();
 using VagentBuildFn      = int (*)(const void *api, void *builder);
 using VagentSkillsFn     = const void *(*)();

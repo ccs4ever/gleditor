@@ -242,8 +242,9 @@ TEST(TranslateRegistry, RegistryIsConsistent) {
     EXPECT_TRUE(ids.insert(entry.id).second) << entry.id;
     EXPECT_TRUE(known.contains(entry.dimension)) << entry.id;
     EXPECT_NE(entry.populate, nullptr) << entry.id;
-    if (entry.resume == Fate::Dropped || entry.upgrade == Fate::Dropped)
+    if (entry.resume == Fate::Dropped || entry.upgrade == Fate::Dropped) {
       EXPECT_FALSE(entry.dropReason.empty()) << entry.id;
+    }
   }
   // Every dimension an agent registers is owned or deliberately not.
   std::set<std::string_view> covered;
@@ -1016,7 +1017,7 @@ TEST_F(Translate, AFullBudgetResumesWithinThePeakAndNotInPlace) {
     a.bind(principal);
     // Each source's readings are stamped from when it starts, so they stay
     // within max_age however long the sources before it took to ingest.
-    base = wallSeconds() - 0.01 * static_cast<double>(seq);
+    base         = wallSeconds() - 0.01 * static_cast<double>(seq);
     bool refused = false;
     for (const auto *key : {"k1", "k2", "k3", "k4"})
       for (int i = 0; i < 5 && !refused; ++i) {

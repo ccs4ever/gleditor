@@ -110,7 +110,9 @@ struct LensHarness {
     const auto dimension = core.findOrMintDimension(heldLensDimensionName);
     const auto record    = arena.makeCell();
     EXPECT_TRUE(arena.link(get, dimension, DimVector::POS, record));
-    if (put) EXPECT_TRUE(arena.link(record, dimension, DimVector::POS, *put));
+    if (put) {
+      EXPECT_TRUE(arena.link(record, dimension, DimVector::POS, *put));
+    }
     return get;
   }
 

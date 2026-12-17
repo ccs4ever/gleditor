@@ -49,8 +49,8 @@ using zigzag::vortex::mesh::ActorGrant;
 using zigzag::vortex::mesh::ActorMessage;
 
 /// @p term's argument values in order, read through vql's term layout.
-[[nodiscard]] std::vector<CellRef> termArgValues(zigzag::vortex::VortexCore &core,
-                                                 CellRef term) {
+[[nodiscard]] std::vector<CellRef>
+termArgValues(zigzag::vortex::VortexCore &core, CellRef term) {
   std::vector<CellRef> out;
   for (const auto &arg : xanadu::vagent::termArgs(core, term))
     out.push_back(arg.value);
@@ -59,8 +59,8 @@ using zigzag::vortex::mesh::ActorMessage;
 
 /// The cell a value cell names: its typed reference, or, for a slot a host
 /// wrote as a number, that number.
-[[nodiscard]] std::optional<CellRef> namedCell(const zigzag::ArenaManifold &arena,
-                                               CellRef value) {
+[[nodiscard]] std::optional<CellRef>
+namedCell(const zigzag::ArenaManifold &arena, CellRef value) {
   if (const auto ref = arena.handleTarget(value)) return *ref;
   if (const auto pos = arena.asInt64(value)) return static_cast<CellRef>(*pos);
   return std::nullopt;
@@ -310,12 +310,12 @@ TEST(VagentExecutorTest, MapMethodCallInSpineBodyIsNotACapabilityCall) {
   ASSERT_TRUE(image);
   auto &arena = h.ctx.arena;
 
-  const auto step   = h.ctx.core.dims().step;
+  const auto step = h.ctx.core.dims().step;
   // Declared symbols ride the declaration table's +d.decl rank; the
   // handler's clause hangs on the event symbol's +d.clause.
   const auto clause = [&]() -> CellRef {
-    for (const CellRef sym : zigzag::rankAfter(
-             arena, image->declarations, declarationDim(h.ctx.core)))
+    for (const CellRef sym : zigzag::rankAfter(arena, image->declarations,
+                                               declarationDim(h.ctx.core)))
       if (arena.textOf(sym) == "Tick")
         for (const CellRef c :
              zigzag::rankAfter(arena, sym, h.ctx.core.dims().clause))
@@ -332,8 +332,7 @@ TEST(VagentExecutorTest, MapMethodCallInSpineBodyIsNotACapabilityCall) {
   for (const CellRef member : spine)
     if (const auto verb = marks.verbOf(arena, member)) verbs.push_back(*verb);
   EXPECT_THAT(verbs, ::testing::Not(::testing::Contains(HostVerb::CapCall)));
-  EXPECT_THAT(verbs,
-              ::testing::Not(::testing::Contains(HostVerb::EffectCall)));
+  EXPECT_THAT(verbs, ::testing::Not(::testing::Contains(HostVerb::EffectCall)));
   EXPECT_THAT(verbs, ::testing::Contains(HostVerb::Believe));
 }
 
@@ -612,8 +611,7 @@ TEST(VagentExecutorTest, SpineLetFlowsIntoEmitField) {
         arena.linked(*rec, h.ctx.core.dims().values, DimVector::POS);
     if (!ps || !namedCell(arena, *ps)) return {"<no-payload-ref>"};
     const auto payload = *namedCell(arena, *ps);
-    const auto fields =
-        h.ctx.core.vlog().argumentsOf(payload);
+    const auto fields  = h.ctx.core.vlog().argumentsOf(payload);
     if (fields.empty()) return {"<no-fields>"};
     const auto fn = h.ctx.core.vlog().fieldNameOf(fields[0]);
     if (fn && *fn != "v") return {"<wrong-field>"};
@@ -660,8 +658,7 @@ TEST(VagentExecutorTest, SpineLetFlowsIntoComputedEmitField) {
   const auto ps = arena.linked(*rec, h.ctx.core.dims().values, DimVector::POS);
   ASSERT_TRUE(ps && namedCell(arena, *ps));
   const auto payload = *namedCell(arena, *ps);
-  const auto fields =
-      h.ctx.core.vlog().argumentsOf(payload);
+  const auto fields  = h.ctx.core.vlog().argumentsOf(payload);
   ASSERT_FALSE(fields.empty());
   EXPECT_EQ(arena.asInt64(fields[0]).value_or(-1), 6);
 }
@@ -691,8 +688,7 @@ TEST(VagentExecutorTest, ComputedEmitFieldsHoistIndependently) {
   const auto ps = arena.linked(*rec, h.ctx.core.dims().values, DimVector::POS);
   ASSERT_TRUE(ps && namedCell(arena, *ps));
   const auto payload = *namedCell(arena, *ps);
-  const auto fields =
-      h.ctx.core.vlog().argumentsOf(payload);
+  const auto fields  = h.ctx.core.vlog().argumentsOf(payload);
   ASSERT_EQ(fields.size(), 3u);
   EXPECT_EQ(arena.asInt64(fields[0]).value_or(-1), 6);
   EXPECT_EQ(arena.asInt64(fields[1]).value_or(-1), 10);
@@ -726,8 +722,7 @@ TEST(VagentExecutorTest, GuardedComputedEmitFieldHoists) {
   const auto ps = arena.linked(*rec, h.ctx.core.dims().values, DimVector::POS);
   ASSERT_TRUE(ps && namedCell(arena, *ps));
   const auto payload = *namedCell(arena, *ps);
-  const auto fields =
-      h.ctx.core.vlog().argumentsOf(payload);
+  const auto fields  = h.ctx.core.vlog().argumentsOf(payload);
   ASSERT_FALSE(fields.empty());
   EXPECT_EQ(arena.asInt64(fields[0]).value_or(-1), 6);
 }
@@ -1768,7 +1763,9 @@ TEST(VagentExecutorTest, StdMetaEmitNodeEmitsLitIntFragment) {
     if (!rec) return false;
     const auto val =
         arena.linked(*rec, h.ctx.core.dims().values, DimVector::POS);
-    return val ? arena.asBool(*val).value_or(arena.asInt64(*val).value_or(0) != 0) : false;
+    return val ? arena.asBool(*val).value_or(arena.asInt64(*val).value_or(0) !=
+                                             0)
+               : false;
   };
 
   EXPECT_TRUE(readBoolVar("valid_ok"));
@@ -1977,7 +1974,9 @@ TEST(VagentExecutorTest, StdMetaEmitNodeDispatchesLitKinds) {
     if (!rec) return false;
     const auto val =
         arena.linked(*rec, h.ctx.core.dims().values, DimVector::POS);
-    return val ? arena.asBool(*val).value_or(arena.asInt64(*val).value_or(0) != 0) : false;
+    return val ? arena.asBool(*val).value_or(arena.asInt64(*val).value_or(0) !=
+                                             0)
+               : false;
   };
   EXPECT_TRUE(readBoolVar("valid_ok"));
 
@@ -2221,7 +2220,9 @@ TEST(VagentExecutorTest, StdMetaEmitNodeEmitsBinaryFragment) {
     if (!rec) return false;
     const auto val =
         arena.linked(*rec, h.ctx.core.dims().values, DimVector::POS);
-    return val ? arena.asBool(*val).value_or(arena.asInt64(*val).value_or(0) != 0) : false;
+    return val ? arena.asBool(*val).value_or(arena.asInt64(*val).value_or(0) !=
+                                             0)
+               : false;
   };
   const auto readStrVar = [&](std::string_view name) -> std::string {
     const auto rec =
@@ -2256,7 +2257,9 @@ TEST(VagentExecutorTest, StdMetaEmitNodeEmitsBinaryFragment) {
     ASSERT_TRUE(out.result.has_value());
     const auto *i = std::get_if<std::int64_t>(&*out.result);
     EXPECT_NE(i, nullptr) << "expected int64 result";
-    if (i) EXPECT_EQ(*i, want);
+    if (i) {
+      EXPECT_EQ(*i, want);
+    }
   };
   // Same operands, different operator: "+"→Add gives 42, "-"→Sub gives 38.
   expectInt("head_bin", 42);
@@ -2910,8 +2913,8 @@ TEST(VagentExecutorTest, StdMetaEmitExprRecursiveBinary) {
               "  on Warmup {\n"
               "  }\n"
               "  on Probe {\n"
-               "    xstack := agent_cell()\n"
-               "    xnostack := agent_cell()\n"
+              "    xstack := agent_cell()\n"
+              "    xnostack := agent_cell()\n"
               "    emit_expr()\n"
               "  }\n"
               "}\n"
@@ -3441,7 +3444,8 @@ TEST(VagentExecutorTest, StdMetaExprEmitterVariableArityBuiltins) {
     EXPECT_EQ(ro.optrace, ops) << src;
     ASSERT_TRUE(ro.result.has_value()) << src;
     const auto *n = std::get_if<std::int64_t>(&*ro.result);
-    ASSERT_NE(n, nullptr) << src << " expected int result, got variant " << ro.result->index();
+    ASSERT_NE(n, nullptr) << src << " expected int result, got variant "
+                          << ro.result->index();
     EXPECT_EQ(*n, want) << src;
   };
   const auto expectStr = [&](const char *src, const char *ops,
@@ -3451,7 +3455,8 @@ TEST(VagentExecutorTest, StdMetaExprEmitterVariableArityBuiltins) {
     EXPECT_EQ(ro.optrace, ops) << src;
     ASSERT_TRUE(ro.result.has_value()) << src;
     const auto *s = std::get_if<std::string>(&*ro.result);
-    ASSERT_NE(s, nullptr) << src << " expected string result, got variant " << ro.result->index();
+    ASSERT_NE(s, nullptr) << src << " expected string result, got variant "
+                          << ro.result->index();
     EXPECT_EQ(*s, want) << src;
   };
   // A host call that yields a List<Int> — #RANGE_LIST — returns the list
@@ -3463,8 +3468,7 @@ TEST(VagentExecutorTest, StdMetaExprEmitterVariableArityBuiltins) {
     ASSERT_TRUE(ro.error.empty()) << src << ": " << ro.error;
     EXPECT_EQ(ro.optrace, ops) << src;
     ASSERT_TRUE(ro.result.has_value()) << src;
-    const auto *head =
-        std::get_if<zigzag::vortex::CellReference>(&*ro.result);
+    const auto *head = std::get_if<zigzag::vortex::CellReference>(&*ro.result);
     ASSERT_NE(head, nullptr) << src << " expected list ref result";
     const auto step = h.ctx.core.dims().step;
     std::vector<std::int64_t> got;
@@ -3544,10 +3548,8 @@ TEST(VagentExecutorTest, StdMetaExprEmitterVariableArityBuiltins) {
   expectInt("(x > 3 | y) + 1", "Gt;Add;", 4);
   expectInt("(x > 3 & y) + 1", "Gt;Add;", 9);
   expectInt("if not (x > 9) then { x + 1 } else { x * 2 }", "Gt;Add;", 6);
-  expectInt("if x > 3 & y > 9 then { x + 1 } else { x * 2 }", "Gt;Gt;Mul;",
-            10);
-  expectInt("if x > 9 | y > 3 then { x + 1 } else { x * 2 }", "Gt;Gt;Add;",
-            6);
+  expectInt("if x > 3 & y > 9 then { x + 1 } else { x * 2 }", "Gt;Gt;Mul;", 10);
+  expectInt("if x > 9 | y > 3 then { x + 1 } else { x * 2 }", "Gt;Gt;Add;", 6);
 
   // `lit.float` lowers through str_to_double → make_cell(double): the
   // spelling (underscores stripped, finite-checked) becomes a scalar
@@ -3726,7 +3728,8 @@ TEST(VagentExecutorTest, StdMetaExprEmitterBlockExpressions) {
     EXPECT_EQ(ro.optrace, ops) << src << " dbg=" << ro.dbg;
     ASSERT_TRUE(ro.result.has_value()) << src;
     const auto *n = std::get_if<std::int64_t>(&*ro.result);
-    ASSERT_NE(n, nullptr) << src << " expected int result, got variant " << ro.result->index();
+    ASSERT_NE(n, nullptr) << src << " expected int result, got variant "
+                          << ro.result->index();
     EXPECT_EQ(*n, want) << src << " dbg=" << ro.dbg;
   };
 
@@ -4177,7 +4180,8 @@ TEST(VagentExecutorTest, StdMetaExprEmitterParametricIf) {
         << src << " " << out.detail;
     ASSERT_TRUE(out.result.has_value()) << src;
     const auto *n = std::get_if<std::int64_t>(&*out.result);
-    ASSERT_NE(n, nullptr) << src << " expected int result, got variant " << out.result->index();
+    ASSERT_NE(n, nullptr) << src << " expected int result, got variant "
+                          << out.result->index();
     EXPECT_EQ(*n, want) << src;
   };
 
@@ -5411,8 +5415,11 @@ TEST(VagentExecutorTest, StdMetaExprEmitterParametricScan) {
     }
     MetaRuntime meta(h.ctx.core, h.ctx.vm, *binds);
     const auto out = meta.runFragment(head, {});
-    EXPECT_FALSE(
-        arena.linked(h.ctx.core.home(), h.ctx.core.findOrMintDimension("d.scan"), DimVector::POS).has_value())
+    EXPECT_FALSE(arena
+                     .linked(h.ctx.core.home(),
+                             h.ctx.core.findOrMintDimension("d.scan"),
+                             DimVector::POS)
+                     .has_value())
         << src << " leaked cursor on d.scan";
     return out;
   };
@@ -5493,7 +5500,8 @@ TEST(VagentExecutorTest, StdMetaExprEmitterParametricScan) {
   EXPECT_EQ(arena.outstandingMarks(), 0u);
 }
 
-TEST(VagentExecutorTest, StdMetaExprEmitterTypeDirectedIndexAndGoalConnectives) {
+TEST(VagentExecutorTest,
+     StdMetaExprEmitterTypeDirectedIndexAndGoalConnectives) {
   WorkerContext ctx;
   auto &arena      = ctx.arena;
   auto &core       = ctx.core;
@@ -5637,7 +5645,7 @@ TEST(VagentExecutorTest, StdMetaExprEmitterTypeDirectedIndexAndGoalConnectives) 
         std::get_if<zigzag::vortex::CellReference>(&*out.result);
     ASSERT_NE(listRef, nullptr) << "got variant " << out.result->index();
     const auto listHead = listRef->cell;
-    const auto elems = zigzag::rank(arena, listHead, dims.step) |
+    const auto elems    = zigzag::rank(arena, listHead, dims.step) |
                        std::ranges::to<std::vector>();
     ASSERT_EQ(elems.size(), 2u);
     EXPECT_EQ(arena.asInt64(elems[0]), 20);
@@ -5701,20 +5709,20 @@ TEST(VagentExecutorTest, StdMetaExprEmitterTypeDirectedIndexAndGoalConnectives) 
 
     EXPECT_EQ(descResultType(*emAlt.head), "Int");
 
-    auto altLeft = meta.runFragment(*emAlt.head,
-                                    {std::int64_t{12}, std::int64_t{0}});
+    auto altLeft =
+        meta.runFragment(*emAlt.head, {std::int64_t{12}, std::int64_t{0}});
     EXPECT_TRUE(altLeft.produced);
     ASSERT_TRUE(altLeft.result.has_value());
     EXPECT_EQ(std::get<std::int64_t>(*altLeft.result), 9);
 
-    auto altRight = meta.runFragment(*emAlt.head,
-                                     {std::int64_t{1}, std::int64_t{7}});
+    auto altRight =
+        meta.runFragment(*emAlt.head, {std::int64_t{1}, std::int64_t{7}});
     EXPECT_TRUE(altRight.produced);
     ASSERT_TRUE(altRight.result.has_value());
     EXPECT_EQ(std::get<std::int64_t>(*altRight.result), 3);
 
-    auto altNeither = meta.runFragment(*emAlt.head,
-                                       {std::int64_t{1}, std::int64_t{2}});
+    auto altNeither =
+        meta.runFragment(*emAlt.head, {std::int64_t{1}, std::int64_t{2}});
     EXPECT_FALSE(altNeither.produced);
   }
 
@@ -5790,8 +5798,8 @@ TEST(VagentExecutorTest, StdMetaExprEmitterStage5AggregatesControlAndMeta) {
     std::ignore = meta.drainPendingRegisters();
 
     // h is Cell-typed: the argument is a reference to the sub head.
-    auto out = meta.runFragment(*em.head,
-                                {zigzag::vortex::CellReference{subHead}});
+    auto out =
+        meta.runFragment(*em.head, {zigzag::vortex::CellReference{subHead}});
     EXPECT_TRUE(out.produced) << out.detail;
     ASSERT_TRUE(out.result.has_value());
     EXPECT_EQ(intOf(*out.result), 34);
@@ -5857,15 +5865,10 @@ TEST(VagentExecutorTest, StdMetaExprEmitterStage5AggregatesControlAndMeta) {
     ASSERT_TRUE(em.ok) << em.error;
     std::ignore = meta.drainPendingRegisters();
 
-    EXPECT_EQ(intOf(
-                  *meta.runFragment(*em.head, {std::int64_t{1}}).result),
+    EXPECT_EQ(intOf(*meta.runFragment(*em.head, {std::int64_t{1}}).result),
               100);
-    EXPECT_EQ(intOf(
-                  *meta.runFragment(*em.head, {std::int64_t{7}}).result),
-              14);
-    EXPECT_EQ(intOf(
-                  *meta.runFragment(*em.head, {std::int64_t{3}}).result),
-              0);
+    EXPECT_EQ(intOf(*meta.runFragment(*em.head, {std::int64_t{7}}).result), 14);
+    EXPECT_EQ(intOf(*meta.runFragment(*em.head, {std::int64_t{3}}).result), 0);
   }
   {
     auto r1 = parseSourceToR1(
@@ -5902,7 +5905,8 @@ TEST(VagentExecutorTest, StdMetaExprEmitterStage5AggregatesControlAndMeta) {
     auto out = meta.runFragment(*em.head, {});
     EXPECT_TRUE(out.produced);
     ASSERT_TRUE(out.result.has_value());
-    const auto *gotRef = std::get_if<zigzag::vortex::CellReference>(&*out.result);
+    const auto *gotRef =
+        std::get_if<zigzag::vortex::CellReference>(&*out.result);
     ASSERT_NE(gotRef, nullptr) << "got variant " << out.result->index();
     const CellRef got = gotRef->cell;
     EXPECT_NE(got, noCell);
@@ -6364,7 +6368,9 @@ TEST(VagentExecutorTest, MemberDefMatchInBranchSkipsScrutineeSideEffect) {
   EXPECT_EQ(h.varInt(image->agentCell, "calls"), 0);
   const auto outbox =
       VagentExecutor::drainOutbox(h.ctx.arena, h.ctx.core, image->agentCell);
-  for (const auto &entry : outbox) EXPECT_NE(entry.payload, "SawTwo");
+  for (const auto &entry : outbox) {
+    EXPECT_NE(entry.payload, "SawTwo");
+  }
 }
 
 TEST(VagentExecutorTest, MemberDefMatchInBranchFreezesScrutineeWhenActive) {
@@ -6913,24 +6919,23 @@ TEST(VagentExecutorTest, NegationIsGoalFailure) {
   // "Is not" is negation-as-failure: `x != 1` fails on equal, and
   // `not g` succeeds exactly when g fails. A def whose body fails makes
   // the condition that calls it fail.
-  const auto image =
-      h.lower("module demo\nevent Tick\n"
-              "agent A {\n"
-              "  var hit_a: Int := 0\n"
-              "  var hit_b: Int := 0\n"
-              "  var hit_c: Int := 0\n"
-              "  var hit_d: Int := 0\n"
-              "  def is_free(flag: Int): Int { flag != 1 }\n"
-              "  def negate(flag: Int): () {\n"
-              "    not (flag == 1)\n"
-              "  }\n"
-              "  on Tick {\n"
-              "    if is_free(0) then hit_a := 1\n"
-              "    if is_free(1) then hit_b := 1\n"
-              "    if negate(0) then hit_c := 7\n"
-              "    if not is_free(1) then hit_d := 9\n"
-              "  }\n"
-              "}");
+  const auto image = h.lower("module demo\nevent Tick\n"
+                             "agent A {\n"
+                             "  var hit_a: Int := 0\n"
+                             "  var hit_b: Int := 0\n"
+                             "  var hit_c: Int := 0\n"
+                             "  var hit_d: Int := 0\n"
+                             "  def is_free(flag: Int): Int { flag != 1 }\n"
+                             "  def negate(flag: Int): () {\n"
+                             "    not (flag == 1)\n"
+                             "  }\n"
+                             "  on Tick {\n"
+                             "    if is_free(0) then hit_a := 1\n"
+                             "    if is_free(1) then hit_b := 1\n"
+                             "    if negate(0) then hit_c := 7\n"
+                             "    if not is_free(1) then hit_d := 9\n"
+                             "  }\n"
+                             "}");
   ASSERT_TRUE(image);
   auto &arena = h.ctx.arena;
   ASSERT_TRUE(exec(h.execution("Tick"), h.ctx));
@@ -7364,7 +7369,7 @@ TEST(VagentExecutorTest, TellComputedTermArgHoists) {
   const auto ps = arena.linked(*rec, h.ctx.core.dims().values, DimVector::POS);
   ASSERT_TRUE(ps && namedCell(arena, *ps));
   const auto payload = *namedCell(arena, *ps);
-  const auto args = h.ctx.core.vlog().argumentsOf(payload);
+  const auto args    = h.ctx.core.vlog().argumentsOf(payload);
   ASSERT_EQ(args.size(), 2u);
   EXPECT_EQ(arena.textOf(args[0]), "left");
   EXPECT_EQ(arena.asInt64(args[1]).value_or(-1), 6);
@@ -7520,7 +7525,8 @@ TEST(VagentExecutorTest, ComputedFactUnifiesAndEqualsLiteralPattern) {
   const auto pattern = [&](std::string_view v) {
     xanadu::vagent::TermBuilder builder{h.ctx.core, "level"};
     builder.arg(xanadu::vagent::valueCell(
-        arena, CellValue{static_cast<std::int64_t>(std::stoll(std::string{v}))}));
+        arena,
+        CellValue{static_cast<std::int64_t>(std::stoll(std::string{v}))}));
     return builder.build();
   };
   MetaRuntime::CaptureEnv env;
@@ -8715,7 +8721,9 @@ TEST(VagentExecutorTest, AchieveComputedTermArgHoistsAcrossPlanSegments) {
   // take their own turn before the parent parks and the child adopts.
   // The computed arg must still bind 6 into the child's where-guard.
   ASSERT_TRUE(exec(h.execution("Tick"), h.ctx));
-  for (int turn = 0; turn < 7; ++turn) ASSERT_TRUE(exec(h.execution(), h.ctx));
+  for (int turn = 0; turn < 7; ++turn) {
+    ASSERT_TRUE(exec(h.execution(), h.ctx));
+  }
 
   const auto outbox =
       VagentExecutor::drainOutbox(arena, h.ctx.core, image->agentCell);
@@ -10039,7 +10047,9 @@ TEST(VagentExecutorTest, MountedBehaviorFieldsCountTicksAcrossEvents) {
   ASSERT_TRUE(image);
   auto &arena = h.ctx.arena;
   auto &core  = h.ctx.core;
-  for (int i = 0; i < 3; ++i) ASSERT_TRUE(exec(h.execution("Tick"), h.ctx));
+  for (int i = 0; i < 3; ++i) {
+    ASSERT_TRUE(exec(h.execution("Tick"), h.ctx));
+  }
   const auto inst = arena.linked(
       image->agentCell, core.findOrMintDimension("d.behavior"), DimVector::POS);
   ASSERT_TRUE(inst);
@@ -11183,7 +11193,9 @@ TEST(VagentExecutorTest, StdMetaCellStructureVerbsLowerFromVagentSource) {
     const auto val =
         arena.linked(*rec, h.ctx.core.dims().values, DimVector::POS);
     ASSERT_TRUE(val);
-    EXPECT_EQ(arena.asBool(*val).value_or(arena.asInt64(*val).value_or(0) != 0), v.second) << v.first;
+    EXPECT_EQ(arena.asBool(*val).value_or(arena.asInt64(*val).value_or(0) != 0),
+              v.second)
+        << v.first;
   }
   EXPECT_EQ(arena.outstandingMarks(), 0u);
 }
@@ -11256,7 +11268,9 @@ TEST(VagentExecutorTest, StdMetaOpAuthoringVerbsLowerFromVagentSource) {
     if (!rec) return false;
     const auto val =
         arena.linked(*rec, h.ctx.core.dims().values, DimVector::POS);
-    return val ? arena.asBool(*val).value_or(arena.asInt64(*val).value_or(0) != 0) : false;
+    return val ? arena.asBool(*val).value_or(arena.asInt64(*val).value_or(0) !=
+                                             0)
+               : false;
   };
 
   const CellRef addOp  = readCellVar("add_op");
@@ -11407,7 +11421,9 @@ TEST(VagentExecutorTest, StdMetaEmitConstFragmentFromVagent) {
     if (!rec) return false;
     const auto val =
         arena.linked(*rec, h.ctx.core.dims().values, DimVector::POS);
-    return val ? arena.asBool(*val).value_or(arena.asInt64(*val).value_or(0) != 0) : false;
+    return val ? arena.asBool(*val).value_or(arena.asInt64(*val).value_or(0) !=
+                                             0)
+               : false;
   };
 
   EXPECT_TRUE(readBoolVar("spec_ok"));
@@ -11558,7 +11574,9 @@ TEST(VagentExecutorTest, StdMetaEmitBinaryFragmentFromVagent) {
     if (!rec) return false;
     const auto val =
         arena.linked(*rec, h.ctx.core.dims().values, DimVector::POS);
-    return val ? arena.asBool(*val).value_or(arena.asInt64(*val).value_or(0) != 0) : false;
+    return val ? arena.asBool(*val).value_or(arena.asInt64(*val).value_or(0) !=
+                                             0)
+               : false;
   };
 
   EXPECT_TRUE(readBoolVar("spec_ok"));
@@ -11729,7 +11747,9 @@ TEST(VagentExecutorTest, StdMetaEmitParamFragmentFromVagent) {
     if (!rec) return false;
     const auto val =
         arena.linked(*rec, h.ctx.core.dims().values, DimVector::POS);
-    return val ? arena.asBool(*val).value_or(arena.asInt64(*val).value_or(0) != 0) : false;
+    return val ? arena.asBool(*val).value_or(arena.asInt64(*val).value_or(0) !=
+                                             0)
+               : false;
   };
 
   EXPECT_TRUE(readBoolVar("spec_ok"));
@@ -11865,7 +11885,9 @@ TEST(VagentExecutorTest, StdMetaEmitConstViaVagentDef) {
     if (!rec) return false;
     const auto val =
         arena.linked(*rec, h.ctx.core.dims().values, DimVector::POS);
-    return val ? arena.asBool(*val).value_or(arena.asInt64(*val).value_or(0) != 0) : false;
+    return val ? arena.asBool(*val).value_or(arena.asInt64(*val).value_or(0) !=
+                                             0)
+               : false;
   };
 
   EXPECT_TRUE(readBoolVar("valid_ok"));
@@ -11940,57 +11962,58 @@ TEST(VagentExecutorTest, StdMetaReadsAndMissingLinkAlternatives) {
   // failing the handler.
   ExecutorHarness h;
   VagentExecutor exec;
-  const auto image = h.lower("module demo\n"
-                             "import std:meta\n"
-                             "import std:zigzag as zz\n"
-                             "event Probe\n"
-                             "agent A {\n"
-                             "  var node: Cell := agent_cell()\n"
-                             "  var plus: Cell := agent_cell()\n"
-                             "  var ty: Cell := agent_cell()\n"
-                             "  var lit: Cell := agent_cell()\n"
-                             "  var four: Cell := agent_cell()\n"
-                             "  var note_cell: Cell := agent_cell()\n"
-                             "  var empty: Cell := agent_cell()\n"
-                             "  var gvc: Cell := agent_cell()\n"
-                             "  var child: Cell := agent_cell()\n"
-                             "  var vcell: Cell := agent_cell()\n"
-                             "  var misschild: Cell := agent_cell()\n"
-                             "  var kind: Str := \"\"\n"
-                             "  var name_text: Str := \"\"\n"
-                             "  var annot: Str := \"\"\n"
-                             "  var child_kind: Str := \"\"\n"
-                             "  var child_text: Str := \"\"\n"
-                             "  var note: Str := \"\"\n"
-                             "  var miss_name: Str := \"\"\n"
-                             "  var miss_child_text: Str := \"\"\n"
-                             "  on Probe {\n"
-                             "    node := zz.make_cell(\"bin.add\")\n"
-                             "    plus := zz.make_cell(\"+\")\n"
-                             "    set_link(node, \"d.name\", plus)\n"
-                             "    ty := zz.make_cell(\"Int\")\n"
-                             "    set_values(node, ty)\n"
-                             "    lit := zz.make_cell(\"lit.int\")\n"
-                             "    four := zz.make_cell(\"4\")\n"
-                             "    set_link(lit, \"d.name\", four)\n"
-                             "    set_link(node, \"d.grab\", lit)\n"
-                             "    note_cell := zz.make_cell(\"line-note\")\n"
-                             "    set_var(node, \"note\", note_cell)\n"
-                             "    empty := zz.make_cell(\"empty\")\n"
-                             "    kind := zz.text_of(node)\n"
-                             "    name_text := label_of(node)\n"
-                             "    gvc := values_of(node)\n"
-                             "    annot := zz.text_of(gvc)\n"
-                             "    child := grab_of(node)\n"
-                             "    child_kind := zz.text_of(child)\n"
-                             "    child_text := label_of(child)\n"
-                             "    vcell := var_of(node, \"note\")\n"
-                             "    note := zz.text_of(vcell)\n"
-                             "    miss_name := zz.text_of(zz.follow(empty, \"d.name\")) | \"MISS\"\n"
-                             "    misschild := zz.follow(empty, \"d.grab\") | empty\n"
-                             "    miss_child_text := zz.text_of(misschild)\n"
-                             "  }\n"
-                             "}");
+  const auto image = h.lower(
+      "module demo\n"
+      "import std:meta\n"
+      "import std:zigzag as zz\n"
+      "event Probe\n"
+      "agent A {\n"
+      "  var node: Cell := agent_cell()\n"
+      "  var plus: Cell := agent_cell()\n"
+      "  var ty: Cell := agent_cell()\n"
+      "  var lit: Cell := agent_cell()\n"
+      "  var four: Cell := agent_cell()\n"
+      "  var note_cell: Cell := agent_cell()\n"
+      "  var empty: Cell := agent_cell()\n"
+      "  var gvc: Cell := agent_cell()\n"
+      "  var child: Cell := agent_cell()\n"
+      "  var vcell: Cell := agent_cell()\n"
+      "  var misschild: Cell := agent_cell()\n"
+      "  var kind: Str := \"\"\n"
+      "  var name_text: Str := \"\"\n"
+      "  var annot: Str := \"\"\n"
+      "  var child_kind: Str := \"\"\n"
+      "  var child_text: Str := \"\"\n"
+      "  var note: Str := \"\"\n"
+      "  var miss_name: Str := \"\"\n"
+      "  var miss_child_text: Str := \"\"\n"
+      "  on Probe {\n"
+      "    node := zz.make_cell(\"bin.add\")\n"
+      "    plus := zz.make_cell(\"+\")\n"
+      "    set_link(node, \"d.name\", plus)\n"
+      "    ty := zz.make_cell(\"Int\")\n"
+      "    set_values(node, ty)\n"
+      "    lit := zz.make_cell(\"lit.int\")\n"
+      "    four := zz.make_cell(\"4\")\n"
+      "    set_link(lit, \"d.name\", four)\n"
+      "    set_link(node, \"d.grab\", lit)\n"
+      "    note_cell := zz.make_cell(\"line-note\")\n"
+      "    set_var(node, \"note\", note_cell)\n"
+      "    empty := zz.make_cell(\"empty\")\n"
+      "    kind := zz.text_of(node)\n"
+      "    name_text := label_of(node)\n"
+      "    gvc := values_of(node)\n"
+      "    annot := zz.text_of(gvc)\n"
+      "    child := grab_of(node)\n"
+      "    child_kind := zz.text_of(child)\n"
+      "    child_text := label_of(child)\n"
+      "    vcell := var_of(node, \"note\")\n"
+      "    note := zz.text_of(vcell)\n"
+      "    miss_name := zz.text_of(zz.follow(empty, \"d.name\")) | \"MISS\"\n"
+      "    misschild := zz.follow(empty, \"d.grab\") | empty\n"
+      "    miss_child_text := zz.text_of(misschild)\n"
+      "  }\n"
+      "}");
   ASSERT_TRUE(image);
   ASSERT_TRUE(exec(h.execution("Probe"), h.ctx));
   auto &arena = h.ctx.arena;
@@ -12341,55 +12364,56 @@ TEST(VagentExecutorTest, StageRequestChainsProductsAcrossModules) {
 TEST(VagentExecutorTest, ZigzagCellChainStackWalksTree) {
   ExecutorHarness h;
   VagentExecutor exec;
-  const auto image = h.lower("module demo\n"
-                             "import std:meta\n"
-                             "import std:zigzag as zz\n"
-                             "event Probe\n"
-                             "agent A {\n"
-                             "  var out: Str := \"\"\n"
-                             "  var bottom: Cell := agent_cell()\n"
-                             "  var top: Cell := agent_cell()\n"
-                             "  var node: Cell := agent_cell()\n"
-                             "  var ac: Cell := agent_cell()\n"
-                             "  var ck: Cell := agent_cell()\n"
-                             "  var child: Cell := agent_cell()\n"
-                             "  var sn: Cell := agent_cell()\n"
-                             "  var root: Cell := agent_cell()\n"
-                             "  var a: Cell := agent_cell()\n"
-                             "  var a1: Cell := agent_cell()\n"
-                             "  var b: Cell := agent_cell()\n"
-                             "  on Probe {\n"
-                             "    root := zz.make_cell(\"root\")\n"
-                             "    a := zz.make_cell(\"A\")\n"
-                             "    a1 := zz.make_cell(\"a1\")\n"
-                             "    b := zz.make_cell(\"B\")\n"
-                             "    zz.set_link(root, \"d.grab\", a)\n"
-                             "    zz.set_link(a, \"d.step\", b)\n"
-                             "    zz.set_link(a, \"d.grab\", a1)\n"
-                             "    bottom := zz.make_cell(\"BOT\")\n"
-                             "    top := bottom\n"
-                             "    sn := zz.make_cell(\"stk\")\n"
-                             "    zz.set_link(sn, \"d.step\", top)\n"
-                             "    zz.set_link(sn, \"d.values\", root)\n"
-                             "    top := sn\n"
-                             "    while top != bottom do {\n"
-                             "      ac := zz.follow(top, \"d.values\")\n"
-                             "      node := ac\n"
-                             "      ac := zz.follow(top, \"d.step\")\n"
-                             "      top := ac\n"
-                             "      out := out ++ zz.text_of(node) ++ \",\"\n"
-                             "      ck := zz.follow(node, \"d.grab\") | bottom\n"
-                             "      while ck != bottom do {\n"
-                             "        child := ck\n"
-                             "        sn := zz.make_cell(\"stk\")\n"
-                             "        zz.set_link(sn, \"d.step\", top)\n"
-                             "        zz.set_link(sn, \"d.values\", child)\n"
-                             "        top := sn\n"
-                             "        ck := zz.follow(child, \"d.step\") | bottom\n"
-                             "      }\n"
-                             "    }\n"
-                             "  }\n"
-                             "}");
+  const auto image =
+      h.lower("module demo\n"
+              "import std:meta\n"
+              "import std:zigzag as zz\n"
+              "event Probe\n"
+              "agent A {\n"
+              "  var out: Str := \"\"\n"
+              "  var bottom: Cell := agent_cell()\n"
+              "  var top: Cell := agent_cell()\n"
+              "  var node: Cell := agent_cell()\n"
+              "  var ac: Cell := agent_cell()\n"
+              "  var ck: Cell := agent_cell()\n"
+              "  var child: Cell := agent_cell()\n"
+              "  var sn: Cell := agent_cell()\n"
+              "  var root: Cell := agent_cell()\n"
+              "  var a: Cell := agent_cell()\n"
+              "  var a1: Cell := agent_cell()\n"
+              "  var b: Cell := agent_cell()\n"
+              "  on Probe {\n"
+              "    root := zz.make_cell(\"root\")\n"
+              "    a := zz.make_cell(\"A\")\n"
+              "    a1 := zz.make_cell(\"a1\")\n"
+              "    b := zz.make_cell(\"B\")\n"
+              "    zz.set_link(root, \"d.grab\", a)\n"
+              "    zz.set_link(a, \"d.step\", b)\n"
+              "    zz.set_link(a, \"d.grab\", a1)\n"
+              "    bottom := zz.make_cell(\"BOT\")\n"
+              "    top := bottom\n"
+              "    sn := zz.make_cell(\"stk\")\n"
+              "    zz.set_link(sn, \"d.step\", top)\n"
+              "    zz.set_link(sn, \"d.values\", root)\n"
+              "    top := sn\n"
+              "    while top != bottom do {\n"
+              "      ac := zz.follow(top, \"d.values\")\n"
+              "      node := ac\n"
+              "      ac := zz.follow(top, \"d.step\")\n"
+              "      top := ac\n"
+              "      out := out ++ zz.text_of(node) ++ \",\"\n"
+              "      ck := zz.follow(node, \"d.grab\") | bottom\n"
+              "      while ck != bottom do {\n"
+              "        child := ck\n"
+              "        sn := zz.make_cell(\"stk\")\n"
+              "        zz.set_link(sn, \"d.step\", top)\n"
+              "        zz.set_link(sn, \"d.values\", child)\n"
+              "        top := sn\n"
+              "        ck := zz.follow(child, \"d.step\") | bottom\n"
+              "      }\n"
+              "    }\n"
+              "  }\n"
+              "}");
   ASSERT_TRUE(image);
   ASSERT_TRUE(exec(h.execution("Probe"), h.ctx));
   auto &arena = h.ctx.arena;
@@ -12714,8 +12738,10 @@ TEST(VagentExecutorTest, R1ReaderDumpsProgramFieldFaithful) {
     if (const auto t = arena.linked(cell, dims.values, DimVector::POS))
       s += "|" + arena.textOf(*t);
     s += "[";
-    for (auto rec = arena.linked(cell, recordKeyDim(h.ctx.core), DimVector::POS); rec;
-         rec      = arena.linked(*rec, recordKeyDim(h.ctx.core), DimVector::POS)) {
+    for (auto rec =
+             arena.linked(cell, recordKeyDim(h.ctx.core), DimVector::POS);
+         rec;
+         rec = arena.linked(*rec, recordKeyDim(h.ctx.core), DimVector::POS)) {
       s += arena.textOf(*rec) + "=";
       const auto val = arena.linked(*rec, dims.values, DimVector::POS);
       if (!val) {
@@ -12738,8 +12764,10 @@ TEST(VagentExecutorTest, R1ReaderDumpsProgramFieldFaithful) {
     // onto the same stack during the vars scan — they sit below the spine
     // children, so they pop after, in reverse vars-rank order.
     std::vector<CellRef> varsubs;
-    for (auto rec = arena.linked(cell, recordKeyDim(h.ctx.core), DimVector::POS); rec;
-         rec      = arena.linked(*rec, recordKeyDim(h.ctx.core), DimVector::POS)) {
+    for (auto rec =
+             arena.linked(cell, recordKeyDim(h.ctx.core), DimVector::POS);
+         rec;
+         rec = arena.linked(*rec, recordKeyDim(h.ctx.core), DimVector::POS)) {
       const auto val = arena.linked(*rec, dims.values, DimVector::POS);
       if (val && arena.linked(*val, dims.name, DimVector::POS))
         varsubs.push_back(*val);
@@ -12789,83 +12817,84 @@ TEST(VagentExecutorTest, DeclCatalogPass) {
   // Spine-only DFS (decls never hide in +d.vars sub-ASTs): emit
   // kind:name for every decl.* node. is_decl is a member def — the
   // correct kR1AstKinds classifier ast.vagent's stale tags diverge from.
-  const auto image = h.lower("module catalog\n"
-                             "import std:meta\n"
-                             "import std:zigzag as zz\n"
-                             "event Probe\n"
-                             "agent C {\n"
-                             "  var endc: Cell := agent_cell()\n"
-                             "  var out: Str := \"\"\n"
-                             "  var bottom: Cell := agent_cell()\n"
-                             "  var top: Cell := agent_cell()\n"
-                             "  var node: Cell := agent_cell()\n"
-                             "  var ac: Cell := none\n"
-                             "  var ck: Cell := none\n"
-                             "  var child: Cell := agent_cell()\n"
-                             "  var sn: Cell := agent_cell()\n"
-                             "  var root: Cell := agent_cell()\n"
-                             "  var agentc: Cell := agent_cell()\n"
-                             "  var nm: Cell := none\n"
-                             "  var kind: Str := \"\"\n"
-                             "  var piece: Str := \"\"\n"
-                             "  var isd: Int := 0\n"
-                             "  def is_decl(k: Str): Int {\n"
-                             "    if k == \"decl.agent\" then 1\n"
-                             "    else if k == \"decl.event\" then 1\n"
-                             "    else if k == \"decl.record\" then 1\n"
-                             "    else if k == \"decl.predicate\" then 1\n"
-                             "    else if k == \"decl.question\" then 1\n"
-                             "    else if k == \"decl.capacity\" then 1\n"
-                             "    else if k == \"decl.skill\" then 1\n"
-                             "    else if k == \"decl.behavior\" then 1\n"
-                             "    else if k == \"decl.goal\" then 1\n"
-                             "    else if k == \"decl.plan\" then 1\n"
-                             "    else if k == \"decl.fn\" then 1\n"
-                             "    else if k == \"decl.answer\" then 1\n"
-                             "    else if k == \"decl.handler\" then 1\n"
-                             "    else if k == \"decl.field\" then 1\n"
-                             "    else if k == \"decl.uses\" then 1\n"
-                             "    else if k == \"decl.install\" then 1\n"
-                             "    else if k == \"decl.behavioruse\" then 1\n"
-                             "    else if k == \"decl.belief\" then 1\n"
-                             "    else if k == \"decl.lifecycle\" then 1\n"
-                             "    else 0\n"
-                             "  }\n"
-                             "  on Probe {\n"
-                             "    endc := zz.make_cell(\"end\")\n"
-                             "    agentc := agent_cell()\n"
-                             "    root := zz.follow(agentc, \"d.r1ast\")\n"
-                             "    bottom := zz.make_cell(\"BOT\")\n"
-                             "    top := bottom\n"
-                             "    sn := zz.make_cell(\"stk\")\n"
-                             "    zz.set_link(sn, \"d.step\", top)\n"
-                             "    zz.set_link(sn, \"d.values\", root)\n"
-                             "    top := sn\n"
-                             "    while top != bottom do {\n"
-                             "      ac := zz.follow(top, \"d.values\") | endc\n"
-                             "      node := ac\n"
-                             "      ac := zz.follow(top, \"d.step\") | endc\n"
-                             "      top := ac\n"
-                             "      kind := zz.text_of(node)\n"
-                             "      nm := zz.follow(node, \"d.name\") | endc\n"
-                             "      piece := kind ++ (if nm != endc then \":\" "
-                             "++ zz.text_of(nm) else \"\") ++ \",\"\n"
-                             "      isd := is_decl(kind)\n"
-                             "      if isd == 1 then {\n"
-                             "        out := out ++ piece\n"
-                             "      }\n"
-                             "      ck := zz.follow(node, \"d.grab\") | endc\n"
-                             "      while ck != endc do {\n"
-                             "        child := ck\n"
-                             "        sn := zz.make_cell(\"stk\")\n"
-                             "        zz.set_link(sn, \"d.step\", top)\n"
-                             "        zz.set_link(sn, \"d.values\", child)\n"
-                             "        top := sn\n"
-                             "        ck := zz.follow(child, \"d.step\") | endc\n"
-                             "      }\n"
-                             "    }\n"
-                             "  }\n"
-                             "}\n");
+  const auto image =
+      h.lower("module catalog\n"
+              "import std:meta\n"
+              "import std:zigzag as zz\n"
+              "event Probe\n"
+              "agent C {\n"
+              "  var endc: Cell := agent_cell()\n"
+              "  var out: Str := \"\"\n"
+              "  var bottom: Cell := agent_cell()\n"
+              "  var top: Cell := agent_cell()\n"
+              "  var node: Cell := agent_cell()\n"
+              "  var ac: Cell := none\n"
+              "  var ck: Cell := none\n"
+              "  var child: Cell := agent_cell()\n"
+              "  var sn: Cell := agent_cell()\n"
+              "  var root: Cell := agent_cell()\n"
+              "  var agentc: Cell := agent_cell()\n"
+              "  var nm: Cell := none\n"
+              "  var kind: Str := \"\"\n"
+              "  var piece: Str := \"\"\n"
+              "  var isd: Int := 0\n"
+              "  def is_decl(k: Str): Int {\n"
+              "    if k == \"decl.agent\" then 1\n"
+              "    else if k == \"decl.event\" then 1\n"
+              "    else if k == \"decl.record\" then 1\n"
+              "    else if k == \"decl.predicate\" then 1\n"
+              "    else if k == \"decl.question\" then 1\n"
+              "    else if k == \"decl.capacity\" then 1\n"
+              "    else if k == \"decl.skill\" then 1\n"
+              "    else if k == \"decl.behavior\" then 1\n"
+              "    else if k == \"decl.goal\" then 1\n"
+              "    else if k == \"decl.plan\" then 1\n"
+              "    else if k == \"decl.fn\" then 1\n"
+              "    else if k == \"decl.answer\" then 1\n"
+              "    else if k == \"decl.handler\" then 1\n"
+              "    else if k == \"decl.field\" then 1\n"
+              "    else if k == \"decl.uses\" then 1\n"
+              "    else if k == \"decl.install\" then 1\n"
+              "    else if k == \"decl.behavioruse\" then 1\n"
+              "    else if k == \"decl.belief\" then 1\n"
+              "    else if k == \"decl.lifecycle\" then 1\n"
+              "    else 0\n"
+              "  }\n"
+              "  on Probe {\n"
+              "    endc := zz.make_cell(\"end\")\n"
+              "    agentc := agent_cell()\n"
+              "    root := zz.follow(agentc, \"d.r1ast\")\n"
+              "    bottom := zz.make_cell(\"BOT\")\n"
+              "    top := bottom\n"
+              "    sn := zz.make_cell(\"stk\")\n"
+              "    zz.set_link(sn, \"d.step\", top)\n"
+              "    zz.set_link(sn, \"d.values\", root)\n"
+              "    top := sn\n"
+              "    while top != bottom do {\n"
+              "      ac := zz.follow(top, \"d.values\") | endc\n"
+              "      node := ac\n"
+              "      ac := zz.follow(top, \"d.step\") | endc\n"
+              "      top := ac\n"
+              "      kind := zz.text_of(node)\n"
+              "      nm := zz.follow(node, \"d.name\") | endc\n"
+              "      piece := kind ++ (if nm != endc then \":\" "
+              "++ zz.text_of(nm) else \"\") ++ \",\"\n"
+              "      isd := is_decl(kind)\n"
+              "      if isd == 1 then {\n"
+              "        out := out ++ piece\n"
+              "      }\n"
+              "      ck := zz.follow(node, \"d.grab\") | endc\n"
+              "      while ck != endc do {\n"
+              "        child := ck\n"
+              "        sn := zz.make_cell(\"stk\")\n"
+              "        zz.set_link(sn, \"d.step\", top)\n"
+              "        zz.set_link(sn, \"d.values\", child)\n"
+              "        top := sn\n"
+              "        ck := zz.follow(child, \"d.step\") | endc\n"
+              "      }\n"
+              "    }\n"
+              "  }\n"
+              "}\n");
   ASSERT_TRUE(image);
 
   // C++ reference: spine DFS, emit kind:name for decl.* nodes in the same
@@ -13139,8 +13168,10 @@ TEST(VagentExecutorTest, ResolveIdentsPass) {
       kids.push_back(*c);
     for (auto it = kids.rbegin(); it != kids.rend(); ++it) resolve(*it);
     std::vector<CellRef> varsubs;
-    for (auto rec = arena.linked(cell, recordKeyDim(h.ctx.core), DimVector::POS); rec;
-         rec      = arena.linked(*rec, recordKeyDim(h.ctx.core), DimVector::POS)) {
+    for (auto rec =
+             arena.linked(cell, recordKeyDim(h.ctx.core), DimVector::POS);
+         rec;
+         rec = arena.linked(*rec, recordKeyDim(h.ctx.core), DimVector::POS)) {
       const auto val = arena.linked(*rec, dims.values, DimVector::POS);
       if (val && arena.linked(*val, dims.name, DimVector::POS))
         varsubs.push_back(*val);
@@ -13185,44 +13216,45 @@ TEST(VagentExecutorTest, VagentWritesVarsRecordsOntoAstNode) {
   // the node's +d.record-key rank by walking to the tail and linking
   // tail.d.record-key -> record, exactly as C++ varsRecord(mint) does. Records
   // carry no +d.owner, so they are unscoped and match any owner on read.
-  const auto image = h.lower("module writer\n"
-                             "import std:meta\n"
-                             "import std:zigzag as zz\n"
-                             "event Probe\n"
-                             "agent W {\n"
-                             "  var endc: Cell := agent_cell()\n"
-                             "  var node: Cell := agent_cell()\n"
-                             "  var agentc: Cell := agent_cell()\n"
-                             "  var rec: Cell := agent_cell()\n"
-                             "  var val: Cell := agent_cell()\n"
-                             "  var tail: Cell := agent_cell()\n"
-                             "  var vr: Cell := none\n"
-                             "  on Probe {\n"
-                             "    endc := zz.make_cell(\"end\")\n"
-                             "    agentc := agent_cell()\n"
-                             "    node := zz.follow(agentc, \"d.r1ast\")\n"
-                             "    rec := zz.make_cell(\"annot\")\n"
-                             "    val := zz.make_cell(\"resolved:Int\")\n"
-                             "    zz.set_link(rec, \"d.values\", val)\n"
-                             "    tail := node\n"
-                             "    vr := zz.follow(node, \"d.record-key\") | endc\n"
-                             "    while vr != endc do {\n"
-                             "      tail := vr\n"
-                             "      vr := zz.follow(vr, \"d.record-key\") | endc\n"
-                             "    }\n"
-                             "    zz.set_link(tail, \"d.record-key\", rec)\n"
-                             "    rec := zz.make_cell(\"note\")\n"
-                             "    val := zz.make_cell(\"beta\")\n"
-                             "    zz.set_link(rec, \"d.values\", val)\n"
-                             "    tail := node\n"
-                             "    vr := zz.follow(node, \"d.record-key\") | endc\n"
-                             "    while vr != endc do {\n"
-                             "      tail := vr\n"
-                             "      vr := zz.follow(vr, \"d.record-key\") | endc\n"
-                             "    }\n"
-                             "    zz.set_link(tail, \"d.record-key\", rec)\n"
-                             "  }\n"
-                             "}");
+  const auto image =
+      h.lower("module writer\n"
+              "import std:meta\n"
+              "import std:zigzag as zz\n"
+              "event Probe\n"
+              "agent W {\n"
+              "  var endc: Cell := agent_cell()\n"
+              "  var node: Cell := agent_cell()\n"
+              "  var agentc: Cell := agent_cell()\n"
+              "  var rec: Cell := agent_cell()\n"
+              "  var val: Cell := agent_cell()\n"
+              "  var tail: Cell := agent_cell()\n"
+              "  var vr: Cell := none\n"
+              "  on Probe {\n"
+              "    endc := zz.make_cell(\"end\")\n"
+              "    agentc := agent_cell()\n"
+              "    node := zz.follow(agentc, \"d.r1ast\")\n"
+              "    rec := zz.make_cell(\"annot\")\n"
+              "    val := zz.make_cell(\"resolved:Int\")\n"
+              "    zz.set_link(rec, \"d.values\", val)\n"
+              "    tail := node\n"
+              "    vr := zz.follow(node, \"d.record-key\") | endc\n"
+              "    while vr != endc do {\n"
+              "      tail := vr\n"
+              "      vr := zz.follow(vr, \"d.record-key\") | endc\n"
+              "    }\n"
+              "    zz.set_link(tail, \"d.record-key\", rec)\n"
+              "    rec := zz.make_cell(\"note\")\n"
+              "    val := zz.make_cell(\"beta\")\n"
+              "    zz.set_link(rec, \"d.values\", val)\n"
+              "    tail := node\n"
+              "    vr := zz.follow(node, \"d.record-key\") | endc\n"
+              "    while vr != endc do {\n"
+              "      tail := vr\n"
+              "      vr := zz.follow(vr, \"d.record-key\") | endc\n"
+              "    }\n"
+              "    zz.set_link(tail, \"d.record-key\", rec)\n"
+              "  }\n"
+              "}");
   ASSERT_TRUE(image);
 
   const auto dim = h.ctx.core.findOrMintDimension("d.r1ast");
@@ -13522,10 +13554,10 @@ TEST(VagentExecutorTest, StdMetaHostVerbsExecuteAndDrainPendingRegisters) {
   zigzag::expectWritten(arena.link(head, refsDim, DimVector::POS, refRec));
 
   // Deliver Probe event carrying a reference to head as parameter 'h'
-  const auto term = recordOf(
-      h.ctx, "Probe",
-      {{"h", zigzag::vortex::makeReferenceCell(
-                 arena, zigzag::vortex::CellReference{head})}});
+  const auto term =
+      recordOf(h.ctx, "Probe",
+               {{"h", zigzag::vortex::makeReferenceCell(
+                          arena, zigzag::vortex::CellReference{head})}});
 
   exec.deliver(arena, h.ctx.core,
                Delivery{.agent       = image->agentCell,
@@ -14166,7 +14198,8 @@ TEST(VagentExecutorTest, StagedCompilerBehaviorWalksAllEightStages) {
   // remaps on depth != "0" since decl.behavioruse was previously
   // unreachable. Eleven tokens across two lines.
   xanadu::vagent::TermBuilder term10Builder{h.ctx.core, "CompileRequested"};
-  term10Builder.field("text", arena.makeCell("behavior T{}\nagent A{behavior U}"));
+  term10Builder.field("text",
+                      arena.makeCell("behavior T{}\nagent A{behavior U}"));
   const auto term10 = term10Builder.build();
   exec.deliver(arena, h.ctx.core,
                Delivery{.agent       = host,
@@ -16222,8 +16255,8 @@ TEST(VagentExecutorTest, StagedMaterializeGoalOperators) {
   runInt(6, 0, 8);  // `&` as `|`'s right arm
   runInt(7, 1, 9);  // guarded `&` passes inside `|`
 
-  runInt(3, 0, 5);  // guard fails → right arm's 5
-  runInt(3, 4, 4);  // guard passes → flag itself
+  runInt(3, 0, 5); // guard fails → right arm's 5
+  runInt(3, 4, 4); // guard passes → flag itself
 
   // frag5/frag7 with a failing guard: the `&` fails with no choice of its own —
   // frag5 outright, frag7 after the alternation's alternative also
@@ -16573,16 +16606,15 @@ TEST(VagentExecutorTest, LetBoundMetaCallsLowerAcrossDefSpine) {
   // must register a binding or the guard heads that read it come out
   // unbound.
   ExecutorHarness h;
-  const auto image =
-      h.lower("module demo\nimport std:meta\n"
-              "agent A {\n"
-              "  def build_and_register(spec: Cell): Cell {\n"
-              "    let head := build_fragment(spec)\n"
-              "    validate(head)\n"
-              "    register(head)\n"
-              "    head\n"
-              "  }\n"
-              "}\n");
+  const auto image = h.lower("module demo\nimport std:meta\n"
+                             "agent A {\n"
+                             "  def build_and_register(spec: Cell): Cell {\n"
+                             "    let head := build_fragment(spec)\n"
+                             "    validate(head)\n"
+                             "    register(head)\n"
+                             "    head\n"
+                             "  }\n"
+                             "}\n");
   ASSERT_TRUE(image);
 }
 

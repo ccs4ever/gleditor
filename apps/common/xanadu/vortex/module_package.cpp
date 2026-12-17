@@ -136,12 +136,12 @@ Result<xanadu::SessionPackage> buildModulePackage(const xanadu::Store &store,
             std::to_string(modules.size())));
   const CellRef module  = modules.front();
   const auto dimensions = storeDimensionList(fold);
-  auto closure          = walkModuleClosure(fold, store,
-                                            {.module     = module,
-                                             .home       = fold.home(),
-                                             .dimensions = dimensions,
-                                             .maxCells = limits.closureCellsFor(
-                                                 fold.textOf(module, store))});
+  auto closure          = walkModuleClosure(
+      fold, store,
+      {.module     = module,
+                .home       = fold.home(),
+                .dimensions = dimensions,
+                .maxCells   = limits.closureCellsFor(fold.textOf(module, store))});
   if (!closure) return std::unexpected(std::move(closure.error()));
   if (closure->recordedId && *closure->recordedId != closure->id)
     return std::unexpected(fault(FaultKind::IdentityMismatch,
@@ -460,14 +460,14 @@ loadModulePackage(const std::span<const std::uint8_t> bytes,
     return std::unexpected(packageFault(7, "the store's d.stdlib rank holds " +
                                                std::to_string(modules.size()) +
                                                " modules, not one"));
-  out.module   = modules.front();
-  auto closure = walkModuleClosure(out.manifold, reader,
-                                   {.module     = out.module,
-                                    .home       = out.manifold.home(),
-                                    .dimensions = out.dimensions,
-                                    .maxCells   = limits.closureCellsFor(
-                                        out.manifold.textOf(out.module,
-                                                            reader))});
+  out.module = modules.front();
+  auto closure =
+      walkModuleClosure(out.manifold, reader,
+                        {.module     = out.module,
+                         .home       = out.manifold.home(),
+                         .dimensions = out.dimensions,
+                         .maxCells   = limits.closureCellsFor(
+                             out.manifold.textOf(out.module, reader))});
   if (const auto &failed = reader.failed())
     return std::unexpected(packageFault(
         7, "the recompute read scroll " + std::to_string(failed->scroll) +

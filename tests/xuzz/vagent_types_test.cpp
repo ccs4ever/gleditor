@@ -1,8 +1,8 @@
 /**
  * @file vagent_types_test.cpp
- * @brief Places that may be empty, the built-in events of the implicit prelude and the unit of
- *        `Time` and `Duration` (design §5.9, §8.2, §8.7, §10), driven end to
- *        end through `CompiledProgram` and `LocalHost`.
+ * @brief Places that may be empty, the built-in events of the implicit prelude
+ * and the unit of `Time` and `Duration` (design §5.9, §8.2, §8.7, §10), driven
+ * end to end through `CompiledProgram` and `LocalHost`.
  */
 #include <gtest/gtest.h>
 

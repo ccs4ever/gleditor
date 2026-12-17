@@ -42,7 +42,7 @@ bool compileSharedLibrary(const std::string &cpp_code,
 
   std::string cmd = "clang++ -shared -fPIC -O2 \"" + cpp_path + "\" -o \"" +
                     output_so_path + "\" 2>/dev/null";
-  int rc          = std::system(cmd.c_str());
+  int rc = std::system(cmd.c_str());
   (void)fs::remove(cpp_path);
   return rc == 0;
 }

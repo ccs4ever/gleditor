@@ -173,7 +173,8 @@ std::optional<CellRef> agentModuleOf(zigzag::ArenaManifold &arena,
 }
 
 std::optional<CellRef> agentDeclarations(zigzag::ArenaManifold &arena,
-                                         VortexCore &core, const CellRef agent) {
+                                         VortexCore &core,
+                                         const CellRef agent) {
   const auto module = agentModuleOf(arena, core, agent);
   if (!module) return std::nullopt;
   return declarationTable(arena, core, *module);

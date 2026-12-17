@@ -309,8 +309,8 @@ InlangEmitResult runInlangEmitter(zigzag::ArenaManifold &arena,
     return result;
   }
 
-  std::ignore          = core.findOrMintDimension("d.owner");
-  const auto marks      = StepMarks::resolve(core);
+  std::ignore      = core.findOrMintDimension("d.owner");
+  const auto marks = StepMarks::resolve(core);
   // A declared var holder carries the var-slot role mark (step_marks.hpp).
   const DimRef varslot = marks.varSlot;
   const DimRef reloc =
@@ -367,8 +367,9 @@ InlangEmitResult runInlangEmitter(zigzag::ArenaManifold &arena,
     }
     if (const auto holder = arena.linked(rec, dims.values, Posward)) {
       if (arena.linked(*holder, varslot, Posward)) {
-        std::ignore = core.writeValue(*holder, 0, std::nullopt,
-                                      CellValue{zigzag::vortex::CellReference{referent}});
+        std::ignore =
+            core.writeValue(*holder, 0, std::nullopt,
+                            CellValue{zigzag::vortex::CellReference{referent}});
         return;
       }
       zigzag::expectWritten(arena.unlink(rec, dims.values, Posward));
@@ -490,7 +491,8 @@ InlangEmitResult runInlangEmitter(zigzag::ArenaManifold &arena,
 
       // A cell argument is a reference value: an integer is never a cell.
       const auto asCell = [&](const CellValue &cv) -> CellRef {
-        if (const auto ref = std::get_if<zigzag::vortex::CellReference>(&cv)) return ref->cell;
+        if (const auto ref = std::get_if<zigzag::vortex::CellReference>(&cv))
+          return ref->cell;
         return noCell;
       };
       const auto asStr = [&](const CellValue &cv) -> std::string {
@@ -504,7 +506,8 @@ InlangEmitResult runInlangEmitter(zigzag::ArenaManifold &arena,
       };
       const auto noneRef = zigzag::vortex::CellReference{core.noneCell()};
       const auto optCell = [&](std::optional<CellRef> v) -> CellValue {
-        return v ? CellValue{zigzag::vortex::CellReference{*v}} : CellValue{noneRef};
+        return v ? CellValue{zigzag::vortex::CellReference{*v}}
+                 : CellValue{noneRef};
       };
       const auto optStr = [&](std::optional<std::string> v) -> CellValue {
         return v ? CellValue{*v} : CellValue{noneRef};
@@ -628,7 +631,8 @@ InlangEmitResult runInlangEmitter(zigzag::ArenaManifold &arena,
              meta.linksOf(asCell(metaArgs[0]), asStr(metaArgs[1]))) {
           zigzag::expectWritten(arena.link(
               zigzag::rankTail(arena, outHead, dims.step), dims.step, Posward,
-              zigzag::vortex::makeReferenceCell(arena, zigzag::vortex::CellReference{c})));
+              zigzag::vortex::makeReferenceCell(
+                  arena, zigzag::vortex::CellReference{c})));
         }
         resVal = CellValue{zigzag::vortex::CellReference{outHead}};
       } else if (metaVerb == "set_link") {

@@ -16,8 +16,7 @@ namespace xanadu {
 
 enum class SpoolRefusal { ReadOnly };
 
-template <class T>
-using SpoolResult = std::expected<T, SpoolRefusal>;
+template <class T> using SpoolResult = std::expected<T, SpoolRefusal>;
 
 class SpoolWriteRefused : public std::runtime_error {
 public:

@@ -947,7 +947,7 @@ int runPackage(const argparse::ArgumentParser &command) {
     }
     manifest.provenance.publicKey = toHex32(sha256Digest(*keyBytes));
     manifest.signature            = toHex32(sha256Digest("sig:" + *keyBytes)) +
-                                    toHex32(sha256Digest("sig2:" + *keyBytes));
+                         toHex32(sha256Digest("sig2:" + *keyBytes));
   }
 
   const std::string targetsDigest = computeTargetsDigest(manifest.targets);

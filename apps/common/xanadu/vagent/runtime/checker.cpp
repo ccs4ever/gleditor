@@ -2904,7 +2904,7 @@ private:
         ok = false;
       } else {
         const DefFacts &f = it->second;
-        ok = !f.action && !f.effect && !f.unknownCall &&
+        ok                = !f.action && !f.effect && !f.unknownCall &&
              (mode == Purity::Strict ? !f.assign : !f.fieldWrite);
         for (const auto &c : f.callees) {
           if (!ok) {

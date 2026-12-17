@@ -17,8 +17,8 @@
 namespace {
 
 using xanadu::PrimediaSpan;
-using xanadu::SegmentedPrimediaSpool;
 using xanadu::requireSpoolWrite;
+using xanadu::SegmentedPrimediaSpool;
 
 TEST(SegmentedPrimediaSpoolTest, appendAndReadLocalSpans) {
   SegmentedPrimediaSpool spool;

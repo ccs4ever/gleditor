@@ -451,10 +451,10 @@ std::expected<std::vector<Token>, Diagnostic> Lexer::tokenize() {
         auto quoted = string();
         if (!quoted) return std::unexpected(quoted.error());
         Token merged{
-            .kind = TokenKind::PrefixedStringLiteral,
-            .text = source_.substr(word.loc.offset, quoted->loc.offset +
-                                                        quoted->text.size() -
-                                                        word.loc.offset),
+            .kind        = TokenKind::PrefixedStringLiteral,
+            .text        = source_.substr(word.loc.offset, quoted->loc.offset +
+                                                               quoted->text.size() -
+                                                               word.loc.offset),
             .stringValue = std::move(quoted->stringValue),
             .loc         = word.loc};
         result.push_back(std::move(merged));

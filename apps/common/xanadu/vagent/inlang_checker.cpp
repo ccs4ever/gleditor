@@ -331,9 +331,9 @@ ensureCheckerR1Head(zigzag::ArenaManifold &arena,
   // findCheckerModule finds it and promote() does not walk.
   {
     const DimRef lineageDim = core.findOrMintDimension("d.lineage");
-    zigzag::expectWritten(arena.link(
-        zigzag::rankTail(arena, core.home(), lineageDim), lineageDim, Posward,
-        image->declarations));
+    zigzag::expectWritten(
+        arena.link(zigzag::rankTail(arena, core.home(), lineageDim), lineageDim,
+                   Posward, image->declarations));
   }
   if (const auto head = findCheckerSym(arena, core, "check_r1")) {
     // Symbol def bodies are parked on d.lineage (which promote() skips) by
@@ -399,13 +399,13 @@ InlangCheckResult runInlangChecker(zigzag::ArenaManifold &arena,
   const CellRef paramsArg = hasParams ? *params : r1Root;
 
   constexpr std::size_t kCheckCycleBudget = 10'000'000;
-  const auto outcome =
-      meta.runFragment(head,
-                       {CellValue{zigzag::vortex::CellReference{r1Root}},
-                        CellValue{zigzag::vortex::CellReference{paramsArg}},
-                        CellValue{static_cast<std::int64_t>(hasParams ? 1 : 0)},
-                        CellValue{static_cast<std::int64_t>(importStdMeta ? 1 : 0)}},
-                       std::nullopt, kCheckCycleBudget);
+  const auto outcome                      = meta.runFragment(
+      head,
+      {CellValue{zigzag::vortex::CellReference{r1Root}},
+                            CellValue{zigzag::vortex::CellReference{paramsArg}},
+                            CellValue{static_cast<std::int64_t>(hasParams ? 1 : 0)},
+                            CellValue{static_cast<std::int64_t>(importStdMeta ? 1 : 0)}},
+      std::nullopt, kCheckCycleBudget);
 
   if (outcome.refusal != MetaRunOutcome::Refusal::None) {
     result.error = outcome.detail.empty() ? "checker.vagent execution refused"

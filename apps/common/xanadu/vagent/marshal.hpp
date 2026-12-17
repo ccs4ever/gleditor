@@ -177,7 +177,8 @@ marshalPatternExpr(zigzag::ArenaManifold &arena, VortexCore &core,
 /// One pattern, one variable scope.
 [[nodiscard]] inline std::expected<CellRef, Diagnostic>
 marshalPatternExpr(zigzag::ArenaManifold &arena, VortexCore &core,
-                   const Expr &expr, const TermIdentResolver &resolveIdent = {}) {
+                   const Expr &expr,
+                   const TermIdentResolver &resolveIdent = {}) {
   auto vars = PatternVars::over(core);
   PatternScope scope;
   return marshalPatternExpr(arena, core, expr, vars, scope, resolveIdent);

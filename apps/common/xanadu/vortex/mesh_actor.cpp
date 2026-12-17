@@ -436,8 +436,8 @@ std::expected<ActorPid, ActorError> MeshActorRuntime::resume(
   // mutable Manifold or its receiver-local numeric root as authority.
   ValueLimits limits = options_.valueLimits;
   limits.operations  = std::min(limits.operations, grant->maxCells);
-  auto verified = receiveValue(manifest, *sourceLease,
-                               checkpoint.store->userPermascrollPtr(), limits);
+  auto verified      = receiveValue(manifest, *sourceLease,
+                                    checkpoint.store->userPermascrollPtr(), limits);
   if (!verified) return std::unexpected(ActorError::InvalidMessage);
   try {
     auto actor          = std::make_unique<Actor>();
@@ -727,11 +727,10 @@ MeshActorRuntime::execute(Actor &actor,
   actor.running = true;
   if (message) actor.executingId = message->requestId;
   try {
-    result =
-        executor_(ActorExecution{actor.pid, actor.grant, &actor.spawnRequest,
-                                 message, actor.cursor, actor.stateRoot,
-                                 wakeStreak, msgStreak},
-                  *actor.context);
+    result = executor_(
+        ActorExecution{actor.pid, actor.grant, &actor.spawnRequest, message,
+                       actor.cursor, actor.stateRoot, wakeStreak, msgStreak},
+        *actor.context);
   } catch (const std::exception &) {
     result = std::unexpected(ActorError::ExecutionFailed);
   }
@@ -806,8 +805,7 @@ MeshActorRuntime::pumpOne(std::chrono::system_clock::time_point wallNow) {
       if (actor->ceremony) actor->ceremony->restoreAll();
       actor->checkpointFlag = CheckpointFlag::Clear;
     }
-    auto result =
-        execute(*actor, message, pickedWakeStreak, pickedMsgStreak);
+    auto result = execute(*actor, message, pickedWakeStreak, pickedMsgStreak);
     // Checkpoint end-of-turn windows: only a flagged turn that was
     // sole-queued when it ran counts; the hooks run inside this
     // executor-callback frame so the ceremony's synchronous publish cannot

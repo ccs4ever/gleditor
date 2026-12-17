@@ -500,11 +500,12 @@ TypeExpr Parser::parseType() {
   }
   t.name = std::string(advance().text);
   if (t.name == "Bool" || t.name == "Opt") {
-    fail(ParseErrorCode::ExpectedType,
-         t.name == "Bool"
-             ? "`Bool` is gone: a condition is a goal that succeeds or fails"
-             : "`Opt` is gone: declare a place that may be empty with `:= none`",
-         t.loc);
+    fail(
+        ParseErrorCode::ExpectedType,
+        t.name == "Bool"
+            ? "`Bool` is gone: a condition is a goal that succeeds or fails"
+            : "`Opt` is gone: declare a place that may be empty with `:= none`",
+        t.loc);
   }
   if (accept(TokenKind::Less)) {
     t.args.push_back(parseType());

@@ -750,8 +750,7 @@ private:
     flushPokes(pk);
     append(op);
     for (const auto &[handle, sc] : after) store(handle, sc);
-    if (published)
-      emit(OpcodeKind::IntOfCell, {}, {S(pubTmp_)}, {*published});
+    if (published) emit(OpcodeKind::IntOfCell, {}, {S(pubTmp_)}, {*published});
     return op;
   }
 

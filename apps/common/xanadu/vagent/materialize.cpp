@@ -465,7 +465,7 @@ CellRef emitRunCall(EmitterState &s, const ManifestExpr &e,
     argsRankRef = args[1]; // emitList's reference(head) — the rank ref
   } else if (args.size() == 1) {
     const auto argsRank = s.track(s.arena.makeCell());
-    argsRankRef = argsRank;
+    argsRankRef         = argsRank;
   } else {
     err = "'run' takes an operand and an optional args list";
     return noCell;
@@ -823,8 +823,8 @@ CellRef emitCall(EmitterState &s, const ExprParse &p, const ManifestExpr &e,
   // `#ZZ_SET_VALUE` writes v there. The result is that reference.
   if (name == "make_cell") {
     if (!need(1)) return noCell;
-    const auto made          = s.hostCall("#ZZ_MAKE_CELL", {});
-    const CellRef setIn[2]   = {made, args[0]};
+    const auto made        = s.hostCall("#ZZ_MAKE_CELL", {});
+    const CellRef setIn[2] = {made, args[0]};
     s.hostCall("#ZZ_SET_VALUE", setIn);
     return made;
   }
@@ -848,9 +848,9 @@ CellRef emitCall(EmitterState &s, const ExprParse &p, const ManifestExpr &e,
     const auto head = name == "boot_writer" ? boot->writer : boot->linker;
     return s.refValue(head);
   }
-  // Scan builtins — arg + the Fail op itself as target → scan op, the emitBuiltinCall scan
-  // arms. tab/move write the cursor (impure via kImpure); the query
-  // scans only read the rank.
+  // Scan builtins — arg + the Fail op itself as target → scan op, the
+  // emitBuiltinCall scan arms. tab/move write the cursor (impure via kImpure);
+  // the query scans only read the rank.
   static constexpr std::pair<std::string_view, OpcodeKind> kScanOps[] = {
       {"tab", OpcodeKind::ScanTab},     {"move", OpcodeKind::ScanMove},
       {"match", OpcodeKind::ScanMatch}, {"many", OpcodeKind::ScanMany},
@@ -1099,7 +1099,7 @@ CellRef emitCellsPath(EmitterState &s, const ManifestExpr &e,
     return noCell;
   }
   CellRef subject = noCell;
-  bool follow = false;
+  bool follow     = false;
   switch (path->anchor.kind) {
   case CellsPath::Anchor::Kind::Home:
     subject = s.core.home();
@@ -1123,8 +1123,8 @@ CellRef emitCellsPath(EmitterState &s, const ManifestExpr &e,
 
   // Scalar constants the VM reads by value — fresh cells stand in for
   // compiler.cpp's canonical zero/minusOne/true literals.
-  const auto zero      = s.track(s.arena.makeScalarCell(std::int64_t{0}));
-  const auto minusOne  = s.track(s.arena.makeScalarCell(std::int64_t{-1}));
+  const auto zero     = s.track(s.arena.makeScalarCell(std::int64_t{0}));
+  const auto minusOne = s.track(s.arena.makeScalarCell(std::int64_t{-1}));
   // New's append flag is the Bool true compiler.cpp's literalCell binds.
   const auto yes       = s.track(s.arena.makeScalarCell(true));
   const auto dimScalar = [&](std::string_view name) {
@@ -1204,8 +1204,7 @@ CellRef emitCellsPath(EmitterState &s, const ManifestExpr &e,
       elements.push_back(s.refValue(subject));
     }
   } else {
-    for (const auto cell : created.back())
-      elements.push_back(s.refValue(cell));
+    for (const auto cell : created.back()) elements.push_back(s.refValue(cell));
   }
   const auto head = s.track(s.arena.makeCell());
   CellRef tail    = head;
@@ -1466,9 +1465,9 @@ CellRef answerOrFail(EmitterState &s, CellRef answer) {
   s.bindIn(branch, isSome);
   const auto failJump = s.mintOp(OpcodeKind::Jump);
   s.bindIn(failJump, s.refCell(s.failOp()));
-  CellRef thenEntry = noCell;
-  s.rawNextMint     = true;
-  s.mintCapture     = &thenEntry;
+  CellRef thenEntry         = noCell;
+  s.rawNextMint             = true;
+  s.mintCapture             = &thenEntry;
   const CellRef unwrapArg[] = {answer};
   const auto inner          = s.hostCall("#OPT_UNWRAP", unwrapArg);
   if (thenEntry == noCell) thenEntry = s.opChain.back();

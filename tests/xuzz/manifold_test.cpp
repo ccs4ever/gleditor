@@ -782,8 +782,8 @@ TEST(ManifoldTest, aCellsMicroHistoryIsAChainOfOperations) {
 TEST(ManifoldTest, setValueRestatesContentAndBits) {
   Slice slice;
   const auto cell = slice.cell("42");
-  const auto span = xanadu::requireSpoolWrite(
-      slice.store.userPermascrollPtr()->append("43"));
+  const auto span =
+      xanadu::requireSpoolWrite(slice.store.userPermascrollPtr()->append("43"));
   slice.at = slice.store.setValue(slice.at, cell, span, ValueKind::Double,
                                   0x4045800000000000ULL);
 
@@ -1457,6 +1457,7 @@ TEST(ManifoldTest, StoreSplicesPreflightCapacityAndAllowExactLimitCoalescing) {
   auto manifold       = slice.store.rebuildManifold(slice.at);
   const auto original = manifold.contentOf(cell).front();
   const auto quoted   = slice.store.userPermascroll().append("z");
+  ASSERT_TRUE(quoted);
   std::vector<PrimediaSpan> saturated(zigzag::maxCellContentSpanCount,
                                       original);
   ASSERT_TRUE(
@@ -1467,7 +1468,7 @@ TEST(ManifoldTest, StoreSplicesPreflightCapacityAndAllowExactLimitCoalescing) {
   const auto opsBefore   = slice.store.opCount();
   const auto bytesBefore = slice.store.userPermascroll().size();
 
-  EXPECT_THROW(slice.store.spliceCellSpan(slice.at, cell, 1, 0, quoted),
+  EXPECT_THROW(slice.store.spliceCellSpan(slice.at, cell, 1, 0, *quoted),
                std::length_error);
   EXPECT_EQ(slice.store.opCount(), opsBefore);
   EXPECT_EQ(slice.store.userPermascroll().size(), bytesBefore);
@@ -1965,11 +1966,11 @@ TEST(ManifoldTest, anAnnotationKeepsStateSeparateFromClaimedTime) {
   // An annotation without claimed timestamp has an empty timestamp field;
   // it is never synthesized or derived from the MicroversionId
   const auto v2 = slice.store.insert(slice.at, 15, " and another");
-  slice.at = slice.store.annotateVersion(v2, v2,
-                                         {.alias       = "v2.0",
-                                          .description = "No clock reading",
-                                          .tag         = "unclocked",
-                                          .timestamp   = ""});
+  slice.at      = slice.store.annotateVersion(v2, v2,
+                                              {.alias       = "v2.0",
+                                               .description = "No clock reading",
+                                               .tag         = "unclocked",
+                                               .timestamp   = ""});
 
   const auto ann2 = slice.store.versionAnnotation(v2);
   ASSERT_TRUE(ann2.has_value());
@@ -2199,7 +2200,9 @@ public:
                              "never >/dev/null 2>&1"));
   }
   ~Keyring() {
-    std::system("gpgconf --kill gpg-agent >/dev/null 2>&1");
+    // Best effort: a missing agent is fine, so the status is not checked.
+    if (std::system("gpgconf --kill gpg-agent >/dev/null 2>&1") != 0) {
+    }
     std::error_code ignored;
     std::filesystem::remove_all(path, ignored);
     unsetenv("GNUPGHOME");
@@ -2490,18 +2493,18 @@ TEST(ManifoldTest, aMultiSpanLinkSurvivesPublicationAndTransclusion) {
     Store store(perma);
     auto at = store.sliceGenesis(MicroversionId{});
 
-    const auto spanA1 =
-        xanadu::requireSpoolWrite(perma->append("Multi-span left end piece 1. "));
+    const auto spanA1 = xanadu::requireSpoolWrite(
+        perma->append("Multi-span left end piece 1. "));
     xanadu::requireSpoolWrite(perma->append(
         "Filler separating left pieces so R9 does not coalesce them."));
-    const auto spanA2 =
-        xanadu::requireSpoolWrite(perma->append("Multi-span left end piece 2."));
-    const auto spanB1 =
-        xanadu::requireSpoolWrite(perma->append("Multi-span right end piece 1. "));
+    const auto spanA2 = xanadu::requireSpoolWrite(
+        perma->append("Multi-span left end piece 2."));
+    const auto spanB1 = xanadu::requireSpoolWrite(
+        perma->append("Multi-span right end piece 1. "));
     xanadu::requireSpoolWrite(perma->append(
         "Filler separating right pieces so R9 does not coalesce them."));
-    const auto spanB2 =
-        xanadu::requireSpoolWrite(perma->append("Multi-span right end piece 2."));
+    const auto spanB2 = xanadu::requireSpoolWrite(
+        perma->append("Multi-span right end piece 2."));
 
     originalLink.type    = LinkType::Quotation;
     originalLink.tier    = ProminenceTier::Curated;
@@ -2541,9 +2544,11 @@ TEST(ManifoldTest, anotherAuthorsLinkSetFoldsOverMine) {
   const auto perma = std::make_shared<xanadu::UserPermascroll>();
 
   Store storeMine(perma);
-  auto atMine          = storeMine.sliceGenesis(MicroversionId{});
-  const auto spanMineA = xanadu::requireSpoolWrite(perma->append("My text on side A"));
-  const auto spanMineB = xanadu::requireSpoolWrite(perma->append("My text on side B"));
+  auto atMine = storeMine.sliceGenesis(MicroversionId{});
+  const auto spanMineA =
+      xanadu::requireSpoolWrite(perma->append("My text on side A"));
+  const auto spanMineB =
+      xanadu::requireSpoolWrite(perma->append("My text on side B"));
 
   Link linkMine;
   linkMine.type  = LinkType::Comment;
@@ -2556,7 +2561,7 @@ TEST(ManifoldTest, anotherAuthorsLinkSetFoldsOverMine) {
   // Author Theirs receives Author Mine's document, and authors links over it
   Store storeTheirs(perma);
   storeTheirs.adoptOpRecords(storeMine.opRecords());
-  auto atTheirs          = atMine;
+  auto atTheirs = atMine;
   const auto spanTheirsA =
       xanadu::requireSpoolWrite(perma->append("Their commentary on side A"));
   const auto spanTheirsB =

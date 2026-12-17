@@ -1332,8 +1332,8 @@ RecordId EvidenceCase::retain(const RecordId sourceId,
       } else if (value.storage == StorageClass::Blob &&
                  std::holds_alternative<Binary>(value.value)) {
         const auto bytes = std::get<Binary>(value.value).bytes;
-        const auto span = requireSpoolWrite(
-            impl_->permascroll->append(bytes), "append evidence blob");
+        const auto span  = requireSpoolWrite(impl_->permascroll->append(bytes),
+                                             "append evidence blob");
         cell             = impl_->appendSpanCell(span);
       } else {
         const auto raw =
@@ -1386,8 +1386,8 @@ RecordId EvidenceCase::retain(const RecordId sourceId,
                                       : "http-entity-body");
     impl_->putAttribute(pageRecord, "redacted",
                         page.redacted ? "true" : "false");
-    const auto span = requireSpoolWrite(
-        impl_->permascroll->append(page.body), "append evidence page");
+    const auto span = requireSpoolWrite(impl_->permascroll->append(page.body),
+                                        "append evidence page");
     const auto body = impl_->appendSpanCell(span);
     impl_->link(pageRecord, bodyDimension, body);
   }

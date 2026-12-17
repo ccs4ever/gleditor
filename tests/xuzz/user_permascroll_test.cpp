@@ -38,11 +38,11 @@ using xanadu::OpKind;
 using xanadu::PermascrollRegistry;
 using xanadu::PrimediaSpan;
 using xanadu::PublicKey;
+using xanadu::requireSpoolWrite;
 using xanadu::SignedProvenance;
 using xanadu::Store;
 using xanadu::UserPermascroll;
 using xanadu::identity::Fingerprint;
-using xanadu::requireSpoolWrite;
 
 TEST(UserPermascrollTest, BasicAppendAndRead) {
   UserPermascroll scroll;
@@ -82,12 +82,12 @@ TEST(UserPermascrollTest,
 
   const auto afterAccepted = scroll.size();
   PrimediaSpan rejectedCandidate;
-  EXPECT_THROW(scroll.appendChecked("rejected",
-                                    [&](const PrimediaSpan candidate) {
-                                      rejectedCandidate = candidate;
-                                      throw std::runtime_error(
-                                          "preflight refused");
-                                    }),
+  EXPECT_THROW(static_cast<void>(scroll.appendChecked(
+                   "rejected",
+                   [&](const PrimediaSpan candidate) {
+                     rejectedCandidate = candidate;
+                     throw std::runtime_error("preflight refused");
+                   })),
                std::runtime_error);
   EXPECT_EQ(rejectedCandidate.start, afterAccepted);
   EXPECT_EQ(rejectedCandidate.length, 8U);
@@ -214,21 +214,21 @@ TEST_F(PersistentPermascrollTest,
     EXPECT_EQ(scroll.bytes(), "Story Ideas - revised");
     ASSERT_EQ(scroll.currentScroll().segments.size(), 1U);
     EXPECT_EQ(scroll.currentScroll().segments.front(), first);
-    const auto second =
-        requireSpoolWrite(scroll.sealIncremental(root / "published", provenance));
+    const auto second = requireSpoolWrite(
+        scroll.sealIncremental(root / "published", provenance));
     ASSERT_TRUE(second);
     EXPECT_EQ(second->at, 11U);
     EXPECT_EQ(second->length, 10U);
     EXPECT_NE(second->torrent, first.torrent);
-    EXPECT_FALSE(
-        requireSpoolWrite(scroll.sealIncremental(root / "published", provenance)));
+    EXPECT_FALSE(requireSpoolWrite(
+        scroll.sealIncremental(root / "published", provenance)));
   }
   UserPermascroll reopened(config());
   ASSERT_EQ(reopened.currentScroll().segments.size(), 2U);
   EXPECT_EQ(reopened.currentScroll().segments.front(), first);
   EXPECT_EQ(reopened.currentScroll().length(), reopened.size());
-  EXPECT_FALSE(
-      requireSpoolWrite(reopened.sealIncremental(root / "published", provenance)));
+  EXPECT_FALSE(requireSpoolWrite(
+      reopened.sealIncremental(root / "published", provenance)));
   const auto permissions =
       std::filesystem::status(root / "author/publication-state/data.mdb")
           .permissions();
@@ -241,8 +241,8 @@ TEST_F(PersistentPermascrollTest, FailedOutputDoesNotCommitASeal) {
   {
     UserPermascroll scroll(config());
     requireSpoolWrite(scroll.append("Ideas"));
-    EXPECT_THROW(requireSpoolWrite(
-                     scroll.sealIncremental(root / "author/active.primedia", {})),
+    EXPECT_THROW(requireSpoolWrite(scroll.sealIncremental(
+                     root / "author/active.primedia", {})),
                  std::filesystem::filesystem_error);
     EXPECT_TRUE(scroll.currentScroll().segments.empty());
   }
@@ -271,8 +271,8 @@ TEST_F(PersistentPermascrollTest, MissingSealedBytesAreRefused) {
   {
     UserPermascroll scroll(config());
     requireSpoolWrite(scroll.append("Ideas"));
-    ASSERT_TRUE(requireSpoolWrite(
-        scroll.sealIncremental(root / "published", {})));
+    ASSERT_TRUE(
+        requireSpoolWrite(scroll.sealIncremental(root / "published", {})));
   }
   std::filesystem::resize_file(root / "author/active.primedia", 2);
   EXPECT_THROW(UserPermascroll{config()}, xanadu::PermascrollStateUnreadable);
@@ -312,7 +312,7 @@ TEST_F(PersistentPermascrollTest, AnUnknownStateVersionIsRefusedByNumber) {
 TEST_F(PersistentPermascrollTest, ReadOnlyOpenNeverCreatesOrWritesState) {
   const auto assetDir = root / "readonly";
   std::filesystem::create_directories(assetDir);
-  const auto active = assetDir / "active.primedia";
+  const auto active           = assetDir / "active.primedia";
   const std::string assetText = "read-only asset bytes";
   {
     std::ofstream out(active, std::ios::binary);
@@ -321,7 +321,7 @@ TEST_F(PersistentPermascrollTest, ReadOnlyOpenNeverCreatesOrWritesState) {
   const auto original = std::filesystem::file_size(active);
   UserPermascroll::Config readOnly;
   readOnly.storageDir = assetDir;
-  readOnly.readOnly = true;
+  readOnly.readOnly   = true;
   ASSERT_TRUE(readOnly.deviceKeys.publicKey.isZero());
 
   for (int i = 0; i < 2; ++i) {
@@ -330,9 +330,9 @@ TEST_F(PersistentPermascrollTest, ReadOnlyOpenNeverCreatesOrWritesState) {
         << "read-only construction must not mint identity keys";
     EXPECT_TRUE(scroll.spool().isReadOnly());
     EXPECT_EQ(scroll.bytes(), assetText);
-    EXPECT_EQ(scroll.read(PrimediaSpan{xanadu::localScroll, 0,
-                                       assetText.size()}),
-              assetText);
+    EXPECT_EQ(
+        scroll.read(PrimediaSpan{xanadu::localScroll, 0, assetText.size()}),
+        assetText);
     EXPECT_TRUE(scroll.refresh());
 
     auto appended = scroll.append("!");
@@ -373,7 +373,7 @@ TEST_F(PersistentPermascrollTest, ReadOnlyOpenNeverCreatesOrWritesState) {
 TEST_F(PersistentPermascrollTest, MissingReadOnlyPathIsNotCreated) {
   UserPermascroll::Config readOnly;
   readOnly.storageDir = root / "absent";
-  readOnly.readOnly = true;
+  readOnly.readOnly   = true;
   EXPECT_THROW(UserPermascroll{readOnly}, std::runtime_error);
   EXPECT_FALSE(std::filesystem::exists(readOnly.storageDir));
 }
@@ -655,9 +655,9 @@ TEST(UserPermascrollTest, SubscrollRejectsInvalidDeviceIds) {
                                                std::string(65, 'a')};
 
   for (const auto &id : invalidIds) {
-    EXPECT_THROW(requireSpoolWrite(
-                     scroll.registerSubscroll(id, "/tmp/dummy.primedia")),
-                 std::invalid_argument)
+    EXPECT_THROW(
+        requireSpoolWrite(scroll.registerSubscroll(id, "/tmp/dummy.primedia")),
+        std::invalid_argument)
         << "Expected registerSubscroll to reject invalid device ID: '" << id
         << "'";
     EXPECT_THROW(requireSpoolWrite(scroll.ingestSubscroll(id, {})),
@@ -765,8 +765,7 @@ TEST(UserPermascrollTest, readingWhileAnotherThreadAppendsNeverSeesAHalfSpan) {
 
 TEST(UserPermascrollTest, aViewSurvivesEveryLaterAppend) {
   UserPermascroll scroll;
-  const auto first =
-      requireSpoolWrite(scroll.append("the first thing typed"));
+  const auto first = requireSpoolWrite(scroll.append("the first thing typed"));
   const auto view  = scroll.readView(first);
   ASSERT_EQ(std::string(view), "the first thing typed");
 

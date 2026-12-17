@@ -1164,12 +1164,12 @@ Result<BuiltModule> ModuleBuilder::build() {
   }
 
   const auto dimensions = dimensionRank(*source_);
-  auto closure          = walkModuleClosure(
-      arena, nullptr,
-      {.module     = module,
-       .home       = source_->home(),
-       .dimensions = dimensions,
-       .maxCells   = RuntimeLimits{}.closureCellsFor(path_)});
+  auto closure =
+      walkModuleClosure(arena, nullptr,
+                        {.module     = module,
+                         .home       = source_->home(),
+                         .dimensions = dimensions,
+                         .maxCells   = RuntimeLimits{}.closureCellsFor(path_)});
   if (!closure) return std::unexpected(closure.error());
   // The id row is written after the digest it records, and the digest does
   // not read it, so nothing is circular.

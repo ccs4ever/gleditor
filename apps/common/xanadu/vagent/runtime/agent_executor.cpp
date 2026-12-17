@@ -1062,10 +1062,9 @@ AgentExecutor::execute(const ActorExecution &execution,
   if (!state.prepared) {
     state.program = resolveProgram(execution.grant.programRef);
   }
-  if (!state.prepared &&
-      (execution.spawnRequest == nullptr ||
-       !prepare(state, context, *execution.spawnRequest, execution.grant,
-                execution.stateRoot))) {
+  if (!state.prepared && (execution.spawnRequest == nullptr ||
+                          !prepare(state, context, *execution.spawnRequest,
+                                   execution.grant, execution.stateRoot))) {
     return fatal(state, kCauseInit);
   }
   if (state.resumed) {

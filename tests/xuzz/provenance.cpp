@@ -705,7 +705,7 @@ TEST(ProvenanceTest, documentHelperEmitsSeedableHistoryAndKeepsEarlierSeals) {
   ASSERT_EQ(first.opsSegments.size(), 1U);
   const auto historyPath = dir / first.opsSegments.front().torrent.hex() /
                            "history" / xanadu::sealedOpsName;
-  const auto read        = [](const std::filesystem::path &path) {
+  const auto read = [](const std::filesystem::path &path) {
     std::ifstream in(path, std::ios::binary);
     return std::string(std::istreambuf_iterator<char>(in),
                        std::istreambuf_iterator<char>());

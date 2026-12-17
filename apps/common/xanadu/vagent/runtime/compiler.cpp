@@ -1159,20 +1159,16 @@ Ty Gen::binary(const EBinary &b, CellRef out, SourceLocation loc) {
     emit(OpcodeKind::Value, "cinit",
          {S(curCursor), S(zero_), S(negOne_), S(one_)}, {});
     emit(OpcodeKind::Link, "cscan",
-         {S(frameH_), S(dims_.scan), S(one_),
-          S(curCursor)},
-         {});
+         {S(frameH_), S(dims_.scan), S(one_), S(curCursor)}, {});
     emit(OpcodeKind::Link, "cgrab",
-         {S(curCursor), S(core_.dims().grab),
-          S(one_), S(subj)},
-         {});
+         {S(curCursor), S(core_.dims().grab), S(one_), S(subj)}, {});
 
     const Ty rt = expr(*b.right, out);
 
     // Unlink the cursor from the frame (it hangs posward of it, so its own
     // link is negward) and from the subject, then restore the saved scan.
-    emit(OpcodeKind::Break, "cunc",
-         {S(curCursor), S(dims_.scan), S(negOne_)}, {});
+    emit(OpcodeKind::Break, "cunc", {S(curCursor), S(dims_.scan), S(negOne_)},
+         {});
     emit(OpcodeKind::Break, "cung",
          {S(curCursor), S(core_.dims().grab), S(one_)}, {});
     mov(S(scanSubjG_), S(savedSubj));
@@ -1182,8 +1178,8 @@ Ty Gen::binary(const EBinary &b, CellRef out, SourceLocation loc) {
     jump(scanDone);
 
     place(scanFail);
-    emit(OpcodeKind::Break, "cuncF",
-         {S(curCursor), S(dims_.scan), S(negOne_)}, {});
+    emit(OpcodeKind::Break, "cuncF", {S(curCursor), S(dims_.scan), S(negOne_)},
+         {});
     emit(OpcodeKind::Break, "cungF",
          {S(curCursor), S(core_.dims().grab), S(one_)}, {});
     mov(S(scanSubjG_), S(savedSubj));
@@ -5868,9 +5864,9 @@ void Gen::buildProgramStructure() {
     module = *existing;
   } else {
     module = arena_.makeCell(modulePath);
-    zigzag::expectWritten(arena_.link(
-        zigzag::rankTail(arena_, core_.home(), core_.dims().stdlib),
-        core_.dims().stdlib, DimVector::POS, module));
+    zigzag::expectWritten(
+        arena_.link(zigzag::rankTail(arena_, core_.home(), core_.dims().stdlib),
+                    core_.dims().stdlib, DimVector::POS, module));
   }
   std::set<std::string> typeNames;
   for (const HandlerInfo &h : handlers_) typeNames.insert(h.eventType);
@@ -6502,7 +6498,7 @@ CompiledAgent Gen::run() {
   frameH_   = mintHandle();
   walkH_    = mintHandle();
   for (CellRef &c : scratch_) c = global();
-  pubTmp_ = global();
+  pubTmp_        = global();
   scratchG_      = global();
   failStep_      = mkOp(OpcodeKind::Fail, "SFAIL");
   haltOp_        = mkOp(OpcodeKind::Halt, "HALT");

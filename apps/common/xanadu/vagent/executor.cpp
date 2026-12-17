@@ -106,11 +106,11 @@ eventSymbolsNamed(zigzag::ArenaManifold &arena,
     if (const auto sym = declarationNamed(arena, core, table, name))
       if (std::ranges::find(out, *sym) == out.end()) out.push_back(*sym);
   };
-  const auto own       = agent != noCell
-                             ? agentDeclarations(arena, core, agent)
-                             : ownDeclarations(arena, core, programRoot);
-  const auto ownModule = agent != noCell ? agentModuleOf(arena, core, agent)
-                                         : ownModuleOf(arena, core, programRoot);
+  const auto own       = agent != noCell ? agentDeclarations(arena, core, agent)
+                                         : ownDeclarations(arena, core, programRoot);
+  const auto ownModule = agent != noCell
+                             ? agentModuleOf(arena, core, agent)
+                             : ownModuleOf(arena, core, programRoot);
   if (own) add(*own);
   // Every other module whose agent shares this context: each directory's
   // module stamp names its instance table.
@@ -1066,10 +1066,10 @@ VagentExecutor::operator()(const ActorExecution &exec, WorkerContext &ctx) {
         if (!res) return false;
         CellRef outHead = arena.makeCell("List");
         for (CellRef r : *res) {
-          zigzag::expectWritten(
-              arena.link(zigzag::rankTail(arena, outHead, core.dims().step),
-                         core.dims().step, DimVector::POS,
-                         zigzag::vortex::makeReferenceCell(arena, CellReference{r})));
+          zigzag::expectWritten(arena.link(
+              zigzag::rankTail(arena, outHead, core.dims().step),
+              core.dims().step, DimVector::POS,
+              zigzag::vortex::makeReferenceCell(arena, CellReference{r})));
         }
         resVal = CellValue{CellReference{outHead}};
       } else if (metaVerb == "registration") {
@@ -1108,10 +1108,10 @@ VagentExecutor::operator()(const ActorExecution &exec, WorkerContext &ctx) {
         auto cls        = meta.clausesOf(asCell(metaArgs[0]));
         CellRef outHead = arena.makeCell("List");
         for (CellRef c : cls) {
-          zigzag::expectWritten(
-              arena.link(zigzag::rankTail(arena, outHead, core.dims().step),
-                         core.dims().step, DimVector::POS,
-                         zigzag::vortex::makeReferenceCell(arena, CellReference{c})));
+          zigzag::expectWritten(arena.link(
+              zigzag::rankTail(arena, outHead, core.dims().step),
+              core.dims().step, DimVector::POS,
+              zigzag::vortex::makeReferenceCell(arena, CellReference{c})));
         }
         resVal = CellValue{CellReference{outHead}};
       } else if (metaVerb == "test_of") {
@@ -1203,21 +1203,22 @@ VagentExecutor::operator()(const ActorExecution &exec, WorkerContext &ctx) {
         if (!m) return false;
       } else if (metaVerb == "graft_plan") {
         if (metaArgs.size() < 4) return false;
-        auto r = meta.graftPlan(symbolTargetOf(asStr(metaArgs[0])), asStr(metaArgs[1]),
-                                asCell(metaArgs[2]), asCell(metaArgs[3]));
+        auto r = meta.graftPlan(symbolTargetOf(asStr(metaArgs[0])),
+                                asStr(metaArgs[1]), asCell(metaArgs[2]),
+                                asCell(metaArgs[3]));
         if (!r) return false;
         resVal = CellValue{CellReference{*r}};
       } else if (metaVerb == "graft_handler") {
         if (metaArgs.size() < 5) return false;
-        auto r = meta.graftHandler(symbolTargetOf(asStr(metaArgs[0])), asStr(metaArgs[1]),
-                                   asCell(metaArgs[2]), asCell(metaArgs[3]),
-                                   asInt(metaArgs[4]));
+        auto r = meta.graftHandler(symbolTargetOf(asStr(metaArgs[0])),
+                                   asStr(metaArgs[1]), asCell(metaArgs[2]),
+                                   asCell(metaArgs[3]), asInt(metaArgs[4]));
         if (!r) return false;
         resVal = CellValue{CellReference{*r}};
       } else if (metaVerb == "graft_method") {
         if (metaArgs.size() < 3) return false;
-        auto r = meta.graftMethod(symbolTargetOf(asStr(metaArgs[0])), asStr(metaArgs[1]),
-                                  asCell(metaArgs[2]));
+        auto r = meta.graftMethod(symbolTargetOf(asStr(metaArgs[0])),
+                                  asStr(metaArgs[1]), asCell(metaArgs[2]));
         if (!r) return false;
         resVal = CellValue{CellReference{*r}};
       } else if (metaVerb == "prune") {
@@ -1234,21 +1235,22 @@ VagentExecutor::operator()(const ActorExecution &exec, WorkerContext &ctx) {
         if (!m) return false;
       } else if (metaVerb == "learn_plan") {
         if (metaArgs.size() < 4) return false;
-        auto r = meta.learnPlan(symbolTargetOf(asStr(metaArgs[0])), asStr(metaArgs[1]),
-                                asCell(metaArgs[2]), asCell(metaArgs[3]));
+        auto r = meta.learnPlan(symbolTargetOf(asStr(metaArgs[0])),
+                                asStr(metaArgs[1]), asCell(metaArgs[2]),
+                                asCell(metaArgs[3]));
         if (!r) return false;
         resVal = CellValue{CellReference{*r}};
       } else if (metaVerb == "learn_handler") {
         if (metaArgs.size() < 5) return false;
-        auto r = meta.learnHandler(symbolTargetOf(asStr(metaArgs[0])), asStr(metaArgs[1]),
-                                   asCell(metaArgs[2]), asCell(metaArgs[3]),
-                                   asInt(metaArgs[4]));
+        auto r = meta.learnHandler(symbolTargetOf(asStr(metaArgs[0])),
+                                   asStr(metaArgs[1]), asCell(metaArgs[2]),
+                                   asCell(metaArgs[3]), asInt(metaArgs[4]));
         if (!r) return false;
         resVal = CellValue{CellReference{*r}};
       } else if (metaVerb == "learn_method") {
         if (metaArgs.size() < 3) return false;
-        auto r = meta.learnMethod(symbolTargetOf(asStr(metaArgs[0])), asStr(metaArgs[1]),
-                                  asCell(metaArgs[2]));
+        auto r = meta.learnMethod(symbolTargetOf(asStr(metaArgs[0])),
+                                  asStr(metaArgs[1]), asCell(metaArgs[2]));
         if (!r) return false;
         resVal = CellValue{CellReference{*r}};
       } else if (metaVerb == "unlearn") {
@@ -1321,10 +1323,10 @@ VagentExecutor::operator()(const ActorExecution &exec, WorkerContext &ctx) {
         CellRef outHead = arena.makeCell("List");
         for (CellRef c :
              meta.linksOf(asCell(metaArgs[0]), asStr(metaArgs[1]))) {
-          zigzag::expectWritten(
-              arena.link(zigzag::rankTail(arena, outHead, core.dims().step),
-                         core.dims().step, DimVector::POS,
-                         zigzag::vortex::makeReferenceCell(arena, CellReference{c})));
+          zigzag::expectWritten(arena.link(
+              zigzag::rankTail(arena, outHead, core.dims().step),
+              core.dims().step, DimVector::POS,
+              zigzag::vortex::makeReferenceCell(arena, CellReference{c})));
         }
         resVal = CellValue{CellReference{outHead}};
       } else if (metaVerb == "set_link") {
@@ -2071,7 +2073,9 @@ VagentExecutor::operator()(const ActorExecution &exec, WorkerContext &ctx) {
       // `on install { speed := … }` writes the frame's own field.
       const auto runLifecycle = [&](CellRef clause, std::vector<CellValue> args,
                                     CellRef owner) {
-        args.push_back(CellValue{CellReference{owner}});
+        // Built in place: gcc's -Wmaybe-uninitialized misreads moving a
+        // temporary CellValue as reading its string alternative.
+        args.emplace_back(CellReference{owner});
         if (!zigzag::rankAfter(arena, clause, core.dims().step).empty()) {
           (void)runSpine(clause, args, nullptr);
           return;
@@ -2181,7 +2185,7 @@ VagentExecutor::operator()(const ActorExecution &exec, WorkerContext &ctx) {
       // so the args gain the owner ref.
       const auto seedFields = [&](CellRef owner, CellRef descriptor,
                                   std::vector<CellValue> args) {
-        args.push_back(CellValue{CellReference{owner}});
+        args.emplace_back(CellReference{owner});
         if (const auto rec =
                 varsRecord(arena, core, descriptor, "fields", false))
           if (const auto list =
@@ -2381,8 +2385,8 @@ VagentExecutor::operator()(const ActorExecution &exec, WorkerContext &ctx) {
   // fields then, and its guard arity-refuses — which reads as a
   // failed `where`, not a turn fault.
   auto dispatchEvent = [&](std::string_view name, CellRef seen) -> bool {
-    const auto eventSyms = eventSymbolsNamed(arena, core, programRoot,
-                                               binds.agentCell, name);
+    const auto eventSyms =
+        eventSymbolsNamed(arena, core, programRoot, binds.agentCell, name);
     if (eventSyms.empty()) return true;
     eventConsumed = false;
     CellRef payload{noCell};
@@ -2418,7 +2422,7 @@ VagentExecutor::operator()(const ActorExecution &exec, WorkerContext &ctx) {
         if (!pname) break;
         if (arena.textOf(*pname) == "$owner") {
           if (owner == noCell) return args;
-          args.push_back(CellValue{CellReference{owner}});
+          args.emplace_back(CellReference{owner});
           continue;
         }
         if (const auto field = termField(core, payload, arena.textOf(*pname))) {
@@ -2888,7 +2892,7 @@ VagentExecutor::operator()(const ActorExecution &exec, WorkerContext &ctx) {
         // result (the producing segment's head carries the declared
         // result type refTypedResult reads).
         std::optional<CellValue> answerValue;
-        bool answerRan           = false;
+        bool answerRan = false;
         if (arena
                 .linked(answerHead, core.findOrMintDimension("d.entry"),
                         DimVector::POS)
@@ -2928,8 +2932,7 @@ VagentExecutor::operator()(const ActorExecution &exec, WorkerContext &ctx) {
         // rides as the cell itself so the asker's `r.field` reads
         // through #FIND. A ref-typed Int64 answer mints refCell —
         // unmarked it dead-reads through the next fold.
-        const auto value =
-            zigzag::vortex::makeValueCell(arena, *answerValue);
+        const auto value = zigzag::vortex::makeValueCell(arena, *answerValue);
         stageOutbox("answer", value, senderName, {}, noCell, requestId, pred);
         continue;
       }
@@ -3653,8 +3656,7 @@ VagentExecutor::operator()(const ActorExecution &exec, WorkerContext &ctx) {
             std::unordered_set<CellRef> tried;
             for (const auto member :
                  zigzag::rankAfter(arena, *triedCell, core.dims().step))
-              if (const auto n = arena.handleTarget(member))
-                tried.insert(*n);
+              if (const auto n = arena.handleTarget(member)) tried.insert(*n);
             const auto picked =
                 meta.selectClause(goalCell, tried,
                                   static_cast<std::size_t>(setting(

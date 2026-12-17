@@ -111,7 +111,7 @@ struct MetaDimensions {
   /// along its verb's dim *is* the verb, so replay dispatches on which dim
   /// the patch leaves by and never on a verb's spelling.
   std::array<DimRef, 5> patchVerb{noCell, noCell, noCell, noCell, noCell};
-  DimRef lineage{noCell};        ///< d.lineage — reify twin → source head rank
+  DimRef lineage{noCell}; ///< d.lineage — reify twin → source head rank
   DimRef kindRegistered{
       noCell};               ///< d.kind-registered — durable registered heads
   DimRef pendingReg{noCell}; ///< d.pending-reg — trailed pending reg queue
@@ -828,7 +828,7 @@ public:
   /// returns the Posward target or @p fallback — a plain `Cell` the
   /// spine can branch on via `zz.text_of`/equality without unwrapping.
   [[nodiscard]] CellRef linkOr(CellRef cell, std::string_view dim,
-                             CellRef fallback) const;
+                               CellRef fallback) const;
   bool setLink(CellRef cell, std::string_view dim, CellRef val);
   bool appendLink(CellRef cell, std::string_view dim, CellRef val);
 

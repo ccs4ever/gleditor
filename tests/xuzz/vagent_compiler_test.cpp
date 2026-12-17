@@ -45,7 +45,9 @@ struct ScalarHarness {
     EXPECT_TRUE(result.success) << result.errorMessage;
     const auto pc = vm.getCursorOpcode(cursor);
     EXPECT_TRUE(pc);
-    if (pc) EXPECT_EQ(vm.getOpcodeKind(*pc), OpcodeKind::Halt);
+    if (pc) {
+      EXPECT_EQ(vm.getOpcodeKind(*pc), OpcodeKind::Halt);
+    }
     return cursor;
   }
 
@@ -907,7 +909,9 @@ TEST(VAgentCompilerTest, DiscardDoesNotChangeFailureOrSelectedArmBehavior) {
     ASSERT_TRUE(statement);
     h.run(*statement);
     EXPECT_FALSE(h.produced(*statement));
-    if (source == std::string_view("fail")) EXPECT_FALSE(statement->resultType);
+    if (source == std::string_view("fail")) {
+      EXPECT_FALSE(statement->resultType);
+    }
   }
 }
 
@@ -1791,8 +1795,7 @@ TEST(VAgentCompilerTest, LetPatternBindsAndElseDiverges) {
   const CompilerBindings bindings{
       {"m", {map.result, Type{"Map", {Type{"Int", {}}, Type{"Int", {}}}}}}};
 
-  auto hit =
-      compileRun("{ let ?x := m[1]; x + 1 }", bindings);
+  auto hit             = compileRun("{ let ?x := m[1]; x + 1 }", bindings);
   const auto hitCursor = ctx.vm.spawnCursor(hit.entry);
   ctx.vm.setCursorOpcode(hitCursor, hit.entry);
   ASSERT_TRUE(ctx.vm.run(hitCursor).success);
@@ -1801,7 +1804,7 @@ TEST(VAgentCompilerTest, LetPatternBindsAndElseDiverges) {
   // The statement wrapper turns a body failure into produced=false +
   // Halt: the failed index surfaces as an unproduced halt, not a VM
   // error.
-  auto miss = compileRun("{ let ?x := m[2]; x }", bindings);
+  auto miss             = compileRun("{ let ?x := m[2]; x }", bindings);
   const auto missCursor = ctx.vm.spawnCursor(miss.entry);
   ctx.vm.setCursorOpcode(missCursor, miss.entry);
   ASSERT_TRUE(ctx.vm.run(missCursor).success);

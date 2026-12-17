@@ -189,7 +189,7 @@ TEST(TranscopyrightStorageTest, userPermascrollSealsHolesAsZeroFillOnWire) {
   // Append 100 bytes of author text
   const std::string text = "012345678901234567890123456789012345678901234567890"
                            "1234567890123456789012345678901234567890123456789";
-  const auto span = requireSpoolWrite(scroll.append(text));
+  const auto span        = requireSpoolWrite(scroll.append(text));
   EXPECT_EQ(span.length, 100U);
 
   // Withhold bytes [20, 50)

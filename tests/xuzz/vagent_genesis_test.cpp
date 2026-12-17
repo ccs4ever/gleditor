@@ -595,8 +595,9 @@ TEST(VagentGenesisTest, FullCeremonyReplaysMutations) {
   EXPECT_EQ(outcome->opsCompared, f.imageExtent);
   // (b): the recorded enumeration registered — no scan.
   EXPECT_EQ(outcome->opsRegistered, 3U);
-  EXPECT_TRUE(std::ranges::find(outcome->dimsMinted, std::string{"d.custom-ref"}) !=
-              outcome->dimsMinted.end())
+  EXPECT_TRUE(
+      std::ranges::find(outcome->dimsMinted, std::string{"d.custom-ref"}) !=
+      outcome->dimsMinted.end())
       << "the recipe's unfiled dim name must mint through the sweep";
   // (d): four live verbs replayed, the dead one dropped.
   EXPECT_EQ(outcome->patchesReplayed, 4U);
@@ -648,10 +649,11 @@ TEST(VagentGenesisTest, FullCeremonyReplaysMutations) {
     current = *next;
   }
   EXPECT_LT(hops, 8U) << "the where-copy's +d.entry chain never reached an op";
-  if (hops < 8)
+  if (hops < 8) {
     EXPECT_EQ(ar.asInt64(current).value_or(-1),
               static_cast<std::int64_t>(OpcodeKind::Nop))
         << "reify:src:where:2's entry resolves to a twin of its recorded op";
+  }
 
   // ---- (d): learn_handler — clause plus the priority record ---------
   const auto patch3 =
@@ -1018,10 +1020,11 @@ TEST(VagentGenesisTest, SessionLearnRegenesisLearnCycles) {
     resolve = *next;
   }
   EXPECT_LT(hops, 8U);
-  if (hops < 8)
+  if (hops < 8) {
     EXPECT_EQ(a1.asInt64(resolve).value_or(-1),
               static_cast<std::int64_t>(OpcodeKind::Nop))
         << "the folded copy's entry chain ends on frag-a's op kind";
+  }
 
   // -- Session 2 inside the post-genesis context: learn_where on the
   //    replayed clause — the learn → re-genesis → learn cycle. --------
@@ -1065,10 +1068,11 @@ TEST(VagentGenesisTest, SessionLearnRegenesisLearnCycles) {
     resolve = *next;
   }
   EXPECT_LT(hops, 8U);
-  if (hops < 8)
+  if (hops < 8) {
     EXPECT_EQ(a2.asInt64(resolve).value_or(-1),
               static_cast<std::int64_t>(OpcodeKind::Return))
         << "the where copy's entry chain ends on frag-b's op kind";
+  }
 
   // Both patch records stayed durable — one rank walk, exactly two.
   std::size_t patchRank = 0;

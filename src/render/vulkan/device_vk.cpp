@@ -226,9 +226,9 @@ void DeviceVK::createInstance() {
       info.sType = VK_STRUCTURE_TYPE_DEBUG_UTILS_MESSENGER_CREATE_INFO_EXT;
       info.messageSeverity = VK_DEBUG_UTILS_MESSAGE_SEVERITY_WARNING_BIT_EXT |
                              VK_DEBUG_UTILS_MESSAGE_SEVERITY_ERROR_BIT_EXT;
-      info.messageType     = VK_DEBUG_UTILS_MESSAGE_TYPE_GENERAL_BIT_EXT |
-                             VK_DEBUG_UTILS_MESSAGE_TYPE_VALIDATION_BIT_EXT |
-                             VK_DEBUG_UTILS_MESSAGE_TYPE_PERFORMANCE_BIT_EXT;
+      info.messageType = VK_DEBUG_UTILS_MESSAGE_TYPE_GENERAL_BIT_EXT |
+                         VK_DEBUG_UTILS_MESSAGE_TYPE_VALIDATION_BIT_EXT |
+                         VK_DEBUG_UTILS_MESSAGE_TYPE_PERFORMANCE_BIT_EXT;
       info.pfnUserCallback = debugCallback;
       info.pUserData       = &diagnostics;
       create(instance, &info, nullptr, &debugMessenger);
@@ -341,9 +341,14 @@ void DeviceVK::createLogicalDevice() {
   // MoltenVK device does and no conformant driver ever does, so this is a
   // per-device check rather than a platform one, the same as the instance
   // extension above.
-  if (deviceExtensionAvailable(physicalDevice,
-                               VK_KHR_PORTABILITY_SUBSET_EXTENSION_NAME)) {
-    deviceExtensions.push_back(VK_KHR_PORTABILITY_SUBSET_EXTENSION_NAME);
+  //
+  // The name is spelled out rather than taken from
+  // VK_KHR_PORTABILITY_SUBSET_EXTENSION_NAME: Arch's Vulkan 1.4.370 headers
+  // do not declare that macro here, while the extension's registered name is
+  // fixed.
+  constexpr const char *kPortabilitySubset = "VK_KHR_portability_subset";
+  if (deviceExtensionAvailable(physicalDevice, kPortabilitySubset)) {
+    deviceExtensions.push_back(kPortabilitySubset);
   }
 
   // Without independentBlend every colour attachment of a pipeline must carry

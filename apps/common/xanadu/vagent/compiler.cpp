@@ -334,12 +334,12 @@ private:
 
   static bool isBuiltinCall(std::string_view name) {
     static const std::unordered_set<std::string_view> kBuiltins{
-        "str_len",  "byte_at",    "str_slice",   "int_to_str",  "str_to_int",
-        "abs",      "min",        "max",         "clamp",       "trim",
-        "to_lower",   "to_upper",    "head_of",     "make_cell",
-        "program",  "agent_cell", "boot_writer", "boot_linker", "tab",
-        "move",     "match",      "many",        "upto",        "any",
-        "find",     "pos",        "subject",
+        "str_len",    "byte_at",     "str_slice",   "int_to_str", "str_to_int",
+        "abs",        "min",         "max",         "clamp",      "trim",
+        "to_lower",   "to_upper",    "head_of",     "make_cell",  "program",
+        "agent_cell", "boot_writer", "boot_linker", "tab",        "move",
+        "match",      "many",        "upto",        "any",        "find",
+        "pos",        "subject",
     };
     return kBuiltins.contains(name);
   }
@@ -379,15 +379,24 @@ private:
   // The host ops that only read: they may stand in a condition.
   static bool readsOnly(std::string_view label) {
     static const std::unordered_set<std::string_view> kReads{
-        "#MAP_GET",        "#MAP_HAS",
-        "#MAP_KEYS",       "#MAP_LEN",
-        "#ZZ_TEXT_OF",     "#ZZ_FOLLOW",
-        "#ZZ_INT_OF",      "#ZZ_STEP",
-        "#HYPER_LCA",      "#HYPER_PATH",
-        "#HYPER_IS_ANCESTOR_OF", "#HYPER_DEPTH",
-        "#HYPER_JUMP_ANCESTOR",  "#HYPER_PARENT",
-        "#HYPER_NEXT",     "#HYPER_CHILDREN",
-        "#HYPER_TO_STR",   "#HYPER_BRANCH_LETTERS",
+        "#MAP_GET",
+        "#MAP_HAS",
+        "#MAP_KEYS",
+        "#MAP_LEN",
+        "#ZZ_TEXT_OF",
+        "#ZZ_FOLLOW",
+        "#ZZ_INT_OF",
+        "#ZZ_STEP",
+        "#HYPER_LCA",
+        "#HYPER_PATH",
+        "#HYPER_IS_ANCESTOR_OF",
+        "#HYPER_DEPTH",
+        "#HYPER_JUMP_ANCESTOR",
+        "#HYPER_PARENT",
+        "#HYPER_NEXT",
+        "#HYPER_CHILDREN",
+        "#HYPER_TO_STR",
+        "#HYPER_BRANCH_LETTERS",
     };
     return kReads.contains(label);
   }
@@ -675,10 +684,9 @@ private:
           // Track 4C/4E's rich values are graph structures — a map root,
           // a tuple/list rank, a MicroVersion descriptor — not scalar
           // payloads, so they carry no render contract here.
-          *type == Scalar::Map ||
-          *type == Scalar::Tuple || *type == Scalar::List ||
-          *type == Scalar::MicroVersion || *type == Scalar::Range ||
-          *type == Scalar::Any ||
+          *type == Scalar::Map || *type == Scalar::Tuple ||
+          *type == Scalar::List || *type == Scalar::MicroVersion ||
+          *type == Scalar::Range || *type == Scalar::Any ||
           // A Cell binding is a ref-box: the int content must name a live
           // cell.
           (*type == Scalar::Cell &&
@@ -2691,9 +2699,9 @@ private:
     switch (hostAnswer(abi)) {
     case HostAnswer::Truth: {
       const auto answer = temporary();
-      continuation      = gate(answer, copy(output, cells_->unit, continuation),
-                               cells_->fail);
-      output            = answer;
+      continuation =
+          gate(answer, copy(output, cells_->unit, continuation), cells_->fail);
+      output = answer;
       break;
     }
     case HostAnswer::Maybe: {
@@ -3001,8 +3009,8 @@ private:
       const auto success = copy(output, cells_->unit, continuation);
       bindIn(choice, success);
       spin(readDepth, choice);
-      spin(choice, emit(*expression.children.front(), input,
-                        cut(depth, cells_->fail)));
+      spin(choice,
+           emit(*expression.children.front(), input, cut(depth, cells_->fail)));
       return readDepth;
     }
     case ExprKind::Binary: {
@@ -3121,8 +3129,8 @@ private:
           operationEntry     = hostCall(
               "#HYPER_CMP", {leftValue, rightValue}, sign,
               arithmetic(operation(op), sign, cells_->zero, matches,
-                         gate(matches, copy(output, rightValue, continuation),
-                              cells_->fail)));
+                             gate(matches, copy(output, rightValue, continuation),
+                                  cells_->fail)));
         } else {
           const auto matches = temporary();
           operationEntry =
@@ -3466,8 +3474,8 @@ private:
             std::vector<const Expr *> operands{&receiver};
             for (std::size_t i = 1; i < expression.children.size(); ++i)
               operands.push_back(expression.children[i].get());
-            return emitHostCall(method->label, operands, output,
-                                continuation, method->result);
+            return emitHostCall(method->label, operands, output, continuation,
+                                method->result);
           }
         }
       }
@@ -3920,7 +3928,8 @@ private:
 
     const auto runCall = mint(OpcodeKind::RunCall);
     bindInNamed(runCall, head, label, "run", head);
-    bindIn(runCall, dimOperand(core_.findOrMintDimension("d.entry"), "d.entry"));
+    bindIn(runCall,
+           dimOperand(core_.findOrMintDimension("d.entry"), "d.entry"));
     bindIn(runCall, cells_->fail);
     spin(runCall, runResume);
 
@@ -4293,9 +4302,9 @@ private:
   // marker: how a read of a place that may be empty lowers.
   CellRef presentOrFail(CellRef value, CellRef output, CellRef continuation) {
     const auto empty = temporary();
-    return unaryOp(OpcodeKind::IsAbsent, value, empty,
-                   gate(empty, cells_->fail,
-                        copy(output, value, continuation)));
+    return unaryOp(
+        OpcodeKind::IsAbsent, value, empty,
+        gate(empty, cells_->fail, copy(output, value, continuation)));
   }
 
   // The same for a host answer that reports "no answer" as the

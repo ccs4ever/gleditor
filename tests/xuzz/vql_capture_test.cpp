@@ -359,7 +359,7 @@ std::vector<std::string> exportAndRun(const Case &c) {
                                     compiled.resultSlots);
     // The opcode is in the program: the lambda body emitted it.
     const auto kind = c.name.substr(0, c.name.find('/'));
-    if (kind != "Lens")
+    if (kind != "Lens") {
       EXPECT_TRUE(std::ranges::any_of(compiled.generatedOpcodes,
                                       [&](const CellRef op) {
                                         const auto k = vm.getOpcodeKind(op);
@@ -367,6 +367,7 @@ std::vector<std::string> exportAndRun(const Case &c) {
                                                         kind;
                                       }))
           << kind << " was not emitted";
+    }
     xanadu::Store store(scroll);
     compiler.exportToStore(store);
     store.save((temporary.path / "program").string());

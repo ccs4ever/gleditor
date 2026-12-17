@@ -19,12 +19,18 @@ descriptorRecord(zigzag::vortex::VortexCore &core, zigzag::CellRef descriptor,
   const auto &dims  = core.dims();
   const auto fields = fragmentRecordDims(core);
   zigzag::DimRef dim{};
-  if (key == "result") dim = dims.fragmentResult;
-  else if (key == "produced") dim = dims.fragmentProduced;
-  else if (key == "pure") dim = fields.pure;
-  else if (key == "closed") dim = fields.closed;
-  else if (key == "arity") dim = fields.arity;
-  else return std::nullopt;
+  if (key == "result")
+    dim = dims.fragmentResult;
+  else if (key == "produced")
+    dim = dims.fragmentProduced;
+  else if (key == "pure")
+    dim = fields.pure;
+  else if (key == "closed")
+    dim = fields.closed;
+  else if (key == "arity")
+    dim = fields.arity;
+  else
+    return std::nullopt;
   return core.arena().linked(descriptor, dim, zigzag::Posward);
 }
 

@@ -208,7 +208,9 @@ CellRef finishView(LowerContext &ctx, const Operands &operands,
                    const Cut &cut) {
   const auto view      = cut.origin;
   ctx.rankAxes()[view] = {operands.axis};
-  if (operands.reversed) ctx.rankReversed()[view] = {true};
+  // Not `= {true}`: gcc's -Warray-bounds misreads the vector<bool>
+  // initializer-list assignment as copying past its one word.
+  if (operands.reversed) ctx.rankReversed()[view] = std::vector<bool>(1, true);
   ctx.rankBounds()[view] = {cut.bound};
   const std::array inputs{operands.operand, operands.count};
   emit::mergeRankInputDependencies(ctx, view, inputs);

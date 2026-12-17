@@ -292,9 +292,9 @@ bool SegmentedPrimediaSpool::openActiveSegment(
     ::close(*activeFd);
     activeFd.reset();
   }
-  readOnly = false;
+  readOnly   = false;
   activePath = path.string();
-  readOnly = false;
+  readOnly   = false;
   if (requestedReadOnly) {
     activeFd = openDescriptor(activePath.c_str(), O_RDONLY);
     readOnly = activeFd.has_value();

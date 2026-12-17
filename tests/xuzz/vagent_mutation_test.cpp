@@ -454,8 +454,8 @@ TEST(VagentMutationTest, GraftWhereRefusesImpureOrMismatchedTest) {
   const auto impure = mintFragmentHead(h, OpcodeKind::Return, "i", false, "()");
   EXPECT_FALSE(h.rt().graftWhere(clause, impure.head).has_value());
   // A formals mismatch refuses against the clause's formals.
-  const auto wrong = mintFragmentHead(h, OpcodeKind::Return, "w", true, "()",
-                                      {{"x", "Int"}});
+  const auto wrong =
+      mintFragmentHead(h, OpcodeKind::Return, "w", true, "()", {{"x", "Int"}});
   EXPECT_FALSE(h.rt().graftWhere(clause, wrong.head).has_value());
   // A test is a goal whose value is never read, so a different result
   // type with the same formals still grafts.
@@ -915,8 +915,7 @@ TEST(VagentMutationTest, LearnAdmitsFailUntilResumeRefusesFailForever) {
 
   // A run-role record resolving head-less (Forager on the module it names;
   // its values name an op, never a head) is fail-forever — refused.
-  const auto doomed =
-      mintFragmentHead(h, OpcodeKind::Return, "x", true, "()");
+  const auto doomed = mintFragmentHead(h, OpcodeKind::Return, "x", true, "()");
   appendRefs(h, doomed.head,
              refRecord(h, h.arena.makeCell(), "Forager", "run", demo));
   const auto dead = h.rt().verifyClosed(doomed.head);

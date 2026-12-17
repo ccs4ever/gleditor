@@ -54,7 +54,6 @@ std::optional<CellRef> chainCells(ArenaManifold &arena,
   return cells.empty() ? std::nullopt : std::optional<CellRef>{cells.front()};
 }
 
-
 /// Charge @p amount units of work fuel: the arena's consumeWork() spends one.
 void chargeWork(const ArenaManifold &arena, const std::size_t amount) {
   for (std::size_t i = 0; i < amount; ++i) arena.consumeWork();
@@ -1033,13 +1032,12 @@ VortexStdLib::dispatchRoutine(const RoutineKind routine,
   case RoutineKind::GoalAny:
   case RoutineKind::GoalMany:
   case RoutineKind::GoalBal: {
-    const bool explicitCursor = args.size() >= 2 &&
-                                routine != RoutineKind::GoalBal;
-    const auto cursor =
-        explicitCursor ? refArg(0) : std::optional<CellRef>{};
+    const bool explicitCursor =
+        args.size() >= 2 && routine != RoutineKind::GoalBal;
+    const auto cursor = explicitCursor ? refArg(0) : std::optional<CellRef>{};
     if (explicitCursor && !cursor) return {};
     const std::size_t at = explicitCursor ? 1 : 0;
-    const auto text = [&args](const std::size_t i) -> std::string {
+    const auto text      = [&args](const std::size_t i) -> std::string {
       if (i >= args.size()) return {};
       const auto *str = std::get_if<std::string>(&args[i]);
       return nullptr == str ? std::string{} : *str;
@@ -1051,19 +1049,26 @@ VortexStdLib::dispatchRoutine(const RoutineKind routine,
       if (!res) return {};
       return {CellValue{*res}};
     };
-    const auto list =
-        [&](const std::vector<std::int64_t> &matches) -> std::vector<CellValue> {
+    const auto list = [&](const std::vector<std::int64_t> &matches)
+        -> std::vector<CellValue> {
       std::vector<CellValue> items(matches.begin(), matches.end());
       return answer(createList(items));
     };
     switch (routine) {
-    case RoutineKind::GoalTab: return one(scanTab(integer(at), cursor));
-    case RoutineKind::GoalMove: return one(scanMove(integer(at), cursor));
-    case RoutineKind::GoalMatch: return one(scanMatch(text(at), cursor));
-    case RoutineKind::GoalFind: return list(scanFind(text(at), cursor));
-    case RoutineKind::GoalUpto: return list(scanUpto(text(at), cursor));
-    case RoutineKind::GoalAny: return one(scanAny(text(at), cursor));
-    case RoutineKind::GoalMany: return one(scanMany(text(at), cursor));
+    case RoutineKind::GoalTab:
+      return one(scanTab(integer(at), cursor));
+    case RoutineKind::GoalMove:
+      return one(scanMove(integer(at), cursor));
+    case RoutineKind::GoalMatch:
+      return one(scanMatch(text(at), cursor));
+    case RoutineKind::GoalFind:
+      return list(scanFind(text(at), cursor));
+    case RoutineKind::GoalUpto:
+      return list(scanUpto(text(at), cursor));
+    case RoutineKind::GoalAny:
+      return one(scanAny(text(at), cursor));
+    case RoutineKind::GoalMany:
+      return one(scanMany(text(at), cursor));
     default: {
       const std::string open  = text(1);
       const std::string close = text(2);
@@ -1439,8 +1444,7 @@ DimRef VortexStdLib::mapHeightDim() {
 
 std::optional<CellRef> VortexStdLib::mapChild(const CellRef node,
                                               const bool left) const {
-  return step(core_.arena(), node,
-              left ? mapLeftDim_ : mapRightDim_);
+  return step(core_.arena(), node, left ? mapLeftDim_ : mapRightDim_);
 }
 
 std::optional<std::int64_t>
@@ -1690,9 +1694,9 @@ bool VortexStdLib::mapSet(CellRef mapRoot, const CellValue &key,
     // Tree edge, then the d.step splice: a left insert lands between the
     // predecessor and current, a right insert between current and successor —
     // the same in-order slot the unbalanced tree always used.
-    zigzag::expectWritten(
-        arena.link(current, wentLeft ? mapLeftDim_ : mapRightDim_,
-                   DimVector::POS, keyCell));
+    zigzag::expectWritten(arena.link(current,
+                                     wentLeft ? mapLeftDim_ : mapRightDim_,
+                                     DimVector::POS, keyCell));
     if (wentLeft) {
       if (const auto pred =
               step(arena, current, core_.dims().step, DimVector::NEG)) {
@@ -1738,9 +1742,8 @@ bool VortexStdLib::mapSet(CellRef mapRoot, const CellValue &key,
         };
         const CellRef parent = i > 0 ? path[i - 1].first : noCell;
         const DimRef parentDim =
-            i > 0
-                ? (path[i - 1].second ? mapLeftDim_ : mapRightDim_)
-                : core_.dims().grab;
+            i > 0 ? (path[i - 1].second ? mapLeftDim_ : mapRightDim_)
+                  : core_.dims().grab;
         if (rightHeavy) {
           // bf = right - left > 1: the right subtree is tall, so the
           // node rotates LEFT — its right child comes up. A left-leaning
@@ -3076,7 +3079,8 @@ void VortexStdLib::buildGoalModule(abi::ModuleInstaller &mod) {
   hostRoutine("upto", RoutineKind::GoalUpto, {operand()}, operand());
   hostRoutine("any", RoutineKind::GoalAny, {operand()}, operand());
   hostRoutine("many", RoutineKind::GoalMany, {operand()}, operand());
-  hostRoutine("bal", RoutineKind::GoalBal, {operand(), operand(), operand()}, operand());
+  hostRoutine("bal", RoutineKind::GoalBal, {operand(), operand(), operand()},
+              operand());
 
   GLEDITOR_LOG_DEBUG("vortex.stdlib",
                      "std:goal woven: generators, limit, cmp, scan plumbing");
@@ -3326,10 +3330,10 @@ VortexStdLib::scanTab(const std::int64_t targetPos,
   const std::int64_t hi     = std::max(currentPos, norm);
   const std::int64_t count  = hi - lo;
   const std::int64_t offset = lo - 1;
-  std::string traversed = count > 0 && offset >= 0 && offset < len
-                              ? subjStr.substr(static_cast<std::size_t>(offset),
-                                               static_cast<std::size_t>(count))
-                              : "";
+  std::string traversed     = count > 0 && offset >= 0 && offset < len
+                                  ? subjStr.substr(static_cast<std::size_t>(offset),
+                                                   static_cast<std::size_t>(count))
+                                  : "";
   (void)core_.writeValue(cur, 0, std::nullopt, norm);
   return traversed;
 }
@@ -4667,9 +4671,9 @@ bool VortexStdLib::bridgeCellToDoc(xanadu::Store &store, CellRef cell,
     return false;
   }
   std::string text = core_.arena().textOf(cell);
-  auto parent = store.allVersions().empty() ? xanadu::MicroversionId{}
-                                            : store.primaryCurrentVersion();
-  auto newVer = store.insert(parent, docOffset, text);
+  auto parent      = store.allVersions().empty() ? xanadu::MicroversionId{}
+                                                 : store.primaryCurrentVersion();
+  auto newVer      = store.insert(parent, docOffset, text);
   store.repointCurrentVersion(newVer);
   return true;
 }
@@ -4677,8 +4681,8 @@ bool VortexStdLib::bridgeCellToDoc(xanadu::Store &store, CellRef cell,
 CellRef VortexStdLib::bridgeDocToCell(xanadu::Store &store,
                                       std::uint32_t docOffset,
                                       std::uint32_t length) {
-  auto ver = store.allVersions().empty() ? xanadu::MicroversionId{}
-                                         : store.primaryCurrentVersion();
+  auto ver            = store.allVersions().empty() ? xanadu::MicroversionId{}
+                                                    : store.primaryCurrentVersion();
   std::string docText = store.textOf(ver);
   if (docOffset >= docText.size()) {
     return core_.arena().makeCell("");

@@ -494,8 +494,8 @@ using ResumeTokenMap     = std::unordered_map<CellRef, std::uint64_t>;
     NoStreamGroup, NotBackingKeyed)                                            \
   X(cellReferences_, cellReferences, CellReferenceMap, Persistent, Restored,   \
     NoStreamGroup, BackingKeyed)                                               \
-  X(valueReferenceSlots_, valueReferenceSlots, CellSet, Persistent,          \
-    Restored, NoStreamGroup, BackingKeyed)                                     \
+  X(valueReferenceSlots_, valueReferenceSlots, CellSet, Persistent, Restored,  \
+    NoStreamGroup, BackingKeyed)                                               \
   X(streams_, streams, StreamMap, Persistent, Restored, StreamGroup,           \
     BackingKeyed)                                                              \
   X(iterators_, iterators, IteratorMap, Persistent, Restored, StreamGroup,     \

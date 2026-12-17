@@ -692,8 +692,9 @@ TEST(VAgentInlangFrontendTest,
                 << wm.name;
           }
           EXPECT_EQ(gm.result.has_value(), wm.result.has_value()) << wm.name;
-          if (gm.result && wm.result)
+          if (gm.result && wm.result) {
             EXPECT_EQ(typeName(*gm.result), typeName(*wm.result)) << wm.name;
+          }
           EXPECT_TRUE(gm.body != nullptr) << wm.name;
         }
       }

@@ -253,7 +253,7 @@ int main(int argc, char **argv) {
     if (pfds[0].revents & POLLIN) {
       // Drains the eventfd's counter; the wake itself is the signal, so a
       // failed read only means it was already drained.
-      uint64_t val = 0;
+      uint64_t val                           = 0;
       [[maybe_unused]] const ssize_t drained = ::read(6, &val, sizeof(val));
     }
 

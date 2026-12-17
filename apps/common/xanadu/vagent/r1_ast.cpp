@@ -505,46 +505,46 @@ unmarshalR1ToAst(const zigzag::ArenaManifold &arena,
   // The records ride vagent's record-key rank (varsRecord), not d.vars.
   const auto recordDim = core.findDimension(kRecordKeyDimName);
   if (recordDim)
-  for (const auto rec : zigzag::rankAfter(arena, root, *recordDim)) {
-    const auto k = arena.textOf(rec);
-    if (k == "line") {
-      if (const auto v = arena.linked(rec, core.dims().values, Posward)) {
-        if (const auto lineVal = arena.asInt64(*v)) {
-          expr->loc.line = static_cast<std::uint32_t>(*lineVal);
+    for (const auto rec : zigzag::rankAfter(arena, root, *recordDim)) {
+      const auto k = arena.textOf(rec);
+      if (k == "line") {
+        if (const auto v = arena.linked(rec, core.dims().values, Posward)) {
+          if (const auto lineVal = arena.asInt64(*v)) {
+            expr->loc.line = static_cast<std::uint32_t>(*lineVal);
+          }
         }
-      }
-    } else if (k == "col") {
-      if (const auto v = arena.linked(rec, core.dims().values, Posward)) {
-        if (const auto colVal = arena.asInt64(*v)) {
-          expr->loc.column = static_cast<std::uint32_t>(*colVal);
+      } else if (k == "col") {
+        if (const auto v = arena.linked(rec, core.dims().values, Posward)) {
+          if (const auto colVal = arena.asInt64(*v)) {
+            expr->loc.column = static_cast<std::uint32_t>(*colVal);
+          }
         }
-      }
-    } else if (k == "guard" || k == "recovery" || k == "scope" ||
-               k == "recipients" || k == "deadline") {
-      // The ExprPtr-valued optional fields marshalAstToR1 writes as vars
-      // records — restore whichever slot the key names.
-      ExprPtr *slot = k == "guard"        ? &expr->guard
-                      : k == "recovery"   ? &expr->recovery
-                      : k == "scope"      ? &expr->scope
-                      : k == "recipients" ? &expr->recipients
-                                          : &expr->deadline;
-      if (const auto v = arena.linked(rec, core.dims().values, Posward)) {
-        if (auto sub = unmarshalR1ToAst(arena, core, *v)) {
-          *slot = std::move(*sub);
+      } else if (k == "guard" || k == "recovery" || k == "scope" ||
+                 k == "recipients" || k == "deadline") {
+        // The ExprPtr-valued optional fields marshalAstToR1 writes as vars
+        // records — restore whichever slot the key names.
+        ExprPtr *slot = k == "guard"        ? &expr->guard
+                        : k == "recovery"   ? &expr->recovery
+                        : k == "scope"      ? &expr->scope
+                        : k == "recipients" ? &expr->recipients
+                                            : &expr->deadline;
+        if (const auto v = arena.linked(rec, core.dims().values, Posward)) {
+          if (auto sub = unmarshalR1ToAst(arena, core, *v)) {
+            *slot = std::move(*sub);
+          }
         }
-      }
-    } else if (k == "binding") {
-      if (const auto v = arena.linked(rec, core.dims().values, Posward)) {
-        expr->binding = arena.textOf(*v);
-      }
-    } else if (k.starts_with("name.")) {
-      // Indexed "name.N" records marshal Expr::names in rank order —
-      // record fields and `for (k, v)` destructuring variables.
-      if (const auto v = arena.linked(rec, core.dims().values, Posward)) {
-        expr->names.push_back(arena.textOf(*v));
+      } else if (k == "binding") {
+        if (const auto v = arena.linked(rec, core.dims().values, Posward)) {
+          expr->binding = arena.textOf(*v);
+        }
+      } else if (k.starts_with("name.")) {
+        // Indexed "name.N" records marshal Expr::names in rank order —
+        // record fields and `for (k, v)` destructuring variables.
+        if (const auto v = arena.linked(rec, core.dims().values, Posward)) {
+          expr->names.push_back(arena.textOf(*v));
+        }
       }
     }
-  }
 
   if (const auto firstChild = arena.linked(root, core.dims().grab, Posward)) {
     for (const auto childCell :
@@ -904,65 +904,65 @@ unmarshalR1ToDecl(const zigzag::ArenaManifold &arena,
   // The records ride vagent's record-key rank (varsRecord), not d.vars.
   const auto recordDim = core.findDimension(kRecordKeyDimName);
   if (recordDim)
-  for (const auto rec : zigzag::rankAfter(arena, root, *recordDim)) {
-    const auto k = arena.textOf(rec);
-    const auto v = arena.linked(rec, core.dims().values, Posward);
-    if (k == "goalPattern") {
-      if (v) {
-        if (auto g = unmarshalR1ToAst(arena, core, *v)) {
-          decl.goalPattern = std::move(*g);
+    for (const auto rec : zigzag::rankAfter(arena, root, *recordDim)) {
+      const auto k = arena.textOf(rec);
+      const auto v = arena.linked(rec, core.dims().values, Posward);
+      if (k == "goalPattern") {
+        if (v) {
+          if (auto g = unmarshalR1ToAst(arena, core, *v)) {
+            decl.goalPattern = std::move(*g);
+          }
         }
-      }
-    } else if (k.starts_with("name.")) {
-      if (v) decl.names.push_back(arena.textOf(*v));
-    } else if (k.starts_with("planBinding.")) {
-      planBindingsSeen = true;
-      if (v) planBindings.push_back(arena.textOf(*v));
-    } else if (k == "planBindings") {
-      planBindingsSeen = true;
-    } else if (k == "target") {
-      if (v) decl.target = arena.textOf(*v);
-    } else if (k == "goalKind") {
-      if (v) {
-        const auto t  = arena.textOf(*v);
-        decl.goalKind = t == "perform"    ? GoalKind::Perform
-                        : t == "maintain" ? GoalKind::Maintain
-                                          : GoalKind::Achieve;
-      }
-    } else if (k == "binding") {
-      if (v) decl.binding = arena.textOf(*v);
-    } else if (k == "priority") {
-      if (v) {
-        if (const auto p = arena.asInt64(*v)) decl.priority = *p;
-      }
-    } else if (k == "native") {
-      decl.native = true;
-    } else if (k == "effect") {
-      decl.effect = true;
-    } else if (k == "preempts") {
-      decl.preempts = true;
-    } else if (k == "guard" || k == "initializer" || k == "trigger" ||
-               k == "deadline") {
-      ExprPtr *slot = k == "guard"         ? &decl.guard
-                      : k == "initializer" ? &decl.initializer
-                      : k == "trigger"     ? &decl.trigger
-                                           : &decl.deadline;
-      if (v) {
-        if (auto sub = unmarshalR1ToAst(arena, core, *v)) {
-          *slot = std::move(*sub);
+      } else if (k.starts_with("name.")) {
+        if (v) decl.names.push_back(arena.textOf(*v));
+      } else if (k.starts_with("planBinding.")) {
+        planBindingsSeen = true;
+        if (v) planBindings.push_back(arena.textOf(*v));
+      } else if (k == "planBindings") {
+        planBindingsSeen = true;
+      } else if (k == "target") {
+        if (v) decl.target = arena.textOf(*v);
+      } else if (k == "goalKind") {
+        if (v) {
+          const auto t  = arena.textOf(*v);
+          decl.goalKind = t == "perform"    ? GoalKind::Perform
+                          : t == "maintain" ? GoalKind::Maintain
+                                            : GoalKind::Achieve;
         }
-      }
-    } else if (k == "line" || k == "col") {
-      if (v) {
-        if (const auto n = arena.asInt64(*v)) {
-          if (k == "line")
-            decl.loc.line = static_cast<std::uint32_t>(*n);
-          else
-            decl.loc.column = static_cast<std::uint32_t>(*n);
+      } else if (k == "binding") {
+        if (v) decl.binding = arena.textOf(*v);
+      } else if (k == "priority") {
+        if (v) {
+          if (const auto p = arena.asInt64(*v)) decl.priority = *p;
+        }
+      } else if (k == "native") {
+        decl.native = true;
+      } else if (k == "effect") {
+        decl.effect = true;
+      } else if (k == "preempts") {
+        decl.preempts = true;
+      } else if (k == "guard" || k == "initializer" || k == "trigger" ||
+                 k == "deadline") {
+        ExprPtr *slot = k == "guard"         ? &decl.guard
+                        : k == "initializer" ? &decl.initializer
+                        : k == "trigger"     ? &decl.trigger
+                                             : &decl.deadline;
+        if (v) {
+          if (auto sub = unmarshalR1ToAst(arena, core, *v)) {
+            *slot = std::move(*sub);
+          }
+        }
+      } else if (k == "line" || k == "col") {
+        if (v) {
+          if (const auto n = arena.asInt64(*v)) {
+            if (k == "line")
+              decl.loc.line = static_cast<std::uint32_t>(*n);
+            else
+              decl.loc.column = static_cast<std::uint32_t>(*n);
+          }
         }
       }
     }
-  }
   if (planBindingsSeen) decl.planBindings = std::move(planBindings);
 
   if (const auto firstChild = arena.linked(root, core.dims().grab, Posward)) {

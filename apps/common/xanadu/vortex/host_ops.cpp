@@ -24,7 +24,8 @@ namespace {
 
 std::int64_t toInt64(const CellValue &v) {
   if (const auto *i = std::get_if<std::int64_t>(&v)) return *i;
-  if (const auto *d = std::get_if<double>(&v)) return static_cast<std::int64_t>(*d);
+  if (const auto *d = std::get_if<double>(&v))
+    return static_cast<std::int64_t>(*d);
   if (const auto *b = std::get_if<bool>(&v)) return *b ? 1 : 0;
   if (const auto *s = std::get_if<std::string>(&v)) {
     try {
@@ -90,8 +91,7 @@ std::vector<CellValue> VortexStdLib::call(CellRef fnOp,
         const auto value = cellArg(args, 0);
         if (value != noCell) cursor = value;
       }
-      DimRef dim =
-          args.size() > 1 ? cellArg(args, 1) : noCell;
+      DimRef dim    = args.size() > 1 ? cellArg(args, 1) : noCell;
       DimVector dir = DimVector::POS;
       if (args.size() > 2 && toInt64(args[2]) < 0) {
         dir = DimVector::NEG;
@@ -100,11 +100,9 @@ std::vector<CellValue> VortexStdLib::call(CellRef fnOp,
       return {cellOut(next)};
     }
     if (opName == "#ZZ_INSERT") {
-      CellRef cursor =
-          args.empty() ? noCell : cellArg(args, 0);
-      DimRef dim =
-          args.size() > 1 ? cellArg(args, 1) : noCell;
-      DimVector dir = DimVector::POS;
+      CellRef cursor = args.empty() ? noCell : cellArg(args, 0);
+      DimRef dim     = args.size() > 1 ? cellArg(args, 1) : noCell;
+      DimVector dir  = DimVector::POS;
       if (args.size() > 2 && toInt64(args[2]) < 0) {
         dir = DimVector::NEG;
       }
@@ -115,23 +113,18 @@ std::vector<CellValue> VortexStdLib::call(CellRef fnOp,
       return {cellOut(zzInsert(cursor, dim, dir, text).value_or(noCell))};
     }
     if (opName == "#ZZ_UNLINK") {
-      CellRef cursor =
-          args.empty() ? noCell : cellArg(args, 0);
-      DimRef dim =
-          args.size() > 1 ? cellArg(args, 1) : noCell;
-      DimVector dir = DimVector::POS;
+      CellRef cursor = args.empty() ? noCell : cellArg(args, 0);
+      DimRef dim     = args.size() > 1 ? cellArg(args, 1) : noCell;
+      DimVector dir  = DimVector::POS;
       if (args.size() > 2 && toInt64(args[2]) < 0) {
         dir = DimVector::NEG;
       }
       return {cellOut(zzUnlink(cursor, dim, dir).value_or(noCell))};
     }
     if (opName == "#ZZ_LINK") {
-      CellRef cellA =
-          args.empty() ? noCell : cellArg(args, 0);
-      CellRef cellB =
-          args.size() > 1 ? cellArg(args, 1) : noCell;
-      DimRef dim =
-          args.size() > 2 ? cellArg(args, 2) : noCell;
+      CellRef cellA = args.empty() ? noCell : cellArg(args, 0);
+      CellRef cellB = args.size() > 1 ? cellArg(args, 1) : noCell;
+      DimRef dim    = args.size() > 2 ? cellArg(args, 2) : noCell;
       DimVector dir = DimVector::POS;
       if (args.size() > 3 && toInt64(args[3]) < 0) {
         dir = DimVector::NEG;
@@ -139,20 +132,16 @@ std::vector<CellValue> VortexStdLib::call(CellRef fnOp,
       return {cellOut(zzLink(cellA, cellB, dim, dir).value_or(noCell))};
     }
     if (opName == "#ZZ_DELETE") {
-      CellRef cell =
-          args.empty() ? noCell : cellArg(args, 0);
+      CellRef cell = args.empty() ? noCell : cellArg(args, 0);
       return {cellOut(zzDelete(cell).value_or(noCell))};
     }
     if (opName == "#ZZ_CLONE_CHAIN") {
-      CellRef sym =
-          args.empty() ? noCell : cellArg(args, 0);
-      CellRef tgt =
-          args.size() > 1 ? cellArg(args, 1) : noCell;
+      CellRef sym = args.empty() ? noCell : cellArg(args, 0);
+      CellRef tgt = args.size() > 1 ? cellArg(args, 1) : noCell;
       return {cellOut(zzCloneToChain(sym, tgt))};
     }
     if (opName == "#ZZ_DUPLICATE") {
-      CellRef cell =
-          args.empty() ? noCell : cellArg(args, 0);
+      CellRef cell = args.empty() ? noCell : cellArg(args, 0);
       return {cellOut(zzDuplicate(cell).value_or(noCell))};
     }
     if (opName == "#ZZ_MAKE_CELL") {
@@ -164,16 +153,14 @@ std::vector<CellValue> VortexStdLib::call(CellRef fnOp,
       return {cellOut(made)};
     }
     if (opName == "#ZZ_TEXT_OF") {
-      CellRef cell =
-          args.empty() ? noCell : cellArg(args, 0);
+      CellRef cell = args.empty() ? noCell : cellArg(args, 0);
       // text_of is Str-typed: a cell that is not there has no text, which
       // reads as the empty string rather than the Opt-none an untyped
       // host op answers, so a Str slot never receives a reference.
       return {zzTextOf(cell).value_or(std::string{})};
     }
     if (opName == "#ZZ_SET_TEXT") {
-      CellRef cell =
-          args.empty() ? noCell : cellArg(args, 0);
+      CellRef cell = args.empty() ? noCell : cellArg(args, 0);
       std::string text =
           args.size() > 1 && std::holds_alternative<std::string>(args[1])
               ? std::get<std::string>(args[1])
@@ -181,8 +168,7 @@ std::vector<CellValue> VortexStdLib::call(CellRef fnOp,
       return {zzSetText(cell, text)};
     }
     if (opName == "#ZZ_SET_VALUE") {
-      CellRef cell =
-          args.empty() ? noCell : cellArg(args, 0);
+      CellRef cell = args.empty() ? noCell : cellArg(args, 0);
       CellValue val =
           args.size() > 1 ? args[1] : CellValue(static_cast<std::int64_t>(0));
       return {zzSetValue(cell, val)};
@@ -195,14 +181,12 @@ std::vector<CellValue> VortexStdLib::call(CellRef fnOp,
       return {cellOut(zzResolveDim(name).value_or(noCell))};
     }
     if (opName == "#ZZ_PROMOTE") {
-      CellRef root =
-          args.empty() ? noCell : cellArg(args, 0);
+      CellRef root = args.empty() ? noCell : cellArg(args, 0);
       std::optional<std::size_t> maxOps;
       // A budget of 0 or less is unbounded. A noneCell ref from older
       // callers is a mint-order-dependent arena index that must read as
       // unbounded too, not as a small or large op count.
-      if (args.size() > 1 && toInt64(args[1]) > 0 &&
-          !isNone(args[1])) {
+      if (args.size() > 1 && toInt64(args[1]) > 0 && !isNone(args[1])) {
         maxOps = static_cast<std::size_t>(toInt64(args[1]));
       }
       auto ver = zzPromote(root, maxOps);
@@ -217,8 +201,7 @@ std::vector<CellValue> VortexStdLib::call(CellRef fnOp,
       // (engaged → cellref, absent → noneCell) so `??`, `?`, `!` and
       // `!= none` compose in expression position — the reach the
       // top-level-only std:meta grab_of/step_of/link_of verbs lack.
-      const CellRef cell =
-          args.empty() ? noCell : cellArg(args, 0);
+      const CellRef cell = args.empty() ? noCell : cellArg(args, 0);
       const std::string dimName =
           args.size() > 1 && std::holds_alternative<std::string>(args[1])
               ? std::get<std::string>(args[1])
@@ -239,15 +222,13 @@ std::vector<CellValue> VortexStdLib::call(CellRef fnOp,
       // name and always links Posward, returning Bool success. Single
       // Posward links only — rank appends (vars records) still go
       // through the meta verbs' rankTail path.
-      const CellRef cell =
-          args.empty() ? noCell : cellArg(args, 0);
+      const CellRef cell = args.empty() ? noCell : cellArg(args, 0);
       const std::string dimName =
           args.size() > 1 && std::holds_alternative<std::string>(args[1])
               ? std::get<std::string>(args[1])
               : "";
-      const CellRef target =
-          args.size() > 2 ? cellArg(args, 2) : noCell;
-      const auto dim = zzResolveDim(dimName);
+      const CellRef target = args.size() > 2 ? cellArg(args, 2) : noCell;
+      const auto dim       = zzResolveDim(dimName);
       if (!dim || cell == noCell || target == noCell ||
           !core_.arena().contains(cell) || !core_.arena().contains(target)) {
         return {false};
@@ -261,8 +242,7 @@ std::vector<CellValue> VortexStdLib::call(CellRef fnOp,
       // read the .vagent reader needs for full field parity. Engaged → the
       // int64 payload, absent/non-scalar → noneCell, matching the Opt
       // contract #OPT_* ops compare against.
-      const CellRef cell =
-          args.empty() ? noCell : cellArg(args, 0);
+      const CellRef cell = args.empty() ? noCell : cellArg(args, 0);
       if (cell == noCell || !core_.arena().contains(cell)) {
         return {noneValue()};
       }
@@ -321,8 +301,7 @@ std::vector<CellValue> VortexStdLib::call(CellRef fnOp,
       return {CellValue{CellReference{createMap()}}};
     }
     if (opName == "#MAP_SET") {
-      CellRef mapRoot =
-          args.empty() ? noCell : cellArg(args, 0);
+      CellRef mapRoot = args.empty() ? noCell : cellArg(args, 0);
       CellValue key =
           args.size() > 1 ? args[1] : CellValue(static_cast<std::int64_t>(0));
       CellValue val =
@@ -333,8 +312,7 @@ std::vector<CellValue> VortexStdLib::call(CellRef fnOp,
       return {CellValue{CellReference{mapRoot}}};
     }
     if (opName == "#MAP_GET") {
-      CellRef mapRoot =
-          args.empty() ? noCell : cellArg(args, 0);
+      CellRef mapRoot = args.empty() ? noCell : cellArg(args, 0);
       CellValue key =
           args.size() > 1 ? args[1] : CellValue(static_cast<std::int64_t>(0));
       auto val = mapGet(mapRoot, key);
@@ -342,21 +320,18 @@ std::vector<CellValue> VortexStdLib::call(CellRef fnOp,
       return {};
     }
     if (opName == "#MAP_HAS") {
-      CellRef mapRoot =
-          args.empty() ? noCell : cellArg(args, 0);
+      CellRef mapRoot = args.empty() ? noCell : cellArg(args, 0);
       CellValue key =
           args.size() > 1 ? args[1] : CellValue(static_cast<std::int64_t>(0));
       return {mapHas(mapRoot, key)};
     }
     if (opName == "#MAP_KEYS") {
-      CellRef mapRoot =
-          args.empty() ? noCell : cellArg(args, 0);
-      auto keys = mapKeys(mapRoot);
+      CellRef mapRoot = args.empty() ? noCell : cellArg(args, 0);
+      auto keys       = mapKeys(mapRoot);
       return {cellOut(createList(keys).value_or(noCell))};
     }
     if (opName == "#MAP_LEN") {
-      CellRef mapRoot =
-          args.empty() ? noCell : cellArg(args, 0);
+      CellRef mapRoot = args.empty() ? noCell : cellArg(args, 0);
       return {static_cast<std::int64_t>(mapLen(mapRoot))};
     }
   }
@@ -426,8 +401,7 @@ std::vector<CellValue> VortexStdLib::call(CellRef fnOp,
     // hang a container head off the first element — head -grab→ e0 then
     // e0 -step→ e1… (`materialize`). Normalize both to the element
     // vector before indexing.
-    const CellRef head =
-        args.empty() ? noCell : cellArg(args, 0);
+    const CellRef head = args.empty() ? noCell : cellArg(args, 0);
     const std::int64_t index =
         args.size() > 1 ? toInt64(args[1]) : std::int64_t{0};
     if (head == noCell || head == core_.emptyListCell() || index < 1) {
@@ -446,14 +420,14 @@ std::vector<CellValue> VortexStdLib::call(CellRef fnOp,
     // never aliases the subject's spine — push/pop mutate links in
     // place, and a shared tail would corrupt the parent list. An
     // exhausted tail is the canonical empty-list cell.
-    const CellRef head =
-        args.empty() ? noCell : cellArg(args, 0);
+    const CellRef head = args.empty() ? noCell : cellArg(args, 0);
     const std::int64_t skip =
         args.size() > 1 ? toInt64(args[1]) : std::int64_t{0};
     if (head == noCell || head == core_.emptyListCell() || skip <= 0) {
-      return {CellValue{CellReference{head == noCell || head == core_.emptyListCell()
-                                            ? core_.emptyListCell()
-                                            : head}}};
+      return {CellValue{
+          CellReference{head == noCell || head == core_.emptyListCell()
+                            ? core_.emptyListCell()
+                            : head}}};
     }
     const auto items = rankElements(head);
     if (static_cast<std::size_t>(skip) >= items.size()) {
@@ -471,8 +445,7 @@ std::vector<CellValue> VortexStdLib::call(CellRef fnOp,
     // subject's spine, matching #RANK_TAIL's copy discipline. An
     // out-of-bounds slice names noneCell, the same failure channel
     // #RANK_AT uses for an out-of-range position.
-    const CellRef head =
-        args.empty() ? noCell : cellArg(args, 0);
+    const CellRef head       = args.empty() ? noCell : cellArg(args, 0);
     const std::int64_t rawLo = args.size() > 1 ? toInt64(args[1]) : 0;
     const std::int64_t rawHi = args.size() > 2 ? toInt64(args[2]) : 0;
     if (head == noCell || head == core_.emptyListCell()) {
@@ -515,8 +488,7 @@ std::vector<CellValue> VortexStdLib::call(CellRef fnOp,
   if (opName == "#RANK_SIZE") {
     // Length probe for the same two rank shapes #RANK_AT normalizes —
     // counted on the links alone, without rendering every element.
-    const CellRef head =
-        args.empty() ? noCell : cellArg(args, 0);
+    const CellRef head = args.empty() ? noCell : cellArg(args, 0);
     if (head == noCell || head == core_.emptyListCell()) {
       return {std::int64_t{0}};
     }
@@ -644,15 +616,16 @@ std::vector<CellValue> VortexStdLib::call(CellRef fnOp,
   const auto &bindings = it->second;
   for (std::size_t i = 0;
        i < std::min(args.size(), bindings.inputParams.size()); ++i)
-    std::ignore = core_.writeValue(bindings.inputParams[i], 0, std::nullopt,
-                                   args[i]);
+    std::ignore =
+        core_.writeValue(bindings.inputParams[i], 0, std::nullopt, args[i]);
   const CellRef cursor = vm_.spawnCursor(fnOp, "call");
   HostOpSuppression suppress{*this, fnOp};
   if (!vm_.run(cursor, 100).success) return {};
   std::vector<CellValue> results;
   results.reserve(bindings.outputParams.size());
   for (const CellRef outCell : bindings.outputParams)
-    if (auto value = core_.render(outCell)) results.push_back(std::move(*value));
+    if (auto value = core_.render(outCell))
+      results.push_back(std::move(*value));
   return results;
 }
 

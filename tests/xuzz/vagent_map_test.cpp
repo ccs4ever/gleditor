@@ -56,7 +56,9 @@ TreeAudit auditNode(StdHarness &h, CellRef node) {
   if (node == noCell) return {};
   const auto child = [&](const bool left) -> CellRef {
     return h.arena
-        .linked(node, left ? h.core.findOrMintDimension("d.left") : h.core.findOrMintDimension("d.right"),
+        .linked(node,
+                left ? h.core.findOrMintDimension("d.left")
+                     : h.core.findOrMintDimension("d.right"),
                 DimVector::POS)
         .value_or(noCell);
   };
@@ -64,8 +66,8 @@ TreeAudit auditNode(StdHarness &h, CellRef node) {
   const TreeAudit r = auditNode(h, child(false));
   const std::int64_t bf =
       static_cast<std::int64_t>(r.height) - static_cast<std::int64_t>(l.height);
-  const auto storedCell =
-      h.arena.linked(node, h.core.findOrMintDimension("d.height"), DimVector::POS);
+  const auto storedCell = h.arena.linked(
+      node, h.core.findOrMintDimension("d.height"), DimVector::POS);
   TreeAudit out;
   out.height        = 1 + std::max(l.height, r.height);
   out.nodes         = 1 + l.nodes + r.nodes;

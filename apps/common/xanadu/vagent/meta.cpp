@@ -670,10 +670,10 @@ MetaValidateReport MetaRuntime::validate(CellRef graphRootCell,
       return {false, std::format("validate: op kind {} absent from the arity "
                                  "table",
                                  *ordinal)};
-    const auto opKind   = static_cast<OpcodeKind>(*ordinal);
-    const auto inCells  = core_.inputsOf(op);
-    const auto outCells = core_.outputsOf(op);
-    const auto variadic = variadicShape.find(*ordinal);
+    const auto opKind     = static_cast<OpcodeKind>(*ordinal);
+    const auto inCells    = core_.inputsOf(op);
+    const auto outCells   = core_.outputsOf(op);
+    const auto variadic   = variadicShape.find(*ordinal);
     const bool arityMatch = std::ranges::any_of(
         shape->second, [&](const std::pair<std::size_t, std::size_t> &p) {
           const auto [minIn, wantOut] = p;
@@ -952,8 +952,9 @@ MetaRunOutcome MetaRuntime::runFragment(CellRef head,
   // The produced flag is a truthiness flag: a comparison op's own bool
   // output, or an Int 1/0 the self-hosted emitter mints (vagent has no
   // Bool literal).
-  const auto produced = arena.asBool(*producedCell).value_or(
-      arena.asInt64(*producedCell).value_or(0) != 0);
+  const auto produced =
+      arena.asBool(*producedCell)
+          .value_or(arena.asInt64(*producedCell).value_or(0) != 0);
   MetaRunOutcome report;
   report.produced = produced;
   if (!outcome.success) {
@@ -1499,8 +1500,7 @@ void MetaRuntime::setIntentionRef(CellRef intention, std::string_view field,
   // A missing referent (an intention with no owner) leaves the field
   // absent, as optionalRefCell's readers expect.
   if (const auto ref = optionalRefCell(arena, referent))
-    zigzag::expectWritten(
-        arena.link(*rec, core_.dims().values, Posward, *ref));
+    zigzag::expectWritten(arena.link(*rec, core_.dims().values, Posward, *ref));
 }
 
 std::expected<CellRef, std::string>
@@ -3232,12 +3232,12 @@ bool MetaRuntime::bindOpInput(const CellRef op, const CellRef operand) {
   // A control op's target is the instruction itself. A program that made
   // a cell from the instruction hands in a reference cell, so the target
   // binds what it names (Scan ops end on their failure target too).
-  const auto kind = arena().asInt64(op).and_then([](std::int64_t k) {
-    return zigzag::vortex::opcodeKindAt(k);
-  });
+  const auto kind = arena().asInt64(op).and_then(
+      [](std::int64_t k) { return zigzag::vortex::opcodeKindAt(k); });
   if (kind) {
     const auto target = zigzag::vortex::controlTargetOf(*kind);
-    const bool scan   = zigzag::vortex::opcodeInfo(*kind).identifier.starts_with("Scan");
+    const bool scan =
+        zigzag::vortex::opcodeInfo(*kind).identifier.starts_with("Scan");
     if ((target && !target->viaReference) || scan) {
       if (const auto named = arena().handleTarget(operand);
           named && arena().contains(*named) && vm_.hasOpcodeKind(*named)) {
@@ -3249,12 +3249,12 @@ bool MetaRuntime::bindOpInput(const CellRef op, const CellRef operand) {
     // RunCall's argument rank as cells, never through a value: a program
     // that made a cell from one hands in a reference cell, so the slot
     // binds what it names, as a control target does.
-    const auto slot = core_.inputsOf(op).size();
-    const auto &info = zigzag::vortex::opcodeInfo(*kind);
-    const bool cellSlot =
-        std::ranges::contains(info.dimensionOperands, slot) ||
-        info.headOperand == slot || info.handleOperand == slot ||
-        (*kind == OpcodeKind::RunCall && slot == 3);
+    const auto slot     = core_.inputsOf(op).size();
+    const auto &info    = zigzag::vortex::opcodeInfo(*kind);
+    const bool cellSlot = std::ranges::contains(info.dimensionOperands, slot) ||
+                          info.headOperand == slot ||
+                          info.handleOperand == slot ||
+                          (*kind == OpcodeKind::RunCall && slot == 3);
     if (cellSlot)
       if (const auto named = arena().handleTarget(operand);
           named && arena().contains(*named)) {
@@ -3297,7 +3297,8 @@ MetaRuntime::collectCoveredOps(CellRef head) const {
     // image-resident recipes carry; the lone ±1 is a tuple's direction.
     std::optional<CellRef> named = arena.handleTarget(member);
     if (!named)
-      if (const auto pos = arena.asInt64(member); pos && *pos != 1 && *pos != -1)
+      if (const auto pos = arena.asInt64(member);
+          pos && *pos != 1 && *pos != -1)
         named = static_cast<CellRef>(*pos);
     if (named) {
       const auto cell = *named;
@@ -3903,10 +3904,10 @@ std::optional<CellRef> MetaRuntime::buildFragmentFromSpec(CellRef spec) {
         fragmentPureDimensionName);
   field(fdims.closed, aCell(arena.makeScalarCell(closedVal != 0)),
         fragmentClosedDimensionName);
-  field(fdims.arity,
-        aCell(arena.makeScalarCell(
-            static_cast<std::int64_t>(specParams.size()))),
-        fragmentArityDimensionName);
+  field(
+      fdims.arity,
+      aCell(arena.makeScalarCell(static_cast<std::int64_t>(specParams.size()))),
+      fragmentArityDimensionName);
 
   struct SpecParam {
     std::string name;
@@ -3926,11 +3927,9 @@ std::optional<CellRef> MetaRuntime::buildFragmentFromSpec(CellRef spec) {
   }
   // A member's trailing `$owner` is the executor's to supply, so it stays
   // off the caller-bindable chain.
-  const auto bindable =
-      std::span{params}.first(params.size() -
-                              (!params.empty() && params.back().name == "$owner"
-                                   ? 1
-                                   : 0));
+  const auto bindable = std::span{params}.first(
+      params.size() -
+      (!params.empty() && params.back().name == "$owner" ? 1 : 0));
   CellRef paramTail = noCell;
   for (const auto &param : bindable) {
     const auto cell = aCell(arena.makeCell());

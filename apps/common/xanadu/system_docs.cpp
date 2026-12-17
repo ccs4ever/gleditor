@@ -907,11 +907,10 @@ std::vector<SettingSpec> defaultSettingSpecs(const SystemDocKind kind) {
              "self-hosted compiler's own modules (paths under std:compiler:), "
              "whose emitters are several times an ordinary module's size "
              "(unit: cells)",
-         .schemas =
-             {{.expectedTypes = {"integer"},
-               .defaultValues = {static_cast<std::int64_t>(
-                   zigzag::vortex::RuntimeLimits{}
-                       .moduleMaxCompilerClosureCells)}}}},
+         .schemas = {{.expectedTypes = {"integer"},
+                      .defaultValues = {static_cast<std::int64_t>(
+                          zigzag::vortex::RuntimeLimits{}
+                              .moduleMaxCompilerClosureCells)}}}},
         {.name = std::string(settings::kVortexModuleMaxManifestBytes),
          .notes =
              "Role: the largest module manifest read (unit: bytes); bounds "

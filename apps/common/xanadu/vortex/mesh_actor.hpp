@@ -2,8 +2,8 @@
 
 #include "common/xanadu/identity/identity_layout.hpp"
 #include "common/xanadu/vortex/actor_scheduler.hpp"
-#include "common/xanadu/vortex/module_builder.hpp"
 #include "common/xanadu/vortex/mesh_value.hpp"
+#include "common/xanadu/vortex/module_builder.hpp"
 #include "common/xanadu/vortex/worker_context.hpp"
 
 #include <chrono>

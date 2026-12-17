@@ -686,8 +686,7 @@ TEST_F(StoreRoundTripTest, readOnlyLoadRejectsMutationAndBothSaveFormats) {
   EXPECT_EQ(reader.opCount(), 1U);
   EXPECT_EQ(reader.textOf(one), "immutable");
 
-  EXPECT_THROW(reader.insert(one, 9, " refused"),
-               xanadu::SpoolWriteRefused);
+  EXPECT_THROW(reader.insert(one, 9, " refused"), xanadu::SpoolWriteRefused);
   EXPECT_THROW(reader.erase(one, 0, 1), xanadu::SpoolWriteRefused);
   EXPECT_EQ(reader.opCount(), 1U);
   EXPECT_EQ(perma->size(), bytesBefore);
@@ -697,8 +696,7 @@ TEST_F(StoreRoundTripTest, readOnlyLoadRejectsMutationAndBothSaveFormats) {
   ASSERT_TRUE(reader.hasPendingMetadata());
   const auto binaryTarget = dir / "binary-save";
   const auto textTarget   = dir / "text-save";
-  EXPECT_THROW(reader.save(binaryTarget.string()),
-               xanadu::SpoolWriteRefused);
+  EXPECT_THROW(reader.save(binaryTarget.string()), xanadu::SpoolWriteRefused);
   EXPECT_THROW(reader.saveOsmicText(textTarget.string()),
                xanadu::SpoolWriteRefused);
   EXPECT_FALSE(std::filesystem::exists(binaryTarget));

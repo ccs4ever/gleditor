@@ -218,8 +218,8 @@ TEST(VagentArityTest, TheBoundTablesMatchTheCaptureTakenBeforeOaf2) {
       Triple{OpcodeKind::ScanPos, 1, 2},
   };
   constexpr std::array kImpure{
-      OpcodeKind::Link,       OpcodeKind::Break,  OpcodeKind::New,
-      OpcodeKind::Value,      OpcodeKind::Splice, OpcodeKind::FieldSet,
+      OpcodeKind::Link,       OpcodeKind::Break,    OpcodeKind::New,
+      OpcodeKind::Value,      OpcodeKind::Splice,   OpcodeKind::FieldSet,
       OpcodeKind::ApplyShape, OpcodeKind::ScanPush, OpcodeKind::ScanPop,
       OpcodeKind::ScanTab,    OpcodeKind::ScanMove,
   };

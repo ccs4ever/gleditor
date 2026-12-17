@@ -112,13 +112,12 @@ bool startsOperand(const Token &tok) {
   case TokenKind::KwMatch:
     return true;
   case TokenKind::Keyword:
-    return tok.text == "none" ||
-           tok.text == "if" || tok.text == "while" || tok.text == "for" ||
-           tok.text == "believes" || tok.text == "findall" ||
-           tok.text == "splice" || tok.text == "static" || tok.text == "not" ||
-           tok.text == "scan" || tok.text == "self" ||
-           tok.text == "terminate" || tok.text == "yield" ||
-           tok.text == "consume" || tok.text == "fail" ||
+    return tok.text == "none" || tok.text == "if" || tok.text == "while" ||
+           tok.text == "for" || tok.text == "believes" ||
+           tok.text == "findall" || tok.text == "splice" ||
+           tok.text == "static" || tok.text == "not" || tok.text == "scan" ||
+           tok.text == "self" || tok.text == "terminate" ||
+           tok.text == "yield" || tok.text == "consume" || tok.text == "fail" ||
            tok.text == "return" || tok.text == "emit" || tok.text == "tell" ||
            tok.text == "untell" || tok.text == "believe" ||
            tok.text == "forget" || tok.text == "revise" ||

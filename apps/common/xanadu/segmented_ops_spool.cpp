@@ -614,9 +614,9 @@ bool SegmentedOpsSpool::openActiveSegment(const std::filesystem::path &path,
     activeFd.reset();
   }
   readOnly = requestedReadOnly;
-  int fd = requestedReadOnly
-               ? ::open(path.string().c_str(), O_RDONLY)
-               : ::open(path.string().c_str(), O_RDWR | O_CREAT, 0644);
+  int fd   = requestedReadOnly
+                 ? ::open(path.string().c_str(), O_RDONLY)
+                 : ::open(path.string().c_str(), O_RDWR | O_CREAT, 0644);
   if (fd < 0 && !requestedReadOnly &&
       (errno == EACCES || errno == EROFS || errno == EPERM)) {
     fd = ::open(path.string().c_str(), O_RDONLY);

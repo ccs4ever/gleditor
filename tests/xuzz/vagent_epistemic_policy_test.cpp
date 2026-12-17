@@ -170,8 +170,8 @@ TEST(VagentEpistemicPolicy, ContinuousRequirementsAndVarianceDomain) {
   constexpr auto invalid = CheckErrorCode::InvalidEpistemicPolicy;
   const auto variance    = [&](std::string_view lo, std::string_view hi) {
     return with(", cluster_tolerance: 0.5, frame: \"enu\", units: \"m\", "
-                "min_variance: " +
-                std::string(lo) + ", max_variance: " + std::string(hi));
+                      "min_variance: " +
+                   std::string(lo) + ", max_variance: " + std::string(hi));
   };
   EXPECT_TRUE(refuses(variance("1e-200", "1.0"), invalid));
   EXPECT_TRUE(refuses(variance("1.0", "1e200"), invalid));
@@ -190,9 +190,9 @@ TEST(VagentEpistemicPolicy, ProgramWritesAndAliasFiltersAreIngressOnly) {
   EXPECT_TRUE(refuses(on("believe door(\"a\", \"open\")"), ingress));
   EXPECT_TRUE(refuses(on("forget door(\"a\", \"open\")"), ingress));
   EXPECT_TRUE(refuses(on("revise door(\"a\", \"closed\")"), ingress));
-  EXPECT_TRUE(
-      refuses(withAgent(decls, "on Initialize { believe door(\"a\", \"open\") }"),
-              ingress));
+  EXPECT_TRUE(refuses(
+      withAgent(decls, "on Initialize { believe door(\"a\", \"open\") }"),
+      ingress));
   EXPECT_TRUE(
       refuses(on("if believes door(\"a\", ?o) from self then ()"), ingress));
   // Reading and plain predicates are untouched.
@@ -357,7 +357,7 @@ TEST(VagentEpistemicPolicy, HashChangesWithEveryFieldAndOptionalPresence) {
   explicitDefaults["clock_skew"]      = "0s";
   explicitDefaults["max_uncertainty"] = "3s"; // max_age
   explicitDefaults.erase("allow_untested");
-  auto omitted                        = fullPolicy();
+  auto omitted = fullPolicy();
   for (const auto *key : {"score_tolerance", "clock_skew", "allow_untested"})
     omitted.erase(key);
   EXPECT_EQ(hashOf(render(explicitDefaults)), hashOf(render(omitted)));
@@ -433,7 +433,7 @@ TEST(VagentEpistemicPolicy, EveryDomainBoundaryAcceptsOrRefuses) {
   // Consensus can never expose untested hypotheses.
   EXPECT_TRUE(refuses(render(fullPolicy(), "consensus"),
                       CheckErrorCode::InvalidEpistemicPolicy));
-  auto tested              = fullPolicy();
+  auto tested = fullPolicy();
   tested.erase("allow_untested");
   EXPECT_TRUE(checkSource(render(tested, "consensus")));
   // A non-numeric value cannot be negated.

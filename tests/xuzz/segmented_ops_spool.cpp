@@ -116,15 +116,13 @@ TEST(SegmentedOpsSpoolTest, branchingTreeTopologyAndSiblings) {
   CompactOpNode n1a1;
   n1a1.parentIndex   = idx1;
   n1a1.branchOrdinal = 1;
-  const auto idx1a1 =
-      appendChecked(spool, n1a1, MicroversionId::parse("1a1"));
+  const auto idx1a1  = appendChecked(spool, n1a1, MicroversionId::parse("1a1"));
 
   // 1b1 (child 3 of 1 / branch)
   CompactOpNode n1b1;
   n1b1.parentIndex   = idx1;
   n1b1.branchOrdinal = 2;
-  const auto idx1b1 =
-      appendChecked(spool, n1b1, MicroversionId::parse("1b1"));
+  const auto idx1b1  = appendChecked(spool, n1b1, MicroversionId::parse("1b1"));
 
   // Children of 1 should be [2, 1a1, 1b1]
   const auto childrenOf1 = spool.childrenOf(idx1);
@@ -177,9 +175,9 @@ TEST(SegmentedOpsSpoolTest, aSpoolCountsDownToItsCeilingAndThenRefuses) {
     CompactOpNode node;
     node.parentIndex = i - 1U;
     node.at          = i;
-    ASSERT_EQ(appendChecked(
-                  spool, node, MicroversionId::parse(std::to_string(i))),
-              i);
+    ASSERT_EQ(
+        appendChecked(spool, node, MicroversionId::parse(std::to_string(i))),
+        i);
     ASSERT_EQ(spool.opCapacityRemaining(), capacity - i);
   }
 
@@ -351,7 +349,7 @@ TEST(SegmentedOpsSpoolTest,
   EXPECT_EQ(reader.idOf(3U)->str(), "3");
 
   CompactOpNode extra;
-  extra.parentIndex = 3;
+  extra.parentIndex  = 3;
   const auto refused = reader.append(extra, MicroversionId::parse("4"));
   ASSERT_FALSE(refused);
   EXPECT_EQ(refused.error(), xanadu::SpoolRefusal::ReadOnly);
@@ -629,12 +627,10 @@ TEST(SegmentedOpsSpoolTest, appendingUnderASealedParentDoesNotWriteIntoIt) {
   // case that used to write firstChildIndex into the parent.
   const auto lastSealed = 2U * perPage - 1U;
   CompactOpNode onward;
-  onward.parentIndex = lastSealed;
-  onward.at          = 9001;
-  const auto onwardIdx =
-      appendChecked(
-          spool, onward,
-          MicroversionId::parse(std::to_string(2U * perPage)));
+  onward.parentIndex   = lastSealed;
+  onward.at            = 9001;
+  const auto onwardIdx = appendChecked(
+      spool, onward, MicroversionId::parse(std::to_string(2U * perPage)));
 
   // A branch off a sealed node that already has a child, which used to walk
   // into the sealed range and write nextSiblingIndex into the sibling.
@@ -643,10 +639,8 @@ TEST(SegmentedOpsSpoolTest, appendingUnderASealedParentDoesNotWriteIntoIt) {
   branched.parentIndex   = forkAt;
   branched.branchOrdinal = 1;
   branched.at            = 9002;
-  const auto branchIdx =
-      appendChecked(
-          spool, branched,
-          MicroversionId::parse(std::to_string(forkAt) + "a1"));
+  const auto branchIdx   = appendChecked(
+      spool, branched, MicroversionId::parse(std::to_string(forkAt) + "a1"));
 
   EXPECT_EQ(spool.childrenOf(lastSealed),
             (std::vector<std::uint32_t>{onwardIdx}));

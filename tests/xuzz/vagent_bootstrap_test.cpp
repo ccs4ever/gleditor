@@ -7,6 +7,7 @@
 #include <string_view>
 #include <vector>
 
+#include "../support/vagent_image.hpp"
 #include "common/xanadu/vagent/bootstrap.hpp"
 #include "common/xanadu/vagent/decls.hpp"
 #include "common/xanadu/vagent/executor.hpp"
@@ -17,7 +18,6 @@
 #include "common/xanadu/vagent/records.hpp"
 #include "common/xanadu/zigzag/cell_views.hpp"
 #include "common/xanadu/zigzag/dim_vector.hpp"
-#include "../support/vagent_image.hpp"
 
 namespace {
 
@@ -133,9 +133,9 @@ TEST(VAgentBootstrapTest, BootWriterExecutionCopiesScalarAndString) {
   CellRef targetInt = f.arena.makeCell();
   CellRef sourceInt = f.arena.makeScalarCell(std::int64_t{42});
 
-  auto outcomeInt =
-      f.rt().runFragment(boot->writer, {zigzag::vortex::CellReference{targetInt},
-                                        zigzag::vortex::CellReference{sourceInt}});
+  auto outcomeInt = f.rt().runFragment(
+      boot->writer, {zigzag::vortex::CellReference{targetInt},
+                     zigzag::vortex::CellReference{sourceInt}});
   EXPECT_TRUE(outcomeInt.produced);
   EXPECT_EQ(outcomeInt.refusal, MetaRunOutcome::Refusal::None);
   EXPECT_EQ(f.arena.asInt64(targetInt), 42);
@@ -144,9 +144,9 @@ TEST(VAgentBootstrapTest, BootWriterExecutionCopiesScalarAndString) {
   CellRef targetStr = f.arena.makeCell();
   CellRef sourceStr = f.arena.makeCell("hello from boot:writer");
 
-  auto outcomeStr =
-      f.rt().runFragment(boot->writer, {zigzag::vortex::CellReference{targetStr},
-                                        zigzag::vortex::CellReference{sourceStr}});
+  auto outcomeStr = f.rt().runFragment(
+      boot->writer, {zigzag::vortex::CellReference{targetStr},
+                     zigzag::vortex::CellReference{sourceStr}});
   EXPECT_TRUE(outcomeStr.produced);
   EXPECT_EQ(outcomeStr.refusal, MetaRunOutcome::Refusal::None);
   EXPECT_EQ(f.arena.textOf(targetStr), "hello from boot:writer");
@@ -155,9 +155,9 @@ TEST(VAgentBootstrapTest, BootWriterExecutionCopiesScalarAndString) {
   CellRef targetBool = f.arena.makeCell();
   CellRef sourceBool = f.arena.makeScalarCell(true);
 
-  auto outcomeBool =
-      f.rt().runFragment(boot->writer, {zigzag::vortex::CellReference{targetBool},
-                                        zigzag::vortex::CellReference{sourceBool}});
+  auto outcomeBool = f.rt().runFragment(
+      boot->writer, {zigzag::vortex::CellReference{targetBool},
+                     zigzag::vortex::CellReference{sourceBool}});
   EXPECT_TRUE(outcomeBool.produced);
   EXPECT_EQ(outcomeBool.refusal, MetaRunOutcome::Refusal::None);
   EXPECT_EQ(f.arena.asBool(targetBool), true);
@@ -175,9 +175,9 @@ TEST(VAgentBootstrapTest, BootLinkerExecutionLinksPoswardAndNegward) {
   CellRef toPos   = f.arena.makeCell("toPos");
 
   auto outcomePos = f.rt().runFragment(
-      boot->linker,
-      {zigzag::vortex::CellReference{fromPos}, zigzag::vortex::CellReference{testDim},
-       std::int64_t{1}, zigzag::vortex::CellReference{toPos}});
+      boot->linker, {zigzag::vortex::CellReference{fromPos},
+                     zigzag::vortex::CellReference{testDim}, std::int64_t{1},
+                     zigzag::vortex::CellReference{toPos}});
   EXPECT_TRUE(outcomePos.produced);
   EXPECT_EQ(outcomePos.refusal, MetaRunOutcome::Refusal::None);
   EXPECT_EQ(f.arena.linked(fromPos, testDim, Posward), toPos);
@@ -187,9 +187,9 @@ TEST(VAgentBootstrapTest, BootLinkerExecutionLinksPoswardAndNegward) {
   CellRef toNeg   = f.arena.makeCell("toNeg");
 
   auto outcomeNeg = f.rt().runFragment(
-      boot->linker,
-      {zigzag::vortex::CellReference{fromNeg}, zigzag::vortex::CellReference{testDim},
-       std::int64_t{-1}, zigzag::vortex::CellReference{toNeg}});
+      boot->linker, {zigzag::vortex::CellReference{fromNeg},
+                     zigzag::vortex::CellReference{testDim}, std::int64_t{-1},
+                     zigzag::vortex::CellReference{toNeg}});
   EXPECT_TRUE(outcomeNeg.produced);
   EXPECT_EQ(outcomeNeg.refusal, MetaRunOutcome::Refusal::None);
   EXPECT_EQ(f.arena.linked(fromNeg, testDim, zigzag::Negward), toNeg);
@@ -286,11 +286,12 @@ TEST(VAgentBootstrapTest, BuildFragmentFromSpecSynthesizesAndRunsFragment) {
     zigzag::expectWritten(arena.link(*rec, dims.values, Posward, val));
   };
 
-  addVar("entry", zigzag::vortex::makeReferenceCell(arena, zigzag::vortex::CellReference{resA}));
-  addVar("result_slot",
-         zigzag::vortex::makeReferenceCell(arena, zigzag::vortex::CellReference{outRes}));
-  addVar("produced_slot",
-         zigzag::vortex::makeReferenceCell(arena, zigzag::vortex::CellReference{prodCell}));
+  addVar("entry", zigzag::vortex::makeReferenceCell(
+                      arena, zigzag::vortex::CellReference{resA}));
+  addVar("result_slot", zigzag::vortex::makeReferenceCell(
+                            arena, zigzag::vortex::CellReference{outRes}));
+  addVar("produced_slot", zigzag::vortex::makeReferenceCell(
+                              arena, zigzag::vortex::CellReference{prodCell}));
   addVar("result_type", arena.makeCell("Int"));
   addVar("pure", arena.makeScalarCell(std::int64_t{0}));
   addVar("closed", arena.makeScalarCell(std::int64_t{1}));
@@ -314,7 +315,8 @@ TEST(VAgentBootstrapTest, BuildFragmentFromSpecSynthesizesAndRunsFragment) {
   };
   CellRef rTail = noCell;
   for (const auto c : bodyCells) {
-    const auto r = zigzag::vortex::makeReferenceCell(arena, zigzag::vortex::CellReference{c});
+    const auto r = zigzag::vortex::makeReferenceCell(
+        arena, zigzag::vortex::CellReference{c});
     if (rTail == noCell) {
       zigzag::expectWritten(arena.link(spec, refsDim, Posward, r));
     } else {
@@ -458,11 +460,12 @@ agent ArithmeticAgent {
         arena.link(*rec, h.ctx.core.dims().values, Posward, val));
   };
 
-  addVar("entry", zigzag::vortex::makeReferenceCell(arena, zigzag::vortex::CellReference{resA}));
-  addVar("result_slot",
-         zigzag::vortex::makeReferenceCell(arena, zigzag::vortex::CellReference{outRes}));
-  addVar("produced_slot",
-         zigzag::vortex::makeReferenceCell(arena, zigzag::vortex::CellReference{prodCell}));
+  addVar("entry", zigzag::vortex::makeReferenceCell(
+                      arena, zigzag::vortex::CellReference{resA}));
+  addVar("result_slot", zigzag::vortex::makeReferenceCell(
+                            arena, zigzag::vortex::CellReference{outRes}));
+  addVar("produced_slot", zigzag::vortex::makeReferenceCell(
+                              arena, zigzag::vortex::CellReference{prodCell}));
   addVar("result_type", arena.makeCell("Int"));
   addVar("pure", arena.makeScalarCell(std::int64_t{0}));
   addVar("closed", arena.makeScalarCell(std::int64_t{1}));
@@ -483,7 +486,8 @@ agent ArithmeticAgent {
       inB,  outRes, prodCell, zeroCell, minusOneCell, trueVal, tmpSuccess,
   };
   for (const auto c : bodyCells) {
-    const auto r = zigzag::vortex::makeReferenceCell(arena, zigzag::vortex::CellReference{c});
+    const auto r = zigzag::vortex::makeReferenceCell(
+        arena, zigzag::vortex::CellReference{c});
     if (rTail == noCell) {
       zigzag::expectWritten(arena.link(spec, refsDim, Posward, r));
     } else {
@@ -504,12 +508,12 @@ agent ArithmeticAgent {
 
   // Package event Synthesize{target: targetCell, src_cell: sourceCell}
   const auto synthTerm = arena.makeCell("Synthesize");
-  const auto fTarget =
-      zigzag::vortex::makeReferenceCell(arena, zigzag::vortex::CellReference{targetCell});
+  const auto fTarget   = zigzag::vortex::makeReferenceCell(
+      arena, zigzag::vortex::CellReference{targetCell});
   zigzag::expectWritten(arena.link(fTarget, h.ctx.core.dims().name, Posward,
                                    arena.makeCell("target")));
-  const auto fSource =
-      zigzag::vortex::makeReferenceCell(arena, zigzag::vortex::CellReference{sourceCell});
+  const auto fSource = zigzag::vortex::makeReferenceCell(
+      arena, zigzag::vortex::CellReference{sourceCell});
   zigzag::expectWritten(arena.link(fSource, h.ctx.core.dims().name, Posward,
                                    arena.makeCell("src_cell")));
   zigzag::expectWritten(

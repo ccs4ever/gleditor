@@ -181,8 +181,7 @@ std::optional<std::int64_t> settingDefault(const std::string_view name) {
   return std::nullopt;
 }
 
-TEST(VortexCallLimitsTest,
-     TheFifteenLimitsAreSettingsSeededWithTheirDefaults) {
+TEST(VortexCallLimitsTest, TheFifteenLimitsAreSettingsSeededWithTheirDefaults) {
   namespace keys = xanadu::settings;
   const RuntimeLimits limits;
   const auto expect = [](const std::string_view key, const auto value) {

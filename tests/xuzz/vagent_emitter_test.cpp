@@ -13,6 +13,7 @@
 #include <utility>
 #include <vector>
 
+#include "../support/fragment_descriptor.hpp"
 #include "common/xanadu/foreign_op_handle.hpp"
 #include "common/xanadu/relocation_marks.hpp"
 #include "common/xanadu/store.hpp"
@@ -33,7 +34,6 @@
 #include "common/xanadu/zigzag/arena_manifold.hpp"
 #include "common/xanadu/zigzag/cell_views.hpp"
 #include "common/xanadu/zigzag/manifold.hpp"
-#include "../support/fragment_descriptor.hpp"
 
 namespace {
 
@@ -559,9 +559,9 @@ TEST(VAgentEmitterTest, BootWriterAndLinkerSelfApplicationEquivalence) {
     const auto bOutInt    = bootH.rt().runFragment(
         boot->writer, {zigzag::vortex::CellReference{bTgtInt},
                           zigzag::vortex::CellReference{bSrcInt}});
-    const auto sOutInt =
-        s0.rt().runFragment(writerHead, {zigzag::vortex::CellReference{sTgtInt},
-                                         zigzag::vortex::CellReference{srcInt}});
+    const auto sOutInt = s0.rt().runFragment(
+        writerHead, {zigzag::vortex::CellReference{sTgtInt},
+                     zigzag::vortex::CellReference{srcInt}});
     EXPECT_TRUE(bOutInt.produced && sOutInt.produced);
     EXPECT_EQ(bOutInt.result, CellValue{static_cast<std::int64_t>(bTgtInt)});
     EXPECT_EQ(sOutInt.result, CellValue{static_cast<std::int64_t>(sTgtInt)});
@@ -575,9 +575,9 @@ TEST(VAgentEmitterTest, BootWriterAndLinkerSelfApplicationEquivalence) {
     const auto bOutStr    = bootH.rt().runFragment(
         boot->writer, {zigzag::vortex::CellReference{bTgtStr},
                           zigzag::vortex::CellReference{bSrcStr}});
-    const auto sOutStr =
-        s0.rt().runFragment(writerHead, {zigzag::vortex::CellReference{sTgtStr},
-                                         zigzag::vortex::CellReference{srcStr}});
+    const auto sOutStr = s0.rt().runFragment(
+        writerHead, {zigzag::vortex::CellReference{sTgtStr},
+                     zigzag::vortex::CellReference{srcStr}});
     EXPECT_TRUE(bOutStr.produced && sOutStr.produced);
     EXPECT_EQ(bOutStr.result, CellValue{static_cast<std::int64_t>(bTgtStr)});
     EXPECT_EQ(sOutStr.result, CellValue{static_cast<std::int64_t>(sTgtStr)});
@@ -591,9 +591,9 @@ TEST(VAgentEmitterTest, BootWriterAndLinkerSelfApplicationEquivalence) {
     const auto bOutBool    = bootH.rt().runFragment(
         boot->writer, {zigzag::vortex::CellReference{bTgtBool},
                           zigzag::vortex::CellReference{bSrcBool}});
-    const auto sOutBool =
-        s0.rt().runFragment(writerHead, {zigzag::vortex::CellReference{sTgtBool},
-                                         zigzag::vortex::CellReference{srcBool}});
+    const auto sOutBool = s0.rt().runFragment(
+        writerHead, {zigzag::vortex::CellReference{sTgtBool},
+                     zigzag::vortex::CellReference{srcBool}});
     EXPECT_TRUE(bOutBool.produced && sOutBool.produced);
     EXPECT_EQ(bOutBool.result, CellValue{static_cast<std::int64_t>(bTgtBool)});
     EXPECT_EQ(sOutBool.result, CellValue{static_cast<std::int64_t>(sTgtBool)});
@@ -607,13 +607,13 @@ TEST(VAgentEmitterTest, BootWriterAndLinkerSelfApplicationEquivalence) {
     const CellRef sFromP  = s0.arena().makeCell("sFromP");
     const CellRef sToP    = s0.arena().makeCell("sToP");
     const auto bLinkPos   = bootH.rt().runFragment(
-        boot->linker,
-        {zigzag::vortex::CellReference{bFromP}, zigzag::vortex::CellReference{bLinkDim},
-           std::int64_t{1}, zigzag::vortex::CellReference{bToP}});
+        boot->linker, {zigzag::vortex::CellReference{bFromP},
+                         zigzag::vortex::CellReference{bLinkDim}, std::int64_t{1},
+                         zigzag::vortex::CellReference{bToP}});
     const auto sLinkPos = s0.rt().runFragment(
-        linkerHead,
-        {zigzag::vortex::CellReference{sFromP}, zigzag::vortex::CellReference{linkDim},
-         std::int64_t{1}, zigzag::vortex::CellReference{sToP}});
+        linkerHead, {zigzag::vortex::CellReference{sFromP},
+                     zigzag::vortex::CellReference{linkDim}, std::int64_t{1},
+                     zigzag::vortex::CellReference{sToP}});
     EXPECT_TRUE(bLinkPos.produced && sLinkPos.produced);
     // Link answers the cell it linked to: each run's own `to` cell.
     EXPECT_EQ(bLinkPos.result, CellValue{static_cast<std::int64_t>(bToP)});
@@ -626,13 +626,13 @@ TEST(VAgentEmitterTest, BootWriterAndLinkerSelfApplicationEquivalence) {
     const CellRef sFromN = s0.arena().makeCell("sFromN");
     const CellRef sToN   = s0.arena().makeCell("sToN");
     const auto bLinkNeg  = bootH.rt().runFragment(
-        boot->linker,
-        {zigzag::vortex::CellReference{bFromN}, zigzag::vortex::CellReference{bLinkDim},
-          std::int64_t{-1}, zigzag::vortex::CellReference{bToN}});
+        boot->linker, {zigzag::vortex::CellReference{bFromN},
+                        zigzag::vortex::CellReference{bLinkDim},
+                        std::int64_t{-1}, zigzag::vortex::CellReference{bToN}});
     const auto sLinkNeg = s0.rt().runFragment(
-        linkerHead,
-        {zigzag::vortex::CellReference{sFromN}, zigzag::vortex::CellReference{linkDim},
-         std::int64_t{-1}, zigzag::vortex::CellReference{sToN}});
+        linkerHead, {zigzag::vortex::CellReference{sFromN},
+                     zigzag::vortex::CellReference{linkDim}, std::int64_t{-1},
+                     zigzag::vortex::CellReference{sToN}});
     EXPECT_TRUE(bLinkNeg.produced && sLinkNeg.produced);
     EXPECT_EQ(bLinkNeg.result, CellValue{static_cast<std::int64_t>(bToN)});
     EXPECT_EQ(sLinkNeg.result, CellValue{static_cast<std::int64_t>(sToN)});
@@ -642,16 +642,15 @@ TEST(VAgentEmitterTest, BootWriterAndLinkerSelfApplicationEquivalence) {
 
   // 6. P16 checkpoint + runGenesis round-trip survival
   std::optional<RegenesisResult> cycle;
-  auto ceremony =
-      makeP16Ceremony([&]() -> std::expected<void, std::string> {
-                        auto c = regenesisCycle(img.store, s0.arena(),
-                                                s0.agentCell, img.imageExtent);
-                        if (!c) return std::unexpected(c.error());
-                        std::ignore = c->context->core.noneCell();
-                        std::ignore = c->context->core.emptyListCell();
-                        cycle       = std::move(*c);
-                        return {};
-                      });
+  auto ceremony = makeP16Ceremony([&]() -> std::expected<void, std::string> {
+    auto c =
+        regenesisCycle(img.store, s0.arena(), s0.agentCell, img.imageExtent);
+    if (!c) return std::unexpected(c.error());
+    std::ignore = c->context->core.noneCell();
+    std::ignore = c->context->core.emptyListCell();
+    cycle       = std::move(*c);
+    return {};
+  });
   ASSERT_TRUE(ceremony->onFlagged());
   const auto turnEnd0 = ceremony->onFlaggedTurnEnd();
   ASSERT_TRUE(turnEnd0.has_value()) << turnEnd0.error();
@@ -694,18 +693,18 @@ TEST(VAgentEmitterTest, BootWriterAndLinkerSelfApplicationEquivalence) {
   // Post-recovery execution of self:boot_writer and self:boot_linker
   const CellRef rTgtInt = a1.makeCell();
   const CellRef rSrcInt = a1.makeScalarCell(std::int64_t{777});
-  const auto rOutInt =
-      meta1.runFragment(*resumedWriter, {zigzag::vortex::CellReference{rTgtInt},
-                                         zigzag::vortex::CellReference{rSrcInt}});
+  const auto rOutInt    = meta1.runFragment(
+      *resumedWriter, {zigzag::vortex::CellReference{rTgtInt},
+                          zigzag::vortex::CellReference{rSrcInt}});
   EXPECT_TRUE(rOutInt.produced);
   EXPECT_EQ(rOutInt.result, CellValue{static_cast<std::int64_t>(rTgtInt)});
   EXPECT_EQ(a1.asInt64(rTgtInt), 777);
 
   const CellRef rTgtStr = a1.makeCell();
   const CellRef rSrcStr = a1.makeCell("survived P16 genesis");
-  const auto rOutStr =
-      meta1.runFragment(*resumedWriter, {zigzag::vortex::CellReference{rTgtStr},
-                                         zigzag::vortex::CellReference{rSrcStr}});
+  const auto rOutStr    = meta1.runFragment(
+      *resumedWriter, {zigzag::vortex::CellReference{rTgtStr},
+                          zigzag::vortex::CellReference{rSrcStr}});
   EXPECT_TRUE(rOutStr.produced);
   EXPECT_EQ(rOutStr.result, CellValue{static_cast<std::int64_t>(rTgtStr)});
   EXPECT_EQ(a1.textOf(rTgtStr), "survived P16 genesis");
@@ -714,9 +713,9 @@ TEST(VAgentEmitterTest, BootWriterAndLinkerSelfApplicationEquivalence) {
   const CellRef rFromP = a1.makeCell("rFromP");
   const CellRef rToP   = a1.makeCell("rToP");
   const auto rOutLinkP = meta1.runFragment(
-      *resumedLinker,
-      {zigzag::vortex::CellReference{rFromP}, zigzag::vortex::CellReference{rDim},
-       std::int64_t{1}, zigzag::vortex::CellReference{rToP}});
+      *resumedLinker, {zigzag::vortex::CellReference{rFromP},
+                       zigzag::vortex::CellReference{rDim}, std::int64_t{1},
+                       zigzag::vortex::CellReference{rToP}});
   EXPECT_TRUE(rOutLinkP.produced);
   EXPECT_EQ(rOutLinkP.result, CellValue{static_cast<std::int64_t>(rToP)});
   EXPECT_EQ(a1.linked(rFromP, rDim, Posward), rToP);
@@ -724,9 +723,9 @@ TEST(VAgentEmitterTest, BootWriterAndLinkerSelfApplicationEquivalence) {
   const CellRef rFromN = a1.makeCell("rFromN");
   const CellRef rToN   = a1.makeCell("rToN");
   const auto rOutLinkN = meta1.runFragment(
-      *resumedLinker,
-      {zigzag::vortex::CellReference{rFromN}, zigzag::vortex::CellReference{rDim},
-       std::int64_t{-1}, zigzag::vortex::CellReference{rToN}});
+      *resumedLinker, {zigzag::vortex::CellReference{rFromN},
+                       zigzag::vortex::CellReference{rDim}, std::int64_t{-1},
+                       zigzag::vortex::CellReference{rToN}});
   EXPECT_TRUE(rOutLinkN.produced);
   EXPECT_EQ(rOutLinkN.result, CellValue{static_cast<std::int64_t>(rToN)});
   EXPECT_EQ(a1.linked(rFromN, rDim, zigzag::Negward), rToN);
@@ -1057,7 +1056,7 @@ TEST(VAgentEmitterTest, ScalarFragmentCorpusEquivalenceAndP16Survival) {
                 return refCtx.arena.makeCell(v);
               } else {
                 return zigzag::vortex::makeValueCell(refCtx.arena,
-                                                     CellValue{v});
+                                                          CellValue{v});
               }
             },
             vec.args[i]);
@@ -1089,16 +1088,15 @@ TEST(VAgentEmitterTest, ScalarFragmentCorpusEquivalenceAndP16Survival) {
 
   // P16 checkpoint + runGenesis round-trip over the entire corpus
   std::optional<RegenesisResult> cycle;
-  auto ceremony =
-      makeP16Ceremony([&]() -> std::expected<void, std::string> {
-                        auto c = regenesisCycle(img.store, s0.arena(),
-                                                s0.agentCell, img.imageExtent);
-                        if (!c) return std::unexpected(c.error());
-                        std::ignore = c->context->core.noneCell();
-                        std::ignore = c->context->core.emptyListCell();
-                        cycle       = std::move(*c);
-                        return {};
-                      });
+  auto ceremony = makeP16Ceremony([&]() -> std::expected<void, std::string> {
+    auto c =
+        regenesisCycle(img.store, s0.arena(), s0.agentCell, img.imageExtent);
+    if (!c) return std::unexpected(c.error());
+    std::ignore = c->context->core.noneCell();
+    std::ignore = c->context->core.emptyListCell();
+    cycle       = std::move(*c);
+    return {};
+  });
   ASSERT_TRUE(ceremony->onFlagged());
   const auto turnEnd0 = ceremony->onFlaggedTurnEnd();
   ASSERT_TRUE(turnEnd0.has_value()) << turnEnd0.error();
@@ -1149,8 +1147,9 @@ TEST(VAgentEmitterTest, ScalarFragmentCorpusEquivalenceAndP16Survival) {
 
 TEST(VAgentEmitterTest, CheckerAndEmitterPreserveUnrelatedRelocationMarkers) {
   EmitterHarness h;
-  auto &arena        = h.arena;
-  const DimRef reloc = h.core.findOrMintDimension(xanadu::cellRelocationDimension);
+  auto &arena = h.arena;
+  const DimRef reloc =
+      h.core.findOrMintDimension(xanadu::cellRelocationDimension);
   ASSERT_NE(reloc, noCell);
 
   // Create an unrelated pre-existing ephemeral cell with a d.mesh.relocation

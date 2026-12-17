@@ -1,7 +1,7 @@
 #include "common/xanadu/vagent/decls.hpp"
 
-#include <cctype>
 #include <bit>
+#include <cctype>
 #include <deque>
 #include <format>
 #include <functional>
@@ -256,10 +256,9 @@ struct Lowerer {
   std::expected<CellRef, Diagnostic>
   emitDeclHead(const Decl &decl, const Expr &body,
                const std::vector<Parameter> &params, std::string_view label,
-               Type result,
-               std::optional<CellRef> presetHead = std::nullopt) {
-    if (auto head =
-            emitHead(decl, body, params, label, Type{result}, false, presetHead))
+               Type result, std::optional<CellRef> presetHead = std::nullopt) {
+    if (auto head = emitHead(decl, body, params, label, Type{result}, false,
+                             presetHead))
       return head;
     // A pure body that refused emission is a gap, not the designed
     // spine-shadow — host-verb bodies stub by design (+d.step carries
@@ -438,7 +437,7 @@ struct Lowerer {
       // meta-verb table.
       // An `as` alias names its module too: `zz.set_link` is
       // std:zigzag's set_link, never the meta verb of that name.
-      const auto &base = *callee.children.front();
+      const auto &base   = *callee.children.front();
       const auto aliasOf = [&]() -> std::string_view {
         if (base.kind != ExprKind::Identifier) return {};
         const auto found = moduleAliases_.find(base.text);
@@ -1511,8 +1510,7 @@ struct Lowerer {
                                pendingExports, match);
     case ExprKind::Binary: {
       static const std::unordered_set<std::string_view> kPure{
-          "+", "-", "*",  "/",  "%",   "==", "!=",
-          "<", ">", "<=", ">=", "&"};
+          "+", "-", "*", "/", "%", "==", "!=", "<", ">", "<=", ">=", "&"};
       if (!kPure.contains(e.text)) return false;
       for (const auto &c : e.children)
         if (!c ||
@@ -1721,9 +1719,8 @@ struct Lowerer {
     // link() keeps a single -d.values neighbor per cell, so two member:call
     // steps targeting the same method would displace and clear each other's
     // forward edge. The argument heads below marshal CellRefs the same way.
-    const auto symRef =
-        arena.makeScalarCell(
-            static_cast<std::int64_t>(symbols.at(callee.text)));
+    const auto symRef = arena.makeScalarCell(
+        static_cast<std::int64_t>(symbols.at(callee.text)));
     field("target", symRef);
     if (behaviorDesc_ != noCell)
       zigzag::expectWritten(arena.link(step,
@@ -1903,7 +1900,8 @@ struct Lowerer {
         return out;
       };
       auto once = negate(cloneExpr(cond));
-      return std::move(*(thenValue ? negate(std::move(once)) : std::move(once)));
+      return std::move(
+          *(thenValue ? negate(std::move(once)) : std::move(once)));
     };
 
     // §5.2: a guard/condition head is a fragment too — give it the same
@@ -2493,10 +2491,9 @@ struct Lowerer {
             Expr stub;
             stub.kind = ExprKind::Unit;
             stub.loc  = stmt.loc;
-            auto head =
-                emitDeclHead(decl, stub, params,
-                             std::format("{}:seg{}", label(clauseName), member),
-                             Type{"()"});
+            auto head = emitDeclHead(
+                decl, stub, params,
+                std::format("{}:seg{}", label(clauseName), member), Type{"()"});
             if (head) {
               attachGuards(*head, guards);
               linkMember(*head);
@@ -2841,8 +2838,8 @@ void Lowerer::lowerDecl(const Decl &decl, bool insideAgent) {
       image.agentCell = agentCell;
       mintHolder(image.declarations);
     } else {
-      zigzag::expectWritten(arena.link(image.agents.back(), agents,
-                                       DimVector::POS, agentCell));
+      zigzag::expectWritten(
+          arena.link(image.agents.back(), agents, DimVector::POS, agentCell));
     }
     image.agents.push_back(agentCell);
     zigzag::expectWritten(arena.link(agentCell, dims().name, DimVector::POS,
@@ -3794,7 +3791,8 @@ void Lowerer::lowerDecl(const Decl &decl, bool insideAgent) {
       case ExprKind::None:
         // The place starts empty: it holds the absence marker, which a
         // read tells with IsAbsent and fails on.
-        core.writeValue(holder, 0, std::nullopt, CellValue{zigzag::vortex::Absent{}});
+        core.writeValue(holder, 0, std::nullopt,
+                        CellValue{zigzag::vortex::Absent{}});
         break;
       case ExprKind::Static:
         // §5.5's staged seed: the operand defers to the member-walk

@@ -31,8 +31,9 @@ using zigzag::noCell;
                                                 std::string_view qualified) {
   const auto slash = qualified.rfind('/');
   if (slash == std::string_view::npos) return std::nullopt;
-  const auto module = zigzag::vortex::abi::findModuleByPath(core, qualified.substr(0, slash));
-  const auto dims   = zigzag::vortex::abi::findModuleDimensions(core);
+  const auto module =
+      zigzag::vortex::abi::findModuleByPath(core, qualified.substr(0, slash));
+  const auto dims = zigzag::vortex::abi::findModuleDimensions(core);
   if (!module || !dims) return std::nullopt;
   const auto entry = zigzag::vortex::abi::resolveExport(
       core, *dims, *module, std::string(qualified.substr(slash + 1)));
@@ -42,8 +43,9 @@ using zigzag::noCell;
 
 /// Whether @p path names a published module or one of its exports.
 [[nodiscard]] bool has(const VortexCore &core, std::string_view path) {
-  return path.contains('/') ? resolveStd(core, path).has_value()
-                            : zigzag::vortex::abi::findModuleByPath(core, path).has_value();
+  return path.contains('/')
+             ? resolveStd(core, path).has_value()
+             : zigzag::vortex::abi::findModuleByPath(core, path).has_value();
 }
 
 struct IngestHarness {
@@ -135,7 +137,6 @@ TEST(VagentIngestionTest, CliArgsForwardThroughSetArgsIntoEnvArgs) {
   EXPECT_EQ(vals[0], CellValue(std::string("main.vagent")));
   EXPECT_EQ(vals[1], CellValue(std::string("--port")));
   EXPECT_EQ(vals[2], CellValue(std::string("8080")));
-
 }
 
 TEST(VagentIngestionTest, ZigzagPrimitivesYieldRealCellsNotSentinels) {

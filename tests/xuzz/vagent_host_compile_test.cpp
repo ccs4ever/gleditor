@@ -7,6 +7,7 @@
 #include <string_view>
 #include <vector>
 
+#include "../support/vagent_image.hpp"
 #include "common/xanadu/vagent/compiler.hpp"
 #include "common/xanadu/vagent/decls.hpp"
 #include "common/xanadu/vagent/executor.hpp"
@@ -17,7 +18,6 @@
 #include "common/xanadu/vagent/term_args.hpp"
 #include "common/xanadu/zigzag/cell_views.hpp"
 #include "common/xanadu/zigzag/dim_vector.hpp"
-#include "../support/vagent_image.hpp"
 
 namespace {
 
@@ -378,8 +378,9 @@ TEST(VagentHostCompileTest, Stage3ExitGateTwoTurnAgentCompileAndExecute) {
 
   // A record in the Vlog term shape, its Cell fields reference cells.
   TermBuilder builder{h.ctx.core, "Setup"};
-  builder.field("params", zigzag::vortex::makeReferenceCell(
-                              arena, zigzag::vortex::CellReference{paramsCell}));
+  builder.field("params",
+                zigzag::vortex::makeReferenceCell(
+                    arena, zigzag::vortex::CellReference{paramsCell}));
   builder.field("src", zigzag::vortex::makeReferenceCell(
                            arena, zigzag::vortex::CellReference{srcCell}));
   const auto term = builder.build();

@@ -225,9 +225,9 @@ decodeValue(const std::string_view bytes, const ValueLimits limits) {
     if (used != epoch.size() ||
         std::to_string(value.origin.arenaEpoch) != epoch)
       return std::unexpected("mesh value: invalid arena epoch");
-    value.parent = xanadu::MicroversionId::parse(field("parent"));
-    value.root   = {.scroll   = field("scroll"),
-                    .produces = xanadu::MicroversionId::parse(field("root"))};
+    value.parent           = xanadu::MicroversionId::parse(field("parent"));
+    value.root             = {.scroll   = field("scroll"),
+                              .produces = xanadu::MicroversionId::parse(field("root"))};
     const auto publication = xanadu::decodePublication(field("publication"));
     if (!publication)
       return std::unexpected(
@@ -311,8 +311,8 @@ static std::expected<ValueSeed, std::string> publishValueImpl(
             "mesh value: primedia provenance does not cover sealed bytes");
       }
       xanadu::requireSpoolWrite(
-          store.userPermascroll().sealIncremental(
-              seedRoot, *signedPrimedia, {}, allBytes.size()),
+          store.userPermascroll().sealIncremental(seedRoot, *signedPrimedia, {},
+                                                  allBytes.size()),
           "seal mesh value primedia");
     }
     const auto primedia = store.userPermascroll().currentScroll();

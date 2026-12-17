@@ -512,7 +512,9 @@ TEST_F(RefusalUpgrade, EveryUpgradeRefusalIsTyped) {
     ASSERT_FALSE(r);
     EXPECT_EQ(r.error().code, code) << toString(r.error());
     EXPECT_EQ(r.error().route, TransferRoute::UpgradeSchema);
-    if (!subject.empty()) EXPECT_EQ(r.error().detail.subject, subject);
+    if (!subject.empty()) {
+      EXPECT_EQ(r.error().detail.subject, subject);
+    }
   };
 
   // Queued source changes have not run yet.

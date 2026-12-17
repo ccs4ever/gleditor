@@ -132,10 +132,10 @@ std::expected<mesh::ActorPid, mesh::ActorError> ImageSpawner::spawnCell(
       const auto opsRecord =
           opsDim ? arena.linked(record, *opsDim, zigzag::DimVector::POS)
                  : std::nullopt;
-      const auto opsHead =
-          opsRecord ? arena.linked(*opsRecord, core.dims().values,
-                                   zigzag::DimVector::POS)
-                    : std::nullopt;
+      const auto opsHead = opsRecord
+                               ? arena.linked(*opsRecord, core.dims().values,
+                                              zigzag::DimVector::POS)
+                               : std::nullopt;
       if (opsHead) {
         for (const auto member :
              zigzag::rankAfter(arena, *opsHead, core.dims().step)) {
@@ -170,13 +170,13 @@ std::expected<mesh::ActorPid, mesh::ActorError> ImageSpawner::spawnCell(
           findDimensionByName(arena, "d.dims", &parentCtx.core))
     extra.push_back(*dimsDim);
   const auto slots = zigzag::vortex::abi::collectVouchList(arena, root, extra);
-  const auto promoted =
-      zigzag::promote(store_, store_.latest(), arena, root,
-                      zigzag::PromotionBudget{.relocatedHandles = slots}, extra);
+  const auto promoted = zigzag::promote(
+      store_, store_.latest(), arena, root,
+      zigzag::PromotionBudget{.relocatedHandles = slots}, extra);
   if (!promoted) {
     return std::unexpected(mesh::ActorError::ExecutionFailed);
   }
-  const auto version = promoted->version;
+  const auto version     = promoted->version;
   const CellRef twinRoot = twinOfRoot(*promoted, root);
   if (twinRoot == noCell) {
     return std::unexpected(mesh::ActorError::ExecutionFailed);

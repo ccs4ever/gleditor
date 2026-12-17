@@ -590,9 +590,10 @@ TEST(SignedWireTest, EveryDomainIsPrefixFreeOfEveryOther) {
       "xanadu-master-superseded-v1\n"};
   for (std::size_t i = 0; i < domains.size(); ++i)
     for (std::size_t j = 0; j < domains.size(); ++j)
-      if (i != j)
+      if (i != j) {
         EXPECT_FALSE(domains[j].starts_with(domains[i]))
             << domains[i] << " is a prefix of " << domains[j];
+      }
   EXPECT_EQ(signedBytesOf("abc"), std::string(id::kDomainVagentSigned) + "abc");
 }
 

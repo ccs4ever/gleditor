@@ -85,17 +85,18 @@ CompiledProgram::fromUnit(Unit unit, std::string_view name,
   // by name on the d.dims rank, which a reload must find again.
   const auto handles = zigzag::vortex::referenceHandles(stagingContext.arena);
   std::vector<zigzag::CellRef> carried;
-  for (const zigzag::CellRef dim : zigzag::rankAfter(
-           stagingContext.arena, stagingContext.core.dims().dims,
-           stagingContext.core.dims().dims))
+  for (const zigzag::CellRef dim :
+       zigzag::rankAfter(stagingContext.arena, stagingContext.core.dims().dims,
+                         stagingContext.core.dims().dims))
     if (zigzag::isEphemeral(dim)) carried.push_back(dim);
   const auto promoted = zigzag::promote(
       *programStore, curHead, stagingContext.arena, stagingContext.core.home(),
       zigzag::PromotionBudget{.relocatedHandles  = handles,
                               .carriedDimensions = carried});
   if (!promoted) {
-    return std::unexpected(std::format("{}: failed to promote program store: {}",
-                                       name, toString(promoted.error())));
+    return std::unexpected(
+        std::format("{}: failed to promote program store: {}", name,
+                    toString(promoted.error())));
   }
 
   auto programManifold = std::make_shared<zigzag::Manifold>(

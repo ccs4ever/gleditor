@@ -67,7 +67,7 @@ struct FragmentApparatusBuilder {
 
   CellRef bindInputTracked(CellRef op, CellRef operand) {
     // A wing slot is a reference cell naming its operand.
-    const auto slot = track(zigzag::vortex::makeSlot(arena, operand));
+    const auto slot  = track(zigzag::vortex::makeSlot(arena, operand));
     const auto first = arena.linked(op, grabDim, DimVector::POS);
     if (!first) {
       link(op, grabDim, false, slot, "d.grab");
@@ -79,7 +79,7 @@ struct FragmentApparatusBuilder {
   }
 
   CellRef bindOutputTracked(CellRef op, CellRef target) {
-    const auto slot = track(zigzag::vortex::makeSlot(arena, target));
+    const auto slot  = track(zigzag::vortex::makeSlot(arena, target));
     const auto first = arena.linked(op, grabDim, DimVector::NEG);
     if (!first) {
       link(op, grabDim, true, slot, "d.grab");
@@ -102,8 +102,8 @@ struct FragmentApparatusBuilder {
     // and one d.fragment-param record per parameter.
     const auto descriptor = track(arena.makeCell());
     link(head, valuesDim, false, descriptor, "d.values");
-    const auto &dims  = core.dims();
-    const auto fdims  = fragmentRecordDims(core);
+    const auto &dims = core.dims();
+    const auto fdims = fragmentRecordDims(core);
     const auto field = [&](DimRef fieldDim, CellRef value,
                            std::string_view dimName) {
       const auto rec = track(arena.makeCell());
@@ -178,7 +178,6 @@ struct FragmentApparatusBuilder {
                                          recipeMembers[i]));
       }
     }
-
   }
 };
 
@@ -243,18 +242,18 @@ CellRef mintBootstrapWriter(VortexCore &core, VortexVM &vm) {
 
   // Body opcode: Value(targetSlot, zero, minusOne, sourceSlot) -> [resultCell]
   // -> cutOp
-  const auto valOp      = b.track(vm.mintOpcode(OpcodeKind::Value));
+  const auto valOp = b.track(vm.mintOpcode(OpcodeKind::Value));
   // targetSlot and sourceSlot sit in the wing themselves: Resolve writes
   // the caller's reference into each, and the VM reads the operand
   // through it. The constant operands are ordinary reference slots.
   // Each starts as a reference to a fallback cell so validate sees reference
   // operands; Resolve then repoints it at the caller's cell.
-  const auto targetSlot   =
+  const auto targetSlot =
       b.track(zigzag::vortex::makeSlot(arena, b.track(arena.makeCell())));
-  const auto zeroSlot     = b.track(zigzag::vortex::makeSlot(arena, zeroCell));
+  const auto zeroSlot = b.track(zigzag::vortex::makeSlot(arena, zeroCell));
   const auto minusOneSlot =
       b.track(zigzag::vortex::makeSlot(arena, minusOneCell));
-  const auto sourceSlot   =
+  const auto sourceSlot =
       b.track(zigzag::vortex::makeSlot(arena, b.track(arena.makeCell())));
 
   b.link(valOp, b.grabDim, false, targetSlot, "d.grab");
@@ -371,13 +370,13 @@ CellRef mintBootstrapLinker(VortexCore &core, VortexVM &vm) {
 
   // Body opcode: Link(slotFrom, slotDim, slotDir, slotTo) -> [resultCell] ->
   // cutOp
-  const auto linkOp   = b.track(vm.mintOpcode(OpcodeKind::Link));
+  const auto linkOp = b.track(vm.mintOpcode(OpcodeKind::Link));
   // slotFrom and slotTo take the caller's references from Resolve; the
   // dim and dir operands read the resolved locals through slots.
   const auto slotFrom =
       b.track(zigzag::vortex::makeSlot(arena, b.track(arena.makeCell())));
-  const auto slotDim  = b.track(zigzag::vortex::makeSlot(arena, dimLocal));
-  const auto slotDir  = b.track(zigzag::vortex::makeSlot(arena, dirLocal));
+  const auto slotDim = b.track(zigzag::vortex::makeSlot(arena, dimLocal));
+  const auto slotDir = b.track(zigzag::vortex::makeSlot(arena, dirLocal));
   const auto slotTo =
       b.track(zigzag::vortex::makeSlot(arena, b.track(arena.makeCell())));
 

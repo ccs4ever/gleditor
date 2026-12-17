@@ -26,8 +26,8 @@
 #include "provenance.hpp"
 #include "scroll.hpp"
 #include "segmented_primedia_spool.hpp"
-#include "spool_write.hpp"
 #include "spool.hpp"
+#include "spool_write.hpp"
 #include "swarm.hpp"
 #include "torrent.hpp"
 
@@ -113,7 +113,7 @@ public:
         deviceId{}; ///< Device identifier for subscroll salting (empty for
                     ///< primary author station; 'main' is protected)
     std::size_t segmentAlignmentBytes{
-        64UZ * 1024}; ///< 64 KiB alignment for BitTorrent/mmap
+        64UZ * 1024};     ///< 64 KiB alignment for BitTorrent/mmap
     bool readOnly{false}; ///< Open existing primedia without creating state.
   };
 
@@ -257,9 +257,8 @@ public:
    * Writes the data to `devices/<deviceId>/active.primedia` and returns the
    * canonical Scroll descriptor.
    */
-  SpoolResult<Scroll>
-  ingestSubscroll(std::string_view deviceId,
-                  std::span<const std::uint8_t> data);
+  SpoolResult<Scroll> ingestSubscroll(std::string_view deviceId,
+                                      std::span<const std::uint8_t> data);
 
   /// Resolves the storage path for a given device's active primedia file.
   [[nodiscard]] std::filesystem::path

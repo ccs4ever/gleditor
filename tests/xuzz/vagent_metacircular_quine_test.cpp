@@ -20,6 +20,7 @@
 #include <variant>
 #include <vector>
 
+#include "../support/fragment_descriptor.hpp"
 #include "common/xanadu/foreign_op_handle.hpp"
 #include "common/xanadu/relocation_marks.hpp"
 #include "common/xanadu/store.hpp"
@@ -36,7 +37,6 @@
 #include "common/xanadu/zigzag/arena_manifold.hpp"
 #include "common/xanadu/zigzag/cell_views.hpp"
 #include "common/xanadu/zigzag/manifold.hpp"
-#include "../support/fragment_descriptor.hpp"
 
 namespace {
 
@@ -326,8 +326,15 @@ FragmentStructure snapshotFragment(ArenaManifold &arena, VortexCore &core,
     // ValueKind::OpHandle); plain Int64 data literals always format as
     // [i64:<value>].
     const bool markedReloc =
-        xanadu::findDimensionByName(arena, xanadu::cellRelocationDimension).value_or(noCell) != noCell &&
-        arena.linked(c, xanadu::findDimensionByName(arena, xanadu::cellRelocationDimension).value_or(noCell), Posward).has_value();
+        xanadu::findDimensionByName(arena, xanadu::cellRelocationDimension)
+                .value_or(noCell) != noCell &&
+        arena
+            .linked(c,
+                    xanadu::findDimensionByName(arena,
+                                                xanadu::cellRelocationDimension)
+                        .value_or(noCell),
+                    Posward)
+            .has_value();
     const bool isRefBearing =
         markedReloc || refBearingCells.contains(c) ||
         arena.valueKindOf(c) == xanadu::ValueKind::OpHandle;
@@ -496,8 +503,15 @@ FragmentStructure snapshotFragment(ArenaManifold &arena, VortexCore &core,
     if (const auto marked = arena.linked(rec, binds.dims.ref, Posward)) {
       r.markedCellNorm = normCellId(*marked);
       r.hasRelocMarker =
-          xanadu::findDimensionByName(arena, xanadu::cellRelocationDimension).value_or(noCell) != noCell &&
-          arena.linked(*marked, xanadu::findDimensionByName(arena, xanadu::cellRelocationDimension).value_or(noCell), Posward).has_value();
+          xanadu::findDimensionByName(arena, xanadu::cellRelocationDimension)
+                  .value_or(noCell) != noCell &&
+          arena
+              .linked(*marked,
+                      xanadu::findDimensionByName(
+                          arena, xanadu::cellRelocationDimension)
+                          .value_or(noCell),
+                      Posward)
+              .has_value();
       const auto rIt        = recipeMemberIdx.find(*marked);
       const bool isTupleDir = rIt != recipeMemberIdx.end() &&
                               rIt->second >= tupleStart &&
@@ -1918,16 +1932,15 @@ TEST(VAgentMetacircularQuineTest, MetacircularQuineSurvivesP16TurnBoundary) {
 
   // P16 Checkpoint Turn Boundary: promote + rebuildManifold + runGenesis.
   std::optional<RegenesisResult> cycle;
-  auto ceremony =
-      makeP16Ceremony([&]() -> std::expected<void, std::string> {
-                        auto c = regenesisCycle(img.store, s0.arena(),
-                                                s0.agentCell, img.imageExtent);
-                        if (!c) return std::unexpected(c.error());
-                        std::ignore = c->context->core.noneCell();
-                        std::ignore = c->context->core.emptyListCell();
-                        cycle       = std::move(*c);
-                        return {};
-                      });
+  auto ceremony = makeP16Ceremony([&]() -> std::expected<void, std::string> {
+    auto c =
+        regenesisCycle(img.store, s0.arena(), s0.agentCell, img.imageExtent);
+    if (!c) return std::unexpected(c.error());
+    std::ignore = c->context->core.noneCell();
+    std::ignore = c->context->core.emptyListCell();
+    cycle       = std::move(*c);
+    return {};
+  });
   ASSERT_TRUE(ceremony->onFlagged());
   const auto turnEnd = ceremony->onFlaggedTurnEnd();
   ASSERT_TRUE(turnEnd.has_value()) << turnEnd.error();
@@ -2235,13 +2248,19 @@ TEST(VAgentMetacircularQuineTest, FullModuleSelfHostingQuineViaProgramCells) {
       {
           {"std:compiler:ast:is_literal",
            {
-               {{std::string{"lit.int"}}, true, CellValue{std::string{"lit.int"}}},
-               {{std::string{"lit.duration"}}, true, CellValue{std::string{"lit.duration"}}},
+               {{std::string{"lit.int"}},
+                true,
+                CellValue{std::string{"lit.int"}}},
+               {{std::string{"lit.duration"}},
+                true,
+                CellValue{std::string{"lit.duration"}}},
                {{std::string{"ident"}}, false, std::nullopt},
            }},
           {"std:compiler:ast:is_expr",
            {
-               {{std::string{"lit.int"}}, true, CellValue{std::string{"lit.int"}}},
+               {{std::string{"lit.int"}},
+                true,
+                CellValue{std::string{"lit.int"}}},
                {{std::string{"match"}}, true, CellValue{std::string{"match"}}},
                {{std::string{"index"}}, true, CellValue{std::string{"index"}}},
                {{std::string{"decl.agent"}}, false, std::nullopt},
@@ -2249,13 +2268,19 @@ TEST(VAgentMetacircularQuineTest, FullModuleSelfHostingQuineViaProgramCells) {
           {"std:compiler:ast:is_stmt",
            {
                {{std::string{"let"}}, true, CellValue{std::string{"let"}}},
-               {{std::string{"terminate"}}, true, CellValue{std::string{"terminate"}}},
+               {{std::string{"terminate"}},
+                true,
+                CellValue{std::string{"terminate"}}},
                {{std::string{"if"}}, false, std::nullopt},
            }},
           {"std:compiler:ast:is_decl",
            {
-               {{std::string{"decl.agent"}}, true, CellValue{std::string{"decl.agent"}}},
-               {{std::string{"decl.lifecycle"}}, true, CellValue{std::string{"decl.lifecycle"}}},
+               {{std::string{"decl.agent"}},
+                true,
+                CellValue{std::string{"decl.agent"}}},
+               {{std::string{"decl.lifecycle"}},
+                true,
+                CellValue{std::string{"decl.lifecycle"}}},
                {{std::string{"program"}}, false, std::nullopt},
            }},
           {"std:compiler:ast:is_control_flow",
@@ -2266,13 +2291,17 @@ TEST(VAgentMetacircularQuineTest, FullModuleSelfHostingQuineViaProgramCells) {
            }},
           {"std:compiler:ast:is_meta_expr",
            {
-               {{std::string{"static"}}, true, CellValue{std::string{"static"}}},
+               {{std::string{"static"}},
+                true,
+                CellValue{std::string{"static"}}},
                {{std::string{"code"}}, true, CellValue{std::string{"code"}}},
                {{std::string{"call"}}, false, std::nullopt},
            }},
           {"std:compiler:ast:is_container_node",
            {
-               {{std::string{"program"}}, true, CellValue{std::string{"program"}}},
+               {{std::string{"program"}},
+                true,
+                CellValue{std::string{"program"}}},
                {{std::string{"map"}}, true, CellValue{std::string{"map"}}},
                {{std::string{"ident"}}, false, std::nullopt},
            }},
@@ -2328,7 +2357,9 @@ TEST(VAgentMetacircularQuineTest, FullModuleSelfHostingQuineViaProgramCells) {
           {"std:compiler:parser:is_stmt_keyword",
            {
                {{std::string{"emit"}}, true, CellValue{std::string{"emit"}}},
-               {{std::string{"return"}}, true, CellValue{std::string{"return"}}},
+               {{std::string{"return"}},
+                true,
+                CellValue{std::string{"return"}}},
                {{std::string{"agent"}}, false, std::nullopt},
            }},
           {"std:compiler:parser:operator_precedence",
@@ -2368,7 +2399,9 @@ TEST(VAgentMetacircularQuineTest, FullModuleSelfHostingQuineViaProgramCells) {
           {"std:compiler:parser:names_no_decl",
            {
                {{std::string{"Colon"}}, true, CellValue{std::string{"Colon"}}},
-               {{std::string{"Newline"}}, true, CellValue{std::string{"Newline"}}},
+               {{std::string{"Newline"}},
+                true,
+                CellValue{std::string{"Newline"}}},
                {{std::string{"Identifier"}}, false, std::nullopt},
            }},
           {"std:compiler:parser:line_next",
@@ -2382,12 +2415,16 @@ TEST(VAgentMetacircularQuineTest, FullModuleSelfHostingQuineViaProgramCells) {
            }},
           {"std:compiler:expand:is_static_node",
            {
-               {{std::string{"static"}}, true, CellValue{std::string{"static"}}},
+               {{std::string{"static"}},
+                true,
+                CellValue{std::string{"static"}}},
                {{std::string{"splice"}}, false, std::nullopt},
            }},
           {"std:compiler:expand:is_splice_node",
            {
-               {{std::string{"splice"}}, true, CellValue{std::string{"splice"}}},
+               {{std::string{"splice"}},
+                true,
+                CellValue{std::string{"splice"}}},
                {{std::string{"static"}}, false, std::nullopt},
            }},
           {"std:compiler:expand:is_cells_node",

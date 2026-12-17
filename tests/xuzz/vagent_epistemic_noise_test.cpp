@@ -138,8 +138,9 @@ TEST(VagentEpistemicNoise, InvariantsHoldForEverySeed) {
       }
       // A step that committed nothing and advanced no incarnation changed
       // no belief, support or record.
-      if (!anyCommitted && !rebound)
+      if (!anyCommitted && !rebound) {
         EXPECT_EQ(after.snapshot().beliefs, before.beliefs) << "step " << step;
+      }
     }
     // Relayed copies of committed reports were recognised as retries.
     seen["Duplicate"] +=
@@ -147,9 +148,10 @@ TEST(VagentEpistemicNoise, InvariantsHoldForEverySeed) {
                                 std::string(kTurnResultDuplicate));
     const EpistemicView view(executor, *pid, kPredicates);
     for (const auto &s : sim.sensors())
-      if (const auto recorded = view.incarnationOf(s.principal))
+      if (const auto recorded = view.incarnationOf(s.principal)) {
         EXPECT_EQ(*recorded, static_cast<std::int64_t>(s.incarnation))
             << s.alias;
+      }
     EXPECT_LE(*executor.epistemicCells(*pid), AgentSettings{}.epistemic.cells);
   }
   // Every kind of noise the simulator makes reached the executor somewhere

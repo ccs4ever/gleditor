@@ -261,9 +261,8 @@ TEST(VAgentParserTest, OptOperatorsAreRefused) {
   // A value is always present, so the Opt operators are gone: postfix
   // `?` and `!`, `?.` and `??` are refused with a message that names the
   // replacement. Prefix `!expr` stays Unary "!" (Tier-3 generation).
-  for (const auto source :
-       {"opt?", "opt!", "opt?.field", "opt ?? fallback", "(opt?) - 1",
-        "opt? == x", "target?.state?.name"}) {
+  for (const auto source : {"opt?", "opt!", "opt?.field", "opt ?? fallback",
+                            "(opt?) - 1", "opt? == x", "target?.state?.name"}) {
     SCOPED_TRACE(source);
     EXPECT_FALSE(Parser(source).parseExpression());
   }
@@ -698,7 +697,9 @@ TEST(VAgentParserTest, RefusesMalformedAndMisplacedSyntax) {
     SCOPED_TRACE(source);
     auto parsed = Parser(source).parseProgram();
     EXPECT_FALSE(parsed);
-    if (!parsed) EXPECT_EQ(parsed.error().code, DiagnosticCode::Syntax);
+    if (!parsed) {
+      EXPECT_EQ(parsed.error().code, DiagnosticCode::Syntax);
+    }
   }
 }
 

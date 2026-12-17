@@ -319,11 +319,9 @@ public:
 
 private:
   class Issuer;
-  [[nodiscard]] std::expected<void, TransferRefusal>
-  upgradeWith(const identity::ActorPid &pid,
-              std::shared_ptr<CompiledProgram> program,
-              std::optional<std::uint64_t> instructionLimit,
-              bool requirePaused);
+  [[nodiscard]] std::expected<void, TransferRefusal> upgradeWith(
+      const identity::ActorPid &pid, std::shared_ptr<CompiledProgram> program,
+      std::optional<std::uint64_t> instructionLimit, bool requirePaused);
   std::shared_ptr<CompiledProgram> program_;
   std::map<std::string, std::shared_ptr<CompiledProgram>, std::less<>>
       programs_;

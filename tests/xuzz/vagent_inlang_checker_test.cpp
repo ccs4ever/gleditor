@@ -472,9 +472,9 @@ TEST(VAgentInlangCheckerTest, ConditionPositionValidation) {
   EXPECT_TRUE(matchChain.ok) << matchChain.error;
   EXPECT_EQ(matchChain.resultType, "Int");
 
-  const auto matchNot = h.checkExpr(
-      "match x with {\n  ?n where not (n == 3) => n\n  _ => 0\n}",
-      {{"x", "Int"}});
+  const auto matchNot =
+      h.checkExpr("match x with {\n  ?n where not (n == 3) => n\n  _ => 0\n}",
+                  {{"x", "Int"}});
   EXPECT_TRUE(matchNot.ok) << matchNot.error;
   EXPECT_EQ(matchNot.resultType, "Int");
 }
@@ -712,8 +712,8 @@ TEST(VAgentInlangCheckerTest, MapMethodCallsTypeAndRefuseMisuse) {
   // m.get("k") has the value type and fails on a miss; the callee carries
   // the same annotation.
   CellRef getRoot = noCell;
-  const auto get  = h.checkExpr("m.get(\"k\")", {{"m", "Map<Str, Int>"}},
-                                true, &getRoot);
+  const auto get =
+      h.checkExpr("m.get(\"k\")", {{"m", "Map<Str, Int>"}}, true, &getRoot);
   EXPECT_TRUE(get.ok) << get.error;
   EXPECT_EQ(get.resultType, "Int");
   const auto getCallee = arena.linked(getRoot, dims.grab, Posward);

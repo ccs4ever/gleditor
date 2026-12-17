@@ -164,15 +164,15 @@ void VirtualScreenBuffer::putString(int x, int y, std::string_view text,
           ((c0 & 0x1F) << 6) | (static_cast<unsigned char>(text[i + 1]) & 0x3F);
       seqLen = 2;
     } else if ((c0 & 0xF0) == 0xE0 && i + 2 < text.size()) {
-      cp     = ((c0 & 0x0F) << 12) |
-               ((static_cast<unsigned char>(text[i + 1]) & 0x3F) << 6) |
-               (static_cast<unsigned char>(text[i + 2]) & 0x3F);
+      cp = ((c0 & 0x0F) << 12) |
+           ((static_cast<unsigned char>(text[i + 1]) & 0x3F) << 6) |
+           (static_cast<unsigned char>(text[i + 2]) & 0x3F);
       seqLen = 3;
     } else if ((c0 & 0xF8) == 0xF0 && i + 3 < text.size()) {
-      cp     = ((c0 & 0x07) << 18) |
-               ((static_cast<unsigned char>(text[i + 1]) & 0x3F) << 12) |
-               ((static_cast<unsigned char>(text[i + 2]) & 0x3F) << 6) |
-               (static_cast<unsigned char>(text[i + 3]) & 0x3F);
+      cp = ((c0 & 0x07) << 18) |
+           ((static_cast<unsigned char>(text[i + 1]) & 0x3F) << 12) |
+           ((static_cast<unsigned char>(text[i + 2]) & 0x3F) << 6) |
+           (static_cast<unsigned char>(text[i + 3]) & 0x3F);
       seqLen = 4;
     } else {
       cp     = U'?';

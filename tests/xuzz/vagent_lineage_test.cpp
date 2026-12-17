@@ -7,12 +7,12 @@
 #include <gmock/gmock.h>
 #include <gtest/gtest.h>
 
+#include <format>
 #include <map>
 #include <memory>
 #include <optional>
 #include <ranges>
 #include <set>
-#include <format>
 #include <string>
 #include <tuple>
 #include <vector>
@@ -506,7 +506,9 @@ TEST(VagentLineageTest, VarSlotMemberRefRestatesThroughRegenesis) {
   const auto restated = *named;
   EXPECT_TRUE(a1.contains(restated))
       << "the var.slot's reference names a live cell on the new arena";
-  if (a1.contains(restated)) EXPECT_EQ(a1.textOf(restated), "child-member");
+  if (a1.contains(restated)) {
+    EXPECT_EQ(a1.textOf(restated), "child-member");
+  }
 }
 
 TEST(VagentLineageTest, PidCellsSurviveRegenesis) {
@@ -1606,8 +1608,8 @@ TEST(
     VagentLineageTest,
     ScopedRelocationHarvestExcludesDetachedSubgraphsAndPreservesMultiHopChains) {
   LineageHarness h;
-  auto &a0         = h.arena();
-  auto &core0      = h.context->core;
+  auto &a0    = h.arena();
+  auto &core0 = h.context->core;
   // Fields hang on the record-key rank, as varsRecord files them.
   const auto vars  = recordKeyDim(core0);
   const auto vals  = a0.dimensionNamed("d.values").value();
@@ -1626,7 +1628,7 @@ TEST(
   // Agent subgraph with a 4-hop transitive relocation chain mixing marked
   // Int64 and OpHandle slots; none of the hop targets have zigzag edges from
   // `agent`, so only fixed-point harvesting reaches them.
-  const auto agent      = a0.makeCell("agent");
+  const auto agent = a0.makeCell("agent");
   writeLineageShape(a0, core0, agent);
   const auto hop1Target = a0.makeCell("hop1-node");
   const auto hop2Target = a0.makeCell("hop2-node");
@@ -1634,7 +1636,8 @@ TEST(
   const auto hop4Target = a0.makeCell("hop4-leaf");
 
   attachVar(a0, vars, vals, agent, "hop1", referenceTo(a0, core0, hop1Target));
-  attachVar(a0, vars, vals, hop1Target, "hop2", referenceTo(a0, core0, hop2Target));
+  attachVar(a0, vars, vals, hop1Target, "hop2",
+            referenceTo(a0, core0, hop2Target));
   const auto hop3Handle = a0.makeCell();
   zigzag::expectWritten(
       a0.setValueBits(hop3Handle, xanadu::ValueKind::OpHandle,
@@ -1642,7 +1645,8 @@ TEST(
   zigzag::expectWritten(
       a0.link(hop3Handle, reloc, Posward, a0.makeCell("cell")));
   attachVar(a0, vars, vals, hop2Target, "hop3", hop3Handle);
-  attachVar(a0, vars, vals, hop3Target, "hop4", referenceTo(a0, core0, hop4Target));
+  attachVar(a0, vars, vals, hop3Target, "hop4",
+            referenceTo(a0, core0, hop4Target));
 
   // Detached VortexStdLib-like ephemeral subgraph carrying relocation marks
   // outside `agent`'s closure — larger than the tight `maxOps` budget below so
@@ -1733,9 +1737,8 @@ TEST(
   ASSERT_FALSE(zigzag::isEphemeral(hop1Slot1));
   const CellRef updated      = a1.makeCell("hop1-updated");
   const CellRef updatedChild = a1.makeCell("hop1-updated-child");
-  attachVar(a1, recordKeyDim(core1),
-            a1.dimensionNamed("d.values").value(), updated, "nested",
-            referenceTo(a1, core1, updatedChild));
+  attachVar(a1, recordKeyDim(core1), a1.dimensionNamed("d.values").value(),
+            updated, "nested", referenceTo(a1, core1, updatedChild));
   // The durable way: mint a fresh reference and repoint the record's
   // +d.values, never an in-place write on the persistent slot.
   const auto hop1Record = varsRecord(a1, core1, c1->agentCell, "hop1", false);

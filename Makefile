@@ -796,6 +796,16 @@ endif
 GLEDITOR_SRCS  := $(shell find apps/gleditor -name '*.cpp' 2>/dev/null)
 # The engine and graphical presentations are shared under apps/common/.
 COMMON_XANADU_SRCS := $(shell find apps/common/xanadu -name '*.cpp' 2>/dev/null)
+# The vagent native-extension supervisor is Linux code (memfd_create, pipe2,
+# sealed shared memory), and the vagent cluster code speaks POSIX sockets and
+# file descriptors. Only the vagent-runtime and vagent-native-host tools use
+# them, so platforms that cannot build them leave them out of the core.
+ifneq ($(UNAME_S),Linux)
+COMMON_XANADU_SRCS := $(filter-out apps/common/xanadu/vagent/native/%,$(COMMON_XANADU_SRCS))
+endif
+ifdef WINDOWS
+COMMON_XANADU_SRCS := $(filter-out apps/common/xanadu/vagent/cluster/%,$(COMMON_XANADU_SRCS))
+endif
 COMMON_UI_SRCS     := $(shell find apps/common/ui -name '*.cpp' 2>/dev/null)
 XUDU_CORE_SRCS := $(COMMON_XANADU_SRCS)
 XUZZ_SRCS      := $(shell find apps/xuzz -name '*.cpp' 2>/dev/null)

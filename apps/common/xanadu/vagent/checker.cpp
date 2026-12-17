@@ -856,9 +856,9 @@ Checker::deferredMapValueCategory(std::string_view name) const {
 void Checker::validateType(const Type &type, SourceLocation loc,
                            bool signatureResult) {
   static const std::set<std::string_view> scalars{
-      "Int",       "Float", "Str",   "()",   "Duration",     "Time",
-      "Agent",     "Space", "Intention", "Timer", "Event", "Cell",
-      "Code",      "MicroVersion", "CellValue", "ZigzagError"};
+      "Int",   "Float",        "Str",       "()",         "Duration", "Time",
+      "Agent", "Space",        "Intention", "Timer",      "Event",    "Cell",
+      "Code",  "MicroVersion", "CellValue", "ZigzagError"};
   const auto *decl = global(type.name);
   const bool user =
       decl && (decl->kind == DeclKind::Record || decl->kind == DeclKind::Event);
@@ -866,7 +866,7 @@ void Checker::validateType(const Type &type, SourceLocation loc,
   // shadows Event in deferredMapValueCategory — `record Result` stays an
   // ordinary value type rather than inheriting the 2-argument arity.
   const bool builtinResult = type.name == "Result" && !user;
-  std::size_t arity        = type.name == "List"                    ? 1U
+  std::size_t arity        = type.name == "List"                   ? 1U
                              : type.name == "Map" || builtinResult ? 2U
                                                                    : 0U;
   // §5.2's arity chain: Code maps to 0-or-1 — Code<T> the typed fragment,
@@ -891,8 +891,7 @@ void Checker::validateType(const Type &type, SourceLocation loc,
   if (type.name == "Map" && type.arguments.size() == 2) {
     const auto &key = type.arguments.front();
     require(mapKeyType(key.name), DiagnosticCode::TypeMismatch,
-            "map key type must be Str, Int or Cell, got " + typeName(key),
-            loc);
+            "map key type must be Str, Int or Cell, got " + typeName(key), loc);
     const auto &value = type.arguments.back();
     if (const auto category = deferredMapValueCategory(value.name);
         !category.empty()) {
@@ -1134,8 +1133,7 @@ std::optional<Function> Checker::function(const Expr &callee, const Decl *owner,
     if (name == "str_slice")
       return builtin({named("Str"), named("Int"), named("Int")}, named("Str"));
     if (name == "int_to_str") return builtin({named("Int")}, named("Str"));
-    if (name == "str_to_int")
-      return builtin({named("Str")}, named("Int"));
+    if (name == "str_to_int") return builtin({named("Str")}, named("Int"));
   }
   if ((!qualifier || *qualifier == "Clock") && name == "now")
     return builtin({}, named("Time"));
@@ -1209,8 +1207,7 @@ std::optional<Function> Checker::function(const Expr &callee, const Decl *owner,
     if (name == "repoint_head")
       return builtin({named("MicroVersion")}, unit, false);
     if (name == "to_str") return builtin({named("MicroVersion")}, named("Str"));
-    if (name == "parse")
-      return builtin({named("Str")}, named("MicroVersion"));
+    if (name == "parse") return builtin({named("Str")}, named("MicroVersion"));
   }
   // §10.4's ZigZag surface is qualifier-keyed only: nothing here answers
   // an unqualified name, so std:meta's own `make_cell` keeps its
@@ -1241,13 +1238,11 @@ std::optional<Function> Checker::function(const Expr &callee, const Decl *owner,
     if (name == "follow")
       return builtin({named("Cell"), named("Str")}, named("Cell"));
     if (name == "set_link")
-      return builtin({named("Cell"), named("Str"), named("Cell")},
-                     unit, false);
-    if (name == "int_of")
-      return builtin({named("Cell")}, named("Int"), false);
+      return builtin({named("Cell"), named("Str"), named("Cell")}, unit, false);
+    if (name == "int_of") return builtin({named("Cell")}, named("Int"), false);
     if (name == "promote")
-      return builtin({named("Cell"), named("Int")},
-                     named("MicroVersion"), false);
+      return builtin({named("Cell"), named("Int")}, named("MicroVersion"),
+                     false);
   }
   // §6.1's read surface: the reflect family plus the value reads, keyed
   // by the std:meta import exactly like std:goal's member rows.
@@ -1292,11 +1287,9 @@ std::optional<Function> Checker::function(const Expr &callee, const Decl *owner,
     if (name == "register")
       return builtin({named("Cell")}, code(named("Cell")), false);
     if (name == "register_all")
-      return builtin({list(named("Cell"))}, list(code(named("Cell"))),
-                     false);
+      return builtin({list(named("Cell"))}, list(code(named("Cell"))), false);
     if (name == "registration") return builtin({named("Cell")}, named("Str"));
-    if (name == "dim_named")
-      return builtin({named("Str")}, named("Cell"));
+    if (name == "dim_named") return builtin({named("Str")}, named("Cell"));
     if (name == "as_body") return builtin({fragment}, bodyCode);
     if (name == "head_of") return builtin({fragment}, named("Cell"));
     if (name == "var_of")
@@ -1304,8 +1297,7 @@ std::optional<Function> Checker::function(const Expr &callee, const Decl *owner,
     if (name == "make_cell") return builtin({any}, named("Cell"), false);
     if (name == "boot_writer" || name == "boot_linker")
       return builtin({}, code(named("Cell")));
-    if (name == "join_batch")
-      return builtin({named("Cell")}, unit, false);
+    if (name == "join_batch") return builtin({named("Cell")}, unit, false);
     if (name == "build_fragment")
       return builtin({named("Cell")}, named("Cell"), false);
     if (name == "compile_fragment")
@@ -1316,8 +1308,7 @@ std::optional<Function> Checker::function(const Expr &callee, const Decl *owner,
     if (name == "set_values")
       return builtin({named("Cell"), named("Cell")}, unit, false);
     if (name == "set_var")
-      return builtin({named("Cell"), named("Str"), named("Cell")},
-                     unit, false);
+      return builtin({named("Cell"), named("Str"), named("Cell")}, unit, false);
     if (name == "link_of")
       return builtin({named("Cell"), named("Str")}, named("Cell"));
     // link_of fails when the cell has no link along dim; link_or answers
@@ -1328,14 +1319,12 @@ std::optional<Function> Checker::function(const Expr &callee, const Decl *owner,
     if (name == "links_of")
       return builtin({named("Cell"), named("Str")}, list(named("Cell")));
     if (name == "set_link" || name == "append_link")
-      return builtin({named("Cell"), named("Str"), named("Cell")},
-                     unit, false);
+      return builtin({named("Cell"), named("Str"), named("Cell")}, unit, false);
     // Opcode-graph authoring: mint_op takes the ABI label or the
     // persisted kind int (`any` — the arity table's own dual); the
     // bind verbs wire one operand through the OpHandle slot protocol.
     // All three mutate arena state — impure like every cell writer.
-    if (name == "mint_op")
-      return builtin({any}, named("Cell"), false);
+    if (name == "mint_op") return builtin({any}, named("Cell"), false);
     if (name == "op_bind_in" || name == "op_bind_out")
       return builtin({named("Cell"), named("Cell")}, unit, false);
     // §6.1's mutation half (phase 4): the graft verbs, their durable
@@ -2312,8 +2301,7 @@ Type Checker::infer(const Expr &expression, Environment &env, Context context) {
       if (value.name == "List" && value.arguments.size() == 1)
         return value.arguments.front();
       report(DiagnosticCode::TypeMismatch,
-             "generation '!' requires a string or list, got " +
-                 typeName(value),
+             "generation '!' requires a string or list, got " + typeName(value),
              expression.loc);
       return unknown;
     }
@@ -2605,8 +2593,7 @@ Type Checker::infer(const Expr &expression, Environment &env, Context context) {
     }
     if (keyType != any && keyType != unknown) {
       require(mapKeyType(keyType.name), DiagnosticCode::TypeMismatch,
-              "map key type must be Str, Int or Cell, got " +
-                  typeName(keyType),
+              "map key type must be Str, Int or Cell, got " + typeName(keyType),
               expression.children[0]->loc);
     }
     if (valType != any && valType != unknown && valType != bottom) {
@@ -2958,8 +2945,7 @@ Type Checker::infer(const Expr &expression, Environment &env, Context context) {
         env[*expression.binding] = {result, true, context.depth};
       }
     }
-    if (expression.guard)
-      condition(*expression.guard, env, operand(context));
+    if (expression.guard) condition(*expression.guard, env, operand(context));
     return recover(expression, result, env, context);
   }
   case ExprKind::Drop:
@@ -3380,7 +3366,7 @@ void Checker::declaration(const Decl &decl, const Decl *owner) {
     for (const auto &name : decl.names) {
       const auto *capacity = global(name);
       const bool builtin   = name == "Clock" || name == "Schedules" ||
-                             name == "Logging" || name == "Accepts";
+                           name == "Logging" || name == "Accepts";
       require(builtin || (capacity && capacity->kind == DeclKind::Capacity),
               DiagnosticCode::UnknownName,
               "unknown used capacity '" + name + "'", decl.loc);
@@ -3635,10 +3621,10 @@ std::expected<void, std::vector<Diagnostic>> Checker::run() try {
   // Every builtin type name except `Result`, which a user `record Result`
   // may deliberately shadow (validateType's builtinResult carve-out).
   static const std::set<std::string_view> builtinTypes{
-      "Int",   "Float",        "Str",       "Duration",    "Time",
-      "Agent", "Space",        "Intention", "Timer",       "Event",
-      "List",  "Map",          "Code",      "Cell",
-      "MicroVersion", "CellValue", "ZigzagError", "Tuple"};
+      "Int",       "Float",       "Str",       "Duration", "Time",
+      "Agent",     "Space",       "Intention", "Timer",    "Event",
+      "List",      "Map",         "Code",      "Cell",     "MicroVersion",
+      "CellValue", "ZigzagError", "Tuple"};
   for (const auto &decl : program_.declarations) {
     require(!builtinTypes.contains(decl.name), DiagnosticCode::DuplicateName,
             "declaration shadows built-in type '" + decl.name + "'", decl.loc);

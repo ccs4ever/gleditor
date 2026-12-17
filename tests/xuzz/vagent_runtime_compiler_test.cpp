@@ -613,8 +613,7 @@ agent A {
 )vagent",
                         "A"))
       << h.lastError;
-  const auto module =
-      zigzag::vortex::abi::findModuleByPath(h.core, "vagent:A");
+  const auto module = zigzag::vortex::abi::findModuleByPath(h.core, "vagent:A");
   ASSERT_TRUE(module.has_value());
   CellRef sub = noCell;
   for (CellRef s = h.link(*module, h.core.dims().vars); s != noCell;

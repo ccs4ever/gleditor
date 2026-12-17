@@ -250,8 +250,8 @@ TEST(VagentCoreChanges, PointRebindsAnOperandSlotAndLeavesItsTargetAlone) {
   const CellRef out1 = h.arena.makeCell();
   const CellRef out2 = h.arena.makeCell();
 
-  const CellRef add1  = h.op(OpcodeKind::Add, {h.arena.makeCell(), two}, {out1});
-  const CellRef add2  = h.op(OpcodeKind::Add, {h.arena.makeCell(), two}, {out2});
+  const CellRef add1 = h.op(OpcodeKind::Add, {h.arena.makeCell(), two}, {out1});
+  const CellRef add2 = h.op(OpcodeKind::Add, {h.arena.makeCell(), two}, {out2});
   const CellRef slot1 = h.core.rawWingSlotsOf(add1).front();
   const CellRef slot2 = h.core.rawWingSlotsOf(add2).front();
 
@@ -300,7 +300,7 @@ TEST(VagentCoreChanges, SlotsPointedAtARunTimeMintedCellWorkForValueLinkAndEq) {
       h.op(OpcodeKind::Value, {h.arena.makeCell(), zero, whole, text});
   const CellRef link =
       h.op(OpcodeKind::Link, {h.arena.makeCell(), dim, pos, other});
-  const CellRef eq = h.op(OpcodeKind::Eq, {h.arena.makeCell(), text}, {eqOut});
+  const CellRef eq  = h.op(OpcodeKind::Eq, {h.arena.makeCell(), text}, {eqOut});
   const auto slotOf = [&h](const CellRef op) {
     return h.core.rawWingSlotsOf(op).front();
   };

@@ -203,8 +203,9 @@ TEST_F(AdmissionTest, APostBeforeTheGateIsCountedAndAPostAfterItIsRefused) {
   // After the gate: the door closes between `observe`'s two sections, where a
   // flag read at entry would still say open.
   ex().setSwapObserver([&](Point point, const ActorPid &target) {
-    if (point == Point::BetweenObserveSections)
+    if (point == Point::BetweenObserveSections) {
       EXPECT_TRUE(ex().pauseAdmission(target, std::chrono::hours(1)));
+    }
   });
   const auto late  = reading();
   const auto raced = ex().observe(pid, late);
@@ -273,8 +274,9 @@ TEST_F(AdmissionTest,
 
 TEST_F(AdmissionTest, AHealthActionRacingTheGateLeaksNothing) {
   ex().setSwapObserver([&](Point point, const ActorPid &target) {
-    if (point == Point::AfterGrantMatch)
+    if (point == Point::AfterGrantMatch) {
       EXPECT_TRUE(ex().pauseAdmission(target, std::chrono::hours(1)));
+    }
   });
   // More refusals than `healthPendingPerGrant` (2): a ticket that leaked from
   // any of them would make the later calls meet back-pressure.
@@ -323,7 +325,9 @@ TEST_F(AdmissionTest, AQueuedHealthTicketRefusesTheUpgrade) {
 
 TEST_F(AdmissionTest, InFlightIsEmptyAtQuiescence) {
   // Up to the per-source share of the queue (8 by default).
-  for (int i = 0; i < 6; ++i) ASSERT_TRUE(ex().observe(pid, reading()));
+  for (int i = 0; i < 6; ++i) {
+    ASSERT_TRUE(ex().observe(pid, reading()));
+  }
   EXPECT_EQ(report().queued, 6U);
   EXPECT_EQ(report().inFlight, 6U);
   settle();
@@ -510,7 +514,9 @@ TEST_F(AdmissionTest, ThePauseExpiresAndIsRenewedForTheDrain) {
   // A drain longer than the default ttl: `upgradeQuiescing` renews the pause
   // over its timeout, so the clock passing the old deadline mid-drain does not
   // reopen admission under it.
-  for (int i = 0; i < 3; ++i) ASSERT_TRUE(ex().observe(pid, reading()));
+  for (int i = 0; i < 3; ++i) {
+    ASSERT_TRUE(ex().observe(pid, reading()));
+  }
   // A ping in the mailbox makes the drain dispatch an event, which is where
   // the turn observer moves the clock.
   Envelope ping;
@@ -586,7 +592,9 @@ TEST_F(AdmissionTest, UpgradeQuiescingWithoutAPauseReopens) {
 }
 
 TEST_F(AdmissionTest, UpgradeQuiescingDrainsAndUpgrades) {
-  for (int i = 0; i < 6; ++i) ASSERT_TRUE(ex().observe(pid, reading()));
+  for (int i = 0; i < 6; ++i) {
+    ASSERT_TRUE(ex().observe(pid, reading()));
+  }
   EXPECT_FALSE(report().quiet());
   const auto upgraded =
       host->upgradeQuiescing(pid, retained(), std::chrono::seconds(30));

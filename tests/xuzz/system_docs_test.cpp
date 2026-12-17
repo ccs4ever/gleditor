@@ -898,8 +898,8 @@ TEST(SystemDocsTest, UserPermascrollWithheldSpanSealing) {
   hole.reason = HoleReason::Withheld;
 
   const auto prov = makeTestProvenance();
-  const auto seg = xanadu::requireSpoolWrite(
-      scroll.sealIncremental(tempDir, prov, {hole}));
+  const auto seg =
+      xanadu::requireSpoolWrite(scroll.sealIncremental(tempDir, prov, {hole}));
   ASSERT_TRUE(seg.has_value());
   EXPECT_EQ(seg->at, 0U);
   EXPECT_EQ(seg->length, scroll.size());

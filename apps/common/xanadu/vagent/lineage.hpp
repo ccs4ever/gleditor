@@ -81,10 +81,21 @@ inline constexpr std::string_view kGenesisDimensionNames[] = {
 /// without filing a fresh context mints a twin the fold cannot resolve —
 /// the same fork the agent dims below guard against.
 inline constexpr std::string_view kMetaDimensionNames[] = {
-    "d.code",  "d.patch",      "d.weight",   "d.synapse",
-    "d.entry", "d.patch-head", "d.validate", "d.refs",
-    "d.ref",   "d.recipe",     "d.refFor",
-    "d.lineage", "d.kind-registered", "d.pending-reg", "d.ast.kinds",
+    "d.code",
+    "d.patch",
+    "d.weight",
+    "d.synapse",
+    "d.entry",
+    "d.patch-head",
+    "d.validate",
+    "d.refs",
+    "d.ref",
+    "d.recipe",
+    "d.refFor",
+    "d.lineage",
+    "d.kind-registered",
+    "d.pending-reg",
+    "d.ast.kinds",
     "d.marshal",
 };
 

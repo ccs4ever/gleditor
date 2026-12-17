@@ -108,7 +108,7 @@ std::optional<Scroll> permascrollState(UserPermascroll::Config &config,
         throw PermascrollStateUnreadable(
             "permascroll state format 1: invalid key pair");
       const std::string storedDev = device->asString();
-      const bool devMatch = (storedDev == config.deviceId) ||
+      const bool devMatch         = (storedDev == config.deviceId) ||
                             (config.deviceId.empty() && storedDev == "main");
       if (master->asString() != config.masterIdentity.toString() || !devMatch ||
           (!config.deviceKeys.publicKey.isZero() &&
@@ -369,13 +369,12 @@ UserPermascroll::UserPermascroll(Config config) : config_(std::move(config)) {
 
   if (config_.readOnly) {
     if (config_.storageDir.empty()) {
-      throw std::runtime_error(
-          "read-only permascroll: storageDir is required");
+      throw std::runtime_error("read-only permascroll: storageDir is required");
     }
     auto activePath = config_.storageDir / "active.primedia";
     if (!config_.deviceId.empty()) {
-      activePath = config_.storageDir / "devices" / config_.deviceId /
-                   "active.primedia";
+      activePath =
+          config_.storageDir / "devices" / config_.deviceId / "active.primedia";
     }
     if (!spool_.openActiveSegment(activePath, true)) {
       throw std::runtime_error(
@@ -418,8 +417,7 @@ UserPermascroll::~UserPermascroll() {
   }
 }
 
-SpoolResult<PrimediaSpan>
-UserPermascroll::append(const std::string_view text) {
+SpoolResult<PrimediaSpan> UserPermascroll::append(const std::string_view text) {
   if (config_.readOnly) {
     return std::unexpected(SpoolRefusal::ReadOnly);
   }
@@ -521,8 +519,7 @@ std::string UserPermascroll::globalScrollKey() const {
   return *key;
 }
 
-SpoolResult<std::optional<ScrollSegment>>
-UserPermascroll::sealIncremental(
+SpoolResult<std::optional<ScrollSegment>> UserPermascroll::sealIncremental(
     const std::filesystem::path &outputDir, const SignedProvenance &provenance,
     const std::vector<PublishedHoleRecord> &holes,
     const std::optional<std::uint64_t> expectedEnd) {

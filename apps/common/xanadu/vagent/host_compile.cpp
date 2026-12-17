@@ -282,8 +282,8 @@ hostCompileFragment(MetaRuntime &meta, zigzag::vortex::VortexCore &core,
   FragmentTable fragments;
   fragments.emplace(
       key, FragmentRecord{.body   = CodeBody{std::string{label},
-                                             foundMethod->parameters,
-                                             cloneExpr(*foundMethod->body)},
+                                           foundMethod->parameters,
+                                           cloneExpr(*foundMethod->body)},
                           .closed = true});
 
   FragmentInfoMap infos;

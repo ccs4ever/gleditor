@@ -20,11 +20,11 @@
 
 #include <gleditor/logging.hpp>
 
+#include "common/xanadu/foreign_op_handle.hpp"
 #include "common/xanadu/multi_store.hpp"
 #include "common/xanadu/vortex/numeric_coercion.hpp"
 #include "common/xanadu/vortex/shape_holds.hpp"
 #include "common/xanadu/zigzag/arena_savepoint.hpp"
-#include "common/xanadu/foreign_op_handle.hpp"
 #include "common/xanadu/zigzag/cell_views.hpp"
 #include "common/xanadu/zigzag/vlog.hpp"
 
@@ -2219,15 +2219,16 @@ void VortexVM::cut(std::size_t cutBarrier) {
     choiceStack_.pop_back();
     zigzag::expectMarkOrder(core_.arena().discard(cp.mark));
     removedOrdinary |= !internal;
-    if (!internal && scopedFrames_.empty() && cutCallback_ && !cp.deweyPath.empty()) {
+    if (!internal && scopedFrames_.empty() && cutCallback_ &&
+        !cp.deweyPath.empty()) {
       const auto parentSpan =
           std::span<const std::uint16_t>{cp.deweyPath}.subspan(
               0, cp.deweyPath.size() - 1);
       cutCallback_(formatDeweyPath(parentSpan));
     }
   }
-  if (removedOrdinary && scopedFrames_.empty() && cutCallback_ && choiceStack_.empty() &&
-      !currentDeweyPath_.empty()) {
+  if (removedOrdinary && scopedFrames_.empty() && cutCallback_ &&
+      choiceStack_.empty() && !currentDeweyPath_.empty()) {
     const auto parentSpan =
         std::span<const std::uint16_t>{currentDeweyPath_}.subspan(
             0, currentDeweyPath_.size() - 1);
@@ -2291,8 +2292,8 @@ VortexVM *VortexVM::setCurrentDeweyPath(std::span<const std::uint16_t> path) {
 }
 
 std::optional<ChoicePoint> VortexVM::stealNearRootChoicePoint() {
-  if (!scopedFrames_.empty() || choiceStack_.empty() || hasScopedChoices() || !streams_.empty() ||
-      !iterators_.empty() || hasActiveGuards()) {
+  if (!scopedFrames_.empty() || choiceStack_.empty() || hasScopedChoices() ||
+      !streams_.empty() || !iterators_.empty() || hasActiveGuards()) {
     return std::nullopt;
   }
   ChoicePoint stolen = std::move(choiceStack_.front());
@@ -4181,9 +4182,8 @@ ExecutionResult VortexVM::runOpcodeBody(OpcodeKind kind, CellRef opcode,
       CellRef subjCell = noCell;
       if (std::holds_alternative<std::string>(inputs[0])) {
         subjCell = core_.arena().makeCell(std::get<std::string>(inputs[0]));
-      } else if (const auto named = resolveCell(inputsOf(opcode), {},
-                                                cellReferences_, 0,
-                                                core_.arena());
+      } else if (const auto named = resolveCell(
+                     inputsOf(opcode), {}, cellReferences_, 0, core_.arena());
                  named && cellReferences_.contains(inputsOf(opcode)[0])) {
         subjCell = *named;
       } else if (const auto *const reference =
@@ -4196,8 +4196,8 @@ ExecutionResult VortexVM::runOpcodeBody(OpcodeKind kind, CellRef opcode,
           core_.arena().makeScalarCell(static_cast<std::int64_t>(1));
       const CellRef tail =
           zigzag::rankTail(core_.arena(), core_.home(), scanDim());
-      zigzag::expectWritten(core_.arena().link(tail, scanDim(),
-                                               DimVector::POS, cursorCell));
+      zigzag::expectWritten(
+          core_.arena().link(tail, scanDim(), DimVector::POS, cursorCell));
       zigzag::expectWritten(core_.arena().link(cursorCell, core_.dims().grab,
                                                DimVector::POS, subjCell));
       outputs.emplace_back(CellReference{cursorCell});
@@ -4206,22 +4206,21 @@ ExecutionResult VortexVM::runOpcodeBody(OpcodeKind kind, CellRef opcode,
   }
   case OpcodeKind::ScanPop: {
     if (!inputs.empty()) {
-      const CellRef cursorCell =
-          resolveCell(inputsOf(opcode), inputs, cellReferences_, 0,
-                      core_.arena())
-              .value_or(noCell);
+      const CellRef cursorCell = resolveCell(inputsOf(opcode), inputs,
+                                             cellReferences_, 0, core_.arena())
+                                     .value_or(noCell);
       if (cursorCell != noCell && core_.arena().contains(cursorCell)) {
-        const auto prev = zigzag::step(core_.arena(), cursorCell,
-                                       scanDim(), DimVector::NEG);
-        const auto next = zigzag::step(core_.arena(), cursorCell,
-                                       scanDim(), DimVector::POS);
-        zigzag::expectWritten(core_.arena().unlink(
-            cursorCell, scanDim(), DimVector::NEG));
-        zigzag::expectWritten(core_.arena().unlink(
-            cursorCell, scanDim(), DimVector::POS));
+        const auto prev =
+            zigzag::step(core_.arena(), cursorCell, scanDim(), DimVector::NEG);
+        const auto next =
+            zigzag::step(core_.arena(), cursorCell, scanDim(), DimVector::POS);
+        zigzag::expectWritten(
+            core_.arena().unlink(cursorCell, scanDim(), DimVector::NEG));
+        zigzag::expectWritten(
+            core_.arena().unlink(cursorCell, scanDim(), DimVector::POS));
         if (prev.has_value() && next.has_value()) {
-          zigzag::expectWritten(core_.arena().link(*prev, scanDim(),
-                                                   DimVector::POS, *next));
+          zigzag::expectWritten(
+              core_.arena().link(*prev, scanDim(), DimVector::POS, *next));
         }
       }
     }
@@ -4229,10 +4228,10 @@ ExecutionResult VortexVM::runOpcodeBody(OpcodeKind kind, CellRef opcode,
   }
   case OpcodeKind::ScanTab: {
     if (inputs.size() >= 2) {
-      const auto targetPos = toInt(inputs[0]);
+      const auto targetPos  = toInt(inputs[0]);
       const auto failTarget = scanFailTarget(opcode, 1);
-        if (!failTarget) return noControlTarget(kind);
-        const CellRef failOp = *failTarget;
+      if (!failTarget) return noControlTarget(kind);
+      const CellRef failOp = *failTarget;
       const CellRef tail =
           zigzag::rankTail(core_.arena(), core_.home(), scanDim());
       const auto subjCell =
@@ -4269,10 +4268,10 @@ ExecutionResult VortexVM::runOpcodeBody(OpcodeKind kind, CellRef opcode,
   }
   case OpcodeKind::ScanMove: {
     if (inputs.size() >= 2) {
-      const auto delta     = toInt(inputs[0]);
+      const auto delta      = toInt(inputs[0]);
       const auto failTarget = scanFailTarget(opcode, 1);
-        if (!failTarget) return noControlTarget(kind);
-        const CellRef failOp = *failTarget;
+      if (!failTarget) return noControlTarget(kind);
+      const CellRef failOp = *failTarget;
       const CellRef tail =
           zigzag::rankTail(core_.arena(), core_.home(), scanDim());
       const auto subjCell =
@@ -4313,9 +4312,9 @@ ExecutionResult VortexVM::runOpcodeBody(OpcodeKind kind, CellRef opcode,
       const std::string prefix = std::holds_alternative<std::string>(inputs[0])
                                      ? std::get<std::string>(inputs[0])
                                      : std::to_string(toInt(inputs[0]));
-      const auto failTarget = scanFailTarget(opcode, 1);
-        if (!failTarget) return noControlTarget(kind);
-        const CellRef failOp = *failTarget;
+      const auto failTarget    = scanFailTarget(opcode, 1);
+      if (!failTarget) return noControlTarget(kind);
+      const CellRef failOp = *failTarget;
       const CellRef tail =
           zigzag::rankTail(core_.arena(), core_.home(), scanDim());
       const auto subjCell =
@@ -4356,9 +4355,9 @@ ExecutionResult VortexVM::runOpcodeBody(OpcodeKind kind, CellRef opcode,
       const std::string charset = std::holds_alternative<std::string>(inputs[0])
                                       ? std::get<std::string>(inputs[0])
                                       : std::to_string(toInt(inputs[0]));
-      const auto failTarget = scanFailTarget(opcode, 1);
-        if (!failTarget) return noControlTarget(kind);
-        const CellRef failOp = *failTarget;
+      const auto failTarget     = scanFailTarget(opcode, 1);
+      if (!failTarget) return noControlTarget(kind);
+      const CellRef failOp = *failTarget;
       const CellRef tail =
           zigzag::rankTail(core_.arena(), core_.home(), scanDim());
       const auto subjCell =
@@ -4403,9 +4402,9 @@ ExecutionResult VortexVM::runOpcodeBody(OpcodeKind kind, CellRef opcode,
       const std::string charset = std::holds_alternative<std::string>(inputs[0])
                                       ? std::get<std::string>(inputs[0])
                                       : std::to_string(toInt(inputs[0]));
-      const auto failTarget = scanFailTarget(opcode, 1);
-        if (!failTarget) return noControlTarget(kind);
-        const CellRef failOp = *failTarget;
+      const auto failTarget     = scanFailTarget(opcode, 1);
+      if (!failTarget) return noControlTarget(kind);
+      const CellRef failOp = *failTarget;
       const CellRef tail =
           zigzag::rankTail(core_.arena(), core_.home(), scanDim());
       const auto subjCell =
@@ -4446,9 +4445,9 @@ ExecutionResult VortexVM::runOpcodeBody(OpcodeKind kind, CellRef opcode,
       const std::string charset = std::holds_alternative<std::string>(inputs[0])
                                       ? std::get<std::string>(inputs[0])
                                       : std::to_string(toInt(inputs[0]));
-      const auto failTarget = scanFailTarget(opcode, 1);
-        if (!failTarget) return noControlTarget(kind);
-        const CellRef failOp = *failTarget;
+      const auto failTarget     = scanFailTarget(opcode, 1);
+      if (!failTarget) return noControlTarget(kind);
+      const CellRef failOp = *failTarget;
       const CellRef tail =
           zigzag::rankTail(core_.arena(), core_.home(), scanDim());
       const auto subjCell =
@@ -4488,9 +4487,9 @@ ExecutionResult VortexVM::runOpcodeBody(OpcodeKind kind, CellRef opcode,
       const std::string needle = std::holds_alternative<std::string>(inputs[0])
                                      ? std::get<std::string>(inputs[0])
                                      : std::to_string(toInt(inputs[0]));
-      const auto failTarget = scanFailTarget(opcode, 1);
-        if (!failTarget) return noControlTarget(kind);
-        const CellRef failOp = *failTarget;
+      const auto failTarget    = scanFailTarget(opcode, 1);
+      if (!failTarget) return noControlTarget(kind);
+      const CellRef failOp = *failTarget;
       const CellRef tail =
           zigzag::rankTail(core_.arena(), core_.home(), scanDim());
       const auto subjCell =
@@ -4547,10 +4546,10 @@ ExecutionResult VortexVM::runOpcodeBody(OpcodeKind kind, CellRef opcode,
       }
       const std::int64_t curPos = core_.arena().asInt64(tail).value_or(1);
       if (inputs.size() >= 2) {
-        const auto targetPos   = toInt(inputs[0]);
+        const auto targetPos  = toInt(inputs[0]);
         const auto failTarget = scanFailTarget(opcode, 1);
         if (!failTarget) return noControlTarget(kind);
-        const CellRef failOp = *failTarget;
+        const CellRef failOp   = *failTarget;
         const std::string subj = core_.arena().textOf(*subjCell);
         const std::int64_t len = static_cast<std::int64_t>(subj.size());
         const std::int64_t target =
@@ -4659,20 +4658,20 @@ ExecutionResult VortexVM::runOpcodeBody(OpcodeKind kind, CellRef opcode,
       // A whole-value write to a slot that holds a reference some op
       // produced replaces that value: the slot was only reading through to
       // the cell, never standing for it (writeOutput).
-      const bool whole   = repl && !inCells.empty() && *off == 0 &&
-                         (!len || *len == -1);
+      const bool whole =
+          repl && !inCells.empty() && *off == 0 && (!len || *len == -1);
       // An empty place is still a place: a whole-value write to a slot that
       // holds the absence marker fills it (or empties it again) instead of
       // finding no cell to write.
-      const auto emptyRef = whole ? cellReferences_.find(inCells[0])
-                                  : cellReferences_.end();
+      const auto emptyRef =
+          whole ? cellReferences_.find(inCells[0]) : cellReferences_.end();
       const bool emptied =
           whole && !c && core_.arena().contains(inCells[0]) &&
           (core_.arena().holdsAbsent(inCells[0]) ||
            (emptyRef != cellReferences_.end() && !emptyRef->second));
-      const bool rebinds = emptied ||
-                           (whole && valueReferenceSlots_.contains(inCells[0]) &&
-                            cellReferences_.contains(inCells[0]));
+      const bool rebinds =
+          emptied || (whole && valueReferenceSlots_.contains(inCells[0]) &&
+                      cellReferences_.contains(inCells[0]));
       if (rebinds) {
         cellReferences_.erase(inCells[0]);
         valueReferenceSlots_.erase(inCells[0]);
@@ -4821,8 +4820,8 @@ ExecutionResult VortexVM::runOpcodeBody(OpcodeKind kind, CellRef opcode,
         const auto callerVars =
             core_.arena().linked(*cursor, core_.dims().vars, false);
         if (callerVars) {
-          zigzag::expectWritten(
-              core_.arena().link(*frame, core_.dims().vars, false, *callerVars));
+          zigzag::expectWritten(core_.arena().link(*frame, core_.dims().vars,
+                                                   false, *callerVars));
         }
       }
       setCursorOpcode(*cursor, *targetOp);
@@ -5176,12 +5175,13 @@ ExecutionResult VortexVM::runOpcodeBody(OpcodeKind kind, CellRef opcode,
     // present, though it names no cell.
     const auto inCells = inputsOf(opcode);
     core_.arena().consumeWork();
-    const bool held    = !inputs.empty();
-    const bool absent  = held && std::holds_alternative<Absent>(inputs[0]);
-    const bool names   = !held || std::holds_alternative<CellReference>(inputs[0]);
+    const bool held   = !inputs.empty();
+    const bool absent = held && std::holds_alternative<Absent>(inputs[0]);
+    const bool names =
+        !held || std::holds_alternative<CellReference>(inputs[0]);
     outputs.emplace_back(
-        absent ||
-        (names && !resolveCell(inCells, inputs, cellReferences_, 0, core_.arena())));
+        absent || (names && !resolveCell(inCells, inputs, cellReferences_, 0,
+                                         core_.arena())));
     break;
   }
   case OpcodeKind::IsNumber:
@@ -5335,7 +5335,7 @@ ExecutionResult VortexVM::runOpcodeBody(OpcodeKind kind, CellRef opcode,
     // holds, not through it: Point copies where it points.
     // A register holding a cell number (the Value/Link/FieldSet output
     // convention) names that cell.
-    const auto operand = core_.inputsOf(opcode);
+    const auto operand   = core_.inputsOf(opcode);
     const auto published = operand.empty()
                                ? cellReferences_.end()
                                : cellReferences_.find(operand.front());
@@ -5364,7 +5364,7 @@ ExecutionResult VortexVM::runOpcodeBody(OpcodeKind kind, CellRef opcode,
     } else {
       return invalidPoint();
     }
-    auto &arena       = core_.arena();
+    auto &arena = core_.arena();
     if (!arena.contains(target) ||
         !arena.setValueBits(outCells[0], xanadu::ValueKind::OpHandle, target)) {
       return ExecutionResult{.success           = false,
@@ -6606,8 +6606,8 @@ std::size_t VortexVM::stepScheduler(std::stop_token stopToken) {
   // category is disabled, so an instrumented build pays nothing by default.
   static const auto schedLogger = gleditor::logging::category("vortex.sched");
   const bool trace              = schedLogger->should_log(spdlog::level::trace);
-  const auto tickStart = trace ? std::chrono::steady_clock::now()
-                               : std::chrono::steady_clock::time_point{};
+  const auto tickStart          = trace ? std::chrono::steady_clock::now()
+                                        : std::chrono::steady_clock::time_point{};
 
   for (CellRef cursor : cursors) {
     if (stopToken.stop_requested()) {

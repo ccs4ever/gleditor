@@ -1264,11 +1264,11 @@ struct Context::Impl : std::enable_shared_from_this<Context::Impl> {
   void blameFor(const CellRef module, const ModuleId &id, const CellRef cell,
                 WriteDetail &detail, std::optional<SymbolRef> &blame) {
     const auto dims = dimensionRank(core());
-    const ClosureWalkRequest request{.module     = module,
-                                     .home       = core().home(),
-                                     .dimensions = dims,
-                                     .maxCells   = limits.closureCellsFor(
-                                         arena().textOf(module))};
+    const ClosureWalkRequest request{
+        .module     = module,
+        .home       = core().home(),
+        .dimensions = dims,
+        .maxCells   = limits.closureCellsFor(arena().textOf(module))};
     if (const auto closure = walkModuleClosure(arena(), nullptr, request)) {
       const auto at = std::ranges::find(closure->digestSet, cell);
       if (at != closure->digestSet.end())
@@ -3052,11 +3052,11 @@ Result<std::shared_ptr<InstanceBody>> Context::Impl::instantiateBody(
                 std::ranges::binary_search(range.cells, shadow))
               walk = true;
   const auto dimensions = dimensionRank(core());
-  const ClosureWalkRequest request{.module     = entry.module,
-                                   .home       = core().home(),
-                                   .dimensions = dimensions,
-                                   .maxCells   = limits.closureCellsFor(
-                                       arena().textOf(entry.module))};
+  const ClosureWalkRequest request{
+      .module     = entry.module,
+      .home       = core().home(),
+      .dimensions = dimensions,
+      .maxCells   = limits.closureCellsFor(arena().textOf(entry.module))};
   if (walk) {
     auto closure = walkModuleClosure(arena(), nullptr, request);
     if (!closure) return std::unexpected(std::move(closure.error()));
@@ -3871,11 +3871,11 @@ namespace {
   if (auto refusal = verifyInlineTemplates(impl.vm(), module, *info))
     return refusal;
   const auto dimensions = dimensionRank(core);
-  const ClosureWalkRequest request{.module     = module,
-                                   .home       = core.home(),
-                                   .dimensions = dimensions,
-                                   .maxCells   = impl.limits.closureCellsFor(
-                                       core.arena().textOf(module))};
+  const ClosureWalkRequest request{
+      .module     = module,
+      .home       = core.home(),
+      .dimensions = dimensions,
+      .maxCells   = impl.limits.closureCellsFor(core.arena().textOf(module))};
   const FrameVerifyNames names{
       .exportOf =
           [&](const CellRef frame) {
@@ -4037,13 +4037,12 @@ Result<ModuleHandle> ModuleBuilder::finish(Context &context,
       return ContextAccess::handle<ModuleHandle>(*bits);
     }
     // The id recomputed in the context equals the compiler's.
-    auto here =
-        walkModuleClosure(impl.arena(), nullptr,
-                          {.module     = module,
-                           .home       = impl.core().home(),
-                           .dimensions = dimensionRank(impl.core()),
-                           .maxCells   = impl.limits.closureCellsFor(
-                               impl.arena().textOf(module))});
+    auto here = walkModuleClosure(
+        impl.arena(), nullptr,
+        {.module     = module,
+         .home       = impl.core().home(),
+         .dimensions = dimensionRank(impl.core()),
+         .maxCells = impl.limits.closureCellsFor(impl.arena().textOf(module))});
     if (!here) return std::unexpected(std::move(here.error()));
     if (here->id != built->id)
       return std::unexpected(fault(FaultKind::IdentityMismatch,
@@ -4126,13 +4125,12 @@ Context::verifyAndLink(const PackageView &package,
     for (const CellRef cell : closure.copySet)
       cells.push_back(imported->cellMap.at(cell));
 
-    auto here =
-        walkModuleClosure(impl.arena(), nullptr,
-                          {.module     = module,
-                           .home       = impl.core().home(),
-                           .dimensions = dimensionRank(impl.core()),
-                           .maxCells   = impl.limits.closureCellsFor(
-                               impl.arena().textOf(module))});
+    auto here = walkModuleClosure(
+        impl.arena(), nullptr,
+        {.module     = module,
+         .home       = impl.core().home(),
+         .dimensions = dimensionRank(impl.core()),
+         .maxCells = impl.limits.closureCellsFor(impl.arena().textOf(module))});
     if (!here) return std::unexpected(std::move(here.error()));
     if (here->id != closure.id)
       return std::unexpected(fault(FaultKind::IdentityMismatch,

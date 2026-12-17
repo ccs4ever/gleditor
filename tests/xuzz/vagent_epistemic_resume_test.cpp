@@ -421,9 +421,10 @@ TEST_F(VagentEpistemicResume, AdvanceAndRetireWalkTheRestoredRanks) {
   ASSERT_TRUE(resumeOnB());
   b.bind(kP1, 2);
   for (const auto &[key, statuses] : b.histories())
-    if (key.first == kP1)
+    if (key.first == kP1) {
       for (const auto &status : statuses)
         EXPECT_EQ(status, kObsStatusRetired) << key.second;
+    }
   ASSERT_TRUE(b.executor().retireSource(b.pid, kP2));
   b.host->pump();
   for (const auto &[key, statuses] : b.histories())
@@ -534,7 +535,7 @@ TEST_F(VagentEpistemicResume, AFullEpistemicBudgetStillCheckpoints) {
     a.bind(principal);
     // Each source's readings are stamped from when it starts, so they stay
     // within max_age however long the sources before it took to ingest.
-    base = wallSeconds() - 0.01 * static_cast<double>(seq);
+    base         = wallSeconds() - 0.01 * static_cast<double>(seq);
     bool refused = false;
     for (const auto *key : {"k1", "k2", "k3", "k4"})
       for (int i = 0; i < 5 && !refused; ++i) {

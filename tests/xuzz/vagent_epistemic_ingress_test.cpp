@@ -1287,9 +1287,10 @@ TEST_F(VagentEpistemicIngress, ReplacementBootsWithNewKeysStayBounded) {
   // A device that reports different keys after every reboot.
   std::size_t afterTen = 0;
   for (std::uint64_t boot = 1; boot <= 30; ++boot) {
-    if (boot > 1)
+    if (boot > 1) {
       ASSERT_TRUE(
           host->executor().bindSource(pid, grant(kP1, "sensor:gps", boot)));
+    }
     for (std::uint64_t k = 0; k < 4; ++k) {
       auto o =
           reading(kP1, "b" + std::to_string(boot) + "k" + std::to_string(k),
@@ -1326,7 +1327,9 @@ TEST_F(VagentEpistemicIngress, ARepeatedRefusalIsChargedOnce) {
   observe(reading(kP1, "e1", 1, 1.0));
   auto bad  = reading(kP1, "e2", 2, 1.0);
   bad.frame = "ecef";
-  for (int i = 0; i < 5; ++i) EXPECT_TRUE(refusedAtIngress(bad));
+  for (int i = 0; i < 5; ++i) {
+    EXPECT_TRUE(refusedAtIngress(bad));
+  }
   EXPECT_EQ(counter(profiles().front(), kProfileContentRefusals), 1);
 }
 

@@ -995,9 +995,8 @@ executeReconcile(const zigzag::ArenaManifold &fromArena,
         }
         // Any exhausted budget (cycles, scratch bytes, cells) is fuel: the
         // handler ran out of an allowance, it did not fail a statement.
-        failure = result.errorMessage == kVmMaxCycles
-                      ? std::string(kFailCycles)
-                  : result.budgetExhausted() ? std::string(kFailFuel)
+        failure = result.errorMessage == kVmMaxCycles ? std::string(kFailCycles)
+                  : result.budgetExhausted()          ? std::string(kFailFuel)
                                              : std::string(kFailStatement);
         break;
       }

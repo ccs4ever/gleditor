@@ -24,8 +24,11 @@ TEST(VagentEpistemicAbi, DimensionsAreIdempotentAndDistinct) {
   EXPECT_EQ(arena.cellCount(), size);
   EXPECT_EQ(arena.textOf(first.trust), "d.trust");
   EXPECT_EQ(arena.textOf(first.epistemic), "d.epistemic");
-  EXPECT_EQ(std::ranges::count(kAgentDimensionNames, std::string_view{"d.trust"}), 1);
-  EXPECT_EQ(std::ranges::count(kAgentDimensionNames, std::string_view{"d.epistemic"}), 1);
+  EXPECT_EQ(
+      std::ranges::count(kAgentDimensionNames, std::string_view{"d.trust"}), 1);
+  EXPECT_EQ(
+      std::ranges::count(kAgentDimensionNames, std::string_view{"d.epistemic"}),
+      1);
   EXPECT_FALSE(arena.linked(first.trust, first.epistemic, false));
 }
 

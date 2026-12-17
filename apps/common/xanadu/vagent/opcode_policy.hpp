@@ -162,10 +162,9 @@ inline constexpr std::size_t kHostCallMaxInputs = 4;
 [[nodiscard]] constexpr bool vagentAcceptsOperands(const OpcodeKind kind,
                                                    const std::size_t inputs,
                                                    const std::size_t outputs) {
-  return vagentValidates(kind) &&
-         ((vagentInputShape(kind).accepts(inputs) &&
-           vagentOutputShape(kind).accepts(outputs)) ||
-          vagentHostCallShape(kind, inputs, outputs));
+  return vagentValidates(kind) && ((vagentInputShape(kind).accepts(inputs) &&
+                                    vagentOutputShape(kind).accepts(outputs)) ||
+                                   vagentHostCallShape(kind, inputs, outputs));
 }
 
 } // namespace xanadu::vagent
