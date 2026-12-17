@@ -79,7 +79,7 @@ VagentAdapter::VagentAdapter(VagentExecutor executor)
 void VagentAdapter::bindNative(std::string_view capacity,
                                std::string_view method, NativeBody body) {
   natives_.emplace(std::pair{std::string{capacity}, std::string{method}},
-                   std::move(body));
+                   BoundNative{std::move(body)});
 }
 
 VagentAdapter *VagentAdapter::setSpawnSender(SpawnSender sender) {
@@ -635,7 +635,7 @@ void VagentAdapter::drain(zigzag::vortex::WorkerContext &ctx, CellRef member,
       if (const auto fn =
               natives_.find(std::pair{entry.capacity, entry.payload});
           fn != natives_.end()) {
-        if (auto out = fn->second(ctx, entry.sender, entry.payloadCell))
+        if (auto out = fn->second.body(ctx, entry.sender, entry.payloadCell))
           result = *out;
         else
           fault = std::move(out.error());
