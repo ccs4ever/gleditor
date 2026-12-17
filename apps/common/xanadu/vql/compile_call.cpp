@@ -74,7 +74,17 @@ public:
         frameMutableSlots_(compiler.frameMutableSlots_),
         activeCalls_(compiler.activeCalls_),
         compilingFrameDefinition_(compiler.compilingFrameDefinition_),
-        compilingFrameDefinitionName_(compiler.compilingFrameDefinitionName_) {
+        compilingFrameDefinitionName_(compiler.compilingFrameDefinitionName_),
+        tailCandidate_(compiler.tailCandidate_),
+        tailBlock_(compiler.tailBlock_),
+        tailRowEmitted_(compiler.tailRowEmitted_),
+        frameTailEligible_(compiler.frameTailEligible_),
+        frameSelfSlot_(compiler.frameSelfSlot_) {
+    compiler_.tailCandidate_     = nullptr;
+    compiler_.tailBlock_         = nullptr;
+    compiler_.tailRowEmitted_    = false;
+    compiler_.frameTailEligible_ = false;
+    compiler_.frameSelfSlot_.reset();
     compiler_.entryOp_.reset();
     compiler_.currentOp_.reset();
     compiler_.lastResultCells_.clear();
@@ -103,6 +113,11 @@ public:
     compiler_.compilingFrameDefinition_ = compilingFrameDefinition_;
     compiler_.compilingFrameDefinitionName_ =
         std::move(compilingFrameDefinitionName_);
+    compiler_.tailCandidate_     = tailCandidate_;
+    compiler_.tailBlock_         = tailBlock_;
+    compiler_.tailRowEmitted_    = tailRowEmitted_;
+    compiler_.frameTailEligible_ = frameTailEligible_;
+    compiler_.frameSelfSlot_     = frameSelfSlot_;
   }
 
 private:
@@ -119,6 +134,11 @@ private:
   std::vector<std::string> activeCalls_;
   bool compilingFrameDefinition_;
   std::string compilingFrameDefinitionName_;
+  const ValueExpr *tailCandidate_;
+  const ExecutionBlock *tailBlock_;
+  bool tailRowEmitted_;
+  bool frameTailEligible_;
+  std::optional<CellRef> frameSelfSlot_;
 };
 
 std::vector<CellRef>
@@ -252,7 +272,8 @@ VQLCompiler::compileArgument(const ValueExpr &argument,
     }
     requirePositionalArguments(**function);
     if (const auto shape = compileShapeCall(**function)) return {*shape};
-    return compileCall(found->second, (*function)->args, context, false);
+    return compileCall(found->second, (*function)->args, context, false, true,
+                       tailCandidate_ == &argument);
   }
   if (const auto *closure =
           std::get_if<std::shared_ptr<RuntimeClosureInvocation>>(
@@ -260,7 +281,8 @@ VQLCompiler::compileArgument(const ValueExpr &argument,
     if (!*closure)
       throw std::invalid_argument("null runtime closure invocation");
     return compileClosureInvocation(**closure, context,
-                                    zigzag::vortex::ClosureCallMode::Explicit);
+                                    zigzag::vortex::ClosureCallMode::Explicit,
+                                    tailCandidate_ == &argument);
   }
   const auto previousContext = ambientContext_;
   ambientContext_            = context;
@@ -269,10 +291,23 @@ VQLCompiler::compileArgument(const ValueExpr &argument,
   return value ? std::vector<CellRef>{*value} : std::vector<CellRef>{};
 }
 
+bool VQLCompiler::compileTailValue(const ValueExpr &value,
+                                   const std::optional<CellRef> context,
+                                   std::vector<CellRef> &results) {
+  const auto saved = tailCandidate_;
+  tailCandidate_   = &value;
+  tailRowEmitted_  = false;
+  const RestoreScope restore{[&] { tailCandidate_ = saved; }};
+  results = compileArgument(value, context);
+  if (!std::exchange(tailRowEmitted_, false)) return false;
+  abandonTail();
+  return true;
+}
+
 std::vector<CellRef> VQLCompiler::compileClosureInvocation(
     const RuntimeClosureInvocation &invocation,
     const std::optional<CellRef> context,
-    const zigzag::vortex::ClosureCallMode mode) {
+    const zigzag::vortex::ClosureCallMode mode, const bool tailPosition) {
   if (invocation.argNames.size() != invocation.args.size())
     throw QueryRefusal(QueryErrorCategory::Malformed,
                        "runtime closure argument-name count is inconsistent");
@@ -336,7 +371,27 @@ std::vector<CellRef> VQLCompiler::compileClosureInvocation(
     actualStreams.push_back(normalizeFrameStream(values));
   }
 
-  const CellRef apply = emitOp(OpcodeKind::ApplyClosure, "#APPLY_CLOSURE_CALL");
+  // Only the frame's own `$self` is known to apply a VQL frame, whose result
+  // is a Stream like this frame's: any other closure may be a vlace one with a
+  // Cell result, which a tail row refuses where ApplyClosure accepts it.
+  const auto calleeName = [&]() -> std::optional<std::string_view> {
+    if (const auto *name = std::get_if<std::string>(&invocation.callee.kind))
+      return *name;
+    if (const auto *path = std::get_if<std::shared_ptr<PathExpression>>(
+            &invocation.callee.kind);
+        path && *path && namesBareVariable(**path))
+      return (*path)->anchor.name;
+    return std::nullopt;
+  }();
+  const auto selfBinding = varBindings_.find("self");
+  const bool tail = tailPosition && frameTailEligible_ && frameSelfSlot_ &&
+                    mode == zigzag::vortex::ClosureCallMode::Explicit &&
+                    calleeName && *calleeName == "self" &&
+                    selfBinding != varBindings_.end() &&
+                    selfBinding->second == frameSelfSlot_;
+  const CellRef apply =
+      tail ? emitOp(OpcodeKind::TailApplyClosure, "#TAIL_APPLY_CLOSURE_CALL")
+           : emitOp(OpcodeKind::ApplyClosure, "#APPLY_CLOSURE_CALL");
   emitInput(apply, checkedHandle);
   emitInputConstant(apply, static_cast<std::int64_t>(mode));
   emitInput(apply, contextStream);
@@ -345,17 +400,20 @@ std::vector<CellRef> VQLCompiler::compileClosureInvocation(
     emitInput(apply, nameCells[index]);
     emitInput(apply, actualStreams[index]);
   }
+  if (tail) {
+    tailRowEmitted_ = true;
+    return {};
+  }
   const CellRef result = core_.arena().makeCell();
   emitOutput(apply, result);
   dynamicStreams_.insert(result);
   return {result};
 }
 
-std::vector<CellRef>
-VQLCompiler::compileCall(const DefDeclaration &definition,
-                         const std::vector<ValueExpr> &arguments,
-                         std::optional<CellRef> context, bool ufcs,
-                         const bool entersActiveCallStack) {
+std::vector<CellRef> VQLCompiler::compileCall(
+    const DefDeclaration &definition, const std::vector<ValueExpr> &arguments,
+    std::optional<CellRef> context, bool ufcs, const bool entersActiveCallStack,
+    const bool tailPosition) {
   for (const ValueExpr &argument : arguments)
     refuseViewHandleArgument(argument);
   if (context) {
@@ -613,7 +671,7 @@ VQLCompiler::compileCall(const DefDeclaration &definition,
     return compileReusableFrameCall(
         definition, arguments, context, ufcs, std::move(functorTemplates),
         std::move(staticFunctorPrograms), std::move(staticProgramCaptures),
-        std::move(requiredStaticProgramCaptures));
+        std::move(requiredStaticProgramCaptures), tailPosition);
   }
   if (entersActiveCallStack &&
       std::ranges::contains(activeCalls_, definition.name))
@@ -1180,7 +1238,8 @@ std::vector<CellRef> VQLCompiler::compileReusableFrameCall(
     std::vector<ClosedFunctorFormalKey> functorTemplates,
     std::vector<StaticFunctorProgram> staticFunctorPrograms,
     std::vector<std::string> extraCaptureNames,
-    std::vector<std::string> requiredProgramCaptureNames) {
+    std::vector<std::string> requiredProgramCaptureNames,
+    const bool tailPosition) {
   const auto callerCaptureCells = [this](const std::string &name) {
     // A def has no closure of its own to name: its free `$self` is the
     // caller's, and a caller with none has nothing to give it.
@@ -1512,11 +1571,16 @@ std::vector<CellRef> VQLCompiler::compileReusableFrameCall(
 
   if (compilingFrameDefinition_)
     frameCallees_[compilingFrameDefinitionName_].insert(definition.name);
-  const CellRef resultStream = emitStreamClear();
+  // A frame the call may replace has its result forwarded to its own caller,
+  // so there is no result stream to clear or to bind.
+  const bool tail = tailPosition && frameTailEligible_;
+  const std::optional<CellRef> resultStream =
+      tail ? std::nullopt : std::optional{emitStreamClear()};
   const CellRef invoke =
-      emitOp(OpcodeKind::InvokeFrame,
-             "#INVOKE_FRAME " + definition.name +
-                 frameVariantSuffix(key.restGroupCount) + functorSuffix);
+      emitOp(tail ? OpcodeKind::TailInvokeFrame : OpcodeKind::InvokeFrame,
+             std::string{tail ? "#TAIL_INVOKE_FRAME " : "#INVOKE_FRAME "} +
+                 definition.name + frameVariantSuffix(key.restGroupCount) +
+                 functorSuffix);
   emitInput(invoke, descriptor);
   emitInput(invoke, contextStream);
   for (const auto capture : captureStreams) emitInput(invoke, capture);
@@ -1528,9 +1592,14 @@ std::vector<CellRef> VQLCompiler::compileReusableFrameCall(
   if (restPresence) emitInput(invoke, *restPresence);
   for (const CellRef groupStream : typedRestStreams)
     emitInput(invoke, groupStream);
-  emitOutput(invoke, resultStream);
-  dynamicStreams_.insert(resultStream);
-  lastResultCells_ = {resultStream};
+  if (tail) {
+    tailRowEmitted_  = true;
+    lastResultCells_ = {};
+    return lastResultCells_;
+  }
+  emitOutput(invoke, *resultStream);
+  dynamicStreams_.insert(*resultStream);
+  lastResultCells_ = {*resultStream};
   return lastResultCells_;
 }
 
@@ -1635,6 +1704,15 @@ void VQLCompiler::compileFrameDefinition(const DefDeclaration &definition,
       groupedRest ? fixedParameterCount : definition.params.size();
   const std::size_t captureCount = captureNames.size();
   const bool takesSelf           = frameSelfLambdas_.contains(definition.name);
+  // A typed or destructuring formal pushes a participating guard and a return
+  // type is a postcondition; a tail call would skip either, so the VM refuses
+  // it by name. Such a frame is never replaced by its last call.
+  frameTailEligible_ =
+      !definition.returnType &&
+      std::ranges::none_of(definition.params, [](const LambdaParam &parameter) {
+        return parameter.type ||
+               std::holds_alternative<DestructurePattern>(parameter.target);
+      });
   const std::size_t defaultCount =
       static_cast<std::size_t>(std::ranges::count_if(
           definition.params, [](const LambdaParam &parameter) {
@@ -1690,7 +1768,8 @@ void VQLCompiler::compileFrameDefinition(const DefDeclaration &definition,
   // formals, matching the order the closure descriptor maps them in.
   std::optional<CellRef> selfSlot;
   if (takesSelf) {
-    selfSlot = core_.arena().makeCell();
+    selfSlot       = core_.arena().makeCell();
+    frameSelfSlot_ = selfSlot;
     spec.locals.push_back(*selfSlot);
     spec.argumentPorts.emplace_back(*selfSlot, FramePortKind::Cell);
   }
@@ -2055,14 +2134,21 @@ void VQLCompiler::compileFrameDefinition(const DefDeclaration &definition,
   std::vector<CellRef> bodyResults;
   if (const auto *value =
           std::get_if<std::shared_ptr<ValueExpr>>(&definition.body)) {
-    bodyResults = compileArgument(**value, ambientContext_);
+    if (frameTailEligible_)
+      std::ignore = compileTailValue(**value, ambientContext_, bodyResults);
+    else
+      bodyResults = compileArgument(**value, ambientContext_);
   } else {
     const auto &body = *std::get<std::shared_ptr<ScriptBody>>(definition.body);
-    for (const auto &statement : body.statements) {
+    for (std::size_t index = 0; index < body.statements.size(); ++index) {
+      const auto &statement = body.statements[index];
       lastResultCells_.clear();
-      if (const auto *block = std::get_if<ExecutionBlock>(&statement))
+      if (const auto *block = std::get_if<ExecutionBlock>(&statement)) {
+        if (frameTailEligible_ && index + 1 == body.statements.size())
+          tailBlock_ = block;
         compileExecutionBlock(*block);
-      else if (const auto *path = std::get_if<PathExpression>(&statement))
+        tailBlock_ = nullptr;
+      } else if (const auto *path = std::get_if<PathExpression>(&statement))
         compilePathExpression(*path, ambientContext_.value_or(core_.home()));
       else if (const auto *weave = std::get_if<WeaveStatement>(&statement)) {
         compileExecutionBlock(
