@@ -269,22 +269,27 @@ struct Machine {
   }
 };
 
+// The loop only has to outrun the one-frame limit it runs under, not reach a
+// million iterations (kDeepLoop, which the ABI tests below still use): 2,000
+// is far past a depth of 1 and still pins the five-cells-per-iteration growth.
+constexpr std::int64_t kModestLoop = 2'000;
+
 TEST(TailCallVmTest, ADeepSelfTailLoopRunsAtConstantActivationDepth) {
   Machine m;
   // One frame at most: a call that stacked a second would fail at once.
   m.limit(1);
   const CellRef loop = m.countFrame(true);
-  const auto call    = m.call(loop, {m.num(kDeepLoop), m.num(0)});
+  const auto call    = m.call(loop, {m.num(kModestLoop), m.num(0)});
   const auto before  = m.arena.cellCount();
   const auto run     = m.vm.run(call.cursor, 100'000'000);
   ASSERT_TRUE(run.success) << run.errorMessage;
-  EXPECT_EQ(m.answer(call.cursor, call.out), kDeepLoop);
+  EXPECT_EQ(m.answer(call.cursor, call.out), kModestLoop);
   EXPECT_EQ(m.vm.activationDepth(call.cursor), 0U);
   EXPECT_FALSE(m.vm.hasActiveFrames());
   // §8.3: depth is constant and cells are not. Every iteration minted a
   // backing cell for each of the five locals, and nothing freed one.
   EXPECT_GE(m.arena.cellCount() - before,
-            static_cast<std::size_t>(kDeepLoop) * 5);
+            static_cast<std::size_t>(kModestLoop) * 5);
 }
 
 TEST(TailCallVmTest, TheStackNeverGrowsWhileTheLoopRuns) {

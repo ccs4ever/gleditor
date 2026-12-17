@@ -1461,7 +1461,7 @@ TEST_FILTER ?= -$(SWARM_NETNS_TESTS)
 # under build/), so a fresh checkout's `make test` builds them rather than
 # failing with "binary not found".
 TEST_PROGRAMS := $(addprefix $(OBJDIR)/,gleditor xudu xuzz zigzag xudu-dump \
-	xudu-swarm-peer vquery vpl vplc vprolog vlace vlacec vicon viconc vagent)
+	xudu-swarm-peer vql-rank-benchmark vquery vpl vplc vprolog vlace vlacec vicon viconc vagent)
 
 # The suites' scratch files go under the build tree, not the shared /tmp: a
 # leak is then visible (and counted by tests/support/scratch_dir.cpp, which
