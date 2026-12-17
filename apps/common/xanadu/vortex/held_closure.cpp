@@ -132,19 +132,25 @@ public:
   /// can move.
   JointCapture run(const std::span<const CellRef> roots) {
     JointCapture out;
+    // Sized once and filled by position rather than grown: growing a vector
+    // of std::expected makes libc++ (Xcode's included) compare the
+    // reverse_iterators it relocates with, and expected's own operator==
+    // template is found for that comparison and recurses until the
+    // constraint check fails to compile.
+    out.perRoot = std::vector<std::expected<std::size_t, HeldClosureRefusal>>(
+        roots.size(), std::unexpected(HeldClosureRefusal{}));
     roots_.insert(roots.begin(), roots.end());
-    for (const auto root : roots) {
+    for (std::size_t at = 0; at < roots.size(); ++at) {
       const Snapshot snapshot{.nodes      = nodes_.size(),
                               .pending    = pending_.size(),
                               .order      = order_.size(),
                               .references = referenceLog_.size()};
       try {
-        out.image.roots.push_back(captureRoot(root, snapshot));
-        out.perRoot.emplace_back(out.image.roots.size() - 1);
+        out.image.roots.push_back(captureRoot(roots[at], snapshot));
+        out.perRoot[at] = out.image.roots.size() - 1;
       } catch (const Refused &refused) {
         rollback(snapshot);
-        out.perRoot.emplace_back(
-            std::unexpected(HeldClosureRefusal{refused.message}));
+        out.perRoot[at] = std::unexpected(HeldClosureRefusal{refused.message});
       }
     }
     out.image.closureOrder = std::move(order_);
