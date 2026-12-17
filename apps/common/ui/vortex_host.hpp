@@ -103,6 +103,10 @@ struct VortexHostConfig {
   /// reads, call cycles and goal iterations, to every context it holds.
   zigzag::vortex::RuntimeLimits runtimeLimits{};
 
+  /// Activation frames a VM of this host may nest
+  /// (`vortex.frame.max_depth`).
+  std::size_t frameMaxDepth{zigzag::vortex::defaultFrameMaxDepth};
+
   [[nodiscard]] static VortexHostConfig fromStore(const xanadu::Store &store);
 };
 
@@ -197,6 +201,7 @@ public:
     // effect immediately (Stage 2/4).
     applyParallelConfig();
     applyRuntimeLimits(primary_.stdlib);
+    applyFrameDepth(primary_.vm);
     return this;
   }
   [[nodiscard]] const VortexHostConfig &config() const noexcept {
@@ -470,6 +475,8 @@ private:
   void applyParallelConfig();
   /// The stdlib-read limits of config_.runtimeLimits, onto @p stdlib.
   void applyRuntimeLimits(VortexStdLib &stdlib) const;
+  /// config_.frameMaxDepth onto @p vm, keeping its other frame limits.
+  void applyFrameDepth(VortexVM &vm) const;
   /// The entry of export @p symbol of the live module at path @p module,
   /// resolved exactly by both names (module ABI §13.1).
   [[nodiscard]] std::optional<CellRef>

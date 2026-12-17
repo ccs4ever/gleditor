@@ -10,9 +10,16 @@
 #ifndef COMMON_XANADU_VORTEX_RUNTIME_LIMITS_HPP
 #define COMMON_XANADU_VORTEX_RUNTIME_LIMITS_HPP
 
+#include <cstddef>
 #include <cstdint>
 
 namespace zigzag::vortex {
+
+/// Activation frames a VM may nest before a call stops with a Depth budget
+/// stop. The default of `vortex.frame.max_depth`: a host that has read the row
+/// hands its value to the VM by setFrameLimits (FrameLimits::maxDepth), and a
+/// program with no store keeps this.
+inline constexpr std::size_t defaultFrameMaxDepth = 128;
 
 /// One field per §7.8 setting, each defaulted to that table's value. The
 /// setting keys are in system_docs.hpp (xanadu::settings).
@@ -39,7 +46,7 @@ struct RuntimeLimits {
   /// `vortex.call.max_scratch_bytes`: scratch text one call may add.
   std::uint64_t callMaxScratchBytes{67'108'864};
   /// `vortex.call.max_depth`: activation frames one call may nest.
-  std::uint32_t callMaxDepth{128};
+  std::uint32_t callMaxDepth{static_cast<std::uint32_t>(defaultFrameMaxDepth)};
   /// `vortex.call.max_cycles`: VM steps one module ABI call may take when its
   /// BudgetLimit leaves cycles unset (the root allowance, §7.8).
   std::uint64_t callMaxCycles{100'000};

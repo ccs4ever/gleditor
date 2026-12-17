@@ -968,18 +968,33 @@ private:
   compileCall(const DefDeclaration &definition,
               const std::vector<ValueExpr> &arguments,
               std::optional<zigzag::CellRef> context, bool ufcs,
-              bool entersActiveCallStack = true);
+              bool entersActiveCallStack = true, bool tailPosition = false);
   std::vector<zigzag::CellRef>
   compileClosureInvocation(const RuntimeClosureInvocation &invocation,
                            std::optional<zigzag::CellRef> context,
-                           zigzag::vortex::ClosureCallMode mode);
+                           zigzag::vortex::ClosureCallMode mode,
+                           bool tailPosition = false);
   std::vector<zigzag::CellRef> compileReusableFrameCall(
       const DefDeclaration &definition, const std::vector<ValueExpr> &arguments,
       std::optional<zigzag::CellRef> context, bool ufcs,
       std::vector<ClosedFunctorFormalKey> functorTemplates,
       std::vector<StaticFunctorProgram> staticFunctorPrograms,
       std::vector<std::string> extraCaptureNames,
-      std::vector<std::string> requiredProgramCaptureNames);
+      std::vector<std::string> requiredProgramCaptureNames,
+      bool tailPosition = false);
+  /// Compiles @p value as the whole of a frame's result, where a call may
+  /// replace the frame (DEPTHTAIL, vortex-closure-recursion.md section 8.3).
+  /// Returns true when the call was lowered to a tail row, which has no
+  /// output and ends the path: @p results is then empty and the path is
+  /// closed with abandonTail.
+  [[nodiscard]] bool compileTailValue(const ValueExpr &value,
+                                      std::optional<zigzag::CellRef> context,
+                                      std::vector<zigzag::CellRef> &results);
+  /// Ends the current instruction path after a tail row, which may have no
+  /// `+d.spin` successor: the next opcode is linked from a fresh cell that
+  /// nothing reaches (as vlace's LowerContext::abandonTail does), so a label
+  /// placed next keeps the predecessor VortexCore::hasPipeline expects.
+  void abandonTail();
   void compilePendingFrameDefinitions();
   void compileFrameDefinition(const DefDeclaration &definition,
                               const FrameDefinitionKey &key);
@@ -1216,6 +1231,22 @@ private:
 
   std::optional<zigzag::CellRef> entryOp_;
   std::optional<zigzag::CellRef> currentOp_;
+  /// The one value expression a call may be lowered as a tail call for, set
+  /// by compileTailValue only while it compiles that node; compared by
+  /// identity so no argument or operand of it ever matches.
+  const ValueExpr *tailCandidate_{nullptr};
+  /// The execution block that is the last statement of a frame body, whose
+  /// return and if arms are tail positions (consumed on entry).
+  const ExecutionBlock *tailBlock_{nullptr};
+  /// A call lowering set this when it emitted a tail row for the candidate.
+  bool tailRowEmitted_{false};
+  /// Whether the frame being compiled may be replaced by a call: it has no
+  /// typed or destructuring formal and no return type, because a guard or a
+  /// postcondition it owes would be skipped (the VM refuses it by name).
+  bool frameTailEligible_{false};
+  /// The frame's own `$self` slot, so a call of `$self` is known to apply
+  /// this frame's lambda and not a name that shadows it.
+  std::optional<zigzag::CellRef> frameSelfSlot_;
   std::vector<zigzag::CellRef> allOps_;
   std::vector<zigzag::CellRef> lastResultCells_;
 

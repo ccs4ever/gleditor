@@ -19,6 +19,8 @@ void VQLCompiler::appendOpcode(CellRef opcode) {
   allOps_.push_back(opcode);
 }
 
+void VQLCompiler::abandonTail() { currentOp_ = core_.arena().makeCell(); }
+
 CellRef VQLCompiler::emitStreamClear() {
   const auto result = core_.arena().makeCell();
   const auto clear  = emitOp(OpcodeKind::StreamClear, "#STREAM_CLEAR");

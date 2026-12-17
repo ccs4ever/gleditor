@@ -32,6 +32,7 @@
 
 #include "common/xanadu/vortex/opcode_kind.hpp"
 #include "common/xanadu/vortex/opcode_table.hpp"
+#include "common/xanadu/vortex/runtime_limits.hpp"
 #include "common/xanadu/vortex/table_undo.hpp"
 #include "common/xanadu/vortex/vortex_core.hpp"
 
@@ -141,7 +142,7 @@ struct FrameDescriptor {
 };
 
 struct FrameLimits {
-  std::size_t maxDepth{128};
+  std::size_t maxDepth{defaultFrameMaxDepth};
   std::size_t maxLocalsPerFrame{4096};
   std::size_t maxDescriptorRecords{8192};
   std::size_t maxBackingCells{1'048'576};
