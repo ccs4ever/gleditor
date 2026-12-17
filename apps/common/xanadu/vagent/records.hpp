@@ -460,17 +460,38 @@ patchInt(zigzag::ArenaManifold &arena, VortexCore &core, CellRef patch,
   return std::nullopt;
 }
 
-/// The `+d.patch-head` chain's recorded head names, in order.
-[[nodiscard]] inline std::vector<std::string>
-patchHeadNames(zigzag::ArenaManifold &arena, VortexCore &core, CellRef patch,
-               DimRef patchHead) {
-  std::vector<std::string> names;
+/// Append one registered head to a patch's `+d.patch-head` chain: a record
+/// whose `+d.ref` names @p head. The head's cell is the identity replay and
+/// undo compare, never its `+d.name` text (a rename or a same-labelled image
+/// head would fool a name). @p tail is the chain's last record, or nullopt for
+/// the first; the new tail is returned so the caller threads it.
+inline CellRef appendPatchHead(zigzag::ArenaManifold &arena, VortexCore &core,
+                               DimRef patchHead, DimRef refDim, CellRef patch,
+                               std::optional<CellRef> tail, CellRef head) {
+  const auto record = arena.makeCell();
+  linkReference(arena, core, refDim, record, head);
+  if (tail)
+    zigzag::expectWritten(arena.link(*tail, core.dims().step, Posward, record));
+  else
+    zigzag::expectWritten(arena.link(patch, patchHead, Posward, record));
+  return record;
+}
+
+/// The registered heads a patch installed, in chain order. A record that names
+/// no cell ends the chain (the chain is positional, so reading past a hole
+/// would give later heads the wrong index); a reader that wants index N then
+/// finds it missing and says so.
+[[nodiscard]] inline std::vector<CellRef>
+patchHeads(zigzag::ArenaManifold &arena, VortexCore &core, CellRef patch,
+           DimRef patchHead, DimRef refDim) {
+  std::vector<CellRef> heads;
   for (const auto record :
        stepChain(arena, patch, patchHead, core.dims().step)) {
-    const auto name = arena.linked(record, core.dims().values, Posward);
-    names.emplace_back(name ? arena.textOf(*name) : std::string{});
+    const auto head = referenceOf(arena, record, refDim);
+    if (!head) break;
+    heads.push_back(*head);
   }
-  return names;
+  return heads;
 }
 
 /// An int64 value write leaving content alone. Arena cells carry no

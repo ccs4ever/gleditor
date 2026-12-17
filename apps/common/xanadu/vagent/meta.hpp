@@ -35,6 +35,7 @@
 #include <memory>
 #include <optional>
 #include <set>
+#include <span>
 #include <string>
 #include <string_view>
 #include <unordered_map>
@@ -311,7 +312,10 @@ public:
   [[nodiscard]] std::optional<PatchVerb> patchVerb(CellRef patch) const;
   /// The module @p patch's symbol target lives on.
   [[nodiscard]] std::optional<CellRef> patchModule(CellRef patch) const;
-  [[nodiscard]] std::vector<std::string> patchHeadNames(CellRef patch) const;
+  /// The registered heads @p patch installed, in chain order (a `+d.ref` per
+  /// record); cells, so a rename or a same-labelled image head cannot fool a
+  /// reader.
+  [[nodiscard]] std::vector<CellRef> patchHeads(CellRef patch) const;
   /// Mark @p label, a `+d.name` cell the machine minted, as apparatus: lookups
   /// by user label skip it, which is what keeps a user spelling from
   /// colliding with `patch:<n>`/`reify:…` without reserving a prefix.
@@ -347,6 +351,8 @@ public:
   /// vocabulary for a `+d.entry`-bearing head whose `+d.name` text is
   /// @p label verbatim. No first-`:` split: head labels only.
   [[nodiscard]] std::optional<CellRef> codeNamed(std::string_view label) const;
+  /// @p head on the agent's `+d.code` rank?
+  [[nodiscard]] bool codeRegistered(CellRef head) const;
 
   /// `label_of(cell)`: the cell's `+d.name` label text, or absent.
   [[nodiscard]] std::optional<std::string> labelOf(CellRef cell) const;
@@ -793,8 +799,6 @@ private:
   /// keeps the backlink occupied, which is exactly "install is
   /// occupancy, not destruction".
   [[nodiscard]] bool installed(CellRef head) const;
-  /// @p head on the agent's `+d.code` rank?
-  [[nodiscard]] bool codeRegistered(CellRef head) const;
   /// The install candidate: reify first when @p head is `d.code`-
   /// registered (a registered head is never mutated in place).
   [[nodiscard]] std::expected<CellRef, std::string> installable(CellRef head);
@@ -842,21 +846,20 @@ private:
   /// Append a `+d.name` record on the agent's `d.patch` rank: descriptor
   /// `{target, parent?}`, the verb as the patch's link along its verb dim, the
   /// symbol's module as a `d.target-module` reference, a `+d.patch-head` chain
-  /// of name records, `d.vars` `{ordinal, alias?, priority?}` with ordinal and
-  /// priority as scalar cells. The caller draws the serial so a
-  /// clause-installing patch shares one display name with its clause.
-  [[nodiscard]] std::expected<CellRef, std::string>
-  mintPatch(std::int64_t ordinal, PatchVerb verb, std::string_view target,
-            std::optional<std::string_view> parent,
-            std::optional<CellRef> module,
-            std::optional<std::string_view> alias,
-            std::optional<std::int64_t> priority,
-            const std::vector<std::string> &headNames);
+  /// of records each referencing a registered head by `+d.ref`, `d.vars`
+  /// `{ordinal, alias?, priority?}` with ordinal and priority as scalar cells.
+  /// The caller draws the serial so a clause-installing patch shares one
+  /// display name with its clause.
+  [[nodiscard]] std::expected<CellRef, std::string> mintPatch(
+      std::int64_t ordinal, PatchVerb verb, std::string_view target,
+      std::optional<std::string_view> parent, std::optional<CellRef> module,
+      std::optional<std::string_view> alias,
+      std::optional<std::int64_t> priority, std::span<const CellRef> heads);
   /// The registered head a prior patch on @p clause left attached on
   /// @p attachDim (`d.grab`/`d.spin`), for `learn_where`/`learn_body`'s
   /// prior-head recording. The patch is matched by cell (`patchConcerns`).
-  [[nodiscard]] std::optional<std::string>
-  priorAttachName(CellRef clause, DimRef attachDim) const;
+  [[nodiscard]] std::optional<CellRef> priorAttachHead(CellRef clause,
+                                                       DimRef attachDim) const;
   /// Point a `learn_where`/`learn_body` @p patch at @p clause: by the patch
   /// that installed it when it is a learned clause (re-minted at each
   /// genesis, so only its patch is stable), else by the program clause's own
