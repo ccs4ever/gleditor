@@ -1220,31 +1220,31 @@ plan ProcessTokenPlan for ProcessToken(?tok) {
 
 Multi-arm deliberation operates under strict transactional guarantees:
 
-1. **Applicability selection**: When a goal is adopted, the deliberation engine evaluates arms in
-   declaration order. The first arm whose pattern matches and whose `where` guard succeeds is
-   selected.
-1. **Goal payload matching and scoping**:
-   - For an $N$-ary goal ($N \ge 1$), `case Pattern` matches the argument value (if $N = 1$) or the
-     argument tuple `(?arg1, ..., ?argN)` (if $N > 1$). Attempting to match a pattern on a nullary
-     goal ($N = 0$) emits compile diagnostic
-     `error[E315]: Cannot match pattern on nullary goal; use where or default`.
-   - Variables bound by `?ident` within a `case Pattern` arm are lexically scoped strictly to that
-     arm's guard and body block.
-1. **Turn atomicity and arm-scoped rollback**:
-   - Executing an arm body within a turn captures an arm-scoped arena mark: `m_arm = arena.mark()`.
-   - If an arm body fails prior to irrevocable external commit (e.g. subgoal failure, expired
-     deadline, or explicit `#Fail`), the executor calls `arena.release(m_arm)`. This rolls back
-     speculative arena cells and un-stages any pending `+d.outbox` entries before advancing to the
-     next untried arm, preventing phantom messages across branches.
-1. **Untried arm reconsideration**:
-   - When an arm body fails during execution, the failure does not fault the actor.
-   - The executor appends the failed clause cell to the intention's `tried` rank along `+d.step`.
-   - The intention scheduler re-evaluates untried arms; if no untried arms remain, execution
-     escalates to the standard `GoalFailed` transition.
-1. **Substrate lowering**:
-   - Compiles into sequential clause cells along the goal's `+d.clause` rank (`PlanName`,
-     `PlanName$2`, ..., `PlanName$M`), requiring 0 extra runtime bytes while eliminating ~70% of AST
-     and source boilerplate.
+- **Applicability selection**: When a goal is adopted, the deliberation engine evaluates arms in
+  declaration order. The first arm whose pattern matches and whose `where` guard succeeds is
+  selected.
+- **Goal payload matching and scoping**:
+  - For an $N$-ary goal ($N \ge 1$), `case Pattern` matches the argument value (if $N = 1$) or the
+    argument tuple `(?arg1, ..., ?argN)` (if $N > 1$). Attempting to match a pattern on a nullary
+    goal ($N = 0$) emits compile diagnostic
+    `error[E315]: Cannot match pattern on nullary goal; use where or default`.
+  - Variables bound by `?ident` within a `case Pattern` arm are lexically scoped strictly to that
+    arm's guard and body block.
+- **Turn atomicity and arm-scoped rollback**:
+  - Executing an arm body within a turn captures an arm-scoped arena mark: `m_arm = arena.mark()`.
+  - If an arm body fails prior to irrevocable external commit (e.g. subgoal failure, expired
+    deadline, or explicit `#Fail`), the executor calls `arena.release(m_arm)`. This rolls back
+    speculative arena cells and un-stages any pending `+d.outbox` entries before advancing to the
+    next untried arm, preventing phantom messages across branches.
+- **Untried arm reconsideration**:
+  - When an arm body fails during execution, the failure does not fault the actor.
+  - The executor appends the failed clause cell to the intention's `tried` rank along `+d.step`.
+  - The intention scheduler re-evaluates untried arms; if no untried arms remain, execution
+    escalates to the standard `GoalFailed` transition.
+- **Substrate lowering**:
+  - Compiles into sequential clause cells along the goal's `+d.clause` rank (`PlanName`,
+    `PlanName$2`, ..., `PlanName$M`), requiring 0 extra runtime bytes while eliminating ~70% of AST
+    and source boilerplate.
 
 ## Waiting without blocking
 
@@ -2030,30 +2030,30 @@ Native code never runs inside the node's supervisory process. Instead, the runti
 a dedicated, unprivileged child process: `vagent-native-host`. This native host is placed under
 rigorous OS-level sandboxing before foreign library code executes:
 
-1. **Two-phase OS lockdown:**
-   - **Phase 1 (Staging & loading):** The host stages the module binary into an isolated, read-only
-     directory (`mode 0500`) owned by the supervisor. Filesystem write capabilities are revoked
-     using kernel sandboxing primitives: Linux Landlock, OpenBSD `unveil`, macOS Seatbelt, or
-     Windows AppContainer. Dynamic loading (`dlopen` with `RTLD_NOW | RTLD_GLOBAL`) loads
-     dependencies in topological order.
-   - **Phase 2 (Runtime lockdown):** Immediately following library loading, the host invokes
-     irreversible OS lockdowns: Linux seccomp-bpf filters and `PR_SET_MDWE` (Memory Deny Write
-     Execute), OpenBSD `pledge("stdio rpath recvfd")`, and Windows ACG (`ProhibitDynamicCode = 1`).
-     These prevent the creation of executable memory, memory remapping (`MREMAP_MAYMOVE`), and
-     arbitrary system calls.
-1. **Dual shared-memory ring buffers:** Communication between the control plane and the native host
-   avoids kernel socket overhead. The supervisor configures two lockless ring buffers in shared
-   memory:
-   - **Ring A (`shm_a`):** Control plane to native host. The shared memory region is mapped
-     **read-only** in the native host process (`PROT_READ`).
-   - **Ring B (`shm_b`):** Native host to control plane. Mapped read-write
-     (`PROT_READ | PROT_WRITE`) for outgoing frames and consumer cursor updates.
-   - **Doorbells:** Inter-process wakeups use non-blocking eventfd doorbells on Linux, non-blocking
-     pipes on macOS/BSD, or auto-reset Event handles on Windows.
-1. **No raw paths or network authority:** The sandboxed process has zero direct network sockets and
-   zero file write access. Capabilities such as interactive terminal output must be granted by the
-   operator as pre-opened file descriptors via an authority broker, never as ambient filesystem
-   paths.
+- **Two-phase OS lockdown:**
+  - **Phase 1 (Staging & loading):** The host stages the module binary into an isolated, read-only
+    directory (`mode 0500`) owned by the supervisor. Filesystem write capabilities are revoked using
+    kernel sandboxing primitives: Linux Landlock, OpenBSD `unveil`, macOS Seatbelt, or Windows
+    AppContainer. Dynamic loading (`dlopen` with `RTLD_NOW | RTLD_GLOBAL`) loads dependencies in
+    topological order.
+  - **Phase 2 (Runtime lockdown):** Immediately following library loading, the host invokes
+    irreversible OS lockdowns: Linux seccomp-bpf filters and `PR_SET_MDWE` (Memory Deny Write
+    Execute), OpenBSD `pledge("stdio rpath recvfd")`, and Windows ACG (`ProhibitDynamicCode = 1`).
+    These prevent the creation of executable memory, memory remapping (`MREMAP_MAYMOVE`), and
+    arbitrary system calls.
+- **Dual shared-memory ring buffers:** Communication between the control plane and the native host
+  avoids kernel socket overhead. The supervisor configures two lockless ring buffers in shared
+  memory:
+  - **Ring A (`shm_a`):** Control plane to native host. The shared memory region is mapped
+    **read-only** in the native host process (`PROT_READ`).
+  - **Ring B (`shm_b`):** Native host to control plane. Mapped read-write (`PROT_READ | PROT_WRITE`)
+    for outgoing frames and consumer cursor updates.
+  - **Doorbells:** Inter-process wakeups use non-blocking eventfd doorbells on Linux, non-blocking
+    pipes on macOS/BSD, or auto-reset Event handles on Windows.
+- **No raw paths or network authority:** The sandboxed process has zero direct network sockets and
+  zero file write access. Capabilities such as interactive terminal output must be granted by the
+  operator as pre-opened file descriptors via an authority broker, never as ambient filesystem
+  paths.
 
 ### Sealing native programs: `vagent-runtime native seal`
 
@@ -2366,24 +2366,24 @@ agent Tracker {
 The TUI is organized into three dedicated operational panes, toggled with the `Tab` key or number
 keys `1`, `2`, and `3`:
 
-1. **Monitoring Pane (Key `1`):**
-   - **Live actor table:** Lists all living agents with their `ActorPid`, short PID, agent type,
-     name, and lifecycle state (`RUNNING`, `QUIESCENT`, `STOPPED`, `BUSY`).
-   - **Resource metrics:** Real-time displays of remaining fuel quota, CPU cycle counts, scratch
-     arena cells, and epistemic cells.
-   - **Queue statistics:** Outstanding mailbox depth, staged outbox counts, delivery drop counters,
-     malformed envelope counters, and active deadline timers.
-   - Use `Up` and `Down` arrow keys to highlight and select an actor for inspection.
-1. **Querying Pane (Key `2`):**
-   - **Belief inspector:** Displays all asserted beliefs held by the selected agent, their asserting
-     sources, and status flags (`current`, `retired`, `stale`, `fact`).
-   - **Epistemic arbitration scores:** Inspects Bayesian epistemic metrics: uncertainty, certainty
-     scores (0.0 to 1.0), and incarnation numbers computed by the Vlog unification engine.
-   - **Interactive logic query bar:** Type Prolog / Vlog queries directly into the query prompt to
-     interrogate the agent's live knowledge base (e.g. `?at(Who, X, Y)`).
-1. **Orchestrating Pane (Key `3`):**
-   - **Action repl:** An interactive prompt to drive, manipulate, and step actors.
-   - **Action log:** A persistent log showing execution outcomes and dispatch acknowledgments.
+- **Monitoring Pane (Key `1`):**
+  - **Live actor table:** Lists all living agents with their `ActorPid`, short PID, agent type,
+    name, and lifecycle state (`RUNNING`, `QUIESCENT`, `STOPPED`, `BUSY`).
+  - **Resource metrics:** Real-time displays of remaining fuel quota, CPU cycle counts, scratch
+    arena cells, and epistemic cells.
+  - **Queue statistics:** Outstanding mailbox depth, staged outbox counts, delivery drop counters,
+    malformed envelope counters, and active deadline timers.
+  - Use `Up` and `Down` arrow keys to highlight and select an actor for inspection.
+- **Querying Pane (Key `2`):**
+  - **Belief inspector:** Displays all asserted beliefs held by the selected agent, their asserting
+    sources, and status flags (`current`, `retired`, `stale`, `fact`).
+  - **Epistemic arbitration scores:** Inspects Bayesian epistemic metrics: uncertainty, certainty
+    scores (0.0 to 1.0), and incarnation numbers computed by the Vlog unification engine.
+  - **Interactive logic query bar:** Type Prolog / Vlog queries directly into the query prompt to
+    interrogate the agent's live knowledge base (e.g. `?at(Who, X, Y)`).
+- **Orchestrating Pane (Key `3`):**
+  - **Action repl:** An interactive prompt to drive, manipulate, and step actors.
+  - **Action log:** A persistent log showing execution outcomes and dispatch acknowledgments.
 
 | Command in Orchestrating Pane | Action performed                                                                           |
 | ----------------------------- | ------------------------------------------------------------------------------------------ |
