@@ -34,6 +34,8 @@ struct RestoreFlag {
   ~RestoreFlag() { target = saved; }
 };
 
+} // namespace
+
 bool hasComputedDefault(const TypeExpr &type) {
   const auto valueIsComputed = [](const ValueExpr &value) {
     return !std::holds_alternative<ScalarLiteral>(value.kind) &&
@@ -60,6 +62,8 @@ bool hasComputedDefault(const TypeExpr &type) {
   }
   return false;
 }
+
+namespace {
 
 void collectDirectDefaultAliases(const TypeExpr &type,
                                  std::vector<std::string> &names) {

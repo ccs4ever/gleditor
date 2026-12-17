@@ -814,6 +814,9 @@ private:
 
   void projectionShape(const ShapeLiteral &shape, const Scope &scope,
                        const std::size_t depth) {
+    // A projection writes: it links its rules' targets into the projected
+    // cell, so a definition that applies one is not read-only.
+    readOnlyCandidate_ = false;
     shapeLiteral(shape, scope, depth, true);
     if (!isStaticShapeProjectionSyntax(shape))
       refuse("shape projection is outside the native frame subset");
