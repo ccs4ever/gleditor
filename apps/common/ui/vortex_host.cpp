@@ -131,6 +131,7 @@ VortexHostConfig VortexHostConfig::fromStore(const xanadu::Store &store) {
         std::get<std::int64_t>(values[0]) > 0)
       into = static_cast<std::size_t>(std::get<std::int64_t>(values[0]));
   };
+  positive(xanadu::settings::kVortexFrameMaxDepth, cfg.frameMaxDepth);
   positive(xanadu::settings::kVqlShapeMaxRules, cfg.shapeLimits.maxRules);
   positive(xanadu::settings::kVqlShapeMaxDepth, cfg.shapeLimits.maxDepth);
   positive(xanadu::settings::kVqlPathMaxSteps, cfg.shapeLimits.maxPathSteps);
@@ -195,12 +196,19 @@ WorkerContext &VortexHost::makeWorkerContext() {
   // A worker runs sealed VQL that no compiler on it ever saw.
   xanadu::vql::installContractExecutor(extraContexts_.back()->vm);
   applyRuntimeLimits(extraContexts_.back()->stdlib);
+  applyFrameDepth(extraContexts_.back()->vm);
   return *extraContexts_.back();
 }
 
 void VortexHost::applyRuntimeLimits(VortexStdLib &stdlib) const {
   stdlib.setGoalIterationBound(config_.runtimeLimits.goalMaxIterations)
       ->setModuleClosureBound(config_.runtimeLimits.moduleMaxClosureCells);
+}
+
+void VortexHost::applyFrameDepth(VortexVM &vm) const {
+  auto limits     = vm.frameLimits();
+  limits.maxDepth = config_.frameMaxDepth;
+  vm.setFrameLimits(limits);
 }
 
 void VortexHost::initHostServices() {
@@ -267,6 +275,7 @@ void VortexHost::loadConfigFromStore(const xanadu::Store &store) {
   config_ = VortexHostConfig::fromStore(store);
   applyParallelConfig();
   applyRuntimeLimits(primary_.stdlib);
+  applyFrameDepth(primary_.vm);
 }
 
 void VortexHost::applyParallelConfig() {

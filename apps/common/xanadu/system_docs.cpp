@@ -921,6 +921,15 @@ std::vector<SettingSpec> defaultSettingSpecs(const SystemDocKind kind) {
              {{.expectedTypes = {"integer"},
                .defaultValues = {static_cast<std::int64_t>(
                    zigzag::vortex::RuntimeLimits{}.callMaxScratchBytes)}}}},
+        {.name = std::string(settings::kVortexFrameMaxDepth),
+         .notes =
+             "Role: activation frames a VM may nest before a call stops with a "
+             "depth budget stop (unit: frames); a recursion that is not a tail "
+             "call needs one per level. A module ABI call stops at the "
+             "smaller of this and vortex.call.max_depth",
+         .schemas = {{.expectedTypes = {"integer"},
+                      .defaultValues = {static_cast<std::int64_t>(
+                          zigzag::vortex::defaultFrameMaxDepth)}}}},
         {.name  = std::string(settings::kVortexCallMaxDepth),
          .notes = "Role: activation frames one module ABI call may nest (unit: "
                   "frames); a logic query runs under the raised logic limits "

@@ -302,6 +302,8 @@ inline constexpr std::string_view kVortexCallMaxCells = "vortex.call.max_cells";
 inline constexpr std::string_view kVortexCallMaxScratchBytes =
     "vortex.call.max_scratch_bytes";
 inline constexpr std::string_view kVortexCallMaxDepth = "vortex.call.max_depth";
+inline constexpr std::string_view kVortexFrameMaxDepth =
+    "vortex.frame.max_depth";
 inline constexpr std::string_view kVortexCallMaxCycles =
     "vortex.call.max_cycles";
 inline constexpr std::string_view kVortexGoalMaxIterations =
