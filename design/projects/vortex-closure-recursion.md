@@ -717,7 +717,10 @@ program's frame, which no caller waits on in a useful sense; neither is touched.
 Emitted as a tail call, when the call is the whole value of a path that ends the frame:
 
 1. a value body, `def f($n) := CALL` and `\($n) CALL`;
-2. the last statement of a script body, when its action is `return CALL` with that single item;
+2. the last statement of a script body, when its action is `return CALL` with that single item (a
+   def call may be written bare, `return f(..)`, which the parser reads as a one-step path; it is
+   taken as the same call only for a frame-eligible def whose actuals cover its formals, so no
+   receiver is read from the context);
 3. either arm of an `if ... return ... else return ...` in that last statement, recursively, which
    is how a loop is written (`compile_block.cpp:153`);
 4. a block whose bindings are only `let`s (the body of a `let ... in`).
@@ -751,10 +754,12 @@ existing tests write it) therefore stays non-tail and bounded by the depth setti
 
 ### 8.4 What it costs and what it changes
 
-- **Ops.** A tail call is one op where the call was an `ApplyClosure` or `InvokeFrame`, a result
-  `StreamClear`, and the result append; the dead `StreamAppend`/`ReturnFrame` after an ended body
-  are not emitted when no other path reaches them. Net: fewer ops in a tail arm; the program
-  op-count pins that cover a recursive lambda or def change, and each change is recorded in the card.
+- **Ops.** A tail call is one op where the call was an `ApplyClosure` or `InvokeFrame` plus its
+  result `StreamClear`, and nothing is appended after it on that path. The ops after an ended path
+  (the join, the result append, `ReturnFrame`) are still emitted, because another arm may reach
+  them; when every arm ends in a tail row they are unreachable and cost one op each in the program,
+  never at run time. No existing op-count pin covers a recursive frame in tail position, so none
+  changes (the full suites were run to check).
 - **Cells.** Depth is constant; backing cells are not: each iteration mints one per local and
   nothing frees one in the call (ABI note section 8.3). A tail loop is bounded by `maxBackingCells`,
   by the call's cell ceiling and by cycles, not by depth. `maxBackingCells` is a lifetime total on a
