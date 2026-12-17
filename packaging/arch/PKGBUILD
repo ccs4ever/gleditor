@@ -13,7 +13,7 @@ url="https://github.com/ccs4ever/gleditor"
 license=('GPL-3.0-or-later')
 depends=('freetype2' 'harfbuzz' 'fribidi' 'libunibreak' 'fontconfig' 'poppler' 'file' 'libvlc' 'sdl3' 'sdl3_image' 'libglvnd'
   'openssl' 'curl' 'sqlite' 'gmime3' 'libetpan' 'lmdb' 'libtorrent-rasterbar' 'spdlog' 'zstd' 'libblake3'
-  'zeromq' 'libngtcp2' 'hicolor-icon-theme')
+  'zeromq' 'libngtcp2' 'ncurses' 'hicolor-icon-theme')
 # The Vulkan backend loads a loader at run time; the other two backends work
 # without one, so this is optional rather than a hard dependency.
 optdepends=('vulkan-icd-loader: Vulkan backend'
