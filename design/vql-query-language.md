@@ -1176,6 +1176,18 @@ is empty. Explicit `./f()` and leading-slash relative functors retain path mappi
 script's final executed statement determines its result even when that result is empty; emptiness
 never resurrects an earlier result.
 
+A lambda that compiles to a closure may apply itself by `$self`, the closure it was applied through
+(`vortex-closure-recursion.md` §0). `$self` is a value, so `$self(...)` is a call and `./$self` a
+path step. It names the innermost enclosing lambda; a formal or `let` named `self` shadows it, and
+an outer variable named `self` is not visible inside a lambda. Outside a lambda, or in a lambda the
+compiler treats as syntax (a lens bound where it is written), it refuses by name. The closure holds
+no reference to itself: the cell is supplied when the closure is applied. Recursion past the frame
+depth limit refuses as a `Depth` budget stop.
+
+```vql
+let $sum := \($n) { if $n > 0 return ($n + $self($n + -1)) else return (0) };
+```
+
 Function and lambda parameter lists support pattern destructuring, parameter defaults, and
 variadics:
 

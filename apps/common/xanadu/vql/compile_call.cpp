@@ -214,6 +214,8 @@ VQLCompiler::compileArgument(const ValueExpr &argument,
     else if (const auto found = varBindings_.find(*name);
              found != varBindings_.end() && found->second)
       held = {*found->second};
+    else
+      refuseUnboundSelf(*name);
     if (!shapeUse.consumes) refuseShapeCells(held, shapeUse.use);
     return held;
   }
@@ -299,6 +301,14 @@ std::vector<CellRef> VQLCompiler::compileClosureInvocation(
   // Snapshot both values before the callee check and before any argument
   // expression is appended to the graph. Each argument group is normalized
   // immediately after its own evaluation so later arguments cannot rebind it.
+  // A call through a name has no anchor to refuse an unbound `$self` at, so
+  // the callee is read here.
+  if (const auto *name = std::get_if<std::string>(&invocation.callee.kind))
+    refuseUnboundSelf(*name);
+  else if (const auto *path = std::get_if<std::shared_ptr<PathExpression>>(
+               &invocation.callee.kind);
+           path && *path && namesBareVariable(**path))
+    refuseUnboundSelf((*path)->anchor.name);
   const auto calleeValues    = compileArgument(invocation.callee, context);
   const CellRef calleeStream = normalizeFrameStream(calleeValues);
   const std::vector<CellRef> contextValues =
@@ -1172,6 +1182,9 @@ std::vector<CellRef> VQLCompiler::compileReusableFrameCall(
     std::vector<std::string> extraCaptureNames,
     std::vector<std::string> requiredProgramCaptureNames) {
   const auto callerCaptureCells = [this](const std::string &name) {
+    // A def has no closure of its own to name: its free `$self` is the
+    // caller's, and a caller with none has nothing to give it.
+    refuseUnboundSelf(name);
     if (const auto found = streamBindings_.find(name);
         found != streamBindings_.end())
       return found->second;
@@ -1621,6 +1634,7 @@ void VQLCompiler::compileFrameDefinition(const DefDeclaration &definition,
   const std::size_t inputParameterCount =
       groupedRest ? fixedParameterCount : definition.params.size();
   const std::size_t captureCount = captureNames.size();
+  const bool takesSelf           = frameSelfLambdas_.contains(definition.name);
   const std::size_t defaultCount =
       static_cast<std::size_t>(std::ranges::count_if(
           definition.params, [](const LambdaParam &parameter) {
@@ -1629,7 +1643,10 @@ void VQLCompiler::compileFrameDefinition(const DefDeclaration &definition,
   const auto limits             = vm_.frameLimits();
   std::size_t localCount        = 2;
   std::size_t argumentPortCount = 1;
-  if (!addFrameCount(localCount, captureCount, limits.maxLocalsPerFrame) ||
+  if (!addFrameCount(localCount, takesSelf ? 1 : 0, limits.maxLocalsPerFrame) ||
+      !addFrameCount(argumentPortCount, takesSelf ? 1 : 0,
+                     limits.maxDescriptorRecords) ||
+      !addFrameCount(localCount, captureCount, limits.maxLocalsPerFrame) ||
       !addFrameCount(localCount, definition.params.size(),
                      limits.maxLocalsPerFrame) ||
       !addFrameCount(localCount, defaultCount, limits.maxLocalsPerFrame) ||
@@ -1668,6 +1685,14 @@ void VQLCompiler::compileFrameDefinition(const DefDeclaration &definition,
       spec.locals.push_back(slot);
       spec.argumentPorts.emplace_back(slot, FramePortKind::Stream);
     }
+  }
+  // The closure's own cell: one Cell port between the captures and the
+  // formals, matching the order the closure descriptor maps them in.
+  std::optional<CellRef> selfSlot;
+  if (takesSelf) {
+    selfSlot = core_.arena().makeCell();
+    spec.locals.push_back(*selfSlot);
+    spec.argumentPorts.emplace_back(*selfSlot, FramePortKind::Cell);
   }
   for (std::size_t index = 0; index < definition.params.size(); ++index) {
     const auto &parameter = definition.params[index];
@@ -1715,6 +1740,13 @@ void VQLCompiler::compileFrameDefinition(const DefDeclaration &definition,
       varBindings_[name]    = slot;
       dynamicStreams_.insert(slot);
     }
+  }
+  // A formal or a binding of the body called self, made after this, shadows
+  // it, as the scope analysis (frame_eligibility.cpp) assumed.
+  if (selfSlot) {
+    streamBindings_["self"] = {*selfSlot};
+    varBindings_["self"]    = *selfSlot;
+    dynamicStreams_.insert(*selfSlot);
   }
   if (const auto handles = frameStaticHandles_.find(definition.name);
       handles != frameStaticHandles_.end())
@@ -2228,8 +2260,12 @@ CellRef VQLCompiler::compileClosureLambda(const PathLambda &lambda) {
       }));
   std::size_t localCount        = 2;
   std::size_t argumentPortCount = 1;
+  const std::size_t selfCount   = syntax.usesSelf ? 1 : 0;
   if (!addFrameCount(localCount, captures.size(),
                      frameLimits.maxLocalsPerFrame) ||
+      !addFrameCount(localCount, selfCount, frameLimits.maxLocalsPerFrame) ||
+      !addFrameCount(argumentPortCount, selfCount,
+                     frameLimits.maxDescriptorRecords) ||
       !addFrameCount(localCount, lambda.params.size(),
                      frameLimits.maxLocalsPerFrame) ||
       !addFrameCount(localCount, defaultCount, frameLimits.maxLocalsPerFrame) ||
@@ -2319,6 +2355,7 @@ CellRef VQLCompiler::compileClosureLambda(const PathLambda &lambda) {
     frameStaticHandles_.emplace(name, std::move(staticHandles));
   if (!frameFreeCaptureNames_.emplace(name, captures).second)
     throw std::invalid_argument("compiled VQL lambda name is already in use");
+  if (syntax.usesSelf) frameSelfLambdas_.insert(name);
   frameRequiredDefaultCaptureBindings_.emplace(name, requiredDefaults);
   frameConditionalRequiredDefaultCaptureBindings_.emplace(name,
                                                           conditionalDefaults);
@@ -2358,6 +2395,10 @@ CellRef VQLCompiler::compileClosureLambda(const PathLambda &lambda) {
     frameInputs.push_back(
         {.source = zigzag::vortex::ClosureInputSource::Capture,
          .index  = index});
+  // The frame's ports run context, captures, self, formals, in this order.
+  if (syntax.usesSelf)
+    frameInputs.push_back(
+        {.source = zigzag::vortex::ClosureInputSource::Self, .index = 0});
   std::size_t defaultIndex = 0;
   for (std::size_t index = 0; index < lambda.params.size(); ++index) {
     const bool variadic = hasVariadic && index + 1 == lambda.params.size();

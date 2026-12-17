@@ -128,7 +128,31 @@ Filled in as the cards land; every row names a test that exists in the tree. Fil
 `tests/xuzz/closure_recursion_baseline_test.cpp` (REC0), `tests/xuzz/closure_self_test.cpp` (REC1 and
 REC2, `zigzag::vortex`), `tests/xuzz/vql_closure_self_test.cpp` (REC3).
 
-(rows are added with their cards)
+| T    | test (suite.name)                                                                                                                                                            |
+| ---- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| T1   | `VqlClosureSelfTest.ASelfLambdaTakesSeveralFormalsAndIsPassedAndReturned`                                                                                                    |
+| T2   | `VqlClosureSelfTest.ASelfLambdaAlsoCapturesWhatItsScopeBinds`                                                                                                                |
+| T3   | `ClosureSelfLifecycleTest.ACollectionMovesASelfClosureAndSelfFollows`, `ACopiedOutSelfClosureIsItsOwnSelf`, `VqlClosureSelfTest.ASelfLambdaSurvivesCollectionsWithTheSameCycles` |
+| T4   | `ClosureSelfTest.ARecursiveClosureAppliesItselfThroughItsSelfPort`, `ASelfTailCallStaysFlatWhereTheNormalCallStopsAtTheLimit`, `VqlClosureSelfTest.ALambdaAppliesItselfBy$self` |
+| T5   | `VqlClosureSelfTest.AMakerReturnsARecursiveClosureThatEscapes`, `ClosureSelfLifecycleTest.APromotedSelfClosureRunsAsTheLiveOneDoes`, `AnExportedSelfClosureRunsAsTheLiveOneDoes` |
+| T6   | `ClosureSelfTest.TheSelfPortAndTheCalleeAreTheSameCell`, `VqlClosureSelfTest.SelfIsTheCalleeBeforeAndAfterACollection`, `ClosureSelfLifecycleTest.AProjectedCopyIsItsOwnSelf` |
+| T7   | `ClosureSelfLifecycleTest.ASelfClosureMintsOneRecordMoreAndHoldsNoCycle`                                                                                                     |
+| T8   | `ClosureSelfLifecycleTest.AStaleSelfClosureRefusesByNameWhereItIsUsed`, `AnArenaAssignedOverRefusesTheSelfClosureItHeld`, `ExportRefusesAStaleSelfClosureByName`             |
+| T9   | `ClosureSelfLifecycleTest.PastTheFrameLimitIsADepthStopOnASmallHostStack`                                                                                                    |
+| T10  | `ClosureSelfLifecycleTest.ACollectionReturnsEveryCellOfADroppedClosure`, `VqlClosureSelfTest.DroppingTheLastReferenceReturnsTheCells`                                         |
+| T11  | not built (mutual recursion not required)                                                                                                                                    |
+| T12  | `ClosureSelfLifecycleTest.NoOpcodeWasAddedForSelf`                                                                                                                           |
+| T13  | `ClosureSelfLifecycleTest.SealingAProgramThatAppliesASelfClosureRefuses`                                                                                                     |
+
+REC3 surface, in `vql_closure_self_test.cpp`: `$self` outside a lambda refuses by name
+(`SelfOutsideALambdaIsRefusedByName`); a formal or `let` named `self` shadows it
+(`AFormalOrALetNamedSelfShadowsIt`); in nested lambdas it names the innermost
+(`InANestedLambdaSelfNamesTheInnermost`); an outer variable called `self` is not captured
+(`AnOuterVariableCalledSelfIsNotCapturedByALambda`); a `def` that makes a lens recurses through its
+get closure (`ALensGetMayRecurseThroughSelf`), while a lens bound where it is written is syntax,
+not a closure, and refuses `$self` by name (`AStaticLensGetHasNoClosureForSelfToName`). VQL has no
+`*`, so sum and Fibonacci stand in for factorial. Measured at n=20: `$self` 1715 cycles, self-passing
+1897, Z fixpoint more than twice that.
 
 ### 0.5 REC0 results (measured, `closure_recursion_baseline_test.cpp`)
 
