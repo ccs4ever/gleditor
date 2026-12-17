@@ -29,7 +29,6 @@
 #include "common/xanadu/ops.hpp"
 #include "common/xanadu/store.hpp"
 #include "common/xanadu/user_permascroll.hpp"
-#include "common/xanadu/vortex/held_closure.hpp"
 #include "common/xanadu/vortex/opcode_table.hpp"
 #include "common/xanadu/vortex/path_cells.hpp"
 #include "common/xanadu/vortex/program_export.hpp"
@@ -39,6 +38,7 @@
 #include "common/xanadu/vql/execution.hpp"
 #include "common/xanadu/vql/parser.hpp"
 #include "common/xanadu/vql/vql_engine.hpp"
+#include "common/xanadu/zigzag/arena_copy_out.hpp"
 #include "common/xanadu/zigzag/arena_manifold.hpp"
 
 namespace {
@@ -202,10 +202,10 @@ std::vector<std::string> held(const Case &c) {
     return {"no closure: " + (made ? std::to_string(made->size()) + " results"
                                    : made.error().message)};
   EXPECT_FALSE(s.retained) << c.name << ": " << s.retained.value_or("");
-  const auto dimension = heldClosureDimension(s.core);
-  EXPECT_TRUE(dimension &&
-              heldClosureIsCurrent(s.arena, *dimension, made->front()))
-      << c.name << ": settle did not hold the closure";
+  const auto object = zigzag::runtimeObjectOf(s.arena, made->front(),
+                                              s.core.dims().runtimeObjectClaim);
+  EXPECT_TRUE(object && *object == made->front())
+      << c.name << ": settle did not carry the closure";
   s.engine.setVariable("g", made->front());
   return s.texts("let $r := $g($one, \"after\"); return " + c.observe);
 }
@@ -496,10 +496,6 @@ TEST(VqlLambdaWeaveTest, ALambdaMadeLaterNamesTheLensAnEarlierQueryHeld) {
       s.run(R"(let $a := \($x, $v) { weave $x/$l%$v }; return $a)");
   ASSERT_TRUE(made) << made.error().message;
   EXPECT_FALSE(s.retained) << s.retained.value_or("");
-  const auto uses = s.core.findDimension(heldClosureUsesDimensionName);
-  ASSERT_TRUE(uses);
-  EXPECT_TRUE(s.arena.linked(made->front(), *uses, DimVector::POS))
-      << "the lambda names the held lens (N3) and does not copy it";
   s.engine.setVariable("a", made->front());
   EXPECT_EQ(s.texts(R"(let $r := $a($one, "z"); return $one/$l)"),
             std::vector<std::string>{"k:z"});
@@ -518,28 +514,6 @@ TEST(VqlLambdaWeaveTest, AWeaveThroughALensWithNoPutIsRefusedByName) {
       R"(let $k := "k"; let $l := lens(get: \(.) $k); let $w := \($x, $v) { weave $x/$l%$v }; let $r := $w($one, "a"); return 1)");
   ASSERT_EQ(runtime.size(), 1U);
   EXPECT_THAT(runtime.front(), HasSubstr("has no put: callback"));
-}
-
-TEST(VqlLambdaWeaveTest,
-     AStaleHeldLensIsRefusedByNameWhereTheLambdaWritesThroughIt) {
-  Session s;
-  s.settleTheLensDimension();
-  const auto lens = s.run(
-      R"(let $k := "k:"; let $l := lens(get: \(.) ./value(), put: \(c, v) $c/value($k + $v)); return $l)");
-  ASSERT_TRUE(lens) << lens.error().message;
-  const auto dimension = heldClosureDimension(s.core);
-  ASSERT_TRUE(dimension);
-  const auto witness =
-      s.arena.linked(lens->front(), *dimension, DimVector::POS);
-  ASSERT_TRUE(witness);
-  ASSERT_TRUE(s.arena.setValueBits(*witness, xanadu::ValueKind::Int64, 12345));
-  s.engine.setVariable("l", lens->front());
-  const auto texts = s.texts(
-      R"(let $w := \($x, $v) { weave $x/$l%$v }; let $r := $w($one, "a"); return $one/value())");
-  ASSERT_EQ(texts.size(), 1U);
-  EXPECT_THAT(texts.front(), HasSubstr("refused"));
-  EXPECT_THAT(texts.front(), HasSubstr("stale"));
-  EXPECT_EQ(s.arena.textOf(s.subject), "subject");
 }
 
 } // namespace

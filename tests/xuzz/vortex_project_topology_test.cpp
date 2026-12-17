@@ -190,16 +190,77 @@ TEST(ProjectTopologyTest, AnUnknownSubjectIsRefusedByNameAndMintsNothing) {
   EXPECT_EQ(f.arena.cellCount(), before);
 }
 
-TEST(ProjectTopologyTest, AHandleValueIsRefusedByName) {
+TEST(ProjectTopologyTest, AHandleThatNamesNothingIsRefusedByName) {
   Fixture f;
   const auto cell = f.arena.makeCell();
-  expectWritten(f.arena.setValueBits(cell, xanadu::ValueKind::OpHandle, 7));
+  expectWritten(f.arena.setValueBits(
+      cell, xanadu::ValueKind::OpHandle,
+      static_cast<std::uint64_t>(xanadu::ValueKind::OpHandle) << 32));
   const auto before = f.arena.cellCount();
   const std::array subjects{cell};
   const auto copied = copyTopology(f.arena, subjects, EdgeSelection{}, f.clone);
   ASSERT_FALSE(copied);
   EXPECT_EQ(copied.error().reason, TopologyCopyRefusal::HandleValue);
   EXPECT_EQ(f.arena.cellCount(), before);
+}
+
+TEST(ProjectTopologyTest, AReferenceNamesWhatItNamedOrTheCopyOfIt) {
+  Fixture f;
+  const auto outside = f.arena.makeCell("outside");
+  const auto inside  = f.arena.makeCell("inside");
+  const auto toOut   = f.arena.makeReference(outside);
+  const auto toIn    = f.arena.makeReference(inside);
+  ASSERT_TRUE(toOut && toIn);
+  expectWritten(f.arena.link(*toOut, f.x, DimVector::POS, inside));
+  expectWritten(f.arena.link(*toIn, f.x, DimVector::NEG, *toOut));
+  EdgeSelection selection;
+  selection.add.push_back(DirectedDim{f.x, DimVector::POS});
+  selection.add.push_back(DirectedDim{f.x, DimVector::NEG});
+  const std::array subjects{*toOut};
+  const auto copied =
+      copyTopology(f.arena, subjects, selection, f.clone, std::nullopt);
+  ASSERT_TRUE(copied);
+  const auto copyOut = copied->front();
+  ASSERT_NE(copyOut, *toOut);
+  EXPECT_EQ(f.arena.handleTarget(copyOut), std::optional<CellRef>{outside})
+      << "a reference to a cell that is not copied names that cell";
+  const auto copyIn = f.arena.linked(copyOut, f.x, DimVector::POS);
+  ASSERT_TRUE(copyIn);
+  EXPECT_NE(*copyIn, inside);
+  // The copied reference to the copied cell: the copy of the cell it named.
+  const auto copyHolder = f.arena.linked(*copyIn, f.x, DimVector::NEG);
+  ASSERT_TRUE(copyHolder);
+  EXPECT_EQ(*copyHolder, copyOut);
+}
+
+TEST(ProjectTopologyTest, AReferenceToACopiedCellIsRepointedAtTheCopy) {
+  Fixture f;
+  const auto target = f.arena.makeCell("target");
+  const auto ref    = f.arena.makeReference(target);
+  ASSERT_TRUE(ref);
+  expectWritten(f.arena.link(*ref, f.x, DimVector::POS, target));
+  EdgeSelection selection;
+  selection.add.push_back(DirectedDim{f.x, DimVector::POS});
+  const std::array subjects{*ref};
+  const auto copied = copyTopology(f.arena, subjects, selection, f.clone);
+  ASSERT_TRUE(copied);
+  const auto copyTarget = f.arena.linked(copied->front(), f.x, DimVector::POS);
+  ASSERT_TRUE(copyTarget);
+  EXPECT_NE(*copyTarget, target);
+  EXPECT_EQ(f.arena.handleTarget(copied->front()),
+            std::optional<CellRef>{*copyTarget});
+  EXPECT_EQ(f.arena.handleTarget(*ref), std::optional<CellRef>{target})
+      << "the source is untouched";
+}
+
+TEST(ProjectTopologyTest, AnExternalHandleIsRefusedByName) {
+  Fixture f;
+  const auto cell = f.arena.makeCell();
+  expectWritten(f.arena.setValueBits(cell, xanadu::ValueKind::ExternRef, 7));
+  const std::array subjects{cell};
+  const auto copied = copyTopology(f.arena, subjects, EdgeSelection{}, f.clone);
+  ASSERT_FALSE(copied);
+  EXPECT_EQ(copied.error().reason, TopologyCopyRefusal::HandleValue);
 }
 
 TEST(ProjectTopologyTest, ABudgetRefusalLeavesTheSourceUntouched) {

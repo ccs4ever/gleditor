@@ -1106,12 +1106,11 @@ struct Context::Impl : std::enable_shared_from_this<Context::Impl> {
     const auto noNames = [](CellRef,
                             gleditor::cpp26::function_ref<void(CellRef)>) {};
     try {
-      auto done = reclaimRoots(vm(), &vm(),
-                               {.pinned           = pinned(),
-                                .roots            = roots,
-                                .namedBy          = noNames,
-                                .heldClosureNodes = defaultHeldClosureNodes,
-                                .options          = {.olderLinksOwned = true}});
+      auto done = reclaimRoots(vm().core(), &vm(),
+                               {.pinned  = pinned(),
+                                .roots   = roots,
+                                .namedBy = noNames,
+                                .options = {.olderLinksOwned = true}});
       if (!done) {
         if (done.error().reason == ReclaimRefusal::MarksOutstanding)
           return false;

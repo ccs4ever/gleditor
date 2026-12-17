@@ -136,8 +136,6 @@ VortexHostConfig VortexHostConfig::fromStore(const xanadu::Store &store) {
   positive(xanadu::settings::kVqlPathMaxSteps, cfg.shapeLimits.maxPathSteps);
   positive(xanadu::settings::kVqlReclaimTriggerCells,
            cfg.shapeLimits.reclaimTriggerCells);
-  positive(xanadu::settings::kVqlHeldClosureMaxNodes,
-           cfg.shapeLimits.heldClosureNodes);
 
   // The same rule for the module ABI limits: a ceiling of zero would refuse
   // every call, so only a positive setting replaces the default.

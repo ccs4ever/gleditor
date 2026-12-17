@@ -26,8 +26,9 @@ enum class CopyOutRefusal : std::uint8_t {
   DimensionCell, ///< is an arena dimension, which release() un-names
   HandleValue,   ///< its value is a handle that names no cell, or a kind of
                  ///< handle (extern or foreign) a copy cannot restate
-  RuntimeObject, ///< claims to be a runtime object (a closure or bindings
-                 ///< record), which names cells by integer reference
+  RuntimeObject, ///< an integer that names a runtime object (a closure or
+                 ///< bindings record) the program minted, which a copy cannot
+                 ///< re-point
 };
 
 [[nodiscard]] constexpr const char *toString(CopyOutRefusal why) noexcept {
@@ -43,7 +44,7 @@ enum class CopyOutRefusal : std::uint8_t {
   case CopyOutRefusal::HandleValue:
     return "handle-valued cell that names no cell";
   case CopyOutRefusal::RuntimeObject:
-    return "runtime object, which names program cells by reference";
+    return "integer naming a runtime object the program minted";
   }
   return "unknown";
 }
@@ -55,20 +56,11 @@ struct CopyOutRefused {
 
 [[nodiscard]] std::string toString(const CopyOutRefused &refused);
 
-/**
- * @brief Whether @p cell is, or is an integer naming, a runtime object: the
- *        `<runtime-object>` root of a closure or bindings record, or a cell
- *        with a link on the runtime-object claim dimension.
- *
- * Such an object holds cell references as integers, so copying its cells
- * (even exactly) leaves those integers pointing at cells that are gone or
- * different. A plain integer that happens to name one is refused too.
- */
-[[nodiscard]] bool
-carriesRuntimeObjectClaim(const ArenaManifold &arena, CellRef cell,
-                          std::optional<DimRef> claimDimension);
-
-/// The runtime object @p cell is or names (an integer naming one), if any.
+/// The runtime object @p cell is or names (an integer naming one), if any: the
+/// cell itself when it is the object, another cell when it is an integer. An
+/// object's records are reference cells, which a copy re-points and a
+/// collection renumbers, so the object moves; an integer naming one is a number
+/// and does not, which is the case callers refuse.
 [[nodiscard]] std::optional<CellRef>
 runtimeObjectOf(const ArenaManifold &arena, CellRef cell,
                 std::optional<DimRef> claimDimension);
@@ -92,9 +84,11 @@ public:
   /// taken. One description per distinct cell, so a cell appearing twice
   /// stays one cell.
   ///
-  /// A cell that merely names an older runtime object (an integer holding its
-  /// ref) is copied as it is when @p mayShareRuntimeObject agrees that nothing
-  /// the object names is the program's; every other runtime object is refused.
+  /// A runtime object the program minted is carried like any cell: its records
+  /// are references, re-pointed at the copy. An integer that names one is a
+  /// number a copy cannot re-point: it is copied as it is when it names an
+  /// older object and @p mayShareRuntimeObject agrees that nothing the object
+  /// names is the program's, and refused otherwise.
   [[nodiscard]] static std::expected<CopyOut, CopyOutRefused>
   capture(const ArenaManifold &arena, const Mark &floor,
           std::span<const CellRef> cells,
@@ -107,6 +101,11 @@ public:
   materialize(ArenaManifold &arena) const;
 
   [[nodiscard]] std::size_t size() const noexcept { return cells_.size(); }
+
+  /// The cells described, in the order they were found: what a caller that
+  /// keeps state by cell number reads before the release, to carry it to the
+  /// copies materialize() answers with.
+  [[nodiscard]] std::vector<CellRef> sources() const;
 
 private:
   /// One run piece: a span that outlives the release, or scratch text to be

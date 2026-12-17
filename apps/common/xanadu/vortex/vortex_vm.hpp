@@ -644,6 +644,26 @@ public:
   /// vector, an iterator) is rewritten once and stays shared. Throws, changing
   /// nothing, unless isQuiescent().
   VortexVM *rekeyAfterReclaim(const Reclaimed &reclaimed);
+  /// What the VM's persistent tables say about one cell the program minted: its
+  /// instruction kind and its memo key. A release re-mints a cell the program's
+  /// result keeps, so a table keyed by the old number would name nothing.
+  struct CellRegistration {
+    CellRef cell{};
+    OpcodeKind kind{};
+    std::optional<std::string> memoKey;
+  };
+  /// The registrations of @p cells that have one, read before the release that
+  /// re-mints them (a cell with no instruction kind has none).
+  [[nodiscard]] std::vector<CellRegistration>
+  registrationsOf(std::span<const CellRef> cells) const;
+  /// After a release and the re-mint that followed: registers each of
+  /// @p registrations at the cell @p replacements gives its cell. The copy-out
+  /// counterpart of rekeyAfterReclaim, over the two persistent tables a body
+  /// is made of (opcodeMap_, memoizedOps_); a registration whose cell was not
+  /// replaced (it kept its number) is left as it is.
+  VortexVM *
+  adoptRegistrations(std::span<const CellRegistration> registrations,
+                     const std::unordered_map<CellRef, CellRef> &replacements);
   /// No choice point, active frame, guard, pending guard check or resume state,
   /// and no non-empty guard-scope or mutation-group stack: the control-state
   /// test the three binding sites share.
@@ -843,8 +863,8 @@ public:
   /// maxEnvironmentCellsCreated). The caps bound one program, not a VM:
   /// beginProgram() starts a program's count at nothing, so a host that keeps
   /// one VM across programs never accumulates, and the engine's own bookkeeping
-  /// after a program (assembleClosure with WorkCharge::Uncharged: settle and
-  /// reclaim) spends no program's budget.
+  /// after a program (settle and reclaim move closures without running them)
+  /// spends no program's budget.
   struct ClosureSpend {
     std::size_t values{};
     std::size_t environmentCells{};

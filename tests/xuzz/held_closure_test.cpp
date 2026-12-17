@@ -1,10 +1,11 @@
 /**
  * @file held_closure_test.cpp
- * @brief V6 item 1: a closure assembled as session-owned cells outlives its
- * program, is called by the ordinary ApplyClosure, captures by value, and is
- * refused by name where it cannot yet be carried (export, seal, a reachable
- * reclaim).
+ * @brief V6 item 1: a closure the arena moves outlives its program, is
+ * called by the ordinary ApplyClosure, shares what it captures by reference,
+ * and survives a collection (design/projects/vortex-arena-moves-closures.md);
+ * the mesh refuses by name the opcodes that apply one.
  */
+#include <gmock/gmock.h>
 #include <gtest/gtest.h>
 
 #include <cstdint>
@@ -17,13 +18,15 @@
 #include "common/xanadu/multi_store.hpp"
 #include "common/xanadu/store.hpp"
 #include "common/xanadu/user_permascroll.hpp"
-#include "common/xanadu/vortex/held_closure.hpp"
+#include "common/xanadu/vortex/closure_witness.hpp"
 #include "common/xanadu/vortex/mesh_evaluator.hpp"
 #include "common/xanadu/vortex/opcode_table.hpp"
 #include "common/xanadu/vortex/program_export.hpp"
+#include "common/xanadu/vortex/view_cells.hpp"
 #include "common/xanadu/vortex/vortex_vm.hpp"
 #include "common/xanadu/vql/execution.hpp"
 #include "common/xanadu/vql/vql_engine.hpp"
+#include "common/xanadu/zigzag/arena_copy_out.hpp"
 #include "common/xanadu/zigzag/arena_manifold.hpp"
 #include "vortex_frame_test_access.hpp"
 
@@ -129,240 +132,6 @@ struct Harness {
   }
 };
 
-TEST(HeldClosureTest, SurvivesItsProgramsReleaseAndGivesTheSameResults) {
-  Harness h;
-  const auto live = h.closureOver(h.arena.makeCell("seven"));
-  const auto want = h.call(live, "nine");
-  ASSERT_TRUE(want);
-
-  const auto cellsBefore = h.arena.cellCount();
-  auto program           = h.arena.mark();
-  const auto source      = h.closureOver(h.arena.makeCell("seven"));
-  const auto image       = captureClosure(h.vm, source);
-  ASSERT_TRUE(image) << image.error().message;
-  ASSERT_TRUE(h.arena.release(program));
-  EXPECT_EQ(h.arena.cellCount(), cellsBefore);
-  EXPECT_FALSE(h.arena.contains(source));
-
-  const auto held = assembleClosure(h.vm, *image);
-  ASSERT_TRUE(held) << held.error().message;
-  // A later program area comes and goes; the held closure is below its mark.
-  auto later = h.arena.mark();
-  (void)h.arena.makeCell("scratch of a later program");
-  ASSERT_TRUE(h.arena.release(later));
-  const auto got = h.call(*held, "nine");
-  ASSERT_TRUE(got);
-  EXPECT_EQ(*got, *want);
-  EXPECT_EQ(got->first, "seven");
-  EXPECT_EQ(got->second, "nine");
-}
-
-TEST(HeldClosureTest, CapturesByValueSoChangingTheSourceDoesNotReachIt) {
-  Harness h;
-  const auto source = h.arena.makeCell("before");
-  const auto live   = h.closureOver(source);
-  const auto held   = holdClosure(h.vm, live);
-  ASSERT_TRUE(held) << held.error().message;
-  const auto span = h.arena.intern("after");
-  ASSERT_TRUE(h.arena.setContent(source, std::vector{span}));
-  // The live closure captures the cell itself and sees the change; the held
-  // one captured its content.
-  EXPECT_EQ(h.call(live, "x")->first, "after");
-  EXPECT_EQ(h.call(*held, "x")->first, "before");
-  const auto captured = h.vm.closureValue(*held);
-  ASSERT_TRUE(captured);
-  EXPECT_NE(captured->captures.at(0).at(0), source);
-}
-
-TEST(HeldClosureTest, EachRefusedCaptureRefusesByName) {
-  Harness h;
-  const auto refusal = [&](const CellRef captured) {
-    const auto held = holdClosure(h.vm, h.closureOver(captured));
-    return held ? std::string{} : held.error().message;
-  };
-  const auto linked = h.arena.makeCell("linked");
-  ASSERT_TRUE(h.arena.link(linked, h.core.dims().name, DimVector::POS,
-                           h.arena.makeCell("neighbour")));
-  EXPECT_NE(refusal(linked).find("captured cell " + std::to_string(linked) +
-                                 " is linked on dimension"),
-            std::string::npos);
-
-  // N1: a closure value is no longer refused, it is copied as a node; the
-  // other runtime object, a bindings record, still is.
-  const auto inner = h.closureOver(h.arena.makeCell("inner"));
-  EXPECT_EQ(refusal(inner), "") << "a captured closure is held, as a node";
-  RuntimeBindingSnapshot snapshot;
-  snapshot.cellReferences.emplace(h.arena.makeCell("slot"),
-                                  h.arena.makeCell("target"));
-  const auto record = h.vm.makeBindingsDescriptor(snapshot);
-  ASSERT_TRUE(record);
-  EXPECT_NE(refusal(record.value()).find("is a bindings record"),
-            std::string::npos);
-
-  const auto handle = h.arena.makeCell("handle");
-  ASSERT_TRUE(h.arena.setValueBits(handle, xanadu::ValueKind::ExternRef, 3));
-  const auto handled = refusal(handle);
-  EXPECT_NE(handled.find("holds a handle value"), std::string::npos) << handled;
-  EXPECT_EQ(refusal(h.arena.makeCell("x")), "")
-      << "control: a plain cell holds";
-}
-
-TEST(HeldClosureTest, AHandleOperandThatIsLinkedButNoHandleRefusesByName) {
-  // The four shape and path rows are captured with the handle their operand
-  // is (section 24). An operand that carries a link but is neither a shape nor
-  // a path is a position in a slice, and refuses as any linked operand does.
-  for (const auto kind : {OpcodeKind::ApplyPath, OpcodeKind::ShapeHolds,
-                          OpcodeKind::ApplyShape, OpcodeKind::ShapeProject}) {
-    Harness h;
-    const auto name = std::string{opcodeInfo(kind).identifier};
-    SCOPED_TRACE(name);
-    EXPECT_FALSE(opcodeInfo(kind).captureRefusal);
-    const auto handleOp = h.op(kind);
-    const auto subject  = h.arena.makeCell("subject");
-    const auto notShape = h.arena.makeCell("not a shape");
-    ASSERT_TRUE(h.arena.link(notShape, h.core.dims().name, DimVector::POS,
-                             h.arena.makeCell("neighbour")));
-    h.core.bindInput(handleOp, subject);
-    h.core.bindInput(handleOp, notShape);
-    const auto frame =
-        h.vm.makeFrameDescriptor(FrameDescriptorSpec{.entry = handleOp});
-    ASSERT_TRUE(frame);
-    const auto descriptor = h.vm.makeClosureDescriptor(
-        ClosureDescriptorSpec{.frameDescriptor = *frame});
-    ASSERT_TRUE(descriptor);
-    const auto value = h.vm.makeClosureValue(*descriptor, {});
-    ASSERT_TRUE(value);
-    const auto held = holdClosure(h.vm, *value);
-    ASSERT_FALSE(held);
-    EXPECT_NE(held.error().message.find("operand cell " +
-                                        std::to_string(notShape) +
-                                        " is linked on dimension"),
-              std::string::npos)
-        << held.error().message;
-  }
-}
-
-TEST(HeldClosureTest, ControlFlowIsCapturedWithItsTargetRelocated) {
-  Harness h;
-  const auto live = h.closureOver(h.arena.makeCell("seven"), true);
-  const auto want = h.call(live, "nine");
-  ASSERT_TRUE(want);
-
-  auto program      = h.arena.mark();
-  const auto source = h.closureOver(h.arena.makeCell("seven"), true);
-  const auto image  = captureClosure(h.vm, source);
-  ASSERT_TRUE(image) << image.error().message;
-  // The source program goes away before assembly; a copy whose Jump still
-  // named the source's return would name a released cell.
-  ASSERT_TRUE(h.arena.release(program));
-  // As every caller that releases a program area does: the released ops'
-  // registrations would otherwise name whatever cell reuses their number.
-  h.vm.pruneAssemblyState();
-  const auto held = assembleClosure(h.vm, *image);
-  ASSERT_TRUE(held) << held.error().message;
-  const auto got = h.call(*held, "nine");
-  ASSERT_TRUE(got);
-  EXPECT_EQ(*got, *want);
-}
-
-TEST(HeldClosureTest, AComputedControlTargetRefusesByName) {
-  Harness h;
-  const auto jump = h.op(OpcodeKind::Jump);
-  // A cell number written as data, as a generator's continuation operand is.
-  h.core.bindInput(jump, h.arena.makeScalarCell(
-                             static_cast<std::int64_t>(h.op(OpcodeKind::Nop))));
-  const auto frame =
-      h.vm.makeFrameDescriptor(FrameDescriptorSpec{.entry = jump});
-  ASSERT_TRUE(frame);
-  const auto descriptor = h.vm.makeClosureDescriptor(
-      ClosureDescriptorSpec{.frameDescriptor = *frame});
-  ASSERT_TRUE(descriptor);
-  const auto value = h.vm.makeClosureValue(*descriptor, {});
-  ASSERT_TRUE(value);
-  const auto held = holdClosure(h.vm, *value);
-  ASSERT_FALSE(held);
-  EXPECT_NE(held.error().message.find("computed control target"),
-            std::string::npos)
-      << held.error().message;
-}
-
-TEST(HeldClosureTest, AssemblyRefusesInsideAProgramArea) {
-  Harness h;
-  const auto live  = h.closureOver(h.arena.makeCell("v"));
-  const auto image = captureClosure(h.vm, live);
-  ASSERT_TRUE(image);
-  auto program    = h.arena.mark();
-  const auto held = assembleClosure(h.vm, *image);
-  ASSERT_FALSE(held);
-  EXPECT_NE(held.error().message.find("a mark is outstanding"),
-            std::string::npos);
-  ASSERT_TRUE(h.arena.release(program));
-  EXPECT_TRUE(assembleClosure(h.vm, *image));
-}
-
-TEST(HeldClosureTest, ALargeImageRefusesAtItsLimit) {
-  Harness h;
-  const auto live = h.closureOver(h.arena.makeCell("v"));
-  const auto held = holdClosure(h.vm, live, 3);
-  ASSERT_FALSE(held);
-  EXPECT_NE(held.error().message.find("exceeds its limit"), std::string::npos);
-}
-
-TEST(HeldClosureTest, TheRootCarriesItsEpochWitness) {
-  Harness h;
-  const auto held = holdClosure(h.vm, h.closureOver(h.arena.makeCell("v")));
-  ASSERT_TRUE(held);
-  const auto dimension = heldClosureDimension(h.core);
-  ASSERT_TRUE(dimension);
-  EXPECT_EQ(heldClosureEpoch(h.arena, *dimension, *held),
-            h.arena.epochOfCell(*held));
-  EXPECT_TRUE(heldClosureIsCurrent(h.arena, *dimension, *held));
-  const auto plain = h.closureOver(h.arena.makeCell("v"));
-  EXPECT_FALSE(heldClosureEpoch(h.arena, *dimension, plain));
-}
-
-TEST(HeldClosureTest, CallingItCostsTheCyclesCallingTheSourceDoes) {
-  Harness h;
-  const auto live = h.closureOver(h.arena.makeCell("c"));
-  const auto held = holdClosure(h.vm, live);
-  ASSERT_TRUE(held);
-  std::size_t liveCycles = 0, heldCycles = 0;
-  ASSERT_TRUE(h.call(live, "a", &liveCycles));
-  ASSERT_TRUE(h.call(*held, "a", &heldCycles));
-  EXPECT_EQ(liveCycles, heldCycles);
-}
-
-TEST(HeldClosureTest, ExportWritesASessionThatHoldsOneAndRefusesAStaleOne) {
-  Harness h;
-  const auto held = holdClosure(h.vm, h.closureOver(h.arena.makeCell("v")));
-  ASSERT_TRUE(held);
-  const auto halt = h.op(OpcodeKind::Halt);
-  const std::vector<CellRef> program{halt};
-  {
-    auto scroll = std::make_shared<xanadu::UserPermascroll>();
-    xanadu::Store store(scroll);
-    EXPECT_NO_THROW((void)exportProgram(h.core, h.vm, program, store));
-  }
-  // The same number after its witness no longer holds: the cell it names is
-  // not the one that was held, so export refuses it by name and writes nothing.
-  const auto dimension = heldClosureDimension(h.core);
-  ASSERT_TRUE(dimension);
-  const auto box = h.arena.linked(*held, *dimension, DimVector::POS);
-  ASSERT_TRUE(box);
-  ASSERT_TRUE(h.arena.setValueBits(*box, xanadu::ValueKind::Int64, 999));
-  auto scroll = std::make_shared<xanadu::UserPermascroll>();
-  xanadu::Store store(scroll);
-  const auto before = store.latest();
-  try {
-    (void)exportProgram(h.core, h.vm, program, store);
-    FAIL() << "export accepted a stale held closure";
-  } catch (const std::runtime_error &error) {
-    EXPECT_NE(std::string{error.what()}.find("stale held closure"),
-              std::string::npos);
-  }
-  EXPECT_EQ(store.latest(), before);
-}
-
 TEST(HeldClosureTest, SealRefusesTheOpcodesThatApplyOne) {
   for (const auto kind :
        {OpcodeKind::ApplyClosure, OpcodeKind::CheckClosureCall}) {
@@ -415,13 +184,6 @@ struct Session {
   }
 };
 
-CellRef heldFrom(Session &s, const CellRef closure) {
-  zigzag::vortex::VortexVM vm{s.core};
-  const auto held = zigzag::vortex::holdClosure(vm, closure);
-  EXPECT_TRUE(held) << (held ? "" : held.error().message);
-  return held ? *held : closure;
-}
-
 /// Runs @p query with a VM of the test's own so the cycles it ran can be read.
 struct Timed {
   std::expected<std::vector<CellRef>, QueryExecutionError> result;
@@ -443,11 +205,11 @@ std::int64_t intAt(const Session &s, const CellRef cell) {
   return value.value_or(-1);
 }
 
-/// A closure root is held when it carries the d.vortex.held witness.
+/// A closure root is a runtime object: the claim link marks it.
 bool isHeld(const Session &s, const CellRef cell) {
-  const auto dimension = zigzag::vortex::heldClosureDimension(s.core);
-  return dimension &&
-         zigzag::vortex::heldClosureIsCurrent(s.arena, *dimension, cell);
+  const auto object =
+      zigzag::runtimeObjectOf(s.arena, cell, s.core.dims().runtimeObjectClaim);
+  return object && *object == cell;
 }
 
 /// Cells the query's results leave unrooted: garbage a collection takes.
@@ -493,8 +255,8 @@ TEST(HeldClosureVqlTest, AQueryResultThatIsAClosureIsHeldNotRetained) {
       s.run(R"(let $k := 10; let $f := \($x) $x + $k; return $f)");
   ASSERT_TRUE(again);
   EXPECT_FALSE(s.retained);
-  EXPECT_EQ(s.arena.cellCount() - second, added - 2U)
-      << "the dimensions d.vortex.held and d.vortex.uses are named once";
+  EXPECT_EQ(s.arena.cellCount() - second, added)
+      << "no dimension is named per closure: the same query adds the same";
 }
 
 TEST(HeldClosureVqlTest, NoCellOfTheProgramIsLeftBehindByTheClosureResult) {
@@ -511,7 +273,12 @@ TEST(HeldClosureVqlTest, NoCellOfTheProgramIsLeftBehindByTheClosureResult) {
   std::vector<CellRef> results;
   const auto done = s.engine.reclaim(results);
   ASSERT_TRUE(done) << VQLEngine::toString(done.error().reason);
-  EXPECT_EQ(done->cellsAfter - before, added)
+  EXPECT_LT(done->cellsAfter - before, added)
+      << "the program's cells go and the closure's stay";
+  // A second collection finds nothing more: what is left is the closure's.
+  const auto again = s.engine.reclaim(results);
+  ASSERT_TRUE(again) << VQLEngine::toString(again.error().reason);
+  EXPECT_EQ(again->cellsAfter, done->cellsAfter)
       << "every cell the query left is the closure's";
 }
 
@@ -541,7 +308,7 @@ TEST(HeldClosureVqlTest, SettleSharesAHeldClosureByNumber) {
   Session s;
   const auto made = s.run(R"(let $f := \($x) $x; return $f)");
   ASSERT_TRUE(made);
-  const auto held = heldFrom(s, made->front());
+  const auto held = made->front();
   s.engine.setVariable("g", held);
   const auto again = s.run("return $g");
   ASSERT_TRUE(again) << again.error().message;
@@ -614,8 +381,7 @@ TEST(HeldClosureVqlTest, ABoundClosureSurvivesReclaimRenumberedAndRewritten) {
   const auto &bound = s.engine.variables().at("g");
   ASSERT_EQ(bound.size(), 1U);
   EXPECT_NE(bound.front(), root) << "the closure moved down past the garbage";
-  EXPECT_TRUE(isHeld(s, bound.front()))
-      << "its witness names the epoch it was assembled again in";
+  EXPECT_TRUE(isHeld(s, bound.front())) << "the moved root is still claimed";
   const auto afterRun = runTimed(s, "return $g(5)");
   ASSERT_TRUE(afterRun.result) << afterRun.result.error().message;
   EXPECT_EQ(intAt(s, afterRun.result->front()), 15);
@@ -666,77 +432,7 @@ TEST(HeldClosureVqlTest, ACollectionLeavesTheEnginesVmKeyedToLiveCells) {
   EXPECT_EQ(intAt(s, after->front()), 15);
 }
 
-// Section 24: a closure whose body applies a shape carries its own copy, and
-// reclaim moves it as a whole. The body is built over the VM because a VQL
-// lambda cannot hold the opcode today (a shape variable named in a lambda is a
-// captured cell, which the compiler refuses as "not a shape handle"); the
-// source shape is released with its query, so only the closure's copy remains.
-TEST(HeldClosureVqlTest, ACapturedShapeSurvivesReclaim) {
-  Session s;
-  // The first shape of a session names the d.vql.* dimensions, which writes
-  // the d.dims tail and pins what is below it for one collection.
-  ASSERT_TRUE(s.engine.tryExecute("let $w := { +d.warm } return $w"));
-  settleTheDimension(s);
-  const auto tag     = s.engine.resolveDimension("d.tag");
-  const auto mark    = s.engine.resolveDimension("d.mark");
-  const auto subject = s.arena.makeCell("subject");
-  ASSERT_TRUE(s.arena.link(subject, tag, zigzag::DimVector::POS,
-                           s.arena.makeCell("red")));
-  s.engine.setVariable("one", subject);
-  makeGarbage(s, 40);
-  const auto shape =
-      s.engine.tryExecute(R"(let $s := { +d.tag, +d.mark: "x" } return $s)");
-  ASSERT_TRUE(shape) << shape.error().message;
-
-  zigzag::vortex::VortexVM vm{s.core};
-  using zigzag::vortex::OpcodeKind;
-  const auto local  = s.arena.makeCell("applied subject");
-  const auto answer = s.arena.makeCell("answer");
-  const auto body   = vm.mintOpcode(OpcodeKind::ApplyShape);
-  s.core.bindInput(body, local);
-  s.core.bindInput(body, shape->front());
-  for (const std::int64_t limit : {16, 4, 8})
-    s.core.bindInput(body, s.arena.makeScalarCell(limit));
-  s.core.bindOutput(body, answer);
-  const auto ret = vm.mintOpcode(OpcodeKind::ReturnFrame);
-  ASSERT_TRUE(
-      s.arena.link(body, s.core.dims().spin, zigzag::DimVector::POS, ret));
-  const auto frame = vm.makeFrameDescriptor(zigzag::vortex::FrameDescriptorSpec{
-      .entry         = body,
-      .locals        = {local, answer},
-      .argumentPorts = {{local, zigzag::vortex::FramePortKind::Stream}},
-      .resultPorts   = {{answer, zigzag::vortex::FramePortKind::Stream}}});
-  ASSERT_TRUE(frame);
-  s.core.bindInput(ret, *frame);
-  const auto descriptor =
-      vm.makeClosureDescriptor(zigzag::vortex::ClosureDescriptorSpec{
-          .frameDescriptor = *frame,
-          .maxFormalCount  = 1,
-          .frameInputs = {{zigzag::vortex::ClosureInputSource::Applied, 0}}});
-  ASSERT_TRUE(descriptor);
-  const auto value = vm.makeClosureValue(*descriptor, {});
-  ASSERT_TRUE(value);
-  const auto held = zigzag::vortex::holdClosure(vm, *value);
-  ASSERT_TRUE(held) << held.error().message;
-  s.engine.setVariable("g", *held);
-  // The shape and body the closure was written over are not roots of anything.
-  makeGarbage(s, 40);
-  std::vector<CellRef> results;
-  const auto done = s.engine.reclaim(results);
-  ASSERT_TRUE(done) << VQLEngine::toString(done.error().reason);
-  EXPECT_LT(done->cellsAfter, done->cellsBefore);
-  const auto &bound = s.engine.variables().at("g");
-  ASSERT_EQ(bound.size(), 1U);
-  EXPECT_TRUE(isHeld(s, bound.front()))
-      << "assembled again, so its witness names the new epoch";
-  const auto applied = s.run("return $g($one)");
-  ASSERT_TRUE(applied) << applied.error().message;
-  const auto assigned = s.arena.linked(subject, mark, zigzag::DimVector::POS);
-  ASSERT_TRUE(assigned) << "the copied shape was applied after the move";
-  EXPECT_EQ(s.arena.textOf(*assigned), "x");
-}
-
-TEST(HeldClosureVqlTest, ReclaimDeclinesByNameWhenAHeldClosureCannotBeRead) {
+TEST(HeldClosureVqlTest, ACapturedCellThatGainsALinkMovesWithTheClosure) {
   Session s;
   const auto position = s.core.findOrMintDimension("d.test.position");
   settleTheDimension(s);
@@ -744,9 +440,9 @@ TEST(HeldClosureVqlTest, ReclaimDeclinesByNameWhenAHeldClosureCannotBeRead) {
       s.run(R"(let $k := 10; let $f := \($x) $x + $k; return $f)");
   ASSERT_TRUE(made) << made.error().message;
   s.engine.setVariable("g", made->front());
-  // A captured cell that gains a link is a position, not a value: the image
-  // refuses it, so the closure keeps its number and the collection declines
-  // on it by name instead of moving a closure it cannot copy.
+  // A captured cell that gains a link is a position, and the closure shares
+  // it by reference: the collection moves it with what it links to, and the
+  // closure is applied after, so nothing is declined.
   zigzag::vortex::VortexVM vm{s.core};
   const auto parsed = vm.closureValue(made->front());
   ASSERT_TRUE(parsed);
@@ -755,65 +451,12 @@ TEST(HeldClosureVqlTest, ReclaimDeclinesByNameWhenAHeldClosureCannotBeRead) {
   const auto other = s.arena.makeCell("elsewhere");
   ASSERT_TRUE(s.arena.link(parsed->captures.front().front(), position,
                            zigzag::DimVector::POS, other));
-  const auto image = zigzag::vortex::captureClosure(vm, made->front());
-  ASSERT_FALSE(image);
-  EXPECT_NE(image.error().message.find("is linked on dimension"),
-            std::string::npos)
-      << image.error().message;
   std::vector<CellRef> results;
   const auto done = s.engine.reclaim(results);
-  ASSERT_FALSE(done);
-  EXPECT_EQ(done.error().reason, VQLEngine::ReclaimDeclined::Reason::Unmovable)
-      << VQLEngine::toString(done.error().reason);
+  ASSERT_TRUE(done) << VQLEngine::toString(done.error().reason);
   const auto applied = s.run("return $g(8)");
   ASSERT_TRUE(applied) << applied.error().message;
   EXPECT_EQ(intAt(s, applied->front()), 18);
-}
-
-TEST(HeldClosureVqlTest, AStaleHeldClosureRefusesByNameWhenApplied) {
-  Session s;
-  settleTheDimension(s);
-  makeGarbage(s, 10);
-  const auto firstClosureCell = static_cast<std::uint32_t>(s.arena.cellCount());
-  const auto made             = s.run(R"(let $f := \($x) $x; return $f)");
-  ASSERT_TRUE(made) << made.error().message;
-  const auto root      = made->front();
-  const auto dimension = zigzag::vortex::heldClosureDimension(s.core);
-  ASSERT_TRUE(dimension);
-  ASSERT_TRUE(zigzag::vortex::heldClosureIsCurrent(s.arena, *dimension, root));
-
-  // A collection that does not know about held closures: the garbage below
-  // the closure goes, the closure's cells slide down and are reborn in a later
-  // epoch, and its witness box still records the old one. The number the
-  // session holds now names another cell; the new one is not what was held.
-  std::vector<CellRef> closureCells;
-  for (auto dense = firstClosureCell; dense < s.arena.cellCount(); ++dense)
-    closureCells.push_back(zigzag::ArenaManifold::refOf(dense));
-  const auto floor = s.engine.reclaimFloor();
-  const auto moved = s.arena.reclaim(
-      floor, closureCells,
-      [](CellRef, gleditor::cpp26::function_ref<void(CellRef)>) {},
-      [](CellRef) { return true; });
-  ASSERT_TRUE(moved);
-  ASSERT_TRUE(moved->moved.contains(root));
-  const auto slid = moved->moved.at(root);
-  EXPECT_FALSE(zigzag::vortex::heldClosureIsCurrent(s.arena, *dimension, slid));
-  const auto reason = zigzag::vortex::heldClosureStaleReason(s.core, slid);
-  ASSERT_TRUE(reason);
-  EXPECT_NE(reason->find("stale"), std::string::npos) << *reason;
-
-  // Mint over the old numbers, then apply what the session still calls g.
-  makeGarbage(s, 5);
-  s.engine.setVariable("g", slid);
-  const auto applied = s.run("return $g(1)");
-  ASSERT_FALSE(applied);
-  EXPECT_NE(applied.error().message.find("stale"), std::string::npos)
-      << applied.error().message;
-  // And a capture of it is refused the same way: no copy of a stale closure.
-  zigzag::vortex::VortexVM vm{s.core};
-  const auto image = zigzag::vortex::captureClosure(vm, slid);
-  ASSERT_FALSE(image);
-  EXPECT_NE(image.error().message.find("stale"), std::string::npos);
 }
 
 // N0 pins (design/projects/vortex-nested-closures.md). Each asserts what the
@@ -936,56 +579,6 @@ TEST(HeldClosureVqlTest, ANestedResultNoLongerPinsTheCollection) {
   const auto applied = s.run("return $g(4)");
   ASSERT_TRUE(applied) << applied.error().message;
   EXPECT_EQ(intAt(s, applied->front()), 5);
-}
-
-/// The held closure @p outer captured as a value: the first captured cell that
-/// carries a witness of its own.
-std::optional<CellRef> innerOf(Session &s, const CellRef outer) {
-  zigzag::vortex::VortexVM vm{s.core};
-  const auto parsed    = vm.closureValue(outer);
-  const auto dimension = zigzag::vortex::heldClosureDimension(s.core);
-  if (!parsed || !dimension) return std::nullopt;
-  for (const auto &stream : parsed->captures)
-    for (const auto cell : stream)
-      if (zigzag::vortex::heldClosureEpoch(s.arena, *dimension, cell))
-        return cell;
-  return std::nullopt;
-}
-
-TEST(HeldClosureVqlTest, ANestedClosureHasItsOwnWitnessAndAStaleInnerRefuses) {
-  Session s;
-  const auto made =
-      s.run(R"(let $f := \($x) $x + 1; let $g := \($y) $f($y); return $g)");
-  ASSERT_TRUE(made) << made.error().message;
-  const auto outer = made->front();
-  s.engine.setVariable("g", outer);
-  const auto inner = innerOf(s, outer);
-  ASSERT_TRUE(inner) << "the captured closure is a held closure of its own";
-  EXPECT_NE(*inner, outer);
-  const auto dimension = zigzag::vortex::heldClosureDimension(s.core);
-  ASSERT_TRUE(dimension);
-  // What a foreign collection leaves behind: the number is not the cell that
-  // was held, and its box still records the old epoch.
-  const auto box = s.arena.linked(*inner, *dimension, zigzag::DimVector::POS);
-  ASSERT_TRUE(box);
-  ASSERT_TRUE(
-      s.arena.setValueBits(*box, xanadu::ValueKind::Int64, std::uint64_t{999}));
-  // The outer's own box is still fresh, so applying it gets as far as its
-  // body, which applies the inner and is refused there by name.
-  EXPECT_FALSE(zigzag::vortex::heldClosureStaleReason(s.core, outer));
-  const auto applied = s.run("return $g(1)");
-  ASSERT_FALSE(applied);
-  EXPECT_NE(applied.error().message.find("stale"), std::string::npos)
-      << applied.error().message;
-  // And a capture of the outer refuses the stale inner, naming it.
-  zigzag::vortex::VortexVM vm{s.core};
-  const auto image = zigzag::vortex::captureClosure(vm, outer);
-  ASSERT_FALSE(image);
-  EXPECT_NE(image.error().message.find("stale"), std::string::npos)
-      << image.error().message;
-  EXPECT_NE(image.error().message.find(std::to_string(*inner)),
-            std::string::npos)
-      << image.error().message;
 }
 
 /// N0 question 4, flipped by A5 (owner ruling 2026-12-08, option 3 of
@@ -1191,6 +784,198 @@ TEST(HeldClosureVqlTest, AStepByStepFoldIsHeldInLinearCells) {
   const auto applied = s.run("return $c40(1)");
   ASSERT_TRUE(applied) << applied.error().message;
   EXPECT_EQ(intAt(s, applied->front()), 2);
+}
+
+TEST(HeldClosureVqlTest, ACapturedShapeSurvivesReclaim) {
+  Session s;
+  // The first shape of a session names the d.vql.* dimensions, which writes
+  // the d.dims tail and pins what is below it for one collection.
+  ASSERT_TRUE(s.engine.tryExecute("let $w := { +d.warm } return $w"));
+  settleTheDimension(s);
+  const auto tag     = s.engine.resolveDimension("d.tag");
+  const auto mark    = s.engine.resolveDimension("d.mark");
+  const auto subject = s.arena.makeCell("subject");
+  ASSERT_TRUE(s.arena.link(subject, tag, zigzag::DimVector::POS,
+                           s.arena.makeCell("red")));
+  s.engine.setVariable("one", subject);
+  makeGarbage(s, 40);
+  const auto shape =
+      s.engine.tryExecute(R"(let $s := { +d.tag, +d.mark: "x" } return $s)");
+  ASSERT_TRUE(shape) << shape.error().message;
+
+  zigzag::vortex::VortexVM vm{s.core};
+  using zigzag::vortex::OpcodeKind;
+  const auto local  = s.arena.makeCell("applied subject");
+  const auto answer = s.arena.makeCell("answer");
+  const auto body   = vm.mintOpcode(OpcodeKind::ApplyShape);
+  s.core.bindInput(body, local);
+  s.core.bindInput(body, shape->front());
+  for (const std::int64_t limit : {16, 4, 8})
+    s.core.bindInput(body, s.arena.makeScalarCell(limit));
+  s.core.bindOutput(body, answer);
+  const auto ret = vm.mintOpcode(OpcodeKind::ReturnFrame);
+  ASSERT_TRUE(
+      s.arena.link(body, s.core.dims().spin, zigzag::DimVector::POS, ret));
+  const auto frame = vm.makeFrameDescriptor(zigzag::vortex::FrameDescriptorSpec{
+      .entry         = body,
+      .locals        = {local, answer},
+      .argumentPorts = {{local, zigzag::vortex::FramePortKind::Stream}},
+      .resultPorts   = {{answer, zigzag::vortex::FramePortKind::Stream}}});
+  ASSERT_TRUE(frame);
+  s.core.bindInput(ret, *frame);
+  const auto descriptor =
+      vm.makeClosureDescriptor(zigzag::vortex::ClosureDescriptorSpec{
+          .frameDescriptor = *frame,
+          .maxFormalCount  = 1,
+          .frameInputs = {{zigzag::vortex::ClosureInputSource::Applied, 0}}});
+  ASSERT_TRUE(descriptor);
+  const auto value = vm.makeClosureValue(*descriptor, {});
+  ASSERT_TRUE(value);
+  s.engine.setVariable("g", *value);
+  // The shape and body the closure was written over are not roots of anything.
+  makeGarbage(s, 40);
+  std::vector<CellRef> results;
+  const auto done = s.engine.reclaim(results);
+  ASSERT_TRUE(done) << VQLEngine::toString(done.error().reason);
+  EXPECT_LT(done->cellsAfter, done->cellsBefore);
+  const auto &bound = s.engine.variables().at("g");
+  ASSERT_EQ(bound.size(), 1U);
+  EXPECT_TRUE(isHeld(s, bound.front()));
+  const auto applied = s.run("return $g($one)");
+  ASSERT_TRUE(applied) << applied.error().message;
+  const auto assigned = s.arena.linked(subject, mark, zigzag::DimVector::POS);
+  ASSERT_TRUE(assigned) << "the copied shape was applied after the move";
+  EXPECT_EQ(s.arena.textOf(*assigned), "x");
+}
+
+// -- the witness (design note section 14), seen through a session -----------
+
+/// The box a closure root records its epoch in.
+std::optional<std::int64_t> recordedEpochOf(Session &s, const CellRef root) {
+  const auto edge = s.core.findDimension(zigzag::vortex::viewEpochDimension);
+  if (!edge) return std::nullopt;
+  const auto box = s.arena.linked(root, *edge, zigzag::DimVector::POS);
+  return box ? s.arena.asInt64(*box) : std::nullopt;
+}
+
+TEST(HeldClosureVqlTest,
+     AClosureTheSessionHoldsIsFreshAndItsWitnessSurvivesReclaim) {
+  Session s;
+  settleTheDimension(s);
+  makeGarbage(s, 40);
+  const auto made =
+      s.run(R"(let $k := 10; let $f := \($x) $x + $k; return $f)");
+  ASSERT_TRUE(made) << made.error().message;
+  s.engine.setVariable("g", made->front());
+  const auto check = [&](const std::string_view when) {
+    const auto root = s.engine.variables().at("g").front();
+    EXPECT_FALSE(zigzag::vortex::closureStaleReason(s.core, root)) << when;
+    const auto epoch = s.arena.epochOfCell(root);
+    ASSERT_TRUE(epoch) << when;
+    EXPECT_EQ(recordedEpochOf(s, root),
+              std::optional{static_cast<std::int64_t>(*epoch)})
+        << when;
+    const auto applied = s.run("return $g(5)");
+    ASSERT_TRUE(applied) << when << ": " << applied.error().message;
+    EXPECT_EQ(intAt(s, applied->front()), 15) << when;
+  };
+  check("after the settle");
+  const auto first = s.engine.variables().at("g").front();
+  makeGarbage(s, 40);
+  std::vector<CellRef> results;
+  ASSERT_TRUE(s.engine.reclaim(results));
+  EXPECT_NE(s.engine.variables().at("g").front(), first) << "it moved";
+  check("after the collection");
+}
+
+// A number a program kept past its closure's release is no closure that runs:
+// the collection renumbered the root, and the old number names no cell or
+// another one. The session refuses it, by name or as no closure, and never
+// runs what now occupies it.
+TEST(HeldClosureVqlTest, ANumberThatOutlivedItsClosureNeverRunsWhatNowHoldsIt) {
+  Session s;
+  settleTheDimension(s);
+  makeGarbage(s, 40);
+  const auto made =
+      s.run(R"(let $k := 10; let $f := \($x) $x + $k; return $f)");
+  ASSERT_TRUE(made) << made.error().message;
+  const auto kept = made->front();
+  s.engine.setVariable("g", kept);
+  makeGarbage(s, 40);
+  std::vector<CellRef> results;
+  ASSERT_TRUE(s.engine.reclaim(results));
+  ASSERT_NE(s.engine.variables().at("g").front(), kept);
+  s.engine.setVariable("old", kept);
+  const auto refused = s.run("return $old(5)");
+  ASSERT_FALSE(refused);
+  EXPECT_THAT(refused.error().message, testing::HasSubstr("closure"));
+  const auto fresh = s.run("return $g(5)");
+  ASSERT_TRUE(fresh) << fresh.error().message;
+  EXPECT_EQ(intAt(s, fresh->front()), 15);
+}
+
+// Same number, other epoch: the session's own arena was assigned over, so the
+// root's number now belongs to another epoch's cell and is refused by name.
+TEST(HeldClosureVqlTest, AnAssignedArenaRefusesTheClosureItHeldByName) {
+  Session s;
+  const auto made = s.run(R"(let $f := \($x) $x + 1; return $f)");
+  ASSERT_TRUE(made) << made.error().message;
+  s.engine.setVariable("g", made->front());
+  ASSERT_TRUE(s.run("return $g(5)"));
+  const zigzag::ArenaManifold snapshot = s.arena;
+  s.arena                              = snapshot;
+  const auto refused                   = s.run("return $g(5)");
+  ASSERT_FALSE(refused);
+  EXPECT_THAT(refused.error().message, testing::HasSubstr("is stale"));
+}
+
+// project copies a closure as a new identity: the copy is a different root
+// whose witness is its own, so it is fresh and it applies.
+TEST(HeldClosureVqlTest, AProjectedCopyIsFreshAndApplies) {
+  Session s;
+  settleTheDimension(s);
+  makeGarbage(s, 40);
+  ASSERT_TRUE(s.run(R"(let $f := \($x) $x + 1; return $f)"));
+  const auto projected = s.run("return project($f, {*})");
+  ASSERT_TRUE(projected) << projected.error().message;
+  ASSERT_EQ(projected->size(), 1U);
+  const auto copy = projected->front();
+  EXPECT_NE(copy, s.engine.variables().at("f").front());
+  EXPECT_FALSE(zigzag::vortex::closureStaleReason(s.core, copy));
+  EXPECT_NE(recordedEpochOf(s, copy), std::nullopt);
+  s.engine.setVariable("p", copy);
+  const auto applied = s.run("return $p(5)");
+  ASSERT_TRUE(applied) << applied.error().message;
+  EXPECT_EQ(intAt(s, applied->front()), 6);
+  // And through a collection: the copy was re-minted again, and still runs.
+  makeGarbage(s, 40);
+  std::vector<CellRef> results;
+  ASSERT_TRUE(s.engine.reclaim(results));
+  const auto again = s.run("return $p(5)");
+  ASSERT_TRUE(again) << again.error().message;
+  EXPECT_EQ(intAt(s, again->front()), 6);
+}
+
+// The accepted behaviour of the arena model (design note section 6.1): a
+// captured cell is shared by reference, so a write to it after the closure was
+// made is what the closure reads.
+TEST(HeldClosureVqlTest, ALaterWriteToACapturedCellIsSeenByTheClosure) {
+  Session s;
+  const auto made =
+      s.run(R"(let $k := 10; let $f := \($x) $x + $k; return $f)");
+  ASSERT_TRUE(made) << made.error().message;
+  s.engine.setVariable("g", made->front());
+  const auto before = s.run("return $g(5)");
+  ASSERT_TRUE(before) << before.error().message;
+  EXPECT_EQ(intAt(s, before->front()), 15);
+  const auto cell = capturedValueOf(s, made->front());
+  ASSERT_TRUE(cell);
+  ASSERT_TRUE(s.arena.setValueBits(*cell, s.arena.valueKindOf(*cell),
+                                   std::uint64_t{20}));
+  const auto after = s.run("return $g(5)");
+  ASSERT_TRUE(after) << after.error().message;
+  EXPECT_EQ(intAt(s, after->front()), 25)
+      << "a write to the captured cell is seen: it is shared, not copied";
 }
 
 } // namespace

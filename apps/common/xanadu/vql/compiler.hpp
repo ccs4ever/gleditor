@@ -54,7 +54,6 @@ namespace xanadu::vql {
 // reading them unqualified, without a second copy of any table.
 using zigzag::vortex::carriesShapeMarker;
 using zigzag::vortex::carriesViewMarker;
-using zigzag::vortex::defaultHeldClosureNodes;
 using zigzag::vortex::defaultPathMaxSteps;
 using zigzag::vortex::defaultReclaimTriggerCells;
 using zigzag::vortex::defaultShapeMaxDepth;
@@ -769,7 +768,7 @@ private:
                          zigzag::CellRef source, bool hasContext);
   /// V6 item 3. A lens that is a value at run time, not syntax: its callbacks
   /// are closures (captures taken at creation), the get closure's root carries
-  /// a lens record that reaches the put closure's root (held_closure.hpp), and
+  /// a lens record that reaches the put closure's root, and
   /// applying it emits ApplyLens. Chosen when a callback captures a variable or
   /// the lens is made inside a def or closure; any other lens stays static.
   zigzag::CellRef compileRuntimeLens(const LensPair &pair,

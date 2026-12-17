@@ -192,22 +192,19 @@ VQLEngine::reclaim(std::vector<zigzag::CellRef> &results) {
             !stalePathReason(arena(), *pathDims, cell))
           paths.push_back(cell);
       };
-  // The engine has no VM until attachVm, and a throwaway VM has no tables to
-  // rekey. An attached VM's tables are rekeyed when it is quiescent; a VM
-  // with live control state (a host that keeps a cursor mid-program) keeps
-  // its tables as they were, as before the shared collection.
-  std::optional<zigzag::vortex::VortexVM> ownVm;
-  if (!vm_) ownVm.emplace(core());
-  zigzag::vortex::VortexVM &captureVm = vm_ ? *vm_ : *ownVm;
+  // The engine has no VM until attachVm, and no VM has no tables to rekey. An
+  // attached VM's tables are rekeyed when it is quiescent; a VM with live
+  // control state (a host that keeps a cursor mid-program) keeps its tables as
+  // they were, and a closure is then not moved (reclaimRoots).
   zigzag::vortex::VortexVM *const tableVm =
       vm_ != nullptr && vm_->isQuiescent() ? vm_ : nullptr;
   auto done = zigzag::vortex::reclaimRoots(
-      captureVm, tableVm,
+      core(), tableVm,
       {.pinned           = reclaimFloor_,
        .roots            = roots,
        .namedBy          = namedBy,
-       .heldClosureNodes = shapeLimits_.heldClosureNodes,
-       .options          = {}});
+       .options          = {},
+       .tablesNotRenamed = vm_ != nullptr && tableVm == nullptr});
   if (!done) {
     const auto &refused = done.error();
     using Why           = zigzag::ReclaimRefusal;

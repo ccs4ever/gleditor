@@ -73,13 +73,15 @@ TEST(VqlProgramReleaseRuntimeObjectTest,
   EXPECT_EQ(s.arena.asInt64(inner->front()), std::optional<std::int64_t>{7});
 }
 
-TEST(VqlProgramReleaseRuntimeObjectTest, ProjectRefusesARuntimeObjectByName) {
+TEST(VqlProgramReleaseRuntimeObjectTest,
+     ProjectCopiesARuntimeObjectAsANewIdentity) {
   Session s;
   ASSERT_TRUE(s.run(R"(let $f := \($x) $x; return $f)"));
   const auto projected = s.run("return project($f, {*})");
-  ASSERT_FALSE(projected);
-  EXPECT_NE(projected.error().message.find("runtime object"), std::string::npos)
-      << projected.error().message;
+  ASSERT_TRUE(projected) << projected.error().message;
+  ASSERT_EQ(projected->size(), 1U);
+  EXPECT_NE(projected->front(), s.engine.variables().at("f").front())
+      << "a copy of the closure value is a new identity";
 }
 
 TEST(VqlProgramReleaseRuntimeObjectTest,

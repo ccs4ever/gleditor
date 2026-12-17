@@ -273,8 +273,9 @@ TEST(VortexClosureReferencesTest, CopyOutSharesOnlyAnOlderClosureTheVmClears) {
                                                 [](CellRef) { return false; });
   ASSERT_FALSE(refused);
   EXPECT_EQ(refused.error().reason, zigzag::CopyOutRefusal::RuntimeObject);
-  // A closure the program minted is never shared, whatever the predicate says,
-  // and neither is one a result links to.
+  // A closure the program minted is copied out whole, whatever the predicate
+  // says, and so is one a result links to: the object moves, only an integer
+  // naming one is a number that cannot.
   const auto fresh = h.vm.makeClosureValue(
       h.descriptor(), std::vector<std::vector<CellRef>>{{}});
   ASSERT_TRUE(fresh);
@@ -284,17 +285,16 @@ TEST(VortexClosureReferencesTest, CopyOutSharesOnlyAnOlderClosureTheVmClears) {
   for (const CellRef start : {*fresh, holder}) {
     const std::vector<CellRef> minted{start};
     const auto direct = zigzag::CopyOut::capture(h.arena, floor, minted, claim,
-                                                 [](CellRef) { return true; });
-    ASSERT_FALSE(direct);
-    EXPECT_EQ(direct.error().reason, zigzag::CopyOutRefusal::RuntimeObject);
+                                                 [](CellRef) { return false; });
+    EXPECT_TRUE(direct);
   }
 }
 
 // The reclaim copy carries a reference cell with what it names, so a program
 // reachable from a root survives the release with every operand slot still a
 // reference, still naming one copy of a shared operand. The topology copy that
-// ProjectTopology uses refuses a handle-valued cell instead (HandleValue),
-// which is a refusal and not a corruption, and is pinned beside it.
+// ProjectTopology uses carries one the same way, a copied reference naming what
+// it named, and is pinned beside it.
 TEST(VortexProgramCopyOutTest, AProgramReachableFromAResultSurvivesTheRelease) {
   using zigzag::DimVector;
   using namespace zigzag::vortex;
@@ -341,7 +341,7 @@ TEST(VortexProgramCopyOutTest, AProgramReachableFromAResultSurvivesTheRelease) {
   }
 }
 
-TEST(VortexProgramCopyOutTest, TheTopologyCopyRefusesAProgramSlotByName) {
+TEST(VortexProgramCopyOutTest, TheTopologyCopyCarriesAProgramSlotByReference) {
   using zigzag::DimVector;
   using namespace zigzag::vortex;
   VmHarness h;
@@ -353,8 +353,11 @@ TEST(VortexProgramCopyOutTest, TheTopologyCopyRefusesAProgramSlotByName) {
   const auto copied =
       zigzag::copyTopology(h.arena, subjects, zigzag::EdgeSelection{},
                            h.core.dims().clone, std::nullopt, std::nullopt);
-  ASSERT_FALSE(copied);
-  EXPECT_EQ(copied.error().reason, zigzag::TopologyCopyRefusal::HandleValue);
+  ASSERT_TRUE(copied);
+  EXPECT_NE(copied->front(), slot);
+  EXPECT_EQ(h.arena.handleTarget(copied->front()),
+            std::optional<CellRef>{operand})
+      << "the copy names the operand the slot named";
 }
 
 } // namespace

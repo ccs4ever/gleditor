@@ -1,4 +1,5 @@
-#include "common/xanadu/vortex/held_closure.hpp"
+#include "common/xanadu/vortex/closure_witness.hpp"
+#include "common/xanadu/vortex/lens_record.hpp"
 #include "common/xanadu/vortex/table_undo.hpp"
 #include "common/xanadu/vortex/vortex_vm.hpp"
 
@@ -17,7 +18,7 @@ namespace zigzag::vortex {
 namespace {
 
 constexpr std::string_view closureDescriptorTag = zigzag::closureDescriptorKind;
-constexpr std::string_view closureValueTag      = "VORTEX_CLOSURE_VALUE/1";
+constexpr std::string_view closureValueTag      = closureValueClaimText;
 constexpr std::string_view frameReferenceRole   = "ref.frame-descriptor";
 constexpr std::string_view captureCountRole     = "count.capture-streams";
 constexpr std::string_view minFormalRole        = "count.min-formals";
@@ -822,6 +823,10 @@ std::expected<CellRef, ClosureDescriptorError> VortexVM::makeClosureValue(
       if (!arena.contains(cell) ||
           cell > static_cast<CellRef>(std::numeric_limits<std::int64_t>::max()))
         return fail("closure capture refers to a missing cell");
+      // A closure captured by reference is the closure that was meant, not
+      // whatever its number names now.
+      if (const auto stale = closureStaleReason(core_, cell))
+        return fail("closure capture: " + *stale);
     }
   }
   std::size_t recordCount = 0;
@@ -864,6 +869,9 @@ std::expected<CellRef, ClosureDescriptorError> VortexVM::makeClosureValue(
       for (const auto cell : actual)
         addReferenceRecord(core_, root, environmentMemberRole, cell, tail);
     }
+    // The number is the closure's identity for every holder that keeps it as
+    // one, so the root records the epoch it was minted in beside itself.
+    witnessClosureRoot(core_, root);
     savepoint.commit();
     ++closureValuesCreated_;
     closureEnvironmentCellsCreated_ += valueCells;
@@ -1334,8 +1342,8 @@ ExecutionResult VortexVM::executeClosureOpcodeBody(const OpcodeKind kind,
           throw std::length_error(
               "CheckClosureCall requires exactly one closure handle");
         if (!arena.contains(cell))
-          throw std::invalid_argument(
-              "CheckClosureCall handle does not resolve to a cell");
+          throw std::invalid_argument("CheckClosureCall: " +
+                                      *closureStaleReason(core_, cell));
         handle = cell;
         ++handleCount;
       });
@@ -1344,11 +1352,11 @@ ExecutionResult VortexVM::executeClosureOpcodeBody(const OpcodeKind kind,
     }
     if (!handle)
       return fail("CheckClosureCall requires exactly one closure handle");
+    if (const auto stale = closureStaleReason(core_, *handle))
+      return fail("CheckClosureCall: " + *stale);
     if (*handle >
         static_cast<CellRef>(std::numeric_limits<std::int64_t>::max()))
       return fail("CheckClosureCall handle reference is not representable");
-    if (const auto stale = heldClosureStaleReason(core_, *handle))
-      return fail("CheckClosureCall: " + *stale);
     const auto value = closureValue(*handle);
     if (!value) return fail(value.error().message);
     if (!value->descriptor)
@@ -1465,7 +1473,8 @@ ExecutionResult VortexVM::executeClosureOpcodeBody(const OpcodeKind kind,
             who + " requires exactly one closure handle; input has "
                   "multiple values");
       if (!arena.contains(cell))
-        throw std::invalid_argument(who + " handle does not resolve to a cell");
+        throw std::invalid_argument(who + ": " +
+                                    *closureStaleReason(core_, cell));
       handle = cell;
       ++handleCount;
     });
@@ -1474,8 +1483,6 @@ ExecutionResult VortexVM::executeClosureOpcodeBody(const OpcodeKind kind,
   }
   if (!handle)
     return fail(who + " requires exactly one closure handle; input is empty");
-  if (const auto stale = heldClosureStaleReason(core_, *handle))
-    return fail(who + ": " + *stale);
   std::vector<CellRef> nameSlots;
   std::vector<CellRef> applicationArguments;
   nameSlots.reserve(rawArgumentCount);
@@ -1505,8 +1512,13 @@ VortexVM::applyClosureValue(const ClosureApplication &application,
                            .failingClause = opcode,
                            .errorMessage  = std::move(message)};
   };
-  auto &arena      = core_.arena();
-  const auto mode  = application.mode;
+  auto &arena     = core_.arena();
+  const auto mode = application.mode;
+  // Every apply is here (ApplyClosure, TailApplyClosure, and the callbacks of
+  // ApplyLens), so one check refuses a stale closure for all of them before
+  // the number is read as a value.
+  if (const auto stale = closureStaleReason(core_, application.handle))
+    return fail(who + ": " + *stale);
   const auto value = closureValue(application.handle);
   if (!value) return fail(value.error().message);
   if (!value->descriptor) return fail(who + " closure has no descriptor");

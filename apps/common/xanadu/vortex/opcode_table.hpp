@@ -328,12 +328,6 @@ struct OpcodeInfo {
   /// never refuses the row; with `computedOperand` set it is the refusal for a
   /// constant there only, and the row is otherwise exportable.
   std::optional<std::string_view> exportRefusal;
-  /// Set exactly when capturing a held closure refuses the opcode in its body
-  /// (held_closure.cpp). Separate from exportRefusal: a row may export and
-  /// still not be copyable by value. No row sets it now: the four handle rows
-  /// that did are captured with the shape or path their handle operand is
-  /// (section 24 of vortex-export-relocation.md).
-  std::optional<std::string_view> captureRefusal;
   /// The extension id a module holding this row must list as required (PR-25),
   /// "ext.tail-call" for example. Empty for a core row. Only a row appended
   /// after kFirstExtensionOrdinal may set it, so an extension never changes

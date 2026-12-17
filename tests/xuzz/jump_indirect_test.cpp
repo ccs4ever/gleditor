@@ -25,7 +25,6 @@
 #include "common/ui/vortex_host.hpp"
 #include "common/xanadu/store.hpp"
 #include "common/xanadu/user_permascroll.hpp"
-#include "common/xanadu/vortex/held_closure.hpp"
 #include "common/xanadu/vortex/opcode_table.hpp"
 #include "common/xanadu/vortex/program_export.hpp"
 #include "common/xanadu/vortex/vortex_vm.hpp"
@@ -491,41 +490,5 @@ struct Held {
     return arena.textOf(capture) + "|" + arena.textOf(applied);
   }
 };
-
-TEST(JumpIndirectTest, AHeldClosureCopiesTheReferenceAndRunsTheCopy) {
-  Held h;
-  const auto live = h.closure(h.arena.makeCell("seven"));
-  const auto want = h.call(live, "nine");
-  ASSERT_TRUE(want);
-
-  auto program      = h.arena.mark();
-  const auto source = h.closure(h.arena.makeCell("seven"));
-  const auto image  = captureClosure(h.vm, source);
-  ASSERT_TRUE(image) << image.error().message;
-  ASSERT_TRUE(h.arena.release(program));
-  h.vm.pruneAssemblyState();
-  const auto held = assembleClosure(h.vm, *image);
-  ASSERT_TRUE(held) << held.error().message;
-  EXPECT_EQ(h.call(*held, "nine"), want);
-}
-
-TEST(JumpIndirectTest, AHeldClosureRefusesAReferenceThatNamesNoInstruction) {
-  Held h;
-  const auto jump = h.op(OpcodeKind::JumpIndirect);
-  h.core.bindInput(jump,
-                   h.core.makeReference(h.arena.makeCell("data")).value());
-  const auto frame =
-      h.vm.makeFrameDescriptor(FrameDescriptorSpec{.entry = jump});
-  ASSERT_TRUE(frame);
-  const auto descriptor = h.vm.makeClosureDescriptor(
-      ClosureDescriptorSpec{.frameDescriptor = *frame});
-  ASSERT_TRUE(descriptor);
-  const auto value = h.vm.makeClosureValue(*descriptor, {});
-  ASSERT_TRUE(value);
-  const auto held = holdClosure(h.vm, *value);
-  ASSERT_FALSE(held);
-  EXPECT_THAT(held.error().message,
-              HasSubstr("not a reference to an instruction"));
-}
 
 } // namespace

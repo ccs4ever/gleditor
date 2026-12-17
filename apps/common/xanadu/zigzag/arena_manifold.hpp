@@ -737,8 +737,7 @@ public:
     return workRemaining_.has_value();
   }
   /// The work fuel left, or nullopt when work is unlimited. Read and restored
-  /// by the one caller that must not spend the run's fuel: settle and reclaim
-  /// holding a closure (WorkCharge::Uncharged).
+  /// by the callers that must not spend the run's fuel.
   [[nodiscard]] std::optional<std::size_t> workRemaining() const noexcept {
     return workRemaining_;
   }

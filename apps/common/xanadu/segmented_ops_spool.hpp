@@ -94,7 +94,13 @@ inline constexpr std::array<std::uint8_t, 12> opsSegmentSignature{
 /// "name.formal:<name>"). The node layout did not change, but a version 7
 /// segment holds them as text that the new readers do not parse, so it is
 /// refused by number (R11: refuse, do not carry a reader for the old shape).
-inline constexpr std::uint32_t opsSegmentFormatVersion = 8;
+///
+/// Version 9: a closure is moved by the arena, so its captured cells are shared
+/// by reference and the d.vortex.held and d.vortex.uses witness boxes are gone.
+/// The node layout did not change, but a version 8 segment can hold links on
+/// those two dimensions that nothing reads, so it is refused by number (R11:
+/// refuse, do not carry a reader for the old shape).
+inline constexpr std::uint32_t opsSegmentFormatVersion = 9;
 
 /**
  * @brief Bytes from the start of the file to the first node. 65,536.
