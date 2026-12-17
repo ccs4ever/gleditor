@@ -4810,7 +4810,7 @@ void VortexStdLib::buildShapeModule(abi::ModuleInstaller &mod) {
 
     const std::array chain{enter, toRef, toHandle, toDim, begin,
                            next,  spent, holds,    miss,  end};
-    for (const auto [from_, to] : chain | std::views::adjacent<2>)
+    for (const auto [from_, to] : chain | gleditor::compat::views::pairwise)
       zigzag::expectWritten(arena.link(from_, core_.dims().spin, false, to));
 
     routineBindings_[enter] = {
