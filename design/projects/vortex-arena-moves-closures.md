@@ -484,3 +484,211 @@ write to a captured cell **is** seen by the closure.
   only the number; the serial would have to travel with it.
 - **A mutation of `ArenaManifold::release` to retire closure numbers.** A number that is never
   reused is a ceiling users work around, and the arena's epoch already says what is needed.
+
+## 15. The re-minted number: a closure is never a bare integer (card REUSEWITNESS)
+
+Written 2026-12-16 on branch `reusewitness` from `feature/vql-completion` at `46785da9` (ops format
+9 here; PATCHHEAD makes it 10, and REC1 on `closurerec` may take 11). Design only: nothing is built
+and no approval below is taken. The owner asked for a card to close the case section 14.2 names.
+
+### 15.1 The gap, exactly
+
+Section 14 refuses a number whose cell was released, moved or made over. It cannot refuse a number
+whose cell was released and then **re-minted by `CreateClosure`**: that root is correctly
+witnessed, its box holds the epoch it was born in (`closure_witness.cpp` `witnessClosureRoot`), and
+the holder has only the number (`closureStaleReason`, `closure_witness.cpp:49`, applied once at
+`vortex_closures.cpp:1520`). An arena cell is reused because dense numbering is the arena's contract
+("a cell number is reused after such a release", `zigzag/arena_manifold.hpp:1088`; `CellRef` is a
+`uint32`, `zigzag/dim_vector.hpp:21`, the ephemeral bit plus a dense index), and a reclaim hands
+the numbers above its floor to later mints (`zigzag/arena_manifold.cpp:2925-3035`).
+
+What a holder is, by kind, read from the code:
+
+| holder                                                         | survives a release or move?                                | verdict       |
+| -------------------------------------------------------------- | ---------------------------------------------------------- | ------------- |
+| `OpHandle` reference cell, link end                            | renumbered by reclaim, carried and re-pointed by copy-out  | safe          |
+| VM tables (`cellReferences_`, `streams_`, `opcodeMap_`, ...)   | renamed by `rekeyAfterReclaim` (`vortex_cell_tables.cpp:240`) | safe       |
+| `env_`, results, `hostRoots_` (own epoch, `vql/reclaim.cpp`)   | re-keyed from `Reclaimed::moved`; `witnessHolds`           | safe          |
+| module `Callable` (`closureEpoch`, `module_runtime.cpp:2657`)  | `witnessHolds` on every call; released or moved refuses    | safe          |
+| vlace closures in data (`Link` edges, `lower_data.cpp`)        | links are edges the arena follows                          | safe (audit)  |
+| **an `Int64` data cell holding a closure number**              | copied out verbatim (`arena_copy_out.cpp:98`, `valueBits`) | **exposed**   |
+
+The closure number is a bare integer in exactly three ways, so the exposure is narrow:
+
+1. **`IntOfCell` of a closure root** writes the number raw "on purpose, a number, not a reference"
+   (`vortex_vm.cpp:941-985`), and `CellOfInt` turns any `Int64` back into a reference to whatever
+   birth-op cell has that number (`:881-939`; no other check, `opcode_kind.hpp:205-225`).
+2. **The result slot of `CreateClosure` and `CheckClosureCall` is an `Int64`**
+   (`vortex_closures.cpp:1285`, `:1412`: `CellValue{static_cast<std::int64_t>(...)}`), with the real
+   reference only in the VM's `cellReferences_` (`writeCellReferences`, `vortex_vm.cpp:637-690`,
+   read first by `forEachResultCell`, `vortex_streams.cpp:82-102`). A copy that takes the slot's
+   *content* (a value copy, `BoxScalar`, a result copied out of a settled program) takes the
+   number and not the reference. A slot that is an `OpHandle` would copy as a reference.
+3. **A number leaving the arena's world**: copy-out and promote carry an `Int64` as data, so it
+   survives the release that re-numbers the closure (`IntOfCell`'s own note: promote retargets
+   references, not a bare `Int64`, `opcode_kind.hpp:233-238`), and a saved store holds it as data.
+
+Hosts and tables that hold a `CellRef` in C++ are not routes: each is renamed or carries its epoch
+(table above). VQL has no numeric view of a closure (`git grep 'IntOfCell\|CellOfInt' vql/` finds
+none; the only users are `vagent/compiler.cpp:1967-2010`, list heads, and the shape handle code in
+`vortex_stdlib.cpp:3636-3696`, shape cells). Sandboxed modules refuse all three conversions
+(`module_sandbox.cpp:121-123`, `host-state`), and the mesh refuses them
+(`opcode_table.hpp:367-375`), so a sealed or sandboxed program cannot make a route either.
+
+### 15.2 Routes, each a failing test today (written first, red, in S1)
+
+Every sketch uses `tests/xuzz/closure_reuse_witness_test.cpp` (new), one closure made first so the
+`d.vql.epoch` dimension exists (section 14.1), and asserts the *named* refusal at the end.
+
+- **R1, kept across a settle.** Query 1 returns `IntOfCell($f)` as a data cell; settle copies the
+  `Int64` out unchanged while `$f`'s root is re-minted or dropped. Query 2 makes a different
+  closure `$g` (it lands on the freed number: assert `intOf($g) == kept`), then `CellOfInt(kept)`
+  then `ApplyClosure`. Today it runs `$g`; required: refuses by name, never runs `$g`.
+- **R2, kept across a collection.** `$f` above the reclaim floor, a number held in a cell below it
+  (pinned). A reclaim moves `$f` to a lower number (`Reclaimed::moved`, `refreshClosureWitnesses`
+  takes the new box), and the next `CreateClosure` takes the number `$f` left. Same assertion.
+- **R3, the slot's content.** `CreateClosure` into slot `S`; `Copy`/`BoxScalar` the slot's value
+  into data cell `D`; settle; release the closure; mint another; `CellOfInt(D)`. Today `D` holds
+  the number (`:1285`). Required: `D` holds a reference, so it is re-pointed or refuses.
+- **R4, `CheckClosureCall`'s handle** (`:1412`): the same as R3 through the checked-handle slot.
+- **R5, promote and reload.** `IntOfCell($f)` kept as data, `promote`, save and reload: the number
+  now names whatever base cell sits there, and a base cell is `Fresh` by definition
+  (`ArenaManifold::freshness`, `arena_manifold.cpp:2595`), so it can be another closure root.
+  Required: refuses (a base cell is not reused, but the number was never a base number).
+- **R6, `ApplyLens`** on a lens root named by such a number (the lens root is a closure root,
+  `vortex_apply_lens.cpp:44-77`): same assertions, read and write.
+- **Controls that must stay green:** a reference holder, an `env_` variable, a `hostRoots_` entry,
+  a module callable and a Link-held closure all survive release, move and re-mint and run the
+  *right* closure or refuse (the table above, one test each); a legitimate `$f` applied twice.
+
+### 15.3 Options, priced
+
+All costs are against the apply path of `applyClosureValue` (`vortex_closures.cpp:1505-1560`, one
+epoch read plus `witnessHolds`, section 14.3), the conversion ops, and collection.
+
+**(a) A closure is never a bare integer: refuse the two conversions at the root.** `IntOfCell`
+refuses a closure value root, `CellOfInt` refuses a number whose cell is one, both by name, using
+the claim test `closure_witness.cpp` already has (`isClosureValueRoot`, made public). Hot path: the
+apply path is untouched; each conversion op adds one link read (`arena.linked(cell, claim)`, a
+link-vector scan of a handful) and no extra `consumeWork`; the dynamic view dispatch runs
+`CellOfInt` per step site (pin about 57 ops, `vm-restoration-coordinator-plan.md`; op count
+unchanged, wall time to be measured and re-pinned in the commit, not assumed). Memory: none.
+Collection and compaction: untouched (no holder exists). Export and promote: nothing to carry, so
+R5 has no source. Mesh, vagent: unchanged (all three conversions are already refused there); no
+arity change. Format: none. Recursion: `Self` is the `application.handle` after the check
+(`vortex-closure-recursion.md` section 3.3) and stays a reference to the same cell.
+*Not enough alone:* it closes R1, R2, R5, R6 at their source but not R3 and R4, where the number is
+the slot's own content and no conversion op runs.
+
+**(b) Closure slots are references (the held-in-reserve answer A of section 4.1).** `CreateClosure`
+and `CheckClosureCall` write `CellValue{CellReference{*value}}`; `writeCellReferences` already
+publishes it as an `OpHandle` cell (`vortex_vm.cpp:678-689`). Hot path: the same single cell write
+with another value kind; `forEachResultCell` reads `cellReferences_` first as before. Memory: none
+(the slot cell exists). Collection: a closure result slot now keeps its root alive and is
+re-pointed by reclaim and copy-out (the reference-cell rule, `arena_manifold.cpp:2994-3000`), which
+is what a held result should do; a program's own slot is released with the program as before.
+Export: the slots a program writes at run time are not exported, no fixture holds a closure
+(section 14.1), so no regeneration. Mesh and vagent: unchanged. Closes R3 and R4 and makes the
+content copy a reference copy. *Not enough alone:* it does not stop `IntOfCell` (R1, R2).
+
+**(c) Integer plus epoch, a fat handle, only where an integer leaves the reference world.** A new
+`CellOfWitnessedInt` taking the number and the recorded epoch (or `IntOfCell` returning a pair on
+two cells), refusing by name on `witnessHolds`. Hot path: none on apply. Cost: a new opcode, so a
+row in `opcode_table.hpp` and `opcode_tables_agree_test`, a mesh refusal row, a vagent/sandbox
+`host-state` row, an export row (the constant-operand refusal, `program_export.cpp:395-409`), and
+a refusal of the bare `CellOfInt` on closures anyway or nothing is closed. It generalises to every
+cell (views and shapes already do this by hand, W1/W2), which is a real benefit and a separate card.
+Format: a new kind is appended, no layout change, no bump. **Held in reserve: priced, not
+recommended**, because nothing in the tree needs a closure number at all (section 15.5, Q1).
+
+**(d) The per-slot epoch of section 14.1, re-priced.** Unchanged verdict, now with a reason in
+numbers: a slot is rewritten by every opcode that writes it, so a box beside it goes stale on a
+legal overwrite or costs a clear on the hottest path; and after (a)+(b) no slot holds a closure
+integer to put a box beside. Refused again.
+
+**(e) Generational numbering or quarantine of released closure numbers.** A number never reused in
+an arena epoch needs the cell kept as a tombstone, which is exactly what `release()` exists not to
+do (O(trail), `arena_manifold.hpp:206`), and reclaim exists to compact. A ceiling users work around
+(memory: no ceilings). Refused. (Bit-packing the epoch into the upper 32 bits of the `Int64`, which
+`CellRef`'s width permits, is refused with it: the owner's rule is cells and dimensions, not packed
+scalars, and it gives one cell two numbers, which `CellOfInt`'s canonical-birth rule exists to
+prevent, `vortex_vm.cpp:931-938`.)
+
+**(f) Reclaim refuses while an integer could name the root (conservative scan).** An `Int64` cell
+is indistinguishable from any other integer, so the scan is "every `Int64` equals some live closure
+number": O(arena) per collection with false pins on ordinary data, and it cannot cover `release()`
+(a rollback, not a decision) or a number held outside the arena. Refused.
+
+**(g) Make `ApplyClosure` accept only a reference slot.** The slot kind check is cheap, but a
+reference *to the number's cell* is what `CellOfInt` produces, so the number and the reference are
+the same fact after conversion; it moves the problem and breaks the VQL stream path
+(`compile_call.cpp:270-335`, a stream of cells). Refused.
+
+### 15.4 Recommendation: (a) with (b); (c) not now
+
+A closure is a reference everywhere the VM can see it and refuses to become a number. That makes
+section 14's box sufficient: with no integer to hold, the box's check at apply, capture, lens use
+and export covers the one thing it was built for (a cell made over under a *reference* path:
+arena assignment, a forged `d.vql.epoch` box, a hand-built root) and the re-mint case has no
+holder. It is two small VM edits and one claim test, against a new opcode for something no code
+needs. The cost of the refusal is that a program can no longer smuggle a closure through a number;
+nothing in the tree does (Q1 audits it by running the suite refusal-first).
+
+Approval items, **none taken**; each is a core change and needs its own approval:
+
+1. **`IntOfCell` refuses a closure value root** (`vortex_vm.cpp:941-985`; wording and
+   `opcode_kind.hpp:230-241` comment). Justification: it is the only producer of a bare closure
+   number; refusing at the source is cheaper and total, where per-holder witnesses are neither.
+2. **`CellOfInt` refuses a number naming a closure value root** (`vortex_vm.cpp:881-939`).
+   Justification: a number can also arrive from arithmetic, a constant or a loaded store (R5), so
+   the source refusal alone leaves forgery; a closure cannot be conjured from an integer.
+3. **`CreateClosure` and `CheckClosureCall` write their result slot as a `CellReference`**
+   (`vortex_closures.cpp:1285`, `:1412`): section 4.1's answer A, held in reserve by A-AM2, now
+   needed because a slot's content copies out as a number (R3, R4). A-AM2's own stop condition
+   ("a measured case needs it") is met by R3.
+4. **Make `isClosureValueRoot` public** (`closure_witness.hpp`). Not a core change; listed so the
+   header edit is not a surprise.
+
+Not requested: item (c)'s opcode, any change to `ArenaManifold::release` or reclaim, any new
+dimension, any ops format change. The card stops and reports if S1 finds a legitimate closure
+number (Q1).
+
+### 15.5 Tests, acceptance, staging, size
+
+**Acceptance.** R1 to R6 red before, green after, each asserting the *named* refusal and that the
+second closure never ran (a counter closure, as `closure_witness` tests do). The controls of 15.2
+stay green. `vortex_closure_test`, `held_closure_test`, `arena_closure_move_test`,
+`vortex_cell_int_test`, `vortex_epoch_of_cell_test` and the W1/W2 view tests pass unchanged except
+where one used `IntOfCell` on a closure root (then it is rewritten to hold the reference and the
+removal is named in the commit). The `vql-rank-benchmark` and the view dispatch op-count pin are
+re-run and the figures recorded in section 15.6 on landing.
+
+**Staging**, each a commit that builds and passes:
+
+1. **S1** the six red tests (marked `DISABLED_` with the reason) and the controls.
+2. **S2** item 3 (slots are references) with R3, R4 green; measure `vql-rank-benchmark`.
+3. **S3** items 1, 2, 4: the two refusals, R1, R2, R5, R6 green; re-pin the view dispatch.
+4. **S4** comments (`opcode_kind.hpp`, section 14.2's "does not catch" paragraph points here)
+   and results appended as 15.6.
+
+Size: **S** (about 120 lines of code, 300 of tests). Format: **no bump** (no layout, kind or
+fixture changes; the closure slots are run-time values and no fixture holds a closure). It composes
+with PATCHHEAD's 10 and REC1's possible 11 without touching their hunks; the only shared file is
+`vortex_closures.cpp`, at two lines `closurerec` does not edit for behaviour (`Self` is read from
+`application.handle` in `applyClosureValue`, not stored).
+
+### 15.6 Open questions for the owner
+
+1. **Does any program legitimately hold a closure as a number?** The grep says no; S1 will run the
+   suite with the refusals in first. If something does (an FFI or module host passing `Handle`
+   bits), (c) is the answer for that case only, and the card stops and reports.
+2. **Roots only, or every claimed runtime object?** Descriptors, frames and lens records are also
+   claimed cells. Only the root is ever applied from a number, so this card refuses roots; refusing
+   all is a one-line change if the owner prefers the simpler rule.
+3. **A general `CellOfWitnessedInt` for every cell** (views, shapes, paths, data) is a better
+   answer to "numbers are unprotected" than per-type boxes; it is a separate card, not this one.
+4. **Descriptor cells named by a `CreateClosure` input constant** are program cells released with
+   the program; confirm no host keeps a descriptor number across a collection (module ABI,
+   `module_runtime.cpp:3762`).
+5. **vlace data cells**: confirm by test that a closure stored in a data constructor is a `Link`
+   or reference (read from `lower_data.cpp`, not run), so it is in the safe row.
