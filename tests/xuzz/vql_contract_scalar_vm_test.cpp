@@ -108,8 +108,8 @@ struct ForeignFixture {
     const auto row = store->cellRefOf(version).value();
     version        = store->makeCell(version, display);
     auto value     = store->cellRefOf(version).value();
-    version =
-        store->setValue(version, value, scroll->append(display), kind, bits);
+    version = store->setValue(version, value, scroll->append(display).value(),
+                              kind, bits);
     if (cloneValue) {
       version              = store->makeCell(version, "clone display");
       const auto cloneCell = store->cellRefOf(version).value();
@@ -131,7 +131,7 @@ struct ForeignFixture {
     const auto value = store->cellRefOf(version).value();
     // Exercise the same text-only inference path for imported and scratch
     // values, even when Store::makeCell inferred numeric bits at mint time.
-    version = store->setValue(version, value, scroll->append(display),
+    version = store->setValue(version, value, scroll->append(display).value(),
                               ValueKind::None, 0);
     version = store->setLink(version, tail, items, DimVector::POS, row);
     version = store->setLink(version, row, score, DimVector::POS, value);

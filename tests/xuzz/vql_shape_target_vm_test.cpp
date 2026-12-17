@@ -274,15 +274,16 @@ TEST(VQLShapeTargetVMTest, ForeignScalarBitsAndCloneMastersRemainExact) {
   const auto falseRow  = make("false");
   const auto exact     = make("misleading display");
   version              = store->setValue(
-      version, exact, store->userPermascroll().append("0"), ValueKind::Int64,
+      version, exact, store->userPermascroll().append("0").value(),
+      ValueKind::Int64,
       std::bit_cast<std::uint64_t>(INT64_C(9007199254740993)));
   const auto real = make("misleading double");
-  version =
-      store->setValue(version, real, store->userPermascroll().append("wrong"),
-                      ValueKind::Double, std::bit_cast<std::uint64_t>(0x1p53));
+  version         = store->setValue(
+      version, real, store->userPermascroll().append("wrong").value(),
+      ValueKind::Double, std::bit_cast<std::uint64_t>(0x1p53));
   const auto falseValue = make("misleading bool");
   version               = store->setValue(version, falseValue,
-                                          store->userPermascroll().append("true"),
+                                          store->userPermascroll().append("true").value(),
                                           ValueKind::Bool, 0);
   const auto cloneValue = make("clone display");
   version =

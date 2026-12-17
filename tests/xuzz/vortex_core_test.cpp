@@ -15,6 +15,7 @@
 #include <vector>
 
 #include "common/xanadu/multi_store.hpp"
+#include "common/xanadu/relocation_marks.hpp"
 #include "common/xanadu/store.hpp"
 #include "common/xanadu/vortex/vortex_core.hpp"
 #include "common/xanadu/vortex/vortex_vm.hpp"

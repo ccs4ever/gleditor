@@ -126,8 +126,8 @@ struct ForeignFixture {
               const std::uint64_t bits) {
     version             = store->makeCell(version, display);
     const CellRef value = store->cellRefOf(version).value();
-    version =
-        store->setValue(version, value, scroll->append(display), kind, bits);
+    version = store->setValue(version, value, scroll->append(display).value(),
+                              kind, bits);
     return value;
   }
 
