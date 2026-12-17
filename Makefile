@@ -838,6 +838,10 @@ COMMON_UI_TUI_SRCS := $(shell find apps/common/ui/tui -name '*.cpp' 2>/dev/null)
 COMMON_UI_TUI_OBJS := $(call obj,$(COMMON_UI_TUI_SRCS))
 # vagent/tui draws through common/ui/tui, so every core link carries it.
 XUDU_CORE_OBJS  := $(COMMON_XANADU_OBJS) $(COMMON_UI_TUI_OBJS)
+# The rest of common/ui, for links that already carry XUDU_CORE_OBJS: naming
+# the terminal objects twice on one link line defines every symbol in them
+# twice.
+COMMON_UI_NON_TUI_OBJS := $(filter-out $(COMMON_UI_TUI_OBJS),$(COMMON_UI_OBJS))
 XUZZ_OBJS       := $(call obj,$(XUZZ_SRCS))
 # One refusal to run without the XDG redirect, shared by all three binaries.
 TEST_SUPPORT_SRCS := tests/support/xdg_guard.cpp tests/support/scratch_dir.cpp
@@ -1132,8 +1136,8 @@ $(OBJDIR)/xudu: $(OBJDIR)/xuzz
 .PHONY: xudu
 
 xuzz: $(OBJDIR)/xuzz
-$(OBJDIR)/xuzz: $(XUZZ_OBJS) $(XUDU_CORE_OBJS) $(COMMON_UI_OBJS) $(LIBLINK)
-	$(CXX) $(LDFLAGS) -o $@ $(XUZZ_OBJS) $(XUDU_CORE_OBJS) $(COMMON_UI_OBJS) \
+$(OBJDIR)/xuzz: $(XUZZ_OBJS) $(XUDU_CORE_OBJS) $(COMMON_UI_NON_TUI_OBJS) $(LIBLINK)
+	$(CXX) $(LDFLAGS) -o $@ $(XUZZ_OBJS) $(XUDU_CORE_OBJS) $(COMMON_UI_NON_TUI_OBJS) \
 	  $(APP_LDFLAGS) $(LIBS) $(XUDU_LIBS)
 .PHONY: xuzz
 
@@ -1581,8 +1585,8 @@ render-link-stress: $(OBJDIR)/render-link-stress
 ifdef GLEDITOR_ENABLE_VULKAN
 render-link-stress: shaders
 endif
-$(OBJDIR)/render-link-stress: $(LINK_STRESS_OBJS) $(COMMON_UI_OBJS) $(XUDU_CORE_OBJS) $(LIBLINK)
-	$(CXX) $(LDFLAGS) -o $@ $(LINK_STRESS_OBJS) $(COMMON_UI_OBJS) $(XUDU_CORE_OBJS) \
+$(OBJDIR)/render-link-stress: $(LINK_STRESS_OBJS) $(COMMON_UI_NON_TUI_OBJS) $(XUDU_CORE_OBJS) $(LIBLINK)
+	$(CXX) $(LDFLAGS) -o $@ $(LINK_STRESS_OBJS) $(COMMON_UI_NON_TUI_OBJS) $(XUDU_CORE_OBJS) \
 	  $(APP_LDFLAGS) $(LIBS) $(XUDU_LIBS)
 
 # Proves the decode-index prototype (design/decode-index-spike.md) on real
