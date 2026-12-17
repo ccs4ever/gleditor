@@ -100,7 +100,15 @@ inline constexpr std::array<std::uint8_t, 12> opsSegmentSignature{
 /// The node layout did not change, but a version 8 segment can hold links on
 /// those two dimensions that nothing reads, so it is refused by number (R11:
 /// refuse, do not carry a reader for the old shape).
-inline constexpr std::uint32_t opsSegmentFormatVersion = 9;
+///
+/// Version 10: a `d.patch` record's `d.patch-head` chain names each registered
+/// head it installed by a `+d.ref` reference to the head's own cell, where
+/// version 9 held the head's `+d.name` label as text and resolved it by name
+/// at genesis. The node layout did not change, but a version 9 segment's chain
+/// has no reference to follow, and the head it names is found only by the
+/// label the old reader read, so it is refused by number (R11: refuse, do not
+/// carry a reader for the old shape).
+inline constexpr std::uint32_t opsSegmentFormatVersion = 10;
 
 /**
  * @brief Bytes from the start of the file to the first node. 65,536.

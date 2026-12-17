@@ -856,6 +856,36 @@ TEST(SegmentedOpsSpoolTest, aVersionEightSegmentIsRefusedNamingBothVersions) {
   EXPECT_EQ(spool.size(), 0U);
 }
 
+TEST(SegmentedOpsSpoolTest, aVersionNineSegmentIsRefusedNamingBothVersions) {
+  // Version 9 holds a patch's head chain as head labels in text; this build
+  // follows a +d.ref to the head's own cell, so the old file must not load.
+  constexpr std::uint32_t headLabelsVersion = 9;
+  static_assert(headLabelsVersion < xanadu::opsSegmentFormatVersion);
+  const auto dir = scratchDir("headlabels");
+  std::vector<CompactOpNode> nodes(1);
+
+  xanadu::OpsSegmentHeader old;
+  old.signature     = xanadu::opsSegmentSignature;
+  old.formatVersion = headLabelsVersion;
+  old.headerBytes   = xanadu::opsSegmentHeaderBytes;
+  old.nodeSize      = sizeof(CompactOpNode);
+  old.firstOpIndex  = 1;
+  old.nodeCount     = nodes.size();
+  writeSegmentFileByHand(dir / "v9.ops", nodes, 1, old);
+
+  SegmentedOpsSpool spool;
+  try {
+    std::ignore = spool.addSealedSegment(dir / "v9.ops");
+    FAIL() << "a version 9 segment must be refused";
+  } catch (const xanadu::OpsSegmentUnreadable &e) {
+    EXPECT_THAT(std::string{e.what()},
+                testing::HasSubstr(std::to_string(headLabelsVersion)));
+    EXPECT_THAT(std::string{e.what()}, testing::HasSubstr(std::to_string(
+                                           xanadu::opsSegmentFormatVersion)));
+  }
+  EXPECT_EQ(spool.size(), 0U);
+}
+
 TEST(SegmentedOpsSpoolTest, aHeaderThisBuildDoesNotUnderstandIsRefused) {
   const auto dir = scratchDir("unknown");
   std::vector<CompactOpNode> nodes(1);
