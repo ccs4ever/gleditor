@@ -415,7 +415,8 @@ It does **not** catch a number that was released and then re-minted *by `CreateC
 that is a fresh, correctly witnessed closure and the number is the only thing the holder still has.
 Saying that would be a lie of omission, so it is stated here: that case is the bare-integer hazard
 above and needs the holder's epoch, which section 14.1 refuses to put on every slot. The tests pin
-the cases above, and the one this leaves open is named in the report that accompanies the card.
+the cases above, and the one this leaves open is closed by section 15: no integer names a runtime
+object at all.
 
 ### 14.3 Who checks, and what it costs
 
@@ -710,8 +711,8 @@ answered: the refusals cover **every claimed runtime object**, not only closure 
 
 **Which kinds that is**, read from the cells that link `d.runtime-object` (`git grep` of the claim
 dimension's writers): the closure value root (`VORTEX_CLOSURE_VALUE/1`, which is also what a lens
-root is: `ApplyLens` reads it), the closure descriptor (`makeClosureDescriptor`,
-`VORTEX_CLOSURE_DESCRIPTOR`), and the bindings descriptor (`makeBindingsDescriptor`,
+root is: `ApplyLens` reads it), the closure descriptor (`makeClosureDescriptor`, its kind cell
+`closure-descriptor`), and the bindings descriptor (`makeBindingsDescriptor`,
 `VORTEX_BINDINGS/1`), plus the shared tag cell each of them links to (the claim edge's other end).
 Frames, cursors, views, shapes, paths and the VM's cell-keyed tables carry no claim edge: a frame
 descriptor is a cell on `d.vortex.frame`, a view, shape or path handle keeps its own epoch box on
@@ -720,3 +721,34 @@ objects in this card's sense and their numbers are unchanged.
 
 The reference rule: a *reference* to a runtime object is not refused (it follows the cell), only a
 bare number. So `CellOfInt` over a `CellReference` is still the identity on it.
+
+### 15.8 Results (built, 2026-12-17)
+
+Four commits on `reusewitness` after the rulings: S1 (`isRuntimeObject`, the routes red and
+`DISABLED_`), S2 (slots are references), S3 (the two refusals, routes enabled), S4 (this section and
+the comments). No format bump (ops format stays 10); no new opcode, dimension or fixture.
+
+**What changed.** `zigzag::isRuntimeObject(arena, cell, claim)` (`arena_copy_out.hpp`) is the one
+public predicate; `runtimeObjectOf` asks it. `IntOfCell` refuses any cell for which it holds;
+`CellOfInt` refuses a *number* naming one (a reference operand is the identity, as before). Both
+refuse by name ("... is a runtime object ..."). `CreateClosure` and `CheckClosureCall` write a
+`CellReference`. The other creators of a runtime object do not leave an integer result slot:
+`makeClosureDescriptor` and `makeBindingsDescriptor` are host calls whose cell is consumed as an
+*input* operand (`CreateClosure`'s descriptor, `RestoreBindings`), and a lens root is a closure
+value made by `CreateClosure`. So the two opcodes are the only reference-slot changes.
+
+**S1: the suite run refusal-first.** With both refusals in, the whole of `xuzz_test` and
+`zigzag_test` passes: nothing in the tree converts a runtime object to or from a number (question 1:
+no legitimate holder through the two opcodes). The scan for integers that name a closure found one
+thing that is *not* a conversion: vlace's lowering embeds the closure root of a top-level function
+and descriptors as **constant operand cells** (`topLevelOperand`, `CreateClosure`'s descriptor
+input). They are program cells, read directly by `ApplyClosure` and `CreateClosure`, released with
+the program, and an integer naming a runtime object that crosses a copy-out is already refused by
+`CopyOut` (`RuntimeObject`). They are not data cells and need no change here; a card that wants
+them as references (so a program could be moved as a unit) is a separate decision. The vlace data
+test confirms a closure in a data value is reached by links, with no Int64 data cell naming it
+(question 5).
+
+**Not done.** `vql-rank-benchmark` stops before it measures ("compiled rank query has unexpected
+result register count: 0"; not caused by this card: it never reaches a closure opcode), so no
+figure is recorded for it; the view dispatch op-count pin passes unchanged.
