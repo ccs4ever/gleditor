@@ -1060,23 +1060,31 @@ Summary:
 Lower everything in 9.4's "sound" rows now (no core change: it is VQL compiler work only), and take
 G2 by option (a).
 
-1. **Tail rows adapt the result kind to the replaced frame's (core, VM).** `ActivationFrame` gains
+1. **Tail rows adapt the result kind to the replaced frame's (core, VM). Approved 2026-12-17.** `ActivationFrame` gains
    `expectedKinds`; `tailInvokeFramePrepared` accepts `(callee Cell, replaced Stream)` and sets it,
    forwarding a replaced frame's own `expectedKinds`; `ReturnFrame` writes each result by it
    (`vortex_tail_call.cpp:77-86`, `vortex_frames.cpp:911-927`). *Justification:* 9.1; it is the only
    way a CPS loop through a closure formal is flat, and it removes a refusal without changing any
    program that works. *Reverse pair* stays refused.
-2. **A new required module extension `ext.tail-call.cell-result` (module ABI).** Registered in the
+2. **A new required module extension `ext.tail-call.cell-result` (module ABI). Approved 2026-12-17.** Registered in the
    extension table beside `ext.tail-call`, enabled by `Runtime::enableExtension`, required by a
    module only when it holds a `$f` tail row. *Justification:* section 9.2(a), the ABI; without it a
    module relying on approval 1 links on an older runtime and fails at run time. No `kAbiVersion`
    bump (section 8.4 did not need one for `ext.tail-call`: no existing module changes id), no opcode,
    no ops-format bump.
-3. **VQL emits `TailApplyClosure` for a named closure callee (VQL compiler, after 1 and 2).**
+3. **VQL emits `TailApplyClosure` for a named closure callee (VQL compiler, after 1 and 2). Approved 2026-12-17.**
    Compile-only; listed so it is approved with its dependency, not slipped in. Not a core change.
-4. **Read-only typed defs omit the participating-guard push (VQL compiler).** Compile-only, no
+4. **Read-only typed defs omit the participating-guard push (VQL compiler). Approved 2026-12-17.** Compile-only, no
    VM change; listed because it drops a guard push and the owner should see that spelled out. The
    claim to be checked before it lands is open question 1.
+
+**Ruling, 2026-12-17: the owner approved approvals 1 to 4 as written.** Approval 1 (the
+`expectedKinds` VM core change) and approval 2 (the module ABI extension
+`ext.tail-call.cell-result`) are approved as specified, the reverse pair staying refused. Approval 3
+(VQL `TailApplyClosure` for a named closure callee) and approval 4 (read-only typed defs omit the
+participating-guard push) are approved as specified. The approvals do not settle section 9.9: its
+open questions are unanswered and stay open. Approval 4 still owes the check named in open question
+1 before the elision lands, and the return-type row of 9.4 still rests on open question 2.
 
 Approvals 1 and 2 are the only core and ABI changes. If 1 or 2 is refused, take (e) (leave the gap)
 or (b) as a separate card with its own opcode approval; do not delete the kind check.
