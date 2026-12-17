@@ -93,7 +93,6 @@ constexpr Elf64_Word PT_LOAD    = 1;
 constexpr Elf64_Word PT_DYNAMIC = 2;
 constexpr Elf64_Word PT_INTERP  = 3;
 
-constexpr Elf64_Word SHT_STRTAB  = 3;
 constexpr Elf64_Word SHT_DYNAMIC = 6;
 
 constexpr Elf64_Sxword DT_NULL    = 0;
