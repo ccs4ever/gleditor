@@ -45,10 +45,10 @@ The VAgent metacircular compiler replaces the C++23 lowering pipeline (`lexer.cp
 VAgent/Vortex compiler whose output is a live, validated, kind-registered fragment graph in the
 agent's `ArenaManifold`. Because Vortex `>Value` and `>Link` instructions cannot populate the
 per-context `VortexVM::opcodeMap_` table (`apps/common/xanadu/vortex/vortex_vm.hpp:269`), the entire
-architecture hinges on one narrow trusted primitive — **`register(h: Cell): Code<Cell>`** (and
-its batch twin **`register_all`**) — backed by `validate`
-(`apps/common/xanadu/vagent/meta.cpp:490-623`) and deferred under live marks to the
-`outstandingMarks() == 0` post-commit boundary (`apps/common/xanadu/vagent/executor.cpp:3024-3029`).
+architecture hinges on one narrow trusted primitive — **`register(h: Cell): Code<Cell>`** (and its
+batch twin **`register_all`**) — backed by `validate` (`apps/common/xanadu/vagent/meta.cpp:490-623`)
+and deferred under live marks to the `outstandingMarks() == 0` post-commit boundary
+(`apps/common/xanadu/vagent/executor.cpp:3024-3029`).
 
 At the same time, four active branch families diverge across the repository and its sibling
 worktrees:
@@ -377,8 +377,8 @@ clause shapes — not `def`-shaped bodies.
      - `agent_cell()` → constant `refCell` holding `Int64(agentCell)`.
      - `head_of(c: Code): Cell` → identity unboxing of the `Code` ref-box slot (`0` extra ops).
      - `make_cell(v: <any>): Cell` → `OpcodeKind::New` + `OpcodeKind::Value` (`[cell, 0, -1, v]`),
-       solving the Value-Cell Paradox so VAgent code can box dynamic `Int`, `Float`, or
-       `Str` values into fresh arena cells.
+       solving the Value-Cell Paradox so VAgent code can box dynamic `Int`, `Float`, or `Str` values
+       into fresh arena cells.
 1. **Spine Host-Step Lowering & Dispatch (`decls.cpp`, `executor.cpp`, `prelude/meta.vagent`) —
    landed for clause bodies:**
    - `Lowerer::isHostVerb` (`decls.cpp:283`), `hostVerbOf` (`:415`), `mintHostStep` (`:575`), and
@@ -1056,12 +1056,12 @@ Stage 2 runs in parallel across **Track A**, **Track B**, and **Track D** (with 
      - `registration(h: Cell): Str` (pure)
      - `dim_named(name: Str): Cell` (pure)
      - `as_body(c: Code): Code<()>` (pure; parameter uses the bare `Code` wildcard
-       `Type{"Code", {}}` so any `Code<T>` narrows to `Code<()>` after descriptor verification,
-       per `design/vagent-metacircular-compiler.md` §3.2 and §4 D7)
+       `Type{"Code", {}}` so any `Code<T>` narrows to `Code<()>` after descriptor verification, per
+       `design/vagent-metacircular-compiler.md` §3.2 and §4 D7)
      - `head_of(c: Code): Cell` (pure; unboxes any `Code<T>` handle to its underlying `Cell` head so
        authors can pass it to `registration`, `validate`, `label_of`, etc.)
-     - `var_of(owner: Cell, key: Str): Cell` (pure; reads `owner`'s `d.vars` record for `key`
-       so `fault:<label>` tombstones and `$validate_error` diagnostics are inspectable in-language)
+     - `var_of(owner: Cell, key: Str): Cell` (pure; reads `owner`'s `d.vars` record for `key` so
+       `fault:<label>` tombstones and `$validate_error` diagnostics are inspectable in-language)
      - `make_cell(val: <any>): Cell` (impure special form `MetaForm::MakeCell` in
        `checker.cpp:1138-1163` accepting `Int`, `Float`, `Str`, or `Cell`).
 
@@ -1271,8 +1271,8 @@ implement, following the VProlog `consult`/`assert` precedent (never `eval(strin
 
 1. **Interface Contract (`apps/common/xanadu/vagent/host_compile.hpp` & `.cpp`):**
    - Exposed in `std:meta` (`prelude/meta.vagent`, `checker.cpp`) as:
-     `compile_fragment(label: Str, params: Cell, result_type: Str, src: Cell): Code<Cell>`
-     (impure; plugs into `MetaRuntime::runMetaHostStep` so `executor.cpp` requires no Wave 2 edits).
+     `compile_fragment(label: Str, params: Cell, result_type: Str, src: Cell): Code<Cell>` (impure;
+     plugs into `MetaRuntime::runMetaHostStep` so `executor.cpp` requires no Wave 2 edits).
 
    - **Inputs:**
 
@@ -1287,9 +1287,8 @@ implement, following the VProlog `consult`/`assert` precedent (never `eval(strin
      - Bills `core.arena().consumeWork()` per byte of `src` and per AST/emitted cell.
      - Runs `parseProgram` → `expandProgram` → `checkProgram` → `compileFragment` into the agent's
        live `ArenaManifold` (respecting `D6` — single arena, no secondary arena).
-     - Invokes `meta.registerCode(object->head)` and returns `Code<Cell>`. On parse/check
-       failure, writes the diagnostic to `var_of(agent_cell(), "fault:" + label)` and returns
-       `Opt::none`.
+     - Invokes `meta.registerCode(object->head)` and returns `Code<Cell>`. On parse/check failure,
+       writes the diagnostic to `var_of(agent_cell(), "fault:" + label)` and returns `Opt::none`.
 
    - **Using `compile_fragment` with `learn_body` / `graft_body` (`D7`):** Because
      `compile_fragment` returns `Opt<Code<Cell>>` and `learn_body`/`graft_body` require `Code<()>`,
@@ -1436,8 +1435,7 @@ batched join verb (`join_batch`) and R2 fragment builder (`build_fragment`), loc
        1. `StrSlice` — `str_slice(s: Str, start: Int, end: Int): Str` (3-in, 1-out; clamped byte
           slice).
        1. `IntToStr` — `int_to_str(n: Int): Str` (1-in, 1-out).
-       1. `StrToInt` — `str_to_int(s: Str): Int` (1-in, 1-out; fails on invalid
-          integer text).
+       1. `StrToInt` — `str_to_int(s: Str): Int` (1-in, 1-out; fails on invalid integer text).
 
 **Exit Gate (Barrier 2):**
 
@@ -2404,9 +2402,8 @@ untyped R1 ASTs are validated and annotated entirely in-language before Stage 5 
        `join_batch`, `build_fragment`, `compile_fragment`).
      - Resolve local `let` bindings, parameter bindings, and owner fields.
    - **Pass 2 (Bidirectional Type Inference & Per-Node Annotation):**
-     - Mint a fresh type-name cell (`"Int"`, `"Float"`, `"Str"`, `"Cell"`, `"()"`,
-       `"List<...>"`, `"Code<...>"`) on each R1 AST node's `+d.values` link
-       (`ZIGZAG-8`).
+     - Mint a fresh type-name cell (`"Int"`, `"Float"`, `"Str"`, `"Cell"`, `"()"`, `"List<...>"`,
+       `"Code<...>"`) on each R1 AST node's `+d.values` link (`ZIGZAG-8`).
      - Enforce condition-position rules (`where`, `holds when`, `succeed when`, `drop when` test
        success, never a value).
    - **Pass 3 (`pure`, `closed`, `arity`, and Capture Synthesis):**

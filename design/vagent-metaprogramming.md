@@ -2572,7 +2572,8 @@ agent Hebbian {                               // `on` is a member declaration �
 All scalar writes, all trailed, all inside one turn. The synapse rank is an ordinary rank of
 junction cells; the walk is `Linked`; the update is the focus-slot `Value` sequence on a state-side
 scalar — `s` is a `Cell` handle, and `set_weight` writes *through* it per §6.1's idiom, not to the
-box. `weight_of` fails on a cell with no weight, so the `if` skips it rather than writing a sentinel.
+box. `weight_of` fails on a cell with no weight, so the `if` skips it rather than writing a
+sentinel.
 
 ### 8.4 Structural plasticity
 
@@ -2758,10 +2759,10 @@ agent Waiter {
 `static` runs `60 * 1000` in the compile arena; `splice` instantiates `policy` with the folded
 literal — both resolved before the artifact is sealed, nothing at run time. The fragment's free name
 `w` binds to `timed`'s plan parameter at the literal's own position — the `cap$0` rename binds it to
-that cell (§5.3) — and the splice produces an `Int`, so the `> 0` comparison is the goal the condition tests. (The examples in §9.2–§9.4 assume the
-executor lowering for belief/action bodies — §4.1's scope note; only §9.1 is inside today's scalar
-subset, and the `believes`/`findall` reads above are the checker-admitted, compiler-refused phantoms
-the §9 preamble names.)
+that cell (§5.3) — and the splice produces an `Int`, so the `> 0` comparison is the goal the
+condition tests. (The examples in §9.2–§9.4 assume the executor lowering for belief/action bodies —
+§4.1's scope note; only §9.1 is inside today's scalar subset, and the `believes`/`findall` reads
+above are the checker-admitted, compiler-refused phantoms the §9 preamble names.)
 
 ______________________________________________________________________
 

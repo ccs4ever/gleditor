@@ -478,16 +478,15 @@ query lowering. **Decision rule:** prefer §7.2's list+`Opt`+event-reply for rea
 queries; reserve the clause bank for write/mutate (`believe`/`revise`/`forget`) once 5.2 dispatch
 and agent-cell binding land.
 
-**Residual — latent bug, now a loud refuse:** belief host verbs inside a member `def` used to emit
-a silent `()` (Unit) stub — `emitDeclHead` is always invoked `stubIsBoolean=false` on this path —
-with the `image.stubbed` audit suppressed (`decls.cpp:1869–1904,243`) — member-def `emitSpine` is
-never invoked and member-def fragments lack agent-cell binding (`$owner` only for skill/behavior
-walks; `MetaRuntime::believe` fails without `binds_.agentCell`, `meta.cpp:1078–1081`). **Fixed
-(correctness half):** the `Method`/`Answer` lowering path now refuses any body
-`bodyHasHostVerb` flags before `emitDeclHead`, so the gap surfaces as an `InvalidDeclaration`
-diagnostic instead of a silent wrong-typed stub (`MemberDefHostVerbBodyRefusesNotStubs`). The
-member-def *spine* itself — running those verbs, not just refusing them — remains the §5.2
-residual and still gates WS4b.
+**Residual — latent bug, now a loud refuse:** belief host verbs inside a member `def` used to emit a
+silent `()` (Unit) stub — `emitDeclHead` is always invoked `stubIsBoolean=false` on this path — with
+the `image.stubbed` audit suppressed (`decls.cpp:1869–1904,243`) — member-def `emitSpine` is never
+invoked and member-def fragments lack agent-cell binding (`$owner` only for skill/behavior walks;
+`MetaRuntime::believe` fails without `binds_.agentCell`, `meta.cpp:1078–1081`). **Fixed (correctness
+half):** the `Method`/`Answer` lowering path now refuses any body `bodyHasHostVerb` flags before
+`emitDeclHead`, so the gap surfaces as an `InvalidDeclaration` diagnostic instead of a silent
+wrong-typed stub (`MemberDefHostVerbBodyRefusesNotStubs`). The member-def *spine* itself — running
+those verbs, not just refusing them — remains the §5.2 residual and still gates WS4b.
 
 This is **Phase-5**, sequenced after 5.2 dispatch + agent-cell binding — the gap is integration, not
 substrate (`meta.cpp:967–1149,1364–1419`).

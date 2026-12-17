@@ -339,9 +339,9 @@ Reverse Index:    -N    -(N-1)  -(N-2)          -1
 
 ### No empty values, no sentinels
 
-A value is never empty, so VAgent has no option type, no `Some(...)`, no unwrap operator and no
-`?.` or `??`. Emptiness belongs to a place: a field or a plan's annotated `let` declared `:= none`
-may be empty (see [types](#types)). Reading an empty place fails, and `|` gives the fallback:
+A value is never empty, so VAgent has no option type, no `Some(...)`, no unwrap operator and no `?.`
+or `??`. Emptiness belongs to a place: a field or a plan's annotated `let` declared `:= none` may be
+empty (see [types](#types)). Reading an empty place fails, and `|` gives the fallback:
 
 ```vagent-harmonized
 var current_target: Str := none                 // may be empty
@@ -359,7 +359,6 @@ current_target := none                          // empties it again
 
 - **Map reads fail on a miss**: `m[k]` has the map's value type and fails when `k` is absent, so
   `m[k] | 0` reads with a default and `if m[k] then …` tests membership.
-
 
 ### Tree-backed maps on orthogonal dimensions
 
@@ -496,12 +495,12 @@ ______________________________________________________________________
 
 **Check your reasoning.** These are expression traces, not complete source units or CLI output:
 
-| Expression while enabled() is not believed     | Predicted result                                           |
-| ---------------------------------------------- | ---------------------------------------------------------- |
-| `believes enabled()`                           | Fails: it produces no value.                               |
-| `not believes enabled()`                       | Succeeds with `()`, because the goal inside it fails.      |
-| `if believes enabled() then ()`                | Skips the body and succeeds with `()`.                     |
-| `if believes enabled() then () else fail`      | Runs the failing else arm, so the whole expression fails.  |
+| Expression while enabled() is not believed | Predicted result                                          |
+| ------------------------------------------ | --------------------------------------------------------- |
+| `believes enabled()`                       | Fails: it produces no value.                              |
+| `not believes enabled()`                   | Succeeds with `()`, because the goal inside it fails.     |
+| `if believes enabled() then ()`            | Skips the body and succeeds with `()`.                    |
+| `if believes enabled() then () else fail`  | Runs the failing else arm, so the whole expression fails. |
 
 Once the agent believes `enabled()`, the query succeeds, and either `if` form runs its body and
 succeeds with `()`. The following complete unit uses that distinction:
@@ -653,9 +652,9 @@ its right operand and succeeds with the alternative that matched, so `matched` b
 Parentheses are necessary: `value == 1 | 2` means `(value == 1) | 2`, whose second arm always
 succeeds.
 
-`not expression` succeeds with unit if the expression fails and fails if it succeeds. Prefix `!`
-is generation: `!list` generates list elements and `!string` generates characters; any other operand
-is a type error. A postfix `!` or `?` is not an operator, and `??` and `?.` do not exist. `*value`
+`not expression` succeeds with unit if the expression fails and fails if it succeeds. Prefix `!` is
+generation: `!list` generates list elements and `!string` generates characters; any other operand is
+a type error. A postfix `!` or `?` is not an operator, and `??` and `?.` do not exist. `*value`
 obtains a size, and `++` concatenates lists or strings.
 
 ### The evaluation tiers
@@ -1880,8 +1879,8 @@ arena):
 - The commit is sealed with an immutable `MicroversionId` and cryptographically signed with Ed25519
   keys and X.509 delegation certificates in `AUTHORSHIP.tsv`.
 - The store's working head advances to the new microversion via `repoint_head()`.
-- The call yields the sealed `MicroVersion`, and fails when the promote fails. A `none` budget
-  means unbounded.
+- The call yields the sealed `MicroVersion`, and fails when the promote fails. A `none` budget means
+  unbounded.
 
 ### Hypertime navigation with std:hypertime
 
@@ -2160,7 +2159,8 @@ build/vagent-runtime package app.vagent \
   -o app.vnpkg
 ```
 
-Inspect a package's contents, dependencies, and cryptographic digests with `vagent-runtime package inspect`:
+Inspect a package's contents, dependencies, and cryptographic digests with
+`vagent-runtime package inspect`:
 
 ```sh
 build/vagent-runtime package inspect app.vnpkg
@@ -2322,8 +2322,9 @@ Trace across the cluster:
 
 ## Interactive terminal dashboard
 
-`vagent-runtime tui` provides an interactive, terminal-based NCurses dashboard for monitoring live agents,
-inspecting epistemic facts and uncertainty scores, and issuing orchestration commands in real time.
+`vagent-runtime tui` provides an interactive, terminal-based NCurses dashboard for monitoring live
+agents, inspecting epistemic facts and uncertainty scores, and issuing orchestration commands in
+real time.
 
 ```sh
 # Launch interactive dashboard with an agent program
@@ -2638,8 +2639,8 @@ agent Copier {
 
 `run(copy, [41])` returns `42` — the literal's type `Code<Int>` makes the result an `Int`. The
 `lookup` method resolves the same fragment by its `#inc` label; `code_named` yields a `Code<Cell>`,
-so `run` on it returns a `Cell` rather than an `Int` When no fragment has that label, `code_named` fails and
-`|` falls back to the empty cell.
+so `run` on it returns a `Cell` rather than an `Int` When no fragment has that label, `code_named`
+fails and `|` falls back to the empty cell.
 
 ### `graft_*` and `learn_*`: changing the behaviour structure
 
@@ -2695,11 +2696,12 @@ agent Guard {
 ```
 
 `plan_named` resolves the clause by its qualified `demo:Guard.cautious` name (the `module demo`
-header is what makes that module exist) and fails when there is none; `learn_where` requires the new test to be closed, re-points
-the clause's `where` at it and records the patch. Because the replaced test is program-original,
-resuming restores the skeleton's own attachment and re-applies the learned test on top — the change
-affects the *next* plan selection, since `where` is evaluated per selection. A `?t` bound inside the
-test stays inside it: a grafted test cannot export `?`-bindings to the clause body.
+header is what makes that module exist) and fails when there is none; `learn_where` requires the new
+test to be closed, re-points the clause's `where` at it and records the patch. Because the replaced
+test is program-original, resuming restores the skeleton's own attachment and re-applies the learned
+test on top — the change affects the *next* plan selection, since `where` is evaluated per
+selection. A `?t` bound inside the test stays inside it: a grafted test cannot export `?`-bindings
+to the clause body.
 
 `learn_plan` grows a clause rather than re-pointing one:
 `learn_plan("Feed", "near_water", test, body)` appends a fresh clause to `Feed`'s rank, mints its
@@ -2924,23 +2926,23 @@ Implementation is proceeding in iterations. `check` checks source, and `run` dri
 file's agent on a single node. You can practice writing accepted units and diagnosing rejected edits
 today. Most runtime stories in this guide teach the specified language for the future executor.
 
-| Area                                     | Status and what it means for this guide                                                                                                                                                                                                                                                                          |
-| ---------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Syntax, types and static restrictions    | Standalone-source checking is implemented as `build/vagent check FILE...`, running the full parse → resolve → expand → check pipeline. Rejected source produces diagnostics and a nonzero exit; module/template gaps are listed below.                                                                           |
-| Metaprogramming                          | `code"…"`, `Code<T>`, `splice`/`static` and the `std:meta` surface check and expand today; the graft/learn/patch/genesis machinery is implemented in the runtime's integration tests, but `vagent run` does not lower `graft_*` and `learn_*` calls yet.                                                         |
-| Internal Vortex compiler                 | A scalar-expression lowering kernel passes integration tests, but it does not compile complete agent programs and has no source CLI command.                                                                                                                                                                     |
-| Running an agent                         | `vagent run FILE [--send 'EVENT{f: v}']...` lowers the program into a module, instantiates it in a module-ABI context, registers the instance's agent and drives it on a single-node runtime until it is quiescent. It passes no start parameters; `vagent run module/Agent(args)` is the specified future form. |
-| REPL, event delivery and observing turns | `run --send` delivers events to one run; a REPL and a way to observe turns require complete language lowering and the actor adapter, and no interactive command language is invented here.                                                                                                                       |
+| Area                                     | Status and what it means for this guide                                                                                                                                                                                                                                                                                                                                                                                        |
+| ---------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| Syntax, types and static restrictions    | Standalone-source checking is implemented as `build/vagent check FILE...`, running the full parse → resolve → expand → check pipeline. Rejected source produces diagnostics and a nonzero exit; module/template gaps are listed below.                                                                                                                                                                                         |
+| Metaprogramming                          | `code"…"`, `Code<T>`, `splice`/`static` and the `std:meta` surface check and expand today; the graft/learn/patch/genesis machinery is implemented in the runtime's integration tests, but `vagent run` does not lower `graft_*` and `learn_*` calls yet.                                                                                                                                                                       |
+| Internal Vortex compiler                 | A scalar-expression lowering kernel passes integration tests, but it does not compile complete agent programs and has no source CLI command.                                                                                                                                                                                                                                                                                   |
+| Running an agent                         | `vagent run FILE [--send 'EVENT{f: v}']...` lowers the program into a module, instantiates it in a module-ABI context, registers the instance's agent and drives it on a single-node runtime until it is quiescent. It passes no start parameters; `vagent run module/Agent(args)` is the specified future form.                                                                                                               |
+| REPL, event delivery and observing turns | `run --send` delivers events to one run; a REPL and a way to observe turns require complete language lowering and the actor adapter, and no interactive command language is invented here.                                                                                                                                                                                                                                     |
 | Language harmonization (P26–P38)         | The accepted language harmonization proposals (P26–P38) specify universal 1-based indexing, places that may be empty instead of option types, goal-directed operator tiers, delimiter orthogonality, algebraic pattern matching, multi-arm plans, tree-backed maps, and first-class hypertime literals. Substrate and engine primitives are implemented in Phase 1; Phase 2 compiler syntax forms are presented in this guide. |
-| Examples                                 | Language examples are complete source units unless marked as prose fragments. Their traces explain specified behavior; frontend acceptance alone does not verify execution.                                                                                                                                      |
-| Native effects and scheduling            | Require the future adapter and explicit host bindings. Declaring a native skill does not supply a device driver.                                                                                                                                                                                                 |
-| Deferred extensions                      | StoreWriter, cross-owner spaces, large-value handles, arbitrary suspension, protocol declarations and shared programs are not initial features.                                                                                                                                                                  |
-| Epistemic-arbitration actor backend     | A second runtime (`vagent/runtime/`, `LocalHost`/`AgentExecutor`) with its own command line, `build/vagent-runtime`: `check-runtime FILE...` checks its dialect and `run FILE --agent NAME [--arg K=V] [--send ...] [--advance DUR]` runs agents on it. The rows below are its commands. |
-| Cluster nodes and routing             | `vagent-runtime node --node ID --listen PORT [--peer ID=ADDR] [--forward EV=NODE:AGENT]` runs concurrent cluster nodes with non-blocking TCP peer routing.                           |
-| Cluster packaging                     | `vagent-runtime package` and `vagent-runtime package inspect` build and inspect multi-target `.vnpkg` packages with bundled libraries and Ed25519 author provenance.                         |
-| Native host sandbox                   | `vagent-runtime native seal`, `approve`, and `withdraw` manage sandboxed `.vnprog` native host modules under two-phase OS lockdowns with dual shared-memory ring buffers.            |
-| Terminal user interface (TUI)         | `vagent-runtime tui [FILE] [--agent NAME] [--step] [--headless]` launches the interactive NCurses dashboard for monitoring, querying beliefs, and orchestrating agents in real time. |
-| Schema compatibility & upgrade        | `vagent-runtime check-runtime --upgrade OLD NEW` verifies field, container, and predicate upgrade compatibility.                                                                     |
+| Examples                                 | Language examples are complete source units unless marked as prose fragments. Their traces explain specified behavior; frontend acceptance alone does not verify execution.                                                                                                                                                                                                                                                    |
+| Native effects and scheduling            | Require the future adapter and explicit host bindings. Declaring a native skill does not supply a device driver.                                                                                                                                                                                                                                                                                                               |
+| Deferred extensions                      | StoreWriter, cross-owner spaces, large-value handles, arbitrary suspension, protocol declarations and shared programs are not initial features.                                                                                                                                                                                                                                                                                |
+| Epistemic-arbitration actor backend      | A second runtime (`vagent/runtime/`, `LocalHost`/`AgentExecutor`) with its own command line, `build/vagent-runtime`: `check-runtime FILE...` checks its dialect and `run FILE --agent NAME [--arg K=V] [--send ...] [--advance DUR]` runs agents on it. The rows below are its commands.                                                                                                                                       |
+| Cluster nodes and routing                | `vagent-runtime node --node ID --listen PORT [--peer ID=ADDR] [--forward EV=NODE:AGENT]` runs concurrent cluster nodes with non-blocking TCP peer routing.                                                                                                                                                                                                                                                                     |
+| Cluster packaging                        | `vagent-runtime package` and `vagent-runtime package inspect` build and inspect multi-target `.vnpkg` packages with bundled libraries and Ed25519 author provenance.                                                                                                                                                                                                                                                           |
+| Native host sandbox                      | `vagent-runtime native seal`, `approve`, and `withdraw` manage sandboxed `.vnprog` native host modules under two-phase OS lockdowns with dual shared-memory ring buffers.                                                                                                                                                                                                                                                      |
+| Terminal user interface (TUI)            | `vagent-runtime tui [FILE] [--agent NAME] [--step] [--headless]` launches the interactive NCurses dashboard for monitoring, querying beliefs, and orchestrating agents in real time.                                                                                                                                                                                                                                           |
+| Schema compatibility & upgrade           | `vagent-runtime check-runtime --upgrade OLD NEW` verifies field, container, and predicate upgrade compatibility.                                                                                                                                                                                                                                                                                                               |
 
 ### Command line reference
 

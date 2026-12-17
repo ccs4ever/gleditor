@@ -323,25 +323,24 @@ Options for the registration gap:
   write — drain-time for deferred requests, and the pending marker carries the head *cell*, not a
   label, since the enumeration is re-derived), files the head on `d.code`, and returns the handle
   `code_named` vends — the returned `Code<Cell>` is provably the live one (`reify` twins never carry
-  it). The batch form is a **distinct name** — `register_all(hs: [Cell]): [Code<Cell>]` — since
-  verb signatures resolve name-keyed with no overloading and no union types
-  (`checker.cpp:966-1020`); the alternatives are a checker special arm (the `run`/`reify` `metaForm`
-  precedent, `checker.cpp:1255-1264`) or an `any` param that silently gives up the compile-time
-  refusal this design exists for, so the separate name is the honest shape. All-or-nothing per
-  registration unit, the fault record attributing the refusing element by label — and
-  `register`/`register_all` **require a `+d.name` label**: an unlabeled head's tombstone would
-  collapse to the shared `fault:` key (`varsRecord` last-write-wins), so unlabeled input refuses at
-  request time. Impure; reserved under `import std:meta` (the `run`/`value_of` precedent — the
-  reserved-name arm covers `registration` and `dim_named` too, or a member `def` of either silently
-  shadows a builtin). Refusal is `Opt`-empty plus a statement-failure; the *named* missing-callee
-  cause rides a `fault:<label>` `d.vars` record on the agent cell — the `dropPatch` tombstone
-  convention verbatim — since the host-step channel drops text and program-observable causes are a
-  fixed vocabulary (`executor.cpp:2751`). Refusal splits by phase under universal deferral: the
-  synchronous failure can only fire on request-time-checkable bits (`!isOpCell(head)`, missing
-  label, the `vagent.max_pending_registers` queue cap); every shape/callee failure discovered at
-  drain is a tombstone, not a refusal. One idiom consequence: `register(h)` fails when the request is
-  refused, so the idiom is bind-then-run, *next turn* (4.1 removed `Opt`; there is nothing to
-  unwrap).
+  it). The batch form is a **distinct name** — `register_all(hs: [Cell]): [Code<Cell>]` — since verb
+  signatures resolve name-keyed with no overloading and no union types (`checker.cpp:966-1020`); the
+  alternatives are a checker special arm (the `run`/`reify` `metaForm` precedent,
+  `checker.cpp:1255-1264`) or an `any` param that silently gives up the compile-time refusal this
+  design exists for, so the separate name is the honest shape. All-or-nothing per registration unit,
+  the fault record attributing the refusing element by label — and `register`/`register_all`
+  **require a `+d.name` label**: an unlabeled head's tombstone would collapse to the shared `fault:`
+  key (`varsRecord` last-write-wins), so unlabeled input refuses at request time. Impure; reserved
+  under `import std:meta` (the `run`/`value_of` precedent — the reserved-name arm covers
+  `registration` and `dim_named` too, or a member `def` of either silently shadows a builtin).
+  Refusal is `Opt`-empty plus a statement-failure; the *named* missing-callee cause rides a
+  `fault:<label>` `d.vars` record on the agent cell — the `dropPatch` tombstone convention verbatim
+  — since the host-step channel drops text and program-observable causes are a fixed vocabulary
+  (`executor.cpp:2751`). Refusal splits by phase under universal deferral: the synchronous failure
+  can only fire on request-time-checkable bits (`!isOpCell(head)`, missing label, the
+  `vagent.max_pending_registers` queue cap); every shape/callee failure discovered at drain is a
+  tombstone, not a refusal. One idiom consequence: `register(h)` fails when the request is refused,
+  so the idiom is bind-then-run, *next turn* (4.1 removed `Opt`; there is nothing to unwrap).
 
   `Code<Cell>` does not reach every install verb: `compatible` is **invariant** in `T` — the
   bare-`Code` wildcard arm fires only on unparameterized expected types (`checker.cpp:665-674`), and
@@ -410,25 +409,26 @@ Options for the registration gap:
   `fault:<label>` on failure (the `genesis.cpp:219-228` `dropPatch` precedent — `m0` is already
   discarded when it runs, so a broken graph is a recorded fault, not a rolled-back turn); `register`
   inside genesis (marks==0) applies synchronously — a third code path, how (d)-installed twins get
-  registered; and a observability is a *status* verb, not a success test: `registration(h: Cell): Str`
-  returns `absent`|`pending`|`committed` (pure, callable in conditions). `committed` is the durable
-  fact — carrier-listed **or program-image registered** (`code"…"`/image heads are registered by
-  `registerProgramImage`'s `ops` enumeration, a space fact the verb reads, not the map; an
-  already-`committed` head passed to `register` returns its handle idempotently — no walk, no
-  tombstone). Where `RunCall`'s map read diverges from `committed` is the **restore window** —
-  post-fold, pre-(b½)-rebind, the carrier is durable but the per-context index is unbuilt — plus
-  session-minted map entries with no space backing (`fail_step`, `mesh_evaluator.cpp:667`), which
-  report `absent`; in the pending window map and carrier agree (both absent — `pending` is the third
-  state precisely because success or failure couldn't express it). The durable half needs no verb at all — the
-  carrier rank is `Linked`-walkable. At drain, E1-iv's callee check consults **pending ∪ committed
-  within the same drain unit**, and the drain is two-pass with **per-head isolation**:
-  enumerate+validate every pending request against committed ∪ *same-unit heads that themselves
-  validated*, then commit the survivors — a same-unit callee that faults its own check faults its
-  dependents transitively (the tombstone names it), while independent heads commit; committing A
-  with an absent callee would be a committed-but-broken registration, which is worse than the fault.
-  The carrier write *is* the commit act — a drain-faulted head's entry is never appended, so
-  `registration` reads `absent`, retry is not a no-op, and the fault record lands as the
-  `fault:<label>` `d.vars` tombstone keyed by the requested head's label.
+  registered; and a observability is a *status* verb, not a success test:
+  `registration(h: Cell): Str` returns `absent`|`pending`|`committed` (pure, callable in
+  conditions). `committed` is the durable fact — carrier-listed **or program-image registered**
+  (`code"…"`/image heads are registered by `registerProgramImage`'s `ops` enumeration, a space fact
+  the verb reads, not the map; an already-`committed` head passed to `register` returns its handle
+  idempotently — no walk, no tombstone). Where `RunCall`'s map read diverges from `committed` is the
+  **restore window** — post-fold, pre-(b½)-rebind, the carrier is durable but the per-context index
+  is unbuilt — plus session-minted map entries with no space backing (`fail_step`,
+  `mesh_evaluator.cpp:667`), which report `absent`; in the pending window map and carrier agree
+  (both absent — `pending` is the third state precisely because success or failure couldn't express
+  it). The durable half needs no verb at all — the carrier rank is `Linked`-walkable. At drain,
+  E1-iv's callee check consults **pending ∪ committed within the same drain unit**, and the drain is
+  two-pass with **per-head isolation**: enumerate+validate every pending request against committed ∪
+  *same-unit heads that themselves validated*, then commit the survivors — a same-unit callee that
+  faults its own check faults its dependents transitively (the tombstone names it), while
+  independent heads commit; committing A with an absent callee would be a committed-but-broken
+  registration, which is worse than the fault. The carrier write *is* the commit act — a
+  drain-faulted head's entry is never appended, so `registration` reads `absent`, retry is not a
+  no-op, and the fault record lands as the `fault:<label>` `d.vars` tombstone keyed by the requested
+  head's label.
 
 - **(E2) Lift the `FieldSet` decode ceiling** and drop `RunCall`'s map- membership requirement —
   content-decode the whole enum. Rejected: it collapses the registered/unregistered distinction the
@@ -601,9 +601,9 @@ residual, and stages 5–7. Line cites drifted again — re-verify at implementa
   section names.
 - **P4 — `register` verb + pending-drain machinery** (`meta.cpp`, `executor.cpp`, `decls.cpp`,
   `checker.cpp`): emit arm + `runHostStep` dispatch, trailed pending markers, enumerated two-pass
-  drain sites, `fault:<label>` `d.vars` tombstones, atomic `Code<Cell>` return via
-  `registerHead`, the `registration` status verb (pure), `dim_named(name: Str): Cell`,
-  `as_body` descriptor-checked narrow, reserved-name arms in the checker for all four new verbs.
+  drain sites, `fault:<label>` `d.vars` tombstones, atomic `Code<Cell>` return via `registerHead`,
+  the `registration` status verb (pure), `dim_named(name: Str): Cell`, `as_body` descriptor-checked
+  narrow, reserved-name arms in the checker for all four new verbs.
 - **P5 — `+d.lineage` edge at `reify`** (`meta.cpp`): twin → source link for provenance-by-link,
   `d.lineage` filed on `d.dims`; `-d.lineage` enumerates all-time twins — dead copies keep edges
   until reclamation, so aliveness is the reader's filter.

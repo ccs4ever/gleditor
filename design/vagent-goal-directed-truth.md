@@ -13,9 +13,9 @@ Progress: phases 0 to 4 are done in the front end, so `Bool`, `true`, `false` an
 from the C++ checker, lowering, docs and tests. One phase 4 item is left: lowering a place that may
 be empty, so that reading it while empty fails at run time (§6, phase 4 step 4). The owner chose to
 leave that for later and move on to the self-hosted compiler, which is done on the branch
-`vagent/goal-directed-truth-selfhost` (§9). A second pass on that branch, after merging `feature/vql-completion`
-and the epistemic arbitration work, removed them again together with the option operators and
-lowered the empty place (§9.1).
+`vagent/goal-directed-truth-selfhost` (§9). A second pass on that branch, after merging
+`feature/vql-completion` and the epistemic arbitration work, removed them again together with the
+option operators and lowered the empty place (§9.1).
 
 ## Contents
 
@@ -241,9 +241,9 @@ kind, so it has 17 kinds.
 The eleven stdlib files (`ast`, `lexer`, `parser`, `resolve`, `expand`, `checker`, `decls`,
 `emitter`, `fragment`, `arbitration`, `mind`) are rewritten in the goal-directed style. A classifier
 is an alternation of literals (`kind == ("call" | "paren")`, `c ? any("0123456789")`), a lookup ends
-`else fail` instead of returning a sentinel, a yes-or-no state is a place declared `var x: () :=
-none`, set with `x := ()` and tested with `if x`, and a procedure that used to return `true` or
-`false` succeeds or fails. Each file checks with the C++ checker.
+`else fail` instead of returning a sentinel, a yes-or-no state is a place declared
+`var x: () := none`, set with `x := ()` and tested with `if x`, and a procedure that used to return
+`true` or `false` succeeds or fails. Each file checks with the C++ checker.
 
 The in-language emitter (`inlang_emitter.cpp`) lowers a comparison the goal-directed way: when it
 holds, it yields its right operand; when it does not, a `Not` and a `Branch` jump to the fragment's
@@ -283,8 +283,8 @@ after the merges, rather than in each one. That pass:
 - removes the option operators from both parsers: `??`, postfix `?`, postfix `!`, `?.` and the
   `Some` pattern are refused with a message that names the operator as gone, and `x ?? d` becomes
   `x | d`. Prefix `!` stays as generation, and `a? - 1` is the scan `a ? (-1)`;
-- lowers a place that may be empty on `feature/vql-completion`'s absence marker, so reading it
-  while empty fails in the C++ lowering, and a map read that misses fails with the map's value type;
+- lowers a place that may be empty on `feature/vql-completion`'s absence marker, so reading it while
+  empty fails in the C++ lowering, and a map read that misses fails with the map's value type;
 - rewrites the self-hosted modules in the same pass, including the in-language emitter's `|`.
 
 Gaps found along the way:
