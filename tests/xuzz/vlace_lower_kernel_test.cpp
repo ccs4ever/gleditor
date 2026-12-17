@@ -299,8 +299,8 @@ TEST(VlaceLowerKernelTest, ATailRecursiveLoopRunsFarBeyondTheFrameBudget) {
   // own and not what this card bounds) this is a fair pin of the frame depth
   // alone: a non-tail `count`-shaped version of this exact program is
   // RecursionDeeperThanTheFrameBudgetIsRefusedCleanly above.
-  EXPECT_EQ(rig.show("loop n = if n == 0 then 0 else loop (n - 1) ; "
-                     "loop 100000"),
+  EXPECT_EQ(rig.show("loop n = if n == 0 then 0 else loop (n - 1) ; loop " +
+                     std::string(farBeyondFrameBudget)),
             "0");
 }
 
