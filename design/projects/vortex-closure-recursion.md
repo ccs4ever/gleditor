@@ -951,11 +951,13 @@ loop depth-bound. Do not delete the kind check without the expected-kind write: 
 silently.
 
 The VQL side is small: in `compileClosureInvocation` extend the `tail` test
-(`compile_call.cpp:387-390`) from "callee is the frame's own `$self`" to "any `Explicit` call whose
-callee is a name or bare variable" once approval 1 lands, and add the extension requirement at
-`compile_module.cpp:259-265` when such a row was emitted. A callee that is not a name
-(`($f)(...)`, `$m[0](...)`) stays plain; the lowering needs only the handle, but keeping the first
-cut to named callees keeps the compile-time test readable.
+(`compile_call.cpp:387-390`) from "callee is the frame's own `$self`" to "any `Explicit` call, whatever
+expression names the callee" once approval 1 lands, and add the extension requirement at
+`compile_module.cpp:259-265` when such a row was emitted. Owner ruling
+2026-12-17 (question 4): named and anonymous callees are covered in one go, so a callee that is not
+a name (`($f)(...)`, `$m[0](...)`, a lambda literal applied in place) is lowered the same way: the
+lowering needs only the closure handle, whatever expression produced it, and `CheckClosureCall`
+still precedes the row.
 
 ### 9.4 G3: each excluded form, decided
 
@@ -1001,9 +1003,13 @@ lambda has no return type to discharge).
   canonical text used for contract descriptors) and set the tail flag only on equality; a callee with
   no return type or a different one stays plain. `frameTailEligible_` becomes a per-call-site test
   rather than a per-frame flag for typed frames.
-- *Restriction:* only for a type with no defaults. `emitRequiredContractMatch` passes default slots
-  (`:623-630`) and a computed default may be applied to the result, which a forward would skip. The
-  compile-time test is `!hasComputedDefault(type)` and no default slots.
+- *Restriction:* only for a type with no computed default. `emitRequiredContractMatch` passes
+  default slots (`:623-630`). This note first assumed a default may be applied to the result, which
+  a forward would skip. Open question 2 found that `RequireContract` never writes its subject
+  (9.9), so a literal default is no obstacle and equality of types suffices; the compile-time test
+  narrows to `!hasComputedDefault(type)`, kept only because the computed-default branch
+  (`compile_contract.cpp:631-672`) compiles a graph match whose validator
+  (`compileContractValidator`) was not audited for writes.
 - *Refused alternative:* a subtype oracle ("callee's type is narrower"). There is none in the
   contract compiler and writing one is a language feature; equality covers the loops that exist.
 - *Observable difference, stated:* a failing result is reported under the callee's frame name in
@@ -1072,7 +1078,8 @@ G2 by option (a).
    module relying on approval 1 links on an older runtime and fails at run time. No `kAbiVersion`
    bump (section 8.4 did not need one for `ext.tail-call`: no existing module changes id), no opcode,
    no ops-format bump.
-3. **VQL emits `TailApplyClosure` for a named closure callee (VQL compiler, after 1 and 2). Approved 2026-12-17.**
+3. **VQL emits `TailApplyClosure` for a closure callee, named or anonymous (VQL compiler, after 1
+   and 2). Approved 2026-12-17; the owner widened it to anonymous callees the same day.**
    Compile-only; listed so it is approved with its dependency, not slipped in. Not a core change.
 4. **Read-only typed defs omit the participating-guard push (VQL compiler). Approved 2026-12-17.** Compile-only, no
    VM change; listed because it drops a guard push and the owner should see that spelled out. The
@@ -1125,11 +1132,20 @@ positive case.
   return type. About 120 lines of compiler (`compile_block.cpp`, `compile_call.cpp`), 200 of test.
   One day.
 - **TAILGEN-b (needs approvals 1 and 2):** the VM change, the extension id, its docs in the ABI
-  note and section 8.3 of this file, and the VQL emission. About 100 lines of VM, 40 of runtime
+  note and section 8.3 of this file, and the VQL emission for named and anonymous callees. About 100 lines of VM, 40 of runtime
   registration, 60 of compiler, 250 of test, plus the ABI note edit. Two days, and the VM piece
   wants a run of the full tail-call and frame suites (the 1,000,000-iteration test takes about 13
   seconds, ABI note section 8.3).
 - **Order:** a before b; a changes only VQL output.
+- **TAILGEN-a as built (2026-12-17).** `where` lowers as a tail block; a def in
+  `readOnlyDefinitions_` skips `PushGuard` for typed, destructuring and typed-rest formals and its
+  last call is a tail call; a frame with a return type is replaced only by a call of a def that
+  declares the same `TypeExpr` object, which is self-recursion (`frameReturnType_`), and only when
+  the type has no computed default. Deviation from 9.4: the design says "structurally identical"
+  types, but the AST has no `TypeExpr` equality or canonical text to compare (`contract_cells`
+  mints cells, not text), and writing one is a language feature; identity of the shared type
+  object is sound and covers self-recursion, so mutual recursion between defs that spell the same
+  type stays plain until an equality exists. Tests: `vql_tail_call_test.cpp`.
 
 ### 9.8 Refused alternatives
 
@@ -1147,16 +1163,72 @@ positive case.
 1. **Is a guard in a read-only def unobservable?** The argument is that `PushGuard` constrains only
    writes. Verify before approval 4 that nothing else reads the guard stack (diagnostics, the
    `CheckGuards` opcode, `ownedParticipatingGuards` counts) in a frame that owns no mutation group.
+
+   **Ruling, 2026-12-17.** The owner asked to investigate whether dropping the guard is noticeable.
+   Finding: it is not noticeable in any result, refusal, effect, ordering or contract outcome, and
+   it is noticeable in exactly one way, which is a refusal that goes away.
+
+   - *Readers of the guard stack.* Every reader in `vortex_vm.cpp` is about a write, a finish or a
+     frame boundary: guarded source mutation needs a mutation group (`:2283-2290`, `:2387-2395`),
+     `PushGuard` counts against the budget (`:2574-2580`), a cursor may not finish or halt with an
+     active guard (`:4631-4670`, `:4804-4810`), and `ReturnFrame` validates participants
+     (`vortex_frames.cpp:833-858`). A participant is a cell written while the guard was live; a
+     read-only def's graph writes none (`frame_eligibility.cpp:1805-1845`: any closure
+     invocation, lens, foreign callee, effect clause or functor path clears the candidate). No
+     diagnostic or `CheckGuards` reads a guard's presence otherwise.
+   - *The one observable difference: the guard budget.* Each guard counts against
+     `GuardLimits::maxGuards` (128, `vortex_vm.hpp:237`). A typed non-tail recursion deeper than
+     128 was refused as "guard count budget limit exceeded" even when the depth setting allowed it;
+     a read-only def now pushes none and runs to the depth. That is a removed refusal, a ceiling
+     that bought nothing for a def that cannot write, and the same shape the owner ruled against
+     before (no ceilings users work around). It is recorded here so nobody finds it by accident.
+   - *Cost.* One `PushGuard` per typed formal and its prepared validator cells per call are not
+     paid; the entry match stays.
+   - *Tests* (`tests/xuzz/vql_tail_call_test.cpp`): `AReadOnlyTypedDefRunsFlatAndPushesNoGuard`
+     (no `PushGuard` op, `TailInvokeFrame` present, 500 iterations at depth 16),
+     `ATypedAndAnUntypedLoweringAnswerAlike` (results equal),
+     `ATypedTailLoopStillRefusesAMismatchingActual` (a mismatch yields no result, tail and plain),
+     `ATypedDefThatWritesKeepsItsGuardAndItsPlainCalls` (a writing def keeps its guard and its
+     plain calls), and `AReadOnlyTypedDefCostsNoGuardBudget` (the removed refusal, against a def
+     that may write and keeps it).
 2. **Does `RequireContract` ever transform its subject?** 9.4 assumes only default-bearing types do.
    If any type's check rewrites the result (normalisation, coercion), equality of types is not
    enough and the return-type row narrows to "a type with no fields to fill".
+
+   **Ruling, 2026-12-17.** The owner was unsure and asked to check. Finding: no, it does not.
+   `RequireContract` runs `VqlContractExecutor` in required mode: it matches inside an
+   `ArenaSavepoint` and, because `required` is true, rolls it back whether or not the match
+   succeeded; it returns an empty result or a `Postcondition` violation and writes no output slot
+   (`vql/contract_executor.cpp:98-142`). The matcher itself (`vql/contracts.cpp`) contains no
+   `link`, `writeValue`, `makeCell` or `expectWritten`; a default is returned to the caller as a
+   cell in the captures, never linked into the subject. So the check is a pure predicate on its
+   subject for literal defaults. What this changes in 9.4: the "no defaults" restriction of the
+   return-type row was built on a transformation that does not exist; it narrows to "no computed
+   default" (see the restriction bullet there), because the computed-default branch compiles a graph
+   match (`compile_contract.cpp:631-672`) that this review read but did not audit end to end.
+   Nothing else in 9.4 moves. TAILGEN-a builds the return-type row for self-recursion (see the
+   built note in 9.7).
 3. **The reverse pair.** A vlace frame that tail-applies a VQL closure is refused today, and vlace
    emits the row for every tail application. Is there a host path that hands VQL closures to vlace
    code? If so it is a bug independent of this card, and the fix is a run-time cardinality check
    (at most one cell) at the tail boundary, which would be a third approval.
+
+   **Ruling, 2026-12-17.** There is no cross-language vlace/VQL support yet, so no host path hands a
+   VQL closure to vlace code. The reverse pair stays refused, as 9.1 and approval 1 say; no
+   cardinality check is added and no third approval is needed. If cross-language support is ever
+   built, this question reopens with it.
 4. **Named callees only?** 9.3 limits the first cut to a named or bare-variable callee. Should an
    indexed or parenthesised callee follow, or is the loss acceptable?
+
+   **Ruling, 2026-12-17.** Named and anonymous callees are covered in one go; see 9.3 and approval
+   3. Nothing is left to follow. The work belongs to the later card that emits `TailApplyClosure`
+   (TAILGEN-b), not to TAILGEN-a.
 5. **Where does the cell ceiling bite?** A flat CPS loop mints cells per iteration; on a bare VM
    `maxBackingCells` is a lifetime total (ABI note section 8.3), so a loop of N iterations over L
    locals stops near 1,048,576 / L. Should the limits note give a bare VM a per-call ceiling like
    the module runtime's, so a tail loop's bound is a named row rather than a lifetime accident?
+
+   **Ruling, 2026-12-17.** There is no separate limit. A single callee may use the whole existing
+   max-backing-cells budget if it wants; the module runtime's per-call ceiling and the bare VM's
+   lifetime total stay as they are. The per-call ceiling for a bare VM that this question floated is
+   dropped, and the interplay paragraph of 9.5 adds no row and no default, as it already said.

@@ -47,9 +47,11 @@ VQLCompiler::compileExecutionBlock(const ExecutionBlock &block) {
   using zigzag::vortex::OpcodeKind;
 
   // The last statement of a frame body: its returns are tail positions unless
-  // it loops or filters, which need the frame after the call.
+  // it loops, which needs the frame after the call. A `where` is a filter
+  // before the action, the shape of an `if` without `else`: on a pass the
+  // action is the last thing that runs, on a fail the block ends with no result.
   const bool tailBlock =
-      std::exchange(tailBlock_, nullptr) == &block && !block.where &&
+      std::exchange(tailBlock_, nullptr) == &block &&
       std::ranges::none_of(block.bindings, [](const auto &binding) {
         return std::holds_alternative<ForClause>(binding);
       });
