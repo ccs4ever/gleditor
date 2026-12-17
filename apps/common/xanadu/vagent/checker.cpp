@@ -982,6 +982,8 @@ std::optional<Function> Checker::function(const Expr &callee, const Decl *owner,
       return builtin({named("Str")}, optional(code(named("Cell"))));
     if (name == "label_of")
       return builtin({named("Cell")}, optional(named("Str")));
+    if (name == "patch_heads")
+      return builtin({named("Cell")}, list(named("Cell")));
     if (name == "validate") return builtin({named("Cell")}, named("Bool"));
     if (name == "weight_of")
       return builtin({named("Cell")}, optional(named("Float")));

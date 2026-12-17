@@ -1556,6 +1556,7 @@ imported, the following are available — the reads are `pure`, the rest impure:
 | `code_named(label)`                   | `Opt<Code<Cell>>` | a fragment head by its `#label`                                    |
 | `test_of(clause)` / `body_of(clause)` | `Opt<Code<Cell>>` | the clause's `where` test / `spin` body wrapped as a `Code` handle |
 | `label_of(cell)`                      | `Opt<Str>`        | a head's `#label` or a learned clause's minted `patch:<n>`         |
+| `patch_heads(patch)`                  | `[Cell]`          | the registered heads a `d.patch` record installed, in chain order  |
 | `validate(cell)`                      | `Bool`            | well-formedness walk over a fragment head's graph                  |
 | `weight_of(cell)`                     | `Opt<Float>`      | the `d.weight`/`d.vars` scalar of a junction or named clause       |
 | `value_of(cell)`                      | `any`             | a `Cell`'s bits — the companion to `run` on a `Code<Cell>`         |

@@ -279,6 +279,29 @@ agent MetaUser {
 )VA");
 }
 
+TEST(VagentMutationTest, PatchHeadsRowIsTypedAsAListOfCells) {
+  accepts(R"VA(
+import std:meta
+agent MetaUser {
+  def probe(patch: Cell): Int {
+    let heads := patch_heads(patch)
+    0
+  }
+}
+)VA");
+  // The operand is a patch cell, not a label.
+  rejects(R"VA(
+import std:meta
+agent MetaUser {
+  def probe(): Int {
+    let heads := patch_heads("patch:0")
+    0
+  }
+}
+)VA",
+          DiagnosticCode::TypeMismatch);
+}
+
 TEST(VagentMutationTest, MutationRowsAreTyped) {
   // Arity is checked — a missing operand fails the call.
   rejects(R"VA(
@@ -632,6 +655,10 @@ TEST(VagentMutationTest, LearnPlanInstallsClausePatchAndRegistrations) {
   const auto ps = patches(h);
   ASSERT_EQ(ps.size(), 1U);
   EXPECT_EQ(h.rt().labelOf(ps[0]), *label);
+  // The chain is the two registered heads by cell, in install order — the
+  // `patch_heads` read.
+  EXPECT_EQ(h.rt().patchHeads(ps[0]),
+            (std::vector<CellRef>{codeRank[0], codeRank[1]}));
   // The patch's meaning is structure: the verb is the dim it leaves by, the
   // module a reference, the ordinal a scalar read as the number it is.
   EXPECT_EQ(h.rt().patchVerb(ps[0]), PatchVerb::LearnPlan);
