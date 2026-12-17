@@ -1,23 +1,59 @@
 # Limits as settings: every bound in the engine and the language runtimes, and how a program reads it
 
-Status: design only, nothing built, no core change made. Author's method: every claim cites
-`path:line` at `feature/vql-completion` tip `03b506f8`; no measurement was taken (no build was run),
-and every cost below is an estimate that says so. Inventory is by grep over `apps/common/xanadu/**`
-and `apps/common/ui/` for `max*`, `k*Max*`, `*Limit*`, `*Budget*`, `*Ceiling*`, `*Cap*`,
-`*Timeout*`, `*Retry*` and naked literals in bound checks; a bound with none of those words and a
-bare literal in a loop condition can have been missed, so §1.12's count is a floor.
+Status: **approved 2026-12-17** (every §5 approval, rulings under §0 and §6); card L0 is being built
+and the other cards are not started. The inventory below is design-time: nothing in §1 to §3 was
+measured, and L0's measurements are recorded in §7. Author's method: every claim cites `path:line`
+at `feature/vql-completion` tip `03b506f8`; no measurement was taken (no build was run), and every
+cost below is an estimate that says so. Inventory is by grep over `apps/common/xanadu/**` and
+`apps/common/ui/` for `max*`, `k*Max*`, `*Limit*`, `*Budget*`, `*Ceiling*`, `*Cap*`, `*Timeout*`,
+`*Retry*` and naked literals in bound checks; a bound with none of those words and a bare literal in
+a loop condition can have been missed, so §1.12's count is a floor.
 
 ## 0. Rulings this note carries out (2026-12-17)
+
+The owner's rulings of 2026-12-17 on this note: **all nine approvals of §5 are approved**, and each
+open question of §6 has its ruling written under it. R3 to R10 below say what each one changed in
+the cards; the arguments they close are in §6.
 
 - **R1.** "Every limit should get a setting for now, we can prune it later." So the test for a row
   is not "would a user plausibly tune it" but "is it a bound a user could meet". Pruning is a later,
   separate pass; §5 asks for it to be a card of its own so the catalogue does not grow without a way
   back.
+
 - **R2.** DEPTHTAIL's gap 1 is carded here: `vquery`, `vpl`, `vprolog` and `vlace` (and `vicon`,
   `vagent`, and the compilers `vqueryc`, `vplc`, `vlacec`, `viconc` where they compile under
   ceilings) read no store, so they always run on compiled defaults
   (`design/projects/vortex-closure-recursion.md` §8.2, "Other hosts"). They must be able to read
   settings.
+
+- **R3 (Q1).** `defaultMaxCycles` is seeded at 100'000'000, unchanged; card L2 then measures a
+  divergent run (wall time, RSS) and records the number in §7. Lowering it is a later ruling made on
+  that number, not a card default.
+
+- **R4 (Q2).** Every limit row is overridable on the command line of the standalone programs. Card
+  L1 carries the flag; L0's registry makes it possible with `EngineLimits::set(key, value)`, which
+  applies the row's own `min`/`max`, so a flag cannot do what a store edit cannot.
+
+- **R5 (Q3).** Four cycle rows, not one: `vortex.call.max_cycles`, `vql.run.max_cycles`,
+  `vpl.run.max_cycles`, `vlace.run.max_cycles`.
+
+- **R6 (Q4).** An edited limit applies **live**, as the rest of `system://settings` does: the
+  setting-changed observer in `xuzz` (`apps/xuzz/xuzz_app.cpp:4246-4250`) already calls
+  `VortexHost::loadConfigFromStore`; L0 makes that one call re-apply the whole registry to the
+  primary context, every worker context and the VQL engine (§3.2).
+
+- **R7 (Q5).** Legacy keys may be renamed, and the old key is **deleted, not aliased** (this repo
+  forbids backwards-compatibility shims). L0 renames the three non-vagent rows; the flat `vagent.*`
+  rows are renamed in L3, where their readers change (§2).
+
+- **R8 (Q6).** Both arity limits, `kMaxRelationArity` and `kMaxProviderArity`, get rows (card L2).
+
+- **R9 (Q7).** Card L4 adds a nesting bound, as a limit row, to every parser that lacks one; it is
+  not only an audit.
+
+- **R10 (Q8).** The prune pass (card L9) is **deferred**: a later manual effort that will decide,
+  among other criteria, which settings are safe for a user to tweak. It is not part of this run, so
+  every row ships and none is deleted for being unused.
 
 Precedent in one paragraph: `vortex.frame.max_depth` is a named default beside the struct
 (`vortex/runtime_limits.hpp:22`), a seeded row whose default is that constant
@@ -45,10 +81,11 @@ Merkle piece and `zz9p` frame (`zigzag/zz9p.hpp:40`, `identity/identity_layout.h
 `maxCellContentSpanCount` and `maxCellLinkRunCount` (`zigzag/manifold.hpp:361-364`); identity field
 widths that are RFC or wire sizes (`identity_layout.hpp:26-29`: 254, 128, 16 KiB, 64);
 `kMaxRelationArity` 8 and `kMaxProviderArity` 5 (`vortex/logic_compile_core.cpp:54`,
-`logic_relations.cpp:37`), **provisionally**, because they size a table; card L2 confirms or moves
-them into §1.3. Parser precedence 1200 (`vprolog/parser.hpp:40`) is a grammar constant. Also not
-here: presentation clamps (`maxLines`, `*MaxWidthShare`, zoom), which are already UI settings and
-bound nothing that can be exhausted, and `libgleditor` and `apps/gleditor` (own YAML config).
+`logic_relations.cpp:37`), **provisionally**, because they size a table; the owner ruled (R8) that
+both get rows, so card L2 moves them into §1.3. Parser precedence 1200 (`vprolog/parser.hpp:40`) is
+a grammar constant. Also not here: presentation clamps (`maxLines`, `*MaxWidthShare`, zoom), which
+are already UI settings and bound nothing that can be exhausted, and `libgleditor` and
+`apps/gleditor` (own YAML config).
 
 ### 1.1 Vortex VM (`apps/common/xanadu/vortex/vortex_vm.hpp`)
 
@@ -241,10 +278,14 @@ noun is the struct the field sits in, so a reader finds the key from the C++ nam
 `vpl.run.max_cycles`, `vlace.run.max_cycles`, `vprolog.solve.max_solutions`, `CheckLimits` ->
 `vagent.check.*`, mesh -> `mesh.actor.*`, `mesh.host.*`, `mesh.job.*`, `mesh.value.*`; evidence ->
 `evidence.<adapter>.*`; the rest by directory (`arena.*`, `quotation.*`, `publication.*`, `swarm.*`,
-`identity.*`, `store.*`). Existing odd names (`vortex.logic_max_cycles`, `vortex.cycle_budget`,
-`vortex.gc_interval_frames`, the flat `vagent.*`) are **kept**: renaming a seeded row orphans a
-user's edit, and "no shims" means the rename would delete the old key, which is a cost for no gain
-until the prune pass (open question 5).
+`identity.*`, `store.*`). Existing odd names are **renamed** (R7, Q5), the old key deleted with no
+alias: `vortex.logic_max_cycles` becomes `vortex.logic.max_cycles` and `vortex.cycle_budget` /
+`vortex.gc_interval_frames` become `vortex.scheduler.cycle_budget` /
+`vortex.scheduler.gc_interval_frames`, all in L0; the flat twelve `vagent.*` rows become
+`vagent.executor.*` in L3, because `executor.cpp` reads them by forty string literals that card
+rewrites anyway. The cost of a rename is that a user's edited value reverts to the default and that
+the old row stays in their store as an unread orphan (nothing deletes it until the deferred prune
+pass); the two scheduler rows were never seeded, so only a hand-added row can be orphaned.
 
 **Type and unit.** One schema shape, `integer`, as every neighbour (`system_docs.cpp:884-960`).
 Bytes are bytes, not MiB, as `vortex.call.max_scratch_bytes` is; the notes state the unit and the
@@ -275,8 +316,8 @@ Rules, per row, in the registry (§3.1) so they are data:
   stay ordered with another carries `atLeast = "<key>"`.
 - A refused value keeps the default and **says so once**, to the log category and, in a standalone
   program, on stderr; today it is silent, which is the `.unreadable` story's opposite
-  (`ui/xanadoc/session.cpp:1697` warns). Whether the editor should refuse at write time is approval
-  4\.
+  (`ui/xanadoc/session.cpp:1697` warns). The editor refusing at write time is approval 4 (approved),
+  carded as L0b (§4); until it lands the reader-side refusal stands alone.
 
 **Schema and notes (governance).** `AGENTS.md` and the engine skill require each system xanadoc to
 stay bidirectionally xanalinked to a Schema and Purpose page and a Notes page, and "adding a setting
@@ -340,8 +381,20 @@ a Make tree with no codegen.
 (`ui/vortex_host.cpp:190-201`). Mesh actors and ABI contexts that build their own arenas
 (`mesh_actor.cpp:197`, `:328`, `mesh_evaluator.cpp:720`) take their limits from the grant, which is
 a request, not a setting; the settings only bound what a grant may ask for (the §1.2 and §1.7 rows),
-as `vortex.call.max_*` already does. A limit that changes while a host is running takes effect at
-the next context, not mid-run: the same rule as today's one-shot `fromStore` (open question 4).
+as `vortex.call.max_*` already does. A limit that changes while a host is running is **applied
+live** (R6, Q4). The path already exists and L0 reuses it rather than adding a second one: an edit
+to `system://settings` fires the session's system-doc callback, `xuzz` re-reads the store at
+`apps/xuzz/xuzz_app.cpp:4246-4250` and calls `VortexHost::loadConfigFromStore`
+(`ui/vortex_host.cpp:274`). Today that call re-applies the primary VM's frame depth and the primary
+stdlib's two ABI bounds and nothing else: worker contexts keep the values they were made with, the
+VQL engine never receives a changed shape ceiling through it (only `setConfig` does,
+`ui/vortex_host.hpp:199`), and the logic budget is pushed by hand before each solve
+(`ui/vortex_host.cpp:1263`, `:1316`). L0 makes `loadConfigFromStore` call `EngineLimits::apply` on
+the primary context, every context in `extraContexts_` and the VQL engine, so a row is live by being
+in the registry. The apply runs on the thread that owns the contexts, between runs; a run already in
+flight finishes under the limits it started with. Standalone programs read once at start; a REPL
+re-reads when the store's version has changed, before each evaluation (card L1, priced by the
+open-cost measurement in §7).
 
 ### 3.3 Standalone programs
 
@@ -391,8 +444,13 @@ the user named it: the same rule `Session` states for a document the user named
 `vqueryc`, `vplc`, `vlacec`, `viconc`: they compile under shape, path, frame-eligibility, contract
 and parse ceilings, so a program that `vquery` accepts under a raised depth would be refused by
 `vqueryc` without them; they read too. Each `main` does one thing:
-`auto limits = EngineLimits::forProgram(options.settingsPath)` then `limits.apply(...)` to what it
-built; the eleven mains stop copying defaults. `gleditor` is exempt (own config).
+`auto limits = EngineLimits::forProgram(options.settingsPath)`, applies each `--limit key=value`
+(R4) with `EngineLimits::set`, then `limits.apply(...)` to what it built; the eleven mains stop
+copying defaults. Precedence is command line over store over default. One repeatable generic flag
+covers every row, present and future, with no per-row flag to add; a key that names no row or a
+value outside the row's `min`/`max` is an error, not a warning, because the user typed it. The
+existing `vprolog -m` stays as the short spelling of `vprolog.solve.max_solutions`. `gleditor` is
+exempt (own config).
 
 ### 3.4 Visibility without a flag
 
@@ -411,7 +469,8 @@ The shape depth row (`vql.shape.max_depth`, 128) and the parse nesting rows (vla
 refusal. Each such row carries a `max` from a measured native-stack budget (card measures at -O2 and
 ASan, in the card that owns the row) and says so in its notes. The VQL, VPL and vprolog parsers show
 no nesting bound in this grep (`vql/parser.cpp` has none outside brace matching, `:1954-1957`);
-whether a hostile source can recurse them is a question for card L4, not asserted here.
+whether a hostile source can recurse them is a question for card L4, which adds the bound where one
+is missing (R9) rather than only reporting it.
 
 ## 4. Cards
 
@@ -425,28 +484,32 @@ over-`max` keep the default and warn; (4) catalogue: every registry row has `Rol
 unit and a default equal to the struct member; (5) standalone program picks up a store value (from
 L1 on, per card, §4.2).
 
-| card | content                                                                                                                                                                                                                                        | size | touches                                                                                                                         |
-| ---- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---- | ------------------------------------------------------------------------------------------------------------------------------- |
-| L0   | `limits.{hpp,cpp}`, `LimitRow`, `EngineLimits`, `fromStore`, `seedLimitSpecs`, `apply`; migrate the 34 existing rows and delete `VortexHostConfig`'s hand copies; the `readSettingsStore` reader; measure open cost and concurrent-writer read | L    | `apps/common/xanadu/limits.*`, `system_docs.*`, `ui/vortex_host.*`                                                              |
-| L1   | standalone discovery: `--settings`, default discovery, refusal text names the row, `:limits`/`--show-limits`; the ten mains                                                                                                                    | M    | `apps/{vquery,vpl,vprolog,vlace,vicon,vagent,vqueryc,vplc,vlacec,viconc}/main.cpp`, `tests/xuzz/`                               |
-| L2   | Vortex VM structs (§1.1), logic/OR-parallel (§1.3), run cycles `vql`/`vpl`/`vlace`/`vprolog` (§1.4, §1.5), the arity decision                                                                                                                  | L    | `vortex/vortex_vm.hpp`, `vortex_stdlib.hpp`, `logic_*`, `or_parallel.*`, `vql/execution.*`, `vpl/execution.*`, `vlace/run_vm.*` |
-| L3   | VQL compile and static ceilings (§1.4 rest), vlace nesting, vagent checker/parser (§1.5, §1.6), `intention_backoff`, replace `settingReader`                                                                                                   | M    | `vql/compiler.hpp`, `contract_cells`, `static_functor_program`, `frame_eligibility`, `vlace/lower_*`, `vagent/*`                |
-| L4   | native-stack row `max`es: measure and set (§3.5); parser nesting audit for VQL/VPL/vprolog                                                                                                                                                     | S    | measure only, plus any bound a parser lacks                                                                                     |
-| L5   | mesh and actors (§1.7)                                                                                                                                                                                                                         | M    | `vortex/mesh_*`                                                                                                                 |
-| L6   | ZigZag/arena and quotation (§1.8, §1.9 first four)                                                                                                                                                                                             | M    | `zigzag/*`, `quoted_structure.hpp`, `quotation_builder.hpp`                                                                     |
-| L7   | store, publication, swarm, identity, view, UI (§1.9 rest) and the hostile-input class                                                                                                                                                          | M    | `publication_*`, `swarm.cpp`, `identity/*`, `session_container.cpp`, `resolver.hpp`, `ui/xanadoc/*`                             |
-| L8   | evidence adapters (§1.10)                                                                                                                                                                                                                      | M    | `evidence/*`                                                                                                                    |
-| L9   | prune pass: for each row, record whether it was ever changed, merged rows that bound the same resource, delete the dead ones (R1's "prune later")                                                                                              | S    | after L2..L8 land                                                                                                               |
+| card | content                                                                                                                                                                                                                                                                                                                        | size | touches                                                                                                                         |
+| ---- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ---- | ------------------------------------------------------------------------------------------------------------------------------- |
+| L0   | `limits.{hpp,cpp}`, `limit_row.hpp` (the std-only `LimitRow`), `EngineLimits`, `fromStore`, `set`, `seedLimitSpecs`, `apply`, live re-application; migrate the 34 existing rows (renaming three, R7) and delete `VortexHostConfig`'s hand copies; the `readSettingsStore` reader; measure open cost and concurrent-writer read | L    | `apps/common/xanadu/limits.*`, `system_docs.*`, `ui/vortex_host.*`                                                              |
+| L0b  | integer `min`/`max` in `SettingSchemaShape` (approval 4): on-disk version bump, old reader deleted, the editor refuses at write time, the row's notes show the range, taken from the registry's `min`/`max`                                                                                                                    | M    | `system_docs.*`, `ui/xanadoc/*` (editor), `tests/xuzz/`                                                                         |
+| L1   | standalone discovery: `--settings`, default discovery, refusal text names the row, `:limits`/`--show-limits`, `--limit key=value` per-row override (R4), REPL re-read on a changed store version; the ten mains                                                                                                                | M    | `apps/{vquery,vpl,vprolog,vlace,vicon,vagent,vqueryc,vplc,vlacec,viconc}/main.cpp`, `tests/xuzz/`                               |
+| L2   | Vortex VM structs (§1.1), logic/OR-parallel (§1.3), the four cycle rows (R5) with `vlace` seeded at 100'000'000 and its measurement recorded in §7 (R3), `vprolog` solutions, both arity rows `kMaxRelationArity`/`kMaxProviderArity` (R8)                                                                                     | L    | `vortex/vortex_vm.hpp`, `vortex_stdlib.hpp`, `logic_*`, `or_parallel.*`, `vql/execution.*`, `vpl/execution.*`, `vlace/run_vm.*` |
+| L3   | VQL compile and static ceilings (§1.4 rest), vlace nesting, vagent checker/parser (§1.5, §1.6), `intention_backoff`, replace `settingReader`                                                                                                                                                                                   | M    | `vql/compiler.hpp`, `contract_cells`, `static_functor_program`, `frame_eligibility`, `vlace/lower_*`, `vagent/*`                |
+| L4   | native-stack row `max`es: measure and set (§3.5); parser nesting audit for VQL/VPL/vprolog, **and a nesting-bound limit row added to every parser that lacks one** (R9)                                                                                                                                                        | M    | measure, plus the parsers that lack a bound (`vql/parser.cpp`, `vpl/*`, `vprolog/parser.hpp`) and their rows                    |
+| L5   | mesh and actors (§1.7)                                                                                                                                                                                                                                                                                                         | M    | `vortex/mesh_*`                                                                                                                 |
+| L6   | ZigZag/arena and quotation (§1.8, §1.9 first four)                                                                                                                                                                                                                                                                             | M    | `zigzag/*`, `quoted_structure.hpp`, `quotation_builder.hpp`                                                                     |
+| L7   | store, publication, swarm, identity, view, UI (§1.9 rest) and the hostile-input class                                                                                                                                                                                                                                          | M    | `publication_*`, `swarm.cpp`, `identity/*`, `session_container.cpp`, `resolver.hpp`, `ui/xanadoc/*`                             |
+| L8   | evidence adapters (§1.10)                                                                                                                                                                                                                                                                                                      | M    | `evidence/*`                                                                                                                    |
+| L9   | **deferred, manual (R10), not part of this run.** Prune pass: decide, among other criteria, which settings are safe for a user to tweak; merge rows that bound the same resource; delete the dead ones (R1's "prune later")                                                                                                    | S    | after L2..L8 land, by the owner                                                                                                 |
 
 ### 4.1 Order and parallelism (two at a time)
 
 L0 first, alone (everything reads its API). Then L1 alongside L2 (L1 touches only `apps/*/main.cpp`
 and `tests/`; L2 touches the engine): **no shared file** except `limits.cpp`'s include line, which
-git merges. After that, pairs by disjoint directories: **L3 + L5** (`vql/`+`vagent/`+`vlace/` vs
-`vortex/mesh_*`), **L6 + L8** (`zigzag/`+`quoted_*` vs `evidence/`), then **L7**, **L4** (needs L2
-and L3 landed), and **L9** last. `system_docs.cpp` is edited only by L0, because rows come from
-`seedLimitSpecs`; without that, every card would edit the one 4070-line catalogue
-(`system_docs.cpp`) and no pair could run, which is the reason the registry is not optional.
+git merges. **L0b** (approval 4; it edits `system_docs.*` and the editor, not rows) follows L1 and
+L2 and runs alone or beside any card whose files are disjoint, which L3 and L5 are. After that,
+pairs by disjoint directories: **L3 + L5** (`vql/`+`vagent/`+`vlace/` vs `vortex/mesh_*`), **L6 +
+L8** (`zigzag/`+`quoted_*` vs `evidence/`), then **L7**, **L4** (needs L2 and L3 landed). **L9 is
+deferred** (R10): a later, manual pass by the owner, not a card of this run. `system_docs.cpp` is
+edited only by L0, because rows come from `seedLimitSpecs`; without that, every card would edit the
+one 4070-line catalogue (`system_docs.cpp`) and no pair could run, which is the reason the registry
+is not optional.
 
 ### 4.2 What "standalone picks up a store value" tests
 
@@ -457,6 +520,9 @@ row named. Each later card adds one such case for its first row, run through the
 `main` entry (so the wiring, not just the struct, is tested).
 
 ## 5. Approvals needed (each a core or cross-cutting change)
+
+**All nine approved by the owner, 2026-12-17.** Approval 4 is carded as L0b, because the card table
+placed it in no card; approval 5's rename of the flat `vagent.*` rows rides with it in L3 (R7).
 
 1. **A shared `limits.{hpp,cpp}` and the `LimitRow` registry in `apps/common/xanadu/`.** Core: a new
    engine-layer module that every subsystem's limits table feeds, and
@@ -505,22 +571,51 @@ row named. Each later card adds one such case for its first row, run through the
    L2 must, then choose among: keep 100M (behaviour unchanged, the R1 default), lower to 10M and let
    the owner raise the row, or a two-tier "interactive 10M, file run 100M". Recommendation: keep
    100M in the seed (this note's rule: default = current), measure, and decide in L9 with data.
+   **Ruling (2026-12-17):** seed 100'000'000, measure in L2 (a divergent `loop(n) := loop(n)` under
+   the real `runBlock`: wall time and peak RSS) and record the number in §7. This keeps "default =
+   current" and moves the lowering decision from L9 (deferred) to the owner, on data. Cost: until L2
+   lands a runaway still spends the full 100M steps.
+
 1. **Per-program overrides.** A row is global to the store. `vprolog -m` and `vquery` flags exist;
    should `--max-cycles` and the like override the row per run? Recommended yes, command line over
-   store over default, as `-m` already behaves; but it adds ten flags and L1's scope grows.
+   store over default, as `-m` already behaves; but it adds ten flags and L1's scope grows. **Ruling
+   (2026-12-17):** yes, every row. The mechanism is one generic repeatable `--limit key=value` (R4)
+   over `EngineLimits::set`, not one flag per row, so L1 adds one option to ten mains rather than
+   ten. It is checked against the row's `min`/`max` and a refusal is an error. Cost: L1's scope
+   grows by the parser and the test per program.
+
 1. **One cycle row or four.** `vql`, `vpl`, `vlace`, and `vortex.call.max_cycles` all say "cycles"
    with defaults 100'000, 100'000, 100M, 100'000. A single `vortex.run.max_cycles` hides that vlace
-   needs 1000x; four rows keep today's behaviour. Recommended four.
+   needs 1000x; four rows keep today's behaviour. Recommended four. **Ruling (2026-12-17):** four
+   (R5). Cost: four rows to keep in step in the catalogue test, and a user raising one expecting the
+   others to follow will find they do not; each row's notes name its siblings.
+
 1. **Does an edited limit apply live or at next start?** Today `fromStore` is read at host
    construction; `xuzz` users editing a row get it on restart. A live path needs the hot-path copy
    to be re-applied on a settings-version change; deferred, and the notes must say "applies at the
-   next start".
+   next start". **Ruling (2026-12-17):** live (R6). The path is the existing settings observer
+   (§3.2); L0 widens what `loadConfigFromStore` re-applies instead of adding a mechanism. Cost: a
+   settings edit now does the re-application work on the UI thread (measured in §7), and a run
+   already in flight keeps the limits it started with. The sentence "applies at the next start" is
+   therefore not in any row's notes.
+
 1. **Rename the odd legacy rows** (`vortex.logic_max_cycles`, `vortex.cycle_budget`, flat
    `vagent.*`) in L9, with the old keys deleted per "no shims"? A user's edited value would revert
-   to default; the owner's call.
+   to default; the owner's call. **Ruling (2026-12-17):** yes, with no alias (R7, §2). L0 renames
+   `vortex.logic_max_cycles`, `vortex.cycle_budget`, `vortex.gc_interval_frames`; L3 the flat
+   `vagent.*`. Cost: an edited value of a renamed row reverts to its default.
+
 1. **The arity limits** (`kMaxRelationArity` 8, `kMaxProviderArity` 5): format-shaped or bound? L2
-   decides on reading the call sites; excluded provisionally (§1.0).
+   decides on reading the call sites; excluded provisionally (§1.0). **Ruling (2026-12-17):** both
+   get rows (R8, card L2). Cost: if the table they size is a fixed `std::array`, the row's `max` is
+   that array's size until L2 makes it growable; L2 records which.
+
 1. **Parser recursion.** §3.5: are the VQL, VPL and vprolog parsers unbounded on nesting? If so that
-   is a defect to card first, then give it a row.
+   is a defect to card first, then give it a row. **Ruling (2026-12-17):** L4 adds a nesting bound,
+   as a limit row, to every parser that lacks one (R9). Cost: card L4 grows from S to M, and each
+   new bound needs a measured native-stack `max` (§3.5).
+
 1. **Pruning criteria** for L9: what "never changed" means without telemetry (the settings store has
-   edit history through microversions; a user's own history is not ours to read).
+   edit history through microversions; a user's own history is not ours to read). **Ruling
+   (2026-12-17):** deferred (R10): a later manual effort by the owner, which will also decide which
+   settings are safe for a user to tweak. Not part of this run.
