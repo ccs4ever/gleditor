@@ -1,7 +1,7 @@
 # Limits as settings: every bound in the engine and the language runtimes, and how a program reads it
 
-Status: **approved 2026-12-17** (every §5 approval, rulings under §0 and §6); card L0 is built on
-branch `limits` and the other cards are not started. The inventory below is design-time: nothing in
+Status: **approved 2026-12-17** (every §5 approval, rulings under §0 and §6); cards L0 and L0b
+are built (§7) and the other cards are not started. The inventory below is design-time: nothing in
 §1 to §3 was measured, and L0's measurements are recorded in §7. Author's method: every claim cites
 `path:line` at `feature/vql-completion` tip `03b506f8`; no measurement was taken (no build was run),
 and every cost below is an estimate that says so. Inventory is by grep over `apps/common/xanadu/**`
@@ -54,6 +54,11 @@ the cards; the arguments they close are in §6.
 - **R10 (Q8).** The prune pass (card L9) is **deferred**: a later manual effort that will decide,
   among other criteria, which settings are safe for a user to tweak. It is not part of this run, so
   every row ships and none is deleted for being unused.
+
+- **R11 (L0b, 2026-12-17).** A row's range bounds (`d.min`/`d.max`) and the range text of its
+  notes are **system-owned**: a projection of the registry, not user data. Every start writes them
+  from the registry for every limit row, existing rows as well as new ones, and never touches the
+  user's value. Nothing is moved aside for lacking them. §7.3 says what this bends.
 
 Precedent in one paragraph: `vortex.frame.max_depth` is a named default beside the struct
 (`vortex/runtime_limits.hpp:22`), a seeded row whose default is that constant
@@ -487,7 +492,7 @@ L1 on, per card, §4.2).
 | card | content                                                                                                                                                                                                                                                                                                                        | size | touches                                                                                                                         |
 | ---- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ---- | ------------------------------------------------------------------------------------------------------------------------------- |
 | L0   | `limits.{hpp,cpp}`, `limit_row.hpp` (the std-only `LimitRow`), `EngineLimits`, `fromStore`, `set`, `seedLimitSpecs`, `apply`, live re-application; migrate the 34 existing rows (renaming three, R7) and delete `VortexHostConfig`'s hand copies; the `readSettingsStore` reader; measure open cost and concurrent-writer read | L    | `apps/common/xanadu/limits.*`, `system_docs.*`, `ui/vortex_host.*`                                                              |
-| L0b  | integer `min`/`max` in `SettingSchemaShape` (approval 4): on-disk version bump, old reader deleted, the editor refuses at write time, the row's notes show the range, taken from the registry's `min`/`max`                                                                                                                    | M    | `system_docs.*`, `ui/xanadoc/*` (editor), `tests/xuzz/`                                                                         |
+| L0b  | **built** (§7.3): integer `min`/`max` in `SettingSchemaShape` (approval 4): on-disk version bump, old reader deleted, the editor refuses at write time, the row's notes show the range, taken from the registry's `min`/`max`                                                                                                                    | M    | `system_docs.*`, `ui/xanadoc/*` (editor), `tests/xuzz/`                                                                         |
 | L1   | standalone discovery: `--settings`, default discovery, refusal text names the row, `:limits`/`--show-limits`, `--limit key=value` per-row override (R4), REPL re-read on a changed store version; the ten mains                                                                                                                | M    | `apps/{vquery,vpl,vprolog,vlace,vicon,vagent,vqueryc,vplc,vlacec,viconc}/main.cpp`, `tests/xuzz/`                               |
 | L2   | Vortex VM structs (§1.1), logic/OR-parallel (§1.3), the four cycle rows (R5) with `vlace` seeded at 100'000'000 and its measurement recorded in §7 (R3), `vprolog` solutions, both arity rows `kMaxRelationArity`/`kMaxProviderArity` (R8)                                                                                     | L    | `vortex/vortex_vm.hpp`, `vortex_stdlib.hpp`, `logic_*`, `or_parallel.*`, `vql/execution.*`, `vpl/execution.*`, `vlace/run_vm.*` |
 | L3   | VQL compile and static ceilings (§1.4 rest), vlace nesting, vagent checker/parser (§1.5, §1.6), `intention_backoff`, replace `settingReader`                                                                                                                                                                                   | M    | `vql/compiler.hpp`, `contract_cells`, `static_functor_program`, `frame_eligibility`, `vlace/lower_*`, `vagent/*`                |
@@ -678,3 +683,34 @@ cheaper, not dearer, with every read now on the one model.
 1. **The editor already refuses a wrong type.** `setSetting` throws on a string written to an
    integer row, so the non-integer case in §2 is reachable only from a hand-edited store; the range
    cases (`0`, negative, above the member type) are not refused by the editor until L0b.
+
+### 7.3 Card L0b (built 2026-12-17, reworked under R11)
+
+`SettingSchemaShape` gained `bounds` (one optional `min`/`max` per expected type). On disk each
+bound is a scalar cell posward from the schema type clone on two new dimensions, `d.min` and
+`d.max`, beside `d.default`. The range is written once, from the registry's `min`/`max`
+(`seedLimitSpecs`); the notes end `; range: <min> to <max>` from the same fields.
+
+- **No version bump and no refusal (R11).** The first build of L0b bumped the shape and moved an
+  old store aside; the owner ruled against it. The store tables version (4) is untouched and so is
+  the ops segment. `ensureSetting` now refreshes an existing row: it writes the bounds cells
+  (creating the dimensions and cells an old store lacks), replaces only the `; range:` tail of the
+  notes, and leaves the value alone. The session runs `ensureAllSettings` at start for the UI and
+  settings stores. A registry change reaches an already-seeded row by the same path.
+- **This bends "bump and refuse", and is not a compatibility shim.** There is no reader for an old
+  format: the bounds are derived data, rewritten the way any registry change is, so a store from
+  before ranges and a store from before a registry edit are the same case. User values are never
+  rewritten.
+- **A stored value outside a refreshed range** is kept as stored; the L0 reader refuses it and the
+  default applies. The refresh logs one `xuzz.settings` warning naming the row, once per start.
+- **Editor.** `validate` (the write path, `updateEntry`/`setSetting`) refuses a value outside the
+  bounds: `Schema violation for setting 'k': No schema alternative matched (Element 0 (value 0) is
+  below the minimum 1)` (or `above the maximum N`). A refused write leaves the store unchanged.
+- **Reader.** Model validity at read time checks types only, so one hand-edited out-of-range value
+  costs its own row, not the store. Reader and editor take their bounds from the same registry
+  fields; a test probes both at each edge. The read-only `readSettingsStore` cannot write and so
+  reads the registry's bounds, as it always did.
+- **Findings.** (1) Settings stores did not run `ensureAllSettings` at start before (only UI did),
+  so rows added by a later card never reached an existing settings store; they do now. (2) L0's
+  tests that seeded an out-of-range value through `setSetting` write the value cell directly, since
+  the editor refuses it.
