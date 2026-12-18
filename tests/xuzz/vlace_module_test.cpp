@@ -15,6 +15,7 @@
 #include "common/xanadu/vlace/parser.hpp"
 #include "common/xanadu/vlace/prelude.hpp"
 #include "common/xanadu/vortex/module_loader.hpp"
+#include "common/xanadu/vql/compiler.hpp"
 #include "common/xanadu/zigzag/arena_manifold.hpp"
 
 namespace xanadu::vlace {
@@ -121,6 +122,32 @@ TEST(VlaceModuleTest, AnImportingModuleIsNotBuiltYet) {
                 "lib:importer");
   ASSERT_FALSE(refused);
   EXPECT_EQ(refused.error().code, CompileError::NotExportable);
+}
+
+// An import binds Data exports only. A VQL def exported as a Generator is
+// code, not a value, so binding it as a thunk would misread its entry; it is
+// refused by name, and a selective import of it is refused the same way.
+TEST(VlaceModuleTest, AnImportRefusesAnExportThatIsNotData) {
+  Vlace f;
+  vql::VQLCompiler vql(f.core, f.vm);
+  vql::CompilationOptions options;
+  options.module = vql::CompilationOptions::ModuleBuild{
+      .path = "lib:vqlgen", .version = "1", .definitions = {"seven"}};
+  auto compiled = vql.compile("def seven() := 7; seven()", options);
+  ASSERT_TRUE(compiled.success) << compiled.errorMessage;
+  ASSERT_TRUE(compiled.module);
+  const auto built = compiled.module->build();
+  ASSERT_TRUE(built) << built.error().message;
+  ASSERT_TRUE(abi::publishModule(f.core, built->module));
+
+  for (const auto *source :
+       {"import \"lib:vqlgen\";\n1", "import \"lib:vqlgen\" (seven);\n1"}) {
+    SCOPED_TRACE(source);
+    const auto refused = f.run(source);
+    EXPECT_TRUE(refused.starts_with("ERR:NotExportable")) << refused;
+    EXPECT_NE(refused.find("seven"), std::string::npos) << refused;
+    EXPECT_NE(refused.find("Generator"), std::string::npos) << refused;
+  }
 }
 
 TEST(VlaceModuleTest, ThePreludeHasOneModuleIdOnEveryCore) {

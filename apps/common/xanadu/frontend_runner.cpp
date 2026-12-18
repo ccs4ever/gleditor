@@ -168,14 +168,14 @@ CellRef materializeLace(ResultBuilder &builder, vlace::Compiler &compiler,
           "Effect or partial constructor is not a portable result");
     auto root = builder.arena().makeCell(v->tag);
     seen.emplace(v.get(), root);
+    // VLACE builds Cell and Dim over a reference to the cell (never its
+    // number as data), so the capability is a Reference value.
     if ((v->tag == "Cell" || v->tag == "Dim") && v->args.size() == 1) {
       auto ref = compiler.forceValue(v->args.front());
-      if (!ref || (*ref)->kind != Kind::Int || (*ref)->i < 0 ||
-          static_cast<std::uint64_t>((*ref)->i) >
-              std::numeric_limits<CellRef>::max() ||
-          !builder.arena().contains(static_cast<CellRef>((*ref)->i)))
+      if (!ref || !*ref || (*ref)->kind != Kind::Reference ||
+          !builder.arena().contains((*ref)->reference.cell))
         throw std::runtime_error("Invalid Vlace cell capability in result");
-      builder.linkValue(root, static_cast<CellRef>((*ref)->i));
+      builder.linkValue(root, (*ref)->reference.cell);
       return root;
     }
     CellRef tail = root;

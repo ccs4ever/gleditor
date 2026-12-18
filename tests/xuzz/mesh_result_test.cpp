@@ -256,6 +256,38 @@ TEST(MeshResultTest, SharedVlaceConstructorArgumentsKeepBothOccurrences) {
   EXPECT_EQ(arena.asInt64(*scalarTarget), 1);
 }
 
+// VLACE builds Cell and Dim over a reference to the cell, so the runner reads
+// the capability as a Reference and not as a cell number held as an Int.
+TEST(MeshResultTest, AVlaceCellResultCarriesItsCell) {
+  auto result = xanadu::frontend_runner::evaluate(Frontend::Vlace,
+                                                  "makeText \"hello\"", budget);
+  ASSERT_TRUE(result) << result.error();
+  auto rows = readResultCells(*result);
+  ASSERT_TRUE(rows) << rows.error();
+  ASSERT_EQ(rows->size(), 1U);
+
+  const auto &arena  = result->context->arena;
+  const CellRef term = rows->front();
+  ASSERT_EQ(arena.textOf(term), "Cell");
+  const auto value = dimensionByName(arena, term, "d.mesh.value");
+  ASSERT_TRUE(value);
+  const auto wrapper = arena.linked(term, *value, DimVector::POS);
+  ASSERT_TRUE(wrapper);
+  const auto target = readOccurrenceTarget(arena, *wrapper);
+  ASSERT_TRUE(target) << target.error();
+  EXPECT_EQ(arena.textOf(*target), "hello");
+}
+
+TEST(MeshResultTest, AVlaceDimResultCarriesItsDimension) {
+  auto result = xanadu::frontend_runner::evaluate(
+      Frontend::Vlace, "makeDim \"d.mesh.cellcheck\"", budget);
+  ASSERT_TRUE(result) << result.error();
+  auto rows = readResultCells(*result);
+  ASSERT_TRUE(rows) << rows.error();
+  ASSERT_EQ(rows->size(), 1U);
+  EXPECT_EQ(result->context->arena.textOf(rows->front()), "Dim");
+}
+
 TEST(MeshResultTest, OneOccurrenceUnwrapDoesNotRecurseIntoMarkedReferents) {
   auto result = xanadu::frontend_runner::evaluate(Frontend::Vquery,
                                                   repeatedNamedRest, budget);

@@ -109,6 +109,17 @@ Lowered<void> lowerImport(LowerContext &ctx, const ImportDecl &d,
     const auto *name = std::get_if<std::string>(&exported.key);
     if (name == nullptr || (!selected.empty() && !selected.contains(*name)))
       continue;
+    // A VLACE import binds a value: a function's forced thunk or a
+    // constructor record, both Data. Another frontend's Generator, Routine,
+    // View, Fragment or predicate set is code a thunk cannot stand for, and
+    // calling one from a program is ext.linked-calls' (OAF-23), so it is
+    // refused by name instead of being bound as if it were a value.
+    if (exported.kind != abi::SymbolKind::Data)
+      return fail(CompileError::NotExportable,
+                  "export " + *name + " of \"" + d.modulePath + "\" is a " +
+                      std::string{abi::symbolKindName(exported.kind)} +
+                      "; an import binds only Data exports",
+                  loc);
     const auto symbol = abi::resolveExport(core, *dims, *module, exported.key);
     if (!symbol) return std::unexpected(moduleError(symbol.error(), loc));
     const auto entry = abi::exportEntry(core, *symbol);
