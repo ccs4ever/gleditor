@@ -16,8 +16,12 @@
  */
 #include "common/xanadu/vicon/compiler.hpp"
 
+#include <algorithm>
 #include <functional>
+#include <iterator>
+#include <optional>
 #include <string>
+#include <type_traits>
 #include <unordered_map>
 #include <unordered_set>
 #include <utility>
@@ -33,6 +37,7 @@ namespace xanadu::vicon {
 using zigzag::CellRef;
 using zigzag::vortex::CellValue;
 using zigzag::vortex::OpcodeKind;
+namespace abi = zigzag::vortex::abi;
 
 namespace {
 
@@ -838,6 +843,9 @@ std::expected<CellRef, CompileFailure> Compiler::emitCall(const ECall &c) {
     return emitInto(*c.args.front(), in, body);
   }
 
+  if (const auto imported = imports_.find(c.name); imported != imports_.end())
+    return emitImportedCall(c, imported->second);
+
   const auto target = procTargets_.find(c.name);
   if (target == procTargets_.end()) {
     return fail(CompileError::UnboundIdentifier,
@@ -885,6 +893,177 @@ std::expected<CellRef, CompileFailure> Compiler::emitCall(const ECall &c) {
   return chain;
 }
 
+std::expected<void, CompileFailure>
+Compiler::resolveImports(const Program &program) {
+  for (const auto &decl : program.imports) {
+    for (const auto &name : decl.names) {
+      const bool procedure =
+          std::ranges::any_of(program.procedures, [&](const ProcDecl &proc) {
+            return proc.name == name;
+          });
+      if (procedure || name == "write")
+        return std::unexpected(CompileFailure{
+            .code   = CompileError::UnsupportedConstruct,
+            .detail = "import of " + name + " from \"" + decl.modulePath +
+                      "\" clashes with the procedure of that name",
+            .loc = decl.loc});
+      auto target = abi::findImportTarget(vm_, decl.modulePath,
+                                          abi::ExportKey{name}, "this program");
+      if (!target)
+        return std::unexpected(CompileFailure{
+            .code   = CompileError::UnboundIdentifier,
+            .detail = "import of " + name + " from \"" + decl.modulePath +
+                      "\": " + target.error().message,
+            .loc = decl.loc});
+      if (!imports_.emplace(name, std::move(*target)).second)
+        return std::unexpected(
+            CompileFailure{.code   = CompileError::UnsupportedConstruct,
+                           .detail = "duplicate import of " + name,
+                           .loc    = decl.loc});
+    }
+  }
+  return {};
+}
+
+std::expected<CellRef, CompileFailure>
+Compiler::emitImportedCall(const ECall &c, const abi::ImportTarget &target) {
+  const auto &link = target.link;
+  if (c.args.size() < link.minFormals ||
+      (!link.variadic && c.args.size() > link.maxFormals))
+    return fail(CompileError::UnsupportedConstruct,
+                "imported " + c.name + " from \"" + target.path + "\" takes " +
+                    (link.minFormals == link.maxFormals
+                         ? std::to_string(link.minFormals)
+                         : std::to_string(link.minFormals) + " to " +
+                               std::to_string(link.maxFormals)) +
+                    " arguments; the call passes " +
+                    std::to_string(c.args.size()),
+                {});
+  using Frame = std::remove_cvref_t<
+      decltype(*std::declval<const zigzag::vortex::VortexVM &>()
+                    .frameDescriptor(CellRef{}))>;
+  std::optional<Frame> frame;
+  if (link.form == abi::CallForm::Frame) {
+    auto read = vm_.frameDescriptor(link.descriptor);
+    if (!read)
+      return fail(CompileError::UnsupportedConstruct,
+                  "imported " + c.name + ": " + read.error().message, {});
+    frame = std::move(*read);
+  }
+  const bool linked    = exports_;
+  const CellRef holder = core_.arena().makeCell();
+  const auto label =
+      std::string{linked ? "VICON_LINKED_CALL " : "VICON_IMPORT_CALL "} +
+      target.path + " " + c.name;
+  const bool streamPort = !frame || (!frame->resultPorts.empty() &&
+                                     frame->resultPorts.front().kind ==
+                                         zigzag::vortex::FramePortKind::Stream);
+
+  // The ops run in order once every argument has produced: each argument
+  // a stream of its one value (or the value, where a frame port takes a
+  // cell), then the call, then the walk of its answer.
+  std::vector<CellRef> chain;
+  const auto emit = [&](const OpcodeKind kind, const std::string_view name,
+                        std::initializer_list<CellRef> in,
+                        std::initializer_list<CellRef> out) {
+    const CellRef op = mintOp(kind, name);
+    for (const CellRef cell : in) core_.bindInput(op, cell);
+    for (const CellRef cell : out) core_.bindOutput(op, cell);
+    chain.push_back(op);
+    return op;
+  };
+  const auto streamOf = [&](const std::optional<CellRef> value) {
+    const CellRef stream = core_.arena().makeCell();
+    emit(OpcodeKind::StreamClear, "VICON_IMPORT_STREAM", {}, {stream});
+    if (value)
+      emit(OpcodeKind::StreamAppend, "VICON_IMPORT_ITEM", {*value}, {stream});
+    return stream;
+  };
+
+  std::vector<CellRef> argCells;
+  for (std::size_t i = 0; i < c.args.size(); ++i)
+    argCells.push_back(core_.arena().makeCell());
+  std::vector<CellRef> actuals;
+  for (std::size_t i = 0; i < argCells.size(); ++i) {
+    const bool cellPort =
+        frame && i < frame->argumentPorts.size() &&
+        frame->argumentPorts[i].kind == zigzag::vortex::FramePortKind::Cell;
+    actuals.push_back(cellPort ? argCells[i] : streamOf(argCells[i]));
+  }
+  const CellRef answer =
+      streamPort ? streamOf(std::nullopt) : CellRef{core_.arena().makeCell()};
+  if (frame) {
+    const CellRef call = mintOp(
+        linked ? OpcodeKind::LinkedCall : OpcodeKind::InvokeFrame, label);
+    core_.bindInput(call, linked ? holder : link.descriptor);
+    for (const CellRef actual : actuals) core_.bindInput(call, actual);
+    core_.bindOutput(call, answer);
+    chain.push_back(call);
+  } else {
+    const CellRef context = streamOf(std::nullopt);
+    CellRef callee        = holder;
+    if (!linked) {
+      callee = core_.arena().makeCell();
+      emit(OpcodeKind::CreateClosure, "VICON_IMPORT_CLOSURE", {link.descriptor},
+           {callee});
+    }
+    const CellRef call = mintOp(
+        linked ? OpcodeKind::LinkedCall : OpcodeKind::ApplyClosure, label);
+    core_.bindInput(call, callee);
+    core_.bindInput(call, mintScalar(static_cast<std::int64_t>(
+                              zigzag::vortex::ClosureCallMode::Explicit)));
+    core_.bindInput(call, context);
+    core_.bindInput(call,
+                    mintScalar(static_cast<std::int64_t>(actuals.size())));
+    for (const CellRef actual : actuals) {
+      const CellRef unnamed = core_.arena().makeCell();
+      core_.writeValue(unnamed, 0, std::nullopt, CellValue{std::string{}});
+      core_.bindInput(call, unnamed);
+      core_.bindInput(call, actual);
+    }
+    core_.bindOutput(call, answer);
+    chain.push_back(call);
+  }
+  if (linked)
+    links_.push_back({.holder = holder, .id = target.id, .key = c.name});
+
+  if (streamPort) {
+    // The retry idiom over the answer: each item is produced under a choice
+    // point whose alternative takes the next, and the end of the stream
+    // fails outward.
+    const CellRef iterator = core_.arena().makeCell();
+    const CellRef item     = core_.arena().makeCell();
+    const CellRef present  = core_.arena().makeCell();
+    emit(OpcodeKind::StreamBegin, "VICON_IMPORT_WALK", {answer}, {iterator});
+    const CellRef head = mintOp(OpcodeKind::IteratorNext, "VICON_IMPORT_NEXT");
+    core_.bindInput(head, iterator);
+    core_.bindOutput(head, item);
+    core_.bindOutput(head, present);
+    const CellRef more = mintOp(OpcodeKind::Branch, "VICON_IMPORT_MORE");
+    const CellRef done = mintOp(OpcodeKind::Fail, "VICON_IMPORT_DONE");
+    const CellRef push = mintOp(OpcodeKind::Choice, "VICON_IMPORT_CHOICE");
+    core_.bindInput(more, present);
+    core_.bindInput(more, opref(push));
+    core_.bindInput(push, opref(guardedAlt(head)));
+    spin(head, more);
+    spin(more, done);
+    spin(push, emitProduce(item));
+    chain.push_back(head);
+  } else {
+    chain.push_back(emitProduce(answer));
+  }
+  for (std::size_t i = 0; i + 1 < chain.size(); ++i)
+    spin(chain[i], chain[i + 1]);
+
+  // Arguments evaluate left to right, the last landing on the call's ops.
+  auto entry = std::expected<CellRef, CompileFailure>{chain.front()};
+  for (std::size_t i = c.args.size(); i-- > 0;) {
+    entry = emitBounded(*c.args[i], argCells[i], *entry);
+    if (!entry) return entry;
+  }
+  return entry;
+}
+
 CellRef Compiler::emitExportStub(const ProcDecl &decl) {
   // The top-level call `p(a1, ..., an)` with each argument already in its
   // cell: the ABI writes the actuals onto the shell's input wings, the Binds
@@ -909,8 +1088,16 @@ CellRef Compiler::emitExportStub(const ProcDecl &decl) {
     spin(bind, tail);
     tail = bind;
   }
-  spin(shell, tail);
+  spin(shell, primeStreams(tail));
   return shell;
+}
+
+CellRef Compiler::primeStreams(const CellRef next) {
+  if (imports_.empty()) return next;
+  const CellRef claim = mintOp(OpcodeKind::StreamClear, "VICON_STREAM_OWNER");
+  core_.bindOutput(claim, core_.arena().makeCell());
+  spin(claim, next);
+  return claim;
 }
 
 zigzag::vortex::abi::Result<zigzag::vortex::abi::ModuleBuilder>
@@ -963,6 +1150,30 @@ Compiler::moduleOf(const CompiledProgram &program, std::string path,
         "a Vicon module depends on std:goal, which this core lacks"));
   if (auto added = made->addDependency(*id, {}); !added)
     return std::unexpected(std::move(added.error()));
+  // Each imported module once, with every key its calls bind, then one link
+  // site per call.
+  std::vector<std::pair<abi::ModuleId, std::vector<abi::ImportBinding>>>
+      imported;
+  for (const auto &site : program.links) {
+    auto found = std::ranges::find_if(
+        imported, [&](const auto &entry) { return entry.first == site.id; });
+    if (found == imported.end()) {
+      imported.emplace_back(site.id, std::vector<abi::ImportBinding>{});
+      found = std::prev(imported.end());
+    }
+    const abi::ImportBinding binding{.remote     = abi::ExportKey{site.key},
+                                     .localAlias = std::nullopt};
+    if (std::ranges::find(found->second, binding) == found->second.end())
+      found->second.push_back(binding);
+  }
+  for (const auto &[module, keys] : imported)
+    if (auto added = made->addDependency(module, keys); !added)
+      return std::unexpected(std::move(added.error()));
+  for (const auto &site : program.links)
+    if (auto added =
+            made->addLinkSite(site.holder, site.id, abi::ExportKey{site.key});
+        !added)
+      return std::unexpected(std::move(added.error()));
   return made;
 }
 
@@ -1002,6 +1213,10 @@ Compiler::compile(const Program &program) {
   procParams_.clear();
   procResultCells_.clear();
   killGuards_.clear();
+  imports_.clear();
+  links_.clear();
+  if (auto resolved = resolveImports(program); !resolved)
+    return std::unexpected(resolved.error());
 
   // Register signatures first so calls (forward or recursive) can jump
   // through the indirection cell before its value is patched.
@@ -1032,6 +1247,10 @@ Compiler::compile(const Program &program) {
     procEntries_[decl.name] = *body;
   }
 
+  // A program that calls an import walks streams under Vicon's choice
+  // points, and the VM hands stream ownership to a cursor only while no
+  // ordinary choice point stands: claim it first, before any can.
+  entry = primeStreams(*entry);
   CompiledProgram out{.entry      = *entry,
                       .resultCell = plumbing().resultCell,
                       .haltOp     = plumbing().haltOp,
@@ -1052,7 +1271,8 @@ Compiler::compile(const Program &program) {
       out.exports.push_back({.name  = decl.name,
                              .entry = emitExportStub(decl),
                              .arity = decl.params.size()});
-    out.ops = minted_;
+    out.ops   = minted_;
+    out.links = links_;
   }
   GLEDITOR_LOG_DEBUG("vicon.compile", "compiled entry={} halt={}",
                      static_cast<long long>(out.entry),

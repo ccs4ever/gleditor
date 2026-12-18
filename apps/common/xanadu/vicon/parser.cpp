@@ -292,6 +292,12 @@ std::expected<Program, ParseFailure> Parser::parseProgram() {
       prog.procedures.push_back(std::move(*p));
       break;
     }
+    case TokenKind::Import: {
+      auto i = parseImport();
+      if (!i) return std::unexpected(i.error());
+      prog.imports.push_back(std::move(*i));
+      break;
+    }
     default: {
       auto e = parseExpr();
       if (!e) return std::unexpected(e.error());
@@ -652,6 +658,9 @@ std::expected<ExprPtr, ParseFailure> Parser::parsePrimary() {
   case TokenKind::Procedure:
     return perr(ParseError::UnexpectedToken,
                 "'procedure' is only valid at top level", loc);
+  case TokenKind::Import:
+    return perr(ParseError::UnexpectedToken,
+                "'import' is only valid at top level", loc);
   case TokenKind::End:
     return perr(ParseError::UnexpectedToken, "'end' without 'procedure'", loc);
   case TokenKind::Local:
@@ -839,6 +848,30 @@ std::expected<ExprPtr, ParseFailure> Parser::parseRepeat() {
 
 // -- Declarations
 // ----------------------------------------------------------------
+
+std::expected<ImportDecl, ParseFailure> Parser::parseImport() {
+  ImportDecl decl;
+  decl.loc = peek().loc;
+  advance(); // import
+  auto path = expect(TokenKind::StringLiteral, ParseError::UnexpectedToken,
+                     "a module path after 'import'");
+  if (!path) return std::unexpected(path.error());
+  decl.modulePath = path->stringValue;
+  auto op         = expect(TokenKind::OpenParen, ParseError::UnexpectedToken,
+                           "'(' before the imported names");
+  if (!op) return std::unexpected(op.error());
+  for (;;) {
+    auto name = expect(TokenKind::Identifier, ParseError::UnexpectedToken,
+                       "an imported name");
+    if (!name) return std::unexpected(name.error());
+    decl.names.emplace_back(name->text);
+    if (!accept(TokenKind::Comma)) break;
+  }
+  auto cp = expect(TokenKind::CloseParen, ParseError::UnbalancedParen,
+                   "')' after the imported names");
+  if (!cp) return std::unexpected(cp.error());
+  return decl;
+}
 
 std::expected<ProcDecl, ParseFailure> Parser::parseProcedure() {
   const SourceLocation loc = peek().loc;

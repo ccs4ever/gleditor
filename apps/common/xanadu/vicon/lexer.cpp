@@ -73,6 +73,7 @@ TokenKind keywordKind(std::string_view s) {
       {"local", TokenKind::Local},
       {"global", TokenKind::Global},
       {"static", TokenKind::Static},
+      {"import", TokenKind::Import},
   };
   const auto it = kw.find(s);
   return it == kw.end() ? TokenKind::Identifier : it->second;
@@ -513,6 +514,8 @@ std::string_view tokenKindName(TokenKind kind) noexcept {
     return "global";
   case TokenKind::Static:
     return "static";
+  case TokenKind::Import:
+    return "import";
   case TokenKind::Assign:
     return ":=";
   case TokenKind::RevAssign:

@@ -67,6 +67,7 @@ private:
   std::expected<ExprPtr, ParseFailure> parseCase();
   std::expected<ExprPtr, ParseFailure> parseRepeat();
   std::expected<ProcDecl, ParseFailure> parseProcedure();
+  std::expected<ImportDecl, ParseFailure> parseImport();
 
   [[nodiscard]] const Token &peek(std::size_t ahead = 0) const;
   const Token &advance();

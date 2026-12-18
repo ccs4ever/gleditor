@@ -34,6 +34,7 @@
 
 #include "common/xanadu/vicon/ast.hpp"
 #include "common/xanadu/vortex/module_builder.hpp"
+#include "common/xanadu/vortex/module_link.hpp"
 #include "common/xanadu/vortex/vortex_core.hpp"
 #include "common/xanadu/vortex/vortex_stdlib.hpp"
 #include "common/xanadu/vortex/vortex_vm.hpp"
@@ -60,6 +61,14 @@ struct CompiledProgram {
   };
   std::vector<ExportStub> exports;
   std::vector<zigzag::CellRef> ops;
+  /// Filled only withExports(): each imported call's LinkedCall holder, the
+  /// module id it links to and the key, for moduleOf()'s link sites.
+  struct LinkSite {
+    zigzag::CellRef holder;
+    zigzag::vortex::abi::ModuleId id;
+    std::string key;
+  };
+  std::vector<LinkSite> links;
 };
 
 /// Why a source expression could not be compiled — named, so a REPL can say
@@ -173,6 +182,13 @@ private:
   std::expected<zigzag::CellRef, CompileFailure> emitWhile(const EWhile &e);
   std::expected<zigzag::CellRef, CompileFailure> emitUntil(const EUntil &e);
   std::expected<zigzag::CellRef, CompileFailure> emitCall(const ECall &c);
+  /// A call of an imported export: the callee's descriptor entered directly,
+  /// or a LinkedCall withExports(); a stream answer generates its items.
+  std::expected<zigzag::CellRef, CompileFailure>
+  emitImportedCall(const ECall &c,
+                   const zigzag::vortex::abi::ImportTarget &target);
+  /// Resolves every name of @p program's imports on this core.
+  std::expected<void, CompileFailure> resolveImports(const Program &program);
   std::expected<zigzag::CellRef, CompileFailure> emitScan(const EBinary &s);
   std::expected<zigzag::CellRef, CompileFailure>
   emitBounded(const Expr &e, zigzag::CellRef resultCell,
@@ -198,6 +214,9 @@ private:
   /// The export stub of procedure @p decl: `p(a1, ..., an)` at top level
   /// over a Nop shell whose input wings are the actual cells (§11.4).
   zigzag::CellRef emitExportStub(const ProcDecl &decl);
+  /// @p next, preceded by an op that claims stream ownership for the
+  /// cursor when the program calls an import; @p next alone otherwise.
+  zigzag::CellRef primeStreams(zigzag::CellRef next);
   /// Guard @p alt with every active `e \ n` kill flag: returns @p alt when
   /// no limit is being emitted, else the head of a `Branch kill -> KILL`
   /// chain falling through to @p alt (design's poisoned-resume idiom).
@@ -226,6 +245,10 @@ private:
   std::unordered_map<std::string, std::vector<std::string>> procParams_;
   /// name -> the cell the body's produce writes before returning.
   std::unordered_map<std::string, zigzag::CellRef> procResultCells_;
+  /// name -> the export an `import` binds it to.
+  std::unordered_map<std::string, zigzag::vortex::abi::ImportTarget> imports_;
+  /// The link sites of the program being compiled withExports().
+  std::vector<CompiledProgram::LinkSite> links_;
   /// Active `e \ n` sites: every resume path emitted inside an `e` checks
   /// each flag and fails through to the site's kill op (design §limit).
   std::vector<std::pair<zigzag::CellRef, zigzag::CellRef>> killGuards_;

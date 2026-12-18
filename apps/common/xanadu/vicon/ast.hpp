@@ -194,7 +194,17 @@ struct Expr {
       : node(std::forward<T>(n)), loc(l) {}
 };
 
+/// `import "path" (name, ...)` at top level: each name, a Routine or
+/// Generator export of the module at path, is called like a procedure and
+/// generates the items of its answer (OAF-23).
+struct ImportDecl {
+  std::string modulePath;
+  std::vector<std::string> names;
+  SourceLocation loc{};
+};
+
 struct Program {
+  std::vector<ImportDecl> imports;
   std::vector<ProcDecl> procedures;
   std::vector<ExprPtr> statements; ///< top-level (initial/main) statements
 };

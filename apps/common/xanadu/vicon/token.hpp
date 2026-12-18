@@ -62,6 +62,7 @@ enum class TokenKind : std::uint8_t {
   Local,     ///< "local"
   Global,    ///< "global"
   Static,    ///< "static"
+  Import,    ///< "import"
 
   // Operators
   Assign,        ///< ":=" (irreversible)
