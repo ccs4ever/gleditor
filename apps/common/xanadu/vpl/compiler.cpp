@@ -714,6 +714,14 @@ std::optional<CellRef> VPLCompiler::compileAssign(const AssignExpr &expr) {
 std::optional<CellRef> VPLCompiler::compileMonadic(const MonadicExpr &expr) {
   if (expr.hasCustomVerb()) {
     LowerContext ctx(*this);
+    if (const auto *imported =
+            dynamic_cast<const IdentifierExpr *>(expr.customVerb().get())) {
+      if (!expr.right())
+        throw std::invalid_argument("VPL imported verb requires an argument");
+      const auto operand = requireCompiledCell(compileNode(*expr.right()));
+      return lower::lowerImportedCall(ctx, imported->name(), std::nullopt,
+                                      operand);
+    }
     if (const auto *adv =
             dynamic_cast<const AdverbExpr *>(expr.customVerb().get());
         adv != nullptr && adv->adverb() == TokenKind::Each) {
@@ -899,6 +907,9 @@ CellRef VPLCompiler::compileDyadic(const DyadicExpr &expr) {
 
   if (expr.hasCustomVerb()) {
     const AstNode *custom = expr.customVerb().get();
+    if (const auto *imported = dynamic_cast<const IdentifierExpr *>(custom))
+      return requireCompiledCell(
+          lower::lowerImportedCall(ctx, imported->name(), *lCell, *rCell));
     if (const auto *adv = dynamic_cast<const AdverbExpr *>(custom)) {
       if (adv->adverb() == TokenKind::Each)
         return lower::lowerEachDyadic(ctx, expr, *adv, *lCell, *rCell);
@@ -1039,7 +1050,10 @@ CompilationResult VPLCompiler::compile(const Program &program,
   lastResultReversed_.clear();
   lastResultBounds_.clear();
   lastResultDependencies_.clear();
-  optimize_ = options.optimize;
+  optimize_       = options.optimize;
+  buildingModule_ = options.module.has_value();
+  pendingLinkSites_.clear();
+  importedVerbs_.clear();
 
   for (const auto &[name, binding] : options.initialBindings) {
     std::optional<CellRef> cell = binding.origin();
@@ -1097,6 +1111,7 @@ CompilationResult VPLCompiler::compile(const Program &program,
   }
 
   try {
+    resolveImports(program);
     const auto resultCell = compileProgram(program);
     if (lastResultCells_.empty() && resultCell) {
       lastResultCells_.push_back(*resultCell);

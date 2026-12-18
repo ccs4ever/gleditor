@@ -139,6 +139,23 @@ public:
                           std::vector<zigzag::DirectedDim> dims) const {
     compiler_.dimensionValues_[cell] = std::move(dims);
   }
+  /// The export an `import` bound to `name`, or nullptr.
+  [[nodiscard]] const zigzag::vortex::abi::ImportTarget *
+  importedVerb(const std::string &name) const {
+    const auto found = compiler_.importedVerbs_.find(name);
+    return found == compiler_.importedVerbs_.end() ? nullptr : &found->second;
+  }
+  /// True when the compilation builds a module, whose calls link.
+  [[nodiscard]] bool buildingModule() const noexcept {
+    return compiler_.buildingModule_;
+  }
+  /// Records that `holder` is a LinkedCall's link site for `key` of `id`.
+  void addLinkSite(zigzag::CellRef holder,
+                   const zigzag::vortex::abi::ModuleId &id,
+                   const std::string &key) const {
+    compiler_.pendingLinkSites_.push_back(
+        {.holder = holder, .id = id, .key = key});
+  }
   /// Records that the program asked for `⎕ x`; surfaces as
   /// CompilationResult::resultPrint.
   void requestPrint() const { compiler_.printRequested_ = true; }
@@ -314,6 +331,11 @@ Maybe lowerEachMonadic(LowerContext &ctx, const MonadicExpr &expr,
 /// `f/ x`, `f\ x`, and every custom verb that is not Each or a conjunction.
 /// The reduce/scan lowering that exists today lives here, unchanged.
 Maybe lowerFoldMonadic(LowerContext &ctx, const MonadicExpr &expr); // V7
+/// `f x` and `x f y` for a verb `f` an `import` bound (OAF-23 step 2): each
+/// argument passes as a stream of its cells, left first, and a stream result
+/// becomes a fresh rank on d.1.
+Maybe lowerImportedCall(LowerContext &ctx, const std::string &name,
+                        std::optional<CellRef> left, CellRef right);
 Maybe lowerOuterProductMonadic(LowerContext &ctx, const MonadicExpr &expr,
                                const ConjunctionExpr &conjunction); // V9
 /// Every other conjunction: RankOp (⍤), Key (⌸), ...

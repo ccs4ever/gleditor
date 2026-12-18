@@ -12,6 +12,7 @@
 #include <memory>
 #include <string>
 #include <string_view>
+#include <unordered_set>
 #include <vector>
 
 #include "common/xanadu/vpl/ast.hpp"
@@ -44,9 +45,16 @@ private:
   parseVerbOrDerived(std::shared_ptr<AstNode> leftNoun);
   std::shared_ptr<AstNode> parseNounStrand();
   std::shared_ptr<AstNode> parsePrimary();
+  ImportDeclaration parseImport();
+
+  /// A verb token, or a name an `import` bound as a verb.
+  [[nodiscard]] bool isVerbAt(std::size_t offset = 0) const;
+  [[nodiscard]] bool isImportedVerb(const Token &token) const;
 
   std::vector<Token> tokens_;
   std::size_t current_{0};
+  std::vector<ImportDeclaration> imports_;
+  std::unordered_set<std::string> importedVerbs_;
 };
 
 } // namespace xanadu::vpl

@@ -283,20 +283,34 @@ private:
   std::shared_ptr<AstNode> arg_;
 };
 
+/// `import 'path' (name ...)`: each name is a Routine or Generator export of
+/// the module at `path`, used as a verb (OAF-23 step 2).
+struct ImportDeclaration {
+  std::string modulePath;
+  std::vector<std::string> names;
+  SourceLocation location{};
+};
+
 class Program final : public AstNode {
 public:
-  Program(SourceLocation loc, std::vector<std::shared_ptr<AstNode>> expressions)
-      : AstNode(loc), expressions_(std::move(expressions)) {}
+  Program(SourceLocation loc, std::vector<std::shared_ptr<AstNode>> expressions,
+          std::vector<ImportDeclaration> imports = {})
+      : AstNode(loc), expressions_(std::move(expressions)),
+        imports_(std::move(imports)) {}
 
   [[nodiscard]] const std::vector<std::shared_ptr<AstNode>> &
   expressions() const noexcept {
     return expressions_;
+  }
+  [[nodiscard]] const std::vector<ImportDeclaration> &imports() const noexcept {
+    return imports_;
   }
 
   void accept(AstVisitor &visitor) const override;
 
 private:
   std::vector<std::shared_ptr<AstNode>> expressions_;
+  std::vector<ImportDeclaration> imports_;
 };
 
 class AstVisitor {

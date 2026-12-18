@@ -83,6 +83,9 @@ enum class TokenKind : std::uint16_t {
   QuadRead,  ///< ⎕READ or read. (read xanadoc into doc rank)
   QuadSplit, ///< ⎕SPLIT or split. (split text span into word rank)
 
+  // Declarations
+  Import, ///< import (another module's export bound as a verb, OAF-23)
+
   // Delimiters & Punctuation
   Assign,    ///< ← or =. or := or <- (name binding / weave write)
   LParen,    ///< (
@@ -208,6 +211,8 @@ tokenKindToString(TokenKind kind) noexcept {
     return "QuadRead (⎕READ / read.)";
   case TokenKind::QuadSplit:
     return "QuadSplit (⎕SPLIT / split.)";
+  case TokenKind::Import:
+    return "Import (import)";
   case TokenKind::Assign:
     return "Assign (← / =.)";
   case TokenKind::LParen:

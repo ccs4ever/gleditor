@@ -5,6 +5,9 @@
  */
 #include "common/xanadu/vpl/parser.hpp"
 
+#include <stdexcept>
+#include <string>
+
 namespace xanadu::vpl {
 namespace {
 
@@ -59,6 +62,48 @@ bool Parser::isAtEnd() const {
          tokens_[current_].kind == TokenKind::EndOfFile;
 }
 
+bool Parser::isImportedVerb(const Token &token) const {
+  return token.kind == TokenKind::Identifier &&
+         importedVerbs_.contains(std::string(token.text));
+}
+
+bool Parser::isVerbAt(std::size_t offset) const {
+  const Token &token = peek(offset);
+  return isVerb(token.kind) || isImportedVerb(token);
+}
+
+// `import 'path' (name name ...)`, names separated by spaces or commas.
+ImportDeclaration Parser::parseImport() {
+  const Token keyword = advance();
+  const auto where    = [&](const Token &token) {
+    return " at line " + std::to_string(token.location.line) + ", column " +
+           std::to_string(token.location.column);
+  };
+  if (!check(TokenKind::String))
+    throw std::runtime_error("import needs a quoted module path" +
+                             where(peek()));
+  ImportDeclaration declaration{.modulePath = advance().stringValue,
+                                .names      = {},
+                                .location   = keyword.location};
+  if (!match(TokenKind::LParen))
+    throw std::runtime_error("import needs a parenthesised list of names" +
+                             where(peek()));
+  while (!check(TokenKind::RParen)) {
+    if (isAtEnd() || !check(TokenKind::Identifier))
+      throw std::runtime_error("import lists names in parentheses" +
+                               where(peek()));
+    const std::string name(advance().text);
+    if (!importedVerbs_.insert(name).second)
+      throw std::runtime_error("duplicate import of " + name);
+    declaration.names.push_back(name);
+    match(TokenKind::Catenate);
+  }
+  advance(); // )
+  if (declaration.names.empty())
+    throw std::runtime_error("import names no export" + where(keyword));
+  return declaration;
+}
+
 std::shared_ptr<Program> Parser::parseProgram() {
   SourceLocation loc = peek().location;
   std::vector<std::shared_ptr<AstNode>> stmts;
@@ -68,6 +113,18 @@ std::shared_ptr<Program> Parser::parseProgram() {
     while (match(TokenKind::Newline) || match(TokenKind::Semicolon)) {
     }
     if (isAtEnd()) break;
+
+    // Imports come first, so every use of a name follows its import.
+    if (check(TokenKind::Import)) {
+      if (!stmts.empty())
+        throw std::runtime_error(
+            "import must come before the program's expressions, at line " +
+            std::to_string(peek().location.line));
+      imports_.push_back(parseImport());
+      while (match(TokenKind::Newline) || match(TokenKind::Semicolon)) {
+      }
+      continue;
+    }
 
     auto stmt = parseStatement();
     if (stmt) {
@@ -84,7 +141,7 @@ std::shared_ptr<Program> Parser::parseProgram() {
     }
   }
 
-  return std::make_shared<Program>(loc, std::move(stmts));
+  return std::make_shared<Program>(loc, std::move(stmts), std::move(imports_));
 }
 
 std::shared_ptr<AstNode> Parser::parseExpression() { return parseSubExpr(); }
@@ -99,6 +156,9 @@ std::shared_ptr<AstNode> Parser::parseSubExpr() {
 
   // 1. Assignment: name ← expr or name =. expr
   if (check(TokenKind::Identifier) && isAssignToken(peek(1).kind)) {
+    if (isImportedVerb(peek()))
+      throw std::runtime_error("cannot assign to the imported verb " +
+                               std::string(peek().text));
     Token idTok = advance();
     advance(); // consume assignment token
     auto val = parseSubExpr();
@@ -107,7 +167,7 @@ std::shared_ptr<AstNode> Parser::parseSubExpr() {
   }
 
   // 2. Expression starting directly with a verb or operator
-  if (isVerb(peek().kind) || peek().kind == TokenKind::OuterProduct ||
+  if (isVerbAt() || peek().kind == TokenKind::OuterProduct ||
       peek().kind == TokenKind::Quad || peek().kind == TokenKind::QuadRead ||
       peek().kind == TokenKind::QuadSplit) {
     return parseVerbOrDerived(nullptr);
@@ -121,7 +181,7 @@ std::shared_ptr<AstNode> Parser::parseSubExpr() {
 
   // Check if followed by a verb or operator (dyadic)
   if (!isAtEnd() &&
-      (isVerb(peek().kind) || peek().kind == TokenKind::OuterProduct ||
+      (isVerbAt() || peek().kind == TokenKind::OuterProduct ||
        peek().kind == TokenKind::Compress || isConjunction(peek().kind))) {
     return parseVerbOrDerived(std::move(leftNoun));
   }
@@ -190,9 +250,22 @@ Parser::parseVerbOrDerived(std::shared_ptr<AstNode> leftNoun) {
   Token verbTok = advance();
   std::shared_ptr<AstNode> customVerb;
 
+  // An imported verb is called with one argument (monadic) or two (dyadic,
+  // the left first); it takes no adverb or conjunction yet.
+  if (isImportedVerb(verbTok)) {
+    if (!isAtEnd() && (isAdverb(peek().kind) || isConjunction(peek().kind)))
+      throw std::runtime_error("the imported verb " +
+                               std::string(verbTok.text) +
+                               " takes no adverb or conjunction");
+    customVerb = std::make_shared<IdentifierExpr>(verbTok.location,
+                                                  std::string(verbTok.text));
+  }
+
   // Check if followed by an adverb: / (reduce), \ (scan), ¨ (each), ⌿
   // (compress)
-  if (!isAtEnd() && isAdverb(peek().kind)) {
+  if (customVerb) {
+    // bound above
+  } else if (!isAtEnd() && isAdverb(peek().kind)) {
     Token advTok = advance();
     customVerb   = std::make_shared<AdverbExpr>(
         advTok.location, advTok.kind,
@@ -238,7 +311,7 @@ std::shared_ptr<AstNode> Parser::parseNounStrand() {
   std::vector<std::shared_ptr<AstNode>> strand;
   strand.push_back(std::move(first));
 
-  while (!isAtEnd() && isNounToken(peek().kind)) {
+  while (!isAtEnd() && isNounToken(peek().kind) && !isImportedVerb(peek())) {
     auto next = parsePrimary();
     if (!next) break;
     strand.push_back(std::move(next));

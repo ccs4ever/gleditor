@@ -22,6 +22,7 @@
 
 #include "common/xanadu/store.hpp"
 #include "common/xanadu/vortex/module_builder.hpp"
+#include "common/xanadu/vortex/module_link.hpp"
 #include "common/xanadu/vortex/vortex_core.hpp"
 #include "common/xanadu/vortex/vortex_vm.hpp"
 #include "common/xanadu/vpl/ast.hpp"
@@ -212,6 +213,18 @@ private:
   std::optional<zigzag::CellRef> entryOp_;
   std::optional<zigzag::CellRef> currentOp_;
   std::vector<zigzag::CellRef> allOps_;
+  /// The names `import` bound as verbs, each with the export it calls
+  /// (OAF-23 step 2), and the LinkedCall holders a module build records.
+  std::unordered_map<std::string, zigzag::vortex::abi::ImportTarget>
+      importedVerbs_;
+  bool buildingModule_{false};
+  struct PendingLinkSite {
+    zigzag::CellRef holder;
+    zigzag::vortex::abi::ModuleId id;
+    std::string key;
+  };
+  std::vector<PendingLinkSite> pendingLinkSites_;
+  void resolveImports(const Program &program);
   std::vector<zigzag::CellRef> lastResultCells_;
   std::vector<zigzag::DirectedDim> lastResultAxes_;
   AxisReversed lastResultReversed_;

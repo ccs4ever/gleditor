@@ -5,10 +5,13 @@
  *        record, so axes, reversed flags, bounds, enclosure and dependencies
  *        travel as cells and references and are never flattened.
  */
+#include <algorithm>
+#include <map>
 #include <optional>
 #include <stdexcept>
 #include <string>
 #include <string_view>
+#include <vector>
 
 #include "common/xanadu/vortex/module_builder.hpp"
 #include "common/xanadu/vpl/compiler.hpp"
@@ -106,6 +109,26 @@ VPLCompiler::recordModule(const CompilationOptions::ModuleBuild &build,
                                        .required    = true,
                                        .root        = record,
                                        .opaque      = {}}}}));
+  // Each imported verb's call is a LinkedCall whose holder names a binding
+  // row of its dependency (OAF-23): one dependency per module, one binding
+  // per distinct export, then a link site per call.
+  std::vector<abi::ModuleId> order;
+  std::map<abi::ModuleId, std::vector<std::string>> keys;
+  for (const auto &site : pendingLinkSites_) {
+    auto [it, fresh] = keys.try_emplace(site.id);
+    if (fresh) order.push_back(site.id);
+    if (std::ranges::find(it->second, site.key) == it->second.end())
+      it->second.push_back(site.key);
+  }
+  for (const auto &id : order) {
+    std::vector<abi::ImportBinding> bindings;
+    for (const auto &key : keys.at(id))
+      bindings.push_back({.remote = abi::ExportKey{key}, .localAlias = {}});
+    checked(builder.addDependency(id, bindings));
+  }
+  for (const auto &site : pendingLinkSites_)
+    checked(
+        builder.addLinkSite(site.holder, site.id, abi::ExportKey{site.key}));
   for (const CellRef op : allOps_) checked(builder.addOp(op));
   return builder;
 }

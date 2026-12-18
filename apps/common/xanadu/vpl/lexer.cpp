@@ -294,6 +294,8 @@ Token Lexer::scanIdentifierOrKeyword() {
     kind = TokenKind::QuadSplit;
   else if (word == "print." || word == "out.")
     kind = TokenKind::Quad;
+  else if (word == "import")
+    kind = TokenKind::Import;
 
   Token tok;
   tok.kind        = kind;
