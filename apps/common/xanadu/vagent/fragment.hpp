@@ -22,6 +22,7 @@
 #include "common/xanadu/vagent/compiler.hpp"
 #include "common/xanadu/vagent/expand.hpp"
 #include "common/xanadu/vagent/records.hpp"
+#include "common/xanadu/vortex/module_link.hpp"
 #include "common/xanadu/vortex/vortex_core.hpp"
 
 namespace xanadu::vagent {
@@ -101,6 +102,15 @@ struct PendingStatic {
 // provenance reads, and the binding table the body's cap$N aliases and
 // outside references resolve through. `emitted` memoizes one head per
 // literal — the same literal referenced by `let` and `run` emits once.
+// A LinkedCall a body emitted for a module import's export (OAF-23): its
+// holder becomes a link site on the binding of @c key under the dependency
+// on @c id when the module is built.
+struct ImportLinkSite {
+  zigzag::CellRef holder{};
+  zigzag::vortex::abi::ModuleId id;
+  std::string key;
+};
+
 struct FragmentContext {
   const FragmentTable *fragments{};
   const std::map<FragmentKey, FragmentMeta> *meta{};
@@ -117,6 +127,11 @@ struct FragmentContext {
   // site. Absent, `static` evaluates eagerly at emit — the statement-
   // level path's behavior.
   std::vector<PendingStatic> *pendingStatics{};
+  // The module imports' exports by local name (OAF-23): a call of one
+  // emits a LinkedCall whose holder lands in `linkSites`.
+  const std::map<std::string, zigzag::vortex::abi::ImportTarget, std::less<>>
+      *imports{};
+  std::vector<ImportLinkSite> *linkSites{};
   // The compiling unit's module name — the `src:<module>:<line>:<col>`
   // head label's first segment (§6.7); absent for a module-less unit.
   std::optional<std::string> module;

@@ -156,9 +156,10 @@ struct Function {
 class Checker {
 public:
   Checker(const Program &program, CheckLimits limits,
-          const FragmentTable &fragments)
+          const FragmentTable &fragments,
+          const ImportResolver *imports = nullptr)
       : program_(program), limits_(limits), fragments_(fragments),
-        inheritanceWork_(limits.maxInheritanceWork),
+        imports_(imports), inheritanceWork_(limits.maxInheritanceWork),
         purityWork_(limits.maxPurityWork),
         resolutionWork_(limits.maxResolutionWork) {}
   std::expected<void, std::vector<Diagnostic>> run();
@@ -298,6 +299,10 @@ private:
   std::vector<const std::map<std::string, std::string, std::less<>> *>
       envRecords_;
   bool metaImported_{false};
+  // The import resolver, and the exports the program's module imports name:
+  // each a callable of Int arguments to Int (OAF-23).
+  const ImportResolver *imports_{};
+  std::map<std::string, ImportedExport, std::less<>> foreign_;
   Symbols globals_;
   std::vector<Diagnostic> diagnostics_;
   std::map<const Decl *, bool> pure_;
@@ -903,6 +908,12 @@ std::optional<Function> Checker::function(const Expr &callee, const Decl *owner,
     return Function{std::move(args), std::move(result), false, pure, variadic,
                     nullptr};
   };
+  // A module import's export: n Int arguments to an Int, opaque-impure
+  // like a member call (OAF-23).
+  if (!qualifier)
+    if (const auto found = foreign_.find(name); found != foreign_.end())
+      return builtin(std::vector<Type>(found->second.arity, named("Int")),
+                     named("Int"), false);
   if (!qualifier || *qualifier == "std:agent") {
     if (name == "text") return builtin({any}, named("Str"));
     if (name == "intentions") return builtin({}, list(named("Intention")));
@@ -2789,15 +2800,42 @@ std::expected<void, std::vector<Diagnostic>> Checker::run() try {
   preflight();
   buildResolutionIndex();
   for (const auto &imported : program_.imports) {
-    const bool supported = imported.path == "std:agent" ||
-                           imported.path == "std:goal" ||
-                           imported.path == "std:meta";
+    const bool catalog = imported.path == "std:agent" ||
+                         imported.path == "std:goal" ||
+                         imported.path == "std:meta";
     // §5.1: run/value_of become reserved names under the meta import.
     metaImported_ = metaImported_ || imported.path == "std:meta";
-    require(supported, DiagnosticCode::InvalidDeclaration,
-            "module loading is not available for import '" + imported.path +
-                "'",
+    if (catalog) continue;
+    // Any other path is a module (OAF-23): each name it lists must be an
+    // export of the module current at that path, called by its bare name.
+    if (imports_ == nullptr) {
+      report(DiagnosticCode::InvalidDeclaration,
+             "module loading is not available for import '" + imported.path +
+                 "'",
+             imported.loc);
+      continue;
+    }
+    require(!imported.symbols.empty(), DiagnosticCode::InvalidDeclaration,
+            "import '" + imported.path + "' must list the names it uses",
             imported.loc);
+    require(!imported.alias, DiagnosticCode::InvalidDeclaration,
+            "import '" + imported.path +
+                "' names its exports bare; it takes no alias",
+            imported.loc);
+    for (const auto &key : imported.symbols) {
+      resolutionWork(imported.loc);
+      auto found = (*imports_)(imported.path, key);
+      if (!found) {
+        report(DiagnosticCode::InvalidDeclaration,
+               "import of '" + key + "' from '" + imported.path +
+                   "': " + found.error(),
+               imported.loc);
+        continue;
+      }
+      require(foreign_.emplace(key, *found).second,
+              DiagnosticCode::DuplicateName, "'" + key + "' is imported twice",
+              imported.loc);
+    }
   }
   static const std::set<std::string_view> builtinTypes{
       "Int",   "Float", "Str",   "Bool",      "Duration",
@@ -2822,6 +2860,13 @@ std::expected<void, std::vector<Diagnostic>> Checker::run() try {
     for (const auto &method : decl.members)
       if (method.kind == DeclKind::Method) methodOwners_[&method] = &decl;
   }
+  for (const auto &imported : program_.imports)
+    for (const auto &key : imported.symbols)
+      require(!foreign_.contains(key) || !globals_.contains(key),
+              DiagnosticCode::DuplicateName,
+              "import of '" + key + "' from '" + imported.path +
+                  "' clashes with the declaration of that name",
+              imported.loc);
   buildInheritance();
   derivePurity();
   for (const auto &decl : program_.declarations) declaration(decl, nullptr);
@@ -2845,8 +2890,9 @@ std::expected<void, std::vector<Diagnostic>> Checker::run() try {
 
 std::expected<void, std::vector<Diagnostic>>
 check(const Program &program, const FragmentTable &fragments,
-      CheckLimits limits, FragmentInfoMap *infoOut) {
-  Checker checker(program, limits, fragments);
+      CheckLimits limits, FragmentInfoMap *infoOut,
+      const ImportResolver *imports) {
+  Checker checker(program, limits, fragments, imports);
   auto result = checker.run();
   if (result && infoOut) *infoOut = checker.fragmentInfo();
   return result;

@@ -93,6 +93,8 @@ struct Lowerer {
   std::map<std::string, std::vector<Parameter>, std::less<>> signatures;
   std::map<std::string, MethodTarget, std::less<>> methods;
   std::map<CellRef, std::size_t> clauseCounts;
+  // The module imports' exports by local name (OAF-23).
+  std::map<std::string, zigzag::vortex::abi::ImportTarget, std::less<>> imports;
 
   Lowerer(zigzag::vortex::VortexCore &core_, zigzag::vortex::VortexVM &vm_,
           ScalarCompilerLimits limits, const Program &program_)
@@ -104,6 +106,8 @@ struct Lowerer {
     context.bindings       = &bindings;
     context.pendingStatics = &pendingStatics;
     context.module         = program.module;
+    context.imports        = &imports;
+    context.linkSites      = &image.linkSites;
   }
 
   [[nodiscard]] const auto &dims() const { return core.dims(); }
@@ -1992,7 +1996,30 @@ void Lowerer::lowerDecl(const Decl &decl, bool insideAgent) {
   }
 }
 
+/// The checker's catalogs, not modules: an import of one adds no callee.
+bool isCatalogImport(const std::string_view path) {
+  return path == "std:agent" || path == "std:goal" || path == "std:meta";
+}
+
 } // namespace
+
+ImportResolver moduleImports(const zigzag::vortex::VortexVM &vm) {
+  return [&vm](const std::string_view path, const std::string_view key)
+             -> std::expected<ImportedExport, std::string> {
+    auto target = zigzag::vortex::abi::findImportTarget(
+        vm, std::string{path}, zigzag::vortex::abi::ExportKey{std::string{key}},
+        "this agent");
+    if (!target) return std::unexpected(target.error().message);
+    const auto &link = target->link;
+    if (link.variadic || link.minFormals != link.maxFormals)
+      return std::unexpected(
+          std::format("{} takes {} to {}{} arguments; an agent calls an "
+                      "export of one arity",
+                      key, link.minFormals, link.maxFormals,
+                      link.variadic ? " or more" : ""));
+    return ImportedExport{.arity = link.maxFormals};
+  };
+}
 
 std::expected<LoweredImage, std::vector<Diagnostic>>
 lowerProgram(const Program &program, zigzag::vortex::VortexCore &core,
@@ -2019,8 +2046,28 @@ lowerProgram(const Program &program, zigzag::vortex::VortexCore &core,
   lowerer.image.path = program.module.value_or(std::string{kUnnamedModulePath});
   lowerer.image.declarations = core.arena().makeCell(lowerer.image.path);
   (void)declarationDim(core);
-  for (const auto &imported : program.imports)
+  for (const auto &imported : program.imports) {
     lowerer.image.imports.push_back(imported.path);
+    if (isCatalogImport(imported.path)) continue;
+    // A module import (OAF-23): each name a callee on this core, linked to
+    // the module's dependency when the image is built.
+    for (const auto &key : imported.symbols) {
+      auto target = zigzag::vortex::abi::findImportTarget(
+          vm, imported.path, zigzag::vortex::abi::ExportKey{key},
+          lowerer.image.path);
+      if (!target) {
+        lowerer.errors.push_back(
+            Diagnostic{DiagnosticCode::InvalidDeclaration,
+                       std::format("import of '{}' from '{}': {}", key,
+                                   imported.path, target.error().message),
+                       imported.loc});
+        continue;
+      }
+      lowerer.imports.insert_or_assign(key, std::move(*target));
+    }
+  }
+  if (!lowerer.errors.empty())
+    return std::unexpected(std::move(lowerer.errors));
   for (const auto &decl : program.declarations) lowerer.lowerDecl(decl, false);
   // §5.5's deferred evals run once the walk ends: every member `def`
   // head carries its body by then, so `static` calls and

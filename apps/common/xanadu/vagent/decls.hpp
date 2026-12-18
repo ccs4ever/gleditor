@@ -25,6 +25,7 @@
 #include "common/xanadu/vagent/checker.hpp"
 #include "common/xanadu/vagent/compiler.hpp"
 #include "common/xanadu/vagent/expand.hpp"
+#include "common/xanadu/vagent/fragment.hpp"
 #include "common/xanadu/vortex/vortex_core.hpp"
 #include "common/xanadu/vortex/vortex_vm.hpp"
 #include "common/xanadu/zigzag/arena_manifold.hpp"
@@ -86,6 +87,9 @@ struct LoweredImage {
   CellRef imageRecord{noCell};
   /// The paths the source unit imports.
   std::vector<std::string> imports;
+  /// The LinkedCalls its bodies make to module imports (OAF-23), which
+  /// agentModule binds to its dependencies.
+  std::vector<ImportLinkSite> linkSites;
   /// Every instruction the module's code holds, for its op enumeration.
   std::vector<CellRef> ops;
   /// The agent's `def` heads by name: the module's Fragment exports.
@@ -109,6 +113,11 @@ struct LoweredImage {
 // and the body falls back to the placeholder graph. Fragment records
 // own their cloned bodies, so lowering *moves* them out of `expansion`
 // — pass it only when the tables have no later reader.
+// The checker's resolver for module imports over @p vm's core (OAF-23): an
+// export is a Routine or Generator of the module current at its path, of a
+// fixed arity. @p vm must outlive the resolver.
+[[nodiscard]] ImportResolver moduleImports(const zigzag::vortex::VortexVM &vm);
+
 [[nodiscard]] std::expected<LoweredImage, std::vector<Diagnostic>>
 lowerProgram(const Program &program, zigzag::vortex::VortexCore &core,
              zigzag::vortex::VortexVM &vm, ScalarCompilerLimits limits = {},

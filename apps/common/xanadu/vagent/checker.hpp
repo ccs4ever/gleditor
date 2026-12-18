@@ -4,14 +4,30 @@
 #include <cstddef>
 #include <cstdint>
 #include <expected>
+#include <functional>
 #include <map>
 #include <optional>
+#include <string>
+#include <string_view>
 #include <tuple>
 #include <vector>
 
 #include "common/xanadu/vagent/ast.hpp"
 
 namespace xanadu::vagent {
+
+// An export a module import names (OAF-23), as the checker types it: every
+// argument and the result an Int, the way the other frontends type a foreign
+// export they know only by arity.
+struct ImportedExport {
+  std::size_t arity{0};
+};
+
+// The host's lookup of export @p key of the module current at @p path, for
+// an import outside std:. An error is the reason the import is refused. With
+// no resolver, such an import is refused as module loading not available.
+using ImportResolver = std::function<std::expected<ImportedExport, std::string>(
+    std::string_view path, std::string_view key)>;
 
 struct CheckLimits {
   // Flat inheritance is independent of parser nesting. Count graph visits
@@ -88,7 +104,8 @@ using FragmentInfoMap = std::map<FragmentKey, FragmentInfo>;
 // phase 3's compileFragment reads into descriptors.
 [[nodiscard]] std::expected<void, std::vector<Diagnostic>>
 check(const Program &program, const FragmentTable &fragments,
-      CheckLimits limits = {}, FragmentInfoMap *infoOut = nullptr);
+      CheckLimits limits = {}, FragmentInfoMap *infoOut = nullptr,
+      const ImportResolver *imports = nullptr);
 
 // The un-stamped/records-absent entry point. check() is a public API whose
 // existing callers parse but never resolve or expand, so the env walk

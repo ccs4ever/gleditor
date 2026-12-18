@@ -9,6 +9,7 @@
 #include <charconv>
 #include <cmath>
 #include <cstdint>
+#include <format>
 #include <limits>
 #include <map>
 #include <optional>
@@ -849,6 +850,21 @@ private:
       // needs only the declared signature here. Every other callee
       // stays unsupported.
       const auto &callee = *expression.children.front();
+      if (callee.kind == ExprKind::Identifier && callee.text != "run" &&
+          importOf(callee.text)) {
+        // A module import's export (OAF-23): Int actuals to an Int, made
+        // through a LinkedCall, so opaque-impure like a member call.
+        if (pure)
+          refuse(expression, DiagnosticCode::InvalidPosition,
+                 "'" + std::string(callee.text) +
+                     "()' is opaque-impure — it cannot appear in a "
+                     "condition");
+        for (std::size_t i = 1; i < expression.children.size(); ++i)
+          preflight(*expression.children[i], false, depth + 1, pure);
+        resultTypes_[&expression] = Type{"Int", {}};
+        type                      = Scalar::Int;
+        break;
+      }
       if (callee.kind == ExprKind::Identifier && callee.text != "run") {
         const MethodTarget *target = nullptr;
         if (fragments_ && fragments_->methods)
@@ -1548,6 +1564,9 @@ private:
     }
     case ExprKind::Call: {
       const auto &callee = *expression.children.front();
+      if (callee.kind == ExprKind::Identifier && callee.text != "run" &&
+          importOf(callee.text))
+        return emitImportedCall(expression, output, continuation);
       if (callee.kind == ExprKind::Identifier && callee.text != "run")
         return emitMemberCall(expression, output, continuation);
       return emitRun(expression, output, continuation);
@@ -2051,6 +2070,130 @@ private:
 
     CellRef tail = runCall;
     for (std::size_t i = argTemps.size(); i-- > 0;)
+      tail = emit(*expression.children[i + 1], argTemps[i], tail);
+    return tail;
+  }
+
+  // The import a bare callee names, when it is not one of the agent's own
+  // `def`s (a member shadows an import, as the checker resolves it).
+  const zigzag::vortex::abi::ImportTarget *
+  importOf(std::string_view name) const {
+    if (!fragments_ || !fragments_->imports) return nullptr;
+    if (fragments_->methods && fragments_->methods->contains(name))
+      return nullptr;
+    const auto found = fragments_->imports->find(name);
+    return found != fragments_->imports->end() ? &found->second : nullptr;
+  }
+
+  // A call of a module import's export (OAF-23): a LinkedCall whose holder
+  // agentModule links to the binding of the export under the module's
+  // dependency, so the call reaches the callee's instance and obeys
+  // revocation. Each actual is a cell, or a one-item stream where the port
+  // takes a stream; a stream answer gives its first item, and an empty one
+  // fails the body.
+  CellRef emitImportedCall(const Expr &expression, CellRef output,
+                           CellRef continuation) {
+    namespace abi       = zigzag::vortex::abi;
+    const auto &callee  = *expression.children.front();
+    const auto &target  = *importOf(callee.text);
+    const auto &link    = target.link;
+    const auto argCount = expression.children.size() - 1;
+    if (!fragments_->linkSites)
+      refuse(expression, DiagnosticCode::InvalidDeclaration,
+             "a call of the import '" + std::string(callee.text) +
+                 "' needs the module build that links it");
+    if (argCount < link.minFormals ||
+        (!link.variadic && argCount > link.maxFormals))
+      refuse(expression, DiagnosticCode::TypeMismatch,
+             std::format("'{}' from '{}' takes {} arguments; the call passes "
+                         "{}",
+                         callee.text, target.path, link.maxFormals, argCount));
+    std::vector<bool> cellPorts(argCount, false);
+    bool streamAnswer = true;
+    if (link.form == abi::CallForm::Frame) {
+      const auto frame = vm_.frameDescriptor(link.descriptor);
+      if (!frame)
+        refuse(expression, DiagnosticCode::InvalidDeclaration,
+               "'" + std::string(callee.text) + "': " + frame.error().message);
+      for (std::size_t i = 0; i < argCount && i < frame->argumentPorts.size();
+           ++i)
+        cellPorts[i] =
+            frame->argumentPorts[i].kind == zigzag::vortex::FramePortKind::Cell;
+      streamAnswer = frame->resultPorts.empty() ||
+                     frame->resultPorts.front().kind ==
+                         zigzag::vortex::FramePortKind::Stream;
+    }
+    const auto holder = temporary();
+    fragments_->linkSites->push_back(
+        {.holder = holder, .id = target.id, .key = std::string{callee.text}});
+
+    // Backwards from the continuation: the answer, the call, the actuals'
+    // streams, then the arguments left to right.
+    const auto answer = temporary();
+    CellRef after{};
+    if (!streamAnswer) {
+      after = copy(output, answer, continuation);
+    } else {
+      const auto iterator = temporary();
+      const auto item     = temporary();
+      const auto present  = temporary();
+      const auto take =
+          gate(present, copy(output, item, continuation), cells_->fail);
+      const auto next = mint(OpcodeKind::IteratorNext);
+      bindIn(next, iterator);
+      bindOut(next, item);
+      bindOut(next, present);
+      spin(next, take);
+      after = mint(OpcodeKind::StreamBegin);
+      bindIn(after, answer);
+      bindOut(after, iterator);
+      spin(after, next);
+    }
+    std::vector<CellRef> argTemps;
+    std::vector<CellRef> actuals;
+    for (std::size_t i = 0; i < argCount; ++i) {
+      argTemps.push_back(temporary());
+      actuals.push_back(cellPorts[i] ? argTemps.back() : temporary());
+    }
+    const auto call = mint(OpcodeKind::LinkedCall);
+    bindIn(call, holder);
+    std::optional<CellRef> context;
+    if (link.form == abi::CallForm::Frame) {
+      for (const auto actual : actuals) bindIn(call, actual);
+    } else {
+      context = temporary();
+      bindIn(call, scalar(static_cast<std::int64_t>(
+                       zigzag::vortex::ClosureCallMode::Explicit)));
+      bindIn(call, *context);
+      bindIn(call, scalar(static_cast<std::int64_t>(argCount)));
+      for (const auto actual : actuals) {
+        bindIn(call, textCell(""));
+        bindIn(call, actual);
+      }
+    }
+    bindOut(call, answer);
+    spin(call, after);
+
+    // Each stream operand starts empty, and an actual's holds its value.
+    CellRef tail     = call;
+    const auto clear = [&](const CellRef stream) {
+      const auto op = mint(OpcodeKind::StreamClear);
+      bindOut(op, stream);
+      spin(op, tail);
+      tail = op;
+    };
+    if (streamAnswer) clear(answer);
+    if (context) clear(*context);
+    for (std::size_t i = argCount; i-- > 0;) {
+      if (cellPorts[i]) continue;
+      const auto append = mint(OpcodeKind::StreamAppend);
+      bindIn(append, argTemps[i]);
+      bindOut(append, actuals[i]);
+      spin(append, tail);
+      tail = append;
+      clear(actuals[i]);
+    }
+    for (std::size_t i = argCount; i-- > 0;)
       tail = emit(*expression.children[i + 1], argTemps[i], tail);
     return tail;
   }

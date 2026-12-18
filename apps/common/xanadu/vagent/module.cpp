@@ -99,13 +99,35 @@ abi::Result<abi::ModuleBuilder> agentModule(VortexCore &core,
 
   // An import that names a module of the core's rank is a dependency on its
   // exact generation. std:agent and std:meta are the checker's catalogs and
-  // the executor's verbs, not modules, so they add none.
-  if (const auto dims = abi::findModuleDimensions(core))
+  // the executor's verbs, not modules, so they add none. A dependency binds
+  // each export the bodies call (OAF-23), and each such call's holder is a
+  // link site on that binding.
+  if (const auto dims = abi::findModuleDimensions(core)) {
+    std::vector<abi::ModuleId> ids;
     for (const auto &path : image.imports)
       if (const auto module = abi::findModuleByPath(core, path))
         if (const auto id = abi::recordedModuleId(core, *dims, *module))
-          if (auto added = builder.addDependency(*id, {}); !added)
-            return std::unexpected(std::move(added.error()));
+          if (std::ranges::find(ids, *id) == ids.end()) ids.push_back(*id);
+    for (const auto &site : image.linkSites)
+      if (std::ranges::find(ids, site.id) == ids.end()) ids.push_back(site.id);
+    for (const auto &id : ids) {
+      std::vector<abi::ImportBinding> bindings;
+      for (const auto &site : image.linkSites)
+        if (site.id == id &&
+            std::ranges::none_of(bindings, [&](const abi::ImportBinding &b) {
+              return abi::keyName(b.remote) == site.key;
+            }))
+          bindings.push_back(
+              {.remote = abi::ExportKey{site.key}, .localAlias = {}});
+      if (auto added = builder.addDependency(id, bindings); !added)
+        return std::unexpected(std::move(added.error()));
+    }
+    for (const auto &site : image.linkSites)
+      if (auto added = builder.addLinkSite(site.holder, site.id,
+                                           abi::ExportKey{site.key});
+          !added)
+        return std::unexpected(std::move(added.error()));
+  }
   return made;
 }
 
