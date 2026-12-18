@@ -1184,6 +1184,24 @@ compiler treats as syntax (a lens bound where it is written), it refuses by name
 no reference to itself: the cell is supplied when the closure is applied. Recursion past the frame
 depth limit refuses as a `Depth` budget stop.
 
+An explicit closure application may use any expression that evaluates to a closure as its callee:
+
+```vql
+($f)(1)                         // parenthesized callee
+$m[0](1)                        // selected value, clamped to the first element
+$m[d.x](1)                      // value selected through a dimension
+($m/d.f)(1)                     // path-selected callee
+(\\($x) $x + 1)(5)              // lambda applied in place
+(\\($x) { return ($x + 1) })(5) // braced lambda applied in place
+f(a)(b)                         // chained application
+```
+
+The call-opening `(` immediately after a callee-ending `)`, `]` or `}` starts an application, unless
+the next token is `/`, in which case the existing macro-group syntax keeps its meaning. Accordingly,
+`$m/d.f(1)` remains a step-function invocation; parenthesize a selected callee to apply it as a
+closure, as in `($m/d.f)(1)`. A rootless-functor first argument in a parenthesized or chained call
+needs doubled parentheses, as in `($f)((/+d.x))`; binding that value with `let` first also works.
+
 ```vql
 let $sum := \($n) { if $n > 0 return ($n + $self($n + -1)) else return (0) };
 ```

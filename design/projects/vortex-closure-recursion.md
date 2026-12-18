@@ -1166,10 +1166,14 @@ positive case.
   `ATailApplyAndAPlainApplyAnswerAlike`, `AnAnonymousCalleeIsATailCallToo`,
   `AClosureCallInAFrameWithAReturnTypeStaysPlain` (`vql_tail_call_test.cpp`) and
   `VQLModuleTest.AClosureTailCallRequiresTheCellResultExtension`. The old
-  `ACallThroughAnotherClosureValueIsNotATailCall` became the positive cases. The VQL parser reads
-  only `$name(...)` as a closure call, so a callee that is not a name cannot be written in source
-  yet; the lowering takes whatever expression the tree holds, and the anonymous test swaps the
-  callee in the tree. Remaining TAILGEN cards: none. The vlace/VQL interop row of 9.6 is pinned at
+  `ACallThroughAnotherClosureValueIsNotATailCall` became the positive cases. VQLCALL extends the
+  parser to accept parenthesized expression callees, indexed values, parenthesized path-selected
+  callees, parenthesized lambda literals and chained applications, using the existing closure
+  application AST and lowering. A postfix `(` after `)`, `]` or `}` starts a call unless followed
+  by `/`, preserving macro-group and step-function readings. Parenthesizing a path-selected callee
+  distinguishes its call from a step function; rootless-functor first arguments in chained or
+  parenthesized calls use doubled parentheses or a `let` binding. The anonymous-callee tail-call
+  test uses source syntax. Remaining TAILGEN cards: none. The vlace/VQL interop row of 9.6 is pinned at
   the VM (a hand-built Cell-result closure replacing a Stream frame); no host path hands a vlace
   closure to VQL source yet, so no VQL-source test applies one (open question 3).
 
