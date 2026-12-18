@@ -1,0 +1,350 @@
+/**
+ * @file local_run.cpp
+ * @brief The single-node run behind `vagent run` and the VAgent mesh route.
+ */
+#include "common/xanadu/vagent/local_run.hpp"
+
+#include <algorithm>
+#include <chrono>
+#include <format>
+#include <limits>
+#include <map>
+#include <memory>
+#include <utility>
+
+#include "common/xanadu/store.hpp"
+#include "common/xanadu/vagent/adapter.hpp"
+#include "common/xanadu/vagent/decls.hpp"
+#include "common/xanadu/vagent/frontend.hpp"
+#include "common/xanadu/vagent/lineage.hpp"
+#include "common/xanadu/vagent/module.hpp"
+#include "common/xanadu/vagent/records.hpp"
+#include "common/xanadu/vagent/step_marks.hpp"
+#include "common/xanadu/vortex/mesh_actor.hpp"
+#include "common/xanadu/zigzag/cell_views.hpp"
+
+namespace xanadu::vagent {
+namespace {
+
+using xanadu::identity::Fingerprint;
+using xanadu::identity::MessageType;
+using zigzag::vortex::WorkerContext;
+using zigzag::vortex::mesh::ActorError;
+using zigzag::vortex::mesh::ActorExecution;
+using zigzag::vortex::mesh::ActorGenesis;
+using zigzag::vortex::mesh::ActorGrant;
+using zigzag::vortex::mesh::ActorLineage;
+using zigzag::vortex::mesh::ActorMessage;
+using zigzag::vortex::mesh::ActorPid;
+using zigzag::vortex::mesh::MeshActorRuntime;
+
+// MeshActorRuntime::spawn's output ceiling for a grant.
+constexpr std::uint64_t kMaxGrantOutputBytes = 32'768;
+
+// The deadline sweep keys contexts by pid; MeshActorRuntime::pidKey is
+// private, so the runner renders its own (the four fields are the
+// identity, never a member index).
+std::string pidKey(const ActorPid &pid) {
+  return pid.node + ':' + pid.cursor + ':' + std::to_string(pid.epoch) + ':' +
+         std::to_string(pid.spawnSequence);
+}
+
+// Why the runtime declined, in words a run's caller can act on.
+std::string_view actorErrorText(ActorError error) {
+  switch (error) {
+  case ActorError::NotAuthorized:
+    return "not authorized";
+  case ActorError::InvalidMessage:
+    return "invalid message";
+  case ActorError::UnknownProcess:
+    return "unknown process";
+  case ActorError::WrongEpoch:
+    return "wrong epoch";
+  case ActorError::MailboxFull:
+    return "mailbox full";
+  case ActorError::ResourceLimit:
+    return "over the cell or instruction budget";
+  case ActorError::DuplicateMismatch:
+    return "duplicate mismatch";
+  case ActorError::NotImmutable:
+    return "program is not immutable";
+  case ActorError::ExecutionFailed:
+    return "execution failed";
+  case ActorError::TransportUnavailable:
+    return "transport unavailable";
+  case ActorError::NotQuiescent:
+    return "not quiescent";
+  case ActorError::Refused:
+    return "refused";
+  }
+  return "unknown error";
+}
+
+std::vector<LocalRunError> diagnostics(const std::vector<Diagnostic> &found) {
+  std::vector<LocalRunError> errors;
+  for (const auto &diagnostic : found)
+    errors.push_back(
+        {.detail = formatDiagnostic(diagnostic), .diagnostic = true});
+  return errors;
+}
+
+std::unexpected<std::vector<LocalRunError>> refused(std::string detail) {
+  return std::unexpected(std::vector<LocalRunError>{
+      {.detail = std::move(detail), .diagnostic = false}});
+}
+
+} // namespace
+
+std::expected<LocalRun, std::vector<LocalRunError>>
+runLocally(std::string_view source, const LocalRunOptions &options) {
+  // compileArtifacts — not plain compile — because a code"…" literal
+  // inside a body emits through the expansion's fragment table, and
+  // runFile lowers what check only reads.
+  auto artifacts = compileArtifacts(source);
+  if (!artifacts) return std::unexpected(diagnostics(artifacts.error()));
+
+  // mint/file → fold → pin/inject → first-resolution: the program lowers
+  // into a scratch context over the filed vocabulary so dimension names
+  // resolve to filed cells. The module it builds is finished, published and
+  // instantiated in an ABI context over the same fold (module ABI §11.3);
+  // the image's agent is registered there and the context's image promotes
+  // into the lineage.
+  xanadu::Store lineage;
+  zigzag::ArenaManifold stage;
+  auto filed = fileDimensionVocabulary(lineage, stage, {});
+  if (!filed) return refused(filed.error());
+  WorkerContext compile{&filed->fold, &lineage};
+  if (options.compileSetup) options.compileSetup(compile);
+  const auto &vmSetup = options.vmSetup;
+  auto image = lowerProgram(artifacts->program, compile.core, compile.vm, {},
+                            &artifacts->expansion, &artifacts->fragmentInfo);
+  if (!image) return std::unexpected(diagnostics(image.error()));
+  auto loaded =
+      loadAgentImage(&filed->fold, &lineage, compile.core, *image, vmSetup);
+  if (!loaded) return refused(loaded.error());
+  auto &host     = *loaded;
+  auto &arena    = host.vm->core().arena();
+  auto &hostCore = host.vm->core();
+  auto seeded    = seedProgramImage(lineage, arena, hostCore.home());
+  if (!seeded) return refused(seeded.error());
+  auto fold = std::make_unique<zigzag::Manifold>(
+      lineage.rebuildManifold(seeded->version));
+
+  // A single-node runtime with a deterministic all-zero owner: everything
+  // the runner signs (spawn, loopback deliveries) carries the same
+  // fingerprint, which is what receive()'s owner check demands.
+  const std::string node{"vagent-local"};
+  // An actor may be handed any sealed program, VQL contracts included; the
+  // runtime itself names no frontend (module ABI §7.9).
+  MeshActorRuntime runtime{node, 1, {.vmSetup = vmSetup}};
+  // The adapter reads its `vagent.*` rows through the executor's setting
+  // channel; the runner's channel is the effective limits.
+  VagentAdapter adapter{VagentExecutor{
+      [&options](const std::string_view key) -> std::optional<std::int64_t> {
+        return options.setting ? options.setting(key) : std::nullopt;
+      }}};
+  const Fingerprint identity{};
+  const ActorPid client{node, "runner", 1, 1};
+
+  // The runner is the bridge between the runtime's hooks and the adapter:
+  // contexts seen in executor turns feed the deadline sweep, spawn-request
+  // outcomes queue until the requester's next turn can drain them.
+  std::map<std::string, std::pair<ActorPid, WorkerContext *>> actors;
+  std::map<
+      std::string,
+      std::vector<std::pair<ActorMessage, std::expected<ActorPid, ActorError>>>>
+      outcomes;
+
+  runtime.setAuthorizer([&options](const Fingerprint &,
+                                   const ActorMessage &request)
+                            -> std::expected<ActorGrant, ActorError> {
+    ActorGrant grant;
+    grant.programRef      = request.programRef;
+    grant.baseRef         = "local-lineage";
+    grant.maxInstructions = options.maxInstructions;
+    // The runtime refuses a grant over its own ceilings — a 32 KiB output
+    // bound and a 32-bit cell count — so a larger request is held to them.
+    grant.maxCells = static_cast<std::uint32_t>(std::min<std::uint64_t>(
+        options.maxCells, std::numeric_limits<std::uint32_t>::max()));
+    grant.maxOutputBytes =
+        std::min<std::uint64_t>(options.maxOutputBytes, kMaxGrantOutputBytes);
+    grant.maxSolutions    = options.maxSolutions;
+    grant.maxMailboxBytes = 1u << 20;
+    grant.expiresAt = std::chrono::system_clock::now() + std::chrono::hours{1};
+    grant.immutable = true;
+    return grant;
+  });
+  runtime.setExecutor(
+      [&](const ActorExecution &exec,
+          WorkerContext &ctx) -> std::expected<std::string, ActorError> {
+        actors[pidKey(exec.pid)] = {exec.pid, &ctx};
+        if (auto pending = outcomes.find(pidKey(exec.pid));
+            pending != outcomes.end()) {
+          for (const auto &[request, result] : pending->second)
+            adapter.spawnOutcome(ctx, request, result);
+          outcomes.erase(pending);
+        }
+        auto result = adapter(exec, ctx);
+        if (!result && options.turnFailed) options.turnFailed();
+        return result;
+      });
+  runtime.setGenesisHook(
+      [&](const ActorGenesis &genesis,
+          WorkerContext &ctx) -> std::expected<void, ActorError> {
+        if (const auto outcome = adapter.genesis(genesis, ctx); !outcome)
+          return outcome;
+        // The host's sends land once the member exists: each stages a
+        // fielded percept on +d.pending, which the pump's pendingWork
+        // sweep turns into a dispatch on a later turn. Only the root
+        // incarnation earns them — a spawned child's genesis carries the
+        // asking member's source, not the synthetic client's.
+        if (const auto member = adapter.memberForPid(ctx, genesis.pid);
+            member && genesis.request && genesis.request->source &&
+            *genesis.request->source == client)
+          for (std::size_t i = 0; i < options.sends.size(); ++i)
+            adapter.sendPercept(ctx, *member, options.sends[i].name,
+                                options.sends[i].fields,
+                                std::format("runner-send-{}", i));
+        return {};
+      });
+  // Member-addressed sends ride the same runtime.send the spawn arm
+  // uses — on a single node the sender loopback below turns them
+  // into real mailbox deliveries, so Moved/stop/fielded percepts
+  // exercise the full wire path.
+  adapter.setSendSender([&runtime](WorkerContext &, const ActorMessage &message)
+                            -> std::expected<void, ActorError> {
+    if (!message.target) return std::unexpected(ActorError::InvalidMessage);
+    return runtime.send(message.target->node, message);
+  });
+  runtime.setSpawnResultHook(
+      [&outcomes](const ActorMessage &request,
+                  const std::expected<ActorPid, ActorError> &result) {
+        if (request.source)
+          outcomes[pidKey(*request.source)].emplace_back(request, result);
+      });
+  runtime.setSender(
+      [&](std::string_view destination, const ActorMessage &message) -> bool {
+        if (destination != node) return false;
+        return runtime
+            .receive(identity, message, std::chrono::steady_clock::now(),
+                     std::chrono::system_clock::now())
+            .has_value();
+      });
+  runtime.trustNode(node, identity);
+
+  const auto wallNow = std::chrono::system_clock::now();
+  ActorMessage spawnRequest;
+  spawnRequest.type      = MessageType::ActorSpawn;
+  spawnRequest.requestId = "spawn-1";
+  spawnRequest.source    = client;
+  // The root ModuleId pins the closure (module ABI §6.10); the runtime only
+  // compares it.
+  spawnRequest.programRef    = zigzag::vortex::abi::moduleProgramRef(host.id);
+  spawnRequest.hashcashStamp = "local";
+  spawnRequest.capability    = "local";
+  auto pid                   = runtime.spawn(identity, spawnRequest, wallNow,
+                                             ActorLineage{fold.get(), &lineage});
+  if (!pid)
+    return refused(
+        std::format("spawn failed ({})", actorErrorText(pid.error())));
+
+  // §5.1's remote spawn: a staged `spawn` entry becomes a real
+  // ActorSpawn — the requesting member's pid as source, the same
+  // programRef/capability the runner itself was granted (one agent
+  // declaration per program means every spawn lowers this image).
+  // The direct spawn call, not a loopback send: the child gets the
+  // lineage fold as its base — a real incarnation in the same
+  // runtime, executor turns and all — where receive() could only
+  // hand it an empty arena. The grant resolves synchronously into
+  // the member's `pid` record through spawnOutcome, the same path
+  // an ActorSpawnAck would take.
+  adapter.setSpawnSender(
+      [&](WorkerContext &ctx, zigzag::CellRef /*member*/,
+          std::string_view requestId) -> std::expected<void, ActorError> {
+        const auto directory = adapter.members(ctx);
+        if (directory.empty())
+          return std::unexpected(ActorError::InvalidMessage);
+        const auto self = adapter.memberPid(ctx, directory.front());
+        if (!self) return std::unexpected(ActorError::InvalidMessage);
+        ActorMessage request;
+        request.type          = MessageType::ActorSpawn;
+        request.requestId     = std::string{requestId};
+        request.source        = *self;
+        request.programRef    = spawnRequest.programRef;
+        request.hashcashStamp = "local";
+        request.capability    = "local";
+        auto result           = runtime.spawn(identity, request, wallNow,
+                                              ActorLineage{fold.get(), &lineage});
+        if (!result) return std::unexpected(result.error());
+        adapter.spawnOutcome(ctx, request, result);
+        return {};
+      });
+
+  // `on Initialize` runs on the first exec turn whatever it carries, so a
+  // P4 wake is the honest boot — no percept needs to be fabricated.
+  if (!runtime.wake(*pid))
+    return refused("could not queue the actor's first turn");
+
+  // Quiescence is a mailbox scan that finds nothing — except the two
+  // backlogs only the adapter can see: parked deadlines, whose clock
+  // advances through P4 wakes, and drained percepts waiting in the
+  // member's own +d.pending/+d.inbox ranks.
+  LocalRun run;
+  for (;;) {
+    auto pumped = runtime.pumpOne(wallNow);
+    if (!pumped) return refused("turn failed");
+    if (*pumped) {
+      if (++run.turns >= options.maxTurns)
+        return refused(
+            std::format("did not quiesce within {} turns", options.maxTurns));
+      continue;
+    }
+    bool woke = false;
+    for (const auto &[key, actor] : actors) {
+      auto member = adapter.memberForPid(*actor.second, actor.first);
+      if (!member) continue;
+      if (adapter.nextDeadline(*actor.second, *member) ||
+          adapter.pendingWork(*actor.second, *member)) {
+        if (auto woken = runtime.wake(actor.first); !woken) continue;
+        woke = true;
+      }
+    }
+    if (!woke) break;
+  }
+
+  if (auto it = actors.find(pidKey(*pid)); it != actors.end())
+    if (const auto member = adapter.memberForPid(*it->second.second, *pid)) {
+      auto &arena     = it->second.second->arena;
+      auto &core      = it->second.second->core;
+      const auto seen = core.findOrMintDimension("d.seen");
+      for (const auto event : zigzag::rankAfter(arena, *member, seen))
+        run.seen.emplace_back(arena.textOf(event));
+      // A program `var` is a keyed record on the member whose +d.values
+      // holder carries the d.var-slot mark; the key rank is shared with
+      // the executor's own records (pid, lineage shape, counters), so the
+      // mark is what says a record is program state. A record belongs to
+      // this agent only while its +d.owner reference names it.
+      const auto of   = core.findOrMintDimension("d.owner");
+      const auto slot = core.findOrMintDimension(kVarSlotDimName);
+      for (const auto rec :
+           zigzag::rankAfter(arena, *member, recordKeyDim(core))) {
+        const auto key = arena.textOf(rec);
+        if (key.empty() || key[0] == '$') continue;
+        if (const auto scope = arena.linked(rec, of))
+          if (arena.handleTarget(*scope) != std::optional{*member}) continue;
+        const auto holder = arena.linked(rec, core.dims().values);
+        if (!holder || !arena.linked(*holder, slot)) continue;
+        const auto value = core.render(*holder);
+        LocalVar var{.key = std::string{key}, .value = std::nullopt};
+        // An empty holder reads Absent: the key with no value.
+        if (value && !std::holds_alternative<zigzag::vortex::Absent>(*value))
+          var.value = *value;
+        run.vars.push_back(std::move(var));
+      }
+    }
+  if (auto unloaded = unloadAgentImage(host); !unloaded)
+    return refused(unloaded.error());
+  return run;
+}
+
+} // namespace xanadu::vagent

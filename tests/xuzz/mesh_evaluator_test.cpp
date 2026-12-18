@@ -132,7 +132,7 @@ TEST(MeshEvaluatorTest, SnapshotWritesStayPrivate) {
 
 TEST(MeshEvaluatorTest, MalformedProgramsAndEmptyBudgetsRefuse) {
   for (auto frontend : {Frontend::Vpl, Frontend::Vquery, Frontend::Vprolog,
-                        Frontend::Vlace, Frontend::Vicon}) {
+                        Frontend::Vlace, Frontend::Vicon, Frontend::Vagent}) {
     EXPECT_FALSE(xanadu::frontend_runner::evaluate(frontend, "(", budget));
     EXPECT_FALSE(xanadu::frontend_runner::evaluate(
         frontend, "1", EvaluationBudget{0, 100, 1, 100}));
@@ -164,7 +164,7 @@ TEST(MeshEvaluatorTest, OutputAndSolutionsAreBounded) {
 TEST(MeshEvaluatorTest, ParsingIsBoundedBeforeRecursiveLanguageConsumers) {
   const std::string deep(2000, '(');
   for (auto frontend : {Frontend::Vpl, Frontend::Vquery, Frontend::Vprolog,
-                        Frontend::Vlace, Frontend::Vicon}) {
+                        Frontend::Vlace, Frontend::Vicon, Frontend::Vagent}) {
     EXPECT_FALSE(xanadu::frontend_runner::evaluate(
         frontend, deep + "1" + std::string(2000, ')'), budget));
     EXPECT_FALSE(xanadu::frontend_runner::evaluate(
@@ -213,6 +213,58 @@ TEST(MeshEvaluatorTest, ViconResultsAndCyclesAreBounded) {
       Frontend::Vicon, "procedure spin(n) return spin(n + 1) end\nspin(0)",
       limited);
   ASSERT_FALSE(loop);
+}
+
+constexpr std::string_view counterAgent = R"(agent Counter {
+  var count: Int := 0
+  var ready: Bool := false
+  var label: Str := "start"
+  on Initialize {
+    count := 41 + 1
+    ready := true
+    label := "done"
+  }
+}
+)";
+
+TEST(MeshEvaluatorTest, AVagentRunAnswersTheAgentsVariables) {
+  auto result =
+      xanadu::frontend_runner::evaluate(Frontend::Vagent, counterAgent, budget);
+  ASSERT_TRUE(result) << result.error();
+  const auto rows = readResultCells(*result);
+  ASSERT_TRUE(rows) << rows.error();
+  const auto &arena = result->context->arena;
+  ASSERT_EQ(rows->size(), 3U);
+  EXPECT_EQ(arena.textOf((*rows)[0]), "count");
+  EXPECT_EQ(arena.asInt64(valueAlong(arena, (*rows)[0], "d.mesh.value")), 42);
+  EXPECT_EQ(arena.textOf((*rows)[1]), "ready");
+  EXPECT_EQ(arena.asBool(valueAlong(arena, (*rows)[1], "d.mesh.value")), true);
+  EXPECT_EQ(arena.textOf((*rows)[2]), "label");
+  EXPECT_EQ(arena.textOf(valueAlong(arena, (*rows)[2], "d.mesh.value")),
+            "done");
+}
+
+TEST(MeshEvaluatorTest, AVagentVariableHoldingAnAgentAnswersNoValue) {
+  auto result = xanadu::frontend_runner::evaluate(
+      Frontend::Vagent,
+      "agent Holder {\n  var peer: Opt<Agent> := none\n  var n: Int := 7\n}\n",
+      budget);
+  ASSERT_TRUE(result) << result.error();
+  const auto rows = readResultCells(*result);
+  ASSERT_TRUE(rows) << rows.error();
+  const auto &arena = result->context->arena;
+  ASSERT_EQ(rows->size(), 2U);
+  EXPECT_EQ(arena.textOf((*rows)[0]), "peer");
+  EXPECT_EQ(arena.textOf((*rows)[1]), "n");
+  EXPECT_EQ(arena.asInt64(valueAlong(arena, (*rows)[1], "d.mesh.value")), 7);
+}
+
+TEST(MeshEvaluatorTest, AVagentProgramThatDoesNotCheckRefuses) {
+  const auto result = xanadu::frontend_runner::evaluate(
+      Frontend::Vagent, "agent Broken {\n  var n: Int := \"text\"\n}\n",
+      budget);
+  ASSERT_FALSE(result);
+  EXPECT_FALSE(result.error().empty());
 }
 
 TEST(MeshEvaluatorTest, VplEnclosuresKeepTheNestedArrayTopology) {

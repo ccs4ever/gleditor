@@ -6,6 +6,8 @@
 #include <unordered_set>
 
 #include "common/xanadu/source_budget.hpp"
+#include "common/xanadu/vagent/lexer.hpp"
+#include "common/xanadu/vagent/local_run.hpp"
 #include "common/xanadu/vicon/compiler.hpp"
 #include "common/xanadu/vicon/lexer.hpp"
 #include "common/xanadu/vlace/compiler.hpp"
@@ -17,6 +19,7 @@
 #include "common/xanadu/vprolog/compiler.hpp"
 #include "common/xanadu/vprolog/lexer.hpp"
 #include "common/xanadu/vprolog/parser.hpp"
+#include "common/xanadu/vql/contract_executor.hpp"
 #include "common/xanadu/vql/execution.hpp"
 #include "common/xanadu/vql/vql_engine.hpp"
 
@@ -384,6 +387,113 @@ public:
   }
 };
 
+// The token check's lexer interface over VAgent's lexer, which tokenizes the
+// whole source at once and reports a bad token as a diagnostic: only the
+// delimiters matter to the check, so every other token reads as Other.
+class VagentTokens {
+public:
+  enum class Kind {
+    EndOfFile,
+    Error,
+    OpenParen,
+    CloseParen,
+    OpenBracket,
+    CloseBracket,
+    OpenBrace,
+    CloseBrace,
+    Other
+  };
+  struct Token {
+    Kind kind;
+  };
+  explicit VagentTokens(std::string_view source) {
+    auto tokens = vagent::Lexer(source).tokenize();
+    if (!tokens) {
+      kinds_.push_back(Kind::Error);
+      return;
+    }
+    using vagent::TokenKind;
+    for (const auto &token : *tokens) switch (token.kind) {
+      case TokenKind::EndOfFile:
+        kinds_.push_back(Kind::EndOfFile);
+        break;
+      case TokenKind::OpenParen:
+        kinds_.push_back(Kind::OpenParen);
+        break;
+      case TokenKind::CloseParen:
+        kinds_.push_back(Kind::CloseParen);
+        break;
+      case TokenKind::OpenBracket:
+        kinds_.push_back(Kind::OpenBracket);
+        break;
+      case TokenKind::CloseBracket:
+        kinds_.push_back(Kind::CloseBracket);
+        break;
+      case TokenKind::OpenBrace:
+        kinds_.push_back(Kind::OpenBrace);
+        break;
+      case TokenKind::CloseBrace:
+        kinds_.push_back(Kind::CloseBrace);
+        break;
+      default:
+        kinds_.push_back(Kind::Other);
+        break;
+      }
+  }
+  Token nextToken() {
+    if (next_ >= kinds_.size()) return {Kind::EndOfFile};
+    return {kinds_[next_++]};
+  }
+
+private:
+  std::vector<Kind> kinds_;
+  std::size_t next_{0};
+};
+
+/// Runs the program's agent on a single-node actor runtime until it goes
+/// quiescent, as `vagent run` does, and answers one item per variable of the
+/// root member, in rank order: a cell named by the variable's key whose
+/// d.mesh.value is the variable's value (none when it is unset). The job's
+/// budget is the grant every incarnation runs under. A turn that fails takes
+/// the actor down, so the run is refused rather than answered from what was
+/// left.
+class VagentRoute final : public mesh::SourceFrontend {
+public:
+  std::expected<void, std::string>
+  checkSyntax(std::string_view source, SyntaxLimits limits) const override {
+    return checkTokens<VagentTokens>(source, limits);
+  }
+  void evaluate(WorkerContext &context, ResultBuilder &result, CellRef &tail,
+                std::string_view source,
+                EvaluationBudget budget) const override {
+    bool downed = false;
+    auto run    = vagent::runLocally(
+        source,
+        {.vmSetup =
+                [](VortexVM &vm) { return vql::installContractExecutor(vm); },
+            .maxInstructions = budget.maxCycles,
+            .maxCells        = budget.maxCells,
+            .maxOutputBytes  = budget.maxOutputBytes,
+            .maxSolutions    = budget.maxSolutions,
+            .turnFailed      = [&downed] { downed = true; }});
+    if (!run) {
+      std::string detail;
+      for (const auto &error : run.error())
+        detail += (detail.empty() ? "" : "; ") + error.detail;
+      throw std::runtime_error(detail);
+    }
+    if (downed) throw std::runtime_error("a VAgent turn failed (actor down)");
+    for (const auto &var : run->vars) {
+      const CellRef record = context.arena.makeCell(var.key);
+      // A reference names a cell in the agent's own arena, which is gone
+      // once the run ends: such a var reads as a key with no value.
+      if (var.value && !std::holds_alternative<CellReference>(*var.value))
+        result.linkValue(record, makeValueCell(context.arena, *var.value));
+      result.append(tail, record);
+    }
+  }
+};
+
 } // namespace
 
 const mesh::SourceRoutes &sourceRoutes() {
@@ -393,7 +503,8 @@ const mesh::SourceRoutes &sourceRoutes() {
         ->install(Frontend::Vquery, std::make_shared<VqueryRoute>())
         ->install(Frontend::Vprolog, std::make_shared<VprologRoute>())
         ->install(Frontend::Vlace, std::make_shared<VlaceRoute>())
-        ->install(Frontend::Vicon, std::make_shared<ViconRoute>());
+        ->install(Frontend::Vicon, std::make_shared<ViconRoute>())
+        ->install(Frontend::Vagent, std::make_shared<VagentRoute>());
     return table;
   }();
   return routes;

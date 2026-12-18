@@ -19,7 +19,7 @@ namespace zigzag::vortex::mesh {
 /// `Vortex`, a sealed artifact; every other tag runs through a SourceFrontend
 /// that the composition layer installs (SourceRoutes), so the core names no
 /// front end. A tag is only ever added at the end.
-enum class Frontend { Vortex, Vpl, Vquery, Vprolog, Vlace, Vicon };
+enum class Frontend { Vortex, Vpl, Vquery, Vprolog, Vlace, Vicon, Vagent };
 
 struct EvaluationBudget {
   std::size_t maxCycles;

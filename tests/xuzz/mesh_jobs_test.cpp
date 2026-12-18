@@ -177,6 +177,10 @@ TEST_F(MeshJobsTest,
   const auto vicon = decodeJob(encodeJob(changed));
   ASSERT_TRUE(vicon) << vicon.error();
   EXPECT_EQ(vicon->frontend, Frontend::Vicon);
+  changed.frontend  = Frontend::Vagent;
+  const auto vagent = decodeJob(encodeJob(changed));
+  ASSERT_TRUE(vagent) << vagent.error();
+  EXPECT_EQ(vagent->frontend, Frontend::Vagent);
   changed = original;
   changed.budget.maxCycles--;
   EXPECT_NE(jobHash(changed), jobHash(original));
