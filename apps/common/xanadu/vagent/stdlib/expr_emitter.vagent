@@ -4395,6 +4395,12 @@ agent ExprEmitter {
     frtrefs := agent_cell()
     frtrtail := agent_cell()
     fragrefs := 0
+    // emit_op_f tracks all three operand registers whatever the op's
+    // arity, so one left over from the previous run would pull that
+    // run's cell into this fragment.
+    lres := agent_cell()
+    rres := agent_cell()
+    xres3 := agent_cell()
     read_root_meta()
     if in_has_params == 1 then {
       emit_params_f()
