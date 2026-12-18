@@ -100,6 +100,11 @@ struct ImportTarget {
                                                     const ExportKey &key,
                                                     const std::string &caller);
 
+/// Every binding row of @p module's dependency records, in record order.
+[[nodiscard]] std::vector<CellRef> bindingRowsOf(const VortexCore &core,
+                                                 const ModuleDimensions &dims,
+                                                 CellRef module);
+
 /// Every binding row the LinkedCall ops of @p module name, in op order.
 [[nodiscard]] std::vector<CellRef> linkSitesOf(const VortexCore &core,
                                                const ModuleDimensions &dims,

@@ -47,6 +47,10 @@
 #include "common/xanadu/vortex/vortex_stdlib.hpp"
 #include "common/xanadu/vortex/vortex_vm.hpp"
 
+namespace zigzag::vortex::abi {
+struct ResolvedLink;
+}
+
 namespace zigzag::vortex::logic {
 
 /// The text VortexStdLib::solve has always thrown; stubs extend it with the
@@ -191,6 +195,25 @@ private:
 /// VortexStdLib::logicContext (logic_solve.cpp). Ops are minted only through
 /// `vm`, the stdlib's own VM: a temporary VM would disable the core's write
 /// guard (spike R11).
+/// A Routine or Generator export of another module called as a predicate
+/// (OAF-23): a goal of its arity plus one passes the first arguments as its
+/// actuals and unifies the last with each item of its answer, one per retry.
+struct ForeignPredicate {
+  /// The frame or closure descriptor the call enters.
+  CellRef descriptor{};
+  bool closure{false};
+  /// Per actual: the frame port takes the value itself, not a stream of it.
+  std::vector<bool> cellPorts;
+  /// The answer is a stream whose items are retried, not one value.
+  bool streamAnswer{true};
+  /// Who the goal calls, for the op's label.
+  std::string label;
+  /// A module's dependency binding: the goal is a LinkedCall through it, so
+  /// the context resolves the callee in its instance, never the published
+  /// descriptor itself.
+  std::optional<CellRef> binding;
+};
+
 struct CompileContext {
   VortexCore &core;
   VortexVM &vm;
@@ -210,6 +233,8 @@ struct CompileContext {
   /// descriptor is registered here BEFORE its body is compiled, so recursion
   /// and mutual recursion can refer to it. Owner: P1.
   std::unordered_map<PredicateKey, CellRef, PredicateKeyHash> frames;
+  /// Imported callables called as predicates, by their goal's key.
+  std::unordered_map<PredicateKey, ForeignPredicate, PredicateKeyHash> foreign;
 };
 
 /// Forward-emission cursor. Empty until the first op is appended.
@@ -449,6 +474,20 @@ void registerArenaRelations(RelationRegistry &registry, VortexStdLib &stdlib);
 /// one Unify per argument. (P3, logic_relations.cpp)
 void emitRelationGoal(CompileContext &ctx, FrameScope &scope, Chain &chain,
                       const PredicateKey &key, CellRef goal);
+
+/// @p link as a foreign predicate, or nothing when its arity is not fixed
+/// or it answers on more than one port. Owner: OAF-23,
+/// logic_compile_builtins.cpp.
+[[nodiscard]] std::optional<ForeignPredicate>
+foreignPredicateOf(const VortexVM &vm, const abi::ResolvedLink &link,
+                   std::string label);
+
+/// Emits the call of @p goal's foreign predicate (ctx.foreign) and the
+/// retry over its answer: each item unified with the goal's last argument
+/// under a `Choice` that takes the next. A number or variable argument
+/// passes its arithmetic value, any other ground term itself.
+void emitForeignGoal(CompileContext &ctx, FrameScope &scope, Chain &chain,
+                     const PredicateKey &key, CellRef goal);
 
 /// Connects ctx.relations to the VM's relation hook. The hook itself is O1's
 /// (`VortexVM::setRelationProvider`); this is the single place that adapts to

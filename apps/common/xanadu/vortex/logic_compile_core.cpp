@@ -878,6 +878,10 @@ DriveOutcome SolutionDriver::next() {
 
   if (!impl.started) {
     impl.started = true;
+    // A foreign goal walks its answer stream under the query's choice points,
+    // and the VM hands stream ownership to a cursor only while no ordinary
+    // choice point stands: the query's cursor takes it before the sentinel.
+    if (!impl.ctx.foreign.empty()) vm.setStreamOwner(impl.cursor);
     // The sentinel sits beneath the query's own choices: when the search runs
     // dry, backtracking lands on it (a Halt) instead of failing outright.
     vm.pushChoicePoint(impl.cursor, impl.sentinel);

@@ -122,6 +122,10 @@ struct ImageExport {
 /// One instance of a module and the instances of its dependency closure
 /// that the root owns (§6.7). The root handle and every dependencyInstance
 /// handle share it.
+/// Thrown inside the query entry's lowering once a foreign link has set its
+/// refusal, so the catch keeps that typed fault.
+struct ForeignLinkRefused {};
+
 struct InstanceBody {
   ModuleId id;
   CellRef module{noCell};
@@ -470,6 +474,40 @@ struct Context::Impl : std::enable_shared_from_this<Context::Impl> {
                             .revocations = snapshot ? snapshot->version : 0,
                             .descriptor  = resolved->descriptor});
     return resolved->descriptor;
+  }
+
+  /// Adds to @p context the foreign predicates of every member of
+  /// @p closure that has predicates: its named bindings resolved by the
+  /// runtime's revocations. The first refusal, or nothing.
+  [[nodiscard]] std::optional<Fault> linkForeignPredicates(
+      logic::CompileContext &context,
+      const std::vector<std::shared_ptr<InstanceBody>> &closure) {
+    const auto list     = shared->revocations;
+    const auto snapshot = list ? list->snapshot() : nullptr;
+    for (const auto &member : closure) {
+      if (member->predicates.empty()) continue;
+      for (const CellRef binding :
+           bindingRowsOf(core(), *dims, member->module)) {
+        const auto site = readLinkSite(core(), *dims, binding);
+        if (!site) return std::move(site.error());
+        const auto *name = std::get_if<std::string>(&site->key);
+        if (name == nullptr) continue;
+        auto resolved = resolveLink(vm(), *dims, binding, snapshot.get());
+        if (!resolved) return std::move(resolved.error());
+        auto predicate = logic::foreignPredicateOf(
+            vm(), *resolved, site->callerPath + " imports " + *name);
+        if (!predicate)
+          return fault(FaultKind::Unsupported,
+                       site->callerPath + " imports " + *name +
+                           ", which takes a varying argument list or answers "
+                           "on more than one port");
+        predicate->binding = binding;
+        context.foreign.insert_or_assign(
+            logic::PredicateKey{*name, resolved->minFormals + 1},
+            std::move(*predicate));
+      }
+    }
+    return std::nullopt;
   }
 
   /// The first link of @p module that refuses now (§9.3: checked at publish,
@@ -3716,6 +3754,11 @@ Result<StreamHandle> Context::query(CallScope &scope,
           std::make_shared<logic::CompileContext>(logic::makeCompileContext(
               impl.core(), impl.vm(), impl.stdlib(), predicates,
               impl.stdlib().logicCycleBudget()));
+      // A logic module's imports (OAF-23): each named binding of a member
+      // with predicates resolves now, by this context's revocations, and
+      // its callee answers as the predicate of its arity plus one.
+      refusal = impl.linkForeignPredicates(*logicContext, body->closure);
+      if (refusal) throw ForeignLinkRefused{};
       {
         const logic::FrameLimitScope raised(impl.vm());
         const std::array<CellRef, 1> goals{goal};
@@ -3725,6 +3768,7 @@ Result<StreamHandle> Context::query(CallScope &scope,
         logic::installRelationProvider(*logicContext);
         impl.installedLogic = logicContext;
       }
+    } catch (const ForeignLinkRefused &) {
     } catch (const logic::LogicRefusal &error) {
       refusal = fault(FaultKind::Unsupported, error.what());
     } catch (const std::exception &error) {

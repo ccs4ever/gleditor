@@ -48,6 +48,8 @@ void emitGoal(CompileContext &ctx, FrameScope &scope, Chain &chain,
 
   if (hasUserClauses(ctx, key)) {
     emitUserCall(ctx, scope, chain, key, goal);
+  } else if (ctx.foreign.contains(key)) {
+    emitForeignGoal(ctx, scope, chain, key, goal);
   } else if (isControlBuiltin(key)) {
     emitControlBuiltin(ctx, scope, chain, key, goal);
   } else if (ctx.relations.find(key) != nullptr) {

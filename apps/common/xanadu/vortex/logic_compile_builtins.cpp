@@ -14,8 +14,10 @@
 #include <optional>
 #include <string>
 #include <string_view>
+#include <vector>
 
 #include "common/xanadu/vortex/logic_compile.hpp"
+#include "common/xanadu/vortex/module_link.hpp"
 
 namespace zigzag::vortex::logic {
 
@@ -417,6 +419,125 @@ void emitControlBuiltin(CompileContext &ctx, FrameScope &scope, Chain &chain,
   } else {
     emitComparison(ctx, scope, chain, key, goal);
   }
+}
+
+std::optional<ForeignPredicate>
+foreignPredicateOf(const VortexVM &vm, const abi::ResolvedLink &link,
+                   std::string label) {
+  if (link.variadic || link.minFormals != link.maxFormals ||
+      link.resultPorts > 1)
+    return std::nullopt;
+  ForeignPredicate out{.descriptor   = link.descriptor,
+                       .closure      = link.form == abi::CallForm::Closure,
+                       .cellPorts    = {},
+                       .streamAnswer = true,
+                       .label        = std::move(label)};
+  if (!out.closure) {
+    const auto frame = vm.frameDescriptor(link.descriptor);
+    if (!frame) return std::nullopt;
+    for (const auto &port : frame->argumentPorts)
+      out.cellPorts.push_back(port.kind == FramePortKind::Cell);
+    out.streamAnswer = frame->resultPorts.empty() ||
+                       frame->resultPorts.front().kind == FramePortKind::Stream;
+  }
+  return out;
+}
+
+void emitForeignGoal(CompileContext &ctx, FrameScope &scope, Chain &chain,
+                     const PredicateKey &key, const CellRef goal) {
+  const ForeignPredicate &foreign = ctx.foreign.at(key);
+  const auto args                 = ctx.stdlib.argumentsOf(goal);
+  if (args.empty())
+    throw LogicRefusal("foreign predicate " + key.display() +
+                       " has no argument for its answer");
+  const std::string site = render(ctx, goal);
+  auto &arena            = ctx.core.arena();
+  const auto streamOf    = [&](const std::optional<CellRef> value) {
+    const CellRef stream = newLocal(ctx, scope);
+    const std::array<CellRef, 1> out{stream};
+    appendOp(ctx, chain, OpcodeKind::StreamClear, {}, out);
+    if (value) {
+      const std::array<CellRef, 1> in{*value};
+      appendOp(ctx, chain, OpcodeKind::StreamAppend, in, out);
+    }
+    return stream;
+  };
+
+  std::vector<CellRef> actuals;
+  for (std::size_t i = 0; i + 1 < args.size(); ++i) {
+    const auto actual = ctx.stdlib.deref(args[i]);
+    if (!actual) throw LogicRefusal("argument of " + site + " is not a cell");
+    const auto kind    = arena.valueKindOf(*actual);
+    const bool numeric = ctx.stdlib.isVar(*actual) ||
+                         kind == xanadu::ValueKind::Int64 ||
+                         kind == xanadu::ValueKind::Double ||
+                         !ctx.stdlib.argumentsOf(*actual).empty();
+    const CellRef value = numeric ? emitEval(ctx, scope, chain, *actual, site)
+                                  : emitTerm(ctx, scope, chain, *actual);
+    const bool cellPort = i < foreign.cellPorts.size() && foreign.cellPorts[i];
+    actuals.push_back(cellPort ? value : streamOf(value));
+  }
+
+  const CellRef answer =
+      foreign.streamAnswer ? streamOf(std::nullopt) : newLocal(ctx, scope);
+  const std::array<CellRef, 1> answerOut{answer};
+  // Through a binding the call is a LinkedCall whose first operand refers
+  // to the binding row; otherwise it enters the descriptor directly.
+  std::optional<CellRef> holder;
+  if (foreign.binding) {
+    holder = ctx.core.makeReference(*foreign.binding);
+    if (!holder)
+      throw LogicRefusal("cannot refer to the binding of " + foreign.label);
+  }
+  std::vector<CellRef> inputs;
+  if (!foreign.closure) {
+    inputs.push_back(holder.value_or(foreign.descriptor));
+    inputs.insert(inputs.end(), actuals.begin(), actuals.end());
+    appendOp(ctx, chain,
+             holder ? OpcodeKind::LinkedCall : OpcodeKind::InvokeFrame, inputs,
+             answerOut);
+  } else {
+    CellRef closure = holder.value_or(CellRef{});
+    if (!holder) {
+      closure = newLocal(ctx, scope);
+      const std::array<CellRef, 1> descriptor{foreign.descriptor};
+      const std::array<CellRef, 1> closureOut{closure};
+      appendOp(ctx, chain, OpcodeKind::CreateClosure, descriptor, closureOut);
+    }
+    inputs.push_back(closure);
+    inputs.push_back(emitConstant(
+        ctx, chain, static_cast<std::int64_t>(ClosureCallMode::Explicit)));
+    inputs.push_back(streamOf(std::nullopt));
+    inputs.push_back(
+        emitConstant(ctx, chain, static_cast<std::int64_t>(actuals.size())));
+    for (const CellRef actual : actuals) {
+      inputs.push_back(emitConstant(ctx, chain, std::string{}));
+      inputs.push_back(actual);
+    }
+    appendOp(ctx, chain,
+             holder ? OpcodeKind::LinkedCall : OpcodeKind::ApplyClosure, inputs,
+             answerOut);
+  }
+
+  CellRef item = answer;
+  if (foreign.streamAnswer) {
+    // The relation goal's retry, over the answer's iterator: it advances
+    // before the choice point, so a retry takes the next item.
+    const CellRef iterator = newLocal(ctx, scope);
+    const std::array<CellRef, 1> iteratorOut{iterator};
+    appendOp(ctx, chain, OpcodeKind::StreamBegin, answerOut, iteratorOut);
+    const Label next = newLabel(ctx);
+    placeLabel(ctx, chain, next);
+    item                  = newLocal(ctx, scope);
+    const CellRef present = newLocal(ctx, scope);
+    const std::array<CellRef, 1> iteratorIn{iterator};
+    const std::array<CellRef, 2> itemOut{item, present};
+    appendOp(ctx, chain, OpcodeKind::IteratorNext, iteratorIn, itemOut);
+    emitFailUnless(ctx, scope, chain, present);
+    emitChoice(ctx, chain, next);
+  }
+  const CellRef target = emitTerm(ctx, scope, chain, args.back());
+  emitUnifyOrFail(ctx, scope, chain, target, item);
 }
 
 } // namespace zigzag::vortex::logic

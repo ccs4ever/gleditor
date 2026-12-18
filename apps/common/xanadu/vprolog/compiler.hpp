@@ -13,7 +13,9 @@
 #include <utility>
 #include <vector>
 
+#include "common/xanadu/vortex/logic_compile.hpp"
 #include "common/xanadu/vortex/module_builder.hpp"
+#include "common/xanadu/vortex/module_link.hpp"
 #include "common/xanadu/vortex/predicate_key.hpp"
 #include "common/xanadu/vortex/vortex_core.hpp"
 #include "common/xanadu/vortex/vortex_stdlib.hpp"
@@ -34,6 +36,11 @@ public:
   explicit Compiler(zigzag::vortex::VortexCore &core);
 
   /// Compiles all clauses in a Prolog program into the Vortex logic database.
+  /// A directive `:- import("path", [name, ...]).` makes each name, a
+  /// Routine or Generator export of the module at path taking n arguments,
+  /// the predicate name/(n+1), whose last argument is each item of its
+  /// answer (OAF-23); an unknown module or name, a varying arity or a clash
+  /// with a predicate of this program refuses with LogicRefusal.
   void compileProgram(const Program &program);
 
   /// Compiles a single fact or rule clause and adds it to the predicate
@@ -82,6 +89,8 @@ public:
   [[nodiscard]] zigzag::vortex::VortexVM &vm() noexcept { return vm_; }
 
 private:
+  void importDirective(const Clause &directive);
+  [[nodiscard]] zigzag::vortex::logic::CompileContext logicContext();
   zigzag::vortex::VortexCore &core_;
   zigzag::vortex::VortexVM vm_;
   zigzag::Vlog vlog_;
@@ -95,6 +104,13 @@ private:
   std::unordered_map<zigzag::vortex::logic::PredicateKey, std::size_t,
                      zigzag::vortex::logic::PredicateKeyHash>
       predicateIndex_;
+  /// One imported name: the export it calls and the predicate it answers as.
+  struct Import {
+    zigzag::vortex::logic::PredicateKey key;
+    zigzag::vortex::abi::ImportTarget target;
+    zigzag::vortex::logic::ForeignPredicate predicate;
+  };
+  std::vector<Import> imports_;
 };
 
 } // namespace xanadu::vprolog

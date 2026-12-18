@@ -221,6 +221,22 @@ Result<ImportTarget> findImportTarget(const VortexVM &vm,
   return ImportTarget{.link = *link, .id = *id, .path = path, .key = key};
 }
 
+std::vector<CellRef> bindingRowsOf(const VortexCore &core,
+                                   const ModuleDimensions &dims,
+                                   const CellRef module) {
+  std::vector<CellRef> out;
+  const auto &arena = core.arena();
+  const DimRef step = core.dims().step;
+  for (auto record =
+           arena.linked(module, dims[ModuleDim::Dependency], DimVector::POS);
+       record; record = arena.linked(*record, step, DimVector::POS))
+    for (auto binding =
+             arena.linked(*record, dims[ModuleDim::Binding], DimVector::POS);
+         binding; binding = arena.linked(*binding, step, DimVector::POS))
+      out.push_back(*binding);
+  return out;
+}
+
 std::vector<CellRef> linkSitesOf(const VortexCore &core,
                                  const ModuleDimensions &dims,
                                  const CellRef module) {
