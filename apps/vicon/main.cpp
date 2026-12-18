@@ -12,8 +12,10 @@
 #include <sstream>
 #include <string>
 
+#include "common/xanadu/frontend_runner.hpp"
 #include "common/xanadu/program_limits.hpp"
 #include "common/xanadu/vicon/driver.hpp"
+#include "common/xanadu/vortex/mesh_cli.hpp"
 
 namespace {
 
@@ -104,6 +106,10 @@ void runRepl(Driver &driver, xanadu::ProgramLimits &limits) {
 // rather than be swallowed into a generic error message.
 // NOLINTNEXTLINE(bugprone-exception-escape)
 int main(int argc, char *argv[]) {
+  if (const auto mesh = zigzag::vortex::mesh::runMeshCommand(
+          zigzag::vortex::mesh::Frontend::Vicon,
+          xanadu::frontend_runner::sourceRoutes(), argc, argv))
+    return *mesh;
   argparse::ArgumentParser program("vicon", "0.1.0");
   program.add_description(
       "vicon — Icon-shaped goal-directed language on the Vortex runtime");

@@ -6,6 +6,8 @@
 #include <unordered_set>
 
 #include "common/xanadu/source_budget.hpp"
+#include "common/xanadu/vicon/compiler.hpp"
+#include "common/xanadu/vicon/lexer.hpp"
 #include "common/xanadu/vlace/compiler.hpp"
 #include "common/xanadu/vlace/lexer.hpp"
 #include "common/xanadu/vlace/parser.hpp"
@@ -321,6 +323,67 @@ public:
   }
 };
 
+// The token check's lexer interface, over Vicon's lexer (which names its step
+// next()).
+struct ViconTokens {
+  explicit ViconTokens(std::string_view source) : lexer(source) {}
+  vicon::Token nextToken() { return lexer.next(); }
+  vicon::Lexer lexer;
+};
+
+/// Drives the program's top-level generator to exhaustion, one mesh item per
+/// result, in order. The resume loop is std:goal's (goalProduce/goalResume)
+/// run by hand, so a fault or a spent cycle budget is reported instead of
+/// read as Icon failure: the generator ran dry when the drain lands on the
+/// sentinel beneath it. Resuming backtracks, which undoes every write made
+/// since the generator's choice points, so each result is captured as a value
+/// and the items are written only once the generator is done.
+class ViconRoute final : public mesh::SourceFrontend {
+public:
+  std::expected<void, std::string>
+  checkSyntax(std::string_view source, SyntaxLimits limits) const override {
+    return checkTokens<ViconTokens>(source, limits);
+  }
+  void evaluate(WorkerContext &context, ResultBuilder &result, CellRef &tail,
+                std::string_view source,
+                EvaluationBudget budget) const override {
+    vicon::Compiler compiler(context.core);
+    const auto program = compiler.compileSource(source);
+    if (!program) throw std::runtime_error(program.error().detail);
+    auto &vm            = compiler.vm();
+    const CellRef entry = vm.spawnCursor(program->entry, "vicon:mesh");
+    vm.pushChoicePoint(entry, compiler.stdlib().goalSentinelOp());
+    std::size_t cycles = budget.maxCycles;
+    std::vector<CellValue> results;
+    for (;;) {
+      const auto run = vm.run(entry, cycles);
+      if (!run.success)
+        throw std::runtime_error(run.errorMessage.empty()
+                                     ? "Vicon program faulted"
+                                     : run.errorMessage);
+      cycles -= std::min<std::size_t>(cycles, run.steps);
+      if (vm.getCursorOpcode(entry) != program->haltOp) break;
+      if (results.size() >= budget.maxSolutions)
+        throw std::runtime_error("Vicon result budget exhausted");
+      auto value = context.core.render(program->resultCell);
+      if (!value) throw std::runtime_error("Vicon result has no value");
+      results.push_back(std::move(*value));
+      if (cycles == 0) throw std::runtime_error(std::string{maxCyclesMessage});
+      vm.setCursorOpcode(entry, program->failOp);
+    }
+    vm.clearChoicePoints();
+    vm.setCursorOpcode(entry, std::nullopt);
+    for (const auto &value : results) {
+      // A cell the generator made is gone once it is backtracked out of.
+      if (const auto *ref = std::get_if<CellReference>(&value);
+          ref && !context.arena.contains(ref->cell))
+        throw std::runtime_error(
+            "Vicon result refers to a cell its generator made");
+      result.append(tail, makeValueCell(context.arena, value));
+    }
+  }
+};
+
 } // namespace
 
 const mesh::SourceRoutes &sourceRoutes() {
@@ -329,7 +392,8 @@ const mesh::SourceRoutes &sourceRoutes() {
     table.install(Frontend::Vpl, std::make_shared<VplRoute>())
         ->install(Frontend::Vquery, std::make_shared<VqueryRoute>())
         ->install(Frontend::Vprolog, std::make_shared<VprologRoute>())
-        ->install(Frontend::Vlace, std::make_shared<VlaceRoute>());
+        ->install(Frontend::Vlace, std::make_shared<VlaceRoute>())
+        ->install(Frontend::Vicon, std::make_shared<ViconRoute>());
     return table;
   }();
   return routes;

@@ -123,7 +123,7 @@ std::expected<ImmutableJob, std::string> decodeJob(std::string_view bytes) {
     ImmutableJob job;
     job.program         = xanadu::InfoHash::fromHex(string(v, "program"));
     const auto frontend = integer(v, "frontend");
-    if (frontend > static_cast<std::uint64_t>(Frontend::Vlace) ||
+    if (frontend > static_cast<std::uint64_t>(Frontend::Vicon) ||
         job.program.isZero())
       throw std::runtime_error("mesh job: invalid program/frontend");
     job.frontend = static_cast<Frontend>(frontend);

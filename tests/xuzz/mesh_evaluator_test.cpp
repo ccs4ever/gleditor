@@ -40,6 +40,7 @@ TEST(MeshEvaluatorTest, AllFrontendsUsePrivateOwnedContexts) {
       {Frontend::Vquery, "##/d.remote%\"three\""},
       {Frontend::Vprolog, "answer(3). ?- answer(X)."},
       {Frontend::Vlace, "1 + 2"},
+      {Frontend::Vicon, "1 + 2"},
   };
   for (auto [frontend, source] : programs) {
     SCOPED_TRACE(source);
@@ -51,7 +52,8 @@ TEST(MeshEvaluatorTest, AllFrontendsUsePrivateOwnedContexts) {
     auto value = firstValue(*first);
     ASSERT_NE(value, noCell);
     const auto &arena = first->context->arena;
-    if (frontend == Frontend::Vpl || frontend == Frontend::Vlace)
+    if (frontend == Frontend::Vpl || frontend == Frontend::Vlace ||
+        frontend == Frontend::Vicon)
       EXPECT_EQ(arena.asInt64(value), 3);
     if (frontend == Frontend::Vquery) EXPECT_EQ(arena.textOf(value), "three");
   }
@@ -129,8 +131,8 @@ TEST(MeshEvaluatorTest, SnapshotWritesStayPrivate) {
 }
 
 TEST(MeshEvaluatorTest, MalformedProgramsAndEmptyBudgetsRefuse) {
-  for (auto frontend :
-       {Frontend::Vpl, Frontend::Vquery, Frontend::Vprolog, Frontend::Vlace}) {
+  for (auto frontend : {Frontend::Vpl, Frontend::Vquery, Frontend::Vprolog,
+                        Frontend::Vlace, Frontend::Vicon}) {
     EXPECT_FALSE(xanadu::frontend_runner::evaluate(frontend, "(", budget));
     EXPECT_FALSE(xanadu::frontend_runner::evaluate(
         frontend, "1", EvaluationBudget{0, 100, 1, 100}));
@@ -161,8 +163,8 @@ TEST(MeshEvaluatorTest, OutputAndSolutionsAreBounded) {
 
 TEST(MeshEvaluatorTest, ParsingIsBoundedBeforeRecursiveLanguageConsumers) {
   const std::string deep(2000, '(');
-  for (auto frontend :
-       {Frontend::Vpl, Frontend::Vquery, Frontend::Vprolog, Frontend::Vlace}) {
+  for (auto frontend : {Frontend::Vpl, Frontend::Vquery, Frontend::Vprolog,
+                        Frontend::Vlace, Frontend::Vicon}) {
     EXPECT_FALSE(xanadu::frontend_runner::evaluate(
         frontend, deep + "1" + std::string(2000, ')'), budget));
     EXPECT_FALSE(xanadu::frontend_runner::evaluate(
@@ -170,6 +172,47 @@ TEST(MeshEvaluatorTest, ParsingIsBoundedBeforeRecursiveLanguageConsumers) {
   }
   EXPECT_TRUE(xanadu::frontend_runner::evaluate(Frontend::Vlace,
                                                 "\"(a string)\"", budget));
+}
+
+TEST(MeshEvaluatorTest, AViconGeneratorAnswersEveryResultInOrder) {
+  auto result = xanadu::frontend_runner::evaluate(
+      Frontend::Vicon, "(1 to 3) | \"done\"", budget);
+  ASSERT_TRUE(result) << result.error();
+  const auto rows = readResultCells(*result);
+  ASSERT_TRUE(rows) << rows.error();
+  const auto &arena = result->context->arena;
+  ASSERT_EQ(rows->size(), 4U);
+  EXPECT_EQ(arena.asInt64((*rows)[0]), 1);
+  EXPECT_EQ(arena.asInt64((*rows)[1]), 2);
+  EXPECT_EQ(arena.asInt64((*rows)[2]), 3);
+  EXPECT_EQ(arena.textOf((*rows)[3]), "done");
+}
+
+TEST(MeshEvaluatorTest, AFailingViconProgramAnswersNoResults) {
+  auto result =
+      xanadu::frontend_runner::evaluate(Frontend::Vicon, "1 = 2", budget);
+  ASSERT_TRUE(result) << result.error();
+  const auto rows = readResultCells(*result);
+  ASSERT_TRUE(rows) << rows.error();
+  EXPECT_TRUE(rows->empty());
+}
+
+TEST(MeshEvaluatorTest, ViconResultsAndCyclesAreBounded) {
+  auto limited         = budget;
+  limited.maxSolutions = 2;
+  const auto many =
+      xanadu::frontend_runner::evaluate(Frontend::Vicon, "1 to 3", limited);
+  ASSERT_FALSE(many);
+  EXPECT_NE(many.error().find("result budget"), std::string::npos)
+      << many.error();
+  EXPECT_TRUE(
+      xanadu::frontend_runner::evaluate(Frontend::Vicon, "1 to 2", limited));
+  limited           = budget;
+  limited.maxCycles = 5'000;
+  const auto loop   = xanadu::frontend_runner::evaluate(
+      Frontend::Vicon, "procedure spin(n) return spin(n + 1) end\nspin(0)",
+      limited);
+  ASSERT_FALSE(loop);
 }
 
 TEST(MeshEvaluatorTest, VplEnclosuresKeepTheNestedArrayTopology) {
