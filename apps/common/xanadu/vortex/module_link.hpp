@@ -13,8 +13,10 @@
  * LinkDetail saying which rule failed.
  */
 
+#include <cstdint>
 #include <optional>
 #include <string>
+#include <vector>
 
 #include "common/xanadu/vortex/module_abi.hpp"
 #include "common/xanadu/vortex/module_descriptor.hpp"
@@ -41,6 +43,11 @@ struct LinkSite {
                                             const ModuleDimensions &dims,
                                             CellRef binding);
 
+/// How a call site passes its actuals: as InvokeFrame does (one operand per
+/// argument port) or as ApplyClosure does after its handle (mode, hidden
+/// context, count, then a name and a stream per actual).
+enum class CallForm : std::uint8_t { Frame, Closure };
+
 /// The callee a link resolved to.
 struct ResolvedLink {
   CellRef module{noCell};
@@ -48,6 +55,14 @@ struct ResolvedLink {
   /// The frame or closure descriptor the call enters.
   CellRef descriptor{noCell};
   SymbolKind kind{SymbolKind::Routine};
+  CallForm form{CallForm::Frame};
+  /// The actuals a call may pass: the argument ports of a frame, or the
+  /// closure descriptor's formal range.
+  std::size_t minFormals{0};
+  std::size_t maxFormals{0};
+  bool variadic{false};
+  /// The outputs a call site binds.
+  std::size_t resultPorts{0};
 };
 
 /// Resolves @p binding against @p core's d.stdlib rank and @p revocations
@@ -59,6 +74,31 @@ struct ResolvedLink {
 [[nodiscard]] Result<ResolvedLink>
 resolveLink(const VortexVM &vm, const ModuleDimensions &dims, CellRef binding,
             const RevocationList::Snapshot *revocations);
+
+/// The export @p key of @p module as a linked call's callee, with no version
+/// or revocation rule: what resolveLink checks once those have passed, and
+/// what a compiler reads to plan a call. @p caller names the importer in a
+/// refusal.
+[[nodiscard]] Result<ResolvedLink>
+resolveCallTarget(const VortexVM &vm, const ModuleDimensions &dims,
+                  CellRef module, const ExportKey &key,
+                  const std::string &caller);
+
+/// A frontend's `import`: the current module at @p path on the compiling
+/// core and its export @p key as a callee (a source-level import of a
+/// Routine or Generator, OAF-23 step 2). A module build links it with
+/// addDependency and addLinkSite on @p id; a plain run calls @p descriptor
+/// directly, since it lives on the same core.
+struct ImportTarget {
+  ResolvedLink link;
+  ModuleId id;
+  ModulePath path;
+  ExportKey key;
+};
+[[nodiscard]] Result<ImportTarget> findImportTarget(const VortexVM &vm,
+                                                    const ModulePath &path,
+                                                    const ExportKey &key,
+                                                    const std::string &caller);
 
 /// Every binding row the LinkedCall ops of @p module name, in op order.
 [[nodiscard]] std::vector<CellRef> linkSitesOf(const VortexCore &core,

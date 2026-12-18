@@ -294,6 +294,13 @@ std::vector<CellRef> VQLCompiler::compileSelector(const PathStep &step,
           throw std::logic_error("string builtin dispatch unexpectedly failed");
         nextStream.push_back(*result);
       }
+    } else if (!definitions_.contains(fn.name) && isImported(fn.name)) {
+      for (const auto current : stream) {
+        auto results = compileImportedCall(
+            fn.name, fn, hasContext ? std::optional{current} : std::nullopt,
+            true);
+        nextStream.insert(nextStream.end(), results.begin(), results.end());
+      }
     } else if (const auto definition = definitions_.find(fn.name);
                definition != definitions_.end()) {
       requirePositionalArguments(fn);

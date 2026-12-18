@@ -101,6 +101,7 @@ enum class TokenKind : std::uint8_t {
   KwPure,
   KwMount,
   KwUnmount,
+  KwImport,
   KwAs,
   KwWatch,
   KwSince,

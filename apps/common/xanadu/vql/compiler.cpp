@@ -324,6 +324,8 @@ CompilationResult VQLCompiler::compileOnce(const QueryExpression &query,
   shapeCallsActive_.clear();
   lastResultCells_.clear();
   dynamicStreams_.clear();
+  buildingModule_ = options.module.has_value();
+  pendingLinkSites_.clear();
 
   try {
     const auto resultCell     = compileQuery(query);
@@ -479,6 +481,7 @@ std::optional<CellRef> VQLCompiler::compileQuery(const QueryExpression &query) {
       throw QueryRefusal(QueryErrorCategory::Malformed,
                          "duplicate function definition: " + definition.name);
   }
+  resolveImports(query);
   if (!query.mounts.empty() || !query.namespaceDeclarations.empty())
     compileMountDeclarations(query);
   if (!query.body.statements.empty()) {
@@ -1370,6 +1373,13 @@ std::optional<CellRef> VQLCompiler::compileValueExpr(const ValueExpr &expr,
           if (const auto builtin = compileBuiltinInvocation(*val, ctxCell))
             return builtin;
           const auto definition = definitions_.find(val->name);
+          if (definition == definitions_.end() && isImported(val->name)) {
+            const auto results =
+                compileImportedCall(val->name, *val, ctxCell, false);
+            return results.empty()
+                       ? std::nullopt
+                       : std::optional{emitFirstCell(results.front())};
+          }
           if (definition == definitions_.end()) {
             if (isSemanticShapeBuiltin(val->name))
               return compileSemanticShapeValue(*val, ctxCell);

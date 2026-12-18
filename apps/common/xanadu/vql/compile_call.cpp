@@ -259,6 +259,8 @@ VQLCompiler::compileArgument(const ValueExpr &argument,
     if (const auto builtin = compileBuiltinInvocation(**function, context))
       return {*builtin};
     const auto found = definitions_.find((*function)->name);
+    if (found == definitions_.end() && isImported((*function)->name))
+      return compileImportedCall((*function)->name, **function, context, false);
     if (found == definitions_.end()) {
       const auto &invocation = **function;
       if (isSemanticShapeBuiltin(invocation.name))

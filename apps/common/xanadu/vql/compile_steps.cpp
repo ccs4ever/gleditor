@@ -115,7 +115,8 @@ std::vector<CellRef> VQLCompiler::compileSteps(std::span<const PathStep> steps,
     const auto *runtimeCall =
         std::get_if<std::shared_ptr<RuntimeClosureInvocation>>(&step.selector);
     const auto *dimension   = std::get_if<SignedDimensionStep>(&step.selector);
-    const bool userCall     = function && definitions_.contains(function->name);
+    const bool userCall = function && (definitions_.contains(function->name) ||
+                                       isImported(function->name));
     const bool rootUserCall = allowInitialEmptyCall && stepIndex == 0 &&
                               (userCall || (runtimeCall && *runtimeCall));
     // An unanchored builtin call inside a frame may run with no receiver when
@@ -316,7 +317,11 @@ std::vector<CellRef> VQLCompiler::compileSteps(std::span<const PathStep> steps,
       emitInputConstant(done, false);
       emitInput(done, end);
       appendOpcode(empty);
-      if (userCall) {
+      if (userCall && !definitions_.contains(function->name)) {
+        const auto fallback =
+            compileImportedCall(function->name, *function, std::nullopt, true);
+        emitAppendStream(nextStream.front(), fallback);
+      } else if (userCall) {
         requirePositionalArguments(*function);
         const auto fallback = compileCall(definitions_.at(function->name),
                                           function->args, std::nullopt, true);

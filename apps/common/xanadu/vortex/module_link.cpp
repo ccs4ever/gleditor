@@ -140,20 +140,28 @@ Result<ResolvedLink> resolveLink(const VortexVM &vm,
         linkFault(*site, LinkRefusal::Superseded, current, {}, path));
   }
 
-  auto symbol = resolveExport(core, dims, *module, site->key);
+  return resolveCallTarget(vm, dims, *module, site->key, site->callerPath);
+}
+
+Result<ResolvedLink> resolveCallTarget(const VortexVM &vm,
+                                       const ModuleDimensions &dims,
+                                       const CellRef module,
+                                       const ExportKey &key,
+                                       const std::string &caller) {
+  const auto &core       = vm.core();
+  const std::string path = core.arena().textOf(module);
+  auto symbol            = resolveExport(core, dims, module, key);
   if (!symbol) return std::unexpected(std::move(symbol.error()));
-  auto info = readModuleInfo(vm, dims, *module);
+  auto info = readModuleInfo(vm, dims, module);
   if (!info) return std::unexpected(std::move(info.error()));
-  const auto exported =
-      std::ranges::find(info->exports, site->key, &ExportInfo::key);
+  const auto exported = std::ranges::find(info->exports, key, &ExportInfo::key);
   if (exported == info->exports.end())
-    return std::unexpected(fault(FaultKind::MissingSymbol,
-                                 path + " exports no " + keyName(site->key)));
+    return std::unexpected(
+        fault(FaultKind::MissingSymbol, path + " exports no " + keyName(key)));
   const auto unsupported = [&](const std::string &why) {
     return std::unexpected(
-        fault(FaultKind::Unsupported, site->callerPath + " links export " +
-                                          keyName(site->key) + " of " + path +
-                                          ", " + why));
+        fault(FaultKind::Unsupported, caller + " links export " + keyName(key) +
+                                          " of " + path + ", " + why));
   };
   if (exported->kind != SymbolKind::Routine &&
       exported->kind != SymbolKind::Generator)
@@ -168,17 +176,49 @@ Result<ResolvedLink> resolveLink(const VortexVM &vm,
   if (!entry) return unsupported("which names no entry");
   const CellRef descriptor =
       signatureDescriptor(core, dims, *symbol).value_or(*entry);
-  if (!vm.frameDescriptor(descriptor)) {
-    const auto closure = vm.closureDescriptor(descriptor);
-    if (!closure)
-      return unsupported("which has no frame or closure descriptor");
-    if (closure->captureStreamCount != 0)
-      return unsupported("whose closure descriptor takes captures");
+  ResolvedLink out{.module     = module,
+                   .symbol     = *symbol,
+                   .descriptor = descriptor,
+                   .kind       = exported->kind};
+  if (const auto frame = vm.frameDescriptor(descriptor)) {
+    out.form        = CallForm::Frame;
+    out.minFormals  = frame->argumentPorts.size();
+    out.maxFormals  = frame->argumentPorts.size();
+    out.resultPorts = frame->resultPorts.size();
+    out.variadic    = false;
+    return out;
   }
-  return ResolvedLink{.module     = *module,
-                      .symbol     = *symbol,
-                      .descriptor = descriptor,
-                      .kind       = exported->kind};
+  const auto closure = vm.closureDescriptor(descriptor);
+  if (!closure) return unsupported("which has no frame or closure descriptor");
+  if (closure->captureStreamCount != 0)
+    return unsupported("whose closure descriptor takes captures");
+  out.form        = CallForm::Closure;
+  out.minFormals  = closure->minFormalCount;
+  out.maxFormals  = closure->maxFormalCount;
+  out.resultPorts = 1;
+  out.variadic    = closure->variadicFormalIndex.has_value();
+  return out;
+}
+
+Result<ImportTarget> findImportTarget(const VortexVM &vm,
+                                      const ModulePath &path,
+                                      const ExportKey &key,
+                                      const std::string &caller) {
+  const auto &core = vm.core();
+  const auto dims  = findModuleDimensions(core);
+  const auto module =
+      dims ? findModuleByPath(core, path) : std::optional<CellRef>{};
+  if (!module)
+    return std::unexpected(
+        fault(FaultKind::MissingModule, "no module at path \"" + path + "\""));
+  const auto id = recordedModuleId(core, *dims, *module);
+  if (!id)
+    return std::unexpected(
+        fault(FaultKind::Malformed,
+              "the module at \"" + path + "\" records no module id"));
+  auto link = resolveCallTarget(vm, *dims, *module, key, caller);
+  if (!link) return std::unexpected(std::move(link.error()));
+  return ImportTarget{.link = *link, .id = *id, .path = path, .key = key};
 }
 
 std::vector<CellRef> linkSitesOf(const VortexCore &core,

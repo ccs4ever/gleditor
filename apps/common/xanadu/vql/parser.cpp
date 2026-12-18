@@ -96,12 +96,16 @@ bool Parser::isNextTokenComparisonOperand() {
 }
 
 QueryExpression Parser::parseQuery() {
+  std::vector<ImportDeclaration> imports;
   std::vector<DefDeclaration> defs;
   std::vector<MountDeclaration> mounts;
   std::vector<NamespaceDeclaration> namespaceDeclarations;
   while (check(TokenKind::KwDef) || check(TokenKind::KwMount) ||
-         check(TokenKind::KwUnmount)) {
-    if (check(TokenKind::KwDef)) {
+         check(TokenKind::KwUnmount) || check(TokenKind::KwImport)) {
+    if (check(TokenKind::KwImport)) {
+      imports.push_back(parseImportDeclaration());
+      match(TokenKind::Semicolon);
+    } else if (check(TokenKind::KwDef)) {
       defs.push_back(parseDefDeclaration());
       match(TokenKind::Semicolon);
     } else {
@@ -134,6 +138,7 @@ QueryExpression Parser::parseQuery() {
   }
 
   return QueryExpression{
+      .imports               = std::move(imports),
       .defs                  = std::move(defs),
       .mounts                = std::move(mounts),
       .namespaceDeclarations = std::move(namespaceDeclarations),
@@ -341,6 +346,23 @@ MountDeclaration Parser::parseMountDeclaration() {
       .dimName     = std::move(dimName),
       .direction   = direction,
   };
+}
+
+ImportDeclaration Parser::parseImportDeclaration() {
+  const Token keyword = consume(TokenKind::KwImport, "Expected 'import'");
+  const Token path    = consume(TokenKind::StringLiteral,
+                                "Expected a module path string after 'import'");
+  ImportDeclaration declaration{
+      .modulePath = path.stringValue, .names = {}, .loc = keyword.loc};
+  consume(TokenKind::OpenParen,
+          "Expected '(' and the names to import after the module path");
+  do {
+    const Token name =
+        consume(TokenKind::Identifier, "Expected an export name to import");
+    declaration.names.emplace_back(name.text);
+  } while (match(TokenKind::Comma));
+  consume(TokenKind::CloseParen, "Expected ')' to close the import list");
+  return declaration;
 }
 
 UnmountDeclaration Parser::parseUnmountDeclaration() {

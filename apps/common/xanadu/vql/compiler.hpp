@@ -32,6 +32,7 @@
 
 #include "common/xanadu/store.hpp"
 #include "common/xanadu/vortex/module_builder.hpp"
+#include "common/xanadu/vortex/module_link.hpp"
 #include "common/xanadu/vortex/path_cells.hpp"
 #include "common/xanadu/vortex/shape_cells.hpp"
 #include "common/xanadu/vortex/shape_limits.hpp"
@@ -974,6 +975,21 @@ private:
                            std::optional<zigzag::CellRef> context,
                            zigzag::vortex::ClosureCallMode mode,
                            bool tailPosition = false);
+  /// Resolves the query's imports on this core (OAF-23 step 2): each name
+  /// is a Routine or Generator export of the module current at its path.
+  void resolveImports(const QueryExpression &query);
+  /// A call of an imported export: a LinkedCall through a binding row of the
+  /// module being built, or, in a plain compile, a direct call of the
+  /// callee's descriptor, which lives on this core. With @p ufcs and a
+  /// context, the context is the first actual when the callee takes more
+  /// than the call passes, as for a def.
+  std::vector<zigzag::CellRef>
+  compileImportedCall(const std::string &name,
+                      const FunctionInvocation &invocation,
+                      std::optional<zigzag::CellRef> context, bool ufcs);
+  [[nodiscard]] bool isImported(const std::string &name) const {
+    return importedFunctions_.contains(name);
+  }
   std::vector<zigzag::CellRef> compileReusableFrameCall(
       const DefDeclaration &definition, const std::vector<ValueExpr> &arguments,
       std::optional<zigzag::CellRef> context, bool ufcs,
@@ -1244,6 +1260,19 @@ private:
   /// frame's own `$self`, whose callee may return a Cell: a module holding it
   /// requires ext.tail-call.cell-result.
   bool cellResultTailEmitted_{false};
+  /// The imported exports by local name, resolved at the start of a compile.
+  std::unordered_map<std::string, zigzag::vortex::abi::ImportTarget>
+      importedFunctions_;
+  /// Whether this compile records a module, so an import is a LinkedCall.
+  bool buildingModule_{false};
+  /// Each LinkedCall's holder and the import it links, in emission order;
+  /// recordModule names the dependencies and link sites from them.
+  struct PendingLinkSite {
+    zigzag::CellRef holder;
+    zigzag::vortex::abi::ModuleId id;
+    std::string key;
+  };
+  std::vector<PendingLinkSite> pendingLinkSites_;
   /// Whether the frame being compiled may be replaced by a call. A guard it
   /// owes would be skipped (the VM refuses it by name), so a typed or
   /// destructuring formal qualifies only in a definition whose call graph is

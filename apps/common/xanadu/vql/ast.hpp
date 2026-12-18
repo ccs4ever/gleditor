@@ -14,6 +14,7 @@
 #include <variant>
 #include <vector>
 
+#include "common/xanadu/scanner_base.hpp"
 #include "common/xanadu/vortex/range_clamp.hpp"
 #include "common/xanadu/zigzag/dim_vector.hpp"
 
@@ -597,7 +598,17 @@ struct DefDeclaration {
   std::variant<std::shared_ptr<ValueExpr>, std::shared_ptr<ScriptBody>> body;
 };
 
+/// `import "path" (name, ...);` (OAF-23 step 2): each name is an export of
+/// the module current at the path, a Routine or Generator, called as a def
+/// is. The list is never empty: a query names what it calls.
+struct ImportDeclaration {
+  std::string modulePath;
+  std::vector<std::string> names;
+  ::xanadu::SourceLocation loc{};
+};
+
 struct QueryExpression {
+  std::vector<ImportDeclaration> imports;
   std::vector<DefDeclaration> defs;
   std::vector<MountDeclaration> mounts;
   std::vector<NamespaceDeclaration> namespaceDeclarations;
