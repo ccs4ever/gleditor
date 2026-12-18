@@ -129,6 +129,24 @@ std::optional<CellRef> exportEntry(const VortexCore &core,
   return entry;
 }
 
+std::optional<CellRef> payloadRoot(const VortexCore &core,
+                                   const ModuleDimensions &dims,
+                                   const CellRef owner,
+                                   const std::string_view namespaceId) {
+  const auto &arena = core.arena();
+  for (const CellRef block :
+       recordChain(arena, owner, dims[ModuleDim::Payload], core.dims().step)) {
+    if (arena.textOf(block) != namespaceId) continue;
+    const auto root =
+        arena.linked(block, dims[ModuleDim::PayloadRoot], DimVector::POS);
+    if (!root) return std::nullopt;
+    if (arena.valueKindOf(*root) == xanadu::ValueKind::OpHandle)
+      return arena.handleTarget(*root);
+    return root;
+  }
+  return std::nullopt;
+}
+
 std::vector<CellRef> recordChain(const ArenaManifold &arena,
                                  const CellRef owner, const DimRef dim,
                                  const DimRef step) {

@@ -153,6 +153,7 @@ Lowered<Operand> resolveGlobalName(LowerContext &ctx, std::string_view name,
   if (auto r = lookupTopLevel(ctx, name, loc)) return *r;     // L2
   if (auto r = lowerFieldAccessor(ctx, name, loc)) return *r; // L4
   if (auto r = lowerIoBuiltin(ctx, name, loc)) return *r;     // L6
+  if (auto r = lowerForeignVerb(ctx, name, loc)) return *r;   // L9
   if (auto r = lowerXanaduBuiltin(ctx, name, loc)) return *r; // L7
   if (auto r = lowerEffectBuiltin(ctx, name, loc)) return *r; // L8
   return fail(CompileError::UnboundIdentifier,

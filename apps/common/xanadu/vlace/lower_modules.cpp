@@ -9,6 +9,8 @@
  * module by its exact path and each export by its whole key on the core it
  * compiles into; nothing is matched by a prefix or found by a first match.
  */
+#include <algorithm>
+#include <map>
 #include <set>
 #include <string>
 #include <unordered_set>
@@ -17,10 +19,13 @@
 #include <vector>
 
 #include "common/xanadu/vlace/compiler.hpp"
+#include "common/xanadu/vlace/kernel.hpp"
 #include "common/xanadu/vlace/lower_cards.hpp"
 #include "common/xanadu/vlace/parser.hpp"
 #include "common/xanadu/vlace/prelude.hpp"
+#include "common/xanadu/vlace/types.hpp"
 #include "common/xanadu/vortex/module_descriptor.hpp"
+#include "common/xanadu/vortex/module_link.hpp"
 #include "common/xanadu/vortex/module_loader.hpp"
 #include "common/xanadu/vortex/opcode_table.hpp"
 #include "common/xanadu/zigzag/cell_views.hpp"
@@ -30,8 +35,40 @@ namespace xanadu::vlace {
 namespace abi = zigzag::vortex::abi;
 using zigzag::CellRef;
 using zigzag::DimVector;
+using zigzag::vortex::CellValue;
+using zigzag::vortex::ClosureCallMode;
+using zigzag::vortex::FramePortKind;
+using zigzag::vortex::OpcodeKind;
 
 namespace {
+
+/// The payload that carries an export's type scheme as text (OAF-23 step 3):
+/// an importer's checker reads it, so an imported name is typed by the module
+/// it comes from. Not required: a runtime that ignores it still runs the code.
+constexpr std::string_view typesPayload     = "vlace.types";
+constexpr std::uint32_t typesPayloadVersion = 1;
+
+/// Another frontend's Routine or Generator that an `import` named, called as
+/// a curried function of its arity (OAF-23 step 2), and the call sites a
+/// module build links.
+struct ModulesState {
+  struct Foreign {
+    abi::ImportTarget target;
+    std::size_t arity{0};
+  };
+  struct Site {
+    CellRef holder;
+    abi::ModuleId id;
+    std::string key;
+  };
+  std::map<std::string, Foreign, std::less<>> foreign;
+  bool building{false};
+  std::vector<Site> sites;
+};
+
+ModulesState &modules(lower::LowerContext &ctx) {
+  return ctx.state().cardState<ModulesState>(lower::Card::Modules);
+}
 
 /// The payload a data-constructor export carries, so an importer tells it
 /// from a function by structure, not by the case of its name.
@@ -82,9 +119,197 @@ CellRef constructorRecord(zigzag::vortex::VortexCore &core,
   return info;
 }
 
+CellRef emitOp(lower::LowerContext &ctx, const OpcodeKind kind,
+               const std::string_view label, std::initializer_list<CellRef> in,
+               std::initializer_list<CellRef> out = {}) {
+  const CellRef op = ctx.emitOp(kind, label);
+  for (const CellRef cell : in) ctx.emitInput(op, cell);
+  for (const CellRef cell : out) ctx.emitOutput(op, cell);
+  return op;
+}
+
+/// A fresh, empty stream in a register of this activation.
+lower::Operand freshStream(lower::LowerContext &ctx, std::string_view label) {
+  const auto stream = ctx.newRegister();
+  emitOp(ctx, OpcodeKind::StreamClear, label, {}, {stream.cell});
+  return stream;
+}
+
+/// A stream of the one item @p value.
+lower::Operand streamOf(lower::LowerContext &ctx, const lower::Operand value) {
+  const auto stream = freshStream(ctx, "#vlace_foreign_argument");
+  emitOp(ctx, OpcodeKind::StreamAppend, "#vlace_foreign_argument_item",
+         {value.cell}, {stream.cell});
+  return stream;
+}
+
+/// The items of @p stream as a VLACE list, in stream order: walked from its
+/// end, each consed onto what is built so far.
+lower::Lowered<lower::Operand> listOfStream(lower::LowerContext &ctx,
+                                            const lower::Operand stream,
+                                            const SourceLocation loc) {
+  auto nil = lower::makeTerm(ctx, "Nil", {}, loc);
+  if (!nil) return nil;
+  const auto acc = ctx.newRegister();
+  lower::emitCopyReference(ctx, *nil, acc);
+  const auto iterator = ctx.newRegister();
+  emitOp(ctx, OpcodeKind::StreamReverseBegin, "#vlace_foreign_result",
+         {stream.cell}, {iterator.cell});
+  const CellRef loop = ctx.mintLabel("#vlace_foreign_result_loop");
+  const CellRef done = ctx.mintLabel("#vlace_foreign_result_done");
+  ctx.placeLabel(loop);
+  const auto item    = ctx.newRegister();
+  const auto present = ctx.newRegister();
+  emitOp(ctx, OpcodeKind::IteratorNext, "#vlace_foreign_result_item",
+         {iterator.cell}, {item.cell, present.cell});
+  ctx.branchIfFalse(present, done);
+  const std::array fields{lower::Operand(item.cell, lower::Evaluation::Whnf),
+                          lower::Operand(acc.cell, lower::Evaluation::Whnf)};
+  auto cons = lower::makeTerm(ctx, "Cons", fields, loc);
+  if (!cons) return cons;
+  lower::emitCopyReference(ctx, *cons, acc);
+  ctx.jumpTo(loop);
+  ctx.placeLabel(done);
+  return lower::Operand(acc.cell, lower::Evaluation::Whnf);
+}
+
+/// The first Data export @p import binds (a value whose code a module's
+/// closure would copy), or nullopt when it binds only Routines and
+/// Generators, which a module calls through a LinkedCall. An unknown module
+/// binds nothing here: lowering refuses it by name.
+std::optional<std::string> importedValue(zigzag::vortex::VortexCore &core,
+                                         const zigzag::vortex::VortexVM &vm,
+                                         const ImportDecl &import) {
+  const auto dims = abi::findModuleDimensions(core);
+  if (!dims) return std::nullopt;
+  const auto module = abi::findModuleByPath(core, import.modulePath);
+  if (!module)
+    return import.modulePath == lower::preludePath
+               ? std::optional<std::string>{"std:fun"}
+               : std::nullopt;
+  const auto info = abi::readModuleInfo(vm, *dims, *module);
+  if (!info) return std::nullopt;
+  for (const auto &exported : info->exports) {
+    const auto *name = std::get_if<std::string>(&exported.key);
+    if (name == nullptr) continue;
+    if (!import.names.empty() &&
+        std::ranges::find(import.names, *name) == import.names.end())
+      continue;
+    if (exported.kind == abi::SymbolKind::Data) return *name;
+  }
+  return std::nullopt;
+}
+
+/// Whether a call of @p link answers with a stream, which VLACE sees as a
+/// list: a closure always does, a frame when its one result port is a stream.
+bool answersWithStream(const zigzag::vortex::VortexVM &vm,
+                       const abi::ResolvedLink &link) {
+  if (link.form == abi::CallForm::Closure) return true;
+  const auto frame = vm.frameDescriptor(link.descriptor);
+  return frame && !frame->resultPorts.empty() &&
+         frame->resultPorts.front().kind == FramePortKind::Stream;
+}
+
+/// The saturated call of @p foreign with @p args: a LinkedCall in a module
+/// build, the callee's descriptor entered directly in a plain run. Each
+/// argument passes as a stream of its one value, or as the value itself
+/// where a frame's port takes a cell.
+lower::Lowered<lower::Operand>
+lowerForeignCall(lower::LowerContext &ctx, const std::string &name,
+                 const ModulesState::Foreign &foreign,
+                 std::span<const lower::Operand> args,
+                 const SourceLocation loc) {
+  auto &state       = modules(ctx);
+  const auto &link  = foreign.target.link;
+  const bool linked = state.building;
+  std::vector<lower::Operand> values;
+  for (const auto &arg : args) {
+    auto forced = lower::forceOperand(ctx, arg, loc);
+    if (!forced) return forced;
+    values.push_back(*forced);
+  }
+  const CellRef holder = ctx.arena().makeCell();
+  const std::string label =
+      std::string{linked ? "#LINKED_CALL " : "#IMPORT_CALL "} +
+      foreign.target.path + " " + name;
+  const bool streamResult = answersWithStream(ctx.vm(), link);
+  lower::Operand result   = ctx.newRegister();
+
+  if (link.form == abi::CallForm::Frame) {
+    const auto frame = ctx.vm().frameDescriptor(link.descriptor);
+    if (!frame)
+      return lower::fail(CompileError::NotExportable,
+                         "vlace: import: " + frame.error().message, loc);
+    std::vector<CellRef> actuals;
+    for (std::size_t i = 0; i < values.size(); ++i) {
+      const bool cellPort = i < frame->argumentPorts.size() &&
+                            frame->argumentPorts[i].kind == FramePortKind::Cell;
+      actuals.push_back(cellPort ? values[i].cell
+                                 : streamOf(ctx, values[i]).cell);
+    }
+    if (streamResult) result = freshStream(ctx, "#vlace_foreign_results");
+    const CellRef call = ctx.emitOp(
+        linked ? OpcodeKind::LinkedCall : OpcodeKind::InvokeFrame, label);
+    ctx.emitInput(call, linked ? holder : link.descriptor);
+    for (const CellRef actual : actuals) ctx.emitInput(call, actual);
+    ctx.emitOutput(call, result.cell);
+  } else {
+    std::vector<CellRef> actuals;
+    for (const auto &value : values)
+      actuals.push_back(streamOf(ctx, value).cell);
+    CellRef callee = holder;
+    if (!linked) {
+      const auto closure = ctx.newRegister();
+      emitOp(ctx, OpcodeKind::CreateClosure, "#vlace_foreign_closure",
+             {link.descriptor}, {closure.cell});
+      callee = closure.cell;
+    }
+    const CellRef call = ctx.emitOp(
+        linked ? OpcodeKind::LinkedCall : OpcodeKind::ApplyClosure, label);
+    ctx.emitInput(call, callee);
+    ctx.emitInput(call, ctx.emitConstant(CellValue{static_cast<std::int64_t>(
+                                             ClosureCallMode::Explicit)})
+                            .cell);
+    ctx.emitInput(call, freshStream(ctx, "#vlace_foreign_no_context").cell);
+    ctx.emitInput(
+        call,
+        ctx.emitConstant(CellValue{static_cast<std::int64_t>(actuals.size())})
+            .cell);
+    for (const CellRef actual : actuals) {
+      ctx.emitInput(call, ctx.emitConstant(CellValue{std::string{}}).cell);
+      ctx.emitInput(call, actual);
+    }
+    ctx.emitOutput(call, result.cell);
+  }
+  if (linked)
+    state.sites.push_back(
+        {.holder = holder, .id = foreign.target.id, .key = name});
+  if (!streamResult)
+    return lower::Operand(result.cell, lower::Evaluation::Whnf);
+  return listOfStream(ctx, result, loc);
+}
+
 } // namespace
 
 namespace lower {
+
+std::optional<Lowered<Operand>> lowerForeignVerb(LowerContext &ctx,
+                                                 const std::string_view name,
+                                                 const SourceLocation loc) {
+  const auto &foreign = modules(ctx).foreign;
+  const auto found    = foreign.find(name);
+  if (found == foreign.end()) return std::nullopt;
+  // The export's key, not the alias the program spells it by.
+  const std::string key = abi::keyName(found->second.target.key);
+  const auto entry      = found->second;
+  return buildNativeClosure(
+      ctx, entry.arity,
+      [key, entry, loc](LowerContext &c,
+                        std::span<const Operand> args) -> Lowered<Operand> {
+        return lowerForeignCall(c, key, entry, args, loc);
+      },
+      loc);
+}
 
 Lowered<void> lowerImport(LowerContext &ctx, const ImportDecl &d,
                           const SourceLocation loc) {
@@ -104,16 +329,43 @@ Lowered<void> lowerImport(LowerContext &ctx, const ImportDecl &d,
 
   const std::set<std::string, std::less<>> selected(d.names.begin(),
                                                     d.names.end());
-  std::set<std::string, std::less<>> bound;
+  std::set<std::string, std::less<>> boundNames;
   for (const auto &exported : info->exports) {
     const auto *name = std::get_if<std::string>(&exported.key);
     if (name == nullptr || (!selected.empty() && !selected.contains(*name)))
       continue;
     // A VLACE import binds a value: a function's forced thunk or a
-    // constructor record, both Data. Another frontend's Generator, Routine,
-    // View, Fragment or predicate set is code a thunk cannot stand for, and
-    // calling one from a program is ext.linked-calls' (OAF-23), so it is
-    // refused by name instead of being bound as if it were a value.
+    // constructor record, both Data. Another frontend's Routine or Generator
+    // is code a thunk cannot stand for: it is bound as a curried function of
+    // its arity whose saturated application is a linked call (OAF-23). A
+    // View, Fragment or predicate set is neither, and is refused by name.
+    const std::string bound = d.alias ? *d.alias + "." + *name : *name;
+    if (exported.kind == abi::SymbolKind::Routine ||
+        exported.kind == abi::SymbolKind::Generator) {
+      auto target = abi::findImportTarget(ctx.vm(), d.modulePath, exported.key,
+                                          "this program");
+      if (!target) return std::unexpected(moduleError(target.error(), loc));
+      const auto &link = target->link;
+      if (link.variadic || link.minFormals != link.maxFormals ||
+          link.minFormals == 0)
+        return fail(CompileError::NotExportable,
+                    "export " + *name + " of \"" + d.modulePath +
+                        "\" takes a varying or empty argument list; an "
+                        "import calls one of a fixed arity of at least 1",
+                    loc);
+      if (link.resultPorts > 1)
+        return fail(CompileError::NotExportable,
+                    "export " + *name + " of \"" + d.modulePath +
+                        "\" returns " + std::to_string(link.resultPorts) +
+                        " results; a call returns one",
+                    loc);
+      const std::size_t arity = link.minFormals;
+      modules(ctx).foreign.insert_or_assign(
+          bound,
+          ModulesState::Foreign{.target = std::move(*target), .arity = arity});
+      boundNames.insert(*name);
+      continue;
+    }
     if (exported.kind != abi::SymbolKind::Data)
       return fail(CompileError::NotExportable,
                   "export " + *name + " of \"" + d.modulePath + "\" is a " +
@@ -137,11 +389,11 @@ Lowered<void> lowerImport(LowerContext &ctx, const ImportDecl &d,
     if (constructor)
       ctx.state().ctors().declare(readConstructor(core, *entry));
     else
-      bindTopLevel(ctx, d.alias ? *d.alias + "." + *name : *name, *entry);
-    bound.insert(*name);
+      bindTopLevel(ctx, bound, *entry);
+    boundNames.insert(*name);
   }
   for (const auto &name : selected)
-    if (!bound.contains(name))
+    if (!boundNames.contains(name))
       return fail(CompileError::UnboundIdentifier,
                   "module \"" + d.modulePath + "\" exports no " + name, loc);
   return {};
@@ -154,16 +406,20 @@ Compiler::moduleOf(const Program &prog, std::string path,
                    std::string versionLabel) {
   // An importing module's closure would take its dependency's code: the
   // walk stops only at a module cell, not at another module's definitions.
-  for (const auto &decl : prog.decls)
-    if (const auto *import = std::get_if<ImportDecl>(&decl);
-        import != nullptr && import->modulePath != builtinXanaduPath)
-      return std::unexpected(
-          EvalError{.code   = CompileError::NotExportable,
-                    .detail = "vlace: module: a module that imports \"" +
-                              import->modulePath +
-                              "\" is not built yet; its closure would copy the "
-                              "dependency's code",
-                    .loc = {}});
+  // A call of another module's Routine or Generator copies nothing: it is a
+  // LinkedCall the loader binds (OAF-23), so an import of code alone builds.
+  for (const auto &decl : prog.decls) {
+    const auto *import = std::get_if<ImportDecl>(&decl);
+    if (import == nullptr || import->modulePath == builtinXanaduPath) continue;
+    if (const auto value = importedValue(core_, vm_, *import))
+      return std::unexpected(EvalError{
+          .code   = CompileError::NotExportable,
+          .detail = "vlace: module: a module that imports the value " + *value +
+                    " of \"" + import->modulePath +
+                    "\" is not built yet; its closure would copy the "
+                    "dependency's code",
+          .loc = {}});
+  }
   // A fresh lowering state over the same core and VM, so the op enumeration
   // is this program's code and the kernel frames it calls, whatever this
   // compiler lowered before; equal programs give equal ids.
@@ -175,6 +431,31 @@ std::expected<abi::ModuleBuilder, EvalError>
 Compiler::lowerModule(const Program &prog, std::string path,
                       std::string versionLabel) {
   lower::LowerContext ctx(*this);
+  modules(ctx).building = true;
+  // Each export's scheme, when the program type-checks against the types of
+  // what it imports. A program the checker refuses still builds, as it
+  // evaluates; its exports carry no scheme and an importer types them
+  // freely.
+  TypeChecker checker;
+  bool typed = false;
+  if (auto declared = declareImportTypes(checker, prog); !declared)
+    return std::unexpected(declared.error());
+  typed              = checker.checkProgram(prog).has_value();
+  const auto typesOf = [&](const std::string &name) -> std::optional<CellRef> {
+    if (!typed) return std::nullopt;
+    const auto text = checker.schemeText(name);
+    if (!text) return std::nullopt;
+    return core_.arena().makeCell(*text);
+  };
+  const auto withTypes = [&](abi::Export &exported, const std::string &name) {
+    if (const auto root = typesOf(name))
+      exported.payloads.push_back(
+          abi::PayloadBlock{.namespaceId = std::string{typesPayload},
+                            .version     = typesPayloadVersion,
+                            .required    = false,
+                            .root        = *root,
+                            .opaque      = std::nullopt});
+  };
   try {
     for (const auto &decl : prog.decls)
       if (auto lowered = lower::lowerDecl(ctx, decl); !lowered)
@@ -215,9 +496,10 @@ Compiler::lowerModule(const Program &prog, std::string path,
     for (const auto &[name, cell] : values) {
       auto def = made->addDefinition(cell);
       if (!def) return std::unexpected(moduleError(def.error()));
-      if (auto added = made->addExport(
-              {.key = name, .kind = abi::SymbolKind::Data, .definition = *def});
-          !added)
+      abi::Export exported{
+          .key = name, .kind = abi::SymbolKind::Data, .definition = *def};
+      withTypes(exported, name);
+      if (auto added = made->addExport(exported); !added)
         return std::unexpected(moduleError(added.error()));
     }
     for (const auto &info : constructors) {
@@ -232,9 +514,35 @@ Compiler::lowerModule(const Program &prog, std::string path,
                             .required    = false,
                             .root        = record,
                             .opaque      = std::nullopt});
+      withTypes(exported, info.name);
       if (auto added = made->addExport(exported); !added)
         return std::unexpected(moduleError(added.error()));
     }
+    // Each call of another module's code is a LinkedCall whose holder names
+    // a binding row (OAF-23): one dependency per module with a binding per
+    // distinct key, then a link site per call. addLinkSite declares
+    // ext.linked-calls.
+    const auto &sites = modules(ctx).sites;
+    std::vector<abi::ModuleId> order;
+    std::map<abi::ModuleId, std::vector<std::string>> keys;
+    for (const auto &site : sites) {
+      auto [it, fresh] = keys.try_emplace(site.id);
+      if (fresh) order.push_back(site.id);
+      if (std::ranges::find(it->second, site.key) == it->second.end())
+        it->second.push_back(site.key);
+    }
+    for (const auto &id : order) {
+      std::vector<abi::ImportBinding> bindings;
+      for (const auto &key : keys.at(id))
+        bindings.push_back({.remote = abi::ExportKey{key}, .localAlias = {}});
+      if (auto added = made->addDependency(id, bindings); !added)
+        return std::unexpected(moduleError(added.error()));
+    }
+    for (const auto &site : sites)
+      if (auto added =
+              made->addLinkSite(site.holder, site.id, abi::ExportKey{site.key});
+          !added)
+        return std::unexpected(moduleError(added.error()));
     return std::move(*made);
   } catch (const lower::LoweringBudgetExceeded &budget) {
     return std::unexpected(budget.error());
@@ -251,6 +559,71 @@ Compiler::publishModule(const Program &prog, std::string path,
   const auto published = abi::publishModule(core_, built->module);
   if (!published) return std::unexpected(moduleError(published.error()));
   return *published;
+}
+
+std::expected<void, EvalError>
+Compiler::declareImportTypes(TypeChecker &checker, const Program &prog) {
+  const auto typeError = [](const TypeError &e) {
+    return EvalError{.code = e.code, .detail = e.detail, .loc = e.loc};
+  };
+  for (const auto &decl : prog.decls) {
+    const auto *import = std::get_if<ImportDecl>(&decl);
+    if (import == nullptr || import->modulePath == builtinXanaduPath) continue;
+    if (import->modulePath == lower::preludePath)
+      if (auto installed = installPrelude(); !installed)
+        return std::unexpected(installed.error());
+    // A module or name that is not there is lowering's to refuse, by name.
+    const auto dims = abi::findModuleDimensions(core_);
+    if (!dims) continue;
+    const auto module = abi::findModuleByPath(core_, import->modulePath);
+    if (!module) continue;
+    const auto info = abi::readModuleInfo(vm_, *dims, *module);
+    if (!info) continue;
+    for (const auto &exported : info->exports) {
+      const auto *name = std::get_if<std::string>(&exported.key);
+      if (name == nullptr) continue;
+      if (!import->names.empty() &&
+          std::ranges::find(import->names, *name) == import->names.end())
+        continue;
+      const std::string bound =
+          import->alias ? *import->alias + "." + *name : *name;
+      if (exported.kind == abi::SymbolKind::Routine ||
+          exported.kind == abi::SymbolKind::Generator) {
+        const auto target = abi::findImportTarget(vm_, import->modulePath,
+                                                  exported.key, "this program");
+        if (!target) continue;
+        checker.declareForeign(bound, target->link.minFormals,
+                               answersWithStream(vm_, target->link));
+        continue;
+      }
+      if (exported.kind != abi::SymbolKind::Data) continue;
+      const auto symbol =
+          abi::resolveExport(core_, *dims, *module, exported.key);
+      if (!symbol) continue;
+      const auto root = abi::payloadRoot(core_, *dims, *symbol, typesPayload);
+      const bool constructor = std::ranges::any_of(
+          exported.payloads, [](const abi::PayloadInfo &payload) {
+            return payload.namespaceId == constructorPayload;
+          });
+      if (constructor) {
+        const auto entry = abi::exportEntry(core_, *symbol);
+        if (!root || !entry) continue;
+        const auto ctor = readConstructor(core_, *entry);
+        if (auto declared = checker.declareImportedConstructor(
+                *name, core_.arena().textOf(*root), ctor.fields);
+            !declared)
+          return std::unexpected(typeError(declared.error()));
+        continue;
+      }
+      // A value with no scheme (its module did not type-check) is typed
+      // freely: a fresh variable, as nothing in the module says more.
+      if (auto declared = checker.declareImport(
+              bound, root ? core_.arena().textOf(*root) : std::string{"a"});
+          !declared)
+        return std::unexpected(typeError(declared.error()));
+    }
+  }
+  return {};
 }
 
 std::expected<CellRef, EvalError> Compiler::installPrelude() {

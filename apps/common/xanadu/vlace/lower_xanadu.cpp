@@ -113,9 +113,6 @@ Lowered<Operand> unwrapCell(LowerContext &ctx, Operand wrapped,
   return Operand(out.cell, Evaluation::Whnf);
 }
 
-using NativeBody =
-    std::function<Lowered<Operand>(LowerContext &, std::span<const Operand>)>;
-
 Lowered<zigzag::CellRef> buildFrameLevel(LowerContext &ctx, std::size_t arity,
                                          std::size_t currentArgIndex,
                                          const NativeBody &body,
@@ -222,6 +219,8 @@ Lowered<zigzag::CellRef> buildFrameLevel(LowerContext &ctx, std::size_t arity,
   return *closure;
 }
 
+} // namespace
+
 Lowered<Operand> buildNativeClosure(LowerContext &ctx, std::size_t arity,
                                     const NativeBody &body,
                                     SourceLocation loc) {
@@ -235,8 +234,6 @@ Lowered<Operand> buildNativeClosure(LowerContext &ctx, std::size_t arity,
   ctx.emitOutput(create, handle.cell);
   return Operand(handle.cell, Evaluation::Whnf);
 }
-
-} // namespace
 
 std::optional<Lowered<Operand>> lowerXanaduBuiltin(LowerContext &ctx,
                                                    std::string_view name,

@@ -124,10 +124,10 @@ TEST(VlaceModuleTest, AnImportingModuleIsNotBuiltYet) {
   EXPECT_EQ(refused.error().code, CompileError::NotExportable);
 }
 
-// An import binds Data exports only. A VQL def exported as a Generator is
-// code, not a value, so binding it as a thunk would misread its entry; it is
-// refused by name, and a selective import of it is refused the same way.
-TEST(VlaceModuleTest, AnImportRefusesAnExportThatIsNotData) {
+// Another frontend's code is called as a function of its arity (OAF-23); a
+// VQL def that takes no argument has nothing to apply, so an import of it is
+// refused by name, whole-module or selective.
+TEST(VlaceModuleTest, AnImportRefusesCodeThatTakesNoArgument) {
   Vlace f;
   vql::VQLCompiler vql(f.core, f.vm);
   vql::CompilationOptions options;
@@ -146,7 +146,7 @@ TEST(VlaceModuleTest, AnImportRefusesAnExportThatIsNotData) {
     const auto refused = f.run(source);
     EXPECT_TRUE(refused.starts_with("ERR:NotExportable")) << refused;
     EXPECT_NE(refused.find("seven"), std::string::npos) << refused;
-    EXPECT_NE(refused.find("Generator"), std::string::npos) << refused;
+    EXPECT_NE(refused.find("at least 1"), std::string::npos) << refused;
   }
 }
 

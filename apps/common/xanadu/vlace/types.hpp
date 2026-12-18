@@ -15,7 +15,9 @@
 
 #include <expected>
 #include <memory>
+#include <optional>
 #include <string>
+#include <string_view>
 #include <unordered_map>
 #include <vector>
 
@@ -69,6 +71,34 @@ public:
   /// Render a type to its textual form, e.g. "Int -> Int", "List a".
   [[nodiscard]] static std::string renderType(const TyPtr &t);
 
+  // -- Imports (OAF-23 step 3)
+  // A module carries each export's scheme as text in its `vlace.types`
+  // payload; an importer declares the names it binds from that text before
+  // checkProgram, so an imported name is typed by its module and not by
+  // annotations at the call.
+
+  /// The scheme of a top-level value or a constructor after checkProgram, as
+  /// the text declareImport reads: a parenthesized prefix form, `(-> a (List
+  /// a))`, where a lower-case name is a quantified variable. Absent for a name
+  /// the program does not bind.
+  [[nodiscard]] std::optional<std::string> schemeText(const std::string &name);
+  /// Binds @p name, as the importing program spells it, to the scheme @p text.
+  std::expected<void, TypeError> declareImport(const std::string &name,
+                                               std::string_view text,
+                                               SourceLocation loc = {});
+  /// Binds the constructor @p name to the scheme @p text, a function into its
+  /// data type, and, for a record constructor, an accessor per field in
+  /// @p fields, so its patterns, applications and field reads type-check.
+  std::expected<void, TypeError>
+  declareImportedConstructor(const std::string &name, std::string_view text,
+                             const std::vector<std::string> &fields,
+                             SourceLocation loc = {});
+  /// Binds @p name to another frontend's export: @p arity arguments of any
+  /// type, returning a value of any type, or a list of them when
+  /// @p listResult. Nothing in such a module says more.
+  void declareForeign(const std::string &name, std::size_t arity,
+                      bool listResult);
+
 private:
   struct TypeEnv {
     std::unordered_map<std::string, Scheme> vars;
@@ -76,6 +106,8 @@ private:
   };
   using EnvPtr = std::shared_ptr<TypeEnv>;
 
+  std::expected<Scheme, TypeError> parseScheme(std::string_view text,
+                                               SourceLocation loc);
   TyPtr freshVar();
   TyPtr prune(TyPtr t); ///< follow a variable's instance chain
   bool occurs(int varId, const TyPtr &t);

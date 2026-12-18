@@ -13,6 +13,7 @@
 #define COMMON_XANADU_VLACE_LOWER_CARDS_HPP
 
 #include <expected>
+#include <functional>
 #include <iosfwd>
 #include <optional>
 #include <span>
@@ -287,6 +288,19 @@ driverEvaluateIO(const Program &prog, DriverResult partial, std::istream &in,
 // L7: std:xanadu pure verbs (lower_xanadu.cpp)
 // =============================================================================
 
+/// The body of a native closure: the lowering of its saturated application
+/// to @p args, each an operand as the caller passed it (not yet forced).
+using NativeBody =
+    std::function<Lowered<Operand>(LowerContext &, std::span<const Operand>)>;
+
+/// A curried closure of @p arity (at least 1) whose saturated application
+/// runs @p body: one closure frame per argument, the earlier arguments
+/// captured.
+[[nodiscard]] Lowered<Operand> buildNativeClosure(LowerContext &ctx,
+                                                  std::size_t arity,
+                                                  const NativeBody &body,
+                                                  SourceLocation loc);
+
 /// makeText makeDim dimensionNamed setLink cellText linked childrenAll words;
 /// nullopt for any other name.
 [[nodiscard]] std::optional<Lowered<Operand>>
@@ -325,6 +339,13 @@ inline constexpr std::string_view preludePath = "std:fun";
 /// for a selected name the module does not export.
 [[nodiscard]] Lowered<void> lowerImport(LowerContext &ctx, const ImportDecl &d,
                                         SourceLocation loc);
+
+/// Another frontend's export that an `import` bound under @p name (a Routine
+/// or a Generator; OAF-23): a curried closure whose saturated application
+/// calls it, directly in a plain run and through a LinkedCall in a module
+/// build. nullopt for a name no import bound so.
+[[nodiscard]] std::optional<Lowered<Operand>>
+lowerForeignVerb(LowerContext &ctx, std::string_view name, SourceLocation loc);
 
 } // namespace xanadu::vlace::lower
 

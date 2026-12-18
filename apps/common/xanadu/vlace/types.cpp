@@ -5,6 +5,7 @@
 #include "common/xanadu/vlace/types.hpp"
 
 #include <algorithm>
+#include <cctype>
 #include <format>
 #include <functional>
 #include <initializer_list>
@@ -1150,6 +1151,152 @@ TypeChecker::checkProgram(const Program &prog) {
     return renderCanonical(*t);
   }
   return std::string("()");
+}
+
+// -- Imports (OAF-23 step 3)
+// ---------------------------------------------------
+
+std::optional<std::string> TypeChecker::schemeText(const std::string &name) {
+  const Scheme *scheme = nullptr;
+  if (const auto it = globals_->vars.find(name); it != globals_->vars.end())
+    scheme = &it->second;
+  else if (const auto ctor = ctors_.find(name); ctor != ctors_.end())
+    scheme = &ctor->second;
+  if (scheme == nullptr) return std::nullopt;
+  // Every variable is written by a name of its own; the reader quantifies
+  // them all, which is what a generalized top-level scheme says.
+  std::unordered_map<int, std::string> names;
+  std::function<std::string(const TyPtr &)> go =
+      [&](const TyPtr &in) -> std::string {
+    const TyPtr t = prune(in);
+    if (t->kind == Ty::Kind::Var) {
+      const auto [it, fresh] = names.try_emplace(t->varId);
+      if (fresh) it->second = "t" + std::to_string(names.size() - 1);
+      return it->second;
+    }
+    if (t->args.empty()) return t->con;
+    std::string out = "(" + t->con;
+    for (const auto &a : t->args) out += " " + go(a);
+    return out + ")";
+  };
+  return go(scheme->body);
+}
+
+std::expected<Scheme, TypeError>
+TypeChecker::parseScheme(const std::string_view text,
+                         const SourceLocation loc) {
+  std::vector<std::string_view> tokens;
+  for (std::size_t i = 0; i < text.size();) {
+    const char c = text[i];
+    if (c == ' ' || c == '\t' || c == '\n') {
+      ++i;
+    } else if (c == '(' || c == ')') {
+      tokens.push_back(text.substr(i, 1));
+      ++i;
+    } else {
+      const auto end = text.find_first_of(" \t\n()", i);
+      const auto n = end == std::string_view::npos ? text.size() - i : end - i;
+      tokens.push_back(text.substr(i, n));
+      i += n;
+    }
+  }
+  const auto bad = [&](const std::string &why) {
+    return terr(CompileError::TypeMismatch,
+                "imported type '" + std::string(text) + "' " + why, loc);
+  };
+  Scheme scheme;
+  std::unordered_map<std::string, TyPtr> vars;
+  std::size_t at = 0;
+  std::function<std::expected<TyPtr, TypeError>()> one =
+      [&]() -> std::expected<TyPtr, TypeError> {
+    if (at >= tokens.size()) return bad("ends early");
+    const auto token = tokens[at++];
+    if (token == ")") return bad("has an unmatched ')'");
+    if (token != "(") {
+      if (std::islower(static_cast<unsigned char>(token.front())) != 0) {
+        const auto [it, fresh] = vars.try_emplace(std::string(token));
+        if (fresh) {
+          it->second = freshVar();
+          scheme.vars.push_back(it->second->varId);
+        }
+        return it->second;
+      }
+      return tycon(std::string(token));
+    }
+    if (at >= tokens.size() || tokens[at] == "(" || tokens[at] == ")")
+      return bad("applies no constructor");
+    std::string con(tokens[at++]);
+    std::vector<TyPtr> args;
+    while (at < tokens.size() && tokens[at] != ")") {
+      auto arg = one();
+      if (!arg) return arg;
+      args.push_back(std::move(*arg));
+    }
+    if (at >= tokens.size()) return bad("has an unclosed '('");
+    ++at;
+    if (con == "->" && args.size() != 2)
+      return bad("applies -> to " + std::to_string(args.size()) +
+                 " types, not 2");
+    return tycon(std::move(con), std::move(args));
+  };
+  auto body = one();
+  if (!body) return std::unexpected(body.error());
+  if (at != tokens.size()) return bad("has text after its type");
+  scheme.body = std::move(*body);
+  return scheme;
+}
+
+std::expected<void, TypeError>
+TypeChecker::declareImport(const std::string &name, const std::string_view text,
+                           const SourceLocation loc) {
+  auto scheme = parseScheme(text, loc);
+  if (!scheme) return std::unexpected(scheme.error());
+  globals_->vars[name] = std::move(*scheme);
+  return {};
+}
+
+std::expected<void, TypeError> TypeChecker::declareImportedConstructor(
+    const std::string &name, const std::string_view text,
+    const std::vector<std::string> &fields, const SourceLocation loc) {
+  auto scheme = parseScheme(text, loc);
+  if (!scheme) return std::unexpected(scheme.error());
+  std::vector<TyPtr> argTys;
+  TyPtr result = scheme->body;
+  while (result->kind == Ty::Kind::Con && result->con == "->") {
+    argTys.push_back(result->args[0]);
+    result = result->args[1];
+  }
+  if (result->kind != Ty::Kind::Con)
+    return terr(CompileError::TypeMismatch,
+                "imported constructor '" + name + "' builds no data type", loc);
+  const std::string &data = result->con;
+  ctorData_[name]         = data;
+  auto &siblings          = dataCtors_[data];
+  if (std::ranges::find(siblings, name) == siblings.end())
+    siblings.push_back(name);
+  if (!fields.empty() && fields.size() == argTys.size()) {
+    recordFields_[name] = fields;
+    for (std::size_t i = 0; i < fields.size(); ++i)
+      fieldAccessors_[fields[i]] =
+          Scheme{.vars = scheme->vars, .body = tyFun(result, argTys[i])};
+  }
+  ctors_[name] = std::move(*scheme);
+  return {};
+}
+
+void TypeChecker::declareForeign(const std::string &name,
+                                 const std::size_t arity,
+                                 const bool listResult) {
+  Scheme scheme;
+  const auto var = [&] {
+    auto v = freshVar();
+    scheme.vars.push_back(v->varId);
+    return v;
+  };
+  TyPtr body = listResult ? tyList(var()) : var();
+  for (std::size_t i = 0; i < arity; ++i) body = tyFun(var(), body);
+  scheme.body          = std::move(body);
+  globals_->vars[name] = std::move(scheme);
 }
 
 } // namespace xanadu::vlace

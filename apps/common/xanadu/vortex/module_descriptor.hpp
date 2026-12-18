@@ -157,6 +157,14 @@ template <class E>
 [[nodiscard]] std::optional<CellRef> exportEntry(const VortexCore &core,
                                                  CellRef symbol);
 
+/// The root of the payload block @p namespaceId chained on @p owner (a
+/// module or an export symbol): the cell its `+d.module.payload-root`
+/// reference names. Absent when @p owner carries no such block.
+[[nodiscard]] std::optional<CellRef> payloadRoot(const VortexCore &core,
+                                                 const ModuleDimensions &dims,
+                                                 CellRef owner,
+                                                 std::string_view namespaceId);
+
 /// The cells of `M +dim` followed by its `+d.step` chain.
 [[nodiscard]] std::vector<CellRef>
 recordChain(const ArenaManifold &arena, CellRef owner, DimRef dim, DimRef step);

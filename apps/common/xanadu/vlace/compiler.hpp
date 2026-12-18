@@ -33,6 +33,8 @@ class LowerState;
 } // namespace xanadu::vlace::lower
 
 namespace xanadu::vlace {
+class TypeChecker;
+
 /// A host-side view of a runtime value read back from an arena cell.
 struct Value;
 using ValuePtr = std::shared_ptr<Value>;
@@ -118,6 +120,13 @@ public:
   /// the first time and found by path after: what `import "std:fun"` names,
   /// in place of a prelude prepended to a program's source.
   [[nodiscard]] std::expected<zigzag::CellRef, EvalError> installPrelude();
+  /// Declares in @p checker every name @p prog imports, as its module types
+  /// it (OAF-23 step 3): a VLACE value or constructor by the scheme its
+  /// `vlace.types` payload carries, another frontend's Routine or Generator
+  /// by its arity alone. A module or name that is not there is left for
+  /// lowering to refuse. Run before checkProgram.
+  [[nodiscard]] std::expected<void, EvalError>
+  declareImportTypes(TypeChecker &checker, const Program &prog);
 
   [[nodiscard]] zigzag::vortex::VortexCore &core() noexcept { return core_; }
   [[nodiscard]] zigzag::vortex::VortexVM &vm() noexcept { return vm_; }

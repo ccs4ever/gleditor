@@ -307,10 +307,13 @@ public:
     vlace::Parser parser(source);
     auto program = parser.parseProgram();
     if (!program) throw std::runtime_error(program.error().detail);
+    vlace::Compiler compiler(context.core, context.vm);
     vlace::TypeChecker checker;
+    if (auto declared = compiler.declareImportTypes(checker, *program);
+        !declared)
+      throw std::runtime_error(declared.error().detail);
     auto type = checker.checkProgram(*program);
     if (!type) throw std::runtime_error(type.error().detail);
-    vlace::Compiler compiler(context.core, context.vm);
     auto value = compiler.evaluateProgram(*program);
     if (!value) throw std::runtime_error(value.error().detail);
     std::unordered_map<const vlace::Value *, CellRef> seen;
