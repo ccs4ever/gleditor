@@ -745,6 +745,115 @@ ExecutionResult VortexVM::invokeFramePrepared(
                              resultSlots, cursor, continuation, failureOp);
 }
 
+VortexVM *VortexVM::setLinkResolver(const LinkResolver &resolver) {
+  linkResolver_ = resolver;
+  return this;
+}
+
+ExecutionResult VortexVM::executeLinkedCall(const CellRef opcode,
+                                            const CellRef cursor) {
+  const auto fail = [opcode](std::string message,
+                             const std::optional<FaultCause> cause = {}) {
+    return ExecutionResult{.success       = false,
+                           .failingClause = opcode,
+                           .errorMessage  = std::move(message),
+                           .fault         = cause};
+  };
+  auto &arena = core_.arena();
+  if (!linkResolver_)
+    return fail("LinkedCall needs a link resolver: ext.linked-calls is not "
+                "enabled here",
+                FaultKind::Unsupported);
+  auto inputs        = core_.inputsOf(opcode);
+  const auto outputs = outputsOf(opcode);
+  if (inputs.empty())
+    return fail("LinkedCall requires a reference to a binding record");
+  const auto binding = core_.referenceTarget(inputs.front());
+  if (!binding || !arena.contains(*binding))
+    return fail("LinkedCall operand 0 must be a reference to a binding record");
+  for (std::size_t index = 1; index < inputs.size(); ++index)
+    inputs[index] = runtimeSlot(inputs[index]);
+  const auto continuation =
+      arena.linked(opcode, core_.dims().spin, DimVector::POS);
+  // The resolver decides by the context's rank and revocation list; a
+  // refusal is typed by the context from its own record of why.
+  const auto descriptor = linkResolver_(*binding);
+  if (!descriptor || !arena.contains(*descriptor))
+    return fail("LinkedCall: the link does not resolve", FaultKind::Unresolved);
+
+  if (frameDescriptor(*descriptor)) {
+    std::vector<std::vector<CellRef>> arguments;
+    arguments.reserve(inputs.size() - 1);
+    for (std::size_t index = 1; index < inputs.size(); ++index) {
+      if (iteratorSlots_.contains(inputs[index]))
+        return fail("LinkedCall iterator arguments are unsupported");
+      auto &values = arguments.emplace_back();
+      forEachResultCell(inputs[index], [&](const CellRef cell) {
+        arena.consumeWork();
+        values.push_back(cell);
+      });
+    }
+    return invokeFramePrepared(*descriptor, arguments, outputs, cursor,
+                               continuation, opcode);
+  }
+
+  const auto parsed = closureDescriptor(*descriptor);
+  if (!parsed)
+    return fail("LinkedCall: the callee is neither a frame nor a closure "
+                "descriptor");
+  if (parsed->captureStreamCount != 0)
+    return fail("LinkedCall: the callee's closure descriptor takes captures");
+  // The operands after the binding are ApplyClosure's after its handle.
+  if (inputs.size() < 4)
+    return fail("LinkedCall to a closure requires mode, hidden context and "
+                "count");
+  const CellRef modeSlot = inputs[1];
+  if (streamSlots_.contains(modeSlot) || iteratorSlots_.contains(modeSlot) ||
+      isGroupsPort(modeSlot))
+    return fail("LinkedCall mode must be an Int64 cell");
+  const auto rawMode = arena.asInt64(modeSlot);
+  if (!rawMode ||
+      (*rawMode != static_cast<std::int64_t>(ClosureCallMode::Explicit) &&
+       *rawMode != static_cast<std::int64_t>(ClosureCallMode::Contextual)))
+    return fail("LinkedCall has an invalid call mode");
+  const auto mode = static_cast<ClosureCallMode>(*rawMode);
+  if (streamSlots_.contains(inputs[3]) || iteratorSlots_.contains(inputs[3]) ||
+      isGroupsPort(inputs[3]))
+    return fail("LinkedCall count must be an Int64 cell");
+  const auto rawCount = arena.asInt64(inputs[3]);
+  if (!rawCount || *rawCount < 0 ||
+      static_cast<std::uint64_t>(*rawCount) >
+          closureLimits_.maxAppliedStreams ||
+      inputs.size() != 4 + 2 * static_cast<std::size_t>(*rawCount))
+    return fail("LinkedCall operand count does not match its actual count");
+  if (mode == ClosureCallMode::Contextual && *rawCount != 0)
+    return fail("Contextual LinkedCall cannot have explicit arguments");
+  std::vector<CellRef> nameSlots;
+  std::vector<CellRef> arguments;
+  for (std::size_t index = 0; index < static_cast<std::size_t>(*rawCount);
+       ++index) {
+    nameSlots.push_back(inputs[4 + index * 2]);
+    arguments.push_back(inputs[5 + index * 2]);
+  }
+  // The host's own call of a closure-described export is a CreateClosure
+  // without captures, then an Explicit ApplyClosure (module_runtime.cpp's
+  // closure trampoline); the closure value here is the call's own.
+  const auto handle = makeClosureValue(*descriptor, {});
+  if (!handle) {
+    auto refused  = fail(handle.error().message);
+    refused.fault = handle.error().fault;
+    return refused;
+  }
+  return applyClosureValue({.who       = "LinkedCall",
+                            .handle    = *handle,
+                            .mode      = mode,
+                            .context   = inputs[2],
+                            .arguments = arguments,
+                            .nameSlots = &nameSlots,
+                            .tail      = false},
+                           outputs, opcode, cursor, continuation);
+}
+
 ExecutionResult VortexVM::executeFrameOpcode(const OpcodeKind kind,
                                              const CellRef opcode,
                                              const CellRef cursor) {
@@ -767,6 +876,7 @@ ExecutionResult VortexVM::executeFrameOpcode(const OpcodeKind kind,
     return std::nullopt;
   };
   if (const auto error = rejectEffects()) return fail(*error);
+  if (kind == OpcodeKind::LinkedCall) return executeLinkedCall(opcode, cursor);
   auto &arena = core_.arena();
   if (kind == OpcodeKind::InvokeFrame || kind == OpcodeKind::TailInvokeFrame) {
     // A tail call (ext.tail-call) reads its actuals as a call does and then

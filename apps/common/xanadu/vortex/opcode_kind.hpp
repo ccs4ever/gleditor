@@ -414,6 +414,19 @@ enum class OpcodeKind : std::uint8_t {
   // ext.tail-call (OAF-25): ApplyClosure that replaces the active frame.
   // Operands as ApplyClosure's, no outputs, no successor; see TailInvokeFrame.
   TailApplyClosure,
+
+  // ext.linked-calls (OAF-23): a call of a dependency's export from a
+  // module's own code. In: a reference cell to the dependency's binding
+  // record (the dependency record's `+d.module.binding` row, whose text is the
+  // remote export name), then the operands of the callee's own kind: the
+  // actuals as InvokeFrame's for a frame descriptor, or ApplyClosure's after
+  // its handle (mode, context stream, count, name and value pairs) for a
+  // closure descriptor. Out: the callee's result slots. The VM asks the
+  // context's link resolver for the descriptor, which answers only for the
+  // generation current at the dependency's path and not revoked. A module
+  // holding it requires ext.linked-calls. Appended to preserve persisted
+  // opcode-kind integers.
+  LinkedCall,
 };
 
 } // namespace zigzag::vortex

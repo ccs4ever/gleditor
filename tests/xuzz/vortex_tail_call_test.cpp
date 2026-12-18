@@ -49,7 +49,7 @@ TEST(TailCallRowsTest, TheTwoRowsAreAppendedAndNameTheirExtension) {
             kFirstExtensionOrdinal);
   EXPECT_EQ(static_cast<std::size_t>(OpcodeKind::TailApplyClosure),
             kFirstExtensionOrdinal + 1);
-  EXPECT_EQ(opcodeCount, kFirstExtensionOrdinal + 2)
+  EXPECT_EQ(opcodeCount, kFirstExtensionOrdinal + 3)
       << "a later card appends after these; this pin moves with it";
   for (const auto kind :
        {OpcodeKind::TailInvokeFrame, OpcodeKind::TailApplyClosure}) {

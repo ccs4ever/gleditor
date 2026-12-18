@@ -350,6 +350,10 @@ struct OpcodeInfo {
 /// require (PR-25, PR-27). A host enables it with Runtime::enableExtension.
 inline constexpr std::string_view kTailCallExtension = "ext.tail-call";
 
+/// The extension a module holding LinkedCall must require (PR-28). A host
+/// enables it with Runtime::enableExtension.
+inline constexpr std::string_view kLinkedCallsExtension = "ext.linked-calls";
+
 /// The extension a module must require when a tail row of it may replace a
 /// Stream-result frame with a Cell-result callee (TAILGEN-b): the VM then
 /// returns the callee's result as a stream. It adds no row, so no opcode names
@@ -1507,6 +1511,18 @@ describe(const OpcodeKind kind) noexcept {
                       .family      = Family::Closure,
                       .meshRefusal = kMeshClosures,
                       .extension   = kTailCallExtension};
+  case OpcodeKind::LinkedCall: // 113
+    // Input 0 is a reference cell to a binding record; the operands after it
+    // are the callee kind's, so the row counts only that one.
+    return OpcodeInfo{.kind           = OpcodeKind::LinkedCall,
+                      .identifier     = "LinkedCall",
+                      .name           = "LINKED_CALL",
+                      .in             = atLeast(1),
+                      .out            = atLeast(0),
+                      .family         = Family::Frame,
+                      .frameCondition = true,
+                      .meshRefusal    = "a linked call needs a module registry",
+                      .extension      = kLinkedCallsExtension};
   }
   return std::nullopt;
 }

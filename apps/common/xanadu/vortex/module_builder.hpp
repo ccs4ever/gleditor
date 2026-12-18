@@ -157,6 +157,13 @@ public:
                              std::span<const ImportBinding> bindings);
   Result<void> addService(const ServiceRequirement &service);
   Result<void> addExtension(std::string id, bool required);
+  /// Makes @p holder, a LinkedCall's first operand, the link site of the
+  /// binding @p key of the dependency @p id (ext.linked-calls, OAF-23):
+  /// build() points it at that binding row, so the call site is part of the
+  /// module's identity. The dependency and binding must already be added;
+  /// the extension is named as required the first time. Malformed otherwise.
+  Result<void> addLinkSite(CellRef holder, const ModuleId &id,
+                           const ExportKey &key);
   /// Records a module-level payload block (§6.2): `+d.module.payload` on the
   /// module cell, a root of the closure walk, so it is inside the ModuleId. A
   /// second block of one namespace, an empty namespace, or a root outside the
@@ -207,6 +214,12 @@ private:
   std::vector<ExtensionRequirement> extensions_;
   std::vector<PayloadBlock> payloads_;
   std::vector<Export> exports_;
+  struct LinkSiteRecord {
+    CellRef holder;
+    ModuleId id;
+    ExportKey key;
+  };
+  std::vector<LinkSiteRecord> linkSites_;
   bool built_{false};
 };
 

@@ -17,29 +17,7 @@ namespace {
 }
 
 [[nodiscard]] std::string_view kindName(const SymbolKind kind) noexcept {
-  switch (kind) {
-  case SymbolKind::GraphEntry:
-    return "GraphEntry";
-  case SymbolKind::Routine:
-    return "Routine";
-  case SymbolKind::HostRoutine:
-    return "HostRoutine";
-  case SymbolKind::ClosureTemplate:
-    return "ClosureTemplate";
-  case SymbolKind::Fragment:
-    return "Fragment";
-  case SymbolKind::Generator:
-    return "Generator";
-  case SymbolKind::PredicateSet:
-    return "PredicateSet";
-  case SymbolKind::View:
-    return "View";
-  case SymbolKind::Data:
-    return "Data";
-  case SymbolKind::Initializer:
-    return "Initializer";
-  }
-  return "an unknown kind";
+  return symbolKindName(kind);
 }
 
 [[nodiscard]] std::string listOf(const std::span<const SymbolKind> kinds) {

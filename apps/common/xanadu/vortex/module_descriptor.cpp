@@ -762,6 +762,34 @@ Result<void> ModuleBuilder::addExtension(std::string id, const bool required) {
   return {};
 }
 
+Result<void> ModuleBuilder::addLinkSite(const CellRef holder,
+                                        const ModuleId &id,
+                                        const ExportKey &key) {
+  if (!source_->arena().contains(holder))
+    return std::unexpected(descriptorFault(
+        "link site " + std::to_string(holder) + " is not in the source arena"));
+  const auto dependency =
+      std::ranges::find(dependencies_, id, &DependencyInfo::id);
+  if (dependency == dependencies_.end() ||
+      std::ranges::find(dependency->bindings, key, &ImportBinding::remote) ==
+          dependency->bindings.end())
+    return std::unexpected(
+        descriptorFault("module " + path_ + " links " + keyName(key) + " of " +
+                        id.hex() + " without a dependency binding for it"));
+  if (std::ranges::any_of(linkSites_, [&](const LinkSiteRecord &known) {
+        return known.holder == holder;
+      }))
+    return std::unexpected(descriptorFault("cell " + std::to_string(holder) +
+                                           " is already a link site"));
+  if (std::ranges::none_of(extensions_, [](const ExtensionRequirement &known) {
+        return known.id == kLinkedCallsExtension;
+      }))
+    extensions_.push_back(
+        {.id = std::string(kLinkedCallsExtension), .required = true});
+  linkSites_.push_back({.holder = holder, .id = id, .key = key});
+  return {};
+}
+
 namespace {
 
 // §9.1's validity table: which conventions a kind may carry.
@@ -1072,6 +1100,11 @@ Result<BuiltModule> ModuleBuilder::build() {
       if (binding.localAlias)
         write.link(row, ModuleDim::Alias, write.text(*binding.localAlias));
       bindings.push_back(row);
+      // A link site names its binding row before the id is computed, so
+      // the call site's target is part of the module's identity.
+      for (const auto &site : linkSites_)
+        if (site.id == dependency.id && site.key == binding.remote)
+          source_->setReference(site.holder, row);
     }
     write.chain(record, ModuleDim::Binding, bindings);
     records.push_back(record);

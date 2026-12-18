@@ -134,6 +134,9 @@ constexpr auto kIsolated = std::to_array<IsolatedRow>({
     {OpcodeKind::IsNumber, true, "core"},
     {OpcodeKind::TailInvokeFrame, true, "core"},
     {OpcodeKind::TailApplyClosure, true, "core"},
+    // The callee is a dependency's export, whose own ops instantiate checks
+    // against the same profile (the closure walk takes every dependency).
+    {OpcodeKind::LinkedCall, true, "core"},
 });
 
 constexpr const IsolatedRow *isolatedRow(const OpcodeKind kind) noexcept {

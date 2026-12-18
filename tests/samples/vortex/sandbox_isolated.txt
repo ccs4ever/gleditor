@@ -128,3 +128,4 @@
 110 IsNumber allow core
 111 TailInvokeFrame allow core
 112 TailApplyClosure allow core
+113 LinkedCall allow core

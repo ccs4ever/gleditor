@@ -903,11 +903,12 @@ TEST(ClosureSelfLifecycleTest, ExportRefusesAStaleSelfClosureByName) {
   EXPECT_EQ(store.latest(), before);
 }
 
-// T12: no opcode was added; the table still ends at TailApplyClosure.
+// T12: no opcode was added for self; the only later row is ext.linked-calls'.
 TEST(ClosureSelfLifecycleTest, NoOpcodeWasAddedForSelf) {
-  // 113 rows: ordinals 0 .. 112, TailApplyClosure the last (design note 3.1).
-  EXPECT_EQ(opcodeCount, 113U);
-  EXPECT_EQ(lastOpcode, OpcodeKind::TailApplyClosure);
+  // 114 rows: ordinals 0 .. 113, TailApplyClosure at 112 (design note 3.1)
+  // and OAF-23's LinkedCall after it.
+  EXPECT_EQ(opcodeCount, 114U);
+  EXPECT_EQ(lastOpcode, OpcodeKind::LinkedCall);
   EXPECT_EQ(static_cast<std::size_t>(OpcodeKind::TailApplyClosure), 112U);
 }
 

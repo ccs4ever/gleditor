@@ -990,6 +990,45 @@ std::vector<Recipe> recipes() {
        },
        std::nullopt, Norm::Opaque});
 
+  // ext.linked-calls: the same adder, reached through a binding that the
+  // host's resolver maps to its descriptor, as a context maps a manifest's
+  // binding row to the export it names. The binding holds a reference to the
+  // descriptor here, so the resolver still finds it after relocation.
+  add({OpcodeKind::LinkedCall,
+       [](Asm &a) {
+         const auto x     = a.blank();
+         const auto y     = a.blank();
+         const auto sum   = a.blank();
+         const auto adder = a.op(OpcodeKind::Add);
+         const auto ret   = a.op(OpcodeKind::ReturnFrame);
+         a.in(adder, x);
+         a.in(adder, y);
+         a.out(adder, sum);
+         a.link(adder, ret);
+         const auto descriptor = a.env.vm.makeFrameDescriptor(
+             FrameDescriptorSpec{.entry         = adder,
+                                 .locals        = {x, y, sum},
+                                 .argumentPorts = {x, y},
+                                 .resultPorts   = {sum}});
+         a.in(ret, descriptor.value());
+         const auto binding = a.env.core.makeReference(descriptor.value());
+         const auto site    = a.env.core.makeReference(binding.value());
+         const auto linked  = a.op(OpcodeKind::LinkedCall);
+         const auto answer  = a.blank();
+         a.in(linked, site.value());
+         a.in(linked, a.num(20));
+         a.in(linked, a.num(22));
+         a.out(linked, answer);
+         a.place(linked);
+         a.halt({answer});
+       },
+       std::nullopt, Norm::Opaque,
+       [](VortexVM &vm) {
+         vm.setLinkResolver([&vm](const CellRef binding) {
+           return vm.core().referenceTarget(binding);
+         });
+       }});
+
   // Guards: a validator frame that copies its argument, pushed, checked and
   // popped.
   const auto guarded = [](Asm &a, const bool scoped) {

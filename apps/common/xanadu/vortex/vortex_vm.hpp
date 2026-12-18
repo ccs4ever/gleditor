@@ -973,6 +973,17 @@ public:
   [[nodiscard]] bool hasContractExecutor() const noexcept {
     return contractExecutor_ != nullptr;
   }
+  /// ext.linked-calls (OAF-23): answers a LinkedCall's binding record (the
+  /// cell its operand 0 references) with the callee's frame or closure
+  /// descriptor, or nullopt when the link does not resolve. The context that
+  /// holds the module rank installs it; the VM learns no ABI type, so a
+  /// refusal is the context's to type. None installed makes LinkedCall refuse
+  /// by name.
+  using LinkResolver = std::function<std::optional<CellRef>(CellRef binding)>;
+  VortexVM *setLinkResolver(const LinkResolver &resolver);
+  [[nodiscard]] bool hasLinkResolver() const noexcept {
+    return static_cast<bool>(linkResolver_);
+  }
   [[nodiscard]] bool hasResumeState(CellRef cursor) const noexcept;
   [[nodiscard]] bool hasResumeState() const noexcept;
 
@@ -989,6 +1000,11 @@ private:
                                        CellRef cursor);
   ExecutionResult executeFrameOpcode(OpcodeKind kind, CellRef opcode,
                                      CellRef cursor);
+  /// LinkedCall (ext.linked-calls): resolves operand 0's binding record
+  /// through the link resolver, then runs the callee's own path, an
+  /// InvokeFrame for a frame descriptor or a capture-free CreateClosure and
+  /// an ApplyClosure for a closure descriptor.
+  ExecutionResult executeLinkedCall(CellRef opcode, CellRef cursor);
   ExecutionResult stepImpl(CellRef cursor);
   ExecutionResult invokeFramePrepared(
       CellRef descriptorCell, std::span<const PreparedFrameArgument> arguments,
@@ -1222,6 +1238,7 @@ private:
                                       std::vector<CellValue> &outputs);
   xanadu::MultiStoreCoordinator *contractCoordinator_{nullptr};
   const ContractExecutor *contractExecutor_{nullptr};
+  LinkResolver linkResolver_;
   friend class ContractContext;
   struct ResumeValue {
     CellRef tokenCell{noCell};

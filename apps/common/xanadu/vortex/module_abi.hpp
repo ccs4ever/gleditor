@@ -179,6 +179,34 @@ enum class SymbolKind : std::uint8_t {
 };
 inline constexpr std::int64_t kSymbolKindCount = 10;
 
+/// The kind's name as the table spells it, for a refusal that names it.
+[[nodiscard]] constexpr std::string_view
+symbolKindName(const SymbolKind kind) noexcept {
+  switch (kind) {
+  case SymbolKind::GraphEntry:
+    return "GraphEntry";
+  case SymbolKind::Routine:
+    return "Routine";
+  case SymbolKind::HostRoutine:
+    return "HostRoutine";
+  case SymbolKind::ClosureTemplate:
+    return "ClosureTemplate";
+  case SymbolKind::Fragment:
+    return "Fragment";
+  case SymbolKind::Generator:
+    return "Generator";
+  case SymbolKind::PredicateSet:
+    return "PredicateSet";
+  case SymbolKind::View:
+    return "View";
+  case SymbolKind::Data:
+    return "Data";
+  case SymbolKind::Initializer:
+    return "Initializer";
+  }
+  return "an unknown kind";
+}
+
 /// §7.6. InlineTemplate is `ext.inline-templates` (OAF-19): a module that
 /// names it requires the extension, and it has no runtime entry.
 enum class CallConvention : std::uint8_t {
@@ -409,10 +437,40 @@ struct WriteDetail {
   std::optional<std::uint32_t> actual;
 };
 
+/// ext.linked-calls (OAF-23): why a revocation record revokes a generation.
+enum class ModuleRevocationReason : std::uint8_t {
+  Vulnerable,
+  Superseded,
+  Withdrawn,
+  Malicious,
+};
+inline constexpr std::int64_t kModuleRevocationReasonCount = 4;
+
+/// ext.linked-calls: why a link to a dependency does not resolve.
+enum class LinkRefusal : std::uint8_t {
+  /// The host's revocation list names the id.
+  Revoked,
+  /// The id is not the live generation at its path: a later one was published
+  /// there, or the id is no longer on the rank at all.
+  Superseded,
+};
+
+/// Unresolved: a linked call, or a module that holds one, names a dependency
+/// generation the version rule refuses (extensions design §9.2).
+struct LinkDetail {
+  ModuleId target; ///< the id the link names
+  LinkRefusal why{LinkRefusal::Superseded};
+  /// Superseded: the id that is current at the path, when one is.
+  std::optional<ModuleId> current;
+  /// Revoked: the record's reason.
+  std::optional<ModuleRevocationReason> reason;
+  friend bool operator==(const LinkDetail &, const LinkDetail &) = default;
+};
+
 using FaultDetail =
     std::variant<std::monostate, BudgetDetail, ContractDetail, RefusalDetail,
                  ExtensionDetail, DependentDetail, WriteDetail, AbiDetail,
-                 TargetDetail>;
+                 TargetDetail, LinkDetail>;
 
 /// Supplied by the frontend, never inferred.
 struct SourceSpan {
@@ -766,6 +824,7 @@ private:
 };
 
 class Runtime;
+class RevocationList;
 
 class Context {
 public:
@@ -971,6 +1030,11 @@ public:
   /// before any context is created. std::invalid_argument for an empty id.
   Runtime *enableExtension(std::string id);
   [[nodiscard]] bool hasExtension(std::string_view id) const noexcept;
+  /// The signed revocations every context's linked calls check
+  /// (ext.linked-calls, OAF-23). The list only grows, and every context
+  /// sees an addition, or a list set later, at its next call.
+  Runtime *setRevocations(std::shared_ptr<RevocationList> list);
+  [[nodiscard]] std::shared_ptr<RevocationList> revocations() const noexcept;
   /// Implements an execution target (ext.targets, extensions §6): a module that
   /// declares it is verified against its profile and kinds at finish and
   /// verifyAndLink. It turns the extension `ext.targets` on and registers the

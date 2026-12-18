@@ -31,6 +31,7 @@
 #include "common/xanadu/vortex/module_descriptor.hpp"
 #include "common/xanadu/vortex/module_extensions.hpp"
 #include "common/xanadu/vortex/module_identity.hpp"
+#include "common/xanadu/vortex/module_link.hpp"
 #include "common/xanadu/vortex/module_loader.hpp"
 #include "common/xanadu/vortex/module_package.hpp"
 #include "common/xanadu/vortex/module_sandbox.hpp"
@@ -354,6 +355,9 @@ struct Runtime::Shared {
   std::unordered_map<std::string, std::uint32_t> schemas;
   ExtensionRegistry extensions;
   TargetRegistry targets;
+  /// The revocations every context's linked calls check (OAF-23); none
+  /// means nothing is revoked.
+  std::shared_ptr<RevocationList> revocations;
 
   /// Unsupported, naming the namespace, for the first required block of
   /// @p blocks that has no schema here or a lower version than it asks for.
@@ -418,6 +422,79 @@ struct Context::Impl : std::enable_shared_from_this<Context::Impl> {
   std::vector<Generation> generations;
   std::optional<ModuleDimensions> dims;
   std::vector<ProvidedService> services;
+
+  // -- linked calls (ext.linked-calls, OAF-23)
+  /// Advanced by publish, retire and every collection, so a cached link is
+  /// never used across a change of the rank or a move of its cells.
+  std::uint64_t linkEpoch{0};
+  struct CachedLink {
+    std::uint64_t epoch{};
+    std::uint64_t revocations{};
+    CellRef descriptor{noCell};
+  };
+  std::unordered_map<CellRef, CachedLink> linkCache;
+  /// Why the last link refused, for the run that stops on it.
+  std::optional<Fault> linkRefusal;
+
+  void linksChanged() {
+    ++linkEpoch;
+    linkCache.clear();
+  }
+
+  /// The callee @p binding links to now, by this context's rank and the
+  /// runtime's revocations; nothing, with linkRefusal set, when it refuses.
+  std::optional<CellRef> resolveLinkedCall(const CellRef binding) {
+    linkRefusal.reset();
+    if (!shared->extensions.has(kLinkedCallsExtension)) {
+      linkRefusal =
+          unsupportedExtension(std::string{kLinkedCallsExtension},
+                               "a linked call needs extension " +
+                                   std::string{kLinkedCallsExtension} +
+                                   ", which this runtime has not enabled");
+      return std::nullopt;
+    }
+    const auto list   = shared->revocations;
+    const auto marked = list ? list->version() : 0;
+    if (const auto cached = linkCache.find(binding);
+        cached != linkCache.end() && cached->second.epoch == linkEpoch &&
+        cached->second.revocations == marked)
+      return cached->second.descriptor;
+    const auto snapshot = list ? list->snapshot() : nullptr;
+    auto resolved       = resolveLink(vm(), *dims, binding, snapshot.get());
+    if (!resolved) {
+      linkRefusal = std::move(resolved.error());
+      return std::nullopt;
+    }
+    linkCache.insert_or_assign(
+        binding, CachedLink{.epoch       = linkEpoch,
+                            .revocations = snapshot ? snapshot->version : 0,
+                            .descriptor  = resolved->descriptor});
+    return resolved->descriptor;
+  }
+
+  /// The first link of @p module that refuses now (§9.3: checked at publish,
+  /// at instantiate and at every call), or nothing.
+  [[nodiscard]] std::optional<Fault> linkRefusalOf(const CellRef module) {
+    const auto sites = linkSitesOf(core(), *dims, module);
+    if (sites.empty()) return std::nullopt;
+    const auto list     = shared->revocations;
+    const auto snapshot = list ? list->snapshot() : nullptr;
+    for (const CellRef binding : sites)
+      if (auto resolved = resolveLink(vm(), *dims, binding, snapshot.get());
+          !resolved)
+        return std::move(resolved.error());
+    return std::nullopt;
+  }
+
+  /// faultOfResult, typed by the link refusal when the run stopped on one.
+  [[nodiscard]] Fault runFault(const ExecutionResult &run) {
+    if (linkRefusal && run.faultKind() == FaultKind::Unresolved) {
+      Fault out = std::move(*linkRefusal);
+      linkRefusal.reset();
+      return out;
+    }
+    return faultOfResult(run);
+  }
   std::vector<CellRef> pool;
 
   std::vector<Slot> slots;
@@ -1126,6 +1203,7 @@ struct Context::Impl : std::enable_shared_from_this<Context::Impl> {
         return false;
       }
       ++collections;
+      linksChanged();
       for (const auto index : rooted) {
         auto &cell = std::get<CellRecord>(slots[index].payload);
         if (!done->renamed(cell.cell)) continue;
@@ -1367,7 +1445,7 @@ struct Context::Impl : std::enable_shared_from_this<Context::Impl> {
         if (run.stopped) {
           outcome = Cancelled{};
         } else if (!run.success) {
-          outcome = Failed{faultOfResult(run)};
+          outcome = Failed{runFault(run)};
         } else if (vm().getCursorOpcode(cursor) == stdlib().goalSentinelOp()) {
           outcome = Failed{
               fault(FaultKind::NoSolution, "the call ended on its sentinel")};
@@ -1779,7 +1857,7 @@ struct Context::Impl : std::enable_shared_from_this<Context::Impl> {
       if (run.stopped) {
         outcome = Cancelled{};
       } else if (!run.success) {
-        outcome = Failed{faultOfResult(run)};
+        outcome = Failed{runFault(run)};
       } else if (pc && *pc == stdlib().goalSentinelOp()) {
         outcome = Failed{
             fault(FaultKind::NoSolution, "the call ended on its sentinel")};
@@ -2020,7 +2098,7 @@ struct Context::Impl : std::enable_shared_from_this<Context::Impl> {
         outcome  = Cancelled{};
         finished = true;
       } else if (!run.success) {
-        outcome  = Failed{faultOfResult(run)};
+        outcome  = Failed{runFault(run)};
         finished = true;
       } else if (pc && *pc == stream.callee.yield->halt) {
         const auto now = scanPosition();
@@ -2356,6 +2434,9 @@ Context::instantiate(const ModuleSetHandle set, const ModuleId &module,
       return std::unexpected(
           fault(FaultKind::MissingModule,
                 "no module " + module.hex() + " in the set"));
+    if (auto refusal =
+            impl.linkRefusalOf((*snapshot)->modules[found->second].module))
+      return std::unexpected(std::move(*refusal));
     std::shared_ptr<SandboxState> sandbox;
     if (options.sandbox) {
       sandbox = std::make_shared<SandboxState>(
@@ -3289,6 +3370,8 @@ Context::publish(const std::optional<ModuleSetHandle> base,
     Region region{.lo = before, .hi = before, .modules = {}};
     for (const auto index : records) {
       auto &record   = std::get<ModuleRecord>(impl.slots[index].payload);
+      if (auto refusal = impl.linkRefusalOf(record.module))
+        return std::unexpected(std::move(*refusal));
       auto published = publishModule(impl.core(), record.module);
       if (!published) return std::unexpected(std::move(published.error()));
       if (record.published || *published != record.module) continue;
@@ -3306,6 +3389,7 @@ Context::publish(const std::optional<ModuleSetHandle> base,
       impl.regions.push_back(std::move(region));
       impl.kept = 0;
     }
+    impl.linksChanged();
     auto set = impl.issue(HandleKind::ModuleSet, impl.snapshot());
     if (!set) return std::unexpected(std::move(set.error()));
     return PublishResult{.set = handleOf<ModuleSetHandle>(*set),
@@ -3326,6 +3410,7 @@ Result<ModuleSetHandle> Context::retire(const ModuleSetHandle base,
     const auto cell = findModuleById(impl.core(), *impl.dims, module);
     if (auto done = retireModule(impl.core(), module); !done)
       return std::unexpected(std::move(done.error()));
+    impl.linksChanged();
     if (cell)
       if (const auto generation =
               std::ranges::find(impl.generations, *cell, &Generation::module);
@@ -4341,6 +4426,15 @@ Runtime *Runtime::enableExtension(std::string id) {
   return this;
 }
 
+Runtime *Runtime::setRevocations(std::shared_ptr<RevocationList> list) {
+  shared_->revocations = std::move(list);
+  return this;
+}
+
+std::shared_ptr<RevocationList> Runtime::revocations() const noexcept {
+  return shared_->revocations;
+}
+
 bool Runtime::hasExtension(const std::string_view id) const noexcept {
   return shared_->extensions.has(id);
 }
@@ -4417,6 +4511,15 @@ Runtime::createContext(const ContextOptions &options) noexcept {
     auto dims = ensureModuleDimensions(w.core);
     if (!dims) return std::unexpected(std::move(dims.error()));
     impl->dims = *dims;
+    // Always installed: a module whose ops include LinkedCall is refused by
+    // the extension gate unless ext.linked-calls is enabled, and the
+    // resolver refuses too, so the extension can be enabled after this.
+    w.vm.setLinkResolver([weak = std::weak_ptr<Context::Impl>(impl)](
+                             const CellRef binding) -> std::optional<CellRef> {
+      const auto owner = weak.lock();
+      if (!owner) return std::nullopt;
+      return owner->resolveLinkedCall(binding);
+    });
     // One idle cursor per depth, spawned before any mark exists so the pool
     // lies inside the base region and no collection ever moves it.
     impl->pool.reserve(limits_.abiMaxScopeDepth);
