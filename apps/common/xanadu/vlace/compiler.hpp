@@ -128,6 +128,26 @@ public:
   [[nodiscard]] std::expected<void, EvalError>
   declareImportTypes(TypeChecker &checker, const Program &prog);
 
+  // -- The Vlog bridge (OAF-23 step 5)
+  // ----------------------------------------------------
+
+  /// @p value forced deeply on the VM and rebuilt as a fresh Vlog term on
+  /// this core, the shape Vprolog, Vicon and VAgent beliefs share: a
+  /// constructor its tag as functor and its fields as arguments, with no
+  /// arity header and no thunk slots; `Cons`/`Nil` the list `'.'`/`[]`;
+  /// `True`/`False` and a Bool the atoms `true`/`false`; an Int, Float or
+  /// String a cell holding it. A function, a reference or a partial
+  /// constructor has no term and is refused.
+  [[nodiscard]] std::expected<zigzag::CellRef, EvalError>
+  toVlogTerm(const ValuePtr &value);
+  /// The Vlog term @p term (dereferenced through its bindings) rebuilt as a
+  /// fresh VLACE term on this core, toVlogTerm's inverse, and read back: a
+  /// compound its functor as the tag, the list `'.'`/`[]` as `Cons`/`Nil`,
+  /// the atoms `true`/`false` as Bool, any other atom a String. An unbound
+  /// variable has no value and is refused.
+  [[nodiscard]] std::expected<ValuePtr, EvalError>
+  fromVlogTerm(zigzag::CellRef term);
+
   [[nodiscard]] zigzag::vortex::VortexCore &core() noexcept { return core_; }
   [[nodiscard]] zigzag::vortex::VortexVM &vm() noexcept { return vm_; }
 
