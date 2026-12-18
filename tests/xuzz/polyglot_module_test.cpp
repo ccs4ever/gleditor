@@ -1,0 +1,451 @@
+/**
+ * @file polyglot_module_test.cpp
+ * @brief Modules of every frontend in one Context (OAF-23 step 4): one VQL
+ *        module, and a Vicon, Vprolog, VAgent, VLACE and VPL module that each
+ *        link to it, published side by side and called in the same context;
+ *        plain VLACE and VPL programs calling it there too; and the limit of
+ *        linked calls v1 (extensions §9.3), which refuses a wing-bound export
+ *        such as a Vicon generator as a callee.
+ */
+#include <gtest/gtest.h>
+
+#include <algorithm>
+#include <array>
+#include <cstdint>
+#include <exception>
+#include <optional>
+#include <span>
+#include <stdexcept>
+#include <string>
+#include <string_view>
+#include <tuple>
+#include <utility>
+#include <variant>
+#include <vector>
+
+#include "../support/vortex_abi_fixture.hpp"
+#include "common/xanadu/vagent/decls.hpp"
+#include "common/xanadu/vagent/frontend.hpp"
+#include "common/xanadu/vagent/module.hpp"
+#include "common/xanadu/vicon/compiler.hpp"
+#include "common/xanadu/vlace/compiler.hpp"
+#include "common/xanadu/vlace/parser.hpp"
+#include "common/xanadu/vortex/logic_compile.hpp"
+#include "common/xanadu/vortex/module_abi.hpp"
+#include "common/xanadu/vortex/module_builder.hpp"
+#include "common/xanadu/vortex/module_link.hpp"
+#include "common/xanadu/vortex/module_runtime.hpp"
+#include "common/xanadu/vpl/compiler.hpp"
+#include "common/xanadu/vpl/execution.hpp"
+#include "common/xanadu/vprolog/compiler.hpp"
+#include "common/xanadu/vprolog/parser.hpp"
+#include "common/xanadu/vql/compiler.hpp"
+#include "common/xanadu/vql/contract_executor.hpp"
+
+namespace {
+
+namespace abi = zigzag::vortex::abi;
+using test_support::AbiFixture;
+using zigzag::CellRef;
+using zigzag::vortex::logic::PredicateKey;
+
+const abi::ContextBase kVqlBase{.manifold = nullptr,
+                                .reader   = nullptr,
+                                .setup = xanadu::vql::installContractExecutor};
+
+/// lib:geo, in VQL: every def a Generator over a frame, which a linked call
+/// enters.
+constexpr std::string_view kGeo =
+    "def pure add($a: Int, $b: Int): Int := $a + $b; "
+    "def pure inc($a: Int): Int := $a + 1; ##";
+
+/// lib:icon, in Vicon, over lib:geo: a procedure and a generator.
+constexpr std::string_view kIcon = "import \"lib:geo\" (add, inc)\n"
+                                   "procedure twice(n) add(n, n) end\n"
+                                   "procedure upto(n) inc(0 to n - 1) end\n"
+                                   "twice(1)";
+
+/// lib:logic, in Vprolog, over lib:geo.
+constexpr std::string_view kLogic = R"(
+:- import("lib:geo", [add, inc]).
+quad(X, Y) :- add(X, X, T), add(T, T, Y).
+odd(X, Y) :- add(X, X, T), inc(T, Y).
+)";
+
+/// lib:agent, in VAgent, over lib:geo.
+constexpr std::string_view kAgent = R"(module lib:agent
+import lib:geo (add, inc)
+event Boot
+agent A {
+  def odd_of(x: Int): Int { inc(add(x, x)) }
+  on Boot { }
+}
+)";
+
+/// vlace:app and vpl:app, over lib:geo.
+constexpr std::string_view kFun  = "import \"lib:geo\" (add, inc);\n"
+                                   "sum3 a b c = add a (inc b + c);\n"
+                                   "next x = inc x;\n";
+constexpr std::string_view kView = "import 'lib:geo' (add, inc)\ninc 20 add 21";
+
+void enable(AbiFixture &f) {
+  f.runtime->enableExtension(
+      std::string{zigzag::vortex::kLinkedCallsExtension});
+  f.runtime->enableExtension(std::string{zigzag::vortex::kTailCallExtension});
+  f.runtime->registerPayloadSchema(
+      std::string{xanadu::vagent::kDeclarationsPayload},
+      xanadu::vagent::kDeclarationsPayloadVersion);
+  f.runtime->registerPayloadSchema(std::string{xanadu::vpl::kViewPayload},
+                                   xanadu::vpl::kViewPayloadVersion);
+}
+
+struct Published {
+  abi::ModuleId id;
+  abi::ModuleSetHandle set;
+};
+
+Published publish(AbiFixture &f, abi::ModuleBuilder &module) {
+  auto made = module.finish(*f.context, {});
+  if (!made) throw std::runtime_error(made.error().message);
+  const auto info = f.context->inspect(*made);
+  if (!info || !info->id) throw std::runtime_error("the module has no id");
+  auto done = f.context->publish(std::nullopt, std::array{*made}, {});
+  if (!done) throw std::runtime_error(done.error().message);
+  std::ignore = f.context->release(*made);
+  return {*info->id, done->set};
+}
+
+abi::ModuleId publishGeo(AbiFixture &f) {
+  xanadu::vql::CompilationOptions options;
+  options.module = xanadu::vql::CompilationOptions::ModuleBuild{
+      .path = "lib:geo", .version = "1", .definitions = {"add", "inc"}};
+  xanadu::vql::VQLCompiler vql(f.core, f.vm);
+  auto compiled = vql.compile(std::string{kGeo}, options);
+  if (!compiled.success) throw std::runtime_error(compiled.errorMessage);
+  return publish(f, *compiled.module).id;
+}
+
+/// Publishes lib:icon in @p f. The Vicon compiler is made after lib:geo is
+/// published and dropped once lib:icon is, and its VM takes the core's write
+/// guard while it lives, so the context's VM takes it back after.
+Published publishIcon(AbiFixture &f) {
+  std::optional<Published> out;
+  {
+    xanadu::vicon::Compiler icon(f.core);
+    icon.withExports();
+    auto program = icon.compileSource(kIcon);
+    if (!program) throw std::runtime_error(program.error().detail);
+    auto module = icon.moduleOf(*program, "lib:icon", "1");
+    if (!module) throw std::runtime_error(module.error().message);
+    out = publish(f, *module);
+  }
+  f.vm.installWriteGuard();
+  return *out;
+}
+
+/// What @p f throws, or nothing.
+template <typename F> std::string thrown(F &&f) {
+  try {
+    std::forward<F>(f)();
+  } catch (const std::exception &error) {
+    return error.what();
+  }
+  return {};
+}
+
+struct Polyglot : AbiFixture {
+  Polyglot() : AbiFixture({}, &kVqlBase) {
+    enable(*this);
+    enable(source);
+    geo = publishGeo(*this);
+    EXPECT_EQ(publishGeo(source), geo);
+  }
+
+  /// Where the Vprolog and VAgent modules compile before they finish into
+  /// this context: a module compiled on the core it is published to would
+  /// share that core's term tables, which a query then writes. It holds the
+  /// same lib:geo, by the same id.
+  AbiFixture source{{}, &kVqlBase};
+  abi::ModuleId geo{};
+
+  abi::InstanceHandle instantiate(const Published &m) {
+    auto inst = context->instantiate(m.set, m.id, {});
+    if (!inst) throw std::runtime_error(inst.error().message);
+    return *inst;
+  }
+
+  /// lib:logic built in the source context and finished here.
+  Published logic() {
+    std::optional<abi::ModuleBuilder> built;
+    {
+      xanadu::vprolog::Compiler compiler(source.core);
+      xanadu::vprolog::Parser parser(kLogic);
+      compiler.compileProgram(parser.parseProgram());
+      auto made = compiler.moduleOf("lib:logic", "1");
+      if (!made) throw std::runtime_error(made.error().message);
+      built.emplace(std::move(*made));
+    }
+    // The Vprolog compiler's VM took the source core's write guard.
+    source.vm.installWriteGuard();
+    return publish(*this, *built);
+  }
+
+  /// lib:agent built in the source context and finished here.
+  Published agent(const std::string_view program = kAgent) {
+    const auto imports = xanadu::vagent::moduleImports(source.vm);
+    auto artifacts = xanadu::vagent::compileArtifacts(program, {}, &imports);
+    if (!artifacts) throw std::runtime_error(artifacts.error().front().detail);
+    auto image = xanadu::vagent::lowerProgram(
+        artifacts->program, source.core, source.vm, {}, &artifacts->expansion,
+        &artifacts->fragmentInfo);
+    if (!image) throw std::runtime_error(image.error().front().detail);
+    auto builder = xanadu::vagent::agentModule(source.core, *image);
+    if (!builder) throw std::runtime_error(builder.error().message);
+    return publish(*this, *builder);
+  }
+
+  Published fun() {
+    xanadu::vlace::Compiler compiler{core, vm};
+    xanadu::vlace::Parser parser(kFun);
+    const auto prog = parser.parseProgram();
+    if (!prog) throw std::runtime_error(prog.error().detail);
+    auto module = compiler.moduleOf(*prog, "vlace:app", "1");
+    if (!module) throw std::runtime_error(module.error().detail);
+    return publish(*this, *module);
+  }
+
+  Published view() {
+    xanadu::vpl::CompilationOptions options;
+    options.module = xanadu::vpl::CompilationOptions::ModuleBuild{
+        .path = "vpl:app", .version = "1", .view = "main"};
+    xanadu::vpl::VPLCompiler compiler(core, vm);
+    auto compiled = compiler.compile(std::string{kView}, options);
+    if (!compiled.success) throw std::runtime_error(compiled.errorMessage);
+    return publish(*this, *compiled.module);
+  }
+
+  /// The module each link site of the module at @p path targets.
+  std::vector<abi::ModuleId> targets(const std::string &path) {
+    const auto dims   = abi::findModuleDimensions(core);
+    const auto module = abi::findModuleByPath(core, path);
+    std::vector<abi::ModuleId> out;
+    if (!dims || !module) return out;
+    for (const CellRef binding : abi::linkSitesOf(core, *dims, *module)) {
+      const auto site = abi::readLinkSite(core, *dims, binding);
+      EXPECT_TRUE(site) << site.error().message;
+      if (site) out.push_back(site->target);
+    }
+    return out;
+  }
+
+  std::int64_t intOf(const abi::OwnedValue &value) {
+    const abi::Value &v = value.view();
+    if (const auto *i = std::get_if<std::int64_t>(&v)) return *i;
+    if (const auto *ref = std::get_if<abi::Reference>(&v)) {
+      auto read = context->read(ref->target);
+      if (read)
+        if (const auto *i = std::get_if<std::int64_t>(&read->view())) return *i;
+    }
+    return -1;
+  }
+
+  /// What export @p name of the module at @p path answers for @p args: each
+  /// item a generator yields, or the values a call returns.
+  std::vector<std::int64_t> call(const Published &m,
+                                 const abi::InstanceHandle instance,
+                                 const std::string &path,
+                                 const std::string &name,
+                                 const std::vector<abi::Value> &args) {
+    auto symbol = context->resolve(m.set, path, abi::ExportKey{name});
+    EXPECT_TRUE(symbol) << symbol.error().message;
+    if (!symbol) return {};
+    auto callee = context->bind(*symbol, instance);
+    std::ignore = context->release(*symbol);
+    EXPECT_TRUE(callee) << callee.error().message;
+    if (!callee) return {};
+    auto scope      = context->beginScope({});
+    const auto done = context->invoke(*scope, {.callee       = *callee,
+                                               .positional   = args,
+                                               .named        = {},
+                                               .budget       = {},
+                                               .cancellation = {}});
+    std::vector<std::int64_t> out;
+    if (const auto *returned = std::get_if<abi::Returned>(&done.outcome)) {
+      for (const auto &value : returned->values) out.push_back(intOf(value));
+    } else if (const auto *yielded = std::get_if<abi::Yielded>(&done.outcome)) {
+      while (out.size() < 50) {
+        const auto pulled = context->pull(yielded->stream, {});
+        const auto *item  = std::get_if<abi::Item>(&pulled.outcome);
+        if (item == nullptr) {
+          if (const auto *failed = std::get_if<abi::Failed>(&pulled.outcome))
+            ADD_FAILURE() << failed->fault.message;
+          break;
+        }
+        out.push_back(intOf(item->values.at(0)));
+      }
+      EXPECT_TRUE(context->close(yielded->stream, abi::CloseMode::Abandon));
+    } else if (const auto *failed = std::get_if<abi::Failed>(&done.outcome)) {
+      ADD_FAILURE() << path << " " << name << ": " << failed->fault.message;
+    }
+    EXPECT_TRUE(scope->end(abi::ScopeEnd::Rollback));
+    return out;
+  }
+
+  /// The rendered last argument of each solution of @p key in lib:logic.
+  std::vector<std::string> query(const Published &m,
+                                 const abi::InstanceHandle instance,
+                                 const PredicateKey &key,
+                                 std::span<const abi::QueryArgument> args) {
+    auto predicate = context->resolve(m.set, "lib:logic", key);
+    if (!predicate) return {"FAULT:" + predicate.error().message};
+    auto scope  = context->beginScope({});
+    auto stream = context->query(*scope, {.predicate    = *predicate,
+                                          .instance     = instance,
+                                          .arguments    = args,
+                                          .budget       = {},
+                                          .cancellation = {}});
+    std::ignore = context->release(*predicate);
+    if (!stream) {
+      EXPECT_TRUE(scope->end(abi::ScopeEnd::Rollback));
+      return {"FAULT:" + stream.error().message};
+    }
+    std::vector<std::string> out;
+    while (out.size() < 20) {
+      const auto pulled = context->pull(*stream, {});
+      const auto *item  = std::get_if<abi::Item>(&pulled.outcome);
+      if (item == nullptr) {
+        if (const auto *failed = std::get_if<abi::Failed>(&pulled.outcome))
+          out.push_back("FAULT:" + failed->fault.message);
+        break;
+      }
+      const auto *ref =
+          std::get_if<abi::Reference>(&item->values.back().view());
+      if (ref == nullptr) continue;
+      auto text = context->renderTerm(ref->target);
+      out.push_back(text ? *text : std::string{"?"});
+    }
+    EXPECT_TRUE(context->close(*stream, abi::CloseMode::Abandon));
+    EXPECT_TRUE(scope->end(abi::ScopeEnd::Rollback));
+    return out;
+  }
+
+  /// The rendered value of the VLACE program @p text run here, or "ERR:".
+  std::string vlace(const std::string_view text) {
+    xanadu::vlace::Compiler compiler{core, vm};
+    xanadu::vlace::Parser parser(text);
+    const auto prog = parser.parseProgram();
+    if (!prog) return "ERR:" + prog.error().detail;
+    const auto value = compiler.evaluateProgram(*prog);
+    if (!value) return "ERR:" + value.error().detail;
+    return compiler.render(*value);
+  }
+
+  /// The cells of the VPL program @p text run here, as integers.
+  std::vector<std::int64_t> vpl(const std::string &text) {
+    xanadu::vpl::Executor executor(core, vm);
+    const auto result = executor.execute(text);
+    EXPECT_TRUE(result) << result.error().message;
+    std::vector<std::int64_t> out;
+    if (!result) return out;
+    if (result->view.isScalar()) {
+      out.push_back(result->view.scalarInt());
+      return out;
+    }
+    for (const CellRef cell : result->view.collectCells(arena)) {
+      const auto value = arena.asInt64(cell);
+      out.push_back(value ? *value : -9999);
+    }
+    return out;
+  }
+
+  /// Why the VPL program @p text does not compile here, or nothing.
+  std::string vplRefusal(const std::string &text) {
+    xanadu::vpl::VPLCompiler compiler(core, vm);
+    const auto compiled = compiler.compile(text);
+    return compiled.success ? std::string{} : compiled.errorMessage;
+  }
+};
+
+TEST(PolyglotModuleTest,
+     AModuleOfEveryFrontendLinksToOneVqlModuleInOneContext) {
+  Polyglot f;
+  const auto icon  = publishIcon(f);
+  const auto logic = f.logic();
+  const auto agent = f.agent();
+  const auto fun   = f.fun();
+  const auto view  = f.view();
+  for (const auto *path : {"lib:geo", "lib:icon", "lib:logic", "lib:agent",
+                           "vlace:app", "vpl:app"})
+    EXPECT_TRUE(abi::findModuleByPath(f.core, path)) << path;
+  // Every call site of every frontend's module links to the one lib:geo.
+  for (const auto &[path, sites] :
+       std::vector<std::pair<std::string, std::size_t>>{{"lib:icon", 2},
+                                                        {"lib:logic", 0},
+                                                        {"lib:agent", 2},
+                                                        {"vlace:app", 3},
+                                                        {"vpl:app", 2}}) {
+    const auto targets = f.targets(path);
+    if (sites != 0) {
+      EXPECT_EQ(targets.size(), sites) << path;
+    }
+    for (const auto &target : targets) EXPECT_EQ(target, f.geo) << path;
+  }
+  std::ignore = fun;
+  std::ignore = view;
+
+  // The Vicon, Vprolog and VAgent modules each run their call into VQL here.
+  const auto iconAt = f.instantiate(icon);
+  EXPECT_EQ(
+      f.call(icon, iconAt, "lib:icon", "twice", {abi::Value{std::int64_t{21}}}),
+      std::vector<std::int64_t>{42});
+  EXPECT_EQ(
+      f.call(icon, iconAt, "lib:icon", "upto", {abi::Value{std::int64_t{3}}}),
+      (std::vector<std::int64_t>{1, 2, 3}));
+  const auto logicAt = f.instantiate(logic);
+  const std::array<abi::QueryArgument, 2> five{abi::Value{std::int64_t{5}},
+                                               abi::Unbound{}};
+  EXPECT_EQ(f.query(logic, logicAt, PredicateKey{"quad", 2}, five),
+            (std::vector<std::string>{"20"}));
+  EXPECT_EQ(f.query(logic, logicAt, PredicateKey{"odd", 2}, five),
+            (std::vector<std::string>{"11"}));
+  const auto agentAt = f.instantiate(agent);
+  EXPECT_EQ(f.call(agent, agentAt, "lib:agent", "odd_of",
+                   {abi::Value{std::int64_t{20}}}),
+            std::vector<std::int64_t>{41});
+
+  // Plain VLACE and VPL programs call the same lib:geo in the same context.
+  EXPECT_EQ(f.vlace("import \"lib:geo\" (add);\nadd 20 22"), "[42]");
+  EXPECT_EQ(f.vpl("import 'lib:geo' (inc)\ninc 41"),
+            std::vector<std::int64_t>{42});
+}
+
+TEST(PolyglotModuleTest, ALinkedCallIntoAViconGeneratorIsRefusedByEveryCaller) {
+  // Linked calls v1 (extensions §9.3) enter a frame or closure routine; a
+  // Vicon export is a wing-bound Generator, which runs from a per-instance
+  // image, so each caller refuses it by name at compile time.
+  Polyglot f;
+  publishIcon(f);
+  publishIcon(f.source);
+  constexpr std::string_view why = "which is not a frame routine";
+
+  EXPECT_NE(f.vlace("import \"lib:icon\" (twice);\ntwice 21").find(why),
+            std::string::npos);
+  EXPECT_NE(f.vplRefusal("import 'lib:icon' (twice)\ntwice 21").find(why),
+            std::string::npos);
+  const auto vprolog = thrown([&] {
+    xanadu::vprolog::Compiler compiler(f.source.core);
+    xanadu::vprolog::Parser parser(
+        ":- import(\"lib:icon\", [twice]).\nq(X, Y) :- twice(X, Y).\n");
+    compiler.compileProgram(parser.parseProgram());
+    std::ignore = compiler.moduleOf("lib:logic", "1");
+  });
+  f.source.vm.installWriteGuard();
+  EXPECT_NE(vprolog.find(why), std::string::npos) << vprolog;
+  const auto vagent = thrown([&] {
+    f.agent("module lib:agent\nimport lib:icon (twice)\nevent Boot\n"
+            "agent A {\n  def f(x: Int): Int { twice(x) }\n  on Boot { }\n}\n");
+  });
+  EXPECT_NE(vagent.find(why), std::string::npos) << vagent;
+}
+
+} // namespace
