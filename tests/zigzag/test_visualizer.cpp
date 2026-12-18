@@ -10,6 +10,7 @@
 
 #include <gleditor/doc.hpp>
 
+#include "../support/scratch_dir.hpp"
 #include "common/ui/slice/zigzag_visualizer.hpp"
 #include "common/xanadu/format.hpp"
 #include "common/xanadu/zigzag/zzstructure.hpp"
@@ -984,7 +985,7 @@ TEST(ZigzagVisualizerTest, CommandOmnibarViewAndLibraryCommands) {
 
   // :save command to temporary store
   namespace fs = std::filesystem;
-  auto tmpDir  = fs::temp_directory_path() / "zigzag_viz_store_test";
+  auto tmpDir  = test_support::scratchRoot() / "zigzag_viz_store_test";
   fs::create_directories(tmpDir);
   auto savePath = (tmpDir / "test.store").string();
 
@@ -993,8 +994,10 @@ TEST(ZigzagVisualizerTest, CommandOmnibarViewAndLibraryCommands) {
   EXPECT_TRUE(fs::exists(savePath));
   EXPECT_FALSE(viz.commandBarFeedbackIsError());
 
-  // :export-lib and :import-lib
-  auto libPath = (tmpDir / "lib.store").string();
+  // :export-lib writes a .xuzzpkg module package, which carries the text its
+  // ModuleId reads, so :import-lib verifies it and finds the module already
+  // there by its id (module ABI §6.8).
+  auto libPath = (tmpDir / "ui.xuzzpkg").string();
   viz.setCommandBarText(":export-lib std:ui " + libPath);
   EXPECT_TRUE(viz.executeCommandBar());
   EXPECT_TRUE(fs::exists(libPath));
@@ -1003,6 +1006,12 @@ TEST(ZigzagVisualizerTest, CommandOmnibarViewAndLibraryCommands) {
   viz.setCommandBarText(":import-lib " + libPath);
   EXPECT_TRUE(viz.executeCommandBar());
   EXPECT_FALSE(viz.commandBarFeedbackIsError());
+
+  // A truncated package is refused by the container's own check.
+  fs::resize_file(libPath, fs::file_size(libPath) / 2);
+  viz.setCommandBarText(":import-lib " + libPath);
+  EXPECT_FALSE(viz.executeCommandBar());
+  EXPECT_TRUE(viz.commandBarFeedbackIsError());
 
   fs::remove_all(tmpDir);
 }

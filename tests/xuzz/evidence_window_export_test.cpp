@@ -8,6 +8,7 @@
 #include <stdexcept>
 #include <string>
 
+#include "../support/scratch_dir.hpp"
 #include "common/xanadu/evidence/evidence_case.hpp"
 #include "common/xanadu/evidence/window_composition.hpp"
 #include "common/xanadu/user_permascroll.hpp"
@@ -17,7 +18,7 @@ namespace {
 class EvidenceWindowExportTest : public ::testing::Test {
 protected:
   std::filesystem::path directory =
-      std::filesystem::temp_directory_path() /
+      test_support::scratchRoot() /
       ("window-export-" + UserPermascroll::generateUniqueDeviceId());
   std::shared_ptr<UserPermascroll> scroll = std::make_shared<UserPermascroll>();
   EvidenceCase evidence{scroll};

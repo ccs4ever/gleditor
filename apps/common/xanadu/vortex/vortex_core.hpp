@@ -12,67 +12,360 @@
 #define COMMON_XANADU_VORTEX_CORE_HPP
 
 #include <algorithm>
+#include <array>
 #include <cstdint>
+#include <cstdlib>
+#include <exception>
+#include <expected>
 #include <functional>
 #include <optional>
 #include <span>
+#include <stdexcept>
 #include <string>
 #include <string_view>
+#include <type_traits>
 #include <utility>
 #include <variant>
 #include <vector>
 
+#include "common/xanadu/vortex/fault_kind.hpp"
 #include "common/xanadu/zigzag/arena_manifold.hpp"
+#include "common/xanadu/zigzag/budget_exhausted.hpp"
+#include "common/xanadu/zigzag/cell_views.hpp"
+#include "common/xanadu/zigzag/vlog.hpp"
 
 namespace zigzag::vortex {
 
-using CellValue = std::variant<std::string, double, std::int64_t, bool>;
+/// A cell as a value. It crosses the host/VM boundary and sits in a bound
+/// variable as a reference cell (an OpHandle), never as the Int64 that
+/// happens to be its number: a number can be mistaken for data and survives
+/// promotion and export unrelocated, a reference cannot and does not.
+struct CellReference {
+  CellRef cell{};
+  friend bool operator==(const CellReference &,
+                         const CellReference &) = default;
+};
+
+/// No cell, no number, no text: what a read that found nothing answers. A
+/// type of its own rather than std::monostate, because monostate is what a
+/// default-constructed variant holds, so an uninitialised CellValue would read
+/// as a deliberate answer. It is a value, so it survives a memo hit, a copy and
+/// every path that moves only the value.
+struct Absent {
+  friend bool operator==(const Absent &, const Absent &) = default;
+};
+
+using CellValue = std::variant<std::string, double, std::int64_t, bool,
+                               CellReference, Absent>;
+
+/// How an absent value reads where a value is shown. Never "false": a person
+/// reading a result must be able to tell a cell that holds false from no cell.
+inline constexpr std::string_view absentText{"absent"};
+
+/// What an opcode or stdlib routine answers when it has no cell to give. It is
+/// false to the truth test (Not and BranchFalseCell read it so, which keeps
+/// compiled code working) and nothing else: IsAbsent alone tells it from a cell
+/// that holds false, 0 or "". No Int64 (0 included) means "no cell".
+[[nodiscard]] inline CellValue absentAnswer() { return CellValue{Absent{}}; }
+
+/// A fresh reference cell naming @p reference's cell. A reference to a cell
+/// the arena does not hold is a caller's error, told by name, not a number
+/// stored in its place.
+inline CellRef makeReferenceCell(ArenaManifold &arena,
+                                 const CellReference &reference) {
+  const auto made = arena.makeReference(reference.cell);
+  if (!made)
+    throw std::invalid_argument("a reference names cell " +
+                                std::to_string(reference.cell) +
+                                ", which the arena does not hold");
+  return *made;
+}
+
+/// A fresh cell holding @p value: text as content, a number or boolean as a
+/// scalar cell, a reference as a reference cell. Absent is refused: it is the
+/// lack of a cell, so a cell minted to hold it would be the sentinel it
+/// replaces. A slot that already exists records it through writeValue.
+inline CellRef makeValueCell(ArenaManifold &arena, const CellValue &value) {
+  return std::visit(
+      [&arena](const auto &held) -> CellRef {
+        using T = std::decay_t<decltype(held)>;
+        if constexpr (std::is_same_v<T, Absent>)
+          throw std::invalid_argument(
+              "absent names no cell, so no cell is minted to hold it");
+        else if constexpr (std::is_same_v<T, std::string>)
+          return arena.makeCell(held);
+        else if constexpr (std::is_same_v<T, CellReference>)
+          return makeReferenceCell(arena, held);
+        else
+          return arena.makeScalarCell(held);
+      },
+      value);
+}
 
 /**
  * @brief System dimension coordinates minted deterministically off home.
  */
 struct SystemDimensions {
-  DimRef grab{
-      noCell}; ///< Parameter wings (-d.grab = outputs, +d.grab = inputs)
-  DimRef step{noCell};           ///< Parameter chaining along rank
-  DimRef spin{noCell};           ///< Process instruction stream
-  DimRef stack{noCell};          ///< Call frame stack
-  DimRef contract{noCell};       ///< Design by Contract (-d.contract = require,
-                                 ///< +d.contract = ensure)
-  DimRef clone{noCell};          ///< Clone rank (shared identity)
-  DimRef cursors{noCell};        ///< Process scheduler manifold
-  DimRef cache{noCell};          ///< Memoization cache rank on pinned islands
-  DimRef vars{noCell};           ///< Scope variable names
-  DimRef values{noCell};         ///< Scope bound values
-  DimRef pinningCursors{noCell}; ///< Pinned subgraph root set rank
-  DimRef name{noCell};           ///< Thread, pin, and store naming rank
-  DimRef role{noCell};           ///< Store and cell role classification rank
-  DimRef dims{noCell};           ///< Dimension directory rank off home
-  DimRef stdlib{noCell}; ///< Standard library module directory rank off home
-  DimRef clause{noCell}; ///< Clause database rank off predicate cells (Vlog)
-  DimRef scan{noCell};   ///< String-scanning cursor rank off home; a cursor's
-                         ///< content is &pos, its +d.grab &subject (vicon
-                         ///< std:goal, spec section 6.1)
-  DimRef stores{noCell}; ///< Multi-store connection rank off home
+  /// Every system coordinate is required. `runtimeObjectClaim` is optional
+  /// because a caller may deliberately have no runtime-object claim, not
+  /// because its absence is a noCell sentinel.
+  SystemDimensions(DimRef grabDim, DimRef stepDim, DimRef spinDim,
+                   DimRef stackDim, DimRef contractDim, DimRef cloneDim,
+                   DimRef cursorsDim, DimRef cacheDim, DimRef varsDim,
+                   DimRef symbolsDim, DimRef valuesDim,
+                   DimRef pinningCursorsDim, DimRef nameDim, DimRef roleDim,
+                   DimRef dimsDim, DimRef stdlibDim, DimRef clauseDim,
+                   DimRef storesDim, DimRef absentDim, DimRef openDim,
+                   DimRef varNameDim, DimRef fragmentResultDim,
+                   DimRef fragmentProducedDim,
+                   std::optional<DimRef> runtimeObjectClaimDim)
+      : grab(grabDim), step(stepDim), spin(spinDim), stack(stackDim),
+        contract(contractDim), clone(cloneDim), cursors(cursorsDim),
+        cache(cacheDim), vars(varsDim), symbols(symbolsDim), values(valuesDim),
+        pinningCursors(pinningCursorsDim), name(nameDim), role(roleDim),
+        dims(dimsDim), stdlib(stdlibDim), clause(clauseDim), stores(storesDim),
+        absent(absentDim), open(openDim), varName(varNameDim),
+        fragmentResult(fragmentResultDim),
+        fragmentProduced(fragmentProducedDim),
+        runtimeObjectClaim(runtimeObjectClaimDim) {
+    const auto require = [](const DimRef dim, const char *name) {
+      if (dim == noCell)
+        throw std::invalid_argument(std::string("SystemDimensions requires ") +
+                                    name);
+    };
+    require(grab, "d.grab");
+    require(step, "d.step");
+    require(spin, "d.spin");
+    require(stack, "d.stack");
+    require(contract, "d.contract");
+    require(clone, "d.clone");
+    require(cursors, "d.cursors");
+    require(cache, "d.cache");
+    require(vars, "d.vars");
+    require(symbols, "d.symbols");
+    require(values, "d.values");
+    require(pinningCursors, "d.pinning-cursors");
+    require(name, "d.name");
+    require(role, "d.role");
+    require(dims, "d.dims");
+    require(stdlib, "d.stdlib");
+    require(clause, "d.clause");
+    require(stores, "d.stores");
+    require(absent, "d.absent");
+    require(open, "d.open");
+    require(varName, "d.var-name");
+    require(fragmentResult, "d.fragment-result");
+    require(fragmentProduced, "d.fragment-produced");
+    if (runtimeObjectClaim && *runtimeObjectClaim == noCell)
+      throw std::invalid_argument(
+          "SystemDimensions runtimeObjectClaim must be present or absent");
+  }
+
+  DimRef grab;     ///< Parameter wings (-d.grab = outputs, +d.grab = inputs)
+  DimRef step;     ///< Parameter chaining along rank
+  DimRef spin;     ///< Process instruction stream
+  DimRef stack;    ///< Call frame stack
+  DimRef contract; ///< Design by Contract (-d.contract = require,
+                   ///< +d.contract = ensure)
+  DimRef clone;    ///< Clone rank (shared identity)
+  DimRef cursors;  ///< Process scheduler manifold
+  DimRef cache;    ///< Memoization cache rank on pinned islands
+  DimRef vars;     ///< Scope variable names (Vlog variables)
+  DimRef symbols;  ///< Module symbol rank: a module's exported
+                   ///< symbols hang here, never on the variable rank
+  DimRef values;   ///< Scope bound values
+  DimRef pinningCursors; ///< Pinned subgraph root set rank
+  DimRef name;           ///< Thread, pin, and store naming rank
+  DimRef role;           ///< Store and cell role classification rank
+  DimRef dims;           ///< Dimension directory rank off home
+  DimRef stdlib;         ///< Standard library module directory rank off home
+  DimRef clause;         ///< Clause database rank off predicate cells (Vlog)
+  DimRef stores;         ///< Multi-store connection rank off home
+  DimRef absent;         ///< A stored cell that links to itself along it holds
+                         ///< Absent: no value, no new on-disk ValueKind
+  DimRef open;           ///< Rank of open terms: they match a subset of fields
+  DimRef varName;        ///< A logic variable's display name (Vlog), apart
+                         ///< from d.name which labels a term's fields
+  // The dynamic-fragment result protocol RunResume reads: a fragment head's
+  // descriptor names its result and produced records along these. Each role
+  // is a dimension, not a text key on d.vars, so a record is found by cell
+  // identity. The other fields a frontend writes on its fragments are its own
+  // dimensions (VAgent's FragmentRecordDims), not the core's.
+  DimRef fragmentResult;   ///< descriptor → result record (RunResume)
+  DimRef fragmentProduced; ///< descriptor → produced record (RunResume)
   std::optional<DimRef> runtimeObjectClaim;
 };
 
-enum class ContractViolationKind : std::uint8_t {
-  None,
+/// The roles a relation answers in place of a word. A role is told apart by
+/// its cell (VortexCore::roleCell), minted once at genesis, so two queries'
+/// answers compare equal; its spelling exists only as that cell's text.
+enum class SystemRole : std::uint8_t {
   Precondition,
   Postcondition,
-  /// P15 (design/vagent-metaprogramming.md §6.5/M10): the write funnel
-  /// refused a program-value write aimed at an opcodeMap_-registered
-  /// cell's clone master — kind immutability, which no trail could
-  /// undo because the map is not arena state.
-  KindImmutability,
+  Input,
+  Output,
+};
+
+inline constexpr std::array<SystemRole, 4> kSystemRoles{
+    SystemRole::Precondition, SystemRole::Postcondition, SystemRole::Input,
+    SystemRole::Output};
+
+/// The one place a role's name is written.
+[[nodiscard]] constexpr std::string_view
+roleName(const SystemRole role) noexcept {
+  switch (role) {
+  case SystemRole::Precondition:
+    return "precondition";
+  case SystemRole::Postcondition:
+    return "postcondition";
+  case SystemRole::Input:
+    return "input";
+  case SystemRole::Output:
+    return "output";
+  }
+  return {};
+}
+
+/// The fault a refusal carries: its kind and, for a Budget fault, the counter
+/// that ran out where the site said (nullopt: it did not).
+struct FaultCause {
+  FaultKind kind;
+  std::optional<BudgetDimension> dimension;
+
+  // Implicit, so a site that has only a kind (a contract refusal, an untyped
+  // budget) still writes `.fault = FaultKind::Budget`.
+  constexpr FaultCause(
+      const FaultKind faultKind,
+      const std::optional<BudgetDimension> budget = std::nullopt) noexcept
+      : kind(faultKind), dimension(budget) {}
+
+  friend constexpr bool operator==(const FaultCause &,
+                                   const FaultCause &) noexcept = default;
+  friend constexpr bool operator==(const FaultCause &cause,
+                                   const FaultKind faultKind) noexcept {
+    return cause.kind == faultKind;
+  }
+};
+
+/// A refusal on its way to becoming an ExecutionResult: the words for display
+/// and, separately, the kind a consumer may dispatch on.
+struct Refusal {
+  std::string message;
+  std::optional<FaultCause> fault;
+};
+
+/// VortexStdLib::runHostRoutine (and every module ABI entry) refused because
+/// the VM is executing a step: a service that calls back into the VM is
+/// stoppable only where the VM holds the depth (module ABI §7.9, PR-14).
+class ReentrancyRefused : public std::runtime_error {
+public:
+  using std::runtime_error::runtime_error;
+};
+
+/// The fault a caught exception stands for: Budget, with the dimension the
+/// throw site named, for a BudgetExhausted; Reentrancy for a
+/// ReentrancyRefused; none for anything else.
+[[nodiscard]] inline std::optional<FaultCause>
+faultOf(const std::exception &cause) noexcept {
+  if (const auto *budget =
+          dynamic_cast<const zigzag::BudgetExhausted *>(&cause))
+    return FaultCause{FaultKind::Budget, budget->dimension()};
+  if (dynamic_cast<const ReentrancyRefused *>(&cause) != nullptr)
+    return FaultCause{FaultKind::Reentrancy};
+  return std::nullopt;
+}
+
+enum class ScopedRefusal : std::uint8_t {
+  InvalidOperands,
+  InvalidSchema,
+  InvalidGraph,
+  InvalidScopedCompletion,
+  CutBelowFloor,
+  ResourceLimit,
+  TypeMismatch,
+  PublicationFailed,
+  CallbackFault,
+  Cancelled,
+  CursorOwnership
 };
 
 struct ExecutionResult {
   bool success{true};
   ContractViolationKind contractViolation{ContractViolationKind::None};
   std::optional<CellRef> failingClause;
+  /// For display only; no consumer may classify a failure by its text.
   std::string errorMessage;
+  /// Set by the site that refused, because a message cannot be dispatched on:
+  /// wording changes, and a front end that sniffs it breaks silently. A Budget
+  /// fault carries the dimension where its site named one.
+  std::optional<FaultCause> fault;
+  /// run() stopped because its stop token was requested. Cancellation is not a
+  /// fault kind: the module ABI turns this into its Cancelled outcome.
+  bool stopped{false};
+  /// VM steps run() charged before it returned, surcharges included. Zero for
+  /// a result that did not come from run().
+  std::uint64_t steps{0};
+  /// Set when strict opcode decoding (VortexVM::setStrictOpcodes) stopped the
+  /// step: the cursor's cell, which is not a registered opcode. The fault is
+  /// Refused; the module ABI reports it as OpcodeForbidden.
+  std::optional<CellRef> unregisteredOpcode;
+  /// Set when a scoped evaluation (OpcodeKind::ScopedEvaluate) refused.
+  std::optional<ScopedRefusal> scopedRefusal;
+
+  /// The kind of refusal, whether it was stored in @c fault or implied by a
+  /// contract violation.
+  [[nodiscard]] std::optional<FaultKind> faultKind() const noexcept {
+    if (fault) return fault->kind;
+    if (contractViolation != ContractViolationKind::None)
+      return FaultKind::Contract;
+    return std::nullopt;
+  }
+
+  [[nodiscard]] bool budgetExhausted() const noexcept {
+    return faultKind() == FaultKind::Budget;
+  }
+
+  /// The counter a Budget fault ran out of, when its site said.
+  [[nodiscard]] std::optional<BudgetDimension>
+  budgetDimension() const noexcept {
+    return fault && fault->kind == FaultKind::Budget ? fault->dimension
+                                                     : std::nullopt;
+  }
+
+  /// A failed result whose cause is a spent budget. @p dimension is required
+  /// so every stop says whether it knows its counter.
+  [[nodiscard]] static ExecutionResult
+  budgetFailure(std::string message, std::optional<BudgetDimension> dimension,
+                std::optional<CellRef> clause = std::nullopt) {
+    return {.success       = false,
+            .failingClause = clause,
+            .errorMessage  = std::move(message),
+            .fault         = FaultCause{FaultKind::Budget, dimension}};
+  }
+
+  /// A failed result carrying @p refusal's words and kind.
+  [[nodiscard]] static ExecutionResult
+  refused(Refusal refusal, std::optional<CellRef> clause = std::nullopt) {
+    return {.success       = false,
+            .failingClause = clause,
+            .errorMessage  = std::move(refusal.message),
+            .fault         = refusal.fault};
+  }
+
+  /// Marks this failure as a spent budget. Chains, so a failing site reads
+  /// `return fail("... limit exceeded").spentBudget();`.
+  ExecutionResult &&spentBudget(const std::optional<BudgetDimension> dimension =
+                                    std::nullopt) && noexcept {
+    fault = FaultCause{FaultKind::Budget, dimension};
+    return std::move(*this);
+  }
+
+  /// Types a failure built from a caught exception: a BudgetExhausted becomes
+  /// a Budget fault; anything else stays untyped.
+  ExecutionResult &&causedBy(const std::exception &cause) && noexcept {
+    if (const auto kind = faultOf(cause)) fault = *kind;
+    return std::move(*this);
+  }
 };
 
 /**
@@ -120,6 +413,43 @@ resolve_range(std::size_t size, std::int64_t offset,
 }
 
 /**
+ * The operand a wing slot names. A slot is a reference cell (an OpHandle) whose
+ * target is the operand, so a shared operand is named by as many slots as read
+ * it and export and promote follow the slot to it like any other reference.
+ * This is the one decode of a slot: every reader goes through it.
+ *
+ * Anything that is not a reference cell, including an Int64 holding a number,
+ * is nullopt, and the caller refuses it by name. It says what the cell names,
+ * not whether that cell is live; a caller that needs the target to exist adds
+ * `arena.contains(*target)`.
+ */
+[[nodiscard]] std::optional<CellRef> slotTarget(const ArenaManifold &arena,
+                                                CellRef slot) noexcept;
+
+/// A new slot cell naming @p target: the one writer of a slot, so the reader
+/// above and this stay a pair. Throws std::invalid_argument when the arena
+/// holds no such cell, because a slot that names nothing is a program that
+/// cannot run or be persisted.
+[[nodiscard]] CellRef makeSlot(ArenaManifold &arena, CellRef target);
+
+/// Every reference cell (OpHandle) the arena holds that names a cell of the
+/// arena: the operand slots of its programs and every other handle a layer made
+/// without a marker. A handle naming something outside the arena (an operation
+/// of a store) is not one of them. A caller that
+/// promotes a program passes these as PromotionBudget::relocatedHandles, the
+/// promote-side twin of export's rule that a reference cell is relocated by
+/// what it names, so the two roads agree on what a reference is.
+[[nodiscard]] std::vector<CellRef> referenceHandles(const ArenaManifold &arena);
+
+/// What an Int64 cell that carries a cell number as data names. Not a wing
+/// slot or a record field, which are reference cells: only the convention
+/// cells the VM reads as numbers remain (stage 4 of
+/// design/projects/vortex-operand-references.md converts them). No writer: the
+/// numbers are minted by the compiler's emitter and the var-slot stores.
+[[nodiscard]] std::optional<CellRef> cellNumber(const ArenaManifold &arena,
+                                                CellRef cell) noexcept;
+
+/**
  * @class VortexCore
  * @brief High-performance spatial runtime engine operating over an
  * ArenaManifold.
@@ -130,7 +460,33 @@ public:
 
   // -- System Genesis ---------------------------------------------------------
   [[nodiscard]] CellRef home() const noexcept { return home_; }
-  [[nodiscard]] const SystemDimensions &dims() const noexcept { return dims_; }
+  [[nodiscard]] const SystemDimensions &dims() const noexcept {
+    if (!dims_) std::abort();
+    // The explicit check above is the construction invariant.
+    return *dims_; // NOLINT(bugprone-unchecked-optional-access)
+  }
+
+  /// The canonical cell of @p role: a rank along d.role off home, minted with
+  /// the system dimensions so it is the same cell for every query on a core.
+  [[nodiscard]] CellRef roleCell(const SystemRole role) const noexcept {
+    return roles_[static_cast<std::size_t>(role)];
+  }
+  /// The role @p cell is, when it is one of the canonical role cells.
+  [[nodiscard]] std::optional<SystemRole>
+  roleOf(const CellRef cell) const noexcept {
+    for (const SystemRole role : kSystemRoles)
+      if (roleCell(role) == cell) return role;
+    return std::nullopt;
+  }
+
+  /// A Vlog over this core's arena with every dimension genesis minted, so the
+  /// VM, the stdlib and the front ends all construct terms of one shape: named
+  /// and open terms included. Built here so no caller can leave one out.
+  [[nodiscard]] zigzag::Vlog vlog() {
+    const auto &d = dims();
+    return zigzag::Vlog{arena_, d.clone, d.grab, d.step,
+                        d.vars, d.name,  d.open, d.varName};
+  }
   [[nodiscard]] ArenaManifold &arena() noexcept { return arena_; }
   [[nodiscard]] const ArenaManifold &arena() const noexcept { return arena_; }
 
@@ -197,12 +553,20 @@ public:
                                     std::optional<std::int64_t> length,
                                     const CellValue &replacement,
                                     WriteFault *fault = nullptr);
-  /// Install the kind predicate the funnel consults on the resolved
-  /// clone master — P15's `opcodeMap_.contains(masterOf(cell))`. The
-  /// VortexVM over this core installs it at construction; a second VM
-  /// sharing the core re-installs its own map's view.
-  VortexCore *setWriteGuard(std::function<bool(CellRef master)> guard) {
-    writeGuard_ = std::move(guard);
+  /// Install or replace one owner's kind predicate. A write is refused if
+  /// any owner's predicate claims the resolved clone master.
+  VortexCore *setWriteGuard(const void *owner,
+                            std::function<bool(CellRef master)> guard) {
+    if (guard) {
+      writeGuards_.insert_or_assign(owner, std::move(guard));
+    } else {
+      writeGuards_.erase(owner);
+    }
+    return this;
+  }
+  /// Remove only the predicate registered under @p owner.
+  VortexCore *clearWriteGuard(const void *owner) {
+    writeGuards_.erase(owner);
     return this;
   }
 
@@ -248,6 +612,11 @@ public:
                                std::int64_t length,
                                WriteFault *fault = nullptr);
 
+  /// The canonical dimension lookup used by every front end: the fixed system
+  /// coordinates when @p name is one of theirs, otherwise the d.dims rank,
+  /// minting on demand. Front ends must not keep their own name tables.
+  DimRef resolveDimension(std::string_view name);
+
   /// Mints a new named dimension and links it to the d.dims rank tail.
   CellRef mintDimension(std::string_view name);
 
@@ -260,19 +629,6 @@ public:
   [[nodiscard]] std::optional<DimRef>
   findDimension(std::string_view name) const;
 
-  // -- Library modules
-  // ---------------------------------------------------------
-
-  /// The module cell named @p modulePath on home's +d.stdlib rank.
-  [[nodiscard]] std::optional<CellRef>
-  findModule(std::string_view modulePath) const;
-  /// findModule(), minting the module onto the rank's tail when absent.
-  CellRef getOrCreateModule(std::string_view modulePath);
-  /// Export @p entryOp as @p symbolName under @p moduleCell: a symbol cell on
-  /// the module's +d.vars rank, with the op on the symbol's +d.values.
-  void exportSymbol(CellRef moduleCell, std::string_view symbolName,
-                    CellRef entryOp);
-
   [[nodiscard]] std::optional<CellValue>
   get(CellRef cell, std::int64_t offset = 0,
       std::optional<std::int64_t> length = std::nullopt);
@@ -280,13 +636,49 @@ public:
   [[nodiscard]] std::optional<bool> isTruthy(CellRef cell) const;
   [[nodiscard]] static bool evaluateTruthiness(const CellValue &val);
 
+  /// Track 4C's `Opt` empty arm: a single lazily-minted cell whose ref is
+  /// the `none` payload every `#`-host op returning "no value" and every
+  /// `none` literal share. `?`/`??`/`is_some` compare the rendered int64
+  /// against this ref, so the identity must be stable for the context —
+  /// it is per-arena, matching the in-process compile/run lifetime.
+  [[nodiscard]] CellRef noneCell();
+
+  /// The canonical empty-list cell (plan Track 3A): the one `[]` literal,
+  /// `createList({})` and empty rank tails all name. Rank consumers check
+  /// the identity before shape normalization so it reads as length 0 —
+  /// never as a lone unlinked head masquerading as one element.
+  [[nodiscard]] CellRef emptyListCell();
+
   [[nodiscard]] std::function<CellRef()> cloneGenerator(CellRef source);
 
   // -- Dual-Wing Calling Convention -------------------------------------------
+  /// The slot cells on @p opcode's input (POS) or output (NEG) wing, in rank
+  /// order and lazily: the cells themselves, not what they name. Read a slot
+  /// through slotTarget(); inputsOf()/outputsOf() resolve them to operands.
+  [[nodiscard]] zigzag::RankView<ArenaManifold>
+  wingSlots(CellRef opcode, DimVector side) const noexcept;
   [[nodiscard]] std::vector<CellRef> inputsOf(CellRef opcode) const;
   [[nodiscard]] std::vector<CellRef> outputsOf(CellRef opcode) const;
+  [[nodiscard]] std::vector<CellRef>
+  rawWingSlotsOf(CellRef opcode, bool rightWing = false) const;
+  /// Enumerate structural slots without coercing integers or following handles.
+  [[nodiscard]] std::expected<std::vector<CellRef>, ScopedRefusal>
+  rawWingSlotsOf(CellRef opcode, DimVector side, std::size_t maxSlots) const;
   void bindInput(CellRef opcode, CellRef operand);
   void bindOutput(CellRef opcode, CellRef target);
+
+  // -- Reference cells --------------------------------------------------------
+  // A reference cell holds no number: its value is an OpHandle naming another
+  // cell, the arena's own typed reference, which promotion and export relocate
+  // and which reads as no Int64. JumpIndirect and a Call's return frame hold
+  // their targets this way.
+  /// A fresh reference cell naming @p target, which must be in the arena.
+  [[nodiscard]] std::optional<CellRef> makeReference(CellRef target);
+  /// Point the reference cell @p holder (any cell, whatever it held) at
+  /// @p target; false when either is not in the arena.
+  bool setReference(CellRef holder, CellRef target);
+  /// The cell @p holder names, when it is a reference cell.
+  [[nodiscard]] std::optional<CellRef> referenceTarget(CellRef holder) const;
 
   // -- Parameter Pre/Postprocessing Pipelines ---------------------------------
   [[nodiscard]] bool hasPipeline(CellRef paramCell) const;
@@ -330,16 +722,29 @@ private:
   void attachContract(CellRef opcode, DimVector side, CellRef conditionOp);
 
   void initGenesis();
+  CellRef mintRole(SystemRole role, DimRef roleDim);
   [[nodiscard]] CellRef mintNamedDimension(std::string_view name,
-                                           CellRef &lastDimCell);
+                                           CellRef &rankTail, DimRef dimsDim);
 
   ArenaManifold &arena_;
   CellRef home_{noCell};
-  SystemDimensions dims_{};
+  std::optional<SystemDimensions> dims_;
+  /// A lazily minted sentinel and the release epoch it was minted in: a
+  /// release that truncates it lets its number be minted again for an
+  /// unrelated cell, and the epoch is how the next use notices.
+  struct Sentinel {
+    CellRef cell{noCell};
+    ArenaManifold::ReleaseEpoch epoch{0};
+  };
+  [[nodiscard]] CellRef sentinel(std::optional<Sentinel> &slot,
+                                 std::string_view content);
+  std::optional<Sentinel> noneCell_;
+  std::optional<Sentinel> emptyListCell_;
+  std::array<CellRef, kSystemRoles.size()> roles_{};
   /// P15's installed predicate (spec §6.5/M10): consulted on the
   /// resolved clone master inside writeValue — empty while no VortexVM
   /// over this core has installed one.
-  std::function<bool(CellRef)> writeGuard_;
+  std::unordered_map<const void *, std::function<bool(CellRef)>> writeGuards_;
 };
 
 } // namespace zigzag::vortex

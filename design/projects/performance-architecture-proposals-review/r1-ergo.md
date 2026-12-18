@@ -1,4 +1,4 @@
-# Round 1 critique: Programming Language Design & Ergonomics Expert (performance-architecture-proposals.md)
+# Round 1 critique: Language Design & Ergonomics (performance-architecture-proposals.md)
 
 Paths below are relative to the repo root.
 
@@ -56,7 +56,7 @@ reset can occur *only* when `choiceStack_.empty()` and no VM savepoints are acti
 
 ______________________________________________________________________
 
-### 2. (§2, line 201) Global manifold mutation epoch invalidation thrashes instruction cache on runtime data construction
+### 2. (§2, line 201) Review finding
 
 Full title: Global Manifold mutation epoch invalidation thrashes instruction cache on runtime data
 construction and conflicts with self-modifying code in vagent
@@ -116,7 +116,7 @@ execution:
 
 ______________________________________________________________________
 
-### 3. (§2, line 201) Omitting `CellRef opcode` in `DecodedOp` destroys runtime error diagnostics and source mapping
+### 3. (§2, line 201) Review finding
 
 Full title: Omission of originating `CellRef opcode` in `DecodedOp` breaks
 `ExecutionResult.failingClause` and eliminates surface language error diagnostics
@@ -145,9 +145,18 @@ completely omits the originating `CellRef opcode`. In `VortexVM`, every opcode s
 - `design/performance-architecture-proposals.md:201-205`: "`DecodedOp` structs (`OpcodeKind`,
   continuation `CellRef` / dense index, pre-resolved input/output `CellRef` spans, cached
   `FrameDescriptor` pointer)".
+
 - `apps/common/xanadu/vortex/vortex_vm.cpp:761-765`:
-  `fail = [opcode](std::string message) { return ExecutionResult{.success = false, .failingClause = opcode, .errorMessage = std::move(message)}; }`.
+
+  ```cpp
+  fail = [opcode](std::string message) {
+    return ExecutionResult{.success = false, .failingClause = opcode,
+                           .errorMessage = std::move(message)};
+  }
+  ```
+
 - `apps/common/xanadu/vicon/compiler.hpp:64-68`: `CompileFailure` with `SourceLocation loc`.
+
 - `apps/common/xanadu/vlace/run_vm.cpp:89-96`: `exceptionToEval` and `EvalError`.
 
 **Fix:** Explicitly include `CellRef opcode` as the primary identifier in `DecodedOp` (4 bytes,
@@ -158,7 +167,7 @@ ______________________________________________________________________
 
 ## MAJOR
 
-### 4. (§2, line 60) Unconditional trailing in deterministic languages causes unbounded memory growth
+### 4. (§2, line 60) Review finding
 
 Full title: Unconditional trailing of VM state mutations causes unbounded memory leaks in
 deterministic surface languages (VLace, VPL, vagent)

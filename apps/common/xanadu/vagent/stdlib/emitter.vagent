@@ -1,0 +1,437 @@
+module std:compiler:emitter
+
+import std:meta
+import std:zigzag as zz
+import std:compiler:ast
+import std:goal (tab, upto)
+
+// The staged-pipeline contract, re-declared module-locally — see
+// lexer.vagent for why the percept name is the cross-module channel.
+event StageRequest { stage: Str, module: Str, agent: Str, input: Cell }
+event StageCompleted { stage: Str, product: Cell }
+
+agent AstEmitter {
+  var error_msg: Str := ""
+  var next_slot: Int := 0
+  var next_instruction_id: Int := 1
+  var instruction_count: Int := 0
+  var entry_instruction: Int := 0
+  var last_instruction: Int := 0
+  var emit_product_text: Str := ""
+
+  // -------------------------------------------------------------------------
+  // Opcode taxonomy (the fragment emitter subset of Vortex OpcodeKind)
+  // -------------------------------------------------------------------------
+
+  // The #NAME vocabulary is the fragment DSL's own — invented, not a C++
+  // oracle — but the kind ordinals ARE the persisted OpcodeKind ints, so
+  // unknown names/kinds fail closed instead of colliding with #ADD.
+  def opcode_kind(name: Str): Int {
+    match name with {
+      "#ADD" => 0
+      "#SUB" => 1
+      "#MUL" => 2
+      "#DIV" => 3
+      "#DIVMOD" => 4
+      "#MOD" => 5
+      "#NEG" => 6
+      "#EQ" => 7
+      "#NEQ" => 8
+      "#LT" => 9
+      "#LTE" => 10
+      "#GT" => 11
+      "#GTE" => 12
+      "#AND" => 13
+      "#OR" => 14
+      "#NOT" => 15
+      "#LINK" => 16
+      "#BREAK" => 17
+      "#NEW" => 18
+      "#VALUE" => 19
+      "#SPLICE" => 20
+      "#CLONE" => 21
+      "#JUMP" => 22
+      "#BRANCH" => 23
+      "#CALL" => 24
+      "#RETURN" => 25
+      "#HALT" => 26
+      "#NOP" => 27
+      "#BIND" => 28
+      "#RESOLVE" => 29
+      "#ASSERT" => 30
+      "#ABS" => 31
+      "#MIN" => 32
+      "#MAX" => 33
+      "#CLAMP" => 34
+      "#TRIM" => 35
+      "#TOLOWER" => 36
+      "#TOUPPER" => 37
+      "#STRLEN" => 93
+      "#BYTEAT" => 94
+      "#STRSLICE" => 95
+      "#INTTOSTR" => 96
+      "#STRTOINT" => 97
+      "#UNIFY" => 38
+      "#ISVAR" => 39
+      "#MAKEVAR" => 40
+      "#MAKETERM" => 41
+      "#DEREF" => 42
+      "#CHOICE" => 43
+      "#FAIL" => 44
+      "#CUT" => 45
+      "#CHOICEDEPTH" => 46
+      "#LINKED" => 81
+      "#FIND" => 82
+      "#FIELDSET" => 83
+      "#RUNCALL" => 84
+      "#RUNRESUME" => 85
+      "#SCAN_PUSH" => 98
+      "#SCAN_POP" => 99
+      "#SCAN_TAB" => 100
+      "#SCAN_MOVE" => 101
+      "#SCAN_MATCH" => 102
+      "#SCAN_MANY" => 103
+      "#SCAN_UPTO" => 104
+      "#SCAN_ANY" => 105
+      "#SCAN_FIND" => 106
+      "#SCAN_POS" => 107
+      "#SCAN_SUBJECT" => 108
+      _ => fail
+    }
+  }
+
+  def opcode_name(kind: Int): Str {
+    match kind with {
+      0 => "#ADD"
+      1 => "#SUB"
+      2 => "#MUL"
+      3 => "#DIV"
+      4 => "#DIVMOD"
+      5 => "#MOD"
+      6 => "#NEG"
+      7 => "#EQ"
+      8 => "#NEQ"
+      9 => "#LT"
+      10 => "#LTE"
+      11 => "#GT"
+      12 => "#GTE"
+      13 => "#AND"
+      14 => "#OR"
+      15 => "#NOT"
+      16 => "#LINK"
+      17 => "#BREAK"
+      18 => "#NEW"
+      19 => "#VALUE"
+      20 => "#SPLICE"
+      21 => "#CLONE"
+      22 => "#JUMP"
+      23 => "#BRANCH"
+      24 => "#CALL"
+      25 => "#RETURN"
+      26 => "#HALT"
+      27 => "#NOP"
+      28 => "#BIND"
+      29 => "#RESOLVE"
+      30 => "#ASSERT"
+      31 => "#ABS"
+      32 => "#MIN"
+      33 => "#MAX"
+      34 => "#CLAMP"
+      35 => "#TRIM"
+      36 => "#TOLOWER"
+      37 => "#TOUPPER"
+      93 => "#STRLEN"
+      94 => "#BYTEAT"
+      95 => "#STRSLICE"
+      96 => "#INTTOSTR"
+      97 => "#STRTOINT"
+      38 => "#UNIFY"
+      39 => "#ISVAR"
+      40 => "#MAKEVAR"
+      41 => "#MAKETERM"
+      42 => "#DEREF"
+      43 => "#CHOICE"
+      44 => "#FAIL"
+      45 => "#CUT"
+      46 => "#CHOICEDEPTH"
+      81 => "#LINKED"
+      82 => "#FIND"
+      83 => "#FIELDSET"
+      84 => "#RUNCALL"
+      85 => "#RUNRESUME"
+      98 => "#SCAN_PUSH"
+      99 => "#SCAN_POP"
+      100 => "#SCAN_TAB"
+      101 => "#SCAN_MOVE"
+      102 => "#SCAN_MATCH"
+      103 => "#SCAN_MANY"
+      104 => "#SCAN_UPTO"
+      105 => "#SCAN_ANY"
+      106 => "#SCAN_FIND"
+      107 => "#SCAN_POS"
+      108 => "#SCAN_SUBJECT"
+      _ => fail
+    }
+  }
+
+  // The scalar binary ops that lower to one Vortex opcode — the domain of
+  // compiler.cpp's operation(): `++` reuses #ADD (string concat), and
+  // `&`/`|` are goal combinators, so neither belongs here.
+  def emit_binary_opcode(tag: Str): Str {
+    match tag with {
+      "+" => "#ADD"
+      "++" => "#ADD"
+      "-" => "#SUB"
+      "*" => "#MUL"
+      "/" => "#DIV"
+      "%" => "#MOD"
+      "==" => "#EQ"
+      "!=" => "#NEQ"
+      "<" => "#LT"
+      "<=" => "#LTE"
+      ">" => "#GT"
+      ">=" => "#GTE"
+      _ => fail
+    }
+  }
+
+  // Only `-` reaches a unary opcode in the real lowering (Neg); `not` is
+  // Scalar::Unit goal machinery, not a Not opcode — the arm stays for the
+  // enum's sake but unknown tags fail instead of silently meaning `not`.
+  def emit_unary_opcode(tag: Str): Str {
+    match tag with {
+      "-" => "#NEG"
+      "not" => "#NOT"
+      _ => fail
+    }
+  }
+
+  def is_jump_opcode(kind: Int) {
+    kind == (22 | 23)
+  }
+
+  def is_terminal_opcode(kind: Int) {
+    kind == (25 | 26)
+  }
+
+  // -------------------------------------------------------------------------
+  // Slot / Register Allocation
+  // -------------------------------------------------------------------------
+
+  def alloc_slot(): Int {
+    let s := next_slot
+    next_slot := next_slot + 1
+    s
+  }
+
+  def reset_slots(): Int {
+    next_slot := 0
+    instruction_count := 0
+    next_instruction_id := 1
+    entry_instruction := 0
+    last_instruction := 0
+    0
+  }
+
+  // -------------------------------------------------------------------------
+  // Instruction Emission Methods
+  // -------------------------------------------------------------------------
+
+  def emit_instruction(kind: Int, out_slot: Int): Int {
+    let id := next_instruction_id
+    next_instruction_id := next_instruction_id + 1
+    instruction_count := instruction_count + 1
+    if entry_instruction == 0 then entry_instruction := id
+    last_instruction := id
+    id
+  }
+
+  def emit_binary(tag: Str, left_slot: Int, right_slot: Int): Int {
+    let op_name := emit_binary_opcode(tag)
+    let kind := opcode_kind(op_name)
+    let out_slot := alloc_slot()
+    emit_instruction(kind, out_slot)
+    out_slot
+  }
+
+  def emit_unary(tag: Str, in_slot: Int): Int {
+    let op_name := emit_unary_opcode(tag)
+    let kind := opcode_kind(op_name)
+    let out_slot := alloc_slot()
+    emit_instruction(kind, out_slot)
+    out_slot
+  }
+
+  // Opcode ints derive from opcode_kind — the name table is the single
+  // mapping; no hardcoded ordinals downstream of it.
+  def emit_resolve_param(param_name: Str): Int {
+    let out_slot := alloc_slot()
+    emit_instruction(opcode_kind("#RESOLVE"), out_slot)
+    out_slot
+  }
+
+  def emit_scan_success_cut(): Int {
+    // Proposal P19: Emit #CUT on scan success to protect AST and bytecode allocations
+    emit_instruction(opcode_kind("#CUT"), 0)
+  }
+
+  def emit_epilogue_and_return(result_slot: Int): Int {
+    let prod_slot := alloc_slot()
+    emit_instruction(opcode_kind("#VALUE"), prod_slot)
+    emit_instruction(opcode_kind("#RETURN"), result_slot)
+    result_slot
+  }
+
+  def emit_branch(cond_slot: Int, target_label: Int): Int {
+    emit_instruction(opcode_kind("#BRANCH"), cond_slot)
+  }
+
+  def emit_jump(target_label: Int): Int {
+    emit_instruction(opcode_kind("#JUMP"), 0)
+  }
+
+  def emit_member_find(subject_slot: Int, field_name: Str): Int {
+    let out_slot := alloc_slot()
+    emit_instruction(opcode_kind("#FIND"), out_slot)
+    out_slot
+  }
+
+  def emit_member_set(subject_slot: Int, field_name: Str, val_slot: Int): Int {
+    emit_instruction(opcode_kind("#FIELDSET"), val_slot)
+  }
+
+  def build_spec(spec: Cell): Cell {
+    build_fragment(spec)
+  }
+
+  // -------------------------------------------------------------------------
+  // Operator lowering on the checked stream — the flat "f1\tf2\tf3"
+  // records carry enough signal for the token→opcode boundary: the 11
+  // unambiguous binary operator kinds rewrite to
+  // `op\t<ordinal>\t<#NAME>\t<surface-text>` records via the module's
+  // emit_binary_opcode/opcode_kind chain, so decls/fragment see the
+  // persisted OpcodeKind vocabulary rather than surface syntax.
+  //
+  // `Minus` deliberately stays a `tok`: `-` is binary #SUB in
+  // `a - b` but unary #NEG in `-x`, and the flat stream has no
+  // expression context to tell them apart — emitting #SUB for both
+  // would be silently wrong bytecode. The word operator `not` and
+  // structural punctuation (`:=`, `->`, `?`, `&`, `|`, …)
+  // are not scalar binary ops and pass through untouched, as do
+  // `sym`/`err`/non-tok records. Every str_slice end stays <= str_len
+  // and each def body stays under the ~6 member-call-site budget —
+  // the per-line dispatch splits across defs like expand.vagent.
+  // -------------------------------------------------------------------------
+
+  // Field slicing is inlined as let scan expressions — the old
+  // token_line/line_f* member-call chain cost ~10 invocations per op
+  // line (line_f3 nested three reader defs), and a turn affords only
+  // ~55 member calls TOTAL. Per-line cost is now ~4 for plain toks,
+  // ~6 for operator toks (the opcode mapping calls stay — they are
+  // the semantic work, not mechanics).
+  def line_next(pos: Int, linelen: Int, len: Int): Int {
+    let np := pos + linelen + 1
+    if np > len then len else np
+  }
+
+  // The 11 punctuation kinds emit_binary_opcode covers unambiguously.
+  // Minus is excluded — see the section comment.
+  def is_binary_op_kind(kind: Str) {
+    kind == ("Plus" | "Concat" | "Star" | "Slash" | "Percent" | "Equal" |
+             "NotEqual" | "Less" | "LessEqual" | "Greater" |
+             "GreaterEqual")
+  }
+
+  // The op record carries the persisted ordinal alongside the name —
+  // opcode_kind is the single name→int mapping, int_to_str renders it.
+  def emit_op_rec(src: Str, pos: Int, len: Int, acc: Str, name: Str,
+                  text: Str): Str {
+    let k := opcode_kind(name)
+    emit_stream(src, pos, len,
+                acc ++ "op\t" ++ int_to_str(k) ++ "\t" ++ name ++ "\t" ++
+                    text ++ "\n",
+                "")
+  }
+
+  def emit_op(src: Str, pos: Int, len: Int, acc: Str, text: Str): Str {
+    emit_op_rec(src, pos, len, acc, emit_binary_opcode(text), text)
+  }
+
+  // `-` is the one ambiguous kind: #SUB binary, #NEG unary. The flat
+  // stream carries no expression tree, but the previous token tells them
+  // apart: after an operand (identifier/literal/close) `-` is binary,
+  // anywhere else unary. prev, the previous token's kind, threads
+  // through emit_stream; "" stands for no operand before.
+  def emit_minus(src: Str, pos: Int, len: Int, acc: Str, text: Str,
+                 prev: Str): Str {
+    if ends_operand(prev) then {
+      emit_op_rec(src, pos, len, acc, "#SUB", text)
+    } else {
+      emit_op_rec(src, pos, len, acc, "#NEG", text)
+    }
+  }
+
+  // The token kinds that end an operand.
+  def ends_operand(kind: Str) {
+    kind == ("Identifier" | "Integer" | "Float" | "String" | "CellsPath" |
+             "CloseBrace" | "CloseParen" | "CloseBracket")
+  }
+
+  // `tok\t<kind>\t<text>` — kind is field 2, surface text field 3;
+  // both extracted inline; the kind becomes the next token's prev.
+  def emit_tok(src: Str, pos: Int, len: Int, acc: Str, line: Str,
+               prev: Str): Str {
+    let f1 := line ? (tab(upto("\t")) | "")
+    let r1 := str_slice(line, str_len(f1) + 1, str_len(line))
+    let kind := r1 ? (tab(upto("\t")) | "")
+    let text := str_slice(r1, str_len(kind) + 1, str_len(r1))
+    if kind == "Minus" then {
+      emit_minus(src, pos, len, acc, text, prev)
+    } else {
+      if is_binary_op_kind(kind) then {
+        emit_op(src, pos, len, acc, text)
+      } else {
+        emit_stream(src, pos, len, acc ++ line ++ "\n", kind)
+      }
+    }
+  }
+
+  // The f1 dispatch is inlined here — it was a whole member call per
+  // line. Non-tok records are `sym` decl headers: a body follows, so
+  // no operand comes before the next token.
+  def emit_stream(src: Str, pos: Int, len: Int, acc: Str,
+                  prev: Str): Str {
+    if pos >= len then {
+      acc
+    } else {
+      let rest := str_slice(src, pos, len)
+      let line := rest ? (tab(upto("\n")) | "")
+      let next := line_next(pos, str_len(line), len)
+      let f1 := line ? (tab(upto("\t")) | "")
+      if f1 == "tok" then {
+        emit_tok(src, next, len, acc, line, prev)
+      } else {
+        emit_stream(src, next, len, acc ++ line ++ "\n", "")
+      }
+    }
+  }
+
+  // Stage-entry: the emit stage's real body — operator tokens lower to
+  // opcode records. emit_product_text keeps the serialization on the
+  // agent record for audit.
+  def run_stage(c: Cell): Cell {
+    let anchor := agent_cell()
+    let t := zz.text_of(c)
+    let acc := emit_stream(t, 0, str_len(t), "", "")
+    let cell := zz.make_cell(acc ++ "")
+    cell
+  }
+
+  on StageRequest as a where a.agent == "AstEmitter" {
+    let st := a.stage
+    let src := a.input
+    let product := run_stage(src)
+    emit_product_text := zz.text_of(product)
+    emit StageCompleted{stage: st, product: product}
+  }
+}

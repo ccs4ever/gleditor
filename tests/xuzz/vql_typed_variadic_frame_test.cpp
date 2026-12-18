@@ -18,11 +18,17 @@
 #include <utility>
 #include <vector>
 
+#include "../support/contract_executor.hpp"
+#include "../support/scratch_dir.hpp"
+#include "../support/vortex_result_probe.hpp"
+#include "common/ui/vortex_host.hpp"
+#include "common/xanadu/frontend_runner.hpp"
 #include "common/xanadu/multi_store.hpp"
 #include "common/xanadu/store.hpp"
 #include "common/xanadu/user_permascroll.hpp"
 #include "common/xanadu/vortex/mesh_evaluator.hpp"
-#include "common/xanadu/vortex/vortex_host.hpp"
+#include "common/xanadu/vortex/mesh_result.hpp"
+#include "common/xanadu/vortex/module_descriptor.hpp"
 #include "common/xanadu/vql/compiler.hpp"
 #include "common/xanadu/vql/execution.hpp"
 #include "common/xanadu/zigzag/arena_manifold.hpp"
@@ -37,7 +43,7 @@ using zigzag::vortex::OpcodeKind;
 
 struct TemporaryDirectory {
   std::filesystem::path path =
-      std::filesystem::temp_directory_path() /
+      test_support::scratchRoot() /
       ("vql_typed_variadic_frames_" +
        std::to_string(
            std::chrono::steady_clock::now().time_since_epoch().count()));
@@ -223,31 +229,23 @@ TEST(VQLTypedVariadicFrameTest,
   EXPECT_EQ(host.core().arena().asInt64((*hostResult)[1]),
             INT64_C(9007199254740993));
 
-  namespace mesh        = zigzag::vortex::mesh;
-  const auto meshResult = mesh::evaluate(mesh::Frontend::Vquery, routedSource,
-                                         {.maxCycles      = 10000,
-                                          .maxCells       = 10000,
-                                          .maxSolutions   = 16,
-                                          .maxOutputBytes = 1024 * 1024});
+  namespace mesh = zigzag::vortex::mesh;
+  const auto meshResult =
+      xanadu::frontend_runner::evaluate(mesh::Frontend::Vquery, routedSource,
+                                        {.maxCycles      = 10000,
+                                         .maxCells       = 10000,
+                                         .maxSolutions   = 16,
+                                         .maxOutputBytes = 1024 * 1024});
   ASSERT_TRUE(meshResult) << meshResult.error();
-  auto &meshArena = meshResult->context->arena;
-  std::optional<CellRef> items;
-  std::optional<CellRef> value;
-  for (const auto &cell : meshArena.cells()) {
-    if (meshArena.textOf(cell.birthOp) == "d.mesh.items") items = cell.birthOp;
-    if (meshArena.textOf(cell.birthOp) == "d.mesh.value") value = cell.birthOp;
-  }
-  ASSERT_TRUE(items);
-  ASSERT_TRUE(value);
+  auto &meshArena    = meshResult->context->arena;
+  const auto outputs = zigzag::vortex::mesh::readResultCells(*meshResult);
+  ASSERT_TRUE(outputs) << outputs.error();
   std::vector<std::int64_t> meshValues;
-  auto record = meshArena.linked(meshResult->root, *items, DimVector::POS);
-  while (record) {
-    const auto output = meshArena.linked(*record, *value, DimVector::POS);
-    ASSERT_TRUE(output);
-    const auto integer = meshArena.asInt64(*output);
+  meshValues.reserve(outputs->size());
+  for (const CellRef output : *outputs) {
+    const auto integer = meshArena.asInt64(output);
     ASSERT_TRUE(integer);
     meshValues.push_back(*integer);
-    record = meshArena.linked(*record, *items, DimVector::POS);
   }
   EXPECT_EQ(meshValues,
             (std::vector<std::int64_t>{7, INT64_C(9007199254740993), 7}));
@@ -337,6 +335,9 @@ TEST(VQLTypedVariadicFrameTest,
     VQLCompiler compiler(h.coordinator, h.vm);
     const auto compiled = compiler.compile(source);
     ASSERT_TRUE(compiled.success) << compiled.errorMessage;
+    ASSERT_TRUE(compiled.terminalOpcode);
+    test_support::attachResultProbe(h.core, h.vm, *compiled.terminalOpcode,
+                                    compiled.resultSlots);
     const auto evenCalls = invokes(h, compiled, "even");
     ASSERT_FALSE(evenCalls.empty());
     EXPECT_EQ(invokeLabels(h, compiled, "even"),
@@ -364,6 +365,7 @@ TEST(VQLTypedVariadicFrameTest,
   zigzag::ArenaManifold arena(&manifold, store);
   zigzag::vortex::VortexCore core(arena);
   zigzag::vortex::VortexVM vm(core);
+  test_support::withContractExecutor(vm);
   const auto entry =
       arena.linked(core.home(), core.dims().spin, DimVector::POS);
   ASSERT_TRUE(entry);
@@ -373,12 +375,13 @@ TEST(VQLTypedVariadicFrameTest,
 
   auto opcode = *entry;
   auto next   = arena.linked(opcode, core.dims().spin, DimVector::POS);
-  while (next && vm.getOpcodeKind(*next) != OpcodeKind::Halt) {
+  while (next) {
     opcode = *next;
     next   = arena.linked(opcode, core.dims().spin, DimVector::POS);
   }
-  ASSERT_TRUE(next);
-  const auto resultPorts = core.inputsOf(*next);
+  const auto probe = test_support::resultProbeAtEnd(core, vm, *entry);
+  ASSERT_TRUE(probe);
+  const auto resultPorts = core.inputsOf(*probe);
   ASSERT_EQ(resultPorts.size(), 1U);
   const auto result = vm.resultCells(resultPorts.front());
   ASSERT_EQ(result.size(), 2U);
@@ -665,10 +668,17 @@ TEST(VQLTypedVariadicFrameTest,
   const auto terminalRefused = terminalHarness.compile("7", terminalCap);
   EXPECT_FALSE(terminalRefused.success);
   EXPECT_EQ(terminalHarness.arena.cellCount(), terminalCellsBefore);
-  terminalCap.targetLibrary       = true;
-  const auto libraryReturnRefused = terminalHarness.compile("7", terminalCap);
-  EXPECT_FALSE(libraryReturnRefused.success);
-  EXPECT_EQ(terminalHarness.arena.cellCount(), terminalCellsBefore);
+  // A module build mints its dimensions before the compilation's mark, so
+  // they are named first; the refused build then leaves no cell either.
+  ASSERT_TRUE(
+      zigzag::vortex::abi::ensureModuleDimensions(terminalHarness.core));
+  const std::size_t moduleCellsBefore = terminalHarness.arena.cellCount();
+  terminalCap.module                  = CompilationOptions::ModuleBuild{
+                       .path = "lib:cap", .version = "1", .definitions = {}, .entry = true};
+  const auto moduleHaltRefused = terminalHarness.compile("7", terminalCap);
+  EXPECT_FALSE(moduleHaltRefused.success);
+  EXPECT_EQ(terminalHarness.arena.cellCount(), moduleCellsBefore);
+  terminalCap.module.reset();
   const auto terminalRetry = terminalHarness.compile("7");
   ASSERT_TRUE(terminalRetry.success) << terminalRetry.errorMessage;
 }

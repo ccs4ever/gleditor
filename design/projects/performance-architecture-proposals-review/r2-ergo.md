@@ -1,4 +1,4 @@
-# Round 2 critique: Programming Language Design & Ergonomics Expert (performance-architecture-proposals.md)
+# Round 2 critique: Language Design & Ergonomics (performance-architecture-proposals.md)
 
 Paths below are relative to the repo root.
 
@@ -34,7 +34,7 @@ None.
 
 ## MAJOR
 
-### 1. (§2.5, line 215) `inplace_vector<CellRef, 8>` creates arbitrary operand ceiling for surface languages
+### 1. (§2.5, line 215) Review finding
 
 Full title: `inplace_vector<CellRef, 8>` in P5 and U-P3 cannot fall back to heap, imposing an
 arbitrary 8-operand ceiling on surface language predicates and calls (violating Rule 4)

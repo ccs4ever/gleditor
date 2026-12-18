@@ -1,0 +1,153 @@
+#pragma once
+
+#include <expected>
+#include <string>
+#include <string_view>
+
+#include "common/xanadu/vagent/ast.hpp"
+#include "common/xanadu/vortex/vortex_core.hpp"
+#include "common/xanadu/zigzag/arena_manifold.hpp"
+
+namespace xanadu::vagent {
+
+inline constexpr std::string_view kR1AstKinds[] = {
+    // Literals and atoms.
+    "lit.int",
+    "lit.float",
+    "lit.str",
+    "lit.unit",
+    "lit.microversion",
+    "lit.duration",
+    "ident",
+    // Operators and references.
+    "unary",
+    "binary",
+    "assign",
+    "call",
+    "field",
+    // Compound expressions.
+    "let",
+    "if",
+    "block",
+    "list",
+    "cells",
+    "record",
+    "term",
+    "map",
+    "tuple",
+    "range",
+    "index",
+    "match",
+    "match.arm",
+    // Loops.
+    "while",
+    "for",
+    "for.believes",
+    // Statements and verbs.
+    "return",
+    "fail",
+    "yield",
+    "consume",
+    "emit",
+    "tell",
+    "untell",
+    "believe",
+    "forget",
+    "revise",
+    "spawn",
+    "adopt",
+    "achieve",
+    "ask",
+    "await.term",
+    "await.event",
+    "drop",
+    "install",
+    "uninstall",
+    "mount",
+    "unmount",
+    "stop",
+    "terminate",
+    "splice",
+    "static",
+    // Belief and code literals.
+    "believes",
+    "findall",
+    "code",
+    // Patterns.
+    "pattern.tuple",
+    "pattern.list",
+    "pattern.record",
+    "pattern.wildcard",
+    "pattern.ctor",
+    // Declarations — one tag per DeclKind so marshalDeclToR1 stays lossless.
+    "decl.agent",
+    "decl.event",
+    "decl.record",
+    "decl.predicate",
+    "decl.question",
+    "decl.capacity",
+    "decl.skill",
+    "decl.behavior",
+    "decl.goal",
+    "decl.plan",
+    "decl.fn",
+    "decl.answer",
+    "decl.handler",
+    "decl.field",
+    "decl.uses",
+    "decl.install",
+    "decl.behavioruse",
+    "decl.belief",
+    "decl.lifecycle",
+    // Structural nodes.
+    "program",
+    "import",
+    "param",
+    "plan.arm",
+    "contract",
+    "goalclause",
+};
+
+/// Files the canonical R1 AST kind strings on `programRoot +d.ast.kinds`.
+void ensureR1AstVocabulary(zigzag::ArenaManifold &arena,
+                           zigzag::vortex::VortexCore &core,
+                           zigzag::CellRef programRoot);
+
+/// Marshals a parsed VAgent `Expr` into the 2-degree-safe R1 AST cell schema:
+/// - Node cell text = canonical kind tag (`"lit.int"`, `"binary"`, etc.)
+/// - `node +d.name` -> token/operator/identifier text cell
+/// - `node +d.grab` -> first child, siblings chained on `+d.step`
+/// - `node +d.values` -> optional fresh type-annotation cell
+/// - `node +d.vars` -> optional `"line"` and `"col"` source coordinates
+[[nodiscard]] std::expected<zigzag::CellRef, std::string>
+marshalAstToR1(zigzag::ArenaManifold &arena, zigzag::vortex::VortexCore &core,
+               const Expr &expr);
+
+/// Marshals a parsed VAgent `Decl` into the R1 AST cell schema.
+[[nodiscard]] std::expected<zigzag::CellRef, std::string>
+marshalDeclToR1(zigzag::ArenaManifold &arena, zigzag::vortex::VortexCore &core,
+                const Decl &decl);
+
+/// Marshals a full parsed VAgent `Program` into the R1 AST cell schema.
+[[nodiscard]] std::expected<zigzag::CellRef, std::string>
+marshalProgramToR1(zigzag::ArenaManifold &arena,
+                   zigzag::vortex::VortexCore &core, const Program &program);
+
+/// Unmarshals a 2-degree R1 AST cell tree back into an `ExprPtr` for round-trip
+/// verification and host interop.
+[[nodiscard]] std::expected<ExprPtr, std::string>
+unmarshalR1ToAst(const zigzag::ArenaManifold &arena,
+                 const zigzag::vortex::VortexCore &core, zigzag::CellRef root);
+
+/// Unmarshals a 2-degree R1 AST declaration cell back into a `Decl`.
+[[nodiscard]] std::expected<Decl, std::string>
+unmarshalR1ToDecl(const zigzag::ArenaManifold &arena,
+                  const zigzag::vortex::VortexCore &core, zigzag::CellRef root);
+
+/// Unmarshals a 2-degree R1 AST program root cell back into a `Program`.
+[[nodiscard]] std::expected<Program, std::string>
+unmarshalR1ToProgram(const zigzag::ArenaManifold &arena,
+                     const zigzag::vortex::VortexCore &core,
+                     zigzag::CellRef root);
+
+} // namespace xanadu::vagent

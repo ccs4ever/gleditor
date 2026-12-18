@@ -9,8 +9,10 @@
 #include <filesystem>
 #include <optional>
 #include <span>
+#include <stdexcept>
 #include <string>
 #include <string_view>
+#include <unordered_map>
 #include <variant>
 #include <vector>
 
@@ -122,6 +124,17 @@ inline constexpr std::string_view kDimOverlayClaims  = "d.overlay-claims";
 inline constexpr std::string_view kDimSchemas        = "d.schemas";
 inline constexpr std::string_view kDimAlternates     = "d.alternates";
 inline constexpr std::string_view kDimDefault        = "d.default";
+/// A setting's ordered cell arguments, hung posward from its master cell:
+/// each cell is one argument. A keymap binding keeps a routine's call
+/// arguments here, and input.modalGlobalCommands keeps one allowed command
+/// per cell, so neither is words in the setting's value. Its presence is also
+/// what marks a keymap store as the shape this build reads (see
+/// requireKeymapShape).
+inline constexpr std::string_view kDimArgs = "d.args";
+
+/// The top-level group of system://keymap whose members are user macros. A
+/// macro is a member of this group; its name is never a prefix.
+inline constexpr std::string_view kKeymapMacroGroup = "macro";
 
 namespace palette {
 // WCAG AAA OkLCH Palette constants
@@ -264,9 +277,49 @@ inline constexpr std::string_view kVortexParallelThreshold =
     "vortex.parallel_threshold";
 inline constexpr std::string_view kVortexOrParallelSearch =
     "vortex.or_parallel_search";
+inline constexpr std::string_view kVortexStdlibSource = "vortex.stdlib_source";
 inline constexpr std::string_view kVortexLogicMaxCycles =
     "vortex.logic_max_cycles";
 inline constexpr std::int64_t kVortexLogicMaxCyclesDefault = 10'000'000;
+
+// Module ABI limits (design/vortex-module-abi.md §7.8). Their defaults are
+// zigzag::vortex::RuntimeLimits (vortex/runtime_limits.hpp).
+inline constexpr std::string_view kVortexModuleMaxClosureCells =
+    "vortex.module.max_closure_cells";
+inline constexpr std::string_view kVortexModuleMaxCompilerClosureCells =
+    "vortex.module.max_compiler_closure_cells";
+inline constexpr std::string_view kVortexModuleMaxManifestBytes =
+    "vortex.module.max_manifest_bytes";
+inline constexpr std::string_view kVortexModuleMaxDescriptorRecords =
+    "vortex.module.max_descriptor_records";
+inline constexpr std::string_view kVortexModuleMaxDependencies =
+    "vortex.module.max_dependencies";
+inline constexpr std::string_view kVortexAbiMaxHandles =
+    "vortex.abi.max_handles";
+inline constexpr std::string_view kVortexAbiMaxScopeDepth =
+    "vortex.abi.max_scope_depth";
+inline constexpr std::string_view kVortexAbiReclaimCells =
+    "vortex.abi.reclaim_cells";
+inline constexpr std::string_view kVortexCallMaxFuel  = "vortex.call.max_fuel";
+inline constexpr std::string_view kVortexCallMaxCells = "vortex.call.max_cells";
+inline constexpr std::string_view kVortexCallMaxScratchBytes =
+    "vortex.call.max_scratch_bytes";
+inline constexpr std::string_view kVortexCallMaxDepth = "vortex.call.max_depth";
+inline constexpr std::string_view kVortexCallMaxCycles =
+    "vortex.call.max_cycles";
+inline constexpr std::string_view kVortexGoalMaxIterations =
+    "vortex.goal.max_iterations";
+inline constexpr std::string_view kVortexMeshMaxArtifactNodes =
+    "vortex.mesh.max_artifact_nodes";
+
+// VQL shape ceilings (vql/shape_limits.hpp holds the defaults)
+inline constexpr std::string_view kVqlShapeMaxRules = "vql.shape.max_rules";
+inline constexpr std::string_view kVqlShapeMaxDepth = "vql.shape.max_depth";
+inline constexpr std::string_view kVqlPathMaxSteps  = "vql.path.max_steps";
+inline constexpr std::string_view kVqlReclaimTriggerCells =
+    "vql.reclaim.trigger_cells";
+inline constexpr std::string_view kVqlHeldClosureMaxNodes =
+    "vql.held_closure.max_nodes";
 
 // Vagent actor-executor policy (design/vagent-actor-executor.md §4.1/§4.2)
 inline constexpr std::string_view kVagentReadyPerMessage =
@@ -288,6 +341,126 @@ inline constexpr std::string_view kVagentReclaimDeadline =
     "vagent.reclaim_deadline";
 inline constexpr std::string_view kVagentMaxLiveCells = "vagent.max_live_cells";
 inline constexpr std::string_view kVagentCompactEvery = "vagent.compact_every";
+inline constexpr std::string_view kVagentMaxActors    = "vagent.max_actors";
+inline constexpr std::string_view kVagentMaxMailbox   = "vagent.max_mailbox";
+inline constexpr std::string_view kVagentMaxDeliveries =
+    "vagent.max_deliveries";
+inline constexpr std::string_view kVagentValueOperations =
+    "vagent.value_operations";
+inline constexpr std::string_view kVagentBeliefEventDepth =
+    "vagent.belief_event_depth";
+inline constexpr std::string_view kVagentConditionFuel =
+    "vagent.condition_fuel";
+inline constexpr std::string_view kVagentMaintainBackoff =
+    "vagent.maintain_backoff";
+inline constexpr std::string_view kVagentMaintainBackoffMs =
+    "vagent.maintain_backoff_ms";
+inline constexpr std::string_view kVagentSendRetries = "vagent.send_retries";
+inline constexpr std::string_view kVagentSendRetryInterval =
+    "vagent.send_retry_interval";
+inline constexpr std::string_view kVagentSendRetryIntervalMs =
+    "vagent.send_retry_interval_ms";
+inline constexpr std::string_view kVagentRenewFraction =
+    "vagent.renew_fraction";
+inline constexpr std::string_view kVagentMaxInstructions =
+    "vagent.max_instructions";
+inline constexpr std::string_view kVagentSpawnStamp = "vagent.spawn_stamp";
+inline constexpr std::string_view kVagentMaxSources = "vagent.max_sources";
+inline constexpr std::string_view kVagentMaxCandidates =
+    "vagent.max_candidates";
+inline constexpr std::string_view kVagentScopeDepth =
+    "vagent.epistemic_scope_depth";
+inline constexpr std::string_view kVagentNestedScopes =
+    "vagent.epistemic_nested_scopes";
+inline constexpr std::string_view kVagentEpistemicHistory =
+    "vagent.epistemic_history";
+inline constexpr std::string_view kVagentEpistemicDedup =
+    "vagent.epistemic_dedup";
+inline constexpr std::string_view kVagentEpistemicKeysPerSource =
+    "vagent.epistemic_keys_per_source";
+inline constexpr std::string_view kVagentEpistemicIngressQueue =
+    "vagent.epistemic_ingress_queue";
+inline constexpr std::string_view kVagentEpistemicIngressQueuePerSource =
+    "vagent.epistemic_ingress_queue_per_source";
+inline constexpr std::string_view kVagentEpistemicOutcomeLog =
+    "vagent.epistemic_outcome_log";
+inline constexpr std::string_view kVagentEpistemicCells =
+    "vagent.epistemic_cells";
+inline constexpr std::string_view kVagentEpistemicIngestPerWake =
+    "vagent.epistemic_ingest_per_wake";
+inline constexpr std::string_view kVagentEpistemicArenaSlots =
+    "vagent.epistemic_arena_slots";
+inline constexpr std::string_view kVagentAdmissionPauseMs =
+    "vagent.admission_pause_ms";
+inline constexpr std::string_view kVagentEpistemicHealthHalfLife =
+    "vagent.epistemic_health_half_life";
+inline constexpr std::string_view kVagentEpistemicSuspectFraction =
+    "vagent.epistemic_suspect_fraction";
+inline constexpr std::string_view kVagentEpistemicSuspectMinEvents =
+    "vagent.epistemic_suspect_min_events";
+inline constexpr std::string_view kVagentEpistemicHealthReplayRing =
+    "vagent.epistemic_health_replay_ring";
+inline constexpr std::string_view kVagentEpistemicHealthSequenceGap =
+    "vagent.epistemic_health_sequence_gap";
+inline constexpr std::string_view kVagentEpistemicHealthPending =
+    "vagent.epistemic_health_pending";
+inline constexpr std::string_view kVagentEpistemicHealthPendingPerGrant =
+    "vagent.epistemic_health_pending_per_grant";
+inline constexpr std::string_view kVagentEpistemicControlPerWake =
+    "vagent.epistemic_control_per_wake";
+inline constexpr std::string_view kVagentEpistemicHealthReasons =
+    "vagent.epistemic_health_reasons";
+inline constexpr std::string_view kVagentEpistemicHealthActions =
+    "vagent.epistemic_health_actions";
+inline constexpr std::string_view kVagentEpistemicSignedMessageBytes =
+    "vagent.epistemic_signed_message_bytes";
+inline constexpr std::string_view kVagentEpistemicDelegationCache =
+    "vagent.epistemic_delegation_cache";
+inline constexpr std::string_view kVagentEpistemicVerifyPerPeer =
+    "vagent.epistemic_verify_per_peer";
+inline constexpr std::string_view kVagentEpistemicWallRollbackMs =
+    "vagent.epistemic_wall_rollback_ms";
+inline constexpr std::string_view kVagentEpistemicIncarnationStep =
+    "vagent.epistemic_incarnation_step";
+inline constexpr std::string_view kVagentEpistemicClockDriftPpm =
+    "vagent.epistemic_clock_drift_ppm";
+inline constexpr std::string_view kVagentEpistemicClockRepairFraction =
+    "vagent.epistemic_clock_repair_fraction";
+inline constexpr std::string_view kVagentEpistemicClockPairIntervalMs =
+    "vagent.epistemic_clock_pair_interval_ms";
+inline constexpr std::string_view kVagentEpistemicClockPairTimeoutMs =
+    "vagent.epistemic_clock_pair_timeout_ms";
+inline constexpr std::string_view kVagentEpistemicWallSyncUncertaintyMs =
+    "vagent.epistemic_wall_sync_uncertainty_ms";
+inline constexpr std::string_view kVagentEpistemicMaxPathLatenessMs =
+    "vagent.epistemic_max_path_lateness_ms";
+inline constexpr std::string_view kVagentEpistemicTimeClassHalfLife =
+    "vagent.epistemic_time_class_half_life";
+inline constexpr std::string_view kVagentEpistemicTimeSuspectFraction =
+    "vagent.epistemic_time_suspect_fraction";
+inline constexpr std::string_view kVagentEpistemicCommonCauseSources =
+    "vagent.epistemic_common_cause_sources";
+inline constexpr std::string_view kVagentEpistemicCommonCauseWindowMs =
+    "vagent.epistemic_common_cause_window_ms";
+inline constexpr std::string_view kVagentEpistemicClockLineage =
+    "vagent.epistemic_clock_lineage";
+inline constexpr std::string_view kVagentEpistemicSteadyDriftPpm =
+    "vagent.epistemic_steady_drift_ppm";
+inline constexpr std::string_view kVagentEpistemicHeartbeatFloorMs =
+    "vagent.epistemic_heartbeat_floor_ms";
+inline constexpr std::string_view kVagentEpistemicSequenceGapNote =
+    "vagent.epistemic_sequence_gap_note";
+inline constexpr std::string_view kVagentTuiBorders = "vagent.tui.borders";
+inline constexpr std::string_view kVagentTuiHistorySize =
+    "vagent.tui.history_size";
+inline constexpr std::string_view kVagentTuiSplitThreshold =
+    "vagent.tui.split_threshold";
+inline constexpr std::string_view kVagentTuiMaxLogEntries =
+    "vagent.tui.max_log_entries";
+inline constexpr std::string_view kVagentTuiQuerySolutionLimit =
+    "vagent.tui.query_solution_limit";
+inline constexpr std::string_view kVagentTuiInspectDepth =
+    "vagent.tui.inspect_depth";
 
 // UI
 inline constexpr std::string_view kTabBarVisible       = "tabBarVisible";
@@ -873,7 +1046,13 @@ struct SettingValue {
 
 struct SettingEntry {
   std::string name;
+  /// Where the setting hangs in the group tree, read from the group cells.
   std::vector<std::string> groupPath;
+  /// The setting's own name inside its group (its clone's text), without the
+  /// path that `name` carries for dotted settings.
+  std::string leafName;
+  /// Cell arguments, in rank order along d.args; empty for most settings.
+  std::vector<std::string> args;
   std::string notes;
   SettingSchema schema;
   SettingValue value;
@@ -894,6 +1073,13 @@ struct SettingSpec {
   std::string name;
   std::string notes;
   std::vector<SettingSchemaShape> schemas;
+  /// When set, the setting lives in exactly this group path (empty: outside
+  /// every group) and `name` is its leaf taken verbatim; a `.` in it is a
+  /// character of the name, not a group separator. When unset, `name` is split
+  /// on `.` into groups, as the shipped defaults are written.
+  std::optional<std::vector<std::string>> groupPath;
+  /// Cell arguments, minted as cells on d.args from the setting.
+  std::vector<std::string> args;
 };
 
 class SystemStoreModel {
@@ -923,6 +1109,11 @@ public:
   }
   [[nodiscard]] gleditor::cpp26::optional<const SettingEntry &>
   find(std::string_view name) const noexcept;
+  /// The setting @p leaf inside exactly @p groupPath; unlike find() it cannot
+  /// be fooled by a name that spells the same as another setting's path.
+  [[nodiscard]] gleditor::cpp26::optional<const SettingEntry &>
+  findIn(std::span<const std::string> groupPath,
+         std::string_view leaf) const noexcept;
 
   // Generic value queries
   [[nodiscard]] double getDouble(std::string_view name,
@@ -954,6 +1145,10 @@ public:
                                       std::string_view name,
                                       std::span<const CellValue> values);
 
+  static MicroversionId updateEntry(Store &store, MicroversionId version,
+                                    const SettingEntry &entry,
+                                    std::span<const CellValue> values);
+
   static MicroversionId resetToDefault(Store &store,
                                        std::optional<MicroversionId> parent,
                                        std::string_view name);
@@ -981,6 +1176,11 @@ MicroversionId setSetting(Store &store, std::optional<MicroversionId> parent,
   (vals.emplace_back(std::forward<Args>(args)), ...);
   return setSetting(store, parent, name, std::span<const CellValue>{vals});
 }
+
+/// setSetting for the setting @p leaf of exactly @p groupPath.
+MicroversionId setSettingIn(Store &store, std::optional<MicroversionId> parent,
+                            std::span<const std::string> groupPath,
+                            std::string_view leaf, const CellValue &value);
 
 MicroversionId resetSettingToDefault(Store &store,
                                      std::optional<MicroversionId> parent,
@@ -1026,9 +1226,31 @@ inline constexpr std::string_view kModalGlobalCommands =
     "input.modalGlobalCommands";
 }
 
+/**
+ * @class KeymapShapeUnreadable
+ * @brief Thrown for a keymap store written before call arguments were cells.
+ *
+ * Refused by name like the other store formats: an old keymap may spell a
+ * binding's arguments inside its name, and reading that as a plain action
+ * would bind a key to something that no longer dispatches.
+ */
+class KeymapShapeUnreadable : public std::runtime_error {
+public:
+  using std::runtime_error::runtime_error;
+};
+
+/// Throws KeymapShapeUnreadable when @p store is a keymap whose dimensions
+/// resolve but which has no d.args. A store whose names cannot be read at all
+/// (another permascroll) is left alone: that is not an old shape.
+void requireKeymapShape(const Store &store);
+
 struct KeymapConfig {
   std::vector<std::string> modalGlobalCommands{"std:xuzz/quit"};
+  /// Action name and key combination. Macros are not here: they are the
+  /// members of the keymap's `macro` group, loaded by the Vortex host.
   std::vector<std::pair<std::string, std::string>> bindings;
+  /// The arguments of the bindings that have any, by action name.
+  std::unordered_map<std::string, std::vector<std::string>> arguments;
   [[nodiscard]] std::optional<std::string>
   bindingFor(std::string_view action) const;
 

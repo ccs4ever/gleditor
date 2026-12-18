@@ -21,10 +21,12 @@ bool isResumeScalar(const CellValue &value) {
          std::holds_alternative<bool>(value);
 }
 
-ExecutionResult resumeFailure(const CellRef opcode, std::string message) {
+ExecutionResult resumeFailure(const CellRef opcode, std::string message,
+                              std::optional<FaultCause> fault = std::nullopt) {
   return {.success       = false,
           .failingClause = opcode,
-          .errorMessage  = std::move(message)};
+          .errorMessage  = std::move(message),
+          .fault         = fault};
 }
 
 } // namespace
@@ -36,7 +38,9 @@ VortexVM::executeResumeInit(const CellRef opcode,
   const auto inputSlots  = inputsOf(opcode);
   const auto outputSlots = outputsOf(opcode);
   if (!cursor) return resumeFailure(opcode, "ResumeInit requires a cursor");
-  if (inputSlots.size() != 1 || inputs.size() != 1 || outputSlots.size() != 1)
+  if (!acceptsOperands(OpcodeKind::ResumeInit, inputSlots.size(),
+                       outputSlots.size()) ||
+      inputs.size() != inputSlots.size())
     return resumeFailure(opcode, "ResumeInit expects one input and one output");
   if (!isResumeScalar(inputs.front()))
     return resumeFailure(opcode, "resume-state values must be Int64 or Bool");
@@ -97,7 +101,7 @@ VortexVM::executeResumeInit(const CellRef opcode,
       cellReferences_.erase(outputSlot);
     }
     savepoint.rollback();
-    return resumeFailure(opcode, error.what());
+    return resumeFailure(opcode, error.what(), faultOf(error));
   }
 }
 
@@ -107,8 +111,9 @@ VortexVM::executeResumeSet(const CellRef opcode,
                            const std::optional<CellRef> cursor) {
   const auto inputSlots = inputsOf(opcode);
   if (!cursor) return resumeFailure(opcode, "ResumeSet requires a cursor");
-  if (inputSlots.size() != 2 || inputs.size() != 2 ||
-      !outputsOf(opcode).empty()) {
+  if (!acceptsOperands(OpcodeKind::ResumeSet, inputSlots.size(),
+                       outputsOf(opcode).size()) ||
+      inputs.size() != inputSlots.size()) {
     return resumeFailure(opcode, "ResumeSet expects two inputs and no outputs");
   }
   if (!isResumeScalar(inputs[1]))

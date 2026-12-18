@@ -29,6 +29,7 @@
 #include <gleditor/doc_switcher.hpp>
 #include <gleditor/form.hpp>
 #include <gleditor/media_widget.hpp>
+#include <gleditor/paths.hpp>
 #include <gleditor/radial_menu.hpp>
 #include <gleditor/render_state.hpp>
 #include <gleditor/renderer.hpp>
@@ -38,11 +39,13 @@
 
 #include "cli.hpp"
 #include "view_coordinator.hpp"
+#include "xuzz_stdlib.hpp"
 
 #include "common/ui/evidence/evidence_case_panel.hpp"
 #include "common/ui/lens_file_picker.hpp"
 #include "common/ui/quotation_builder_overlay.hpp"
 #include "common/ui/store_object_manager.hpp"
+#include "common/ui/vortex_host.hpp"
 #include "common/ui/walks.hpp"
 #include "common/xanadu/config.hpp"
 #include "common/xanadu/framing.hpp"
@@ -51,7 +54,6 @@
 #include "common/xanadu/system_docs.hpp"
 #include "common/xanadu/torrent.hpp"
 #include "common/xanadu/user_permascroll.hpp"
-#include "common/xanadu/vortex/vortex_host.hpp"
 #include "common/xanadu/zigzag/arena_manifold.hpp"
 #include "common/xanadu/zigzag/filesystem_lens.hpp"
 #include "common/xanadu/zigzag/lens_uri.hpp"
@@ -125,6 +127,24 @@ void applyKeymap(
     if (!combo) {
       GLEDITOR_LOG_WARN("xuzz.keymap", "{}: \"{}\" is not a key combination",
                         act, comboStr);
+      continue;
+    }
+
+    // A binding with arguments is a call: the routine's name is the setting,
+    // the arguments are its d.args cells, and nothing is split out of a string.
+    if (const auto args = keymap.arguments.find(act);
+        args != keymap.arguments.end()) {
+      if (!zigzagPresentation) {
+        GLEDITOR_LOG_DEBUG("xuzz.keymap", "{}: not a command in this program",
+                           act);
+        continue;
+      }
+      commands.registerOrRebindAction(
+          act, "Keymap call: " + act,
+          [zigzagPresentation, act, callArgs = args->second] {
+            std::ignore = zigzagPresentation->dispatchCall(act, callArgs);
+          },
+          combo->first, combo->second);
       continue;
     }
 
@@ -1593,6 +1613,9 @@ int XuzzApp::run(const int argc, char **argv) {
       session->systemStore(xanadu::SystemDocKind::Layout));
   zigzagPresentation->setPresentationConfig(initialLayout.zigzag);
   if (auto vHost = zigzagPresentation->vortexHost()) {
+    // The application's own action catalogs, through the public installer
+    // (module ABI §13.4).
+    installXuzzModules(vHost->stdlib());
     vHost->loadConfigFromStore(
         session->systemStore(xanadu::SystemDocKind::Settings));
     vHost->loadMacrosFromStore(

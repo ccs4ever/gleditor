@@ -7,11 +7,17 @@
 
 #include <chrono>
 #include <iostream>
+#include <optional>
+#include <stdexcept>
 #include <string>
+#include <string_view>
+#include <utility>
 #include <vector>
 
+#include "../support/vortex_abi_fixture.hpp"
 #include "common/xanadu/store.hpp"
 #include "common/xanadu/system_docs.hpp"
+#include "common/xanadu/vortex/program_export.hpp"
 #include "common/xanadu/vortex/vortex_core.hpp"
 #include "common/xanadu/vortex/vortex_stdlib.hpp"
 #include "common/xanadu/vortex/vortex_vm.hpp"
@@ -30,6 +36,15 @@ struct LogicHarness {
   VortexCore core{arena};
   VortexVM vm{core};
   VortexStdLib stdlib{core, vm};
+};
+
+/// The harness of the tests that call routines, through the module ABI.
+struct AbiLogicHarness {
+  test_support::AbiFixture abi;
+  ArenaManifold &arena = abi.arena;
+  VortexCore &core     = abi.core;
+  VortexVM &vm         = abi.vm;
+  VortexStdLib &stdlib = abi.stdlib;
 };
 
 TEST(VortexLogicTest, GenesisMintsDClauseDimension) {
@@ -173,7 +188,7 @@ TEST(VortexLogicTest, InvalidSerializedOpcodeKindsAreNotDecoded) {
   LogicHarness h;
   const auto negative = h.arena.makeScalarCell(std::int64_t{-1});
   const auto tooLarge = h.arena.makeScalarCell(
-      static_cast<std::int64_t>(OpcodeKind::CheckClosureCall) + 1);
+      static_cast<std::int64_t>(zigzag::vortex::opcodeCount));
 
   EXPECT_FALSE(h.vm.getOpcodeKind(negative));
   EXPECT_FALSE(h.vm.getOpcodeKind(tooLarge));
@@ -231,9 +246,7 @@ TEST(VortexLogicTest, ChoiceAndFailBacktracking) {
   EXPECT_TRUE(h.core.arena().link(opAlt, h.core.dims().spin, false, opHalt));
 
   // Bind inputs
-  CellRef altTarget =
-      h.core.arena().makeScalarCell(static_cast<std::int64_t>(opAlt));
-  h.core.bindInput(opChoice, altTarget);
+  h.core.bindInput(opChoice, opAlt);
 
   CellRef valFirst = h.core.arena().makeCell("first");
   h.core.bindInput(opUnify1, x);
@@ -287,8 +300,10 @@ TEST(VortexLogicTest, ChoiceRequiresAValidAlternativeBeforeRecording) {
   };
 
   checkRejectedChoice(false, 0);
-  checkRejectedChoice(true, static_cast<std::int64_t>(noCell));
-  checkRejectedChoice(true, 0);
+  // A cell holding a small number, noCell (0) included, decodes as that
+  // opcode (0 is Add), the reading BranchFalseCell's operand has always had,
+  // so a negative number is what stands for "not an instruction" here.
+  checkRejectedChoice(true, -1);
 }
 
 TEST(VortexLogicTest, AnonymousChoicePointRemainsBacktrackable) {
@@ -331,13 +346,59 @@ TEST(VortexLogicTest, BacktrackStopsAtForeignCursorChoicePoint) {
   EXPECT_EQ(h.arena.outstandingMarks(), 0U);
 }
 
+TEST(VortexLogicTest, DetachedChoicePointsStayIsolatedBothDirections) {
+  LogicHarness h;
+  const auto altOp = h.vm.mintOpcode(OpcodeKind::Halt);
+  const auto cur   = h.vm.spawnCursor(altOp, "run");
+
+  // A cursor-owned point below, a detached point on top: the cursor's
+  // backtrack must not consume the detached point — its mark sits
+  // under allocations the run may already have minted.
+  h.vm.pushChoicePoint(cur, altOp);
+  h.vm.pushChoicePoint(std::nullopt, altOp);
+  ASSERT_EQ(h.vm.choiceDepth(), 2U);
+  EXPECT_FALSE(h.vm.backtrack(cur));
+  EXPECT_EQ(h.vm.choiceDepth(), 2U);
+
+  // The detached point unwinds itself, then the cursor's own is
+  // reachable again.
+  EXPECT_TRUE(h.vm.backtrack(std::nullopt));
+  EXPECT_TRUE(h.vm.backtrack(cur));
+  EXPECT_EQ(h.vm.choiceDepth(), 0U);
+  EXPECT_EQ(h.arena.outstandingMarks(), 0U);
+
+  // The mirror: a detached backtrack must not eat a cursor-owned top.
+  h.vm.pushChoicePoint(cur, altOp);
+  EXPECT_FALSE(h.vm.backtrack(std::nullopt));
+  EXPECT_EQ(h.vm.choiceDepth(), 1U);
+  EXPECT_TRUE(h.vm.backtrack(cur));
+  EXPECT_EQ(h.vm.choiceDepth(), 0U);
+  EXPECT_EQ(h.arena.outstandingMarks(), 0U);
+}
+
+TEST(VortexLogicTest, DisposeCursorUnlinksTheRankAndForgetsThePc) {
+  LogicHarness h;
+  const auto altOp = h.vm.mintOpcode(OpcodeKind::Halt);
+  const auto keep  = h.vm.spawnCursor(altOp, "keep");
+  const auto spec  = h.vm.spawnCursor(altOp, "speculative");
+  ASSERT_EQ(h.vm.activeCursors().size(), 2U);
+
+  h.vm.disposeCursor(spec);
+  const auto live = h.vm.activeCursors();
+  ASSERT_EQ(live.size(), 1U);
+  EXPECT_EQ(live.front(), keep);
+  EXPECT_FALSE(h.vm.getCursorOpcode(spec).has_value());
+  // The surviving cursor is untouched.
+  EXPECT_TRUE(h.vm.getCursorOpcode(keep).has_value());
+}
+
 TEST(VortexLogicTest, MemoKeyLookupDistinguishesEmptyKeyFromMiss) {
   LogicHarness h;
-  const auto unregistered = h.vm.mintOpcode(OpcodeKind::Nop);
-  const auto emptyKeyOp   = h.vm.mintOpcode(OpcodeKind::Nop);
+  const auto unregistered = h.vm.mintOpcode(OpcodeKind::Add);
+  const auto emptyKeyOp   = h.vm.mintOpcode(OpcodeKind::Add);
 
   EXPECT_FALSE(h.vm.getMemoKey(unregistered));
-  h.vm.enableMemoization(emptyKeyOp, "");
+  ASSERT_TRUE(h.vm.enableMemoization(emptyKeyOp, ""));
   ASSERT_TRUE(h.vm.getMemoKey(emptyKeyOp));
   EXPECT_TRUE(h.vm.getMemoKey(emptyKeyOp)->empty());
 }
@@ -392,9 +453,7 @@ TEST(VortexLogicTest, RecordedBarrierCutsStatementChoicesButKeepsTheCaller) {
   ASSERT_TRUE(h.core.arena().link(depth, h.core.dims().spin, false, choose));
   ASSERT_TRUE(h.core.arena().link(choose, h.core.dims().spin, false, cut));
   const auto alternative = h.vm.mintOpcode(OpcodeKind::Nop);
-  const auto altTarget =
-      h.core.arena().makeScalarCell(static_cast<std::int64_t>(alternative));
-  h.core.bindInput(choose, altTarget);
+  h.core.bindInput(choose, alternative);
   const auto cursor = h.vm.spawnCursor(depth);
 
   h.vm.pushChoicePoint(cursor, alternative);
@@ -406,22 +465,149 @@ TEST(VortexLogicTest, RecordedBarrierCutsStatementChoicesButKeepsTheCaller) {
   h.vm.clearChoicePoints();
 }
 
-TEST(VortexLogicTest, StdLogicModuleRegistrationAndDiscovery) {
+// OAF-3: the floor is read inside cut(), so a barrier-0 Cut cannot pop the
+// choice points an enclosing call or stream left below it.
+TEST(VortexLogicTest, CutFloorClampsEveryBarrierAndRestores) {
   LogicHarness h;
+  EXPECT_EQ(h.vm.cutFloor(), 0U);
+  const auto alternative = h.vm.mintOpcode(OpcodeKind::Nop);
+  const auto cursor      = h.vm.spawnCursor(alternative);
+  for (int index = 0; index < 3; ++index)
+    h.vm.pushChoicePoint(cursor, alternative);
+  const auto marks = h.arena.outstandingMarks();
+  EXPECT_EQ(h.vm.setCutFloor(2), &h.vm);
+  EXPECT_EQ(h.vm.cutFloor(), 2U);
 
-  EXPECT_TRUE(h.stdlib.has("std:logic"));
-  EXPECT_TRUE(h.stdlib.has("std:logic/unify"));
-  EXPECT_TRUE(h.stdlib.has("std:logic/var"));
-  EXPECT_TRUE(h.stdlib.has("std:logic/is_var"));
-  EXPECT_TRUE(h.stdlib.has("std:logic/term"));
-  EXPECT_TRUE(h.stdlib.has("std:logic/deref"));
-  EXPECT_TRUE(h.stdlib.has("std:logic/choice"));
-  EXPECT_TRUE(h.stdlib.has("std:logic/fail"));
-  EXPECT_TRUE(h.stdlib.has("std:logic/cut"));
-  EXPECT_TRUE(h.stdlib.has("std:logic/equal"));
-  EXPECT_TRUE(h.stdlib.has("std:logic/member"));
-  EXPECT_TRUE(h.stdlib.has("std:logic/append"));
-  EXPECT_TRUE(h.stdlib.has("std:logic/length"));
+  const auto cut = h.vm.mintOpcode(OpcodeKind::Cut);
+  h.core.bindInput(cut, h.arena.makeScalarCell(std::int64_t{0}));
+  h.vm.setCursorOpcode(cursor, cut);
+  ASSERT_TRUE(h.vm.step(cursor).success);
+  EXPECT_EQ(h.vm.choiceDepth(), 2U);
+  EXPECT_EQ(h.arena.outstandingMarks(), marks - 1);
+  h.vm.clearChoicePoints();
+  EXPECT_EQ(h.vm.choiceDepth(), 2U) << "the host's cut is clamped as well";
+
+  // A barrier above the floor cuts to itself; lowering the floor lets the
+  // owner of the choices below unwind them.
+  h.vm.pushChoicePoint(cursor, alternative);
+  h.vm.cut(3);
+  EXPECT_EQ(h.vm.choiceDepth(), 3U);
+  h.vm.setCutFloor(0)->cut(0);
+  EXPECT_EQ(h.vm.choiceDepth(), 0U);
+}
+
+TEST(VortexLogicTest, CutWritesNothingAndRefusesAMissingBarrier) {
+  AbiLogicHarness h;
+  const auto cut      = h.vm.mintOpcode(OpcodeKind::Cut);
+  const auto cursor   = h.vm.spawnCursor(cut);
+  const auto executed = h.vm.step(cursor);
+  EXPECT_FALSE(executed.success);
+  EXPECT_NE(executed.errorMessage.find("Cut rejects 0 input"),
+            std::string::npos)
+      << executed.errorMessage;
+
+  const auto routine = h.abi.entry("std:logic", "cut");
+  ASSERT_TRUE(routine.has_value());
+  EXPECT_EQ(h.core.inputsOf(*routine).size(), 1U);
+  EXPECT_TRUE(h.core.outputsOf(*routine).empty());
+  EXPECT_TRUE(h.abi.call("std:logic", "cut", {std::int64_t{0}}).empty());
+}
+
+// The verify fallback of PR-3: the barrier is a depth the program read.
+TEST(VortexLogicTest, CutBarrierMustBeAReadDepthOrAConstantOffsetOfOne) {
+  LogicHarness h;
+  const auto depthOp = h.vm.mintOpcode(OpcodeKind::ChoiceDepth);
+  const auto depth   = h.arena.makeCell();
+  h.core.bindOutput(depthOp, depth);
+  const auto offset = [&](const OpcodeKind kind, const bool depthFirst) {
+    const auto op       = h.vm.mintOpcode(kind);
+    const auto constant = h.arena.makeScalarCell(std::int64_t{1});
+    h.core.bindInput(op, depthFirst ? depth : constant);
+    h.core.bindInput(op, depthFirst ? constant : depth);
+    const auto out = h.arena.makeCell();
+    h.core.bindOutput(op, out);
+    return std::pair{op, out};
+  };
+  const auto cutTo = [&](const CellRef barrier) {
+    const auto op = h.vm.mintOpcode(OpcodeKind::Cut);
+    h.core.bindInput(op, barrier);
+    return op;
+  };
+  const auto verify = [&](std::vector<CellRef> program) {
+    return cutBarrierRefusal(h.core, h.vm, program);
+  };
+
+  EXPECT_EQ(verify({depthOp, cutTo(depth)}), std::nullopt);
+  for (const auto &[kind, depthFirst] :
+       {std::pair{OpcodeKind::Add, true}, std::pair{OpcodeKind::Add, false},
+        std::pair{OpcodeKind::Sub, true}}) {
+    const auto [op, out] = offset(kind, depthFirst);
+    EXPECT_EQ(verify({depthOp, op, cutTo(out)}), std::nullopt)
+        << opcodeInfo(kind).identifier
+        << (depthFirst ? " depth+c" : " c+depth");
+  }
+
+  const auto refused = [&](std::vector<CellRef> program,
+                           const std::string_view why) {
+    const auto refusal = verify(std::move(program));
+    ASSERT_TRUE(refusal.has_value()) << why;
+    EXPECT_NE(refusal->find("Cut "), std::string::npos) << *refusal;
+  };
+  refused({cutTo(h.arena.makeScalarCell(std::int64_t{0}))}, "literal");
+  refused({cutTo(h.arena.makeCell())}, "unproduced");
+  refused({cutTo(depth)}, "depth not read by the program");
+  {
+    const auto [op, out] = offset(OpcodeKind::Sub, false);
+    refused({depthOp, op, cutTo(out)}, "constant minus depth");
+  }
+  {
+    const auto scale = h.vm.mintOpcode(OpcodeKind::Mul);
+    h.core.bindInput(scale, depth);
+    h.core.bindInput(scale, h.arena.makeScalarCell(std::int64_t{1}));
+    const auto out = h.arena.makeCell();
+    h.core.bindOutput(scale, out);
+    refused({depthOp, scale, cutTo(out)}, "only Add and Sub offset a depth");
+  }
+  {
+    const auto twice   = h.vm.mintOpcode(OpcodeKind::Add);
+    const auto doubled = h.arena.makeCell();
+    h.core.bindInput(twice, depth);
+    h.core.bindInput(twice, depth);
+    h.core.bindOutput(twice, doubled);
+    refused({depthOp, twice, cutTo(doubled)}, "depth plus depth");
+  }
+
+  // Export runs the same check over the instructions its walk reaches.
+  const std::vector<CellRef> literal{
+      cutTo(h.arena.makeScalarCell(std::int64_t{0}))};
+  try {
+    (void)collectProgramRelocations(h.core, h.vm, literal);
+    ADD_FAILURE() << "a literal barrier exported";
+  } catch (const std::runtime_error &error) {
+    EXPECT_NE(std::string_view{error.what()}.find("cannot export: Cut"),
+              std::string_view::npos)
+        << error.what();
+  }
+  const std::vector<CellRef> read{depthOp, cutTo(depth)};
+  EXPECT_NO_THROW((void)collectProgramRelocations(h.core, h.vm, read));
+}
+
+TEST(VortexLogicTest, StdLogicModuleRegistrationAndDiscovery) {
+  AbiLogicHarness h;
+
+  EXPECT_TRUE(h.abi.has("std:logic"));
+  EXPECT_TRUE(h.abi.has("std:logic", "unify"));
+  EXPECT_TRUE(h.abi.has("std:logic", "var"));
+  EXPECT_TRUE(h.abi.has("std:logic", "is_var"));
+  EXPECT_TRUE(h.abi.has("std:logic", "term"));
+  EXPECT_TRUE(h.abi.has("std:logic", "deref"));
+  EXPECT_TRUE(h.abi.has("std:logic", "choice"));
+  EXPECT_TRUE(h.abi.has("std:logic", "fail"));
+  EXPECT_TRUE(h.abi.has("std:logic", "cut"));
+  EXPECT_TRUE(h.abi.has("std:logic", "equal"));
+  EXPECT_TRUE(h.abi.has("std:logic", "member"));
+  EXPECT_TRUE(h.abi.has("std:logic", "append"));
+  EXPECT_TRUE(h.abi.has("std:logic", "length"));
 }
 
 TEST(VortexLogicTest, PredicateEqualResolution) {
@@ -681,40 +867,39 @@ TEST(VortexLogicTest, HypermediaManifoldPredicates) {
 
   CellRef c1 = h.core.arena().makeScalarCell(static_cast<std::int64_t>(100));
   CellRef c2 = h.core.arena().makeScalarCell(static_cast<std::int64_t>(200));
-  DimRef d1  = h.core.arena().makeCell("d.test");
+  DimRef d1  = h.core.mintDimension("d.test");
 
   EXPECT_TRUE(h.core.arena().link(c1, d1, zigzag::DimVector::POS, c2));
 
   // 1. Query cell_value(CellId, Val) for c1
-  CellRef c1Ref  = h.core.arena().makeScalarCell(static_cast<std::int64_t>(c1));
-  CellRef valVar = h.stdlib.makeVar("Val");
+  CellRef c1Ref   = h.core.arena().makeReference(c1).value();
+  CellRef valVar  = h.stdlib.makeVar("Val");
   CellRef goalVal = h.stdlib.makeTerm("cell_value", {c1Ref, valVar});
   auto valSols    = h.stdlib.solveQuery(goalVal);
   ASSERT_FALSE(valSols.empty());
   EXPECT_EQ(valSols[0].formatted["Val"], "100");
 
   // 2. Query cell_link(From, Dim, Dir, To)
-  CellRef fromRef =
-      h.core.arena().makeScalarCell(static_cast<std::int64_t>(c1));
-  CellRef toVar  = h.stdlib.makeVar("To");
-  CellRef dimVar = h.stdlib.makeVar("Dim");
-  CellRef dirVar = h.stdlib.makeVar("Dir");
+  CellRef fromRef = h.core.arena().makeReference(c1).value();
+  CellRef toVar   = h.stdlib.makeVar("To");
+  CellRef dimVar  = h.stdlib.makeVar("Dim");
+  CellRef dirVar  = h.stdlib.makeVar("Dir");
   CellRef goalLink =
       h.stdlib.makeTerm("cell_link", {fromRef, dimVar, dirVar, toVar});
   auto linkSols = h.stdlib.solveQuery(goalLink);
   ASSERT_FALSE(linkSols.empty());
-  EXPECT_EQ(linkSols[0].formatted["Dir"], "pos");
-  EXPECT_EQ(linkSols[0].formatted["To"], std::to_string(c2));
+  EXPECT_EQ(linkSols[0].formatted["Dir"], "1");
+  EXPECT_EQ(linkSols[0].formatted["To"], "#" + std::to_string(c2));
 
   // 3. Query bridge_edge(U, Dim, V)
   CellRef uVar       = h.stdlib.makeVar("U");
   CellRef vVar       = h.stdlib.makeVar("V");
-  CellRef dRef       = h.core.arena().makeCell("d.test");
+  CellRef dRef       = h.core.arena().makeReference(d1).value();
   CellRef goalBridge = h.stdlib.makeTerm("bridge_edge", {uVar, dRef, vVar});
   auto bridgeSols    = h.stdlib.solveQuery(goalBridge);
   ASSERT_FALSE(bridgeSols.empty());
-  EXPECT_EQ(bridgeSols[0].formatted["U"], std::to_string(c1));
-  EXPECT_EQ(bridgeSols[0].formatted["V"], std::to_string(c2));
+  EXPECT_EQ(bridgeSols[0].formatted["U"], "#" + std::to_string(c1));
+  EXPECT_EQ(bridgeSols[0].formatted["V"], "#" + std::to_string(c2));
 
   // 4. Query cell_span(CellId, Span)
   CellRef cellWithSpan = h.core.arena().makeCell(xanadu::PrimediaSpan{
@@ -722,51 +907,57 @@ TEST(VortexLogicTest, HypermediaManifoldPredicates) {
       .start  = 42,
       .length = 10,
   });
-  CellRef cSpanRef =
-      h.core.arena().makeScalarCell(static_cast<std::int64_t>(cellWithSpan));
-  CellRef spVar    = h.stdlib.makeVar("Span");
-  CellRef goalSpan = h.stdlib.makeTerm("cell_span", {cSpanRef, spVar});
-  auto spanSols    = h.stdlib.solveQuery(goalSpan);
+  CellRef cSpanRef     = h.core.arena().makeReference(cellWithSpan).value();
+  CellRef startVar     = h.stdlib.makeVar("Start");
+  CellRef lengthVar    = h.stdlib.makeVar("Length");
+  CellRef goalSpan =
+      h.stdlib.makeTerm("cell_span", {cSpanRef, startVar, lengthVar});
+  auto spanSols = h.stdlib.solveQuery(goalSpan);
   ASSERT_FALSE(spanSols.empty());
-  EXPECT_EQ(spanSols[0].formatted["Span"], "[42,10]");
+  EXPECT_EQ(spanSols[0].formatted["Start"], "42");
+  EXPECT_EQ(spanSols[0].formatted["Length"], "10");
 }
 
-TEST(VortexLogicTest, HypermediaPredicatesRejectCellIdsWiderThanCellRef) {
+// An integer never names a cell, wide or narrow, and a reference to a cell the
+// arena no longer holds names nothing.
+TEST(VortexLogicTest, HypermediaPredicatesRefuseIntegersAndStaleReferences) {
   LogicHarness h;
   const auto c1  = h.core.arena().makeScalarCell(std::int64_t{100});
   const auto c2  = h.core.arena().makeScalarCell(std::int64_t{200});
-  const auto dim = h.core.arena().makeCell("d.test");
+  const auto dim = h.core.mintDimension("d.test");
   ASSERT_TRUE(h.core.arena().link(c1, dim, zigzag::DimVector::POS, c2));
 
   const auto wrappedId =
       (std::uint64_t{1} << 32U) + static_cast<std::uint64_t>(c1);
-  const auto invalidRef =
+  const auto integer =
       h.core.arena().makeScalarCell(static_cast<std::int64_t>(wrappedId));
+  const auto stale = h.core.arena().makeCell();
+  ASSERT_TRUE(h.core.arena().setValueBits(stale, xanadu::ValueKind::OpHandle,
+                                          wrappedId));
 
-  const auto value = h.stdlib.makeVar("Value");
-  EXPECT_TRUE(
-      h.stdlib.solveQuery(h.stdlib.makeTerm("cell_value", {invalidRef, value}))
-          .empty());
-
+  const auto value     = h.stdlib.makeVar("Value");
   const auto dimension = h.stdlib.makeVar("Dimension");
   const auto direction = h.stdlib.makeVar("Direction");
   const auto target    = h.stdlib.makeVar("Target");
-  EXPECT_TRUE(h.stdlib
-                  .solveQuery(h.stdlib.makeTerm(
-                      "cell_link", {invalidRef, dimension, direction, target}))
-                  .empty());
-
-  const auto span = h.stdlib.makeVar("Span");
-  EXPECT_TRUE(
-      h.stdlib.solveQuery(h.stdlib.makeTerm("cell_span", {invalidRef, span}))
-          .empty());
-
-  const auto bridgeDim    = h.core.arena().makeCell("d.test");
-  const auto bridgeTarget = h.stdlib.makeVar("BridgeTarget");
-  EXPECT_TRUE(h.stdlib
-                  .solveQuery(h.stdlib.makeTerm(
-                      "bridge_edge", {invalidRef, bridgeDim, bridgeTarget}))
-                  .empty());
+  const auto start     = h.stdlib.makeVar("Start");
+  const auto length    = h.stdlib.makeVar("Length");
+  const auto bridgeDim = h.core.arena().makeReference(dim).value();
+  for (const auto bad : {integer, stale}) {
+    const auto run = [&](const CellRef goal) {
+      return h.stdlib.solveQuery(goal);
+    };
+    const std::array<CellRef, 4> goals{
+        h.stdlib.makeTerm("cell_value", {bad, value}),
+        h.stdlib.makeTerm("cell_link", {bad, dimension, direction, target}),
+        h.stdlib.makeTerm("cell_span", {bad, start, length}),
+        h.stdlib.makeTerm("bridge_edge", {bad, bridgeDim, target})};
+    for (const auto goal : goals) {
+      if (bad == integer)
+        EXPECT_THROW((void)run(goal), std::exception);
+      else
+        EXPECT_TRUE(run(goal).empty());
+    }
+  }
 }
 
 TEST(VortexLogicTest, HypermediaTransclusionAndXanalinkPredicates) {
@@ -873,12 +1064,8 @@ TEST(VortexLogicTest, OracleTrackingContinuesAfterItsDirectedPrefixIsConsumed) {
   const auto first       = h.vm.mintOpcode(OpcodeKind::Choice);
   const auto second      = h.vm.mintOpcode(OpcodeKind::Choice);
   const auto alternative = h.vm.mintOpcode(OpcodeKind::Halt);
-  const auto firstTarget =
-      h.arena.makeScalarCell(static_cast<std::int64_t>(alternative));
-  const auto secondTarget =
-      h.arena.makeScalarCell(static_cast<std::int64_t>(alternative));
-  h.core.bindInput(first, firstTarget);
-  h.core.bindInput(second, secondTarget);
+  h.core.bindInput(first, alternative);
+  h.core.bindInput(second, alternative);
   ASSERT_TRUE(h.arena.link(first, h.core.dims().spin, false, second));
   const auto cursor = h.vm.spawnCursor(first);
   const std::vector<std::uint16_t> oracle{0};
@@ -902,9 +1089,7 @@ TEST(VortexLogicTest, OracleAlternativeJumpsWithoutMintingAChoicePoint) {
   LogicHarness h;
   const auto choice      = h.vm.mintOpcode(OpcodeKind::Choice);
   const auto alternative = h.vm.mintOpcode(OpcodeKind::Halt);
-  const auto target =
-      h.arena.makeScalarCell(static_cast<std::int64_t>(alternative));
-  h.core.bindInput(choice, target);
+  h.core.bindInput(choice, alternative);
   const auto cursor = h.vm.spawnCursor(choice);
   const std::vector<std::uint16_t> oracle{1};
   h.vm.setOraclePath(oracle);

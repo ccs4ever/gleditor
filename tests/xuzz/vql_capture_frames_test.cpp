@@ -11,11 +11,16 @@
 #include <utility>
 #include <vector>
 
+#include "../support/contract_executor.hpp"
+#include "../support/scratch_dir.hpp"
+#include "../support/vortex_result_probe.hpp"
+#include "common/ui/vortex_host.hpp"
+#include "common/xanadu/frontend_runner.hpp"
 #include "common/xanadu/multi_store.hpp"
 #include "common/xanadu/store.hpp"
 #include "common/xanadu/user_permascroll.hpp"
 #include "common/xanadu/vortex/mesh_evaluator.hpp"
-#include "common/xanadu/vortex/vortex_host.hpp"
+#include "common/xanadu/vortex/mesh_result.hpp"
 #include "common/xanadu/vortex/vortex_vm.hpp"
 #include "common/xanadu/vql/compiler.hpp"
 #include "common/xanadu/vql/execution.hpp"
@@ -32,7 +37,7 @@ using zigzag::vortex::OpcodeKind;
 
 struct TemporaryDirectory {
   std::filesystem::path path =
-      std::filesystem::temp_directory_path() /
+      test_support::scratchRoot() /
       ("vql_capture_frames_" +
        std::to_string(
            std::chrono::steady_clock::now().time_since_epoch().count()));
@@ -390,29 +395,24 @@ TEST(VQLCaptureFrameTest, HostAndMeshRoutesUseCallerFreeCapturePorts) {
   ASSERT_TRUE(hostResult) << hostResult.error().message;
   EXPECT_EQ(*hostResult, (std::vector<CellRef>{outside}));
 
-  namespace mesh = zigzag::vortex::mesh;
-  const auto meshResult =
-      mesh::evaluate(mesh::Frontend::Vquery,
-                     "def pure read(): Cell := $outside; "
-                     "let $outside := %\"meshcaller\"; read()",
-                     {.maxCycles      = 10000,
-                      .maxCells       = 10000,
-                      .maxSolutions   = 16,
-                      .maxOutputBytes = 1024 * 1024});
+  namespace mesh        = zigzag::vortex::mesh;
+  const auto meshResult = xanadu::frontend_runner::evaluate(
+      mesh::Frontend::Vquery,
+      "def pure read(): Cell := $outside; "
+      "let $outside := %\"meshcaller\"; read()",
+      {.maxCycles      = 10000,
+       .maxCells       = 10000,
+       .maxSolutions   = 16,
+       .maxOutputBytes = 1024 * 1024});
   ASSERT_TRUE(meshResult) << meshResult.error();
-  auto &arena = meshResult->context->arena;
-  std::optional<CellRef> items;
-  std::optional<CellRef> value;
-  for (const auto &cell : arena.cells()) {
-    if (arena.textOf(cell.birthOp) == "d.mesh.items") items = cell.birthOp;
-    if (arena.textOf(cell.birthOp) == "d.mesh.value") value = cell.birthOp;
-  }
-  ASSERT_TRUE(items);
-  ASSERT_TRUE(value);
-  const auto record = arena.linked(meshResult->root, *items, DimVector::POS);
-  ASSERT_TRUE(record);
-  const auto output = arena.linked(*record, *value, DimVector::POS);
-  ASSERT_TRUE(output);
+  auto &arena        = meshResult->context->arena;
+  const auto decoded = zigzag::vortex::mesh::readResultCells(*meshResult);
+
+  ASSERT_TRUE(decoded) << decoded.error();
+
+  ASSERT_EQ(decoded->size(), 1U);
+
+  const auto output = std::optional<zigzag::CellRef>{decoded->front()};
   EXPECT_EQ(arena.textOf(*output), "meshcaller");
 }
 
@@ -443,6 +443,9 @@ TEST(VQLCaptureFrameTest, RecursiveCapturedGraphSurvivesFreshVMReload) {
             "walk($root)",
         options);
     ASSERT_TRUE(compiled.success) << compiled.errorMessage;
+    ASSERT_TRUE(compiled.terminalOpcode);
+    test_support::attachResultProbe(core, vm, *compiled.terminalOpcode,
+                                    compiled.resultSlots);
     ASSERT_TRUE(compiled.entryOpcode);
     Store store(scroll);
     compiler.exportToStore(store);
@@ -458,6 +461,7 @@ TEST(VQLCaptureFrameTest, RecursiveCapturedGraphSurvivesFreshVMReload) {
   zigzag::vortex::VortexCore core(arena);
   MultiStoreCoordinator coordinator(core);
   zigzag::vortex::VortexVM vm(core);
+  test_support::withContractExecutor(vm);
   vm.setContractCoordinator(coordinator);
   const auto entry =
       arena.linked(core.home(), core.dims().spin, DimVector::POS);
@@ -468,13 +472,13 @@ TEST(VQLCaptureFrameTest, RecursiveCapturedGraphSurvivesFreshVMReload) {
 
   auto halt = *entry;
   auto next = arena.linked(halt, core.dims().spin, DimVector::POS);
-  while (next && vm.getOpcodeKind(*next) != OpcodeKind::Halt) {
+  while (next) {
     halt = *next;
     next = arena.linked(halt, core.dims().spin, DimVector::POS);
   }
-  ASSERT_TRUE(next);
-  ASSERT_EQ(vm.getOpcodeKind(*next), OpcodeKind::Halt);
-  const auto resultPorts = core.inputsOf(*next);
+  const auto probe = test_support::resultProbeAtEnd(core, vm, *entry);
+  ASSERT_TRUE(probe);
+  const auto resultPorts = core.inputsOf(*probe);
   ASSERT_EQ(resultPorts.size(), 1u);
   const auto values = vm.resultCells(resultPorts.front());
   ASSERT_EQ(values.size(), 1u);

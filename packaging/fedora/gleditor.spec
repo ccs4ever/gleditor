@@ -33,6 +33,7 @@ BuildRequires:  pkgconfig(sqlite3)
 BuildRequires:  pkgconfig(gmime-3.0)
 BuildRequires:  pkgconfig(libetpan)
 BuildRequires:  lmdb-devel
+BuildRequires:  pkgconfig(ncursesw)
 BuildRequires:  pkgconfig(libzstd)
 BuildRequires:  pkgconfig(libblake3)
 BuildRequires:  pkgconfig(libzmq)

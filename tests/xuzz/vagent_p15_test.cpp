@@ -15,6 +15,7 @@
 
 #include "common/xanadu/vagent/compiler.hpp"
 #include "common/xanadu/vagent/fragment.hpp"
+#include "common/xanadu/vagent/genesis.hpp"
 #include "common/xanadu/vagent/parser.hpp"
 #include "common/xanadu/zigzag/cell_views.hpp"
 
@@ -57,15 +58,15 @@ struct P15Harness {
     core.bindInput(op, replacement);
   }
 
-  // The +d.vars record shape fragment.cpp's varsRecord mints — used to
-  // hand-build the malformed-record refusal arms.
-  CellRef varsRecord(CellRef owner, std::string_view key, CellRef value) {
-    const auto record = arena.makeCell(key);
+  // The image record's d.image-ops record shape — used to hand-build
+  // the malformed-record refusal arm.
+  CellRef imageOpsRecord(CellRef owner, CellRef value) {
+    const auto ops    = fragmentRecordDims(core).imageOps;
+    const auto record = arena.makeCell();
     zigzag::expectWritten(
         arena.link(record, core.dims().values, Posward, value));
     zigzag::expectWritten(
-        arena.link(zigzag::rankTail(arena, owner, core.dims().vars),
-                   core.dims().vars, Posward, record));
+        arena.link(zigzag::rankTail(arena, owner, ops), ops, Posward, record));
     return record;
   }
 };
@@ -119,7 +120,7 @@ TEST(VagentP15Test, MemoHitWritebackRefusesARegisteredOpCell) {
   h.core.bindInput(op, in2);
   // Pre-populate the memo entry so the run takes the memo-hit
   // writeback arm rather than the body-execution arm.
-  h.vm.enableMemoization(op, "p15-memo");
+  ASSERT_TRUE(h.vm.enableMemoization(op, "p15-memo"));
   const CellRef pin = h.core.getOrCreateMemoPin("p15-memo");
   h.core.recordMemo(pin,
                     {CellValue(std::int64_t{1}), CellValue(std::int64_t{2})},
@@ -200,8 +201,7 @@ TEST(VagentP15Test, NewValueRuntimeMintingStaysLegal) {
   const CellRef fresh   = h.arena.makeCell();
   const CellRef newOp   = h.vm.mintOpcode(OpcodeKind::New);
   const CellRef valueOp = h.vm.mintOpcode(OpcodeKind::Value);
-  const CellRef stepDim =
-      h.scalar(static_cast<std::int64_t>(h.core.dims().step));
+  const CellRef stepDim = h.core.dims().step;
   h.core.bindInput(newOp, anchor);
   h.core.bindInput(newOp, stepDim);
   h.core.bindInput(newOp, h.scalar(0));
@@ -250,7 +250,7 @@ TEST(VagentP15Test, CallFrameWritesStayExempt) {
   // the frame-cell carve-out.
   const CellRef halt = h.vm.mintOpcode(OpcodeKind::Halt);
   const CellRef call = h.vm.mintOpcode(OpcodeKind::Call);
-  h.core.bindInput(call, h.scalar(static_cast<std::int64_t>(halt)));
+  h.core.bindInput(call, halt);
   const auto result = h.run(call);
   EXPECT_TRUE(result.success) << result.errorMessage;
 }
@@ -326,10 +326,16 @@ TEST(VagentP15Test, RegisterProgramImageRepopulatesAFreshContext) {
         << "recorded op " << op << " is absent from the fresh map";
   }
 
-  // The hole the pass exists to close: a surgical write into a
-  // recorded op cell lands while the fresh map holds nothing.
-  WriteFault fault    = WriteFault::None;
-  const CellRef stray = h.vm.mintOpcode(OpcodeKind::Nop);
+  // The hole the pass exists to close: a surgical write into an
+  // opcode-kind cell no live map claims lands. Owner-keyed guards mean
+  // h.vm's map still protects what it minted, so the stray comes from a
+  // scoped VM whose guard dies with it.
+  WriteFault fault = WriteFault::None;
+  CellRef stray    = zigzag::noCell;
+  {
+    zigzag::vortex::VortexVM tmp{h.core};
+    stray = tmp.mintOpcode(OpcodeKind::Nop);
+  }
   EXPECT_TRUE(fresh.getOpcodeKind(stray).has_value());
   EXPECT_FALSE(fresh.hasOpcodeKind(stray));
   EXPECT_TRUE(h.core.writeValue(stray, 0, std::nullopt,
@@ -337,7 +343,7 @@ TEST(VagentP15Test, RegisterProgramImageRepopulatesAFreshContext) {
   EXPECT_EQ(fault, WriteFault::None);
 
   // The pass: exactly the recorded enumeration re-registers.
-  const auto registered = fresh.registerProgramImage(*record);
+  const auto registered = registerProgramImage(h.core, fresh, *record);
   ASSERT_TRUE(registered.has_value()) << registered.error();
   EXPECT_EQ(*registered, h.compiler.programOps().size());
   for (const auto op : h.compiler.programOps()) {
@@ -390,19 +396,20 @@ TEST(VagentP15Test, RegisterProgramImageNamesMalformedRecords) {
   P15Harness h;
   zigzag::vortex::VortexVM fresh{h.core};
   // Not an arena cell at all.
-  EXPECT_FALSE(fresh
-                   .registerProgramImage(
-                       static_cast<CellRef>(h.arena.cellCount() + 1000))
-                   .has_value());
+  EXPECT_FALSE(
+      registerProgramImage(h.core, fresh,
+                           static_cast<CellRef>(h.arena.cellCount() + 1000))
+          .has_value());
   // A record carrying no "ops" rank.
-  EXPECT_FALSE(fresh.registerProgramImage(h.arena.makeCell()).has_value());
+  EXPECT_FALSE(
+      registerProgramImage(h.core, fresh, h.arena.makeCell()).has_value());
   // An "ops" rank whose member is not an int64 position.
   const CellRef image   = h.arena.makeCell();
   const CellRef opsHead = h.arena.makeCell();
   zigzag::expectWritten(h.arena.link(opsHead, h.core.dims().step, Posward,
                                      h.arena.makeCell("text, not a position")));
-  h.varsRecord(image, "ops", opsHead);
-  EXPECT_FALSE(fresh.registerProgramImage(image).has_value());
+  h.imageOpsRecord(image, opsHead);
+  EXPECT_FALSE(registerProgramImage(h.core, fresh, image).has_value());
 }
 
 } // namespace

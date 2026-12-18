@@ -8,11 +8,17 @@
 #include <array>
 #include <bit>
 #include <format>
+#include <optional>
 #include <unordered_map>
+#include <unordered_set>
 #include <utility>
 #include <vector>
 
 #include "common/xanadu/publication.hpp"
+#include "common/xanadu/relocation_marks.hpp"
+#include "common/xanadu/vagent/records.hpp"
+#include "common/xanadu/vortex/module_descriptor.hpp"
+#include "common/xanadu/vortex/module_identity.hpp"
 #include "common/xanadu/zigzag/cell_views.hpp"
 #include "common/xanadu/zigzag/dimension_registry.hpp"
 
@@ -70,179 +76,6 @@ fileNameSet(Store &lineage, MicroversionId head,
   return DimensionFiling{head, std::move(fold), std::move(names)};
 }
 
-/// The `+d.owner`/`+d.holder` convention mints every scope arm as
-/// Int64(the named cell's position) — scalar content, so promote keeps
-/// the bits verbatim while the named cell mints a persistent twin, and
-/// the arm stales across a checkpoint exactly the way the ops
-/// enumeration's Int64 members do. Restate each promoted record's arm
-/// at the twin of the position it names; an arm naming a cell outside
-/// the promoted subgraph (or a plain integer) stays verbatim. Without
-/// this a scoped record's `owns` check fails closed post-genesis —
-/// the read path's dim resolves, the arm names a dead position, and
-/// the record is skipped wherever it sits.
-[[nodiscard]] xanadu::MicroversionId
-restateScopeArms(Store &lineage, xanadu::MicroversionId version,
-                 ArenaManifold &arena, const zigzag::Promoted &promoted) {
-  std::unordered_map<zigzag::CellRef, zigzag::CellRef> twin;
-  twin.reserve(promoted.arena.size());
-  for (std::size_t i = 0; i < promoted.arena.size(); ++i)
-    twin.emplace(promoted.arena[i], promoted.cells[i]);
-  const auto twinOf = [&](zigzag::CellRef ref) {
-    if (!zigzag::isEphemeral(ref)) return ref;
-    const auto it = twin.find(ref);
-    return it == twin.end() ? zigzag::noCell : it->second;
-  };
-  for (const std::string_view dimName : {"d.owner", "d.holder"}) {
-    zigzag::DimRef scopeDim = zigzag::noCell;
-    for (const auto dim : arena.dimensions())
-      if (arena.textOf(dim) == dimName) {
-        scopeDim = dim;
-        break;
-      }
-    if (scopeDim == zigzag::noCell) continue;
-    for (const auto arenaPos : promoted.arena) {
-      const auto arm = arena.linked(arenaPos, scopeDim, zigzag::DimVector::POS);
-      if (!arm) continue;
-      const auto named = arena.asInt64(*arm);
-      if (!named) continue;
-      const auto position = twinOf(static_cast<zigzag::CellRef>(*named));
-      if (position == zigzag::noCell ||
-          position == static_cast<zigzag::CellRef>(*named))
-        continue;
-      const auto foldArm = twinOf(*arm);
-      if (foldArm == zigzag::noCell) continue;
-      version = lineage.setValue(
-          version, foldArm, xanadu::PrimediaSpan{}, xanadu::ValueKind::Int64,
-          std::bit_cast<std::uint64_t>(static_cast<std::int64_t>(position)));
-    }
-  }
-  return version;
-}
-
-/// The emitter's recipe records the operand slots: `+d.refs` members
-/// mark their slot `+d.ref`, `+d.recipe` ref-capture members mark it
-/// `+d.refFor`. Each marked slot's Int64 is an arena position authored
-/// at emission — verbatim through promote, stale on the fold — and
-/// genesis (e) rebinds only by name on the `+d.code` heads it sweeps.
-/// Clause spines and unregistered heads have no (e) arm at all, so the
-/// publish restates every marked slot at the twin of the position it
-/// names — the name-records' labels still outrank the slot value when
-/// (e) does run.
-[[nodiscard]] xanadu::MicroversionId
-restateRefSlots(Store &lineage, xanadu::MicroversionId version,
-                ArenaManifold &arena, const zigzag::Promoted &promoted) {
-  std::unordered_map<zigzag::CellRef, zigzag::CellRef> twin;
-  twin.reserve(promoted.arena.size());
-  for (std::size_t i = 0; i < promoted.arena.size(); ++i)
-    twin.emplace(promoted.arena[i], promoted.cells[i]);
-  const auto twinOf = [&](zigzag::CellRef ref) {
-    if (!zigzag::isEphemeral(ref)) return ref;
-    const auto it = twin.find(ref);
-    return it == twin.end() ? zigzag::noCell : it->second;
-  };
-  const auto dimOf = [&](std::string_view name) {
-    for (const auto dim : arena.dimensions())
-      if (arena.textOf(dim) == name) return dim;
-    return zigzag::DimRef{zigzag::noCell};
-  };
-  const auto refsDim   = dimOf("d.refs");
-  const auto recipeDim = dimOf("d.recipe");
-  const auto refDim    = dimOf("d.ref");
-  const auto refForDim = dimOf("d.refFor");
-  const auto stepDim   = dimOf("d.step");
-  if (refsDim == zigzag::noCell || recipeDim == zigzag::noCell ||
-      refDim == zigzag::noCell || refForDim == zigzag::noCell ||
-      stepDim == zigzag::noCell)
-    return version;
-  const auto restate = [&](zigzag::CellRef slot) {
-    const auto named = arena.asInt64(slot);
-    if (!named) return;
-    const auto position = twinOf(static_cast<zigzag::CellRef>(*named));
-    if (position == zigzag::noCell ||
-        position == static_cast<zigzag::CellRef>(*named))
-      return;
-    const auto foldSlot = twinOf(slot);
-    if (foldSlot == zigzag::noCell) return;
-    version = lineage.setValue(
-        version, foldSlot, xanadu::PrimediaSpan{}, xanadu::ValueKind::Int64,
-        std::bit_cast<std::uint64_t>(static_cast<std::int64_t>(position)));
-  };
-  for (const auto head : promoted.arena) {
-    for (auto record = arena.linked(head, refsDim, zigzag::DimVector::POS);
-         record;
-         record = arena.linked(*record, stepDim, zigzag::DimVector::POS))
-      if (const auto slot =
-              arena.linked(*record, refDim, zigzag::DimVector::POS))
-        restate(*slot);
-    for (auto member = arena.linked(head, recipeDim, zigzag::DimVector::POS);
-         member;
-         member = arena.linked(*member, stepDim, zigzag::DimVector::POS))
-      if (const auto slot =
-              arena.linked(*member, refForDim, zigzag::DimVector::POS)) {
-        restate(*slot);
-        restate(*member);
-      }
-  }
-  // The dense half of the relocation contract: a `d.mesh.relocation`
-  // mark on a slot cell is itself the manifest — vars-record member
-  // refs, record fields and staged-outbox refs ride `refCell` with no
-  // recipe chain to find them by. The rewrite is idempotent beside the
-  // chain arm's (a slot either walk reaches names the same twin).
-  if (const auto relocDim = dimOf("d.mesh.relocation");
-      relocDim != zigzag::noCell)
-    for (std::size_t dense = 0; dense < arena.cellCount(); ++dense) {
-      const auto cell =
-          static_cast<zigzag::CellRef>(zigzag::ephemeralBit | dense);
-      if (!arena.holdsOwn(cell)) continue;
-      if (!arena.linked(cell, relocDim, zigzag::DimVector::POS)) continue;
-      restate(cell);
-    }
-  return version;
-}
-
-/// Every slot cell carrying the `+d.mesh.relocation → "cell"` mark —
-/// the dense half of the manifest walk, slot-level so the caller
-/// decides which slots count (a regenesis cycle seeds only
-/// session-minted slots' referents; the recipe's band cells are
-/// replay-minted and must stay out).
-[[nodiscard]] std::vector<zigzag::CellRef>
-markedRelocationSlots(ArenaManifold &arena) {
-  zigzag::DimRef marker = zigzag::noCell;
-  for (const auto dim : arena.dimensions())
-    if (arena.textOf(dim) == "d.mesh.relocation") {
-      marker = dim;
-      break;
-    }
-  std::vector<zigzag::CellRef> slots;
-  if (marker == zigzag::noCell) return slots;
-  for (std::size_t dense = 0; dense < arena.cellCount(); ++dense) {
-    const auto cell =
-        static_cast<zigzag::CellRef>(zigzag::ephemeralBit | dense);
-    if (!arena.holdsOwn(cell)) continue;
-    if (arena.linked(cell, marker, zigzag::DimVector::POS))
-      slots.push_back(cell);
-  }
-  return slots;
-}
-
-/// A non-name ref slot carries `+d.mesh.relocation → "cell"` — the
-/// emission's own "this Int64 is a position" mark (fragment.cpp's
-/// refsRecord). Promote's walk sees edges only, so a referent named
-/// solely by that scalar never reaches the band: harvest every marked
-/// slot's position as a promote root, and restateRefSlots then has a
-/// twin to write back. Name-record slots re-resolve by label at
-/// genesis (e), so only the marked slots need seeding.
-[[nodiscard]] std::vector<zigzag::CellRef>
-harvestRelocationTargets(ArenaManifold &arena) {
-  std::vector<zigzag::CellRef> targets;
-  for (const auto slot : markedRelocationSlots(arena)) {
-    const auto named = arena.asInt64(slot);
-    if (named && zigzag::isEphemeral(static_cast<zigzag::CellRef>(*named)))
-      targets.push_back(static_cast<zigzag::CellRef>(*named));
-  }
-  return targets;
-}
-
 } // namespace
 
 // ---------------------------------------------------------------------------
@@ -266,32 +99,6 @@ seedLineageStore(const std::string_view sealed, const Scroll &from,
                      source, documentId);
 }
 
-namespace {
-
-/// Find @p owner's +d.vars member whose content names @p key — the
-/// varsRecord shape's own walk, written against whichever manifold the
-/// caller is standing on (the compile arena for the authored side, the
-/// rebuilt fold for the promoted side). Template so both spell one
-/// lookup.
-template <typename M>
-[[nodiscard]] std::optional<zigzag::CellRef>
-varsMember(M &m, const xanadu::SpanReader *reader, zigzag::CellRef owner,
-           zigzag::DimRef vars, zigzag::DimRef values, std::string_view key) {
-  const auto textOf = [&](zigzag::CellRef cell) {
-    if constexpr (std::is_same_v<std::decay_t<M>, zigzag::ArenaManifold>)
-      return m.textOf(cell, reader);
-    else
-      return m.textOf(cell, *reader);
-  };
-  for (const auto record : zigzag::rankAfter(m, owner, vars))
-    if (textOf(record) == key)
-      if (const auto v = m.linked(record, values, zigzag::DimVector::POS))
-        return std::optional<zigzag::CellRef>{*v};
-  return std::nullopt;
-}
-
-} // namespace
-
 std::expected<Promoted, std::string>
 seedProgramImage(Store &lineage, ArenaManifold &arena,
                  const CellRef programRoot) {
@@ -302,108 +109,28 @@ seedProgramImage(Store &lineage, ArenaManifold &arena,
   // first two positions, and the d.dims rank is the one rank promote's
   // discovery walk skips outright.
   const auto dimNamed = [&](std::string_view name) {
-    for (const auto dim : arena.dimensions())
-      if (arena.textOf(dim) == name) return dim;
-    return zigzag::DimRef{zigzag::noCell};
+    return findDimensionByName(arena, name).value_or(zigzag::noCell);
   };
-  const auto varsDim   = dimNamed("d.vars");
-  const auto valuesDim = dimNamed("d.values");
-  const auto stepDim   = dimNamed("d.step");
-  const auto dimsDim   = dimNamed("d.dims");
+  const auto dimsDim = dimNamed("d.dims");
 
-  // The image record's "ops" enumeration holds Int64 arena positions —
-  // scalar bits promote cannot read, so an op reachable only through
-  // the enumeration would not promote at all. They join extraRoots:
-  // each becomes a promote root and each gets a persistent twin for
-  // the enumeration's restatement below.
   std::vector<zigzag::CellRef> extra;
   if (dimsDim != zigzag::noCell) extra.push_back(dimsDim);
-  for (const auto target : harvestRelocationTargets(arena))
-    extra.push_back(target);
-  std::vector<zigzag::CellRef> arenaPositions;
-  if (varsDim != zigzag::noCell && valuesDim != zigzag::noCell &&
-      stepDim != zigzag::noCell)
-    if (const auto imageRecord = varsMember(arena, nullptr, programRoot,
-                                            varsDim, valuesDim, "imageRecord"))
-      if (const auto opsHead = varsMember(arena, nullptr, *imageRecord, varsDim,
-                                          valuesDim, "ops"))
-        for (const auto member : zigzag::rankAfter(arena, *opsHead, stepDim))
-          if (const auto position = arena.asInt64(member)) {
-            arenaPositions.push_back(static_cast<zigzag::CellRef>(*position));
-            if (zigzag::isEphemeral(*position))
-              extra.push_back(static_cast<zigzag::CellRef>(*position));
-          }
 
-  auto promoted =
-      zigzag::promote(lineage, lineage.latest(), arena, programRoot, {}, extra);
+  // An operand slot, a scope arm and an image-record op are reference cells
+  // that no marker vouches for: promote is told, so it follows each to what it
+  // names instead of refusing the program, and the promoted twin names the
+  // promoted op without a restatement pass. The list is the closure walk's
+  // rule over the promote's own walk from the same roots (module ABI §11.3),
+  // not every handle the arena holds.
+  const auto slots =
+      zigzag::vortex::abi::collectVouchList(arena, programRoot, extra);
+  auto promoted = zigzag::promote(
+      lineage, lineage.latest(), arena, programRoot,
+      zigzag::PromotionBudget{.relocatedHandles = slots}, extra);
   if (!promoted) {
-    return std::unexpected(
-        "seedProgramImage: promote refused the program image "
-        "(root not an arena cell, a relocation cycle, or over budget)");
+    return std::unexpected("seedProgramImage: " +
+                           zigzag::toString(promoted.error()));
   }
-  if (arenaPositions.empty()) {
-    promoted->version =
-        restateScopeArms(lineage, promoted->version, arena, *promoted);
-    promoted->version =
-        restateRefSlots(lineage, promoted->version, arena, *promoted);
-    return *promoted;
-  }
-
-  std::unordered_map<zigzag::CellRef, zigzag::CellRef> twin;
-  twin.reserve(promoted->arena.size());
-  for (std::size_t i = 0; i < promoted->arena.size(); ++i)
-    twin.emplace(promoted->arena[i], promoted->cells[i]);
-
-  // The fold walk mirrors the arena walk on the promoted twins — the
-  // rank members sit in the same order both sides of the seed. A
-  // lineage-backed compile arena's root is a base cell: promote maps
-  // those to themselves, so the identity is the lookup's fallback.
-  auto fold         = lineage.rebuildManifold(promoted->version);
-  const auto twinOf = [&](zigzag::CellRef ref) {
-    if (!zigzag::isEphemeral(ref)) return ref;
-    const auto it = twin.find(ref);
-    return it == twin.end() ? zigzag::noCell : it->second;
-  };
-  const auto varsTwin   = twinOf(varsDim);
-  const auto valuesTwin = twinOf(valuesDim);
-  const auto stepTwin   = twinOf(stepDim);
-  if (varsTwin == zigzag::noCell || valuesTwin == zigzag::noCell ||
-      stepTwin == zigzag::noCell)
-    return std::unexpected(
-        "seedProgramImage: the record dims did not reach the band");
-  const auto recordTwin = varsMember(fold, &lineage, twinOf(programRoot),
-                                     varsTwin, valuesTwin, "imageRecord");
-  if (!recordTwin)
-    return std::unexpected(
-        "seedProgramImage: the image record did not reach the band");
-  const auto opsTwin =
-      varsMember(fold, &lineage, *recordTwin, varsTwin, valuesTwin, "ops");
-  if (!opsTwin)
-    return std::unexpected(
-        "seedProgramImage: the ops enumeration did not reach the band");
-
-  auto version      = promoted->version;
-  std::size_t index = 0;
-  for (const auto member : zigzag::rankAfter(fold, *opsTwin, stepTwin)) {
-    if (index >= arenaPositions.size())
-      return std::unexpected(
-          "seedProgramImage: the promoted ops rank outruns the authored "
-          "enumeration");
-    const auto position = twinOf(arenaPositions[index++]);
-    if (position == zigzag::noCell)
-      return std::unexpected(
-          "seedProgramImage: a recorded op names no promoted cell");
-    version = lineage.setValue(
-        version, member, xanadu::PrimediaSpan{}, xanadu::ValueKind::Int64,
-        std::bit_cast<std::uint64_t>(static_cast<std::int64_t>(position)));
-  }
-  if (index != arenaPositions.size())
-    return std::unexpected(
-        "seedProgramImage: the promoted ops rank undercuts the authored "
-        "enumeration");
-  promoted->version = restateScopeArms(lineage, version, arena, *promoted);
-  promoted->version =
-      restateRefSlots(lineage, promoted->version, arena, *promoted);
   return *promoted;
 }
 
@@ -419,7 +146,19 @@ std::set<std::string> dimensionVocabulary(const ArenaManifold &arena) {
   for (const auto name : kMetaDimensionNames) {
     names.emplace(name);
   }
+  // VAgent's fragment and image fields, and std:goal's scanning rank: owned
+  // above the core, so core genesis no longer mints them, but every agent
+  // context still uses them and must find them filed.
+  for (const auto name : kFragmentRecordDimensionNames) {
+    names.emplace(name);
+  }
+  names.emplace(zigzag::vortex::scanDimensionName);
   for (const auto name : kAgentDimensionNames) {
+    names.emplace(name);
+  }
+  // The module ABI's fields, so a resumed fork that publishes a module finds
+  // them filed and mints no arena-side twins (PR-12).
+  for (const auto name : zigzag::vortex::abi::kModuleDimensionNames) {
     names.emplace(name);
   }
   // The base∪arenaDims_ surface — never the arena-local d.dims rank.
@@ -468,7 +207,14 @@ fileDimensionNames(Store &lineage, MicroversionId head,
 
 std::expected<RegenesisResult, std::string>
 regenesisCycle(Store &lineage, ArenaManifold &arena, const CellRef agentRoot,
-               const std::uint32_t imageExtent) {
+               const std::uint32_t imageExtent, const std::uint32_t maxOps) {
+  // The store's shape before anything is promoted: an agent written in an
+  // older shape must not have its old-shape records carried into the next
+  // fold and only then refused. runGenesis checks the same version on the
+  // first-genesis/resume path.
+  if (const auto shape = checkLineageShape(arena, agentRoot); !shape) {
+    return std::unexpected("regenesisCycle: " + shape.error().describe());
+  }
   // The promote destination is arena.base()->store() by contract — a
   // lineage mix would silently graft one document's state onto another,
   // so a base that names a different store is a refusal, not a warning.
@@ -489,30 +235,24 @@ regenesisCycle(Store &lineage, ArenaManifold &arena, const CellRef agentRoot,
   //    at or below the image band — are verb-replayed writes genesis
   //    re-derives; seeding them would promote the installed copy the
   //    replay then re-mints.
-  std::vector<CellRef> durable;
-  for (const CellRef ref : arena.shadowOrder()) {
-    if (!zigzag::isEphemeral(ref) && ref > imageExtent) {
-      durable.push_back(ref);
+  const auto homeCell = lineage.homeCell();
+  std::unordered_set<CellRef> baseDims;
+  if (arena.base() != nullptr) {
+    for (const auto dim : arena.base()->dimensions()) {
+      baseDims.insert(dim);
     }
   }
-  // The marked-ref harvest, convention-filtered: a state-side
-  // `d.mesh.relocation` slot's Int64-carried referent never reaches
-  // promote through the edge walk — a `var child` member or a staged
-  // entry's payload lives only behind that scalar. The recipe's own
-  // marks pair their slots through +d.ref/+d.refFor (fragment.cpp's
-  // refsRecord), and genesis replay re-mints those referents —
-  // seeding one re-installs the clause beside the replayed copy.
-  const auto refDim    = arena.dimensionNamed("d.ref");
-  const auto refForDim = arena.dimensionNamed("d.refFor");
-  for (const auto slot : markedRelocationSlots(arena)) {
-    if (!zigzag::isEphemeral(slot)) continue;
-    if ((refDim && arena.linked(slot, *refDim, zigzag::DimVector::NEG)) ||
-        (refForDim && arena.linked(slot, *refForDim, zigzag::DimVector::NEG)))
-      continue;
-    const auto named = arena.asInt64(slot);
-    if (!named) continue;
-    const auto target = static_cast<CellRef>(*named);
-    if (zigzag::isEphemeral(target)) durable.push_back(target);
+  std::vector<CellRef> durable;
+  for (const CellRef ref : arena.shadowOrder()) {
+    // `home` and filed dimension cells on `d.dims` host VM-global ranks
+    // (d.stdlib, d.cursors, d.dirs, and stdlib's per-dim anchor ranks)
+    // re-derived on every fresh WorkerContext. Exclude them from state-side
+    // shadow seeds so neither `imageExtent == 0` nor session-filed dims
+    // above `imageExtent` pull VortexStdLib into promote().
+    if (!zigzag::isEphemeral(ref) && ref > imageExtent &&
+        (!homeCell || ref != *homeCell) && !baseDims.contains(ref)) {
+      durable.push_back(ref);
+    }
   }
   // Opt the same state-side shadows into committing edge-clears: the
   // `d.patch`/`d.code` rank unlinks unlearn/de-registration drop can now be
@@ -521,18 +261,22 @@ regenesisCycle(Store &lineage, ArenaManifold &arena, const CellRef agentRoot,
   // never Values and carry no edge-drops, so they stay additive.
   const auto commitPolicy = zigzag::commitStateSide(imageExtent);
   zigzag::PromotionBudget budget{};
+  budget.maxOps         = maxOps;
   budget.commitShadowed = commitPolicy;
+  // The same vouching for every operand slot the agent's walk meets: the
+  // collector from the agent and its durable shadows. This promote is the
+  // exception to "instances are never promoted" (module ABI §6.7): the
+  // agent is a cell of the instance image, and its lineage store, not a
+  // module package, is where VAgent state lives.
+  const auto slotHandles =
+      zigzag::vortex::abi::collectVouchList(arena, agentRoot, durable);
+  budget.relocatedHandles = slotHandles;
   auto promoted = zigzag::promote(lineage, lineage.latest(), arena, agentRoot,
                                   budget, durable);
   if (!promoted) {
-    return std::unexpected(
-        "regenesisCycle: promote refused the agent cell's subgraph "
-        "(root not an arena cell, a relocation cycle, or over budget)");
+    return std::unexpected("regenesisCycle: " +
+                           zigzag::toString(promoted.error()));
   }
-  promoted->version =
-      restateScopeArms(lineage, promoted->version, arena, *promoted);
-  promoted->version =
-      restateRefSlots(lineage, promoted->version, arena, *promoted);
 
   // 2. Filing BEFORE the rebuild: the sweep enumerates the still-live
   //    session arena — its session mints and any genesis re-mints from

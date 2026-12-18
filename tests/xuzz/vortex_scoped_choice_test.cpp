@@ -43,7 +43,7 @@ TEST(VortexScopedChoiceTest,
   const CellRef callerAlternative = h.op(OpcodeKind::Halt);
   const CellRef outer             = h.op(OpcodeKind::ScopedChoice);
   const CellRef inner             = h.op(OpcodeKind::ScopedChoice);
-  const CellRef box               = h.op(OpcodeKind::VqlBoxScalar);
+  const CellRef box               = h.op(OpcodeKind::BoxScalar);
   const CellRef failInner         = h.op(OpcodeKind::Fail);
   const CellRef failOuter         = h.op(OpcodeKind::Fail);
   const CellRef outerAlternative  = h.op(OpcodeKind::Halt);
@@ -92,8 +92,7 @@ TEST(VortexScopedChoiceTest, OracleDirectiveBelongsToOrdinaryChoice) {
   const CellRef ordinaryAlternative = h.op(OpcodeKind::Fail);
   const CellRef scopeAlternative    = h.op(OpcodeKind::Halt);
   h.scopeTarget(scoped, scopeAlternative);
-  h.core.bindInput(choice, h.arena.makeScalarCell(
-                               static_cast<std::int64_t>(ordinaryAlternative)));
+  h.core.bindInput(choice, ordinaryAlternative);
   h.next(scoped, choice);
   h.next(choice, afterScope);
   const CellRef cursor = h.cursorAt(scoped);
@@ -270,7 +269,7 @@ TEST(VortexScopedChoiceTest, RollbackRestoresNestedActivationSnapshot) {
 TEST(VortexScopedChoiceTest, ScopeDoesNotRefundExecutionWork) {
   Harness h;
   const CellRef scoped      = h.op(OpcodeKind::ScopedChoice);
-  const CellRef box         = h.op(OpcodeKind::VqlBoxScalar);
+  const CellRef box         = h.op(OpcodeKind::BoxScalar);
   const CellRef fail        = h.op(OpcodeKind::Fail);
   const CellRef alternative = h.op(OpcodeKind::Halt);
   const CellRef input       = h.arena.makeScalarCell(std::int64_t{27});

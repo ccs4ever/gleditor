@@ -404,9 +404,10 @@ TEST(VagentExpandTest, SpliceInsideABodySubstitutesThroughTheCapture) {
   // The merged statement carries the fully substituted shape —
   // { let p0 := 2; p0 + 1 } — and no record body keeps a `splice`.
   for (const auto &[key, record] : expanded->expansion.fragments)
-    if (record.body.body)
+    if (record.body.body) {
       EXPECT_EQ(findKind(*record.body.body, ExprKind::Splice), nullptr)
           << "record at " << key.loc.line << ":" << key.loc.column;
+    }
 }
 
 TEST(VagentExpandTest, SpliceOfASpliceOnlyActualComposes) {

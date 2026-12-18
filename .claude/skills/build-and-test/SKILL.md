@@ -84,6 +84,24 @@ xvfb-run -s "-screen 0 1024x768x24" ./tools/compare-backends.sh                 
 (used by `tools/create-sample-xanadocs.sh`); prefer it when driving them. For new tools, add a dummy
 driver, `Xvfb`, or `--no-window` rather than opening a window.
 
+## Test environment guards
+
+`gleditor_test`, `xuzz_test` and `zigzag_test` **refuse to start** (exit 2, a message naming the
+variables and this command) unless `XDG_DATA_HOME`, `XDG_CONFIG_HOME` and `XDG_CACHE_HOME` are all
+set and none lies inside the real home's `.local/share`, `.config` or `.cache`. The check is one
+global environment, `tests/support/xdg_guard.cpp`, linked into all three. `tools/*.sh` that launch
+binaries source `tools/xdg-redirect.sh`, which defaults the three into `build/xdg/`.
+
+### Scratch files
+
+A test never names `/tmp` or calls `temp_directory_path()` itself. It takes paths from
+`tests/support/scratch_dir.hpp` (`test_support::scratchRoot()`, `scratchPath()`, `scratchDir()`, or
+the RAII `ScopedTempDir`): one per-process directory under `$TMPDIR`, removed when the binary exits
+even if a test failed an ASSERT. `make test` points `TMPDIR` at `build/test-tmp` and sets
+`GLEDITOR_TEST_TMP_STRICT=1`, so a test binary that leaves anything else in `$TMPDIR` fails its run
+(without the variable it only warns). Outside make, export `TMPDIR=$PWD/build/tmp` with the other
+variables above and count what is left.
+
 ## Running tests
 
 ```sh

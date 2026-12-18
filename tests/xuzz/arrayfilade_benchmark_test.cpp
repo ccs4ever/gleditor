@@ -171,32 +171,45 @@ TEST(ArrayfiladeBenchmarkTest, VQLPredicatePushdownPruning) {
 
   constexpr std::size_t BenchmarkIterations = 20;
 
+  // Each timing is the fastest of several passes: one pass takes about a
+  // hundred microseconds, short enough for one interruption on a shared CI
+  // runner to swamp it.
+  constexpr int Passes = 5;
+  const auto fastestUs = [&](const auto &pass) {
+    auto best = std::numeric_limits<std::int64_t>::max();
+    for (int p = 0; p < Passes; ++p) {
+      const auto start = std::chrono::steady_clock::now();
+      pass();
+      best = std::min<std::int64_t>(
+          best, std::chrono::duration_cast<std::chrono::microseconds>(
+                    std::chrono::steady_clock::now() - start)
+                    .count());
+    }
+    return best;
+  };
+
   // 1. Linear scan
-  const auto t0 = std::chrono::steady_clock::now();
   std::vector<ArrayCellEntry> linearResults{};
-  for (std::size_t it = 0; it < BenchmarkIterations; ++it) {
-    linearResults.clear();
-    for (const auto &c : entries) {
-      if (pred.matches(c)) {
-        linearResults.push_back(c);
+  const auto linearDurationUs = fastestUs([&] {
+    for (std::size_t it = 0; it < BenchmarkIterations; ++it) {
+      linearResults.clear();
+      for (const auto &c : entries) {
+        if (pred.matches(c)) {
+          linearResults.push_back(c);
+        }
       }
     }
-  }
-  const auto t1 = std::chrono::steady_clock::now();
-  const auto linearDurationUs =
-      std::chrono::duration_cast<std::chrono::microseconds>(t1 - t0).count();
+  });
 
   // 2. Query planning with predicate pushdown
   QueryPlanStats stats{};
   std::vector<ArrayCellEntry> plannedResults{};
-  const auto t2 = std::chrono::steady_clock::now();
-  for (std::size_t it = 0; it < BenchmarkIterations; ++it) {
-    stats          = {};
-    plannedResults = filade.planQueryWithStats(pred, stats);
-  }
-  const auto t3 = std::chrono::steady_clock::now();
-  const auto planDurationUs =
-      std::chrono::duration_cast<std::chrono::microseconds>(t3 - t2).count();
+  const auto planDurationUs = fastestUs([&] {
+    for (std::size_t it = 0; it < BenchmarkIterations; ++it) {
+      stats          = {};
+      plannedResults = filade.planQueryWithStats(pred, stats);
+    }
+  });
 
   EXPECT_EQ(linearResults.size(), plannedResults.size());
   EXPECT_EQ(plannedResults.size(), 200U);

@@ -19,6 +19,7 @@
 #include <vector>
 
 #include "common/xanadu/store.hpp"
+#include "common/xanadu/vagent/records.hpp"
 #include "common/xanadu/vortex/worker_context.hpp"
 #include "common/xanadu/zigzag/arena_manifold.hpp"
 #include "common/xanadu/zigzag/manifold.hpp"
@@ -39,26 +40,63 @@ using zigzag::vortex::WorkerContext;
 // ---------------------------------------------------------------------------
 
 /// The genesis names: "d.dims" (the rank's own dim — `home` beside it is a
-/// plain genesis cell, not a dimension) plus the seventeen system dims
-/// `VortexCore::initGenesis` mints (vortex_core.cpp:50-69) and `attach()`'s
-/// "d.store-refs" (arena_manifold.cpp:289-290). Nineteen cells, eighteen
-/// filed names, plus the one attach() adds.
+/// plain genesis cell, not a dimension) plus the system dims
+/// `VortexCore::initGenesis` mints (vortex_core.cpp) and `attach()`'s
+/// "d.store-refs" (arena_manifold.cpp:289-290). The names VAgent and the
+/// stdlib own themselves (kFragmentRecordDimensionNames, the stdlib's
+/// scanDimensionName) are not core genesis; `dimensionVocabulary` files
+/// them beside these.
 inline constexpr std::string_view kGenesisDimensionNames[] = {
-    "d.dims",   "d.grab",     "d.step",       "d.spin",
-    "d.stack",  "d.contract", "d.clone",      "d.cursors",
-    "d.cache",  "d.vars",     "d.values",     "d.pinning-cursors",
-    "d.name",   "d.stdlib",   "d.clause",     "d.scan",
-    "d.stores", "d.role",     "d.store-refs",
+    "d.dims",
+    "d.grab",
+    "d.step",
+    "d.spin",
+    "d.stack",
+    "d.contract",
+    "d.clone",
+    "d.cursors",
+    "d.cache",
+    "d.vars",
+    "d.symbols",
+    "d.values",
+    "d.pinning-cursors",
+    "d.name",
+    "d.stdlib",
+    "d.clause",
+    "d.stores",
+    "d.role",
+    "d.absent",
+    "d.open",
+    "d.var-name",
+    "d.fragment-result",
+    "d.fragment-produced",
+    "d.store-refs",
 };
 
-/// The twelve apparatus dims §6.1's bind set carries — filed on the
+/// The eleven apparatus dims §6.1's bind set carries — filed on the
 /// persistent `d.dims` rank like every other minted name. The bind set's
 /// bound non-dim members (program root, agent cell, `validate` constants)
-/// bind at genesis (c) and never file.
+/// bind at genesis (c) and never file. `d.marshal` joins them: it is
+/// minted lazily by `marshalTermExpr` (marshal.hpp) at runtime, so
+/// without filing a fresh context mints a twin the fold cannot resolve —
+/// the same fork the agent dims below guard against.
 inline constexpr std::string_view kMetaDimensionNames[] = {
-    "d.code",  "d.patch",      "d.weight",   "d.synapse",
-    "d.entry", "d.patch-head", "d.validate", "d.refs",
-    "d.ref",   "d.recipe",     "d.refFor",   "d.mesh.relocation",
+    "d.code",
+    "d.patch",
+    "d.weight",
+    "d.synapse",
+    "d.entry",
+    "d.patch-head",
+    "d.validate",
+    "d.refs",
+    "d.ref",
+    "d.recipe",
+    "d.refFor",
+    "d.lineage",
+    "d.kind-registered",
+    "d.pending-reg",
+    "d.ast.kinds",
+    "d.marshal",
 };
 
 /// The twenty-three `std:agent` dims the adapter `ensureDimension`-mints
@@ -72,11 +110,71 @@ inline constexpr std::string_view kMetaDimensionNames[] = {
 /// vocabulary or a session mint forks the fold's resolution into a
 /// promoted twin nothing else can read.
 inline constexpr std::string_view kAgentDimensionNames[] = {
-    "d.behavior", "d.skill",     "d.capacity", "d.space",  "d.member",
-    "d.holon",    "d.intention", "d.subgoal",  "d.outbox", "d.belief",
-    "d.pending",  "d.source",    "d.extends",  "d.agents", "d.dirs",
-    "d.seen",     "d.evidence",  "d.verb",     "d.holder", "d.uses",
-    "d.inbox",    "d.delivered", "d.owner",
+    "d.behavior",
+    "d.skill",
+    "d.capacity",
+    "d.space",
+    "d.member",
+    "d.holon",
+    "d.intention",
+    "d.subgoal",
+    "d.outbox",
+    "d.belief",
+    // O2: a retired belief moves here, off the live rank, with the turn it
+    // left on and the clause a revise replaced.
+    "d.belief-history",
+    "d.retracted",
+    "d.supersedes",
+    "d.pending",
+    "d.source",
+    "d.extends",
+    "d.agents",
+    "d.dirs",
+    "d.seen",
+    "d.evidence",
+    "d.verb",
+    "d.holder",
+    "d.uses",
+    "d.inbox",
+    "d.delivered",
+    "d.owner",
+    // The role dims that replaced text marks (step_marks.hpp): one per host
+    // verb, the declared-slot mark, the predicate-symbol mark and the
+    // `parent` peer mark.
+    "d.host-believe",
+    "d.host-forget",
+    "d.host-revise",
+    "d.host-adopt",
+    "d.host-install",
+    "d.host-uninstall",
+    "d.host-mount",
+    "d.host-unmount",
+    "d.host-emit",
+    "d.host-await",
+    "d.host-achieve",
+    "d.host-tell",
+    "d.host-untell",
+    "d.host-stop",
+    "d.host-ask",
+    "d.host-drop",
+    "d.host-spawn",
+    "d.host-consume",
+    "d.host-effectcall",
+    "d.host-capcall",
+    "d.host-meta",
+    "d.host-membercall",
+    "d.var-slot",
+    "d.predicate-symbol",
+    "d.parent-peer",
+    // The rank vagent's keyed records hang off (records.hpp).
+    "d.record-key",
+    // The declaration table's rank (records.hpp).
+    "d.decl",
+    // A pid's components (records.hpp writePid): node, cursor, epoch, sequence.
+    "d.pid-node",
+    "d.pid-cursor",
+    "d.pid-epoch",
+    "d.pid-sequence",
 };
 
 // ---------------------------------------------------------------------------
@@ -242,7 +340,8 @@ struct RegenesisResult {
 /// mint-and-repoint form.
 [[nodiscard]] std::expected<RegenesisResult, std::string>
 regenesisCycle(Store &lineage, ArenaManifold &arena, CellRef agentRoot,
-               std::uint32_t imageExtent);
+               std::uint32_t imageExtent,
+               std::uint32_t maxOps = zigzag::PromotionBudget{}.maxOps);
 
 } // namespace xanadu::vagent
 

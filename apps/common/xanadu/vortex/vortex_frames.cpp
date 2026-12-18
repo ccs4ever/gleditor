@@ -2,6 +2,8 @@
  * @file vortex_frames.cpp
  * @brief Versioned frame descriptors and cursor-owned activation storage.
  */
+#include "common/xanadu/vortex/table_undo.hpp"
+#include "common/xanadu/vortex/vortex_frame_journal.hpp"
 #include "common/xanadu/vortex/vortex_vm.hpp"
 
 #include <algorithm>
@@ -15,15 +17,52 @@
 namespace zigzag::vortex {
 namespace {
 
-constexpr std::string_view descriptorTag         = "VORTEX_FRAME/1";
-constexpr std::string_view reservedDescriptorTag = "VORTEX_FRAME/RESERVED/1";
+/// A frame descriptor is told from a plain cell by a one-cell closed rank on
+/// this dimension, as a shape handle is (d.vql.shape). Whether it is finished
+/// is a second such rank: reserved and finalized are two arrangements of cells,
+/// not two spellings of one text. The shape of the records beneath is the ops
+/// format's to version, so no version is spelled into either name.
+constexpr std::string_view frameMarkerDimension = "d.vortex.frame";
+constexpr std::string_view frameSealedDimension = "d.vortex.frame.sealed";
+/// A port record's kind, a cell beside its direction: the record's role says
+/// argument or result, this edge says Cell, Stream or Groups.
+constexpr std::string_view portKindDimension = "d.vortex.port-kind";
+
+constexpr std::string_view entryRole    = "ref.entry";
+constexpr std::string_view localRole    = "ref.local";
+constexpr std::string_view argumentRole = "ref.argument";
+constexpr std::string_view resultRole   = "ref.result";
+constexpr std::size_t maxRoleBytes      = 16;
+
+constexpr std::string_view portKindWord(const FramePortKind kind) {
+  switch (kind) {
+  case FramePortKind::Cell:
+    return "cell";
+  case FramePortKind::Stream:
+    return "stream";
+  case FramePortKind::Groups:
+    return "groups";
+  }
+  return {};
+}
+
+std::optional<FramePortKind> portKindOf(const std::string_view word) {
+  for (const auto kind :
+       {FramePortKind::Cell, FramePortKind::Stream, FramePortKind::Groups})
+    if (word == portKindWord(kind)) return kind;
+  return std::nullopt;
+}
+
+/// The retired text tag, kept only so an old descriptor is refused by name.
+constexpr std::string_view retiredTagPrefix = "VORTEX_FRAME/";
 
 FrameDescriptorError descriptorError(std::string message) {
   return {.message = std::move(message)};
 }
 
 bool validPortKind(const FramePortKind kind) {
-  return kind == FramePortKind::Cell || kind == FramePortKind::Stream;
+  return kind == FramePortKind::Cell || kind == FramePortKind::Stream ||
+         kind == FramePortKind::Groups;
 }
 
 std::expected<void, FrameDescriptorError>
@@ -67,6 +106,17 @@ validateFrameSpec(const VortexVM &vm, const FrameDescriptorSpec &spec) {
     return fail("frame argument ports must uniquely name local slots");
   if (!validPorts(spec.resultPorts))
     return fail("frame result ports must uniquely name local slots");
+  for (const auto &argument : spec.argumentPorts)
+    if (argument.kind == FramePortKind::Groups &&
+        std::ranges::any_of(spec.resultPorts,
+                            [&argument](const FramePort &port) {
+                              return port.slot == argument.slot;
+                            }))
+      return fail("Groups argument slots cannot also be frame result ports");
+  if (std::ranges::any_of(spec.resultPorts, [](const FramePort &port) {
+        return port.kind == FramePortKind::Groups;
+      }))
+    return fail("frame result ports cannot use the private Groups kind");
   return {};
 }
 
@@ -75,28 +125,53 @@ void appendDescriptorRecords(VortexCore &core, const CellRef descriptor,
   auto &arena          = core.arena();
   CellRef tail         = descriptor;
   bool first           = true;
+  const auto kindDim   = core.findOrMintDimension(portKindDimension);
   const auto addRecord = [&](const std::string_view role, const CellRef target,
-                             CellRef &recordTail, bool &isFirst) {
+                             const std::optional<FramePortKind> kind) {
     const CellRef record = arena.makeCell(role);
-    zigzag::expectWritten(arena.setValueBits(
-        record, xanadu::ValueKind::Int64, static_cast<std::uint64_t>(target)));
+    // The record is a reference cell, so the arena relocates it by what it
+    // names.
     zigzag::expectWritten(
-        arena.link(recordTail, isFirst ? core.dims().grab : core.dims().step,
+        arena.setValueBits(record, xanadu::ValueKind::OpHandle,
+                           static_cast<std::uint64_t>(target)));
+    zigzag::expectWritten(
+        arena.link(tail, first ? core.dims().grab : core.dims().step,
                    DimVector::POS, record));
-    isFirst    = false;
-    recordTail = record;
+    if (kind)
+      zigzag::expectWritten(
+          arena.link(record, kindDim, false,
+                     arena.makeCell(std::string{portKindWord(*kind)})));
+    first = false;
+    tail  = record;
   };
-  addRecord("ref.entry", *spec.entry, tail, first);
+  addRecord(entryRole, *spec.entry, std::nullopt);
   for (const auto local : spec.locals)
-    addRecord("ref.local", local, tail, first);
+    addRecord(localRole, local, std::nullopt);
   for (const auto &port : spec.argumentPorts)
-    addRecord(port.kind == FramePortKind::Cell ? "ref.argument-cell"
-                                               : "ref.argument-stream",
-              port.slot, tail, first);
+    addRecord(argumentRole, port.slot, port.kind);
   for (const auto &port : spec.resultPorts)
-    addRecord(port.kind == FramePortKind::Cell ? "ref.result-cell"
-                                               : "ref.result-stream",
-              port.slot, tail, first);
+    addRecord(resultRole, port.slot, port.kind);
+}
+
+/// A program reloaded over a base manifold has no reader for the d.dims rank's
+/// text, so the arena's own name table answers where the rank cannot.
+std::optional<DimRef> namedDimension(const VortexCore &core,
+                                     const std::string_view name) {
+  return core.findDimension(name).or_else(
+      [&] { return core.arena().dimensionNamed(name); });
+}
+
+/// Marks @p cell as the frame descriptor it is, or as finished.
+void linkSelf(VortexCore &core, const CellRef cell,
+              const std::string_view dimension) {
+  zigzag::expectWritten(core.arena().link(
+      cell, core.findOrMintDimension(dimension), DimVector::POS, cell));
+}
+
+bool linksSelf(const VortexCore &core, const CellRef cell,
+               const std::string_view dimension) {
+  const auto dim = namedDimension(core, dimension);
+  return dim && core.arena().linked(cell, *dim, DimVector::POS) == cell;
 }
 
 std::optional<std::string> boundedCellText(const zigzag::ArenaManifold &arena,
@@ -117,9 +192,21 @@ std::optional<std::string> boundedCellText(const zigzag::ArenaManifold &arena,
 
 } // namespace
 
+void ensureFrameDimensions(VortexCore &core) {
+  for (const auto name :
+       {frameMarkerDimension, frameSealedDimension, portKindDimension})
+    (void)core.findOrMintDimension(name);
+}
+
 VortexVM *VortexVM::setFrameLimits(const FrameLimits limits) {
   frameLimits_ = limits;
+  retainedGroupsAccounting_->maximum.store(limits.maxRetainedGroupsReferences,
+                                           std::memory_order_relaxed);
   return this;
+}
+
+std::size_t VortexVM::retainedGroupsReferences() const noexcept {
+  return retainedGroupsAccounting_->retained.load(std::memory_order_relaxed);
 }
 
 std::expected<CellRef, FrameDescriptorError>
@@ -134,14 +221,15 @@ VortexVM::makeFrameDescriptor(const FrameDescriptorSpec &spec) {
 
   try {
     zigzag::ArenaSavepoint savepoint(core_.arena());
-    const CellRef descriptor = arena.makeCell(reservedDescriptorTag);
+    const CellRef descriptor = arena.makeCell();
+    linkSelf(core_, descriptor, frameMarkerDimension);
     appendDescriptorRecords(core_, descriptor, spec);
-    const auto header = arena.intern(descriptorTag);
-    zigzag::expectWritten(arena.setContent(
-        descriptor, std::span<const xanadu::PrimediaSpan>{&header, 1}));
+    linkSelf(core_, descriptor, frameSealedDimension);
     savepoint.commit();
     return descriptor;
   } catch (const std::exception &error) {
+    // A spent budget is no descriptor fault; let it reach the typed channel.
+    if (faultOf(error)) throw;
     return fail(error.what());
   }
 }
@@ -150,7 +238,8 @@ std::expected<CellRef, FrameDescriptorError>
 VortexVM::reserveFrameDescriptor() {
   try {
     zigzag::ArenaSavepoint savepoint(core_.arena());
-    const CellRef descriptor = core_.arena().makeCell(reservedDescriptorTag);
+    const CellRef descriptor = core_.arena().makeCell();
+    linkSelf(core_, descriptor, frameMarkerDimension);
     savepoint.commit();
     return descriptor;
   } catch (const std::exception &error) {
@@ -168,9 +257,8 @@ VortexVM::finalizeFrameDescriptor(const CellRef reserved,
   };
   if (!arena.contains(reserved))
     return fail("frame descriptor root is not reserved or was finalized");
-  const auto header =
-      boundedCellText(arena, reserved, reservedDescriptorTag.size());
-  if (!header || *header != reservedDescriptorTag ||
+  if (!linksSelf(core_, reserved, frameMarkerDimension) ||
+      linksSelf(core_, reserved, frameSealedDimension) ||
       arena.linked(reserved, core_.dims().grab, DimVector::POS))
     return fail("frame descriptor root is not reserved or was finalized");
   if (const auto valid = validateFrameSpec(*this, spec); !valid)
@@ -180,12 +268,12 @@ VortexVM::finalizeFrameDescriptor(const CellRef reserved,
   try {
     zigzag::ArenaSavepoint savepoint(arena);
     appendDescriptorRecords(core_, reserved, spec);
-    const auto header = arena.intern(descriptorTag);
-    zigzag::expectWritten(arena.setContent(
-        reserved, std::span<const xanadu::PrimediaSpan>{&header, 1}));
+    linkSelf(core_, reserved, frameSealedDimension);
     savepoint.commit();
     return this;
   } catch (const std::exception &error) {
+    // A spent budget is no descriptor fault; let it reach the typed channel.
+    if (faultOf(error)) throw;
     return fail(error.what());
   }
 }
@@ -199,9 +287,18 @@ VortexVM::frameDescriptor(const CellRef descriptor) const {
   };
   if (!arena.contains(descriptor))
     return fail("invalid Vortex frame descriptor header or version");
-  const auto header = boundedCellText(arena, descriptor, descriptorTag.size());
-  if (!header || *header != descriptorTag)
+  if (!linksSelf(core_, descriptor, frameMarkerDimension)) {
+    if (const auto old =
+            boundedCellText(arena, descriptor, retiredTagPrefix.size() + 16);
+        old && old->starts_with(retiredTagPrefix))
+      return fail("invalid Vortex frame descriptor header or version: " +
+                  old->substr(0, old->find('\n')) +
+                  " is the retired text-tagged form");
     return fail("invalid Vortex frame descriptor header or version");
+  }
+  if (!linksSelf(core_, descriptor, frameSealedDimension))
+    return fail("Vortex frame descriptor is reserved and not finalized");
+  const auto kindDim = namedDimension(core_, portKindDimension);
 
   FrameDescriptor result;
   std::unordered_set<CellRef> records;
@@ -218,48 +315,47 @@ VortexVM::frameDescriptor(const CellRef descriptor) const {
       return fail("frame descriptor contains a record cycle");
     if (!arena.contains(*record))
       return fail("frame descriptor refers to a missing record");
-    const auto targetValue = arena.asInt64(*record);
-    if (!targetValue || *targetValue < 0 ||
-        static_cast<std::uint64_t>(*targetValue) >
-            std::numeric_limits<CellRef>::max() ||
-        !arena.contains(static_cast<CellRef>(*targetValue)) ||
-        arena.valueKindOf(*record) != xanadu::ValueKind::Int64)
+    const auto named = arena.handleTarget(*record);
+    if (!named || !arena.contains(*named))
       return fail("frame descriptor record has no valid target");
-    const CellRef target = static_cast<CellRef>(*targetValue);
-    const auto label     = boundedCellText(
-        arena, *record, std::string_view("ref.argument-stream").size());
+    const CellRef target = *named;
+    const auto label     = boundedCellText(arena, *record, maxRoleBytes);
     if (!label)
       return fail("frame descriptor record label exceeds its byte limit");
-    const auto &role = *label;
-    if (role == "ref.entry") {
+    const auto &role    = *label;
+    const auto portKind = [&]() -> std::optional<FramePortKind> {
+      if (!kindDim) return std::nullopt;
+      const auto kindCell = arena.linked(*record, *kindDim, DimVector::POS);
+      if (!kindCell) return std::nullopt;
+      const auto word = boundedCellText(arena, *kindCell, maxRoleBytes);
+      return word ? portKindOf(*word) : std::nullopt;
+    };
+    if (role == entryRole) {
       if (foundEntry || !getOpcodeKind(target))
         return fail("frame descriptor entry record is invalid");
       result.entry = target;
       foundEntry   = true;
-    } else if (role == "ref.local") {
+    } else if (role == localRole) {
       if (!locals.insert(target).second || getOpcodeKind(target))
         return fail("frame descriptor local record is invalid or duplicated");
       result.locals.push_back(target);
-      result.referenceCells.emplace_back(*record, target);
-    } else if (role == "ref.argument-cell" || role == "ref.argument-stream") {
+    } else if (role == argumentRole) {
+      const auto kind = portKind();
+      if (!kind) return fail("frame descriptor port has no valid kind");
       if (!argumentSlots.insert(target).second)
         return fail("frame descriptor argument slot is duplicated");
-      result.argumentPorts.emplace_back(target, role == "ref.argument-cell"
-                                                    ? FramePortKind::Cell
-                                                    : FramePortKind::Stream);
-      result.referenceCells.emplace_back(*record, target);
-    } else if (role == "ref.result-cell" || role == "ref.result-stream") {
+      result.argumentPorts.emplace_back(target, *kind);
+    } else if (role == resultRole) {
+      const auto kind = portKind();
+      if (!kind) return fail("frame descriptor port has no valid kind");
+      if (*kind == FramePortKind::Groups)
+        return fail("frame result ports cannot use the private Groups kind");
       if (!resultSlots.insert(target).second)
         return fail("frame descriptor result slot is duplicated");
-      result.resultPorts.emplace_back(target, role == "ref.result-cell"
-                                                  ? FramePortKind::Cell
-                                                  : FramePortKind::Stream);
-      result.referenceCells.emplace_back(*record, target);
+      result.resultPorts.emplace_back(target, *kind);
     } else {
       return fail("frame descriptor contains an unknown record role");
     }
-    if (role == "ref.entry")
-      result.referenceCells.emplace_back(*record, target);
     record = arena.linked(*record, core_.dims().step, DimVector::POS);
   }
   if (!foundEntry) return fail("frame descriptor has no entry record");
@@ -272,6 +368,13 @@ VortexVM::frameDescriptor(const CellRef descriptor) const {
   };
   if (!portLocals(result.argumentPorts) || !portLocals(result.resultPorts))
     return fail("frame descriptor port does not refer to a local slot");
+  for (const auto &argument : result.argumentPorts)
+    if (argument.kind == FramePortKind::Groups &&
+        std::ranges::any_of(result.resultPorts,
+                            [&argument](const FramePort &port) {
+                              return port.slot == argument.slot;
+                            }))
+      return fail("Groups argument slots cannot also be frame result ports");
   return result;
 }
 
@@ -284,6 +387,16 @@ bool VortexVM::hasActiveFrames() const noexcept {
   return std::ranges::any_of(activationFrames_, [](const auto &entry) {
     return !entry.second.empty();
   });
+}
+
+bool VortexVM::hasLiveGroupsState() const noexcept {
+  return std::ranges::any_of(
+             groupOwners_,
+             [](const auto &entry) { return !entry.second.expired(); }) ||
+         std::ranges::any_of(groupIterators_, [](const auto &entry) {
+           return entry.second && !entry.second->owner.expired() &&
+                  !entry.second->payload.expired();
+         });
 }
 
 std::optional<CellRef> VortexVM::resultCell(const CellRef cursor,
@@ -323,6 +436,12 @@ CellRef VortexVM::runtimeSlot(const CellRef slot) const {
                                                             : found->second;
 }
 
+bool VortexVM::isGroupsPort(const CellRef slot) const {
+  if (groupOwners_.contains(slot)) return true;
+  const auto master = core_.arena().cloneMaster(slot, core_.dims().clone);
+  return master && groupOwners_.contains(*master);
+}
+
 std::vector<CellRef> VortexVM::inputsOf(const CellRef opcode) const {
   auto slots = core_.inputsOf(opcode);
   for (auto &slot : slots) slot = runtimeSlot(slot);
@@ -337,7 +456,22 @@ std::vector<CellRef> VortexVM::outputsOf(const CellRef opcode) const {
 
 ExecutionResult VortexVM::invokeFramePrepared(
     const CellRef descriptorCell,
-    const std::span<const std::vector<CellRef>> arguments,
+    const std::span<const PreparedFrameArgument> arguments,
+    const std::span<const CellRef> resultSlots, const CellRef cursor,
+    const std::optional<CellRef> continuation,
+    const std::optional<CellRef> failureOp) {
+  const auto parsed = frameDescriptor(descriptorCell);
+  if (!parsed)
+    return ExecutionResult{.success       = false,
+                           .failingClause = failureOp,
+                           .errorMessage  = parsed.error().message};
+  return invokeFramePrepared(descriptorCell, *parsed, arguments, resultSlots,
+                             cursor, continuation, failureOp);
+}
+
+ExecutionResult VortexVM::invokeFramePrepared(
+    const CellRef descriptorCell, const FrameDescriptor &descriptor,
+    const std::span<const PreparedFrameArgument> arguments,
     const std::span<const CellRef> resultSlots, const CellRef cursor,
     const std::optional<CellRef> continuation,
     const std::optional<CellRef> failureOp) {
@@ -346,15 +480,13 @@ ExecutionResult VortexVM::invokeFramePrepared(
                            .failingClause = failureOp,
                            .errorMessage  = std::move(message)};
   };
-  auto &arena       = core_.arena();
-  const auto parsed = frameDescriptor(descriptorCell);
-  if (!parsed) return fail(parsed.error().message);
-  const auto &descriptor = *parsed;
-  const auto framesIt    = activationFrames_.find(cursor);
+  auto &arena         = core_.arena();
+  const auto framesIt = activationFrames_.find(cursor);
   const std::size_t depth =
       framesIt == activationFrames_.end() ? 0 : framesIt->second.size();
   if (depth >= frameLimits_.maxDepth)
-    return fail("activation frame depth limit exceeded");
+    return fail("activation frame depth limit exceeded")
+        .spentBudget(BudgetDimension::Depth);
   if (frameBackingCellsAllocated_ > frameLimits_.maxBackingCells ||
       descriptor.locals.size() >
           frameLimits_.maxBackingCells - frameBackingCellsAllocated_)
@@ -364,7 +496,7 @@ ExecutionResult VortexVM::invokeFramePrepared(
     return fail("InvokeFrame port arity does not match its descriptor");
   std::unordered_set<CellRef> uniqueDestinations;
   for (const auto slot : resultSlots)
-    if (!arena.contains(slot) || getOpcodeKind(slot) ||
+    if (!arena.contains(slot) || isGroupsPort(slot) || getOpcodeKind(slot) ||
         !uniqueDestinations.insert(slot).second || slot == descriptorCell)
       return fail("InvokeFrame result destinations must be caller slots");
   for (const auto local : descriptor.locals)
@@ -374,11 +506,37 @@ ExecutionResult VortexVM::invokeFramePrepared(
     return fail("nested InvokeFrame requires a caller continuation");
   if (nextActivationId_ == std::numeric_limits<std::uint64_t>::max())
     return fail("activation identity limit exceeded");
+  std::size_t retainedUnits = 0;
   for (std::size_t index = 0; index < arguments.size(); ++index) {
-    if (descriptor.argumentPorts[index].kind == FramePortKind::Cell &&
-        arguments[index].size() > 1)
+    const auto &argument = arguments[index];
+    if (argument.kind != descriptor.argumentPorts[index].kind)
+      return fail("prepared frame argument kind does not match its port");
+    if (argument.kind == FramePortKind::Cell && argument.cells.size() > 1)
       return fail("InvokeFrame cell argument resolved to multiple cells");
+    if (argument.kind != FramePortKind::Groups && !argument.groups.empty())
+      return fail("non-Groups frame argument contains group data");
+    if (argument.kind == FramePortKind::Groups && !argument.cells.empty())
+      return fail("Groups frame argument contains ordinary cells");
+    if (argument.kind != FramePortKind::Groups) continue;
+    for (const auto group : argument.groups) {
+      if (retainedUnits == std::numeric_limits<std::size_t>::max())
+        return fail("retained Groups reference budget arithmetic overflow");
+      ++retainedUnits;
+      if (group.size() >
+          std::numeric_limits<std::size_t>::max() - retainedUnits)
+        return fail("retained Groups reference budget arithmetic overflow");
+      retainedUnits += group.size();
+      for (const CellRef cell : group)
+        if (!arena.contains(cell) || isGroupsPort(cell))
+          return fail("Groups argument contains a missing or private cell");
+    }
   }
+  const auto retained =
+      retainedGroupsAccounting_->retained.load(std::memory_order_relaxed);
+  const auto retainedMaximum =
+      retainedGroupsAccounting_->maximum.load(std::memory_order_relaxed);
+  if (retained > retainedMaximum || retainedUnits > retainedMaximum - retained)
+    return fail("retained Groups reference budget exceeded").spentBudget();
   const auto guards = guardStacks_.find(cursor);
   const std::size_t guardBaseline =
       guards == guardStacks_.end() || !guards->second ? 0
@@ -396,67 +554,105 @@ ExecutionResult VortexVM::invokeFramePrepared(
   ActivationFrame frame(descriptorCell, nextActivationId_, guardBaseline);
   frame.returnOpcode = continuation;
   frame.parentResultSlots.assign(resultSlots.begin(), resultSlots.end());
-  frame.resultPorts          = descriptor.resultPorts;
-  bool committed             = false;
-  auto previousReferences    = cellReferences_;
-  auto previousStreams       = streams_;
-  auto previousIterators     = iterators_;
-  auto previousStreamSlots   = streamSlots_;
-  auto previousIteratorSlots = iteratorSlots_;
-  auto previousFrames        = activationFrames_;
-  const auto priorCursorIt   = cursorPC_.find(cursor);
-  const bool hadPriorCursor  = priorCursorIt != cursorPC_.end();
-  const auto priorCursorVal =
-      hadPriorCursor ? priorCursorIt->second : std::nullopt;
-  const auto restoreCursorPC = [&] {
-    if (hadPriorCursor)
-      cursorPC_[cursor] = priorCursorVal;
-    else
-      cursorPC_.erase(cursor);
-  };
+  frame.resultPorts = descriptor.resultPorts;
+  // Rollback design (card VM-FRAME). A call changes: the backing cells of its
+  // locals (fresh cells, but a stale key from a released arena may name one, so
+  // the prior entry is still recorded), the argument slots among them, the
+  // calling cursor's frame stack and program counter, and, when a stream or
+  // Groups port is involved, the stream-cursor owner. Everything else in the
+  // VM tables belongs to other cells and cannot be affected, so those entries
+  // are logged and restored on failure instead of copying each table.
+  // The one exception is requireStreamCursor handing the stream-cursor role
+  // over, which clears four whole tables; only then are they copied.
+  bool committed = false;
+  MapUndo<CellReferenceMap> references(cellReferences_, frameProbe_);
+  MapUndo<StreamMap> streams(streams_, frameProbe_);
+  MapUndo<GroupOwnerMap> groupOwners(groupOwners_, frameProbe_);
+  SetUndo streamSlots(streamSlots_, frameProbe_);
+  MapUndo<std::unordered_map<CellRef, std::optional<CellRef>>> programCounters(
+      cursorPC_, frameProbe_);
   const auto previousStreamCursor = streamCursor_;
+  const std::size_t previousDepth = depth;
+  bool pushedFrame                = false;
+  std::optional<StreamOwnership> ownership;
+  const auto rollBack = [&] {
+    references.rollback();
+    streams.rollback();
+    groupOwners.rollback();
+    streamSlots.rollback();
+    programCounters.rollback();
+    if (pushedFrame) {
+      auto &stack = activationFrames_.at(cursor);
+      stack.pop_back();
+      if (previousDepth == 0) activationFrames_.erase(cursor);
+    }
+    if (ownership) swapStreamOwnership(*ownership);
+    streamCursor_ = previousStreamCursor;
+  };
   if (std::ranges::any_of(descriptor.argumentPorts,
                           [](const FramePort &port) {
-                            return port.kind == FramePortKind::Stream;
+                            return port.kind != FramePortKind::Cell;
                           }) ||
       std::ranges::any_of(descriptor.resultPorts, [](const FramePort &port) {
         return port.kind == FramePortKind::Stream;
       })) {
+    if (streamCursor_ && *streamCursor_ != cursor)
+      ownership = copyStreamOwnership();
     try {
       requireStreamCursor(cursor);
     } catch (const std::exception &error) {
-      return fail(error.what());
+      return fail(error.what()).causedBy(error);
     }
   }
   zigzag::Mark mark;
   try {
+    frameProbe_.hit(); // after the stream-cursor handover, before any change
     mark = arena.mark();
   } catch (const std::exception &error) {
-    cellReferences_.swap(previousReferences);
-    streams_.swap(previousStreams);
-    iterators_.swap(previousIterators);
-    streamSlots_.swap(previousStreamSlots);
-    iteratorSlots_.swap(previousIteratorSlots);
-    activationFrames_.swap(previousFrames);
-    restoreCursorPC();
-    streamCursor_ = previousStreamCursor;
-    return fail(error.what());
+    rollBack();
+    return fail(error.what()).causedBy(error);
   }
   try {
     frame.localBacking.reserve(descriptor.locals.size());
     for (const auto logical : descriptor.locals) {
       arena.consumeWork();
       const CellRef backing = arena.makeCell();
+      frameProbe_.hit();
       frame.localBacking.emplace(logical, backing);
-      cellReferences_[backing] = std::nullopt;
+      references.set(backing, std::nullopt);
     }
     for (std::size_t index = 0; index < descriptor.argumentPorts.size();
          ++index) {
       const CellRef target =
           frame.localBacking.at(descriptor.argumentPorts[index].slot);
+      const auto &argument = arguments[index];
+      if (argument.kind == FramePortKind::Groups) {
+        std::size_t portUnits = 0;
+        for (const auto group : argument.groups) {
+          ++portUnits;
+          portUnits += group.size();
+          for (const CellRef cell : group) {
+            arena.consumeWork();
+            if (!arena.contains(cell))
+              throw std::runtime_error(
+                  "InvokeFrame Groups argument contains a missing cell");
+          }
+        }
+        auto lease     = portUnits == 0
+                             ? std::shared_ptr<const RetainedGroupsLease>{}
+                             : std::make_shared<const RetainedGroupsLease>(
+                               retainedGroupsAccounting_, portUnits);
+        auto payload   = std::make_shared<RetainedGroupsPayload>();
+        payload->lease = std::move(lease);
+        payload->groups.reserve(argument.groups.size());
+        for (const auto group : argument.groups)
+          payload->groups.emplace_back(group.begin(), group.end());
+        frame.groupsByBacking.emplace(target, std::move(payload));
+        continue;
+      }
       auto values = std::make_shared<std::vector<CellRef>>();
-      values->reserve(arguments[index].size());
-      for (const CellRef cell : arguments[index]) {
+      values->reserve(argument.cells.size());
+      for (const CellRef cell : argument.cells) {
         arena.consumeWork();
         if (!arena.contains(cell))
           throw std::runtime_error(
@@ -464,19 +660,30 @@ ExecutionResult VortexVM::invokeFramePrepared(
         values->push_back(cell);
       }
       if (descriptor.argumentPorts[index].kind == FramePortKind::Stream) {
-        streams_[target] = std::move(values);
-        streamSlots_.insert(target);
+        streams.set(target, std::move(values));
+        streamSlots.insert(target);
       } else {
         if (values->size() > 1)
           throw std::runtime_error(
               "InvokeFrame cell argument resolved to multiple cells");
-        cellReferences_[target] =
-            values->empty() ? std::nullopt : std::optional{values->front()};
+        references.set(target, values->empty()
+                                   ? std::nullopt
+                                   : std::optional{values->front()});
       }
     }
-    activationFrames_[cursor].push_back(
-        std::make_shared<const ActivationFrame>(std::move(frame)));
+    auto frameOwner = std::make_shared<const ActivationFrame>(std::move(frame));
+    for (const auto &[backing, payload] : frameOwner->groupsByBacking) {
+      (void)payload;
+      groupOwners.set(backing, frameOwner);
+    }
+    activationFrames_[cursor].push_back(std::move(frameOwner));
+    // Nothing that can throw may sit between the push_back above and this
+    // flag, or rollBack() would not know to pop the frame.
+    pushedFrame = true;
+    frameProbe_.hit();
+    programCounters.touch(cursor);
     setCursorOpcode(cursor, descriptor.entry.value());
+    frameProbe_.hit();
     zigzag::expectMarkOrder(arena.discard(mark));
     frameBackingCellsAllocated_ += descriptor.locals.size();
     ++nextActivationId_;
@@ -484,19 +691,52 @@ ExecutionResult VortexVM::invokeFramePrepared(
     return {};
   } catch (const std::exception &error) {
     if (!committed) {
-      cellReferences_.swap(previousReferences);
-      streams_.swap(previousStreams);
-      iterators_.swap(previousIterators);
-      streamSlots_.swap(previousStreamSlots);
-      iteratorSlots_.swap(previousIteratorSlots);
-      activationFrames_.swap(previousFrames);
-      restoreCursorPC();
-      streamCursor_ = previousStreamCursor;
+      rollBack();
       zigzag::expectMarkOrder(arena.release(mark));
-      return fail(error.what());
     }
-    return fail(error.what());
+    return fail(error.what()).causedBy(error);
   }
+}
+
+std::expected<std::vector<PreparedFrameArgument>, std::string>
+VortexVM::prepareFrameArguments(
+    const FrameDescriptor &descriptor,
+    const std::span<const std::vector<CellRef>> arguments,
+    const std::string_view who) {
+  if (std::ranges::any_of(descriptor.argumentPorts, [](const FramePort &port) {
+        return port.kind == FramePortKind::Groups;
+      }))
+    return std::unexpected("Groups ports require typed ApplyClosure entry");
+  if (arguments.size() != descriptor.argumentPorts.size())
+    return std::unexpected(std::string{who} +
+                           " port arity does not match its descriptor");
+  std::vector<PreparedFrameArgument> prepared;
+  prepared.reserve(arguments.size());
+  for (std::size_t index = 0; index < arguments.size(); ++index)
+    prepared.push_back({.kind  = descriptor.argumentPorts[index].kind,
+                        .cells = arguments[index]});
+  return prepared;
+}
+
+ExecutionResult VortexVM::invokeFramePrepared(
+    const CellRef descriptorCell,
+    const std::span<const std::vector<CellRef>> arguments,
+    const std::span<const CellRef> resultSlots, const CellRef cursor,
+    const std::optional<CellRef> continuation,
+    const std::optional<CellRef> failureOp) {
+  const auto descriptor = frameDescriptor(descriptorCell);
+  if (!descriptor)
+    return ExecutionResult{.success       = false,
+                           .failingClause = failureOp,
+                           .errorMessage  = descriptor.error().message};
+  const auto prepared =
+      prepareFrameArguments(*descriptor, arguments, "InvokeFrame");
+  if (!prepared)
+    return ExecutionResult{.success       = false,
+                           .failingClause = failureOp,
+                           .errorMessage  = prepared.error()};
+  return invokeFramePrepared(descriptorCell, *descriptor, *prepared,
+                             resultSlots, cursor, continuation, failureOp);
 }
 
 ExecutionResult VortexVM::executeFrameOpcode(const OpcodeKind kind,
@@ -522,24 +762,47 @@ ExecutionResult VortexVM::executeFrameOpcode(const OpcodeKind kind,
   };
   if (const auto error = rejectEffects()) return fail(*error);
   auto &arena = core_.arena();
-  if (kind == OpcodeKind::InvokeFrame) {
+  if (kind == OpcodeKind::InvokeFrame || kind == OpcodeKind::TailInvokeFrame) {
+    // A tail call (ext.tail-call) reads its actuals as a call does and then
+    // replaces the active frame instead of stacking on it.
+    const bool tail            = kind == OpcodeKind::TailInvokeFrame;
+    const std::string_view who = opcodeInfo(kind).identifier;
+    if (tail) {
+      if (arena.linked(opcode, core_.dims().spin, DimVector::POS))
+        return fail(std::string{who} +
+                    " cannot have a successor: it ends its frame");
+      if (!core_.outputsOf(opcode).empty())
+        return fail(std::string{who} +
+                    " has no outputs: the callee fills the replaced frame's "
+                    "result slots");
+    }
     auto graphInputs        = core_.inputsOf(opcode);
     const auto graphOutputs = outputsOf(opcode);
     for (std::size_t index = 1; index < graphInputs.size(); ++index)
       graphInputs[index] = runtimeSlot(graphInputs[index]);
-    if (graphInputs.empty()) return fail("InvokeFrame requires a descriptor");
-    if (!graphInputs.empty() && cellReferences_.contains(graphInputs.front()))
-      return fail("InvokeFrame descriptor must be a direct graph reference");
+    if (graphInputs.empty())
+      return fail(std::string{who} + " requires a descriptor");
+    if (cellReferences_.contains(graphInputs.front()))
+      return fail(std::string{who} +
+                  " descriptor must be a direct graph reference");
     std::vector<std::vector<CellRef>> arguments;
     arguments.reserve(graphInputs.size() - 1);
     for (std::size_t index = 1; index < graphInputs.size(); ++index) {
       if (iteratorSlots_.contains(graphInputs[index]))
-        return fail("InvokeFrame iterator arguments are unsupported");
+        return fail(std::string{who} + " iterator arguments are unsupported");
       auto &values = arguments.emplace_back();
       forEachResultCell(graphInputs[index], [&](const CellRef cell) {
         arena.consumeWork();
         values.push_back(cell);
       });
+    }
+    if (tail) {
+      const auto callee = frameDescriptor(graphInputs.front());
+      if (!callee) return fail(callee.error().message);
+      const auto prepared = prepareFrameArguments(*callee, arguments, who);
+      if (!prepared) return fail(prepared.error());
+      return tailInvokeFramePrepared(graphInputs.front(), *callee, *prepared,
+                                     cursor, opcode, who);
     }
     return invokeFramePrepared(
         graphInputs.front(), arguments, graphOutputs, cursor,
@@ -622,93 +885,73 @@ ExecutionResult VortexVM::executeFrameOpcode(const OpcodeKind kind,
     results.push_back({port.kind, std::move(cells)});
   }
 
-  auto previousGuardScopes   = guardScopes_;
-  auto previousGuards        = guardStacks_;
-  auto previousReferences    = cellReferences_;
-  auto previousStreams       = streams_;
-  auto previousIterators     = iterators_;
-  auto previousStreamSlots   = streamSlots_;
-  auto previousIteratorSlots = iteratorSlots_;
-  auto previousFrames        = activationFrames_;
-  const auto priorCursorIt   = cursorPC_.find(cursor);
-  const bool hadPriorCursor  = priorCursorIt != cursorPC_.end();
-  const auto priorCursorVal =
-      hadPriorCursor ? priorCursorIt->second : std::nullopt;
-  const auto restoreCursorPC = [&] {
-    if (hadPriorCursor)
-      cursorPC_[cursor] = priorCursorVal;
-    else
-      cursorPC_.erase(cursor);
-  };
-  const auto previousStreamCursor = streamCursor_;
+  // Rollback design (card VM-FRAME): see InvokeFrame. A return changes the
+  // destination slots in the caller's registers, the frame's own backing cells
+  // (erased), the cursor's frame stack, program counter and guard state; each
+  // change is journalled on its key and replayed backwards on failure. The pop
+  // itself is the journal's, which a tail call (ext.tail-call) shares.
+  FrameJournal journal(*this, cursor, frameOwner);
+  auto &guardScopes        = journal.guardScopes;
+  auto &guardStacks        = journal.guardStacks;
+  auto &references         = journal.references;
+  auto &streams            = journal.streams;
+  auto &iteratorSlots      = journal.iteratorSlots;
+  auto &groupIterators     = journal.groupIterators;
+  auto &iterators          = journal.iterators;
+  auto &streamSlots        = journal.streamSlots;
+  auto &groupIteratorSlots = journal.groupIteratorSlots;
+  auto &programCounters    = journal.programCounters;
+  const auto clearTyped = [&](const CellRef slot) { journal.clearTyped(slot); };
   zigzag::Mark mark;
   try {
     mark = arena.mark();
   } catch (const std::exception &error) {
-    return fail(error.what());
+    return fail(error.what()).causedBy(error);
   }
   try {
     for (std::size_t i = 0; i < results.size(); ++i) {
       const auto destination = frame.parentResultSlots[i];
       if (results[i].kind == FramePortKind::Stream) {
         auto stream = std::make_shared<std::vector<CellRef>>(results[i].cells);
-        streams_[destination] = std::move(stream);
-        streamSlots_.insert(destination);
-        iteratorSlots_.erase(destination);
-        iterators_.erase(destination);
-        cellReferences_.erase(destination);
+        streams.set(destination, std::move(stream));
+        streamSlots.insert(destination);
+        iteratorSlots.erase(destination);
+        groupIteratorSlots.erase(destination);
+        groupIterators.erase(destination);
+        iterators.erase(destination);
+        references.erase(destination);
       } else {
-        cellReferences_[destination] =
-            results[i].cells.empty() ? std::nullopt
-                                     : std::optional{results[i].cells.front()};
-        clearTypedRegister(destination);
+        references.set(destination,
+                       results[i].cells.empty()
+                           ? std::nullopt
+                           : std::optional{results[i].cells.front()});
+        clearTyped(destination);
       }
     }
 
+    if (guardScopes_.contains(cursor)) guardScopes.touch(cursor);
     trimGuardScopes(cursor, frame.activationId);
+    frameProbe_.hit();
     if (retainedGuards) {
+      guardStacks.touch(cursor);
       if ((*retainedGuards)->empty())
         guardStacks_.erase(cursor);
       else
         guardStacks_[cursor] = *retainedGuards;
+      frameProbe_.hit();
     }
-    auto &frames            = activationFrames_.at(cursor);
     const auto returnOpcode = frame.returnOpcode;
-    frames.pop_back();
-    for (const auto &[logical, backing] : frame.localBacking) {
-      (void)logical;
-      cellReferences_.erase(backing);
-      streams_.erase(backing);
-      iterators_.erase(backing);
-      streamSlots_.erase(backing);
-      iteratorSlots_.erase(backing);
-    }
-    if (frames.empty()) activationFrames_.erase(cursor);
+    journal.pop();
+    programCounters.touch(cursor);
     cursorPC_[cursor] = returnOpcode;
-    if (arena.contains(cursor)) {
-      if (returnOpcode) {
-        zigzag::expectWritten(
-            arena.setValueBits(cursor, xanadu::ValueKind::Int64,
-                               static_cast<std::uint64_t>(*returnOpcode)));
-      } else {
-        zigzag::expectWritten(
-            arena.setValueBits(cursor, xanadu::ValueKind::None, 0));
-      }
-    }
+    frameProbe_.hit();
+    writeCursorCell(cursor, returnOpcode);
+    frameProbe_.hit();
     zigzag::expectMarkOrder(arena.discard(mark));
   } catch (const std::exception &error) {
     zigzag::expectMarkOrder(arena.release(mark));
-    guardScopes_.swap(previousGuardScopes);
-    guardStacks_.swap(previousGuards);
-    cellReferences_.swap(previousReferences);
-    streams_.swap(previousStreams);
-    iterators_.swap(previousIterators);
-    streamSlots_.swap(previousStreamSlots);
-    iteratorSlots_.swap(previousIteratorSlots);
-    activationFrames_.swap(previousFrames);
-    restoreCursorPC();
-    streamCursor_ = previousStreamCursor;
-    return fail(error.what());
+    journal.rollBack();
+    return fail(error.what()).causedBy(error);
   }
   return {};
 }

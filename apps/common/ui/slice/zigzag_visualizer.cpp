@@ -3265,6 +3265,31 @@ bool ZigzagVisualizer::dispatchAction(std::string_view actionName) {
   return false;
 }
 
+void ZigzagVisualizer::applyView(const std::string &dimX,
+                                 const std::string &dimY,
+                                 const std::string &dimZ) {
+  if (vortex_host_ && accursed_cell_focus_) {
+    vortex_host_->setView(current_view_, dimX, dimY, dimZ);
+  } else {
+    if (!dimX.empty()) current_view_.x_dimension = dimX;
+    if (!dimY.empty()) current_view_.y_dimension = dimY;
+    if (!dimZ.empty()) current_view_.z_dimension = dimZ;
+  }
+  dimension_bundle_ = DimensionBundle::Custom;
+  rebuildActiveViewTopology();
+  invalidateAccessibility();
+}
+
+bool ZigzagVisualizer::dispatchCall(const std::string_view routine,
+                                    const std::span<const std::string> args) {
+  if (routine == "view" || routine == "std:ui/view") {
+    if (args.size() != 3) return false;
+    applyView(args[0], args[1], args[2]);
+    return true;
+  }
+  return args.empty() && dispatchAction(routine);
+}
+
 ZigzagVisualizer *ZigzagVisualizer::togglePalette() {
   setPaletteVisible(!paletteVisible_);
   return this;
@@ -3380,6 +3405,9 @@ bool ZigzagVisualizer::translateVQLAndAttachToFocus(std::string_view vqlQuery,
       invalidateAccessibility();
       return true;
     }
+    GLEDITOR_LOG_WARN("zigzag.view", "palette program not persisted: {}",
+                      promoted ? std::string{"promotion wrote no cell"}
+                               : zigzag::vortex::toString(promoted.error()));
   }
 
   // Pure in-memory / arena mode
@@ -3404,9 +3432,7 @@ ZigzagVisualizer::compileVQL(std::string_view vqlQuery) const {
         .disassembly      = {},
     };
   }
-  xanadu::vql::CompilationOptions options;
-  options.targetLibrary = false;
-  return vortex_host_->vqlCompiler().compile(vqlQuery, options);
+  return vortex_host_->vqlCompiler().compile(vqlQuery, {});
 }
 
 ZigzagVisualizer *ZigzagVisualizer::setPaletteFilter(std::string filter) {
@@ -3664,7 +3690,13 @@ ZigzagVisualizer::executeLogicQuery(const std::string_view query) {
     commandBarFeedbackIsError_ = true;
     return {};
   }
-  auto solutions = vortex_host_->solveLogic(query);
+  const auto answer = vortex_host_->solveLogic(query);
+  if (!answer) {
+    commandBarFeedback_        = "Logic error: " + answer.error().message;
+    commandBarFeedbackIsError_ = true;
+    return {};
+  }
+  const auto &solutions = *answer;
   if (!solutions.empty()) {
     commandBarFeedback_ =
         std::format("Logic query succeeded ({} solution(s))", solutions.size());
@@ -3761,7 +3793,8 @@ bool ZigzagVisualizer::executeCommandBar() {
     std::istringstream iss{std::string(rest)};
     std::string fnPath;
     if (!(iss >> fnPath)) {
-      commandBarFeedback_        = "Usage: :call <module/symbol> [args...]";
+      commandBarFeedback_ =
+          "Usage: :call <module/symbol> [args...] (#N is cell N)";
       commandBarFeedbackIsError_ = true;
       return false;
     }
@@ -3769,7 +3802,15 @@ bool ZigzagVisualizer::executeCommandBar() {
     std::string argStr;
     while (iss >> argStr) {
       try {
-        if (argStr.contains('.')) {
+        if (argStr.size() > 1 && argStr.front() == '#' &&
+            std::ranges::all_of(argStr.substr(1), [](const char c) {
+              return c >= '0' && c <= '9';
+            })) {
+          // `#N` names cell N, the spelling a result row prints; a bare
+          // number is data and names no cell.
+          args.emplace_back(vortex::CellReference{
+              .cell = static_cast<CellRef>(std::stoull(argStr.substr(1)))});
+        } else if (argStr.contains('.')) {
           args.emplace_back(std::stod(argStr));
         } else {
           args.emplace_back(static_cast<std::int64_t>(std::stoll(argStr)));
@@ -3791,24 +3832,20 @@ bool ZigzagVisualizer::executeCommandBar() {
           args.size() > 2 && std::holds_alternative<std::string>(args[2])
               ? std::get<std::string>(args[2])
               : "";
-      if (vortex_host_ && accursed_cell_focus_) {
-        vortex_host_->setView(current_view_, dimX, dimY, dimZ);
-      } else {
-        if (!dimX.empty()) current_view_.x_dimension = dimX;
-        if (!dimY.empty()) current_view_.y_dimension = dimY;
-        if (!dimZ.empty()) current_view_.z_dimension = dimZ;
-      }
-      dimension_bundle_ = DimensionBundle::Custom;
-      rebuildActiveViewTopology();
-      invalidateAccessibility();
+      applyView(dimX, dimY, dimZ);
       commandBarFeedback_        = "View updated via std:ui/view";
       commandBarFeedbackIsError_ = false;
       return true;
     }
     if (vortex_host_ && accursed_cell_focus_) {
-      auto res = vortex_host_->stdlib().call(fnPath, args);
-      commandBarFeedback_ =
-          "Called " + fnPath + " -> " + std::to_string(res.size()) + " results";
+      const auto res = vortex_host_->callRoutine(fnPath, args);
+      if (!res) {
+        commandBarFeedback_        = "Call failed: " + res.error();
+        commandBarFeedbackIsError_ = true;
+        return false;
+      }
+      commandBarFeedback_ = "Called " + fnPath + " -> " +
+                            std::to_string(res->size()) + " results";
       commandBarFeedbackIsError_ = false;
       return true;
     }

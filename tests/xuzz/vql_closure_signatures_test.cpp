@@ -13,11 +13,16 @@
 #include <utility>
 #include <vector>
 
+#include "../support/contract_executor.hpp"
+#include "../support/scratch_dir.hpp"
+#include "../support/vortex_result_probe.hpp"
+#include "common/ui/vortex_host.hpp"
+#include "common/xanadu/frontend_runner.hpp"
 #include "common/xanadu/multi_store.hpp"
 #include "common/xanadu/store.hpp"
 #include "common/xanadu/user_permascroll.hpp"
 #include "common/xanadu/vortex/mesh_evaluator.hpp"
-#include "common/xanadu/vortex/vortex_host.hpp"
+#include "common/xanadu/vortex/mesh_result.hpp"
 #include "common/xanadu/vortex/vortex_vm.hpp"
 #include "common/xanadu/vql/compiler.hpp"
 #include "common/xanadu/vql/execution.hpp"
@@ -85,7 +90,7 @@ struct Harness {
 
 struct TemporaryDirectory {
   std::filesystem::path path =
-      std::filesystem::temp_directory_path() /
+      test_support::scratchRoot() /
       ("vql_closure_signatures_" +
        std::to_string(
            std::chrono::steady_clock::now().time_since_epoch().count()));
@@ -477,6 +482,9 @@ TEST(VQLClosureSignaturesTest,
     auto ast            = parser.parseQuery();
     const auto compiled = compiler.compile(ast);
     ASSERT_TRUE(compiled.success) << compiled.errorMessage;
+    ASSERT_TRUE(compiled.terminalOpcode);
+    test_support::attachResultProbe(h.core, h.vm, *compiled.terminalOpcode,
+                                    compiled.resultSlots);
     ast = QueryExpression{};
     xanadu::Store store(scroll);
     compiler.exportToStore(store);
@@ -490,6 +498,7 @@ TEST(VQLClosureSignaturesTest,
   zigzag::ArenaManifold arena(&manifold, store);
   zigzag::vortex::VortexCore core(arena);
   zigzag::vortex::VortexVM vm(core);
+  test_support::withContractExecutor(vm);
   const auto entry =
       arena.linked(core.home(), core.dims().spin, DimVector::POS);
   ASSERT_TRUE(entry);
@@ -507,7 +516,9 @@ TEST(VQLClosureSignaturesTest,
     opcode = arena.linked(*opcode, core.dims().spin, DimVector::POS);
   }
   ASSERT_TRUE(halt);
-  const auto outputs = core.inputsOf(*halt);
+  const auto probe = test_support::resultProbeAtEnd(core, vm, *entry);
+  ASSERT_TRUE(probe);
+  const auto outputs = core.inputsOf(*probe);
   ASSERT_EQ(outputs.size(), 1u);
   const auto values = vm.resultCells(outputs.front());
   ASSERT_EQ(values.size(), 1u);
@@ -519,8 +530,9 @@ TEST(VQLClosureSignaturesTest,
   ASSERT_EQ(hosted->size(), 1u);
   EXPECT_EQ(host.core().arena().textOf(hosted->front()), "9007199254740994");
 
-  namespace mesh       = zigzag::vortex::mesh;
-  const auto exhausted = mesh::evaluate(mesh::Frontend::Vquery, source,
+  namespace mesh = zigzag::vortex::mesh;
+  const auto exhausted =
+      xanadu::frontend_runner::evaluate(mesh::Frontend::Vquery, source,
                                         {.maxCycles      = 1,
                                          .maxCells       = 10'000,
                                          .maxSolutions   = 16,
@@ -528,25 +540,21 @@ TEST(VQLClosureSignaturesTest,
   ASSERT_FALSE(exhausted);
   EXPECT_NE(exhausted.error().find("budget"), std::string::npos);
   // Work fuel also pays for descriptor preflight and Apply revalidation.
-  const auto meshed = mesh::evaluate(mesh::Frontend::Vquery, source,
-                                     {.maxCycles      = 100'000,
-                                      .maxCells       = 10'000,
-                                      .maxSolutions   = 16,
-                                      .maxOutputBytes = 1024 * 1024});
+  const auto meshed =
+      xanadu::frontend_runner::evaluate(mesh::Frontend::Vquery, source,
+                                        {.maxCycles      = 100'000,
+                                         .maxCells       = 10'000,
+                                         .maxSolutions   = 16,
+                                         .maxOutputBytes = 1024 * 1024});
   ASSERT_TRUE(meshed) << meshed.error();
-  auto &meshArena = meshed->context->arena;
-  std::optional<CellRef> items;
-  std::optional<CellRef> value;
-  for (const auto &cell : meshArena.cells()) {
-    if (meshArena.textOf(cell.birthOp) == "d.mesh.items") items = cell.birthOp;
-    if (meshArena.textOf(cell.birthOp) == "d.mesh.value") value = cell.birthOp;
-  }
-  ASSERT_TRUE(items);
-  ASSERT_TRUE(value);
-  const auto record = meshArena.linked(meshed->root, *items, DimVector::POS);
-  ASSERT_TRUE(record);
-  const auto output = meshArena.linked(*record, *value, DimVector::POS);
-  ASSERT_TRUE(output);
+  auto &meshArena    = meshed->context->arena;
+  const auto decoded = zigzag::vortex::mesh::readResultCells(*meshed);
+
+  ASSERT_TRUE(decoded) << decoded.error();
+
+  ASSERT_EQ(decoded->size(), 1U);
+
+  const auto output = std::optional<zigzag::CellRef>{decoded->front()};
   EXPECT_EQ(meshArena.textOf(*output), "9007199254740994");
 }
 

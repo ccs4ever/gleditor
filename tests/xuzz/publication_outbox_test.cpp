@@ -11,6 +11,7 @@
 #include <optional>
 #include <thread>
 
+#include "../support/scratch_dir.hpp"
 #include "common/xanadu/bencode.hpp"
 #include "common/xanadu/link_package_exchange.hpp"
 #include "common/xanadu/publication_discovery.hpp"
@@ -76,7 +77,7 @@ class PublicationOutboxTest : public testing::Test {
 protected:
   xanadu::MutableKeys keys = xanadu::createMutableKeys();
   fs::path root =
-      fs::temp_directory_path() / ("xudu-outbox-" + keys.publicKey.hex());
+      test_support::scratchRoot() / ("xudu-outbox-" + keys.publicKey.hex());
   std::shared_ptr<TransportState> transport =
       std::make_shared<TransportState>();
   xanadu::Publication publication;

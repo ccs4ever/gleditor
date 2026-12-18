@@ -1,0 +1,212 @@
+module std:compiler:expand
+
+import std:meta
+import std:zigzag as zz
+import std:compiler:ast
+import std:goal (tab, upto)
+
+// The staged-pipeline contract, re-declared module-locally — see
+// lexer.vagent for why the percept name is the cross-module channel.
+event StageRequest { stage: Str, module: Str, agent: Str, input: Cell }
+event StageCompleted { stage: Str, product: Cell }
+
+agent AstExpander {
+  var error_msg: Str := ""
+  var expanded_count: Int := 0
+  var static_nodes_count: Int := 0
+  var splice_nodes_count: Int := 0
+  var cells_paths_count: Int := 0
+  var expand_product_text: Str := ""
+
+  def is_static_node(kind: Str) { kind == "static" }
+
+  def is_splice_node(kind: Str) { kind == "splice" }
+
+  def is_cells_node(kind: Str) { kind == "cells" }
+
+  // -------------------------------------------------------------------------
+  // Path Desugaring (cells"path" -> ZigZag dimension traversal steps)
+  // -------------------------------------------------------------------------
+
+  // Known dimension heads document themselves; anything else passes
+  // through unchanged (the full d.* vocabulary is wider — d.dirs,
+  // d.entry, d.name, … — and needs no arm since it round-trips anyway).
+  def parse_path_head(path: Str): Str {
+    match path with {
+      "" => ""
+      "d.values" => "d.values"
+      "d.step" => "d.step"
+      "d.grab" => "d.grab"
+      "d.vars" => "d.vars"
+      "d.spin" => "d.spin"
+      _ => path
+    }
+  }
+
+  def desugar_cells_path(path_str: Str): Str {
+    cells_paths_count := cells_paths_count + 1
+    expanded_count := expanded_count + 1
+    if path_str == "" then {
+      "d.values"
+    } else {
+      parse_path_head(path_str)
+    }
+  }
+
+  // -------------------------------------------------------------------------
+  // Splice & Static Peeling
+  // -------------------------------------------------------------------------
+
+  // "paren" is not an R1 kind — parenthesized expressions are transparent
+  // in the AST, so the arm could never match; only "call" peels today.
+  def can_peel_splice(operand_kind: Str) {
+    operand_kind == "call"
+  }
+
+  def record_static_eval(): Int {
+    static_nodes_count := static_nodes_count + 1
+    expanded_count := expanded_count + 1
+    static_nodes_count
+  }
+
+  def record_splice_eval(): Int {
+    splice_nodes_count := splice_nodes_count + 1
+    expanded_count := expanded_count + 1
+    splice_nodes_count
+  }
+
+  def reset(): Int {
+    error_msg := ""
+    expanded_count := 0
+    static_nodes_count := 0
+    splice_nodes_count := 0
+    cells_paths_count := 0
+    0
+  }
+
+  // -------------------------------------------------------------------------
+  // cells-path desugar on the resolved stream — `cells"path"` lexes as
+  // adjacent `tok Identifier cells` + `tok String "path"` lines (the
+  // .vagent lexer doesn't merge prefixed strings). The pair collapses
+  // to one `tok CellsPath <desugared>` line; everything else passes
+  // through. Every str_slice end stays <= str_len (StrSlice backtracks
+  // past the end), and each def body stays under the ~6 member-call
+  // site budget — the decl path splits across defs like parser.vagent.
+  // -------------------------------------------------------------------------
+
+  // Field slicing is inlined as let scan expressions inside each
+  // classifier — the old line_f1/line_f2/line_f3 member-call chain
+  // cost ~7 invocations per field, and a turn affords only ~55 member
+  // calls TOTAL. Per-line cost is now ~3 (line_next, the classifier,
+  // the recursion).
+  def line_next(pos: Int, linelen: Int, len: Int): Int {
+    let np := pos + linelen + 1
+    if np > len then len else np
+  }
+
+  // `tok Identifier cells` — the first half of a cells-path pair.
+  // Succeeds on that line and fails on any other.
+  def is_cells_ident(line: Str) {
+    let f1 := line ? (tab(upto("\t")) | "")
+    let r1 := str_slice(line, str_len(f1) + 1, str_len(line))
+    let f2 := r1 ? (tab(upto("\t")) | "")
+    let f3 := str_slice(r1, str_len(f2) + 1, str_len(r1))
+    f1 == "tok" & f2 == "Identifier" & f3 == "cells"
+  }
+
+  // `tok String "…"` — the second half.
+  def is_string_tok(line: Str) {
+    let f1 := line ? (tab(upto("\t")) | "")
+    let r1 := str_slice(line, str_len(f1) + 1, str_len(line))
+    let f2 := r1 ? (tab(upto("\t")) | "")
+    f1 == "tok" & f2 == "String"
+  }
+
+  // Strip the quotes off a String token's text; a lone `"` passes
+  // through rather than asking str_slice for an inverted range.
+  def strip_quotes(s: Str): Str {
+    if str_len(s) >= 2 then {
+      str_slice(s, 1, str_len(s) - 1)
+    } else {
+      s
+    }
+  }
+
+  // The pure half of desugar_cells_path — the var-counting wrapper
+  // above can't run in a scalar fragment. Block-form branches keep the
+  // scalar def on the proven if-statement shape.
+  def desugar_path(path: Str): Str {
+    if path == "" then {
+      "d.values"
+    } else {
+      parse_path_head(path)
+    }
+  }
+
+  // Collapse a confirmed cells+String pair into the desugared
+  // CellsPath line and continue after the string token. The string
+  // token's quoted text is field 3 — extracted inline.
+  def cells_pair(src: Str, pos: Int, len: Int, acc: Str,
+                 nline: Str): Str {
+    let f1 := nline ? (tab(upto("\t")) | "")
+    let r1 := str_slice(nline, str_len(f1) + 1, str_len(nline))
+    let f2 := r1 ? (tab(upto("\t")) | "")
+    let path := strip_quotes(str_slice(r1, str_len(f2) + 1, str_len(r1)))
+    expand_stream(src, pos, len,
+                  acc ++ "tok\tCellsPath\t" ++ desugar_path(path) ++ "\n")
+  }
+
+  // A `cells` identifier: if a String token follows immediately,
+  // collapse the pair into the desugared CellsPath line; otherwise
+  // emit the identifier alone and let the stream re-examine the next
+  // line (pos, not next, so nothing is skipped).
+  def expand_cells(src: Str, pos: Int, len: Int, acc: Str,
+                   cline: Str): Str {
+    if pos >= len then {
+      expand_stream(src, pos, len, acc ++ cline ++ "\n")
+    } else {
+      let rest := str_slice(src, pos, len)
+      let nline := rest ? (tab(upto("\n")) | "")
+      let nnext := line_next(pos, str_len(nline), len)
+      if is_string_tok(nline) then {
+        cells_pair(src, nnext, len, acc, nline)
+      } else {
+        expand_stream(src, pos, len, acc ++ cline ++ "\n")
+      }
+    }
+  }
+
+  def expand_stream(src: Str, pos: Int, len: Int, acc: Str): Str {
+    if pos >= len then {
+      acc
+    } else {
+      let rest := str_slice(src, pos, len)
+      let line := rest ? (tab(upto("\n")) | "")
+      let next := line_next(pos, str_len(line), len)
+      if is_cells_ident(line) then {
+        expand_cells(src, next, len, acc, line)
+      } else {
+        expand_stream(src, next, len, acc ++ line ++ "\n")
+      }
+    }
+  }
+
+  // Stage-entry: the expand stage's real body — desugar cells-path
+  // pairs and pass everything else through. expand_product_text keeps
+  // the serialization on the agent record for audit.
+  def run_stage(c: Cell): Cell {
+    let anchor := agent_cell()
+    let t := zz.text_of(c)
+    let acc := expand_stream(t, 0, str_len(t), "")
+    let cell := zz.make_cell(acc ++ "")
+    cell
+  }
+
+  on StageRequest as a where a.agent == "AstExpander" {
+    let st := a.stage
+    let src := a.input
+    let product := run_stage(src)
+    expand_product_text := zz.text_of(product)
+    emit StageCompleted{stage: st, product: product}
+  }
+}

@@ -12,6 +12,7 @@
 #include <tuple>
 #include <vector>
 
+#include "../support/scratch_dir.hpp"
 #include "common/xanadu/compact_op.hpp"
 #include "common/xanadu/extern_ref.hpp"
 #include "common/xanadu/ops.hpp"
@@ -28,7 +29,7 @@ namespace fs = std::filesystem;
 using namespace xanadu;
 
 fs::path scratch(const std::string &name) {
-  const auto dir = fs::temp_directory_path() / ("xudu_extern_" + name);
+  const auto dir = test_support::scratchRoot() / ("xudu_extern_" + name);
   fs::remove_all(dir);
   fs::create_directories(dir);
   return dir;

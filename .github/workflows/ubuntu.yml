@@ -27,6 +27,11 @@ jobs:
     # Xanadu apps need, so there it is the editor that is built and tested,
     # against SDL2. `xanadu` is what tells the steps below which of the two a
     # job is.
+    #
+    # The C++26 fallback build, which uses the bundled stand-ins in place of
+    # the standard library's C++26 pieces, runs its suites in a job of its own.
+    # Run after the SDL2 job's own build and tests, its rebuild and second pass
+    # of the whole xuzz suite took that job past GitHub's six-hour limit.
     strategy:
       fail-fast: false
       matrix:
@@ -34,6 +39,10 @@ jobs:
         - ubuntu: '26.04'
           sdl: 2
           xanadu: true
+        - ubuntu: '26.04'
+          sdl: 2
+          xanadu: true
+          fallback: true
         - ubuntu: '26.04'
           sdl: 3
           xanadu: true
@@ -44,7 +53,8 @@ jobs:
           xanadu: false
           clang: 19
 
-    name: build (Ubuntu ${{ matrix.ubuntu }}, SDL${{ matrix.sdl }})
+    # yamllint disable-line rule:line-length
+    name: build (Ubuntu ${{ matrix.ubuntu }}, SDL${{ matrix.sdl }}${{ matrix.fallback && ', C++26 fallback' || '' }})
 
     steps:
     - uses: actions/checkout@v7
@@ -128,6 +138,7 @@ jobs:
           libgmock-dev libgtest-dev \
           libtorrent-rasterbar-dev libcurl4-gnutls-dev \
           libgmime-3.0-dev libetpan-dev libssl-dev liblmdb-dev libspdlog-dev gnupg \
+          libseccomp-dev \
           xvfb \
           clang libclang-rt-dev make
 
@@ -159,6 +170,7 @@ jobs:
     # "whichever is installed" would silently make both jobs build the same
     # thing if a runner image ever gained the other one.
     - name: make
+      if: '!matrix.fallback'
       run: |
         make -j$(nproc) GLEDITOR_SDL=${{ matrix.sdl }} GLEDITOR_ENABLE_VULKAN=1 \
           ${{ matrix.clang && format('CXX=clang++-{0} CC=clang-{0}', matrix.clang) || '' }} \
@@ -186,8 +198,15 @@ jobs:
     # Where the Xanadu apps are not built, the editor's own suite is what is
     # left to run: test/all would build them.
     - name: make test
+      if: '!matrix.fallback'
       env:
         SDL_VIDEODRIVER: ${{ matrix.sdl == 2 && 'x11' || 'offscreen' }}
+        # The test binaries refuse to touch the runner's real data, config or
+        # cache directories; `make test` sets these itself, the direct run
+        # below needs them spelled out.
+        XDG_DATA_HOME: ${{ github.workspace }}/build/xdg/data
+        XDG_CONFIG_HOME: ${{ github.workspace }}/build/xdg/config
+        XDG_CACHE_HOME: ${{ github.workspace }}/build/xdg/cache
       run: |
         if [ "${{ matrix.sdl }}" = 2 ]; then
           set -- xvfb-run -a -s "-screen 0 1024x768x24"
@@ -198,7 +217,7 @@ jobs:
           "$@" ./build/gleditor_test
         fi
     - name: C++26 fallback compatibility
-      if: matrix.sdl == 2 && matrix.xanadu
+      if: matrix.fallback
       env:
         SDL_VIDEODRIVER: x11
         SDL_AUDIODRIVER: dummy
@@ -207,8 +226,10 @@ jobs:
         XDG_CONFIG_HOME: ${{ github.workspace }}/build/xdg/config
         XDG_CACHE_HOME: ${{ github.workspace }}/build/xdg/cache
       run: |
+        # Everything, not just the three suites: in its own job nothing else
+        # has built the shaders and the tools the suites start.
         make -j$(nproc) GLEDITOR_SDL=2 GLEDITOR_ENABLE_VULKAN=1 \
-          GLEDITOR_CPP26_FORCE_FALLBACK=1 xudu gleditor_test xuzz_test zigzag_test
+          GLEDITOR_CPP26_FORCE_FALLBACK=1
         # Whole suites, not a filter: optional references now carry the
         # manifold's slot lookup, page lookup and most engine finds, so the
         # fallback path is exercised by nearly every test.
@@ -223,7 +244,7 @@ jobs:
     #
     # Its last section runs the end-to-end suite, which needs xudu.
     - name: backend parity
-      if: matrix.xanadu
+      if: matrix.xanadu && !matrix.fallback
       run: xvfb-run -a -s "-screen 0 1024x768x24" ./tools/compare-backends.sh
       env:
         LIBGL_ALWAYS_SOFTWARE: "1"
@@ -251,7 +272,8 @@ jobs:
           libmagic-dev libvlc-dev libzstd-dev libzmq3-dev libblake3-dev \
           libngtcp2-dev libngtcp2-crypto-ossl-dev \
           libtorrent-rasterbar-dev libcurl4-gnutls-dev libsqlite3-dev \
-          libgmime-3.0-dev libetpan-dev libssl-dev liblmdb-dev libspdlog-dev iproute2
+          libgmime-3.0-dev libetpan-dev libssl-dev liblmdb-dev libspdlog-dev iproute2 \
+          libseccomp-dev
     - name: build
       run: make -j$(nproc) GLEDITOR_SDL=2 xuzz_test xudu-swarm-peer
     # Fails rather than skips if libtorrent went missing: this job exists to

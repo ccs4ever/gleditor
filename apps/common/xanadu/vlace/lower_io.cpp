@@ -17,15 +17,11 @@
 #include "common/xanadu/vlace/compiler.hpp"
 #include "common/xanadu/vlace/lower_cards.hpp"
 #include "common/xanadu/vlace/lower_context.hpp"
+#include "common/xanadu/vlace/render_error.hpp"
 
 namespace xanadu::vlace::lower {
 
 namespace {
-
-Lowered<Operand> toWhnf(LowerContext &ctx, Operand value, SourceLocation loc) {
-  if (value.state == Evaluation::Whnf) return value;
-  return forceOperand(ctx, value, loc);
-}
 
 ValuePtr makeUnit(Compiler &compiler) {
   LowerContext ctx(compiler);
@@ -39,6 +35,17 @@ ValuePtr makeUnit(Compiler &compiler) {
   if (op) fallback->cell = op->cell;
   fallback->ctorArity = 0;
   return fallback;
+}
+
+/// A thrown failure as the EvalError it carries: a render failure keeps its own
+/// code (an ArithFault forced while printing the result stays an ArithFault),
+/// and a spent budget keeps its name.
+EvalError exceptionToEval(const std::exception &error) {
+  if (const auto *render = dynamic_cast<const RenderFailure *>(&error))
+    return render->error();
+  if (auto budget = budgetErrorOf(error)) return *budget;
+  return EvalError{
+      .code = CompileError::UnexpectedToken, .detail = error.what(), .loc = {}};
 }
 
 struct Continuation {
@@ -58,17 +65,18 @@ Lowered<Operand> lowerIoBind(LowerContext &ctx, const EBinOp &e,
                 "unknown IO operator '" + e.op + "'", loc);
   }
   const std::string_view tag = (e.op == ">>=") ? "IO.Bind" : "IO.Then";
-  auto lhs                   = lowerExpr(ctx, *e.lhs);
+  // Both operands stay lazy fields of the description. Forcing them here ran
+  // the right operand while the action was only being built, so a later
+  // operand's fault surfaced before an earlier effect, and a recursive loop
+  // (`loop n = ... >> loop (n - 1)`) nested one frame per iteration until the
+  // activation depth limit. The runner forces each operand when it performs it
+  // and trampolines, so the depth stays constant.
+  auto lhs = lowerLazy(ctx, *e.lhs);
   if (!lhs) return lhs;
-  auto forcedL = toWhnf(ctx, *lhs, e.lhs->loc);
-  if (!forcedL) return forcedL;
-
-  auto rhs = lowerExpr(ctx, *e.rhs);
+  auto rhs = lowerLazy(ctx, *e.rhs);
   if (!rhs) return rhs;
-  auto forcedR = toWhnf(ctx, *rhs, e.rhs->loc);
-  if (!forcedR) return forcedR;
 
-  const std::array fields{*forcedL, *forcedR};
+  const std::array fields{*lhs, *rhs};
   return makeTerm(ctx, tag, fields, loc);
 }
 
@@ -80,6 +88,7 @@ lowerIoBuiltin(LowerContext &ctx, std::string_view name, SourceLocation loc) {
   if (name == "putStr") return termBuilder(ctx, "IO.PutStr", 1, loc);
   if (name == "putStrLn") return termBuilder(ctx, "IO.PutStrLn", 1, loc);
   if (name == "getLine") return termBuilder(ctx, "IO.GetLine", 0, loc);
+  if (name == "isEOF") return termBuilder(ctx, "IO.IsEOF", 0, loc);
   return std::nullopt;
 }
 
@@ -93,6 +102,12 @@ std::expected<ValuePtr, EvalError> runIoOnVm(Compiler &compiler,
                 {});
   }
 
+  // The loop is a trampoline: each step forces one description and performs
+  // it, so the host and VM depth stay constant however long a recursive action
+  // runs. Every forcing is a VM run; since the frame opcodes journal only what
+  // they change (card VM-FRAME) a step costs about the same as the one before
+  // (about 1 ms), and RunLimits raises the VM's lifetime backing-cell count so
+  // a loop is bounded by the cycle budget, not by that count.
   std::vector<Continuation> stack;
   ValuePtr curAction  = action;
   ValuePtr currentVal = nullptr;
@@ -173,7 +188,13 @@ std::expected<ValuePtr, EvalError> runIoOnVm(Compiler &compiler,
                         {});
           }
           std::string line;
-          std::getline(in, line);
+          // getLine :: IO String (spec 6.5) has no value for "no more input",
+          // and an empty line is a legitimate answer, so end of input is
+          // refused by name instead of read as "".
+          if (!std::getline(in, line)) {
+            return fail(CompileError::UnexpectedToken, "getLine: end of input",
+                        {});
+          }
           const auto cell = compiler.core().arena().makeCell();
           compiler.core().writeValue(cell, 0, std::nullopt,
                                      zigzag::vortex::CellValue{line});
@@ -183,6 +204,25 @@ std::expected<ValuePtr, EvalError> runIoOnVm(Compiler &compiler,
           strVal->s    = std::move(line);
           currentVal   = strVal;
           curAction    = nullptr;
+        } else if (tag == "IO.IsEOF") {
+          if (!curAction->args.empty()) {
+            return fail(CompileError::TypeMismatch,
+                        "runIO: 'IO.IsEOF' wants 0 argument(s), got " +
+                            std::to_string(curAction->args.size()),
+                        {});
+          }
+          // C++ and not Vortex because it interfaces the host stream: the VM
+          // has no handle on `in`, which only this runner owns (as for
+          // getLine). peek() looks at the next character without extracting it,
+          // so the line a following getLine returns is unchanged. It is the
+          // only test that is right for a final line with no newline (the
+          // stream still holds characters) and for input that is a lone newline
+          // (one empty line, not the end).
+          auto flag  = std::make_shared<Value>();
+          flag->kind = Value::Kind::Bool;
+          flag->b    = in.peek() == std::istream::traits_type::eof();
+          currentVal = flag;
+          curAction  = nullptr;
         } else {
           // L8 effect leaf fallback
           LowerContext ctx(compiler);
@@ -331,20 +371,14 @@ std::expected<DriverResult, DriverError> driverEvaluateIO(const Program &prog,
   try {
     ran = compiler.runIO(value, in, out);
   } catch (const std::exception &error) {
-    return driverFailure(EvalError{.code   = CompileError::UnexpectedToken,
-                                   .detail = error.what(),
-                                   .loc    = {}},
-                         "eval");
+    return driverFailure(exceptionToEval(error), "eval");
   }
   if (!ran) return driverFailure(ran.error(), "eval");
 
   try {
     partial.value = compiler.render(*ran);
   } catch (const std::exception &error) {
-    return driverFailure(EvalError{.code   = CompileError::UnexpectedToken,
-                                   .detail = error.what(),
-                                   .loc    = {}},
-                         "eval");
+    return driverFailure(exceptionToEval(error), "eval");
   }
   return partial;
 }

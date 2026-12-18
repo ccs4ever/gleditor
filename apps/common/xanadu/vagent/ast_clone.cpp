@@ -40,6 +40,7 @@ Decl cloneDecl(const Decl &decl) {
   copy.target       = decl.target;
   copy.goalKind     = decl.goalKind;
   copy.planBindings = decl.planBindings;
+  copy.goalPattern  = cloneExpr(decl.goalPattern);
   copy.contracts.reserve(decl.contracts.size());
   for (const auto &contract : decl.contracts) {
     Contract cloned;
@@ -55,6 +56,15 @@ Decl cloneDecl(const Decl &decl) {
     cloned.condition = cloneExpr(clause.condition);
     cloned.loc       = clause.loc;
     copy.goalClauses.push_back(std::move(cloned));
+  }
+  copy.planArms.reserve(decl.planArms.size());
+  for (const auto &arm : decl.planArms) {
+    PlanArm cloned;
+    cloned.pattern = cloneExpr(arm.pattern);
+    cloned.guard   = cloneExpr(arm.guard);
+    cloned.body    = cloneExpr(arm.body);
+    cloned.loc     = arm.loc;
+    copy.planArms.push_back(std::move(cloned));
   }
   copy.members.reserve(decl.members.size());
   for (const auto &member : decl.members)

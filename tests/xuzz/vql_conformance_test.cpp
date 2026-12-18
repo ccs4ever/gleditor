@@ -79,8 +79,7 @@ TEST(VQLConformanceTest, HomeAnchorPreservesIdentityInBothEngines) {
   VQLCompiler compiler(core, vm);
   const auto compiled = compiler.compile(example("home.vql"));
   ASSERT_TRUE(compiled.success) << compiled.errorMessage;
-  EXPECT_EQ(core.inputsOf(compiled.generatedOpcodes.back()),
-            std::vector<zigzag::CellRef>{core.home()});
+  EXPECT_EQ(compiled.resultSlots, std::vector<zigzag::CellRef>{core.home()});
 }
 
 TEST(VQLConformanceTest, CompiledCreationPreservesExistingRankAtExecution) {
@@ -129,6 +128,7 @@ TEST(VQLConformanceTest, AcceptedSyntaxDoesNotImplyCompiledSemantics) {
   const std::vector<std::string> compiledFiles{
       "rank_read.vql",        "filter_rank.vql", "multiple_statements.vql",
       "shape_projection.vql", "conditional.vql", "definition.vql",
+      "functor.vql", // returned bare: a path value (RP2)
   };
   for (const auto &file : compiledFiles) {
     SCOPED_TRACE(file);
@@ -146,7 +146,6 @@ TEST(VQLConformanceTest, AcceptedSyntaxDoesNotImplyCompiledSemantics) {
       {"generator.vql", "store generator"},
       {"watch.vql", "baseline"},
       {"version.vql", "microversion anchor"},
-      {"functor.vql", "functor"},
   };
   for (const auto &[file, expectedSubstr] : refusedFiles) {
     SCOPED_TRACE(file);
@@ -160,7 +159,9 @@ TEST(VQLConformanceTest, AcceptedSyntaxDoesNotImplyCompiledSemantics) {
     const auto result = compiler.compile(source);
     EXPECT_FALSE(result.success);
     EXPECT_NE(result.errorMessage.find(expectedSubstr), std::string::npos);
+    EXPECT_TRUE(result.generatedOpcodes.empty());
     EXPECT_EQ(arena.cellCount(), count);
+    EXPECT_TRUE(vm.activeCursors().empty());
   }
 }
 
@@ -182,7 +183,14 @@ TEST(VQLConformanceTest, RefusesUnboundContextAndInvalidProgrammaticCellIds) {
   zigzag::vortex::VortexCore core(arena);
   zigzag::vortex::VortexVM vm(core);
   VQLCompiler compiler(core, vm);
-  EXPECT_FALSE(compiler.compile(".").success);
+  const auto bare = compiler.compile(".");
+  EXPECT_FALSE(bare.success);
+  EXPECT_NE(bare.errorMessage.find("no bound context"), std::string::npos)
+      << bare.errorMessage;
+  const auto stepped = compiler.compile("/d.1/d.2");
+  EXPECT_FALSE(stepped.success);
+  EXPECT_NE(stepped.errorMessage.find("no bound context"), std::string::npos)
+      << stepped.errorMessage;
   for (const auto id : {std::uint64_t{0}, std::uint64_t{core.home()} +
                                               (std::uint64_t{1} << 32)}) {
     QueryExpression query;

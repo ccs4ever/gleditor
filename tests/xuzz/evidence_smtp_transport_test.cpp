@@ -1,3 +1,4 @@
+#include "../support/scratch_dir.hpp"
 #include "common/xanadu/evidence/mail_transport.hpp"
 
 #include <gtest/gtest.h>
@@ -157,11 +158,17 @@ private:
       EVP_PKEY_free(key);
       throw std::runtime_error("TLS fixture certificate setup failed");
     }
-    auto *name = X509_get_subject_name(certificate);
-    X509_NAME_add_entry_by_txt(
-        name, "CN", MBSTRING_ASC,
-        reinterpret_cast<const unsigned char *>("127.0.0.1"), -1, -1, 0);
-    X509_set_issuer_name(certificate, name);
+    // OpenSSL 4 returns a const subject name; the fixture needs the same
+    // name as subject and issuer, so build one explicitly.
+    auto *name = X509_NAME_new();
+    if (name) {
+      X509_NAME_add_entry_by_txt(
+          name, "CN", MBSTRING_ASC,
+          reinterpret_cast<const unsigned char *>("127.0.0.1"), -1, -1, 0);
+      X509_set_subject_name(certificate, name);
+      X509_set_issuer_name(certificate, name);
+      X509_NAME_free(name);
+    }
     X509V3_CTX extensionContext;
     X509V3_set_ctx(&extensionContext, certificate, certificate, nullptr,
                    nullptr, 0);
@@ -184,7 +191,9 @@ private:
       EVP_PKEY_free(key);
       throw std::runtime_error("TLS fixture server initialization failed");
     }
-    char path[]  = "/tmp/xuzz-smtp-ca-XXXXXX";
+    auto pathText =
+        (test_support::scratchRoot() / "xuzz-smtp-ca-XXXXXX").string();
+    char *path   = pathText.data();
     const int fd = ::mkstemp(path);
     if (fd < 0) {
       SSL_CTX_free(context);

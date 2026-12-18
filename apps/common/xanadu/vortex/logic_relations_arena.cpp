@@ -4,6 +4,7 @@
  * bridge_edge, lens and SQL fact enumeration).
  */
 #include <algorithm>
+#include <array>
 #include <cstdint>
 #include <memory>
 #include <optional>
@@ -32,6 +33,11 @@ public:
 
   [[nodiscard]] std::size_t arity() const noexcept override { return 2; }
 
+  [[nodiscard]] std::span<const ArgKind> signature() const noexcept override {
+    static constexpr std::array<ArgKind, 2> kKinds{ArgKind::Cell, ArgKind::Any};
+    return kKinds;
+  }
+
   [[nodiscard]] std::optional<RelationAnswer>
   next(const RelationRequest &request) override {
     if (!core_) return std::nullopt;
@@ -40,6 +46,10 @@ public:
     const bool isVar0 = !bound0 || stdlib_.isVar(*bound0);
 
     const auto mintValCell = [this](CellRef target) -> CellRef {
+      // A cell that is itself a reference answers as the reference: its text
+      // is empty, so the fall-through below would hand back an atom.
+      if (const auto named = core_->arena().handleTarget(target))
+        return referenceTo(core_->arena(), *named);
       if (const auto d = core_->arena().asDouble(target); d.has_value()) {
         return core_->arena().makeScalarCell(*d);
       }
@@ -59,8 +69,7 @@ public:
       const auto target = cellRefArgument(core_->arena(), *bound0);
       if (!target) return std::nullopt;
 
-      const CellRef idCell =
-          core_->arena().makeScalarCell(static_cast<std::int64_t>(*target));
+      const CellRef idCell  = referenceTo(core_->arena(), *target);
       const CellRef valCell = mintValCell(*target);
       return RelationAnswer{
           .nextPosition = 1,
@@ -70,8 +79,9 @@ public:
     }
 
     // Unbound CellId: scan all arena cells up to snapshot limit
-    const auto limit = request.limit.value_or(core_->arena().cellCount());
-    const std::size_t start = std::max<std::size_t>(1, request.position);
+    const auto limit = scanEnd();
+    const std::size_t start =
+        std::max<std::size_t>(scanBegin(), request.position);
 
     for (std::size_t c = start; c < limit; ++c) {
       core_->arena().consumeWork();
@@ -79,8 +89,7 @@ public:
           zigzag::ArenaManifold::refOf(static_cast<std::uint32_t>(c));
       if (!core_->arena().contains(target)) continue;
 
-      const CellRef idCell =
-          core_->arena().makeScalarCell(static_cast<std::int64_t>(target));
+      const CellRef idCell  = referenceTo(core_->arena(), target);
       const CellRef valCell = mintValCell(target);
       return RelationAnswer{
           .nextPosition = c + 1,
@@ -101,16 +110,32 @@ private:
 
 struct LinkEntry {
   CellRef from{};
-  std::string dimName;
-  std::string dir;
+  CellRef dim{};
+  DimVector dir{DimVector::POS};
   CellRef to{};
 };
+
+// A direction travels as the sign DimVector already is, the way the #ZZ_*
+// operands carry it, so no query spells a side as a word. The relation refuses
+// any other integer by name: answering "no link" would read as a wrong answer
+// about the cell instead of a malformed question.
+std::optional<DimVector> directionOf(const std::int64_t sign) noexcept {
+  if (sign == static_cast<std::int64_t>(DimVector::POS)) return DimVector::POS;
+  if (sign == static_cast<std::int64_t>(DimVector::NEG)) return DimVector::NEG;
+  return std::nullopt;
+}
 
 class CellLinkProvider : public CoreBoundProvider {
 public:
   explicit CellLinkProvider(VortexStdLib &stdlib) : stdlib_(stdlib) {}
 
   [[nodiscard]] std::size_t arity() const noexcept override { return 4; }
+
+  [[nodiscard]] std::span<const ArgKind> signature() const noexcept override {
+    static constexpr std::array<ArgKind, 4> kKinds{
+        ArgKind::Cell, ArgKind::Dimension, ArgKind::Integer, ArgKind::Cell};
+    return kKinds;
+  }
 
   [[nodiscard]] std::optional<RelationAnswer>
   next(const RelationRequest &request) override {
@@ -125,9 +150,25 @@ public:
     const auto bound3 = stdlib_.deref(request.arguments[3]);
     const bool isVar3 = !bound3 || stdlib_.isVar(*bound3);
 
+    std::optional<DimVector> wantedDirection;
+    if (!isVar2) {
+      wantedDirection = core_->arena().asInt64(*bound2).and_then(directionOf);
+      if (!wantedDirection)
+        throw RelationError("type error: cell_link/4 argument 3 must be " +
+                            std::to_string(static_cast<int>(DimVector::POS)) +
+                            " or " +
+                            std::to_string(static_cast<int>(DimVector::NEG)));
+    }
+
+    // Two dimensions that share a name are two dimensions: the filter is the
+    // cell the argument names, and a name is never consulted.
+    const auto wantedDim =
+        isVar1 ? std::nullopt : cellRefArgument(core_->arena(), *bound1);
+    if (!isVar1 && !wantedDim) return std::nullopt;
+
     const auto matchesFilter = [&](const LinkEntry &l) -> bool {
-      if (!isVar1 && core_->arena().textOf(*bound1) != l.dimName) return false;
-      if (!isVar2 && core_->arena().textOf(*bound2) != l.dir) return false;
+      if (wantedDim && *wantedDim != l.dim) return false;
+      if (wantedDirection && *wantedDirection != l.dir) return false;
       if (!isVar3) {
         const auto toTarget = cellRefArgument(core_->arena(), *bound3);
         if (!toTarget || *toTarget != l.to) return false;
@@ -139,13 +180,11 @@ public:
       std::vector<LinkEntry> entries;
       for (const auto &dl : core_->arena().dimensionsOf(from)) {
         core_->arena().consumeWork();
-        std::string dimName = core_->arena().textOf(dl.dim);
-        if (dimName.empty()) dimName = "d." + std::to_string(dl.dim);
         if (dl.pos != noCell) {
-          entries.push_back({from, dimName, "pos", dl.pos});
+          entries.push_back({from, dl.dim, DimVector::POS, dl.pos});
         }
         if (dl.neg != noCell) {
-          entries.push_back({from, dimName, "neg", dl.neg});
+          entries.push_back({from, dl.dim, DimVector::NEG, dl.neg});
         }
       }
       return entries;
@@ -153,12 +192,11 @@ public:
 
     const auto makeAnswer = [this](const LinkEntry &l, std::size_t nextPos,
                                    std::size_t limit) -> RelationAnswer {
-      const CellRef fromRefCell =
-          core_->arena().makeScalarCell(static_cast<std::int64_t>(l.from));
-      const CellRef dimCell = core_->arena().makeCell(l.dimName);
-      const CellRef dirCell = core_->arena().makeCell(l.dir);
-      const CellRef toRefCell =
-          core_->arena().makeScalarCell(static_cast<std::int64_t>(l.to));
+      const CellRef fromRefCell = referenceTo(core_->arena(), l.from);
+      const CellRef dimCell     = referenceTo(core_->arena(), l.dim);
+      const CellRef dirCell =
+          core_->arena().makeScalarCell(static_cast<std::int64_t>(l.dir));
+      const CellRef toRefCell = referenceTo(core_->arena(), l.to);
       return RelationAnswer{
           .nextPosition = nextPos,
           .limit        = limit,
@@ -180,12 +218,12 @@ public:
     }
 
     // Unbound FromId: scan all cells
-    const auto limit = request.limit.value_or(core_->arena().cellCount());
+    const auto limit               = scanEnd();
     constexpr unsigned kSubBits    = 7;
     constexpr std::size_t kSubMask = (1U << kSubBits) - 1U;
 
     const std::size_t startC =
-        std::max<std::size_t>(1, request.position >> kSubBits);
+        std::max<std::size_t>(scanBegin(), request.position >> kSubBits);
     const std::size_t startSub = request.position & kSubMask;
 
     for (std::size_t c = startC; c < limit; ++c) {
@@ -210,14 +248,20 @@ private:
 };
 
 // =============================================================================
-// cell_span/2
+// cell_span/3
 // =============================================================================
 
 class CellSpanProvider : public CoreBoundProvider {
 public:
   explicit CellSpanProvider(VortexStdLib &stdlib) : stdlib_(stdlib) {}
 
-  [[nodiscard]] std::size_t arity() const noexcept override { return 2; }
+  [[nodiscard]] std::size_t arity() const noexcept override { return 3; }
+
+  [[nodiscard]] std::span<const ArgKind> signature() const noexcept override {
+    static constexpr std::array<ArgKind, 3> kKinds{
+        ArgKind::Cell, ArgKind::Integer, ArgKind::Integer};
+    return kKinds;
+  }
 
   [[nodiscard]] std::optional<RelationAnswer>
   next(const RelationRequest &request) override {
@@ -227,10 +271,33 @@ public:
     const bool isVar0 = !bound0 || stdlib_.isVar(*bound0);
     const auto bound1 = stdlib_.deref(request.arguments[1]);
     const bool isVar1 = !bound1 || stdlib_.isVar(*bound1);
+    const auto bound2 = stdlib_.deref(request.arguments[2]);
+    const bool isVar2 = !bound2 || stdlib_.isVar(*bound2);
 
-    const auto matchesSpan = [&](const std::string &spanStr) -> bool {
-      if (!isVar1 && core_->arena().textOf(*bound1) != spanStr) return false;
-      return true;
+    // The two halves are compared as numbers: a span is a start and a length,
+    // so there is no spelling of the pair to match or to split.
+    const auto matchesSpan = [&](const xanadu::PrimediaSpan &span) -> bool {
+      const auto equals = [&](const CellRef bound, const std::uint64_t value) {
+        const auto wanted = core_->arena().asInt64(bound);
+        return wanted && *wanted == static_cast<std::int64_t>(value);
+      };
+      return (isVar1 || equals(*bound1, span.start)) &&
+             (isVar2 || equals(*bound2, span.length));
+    };
+
+    const auto answerFor = [this](const CellRef cell,
+                                  const xanadu::PrimediaSpan &span,
+                                  const std::size_t nextPos,
+                                  const std::size_t limit) -> RelationAnswer {
+      auto &arena = core_->arena();
+      return RelationAnswer{
+          .nextPosition = nextPos,
+          .limit        = limit,
+          .cells        = {referenceTo(arena, cell),
+                           arena.makeScalarCell(static_cast<std::int64_t>(span.start)),
+                           arena.makeScalarCell(
+                        static_cast<std::int64_t>(span.length))},
+      };
     };
 
     if (!isVar0) {
@@ -241,29 +308,19 @@ public:
       const auto spans = core_->arena().contentOf(*cell);
       for (std::size_t i = request.position; i < spans.size(); ++i) {
         core_->arena().consumeWork();
-        const std::string spanStr = "[" + std::to_string(spans[i].start) + "," +
-                                    std::to_string(spans[i].length) + "]";
-        if (!matchesSpan(spanStr)) continue;
-
-        const CellRef cCell =
-            core_->arena().makeScalarCell(static_cast<std::int64_t>(*cell));
-        const CellRef spCell = core_->arena().makeCell(spanStr);
-        return RelationAnswer{
-            .nextPosition = i + 1,
-            .limit        = spans.size(),
-            .cells        = {cCell, spCell},
-        };
+        if (!matchesSpan(spans[i])) continue;
+        return answerFor(*cell, spans[i], i + 1, spans.size());
       }
       return std::nullopt;
     }
 
     // Unbound CellId
-    const auto limit = request.limit.value_or(core_->arena().cellCount());
+    const auto limit               = scanEnd();
     constexpr unsigned kSubBits    = 7;
     constexpr std::size_t kSubMask = (1U << kSubBits) - 1U;
 
     const std::size_t startC =
-        std::max<std::size_t>(1, request.position >> kSubBits);
+        std::max<std::size_t>(scanBegin(), request.position >> kSubBits);
     const std::size_t startSub = request.position & kSubMask;
 
     for (std::size_t c = startC; c < limit; ++c) {
@@ -276,19 +333,8 @@ public:
       const std::size_t firstK = (c == startC ? startSub : 0);
       for (std::size_t k = firstK; k < spans.size(); ++k) {
         core_->arena().consumeWork();
-        const std::string spanStr = "[" + std::to_string(spans[k].start) + "," +
-                                    std::to_string(spans[k].length) + "]";
-        if (!matchesSpan(spanStr)) continue;
-
-        const CellRef cCell =
-            core_->arena().makeScalarCell(static_cast<std::int64_t>(target));
-        const CellRef spCell      = core_->arena().makeCell(spanStr);
-        const std::size_t nextPos = (c << kSubBits) | (k + 1);
-        return RelationAnswer{
-            .nextPosition = nextPos,
-            .limit        = limit,
-            .cells        = {cCell, spCell},
-        };
+        if (!matchesSpan(spans[k])) continue;
+        return answerFor(target, spans[k], (c << kSubBits) | (k + 1), limit);
       }
     }
     return std::nullopt;
@@ -307,6 +353,12 @@ public:
   explicit BridgeEdgeProvider2(VortexStdLib &stdlib) : stdlib_(stdlib) {}
 
   [[nodiscard]] std::size_t arity() const noexcept override { return 2; }
+
+  [[nodiscard]] std::span<const ArgKind> signature() const noexcept override {
+    static constexpr std::array<ArgKind, 2> kKinds{ArgKind::Cell,
+                                                   ArgKind::Cell};
+    return kKinds;
+  }
 
   [[nodiscard]] std::optional<RelationAnswer>
   next(const RelationRequest &request) override {
@@ -334,10 +386,8 @@ public:
         if (!docTarget || *docTarget != *docCell) return std::nullopt;
       }
 
-      const CellRef pCell =
-          core_->arena().makeScalarCell(static_cast<std::int64_t>(*pres));
-      const CellRef dCell =
-          core_->arena().makeScalarCell(static_cast<std::int64_t>(*docCell));
+      const CellRef pCell = referenceTo(core_->arena(), *pres);
+      const CellRef dCell = referenceTo(core_->arena(), *docCell);
       return RelationAnswer{
           .nextPosition = 1,
           .limit        = 1,
@@ -346,8 +396,9 @@ public:
     }
 
     // Unbound PresentationCell
-    const auto limit = request.limit.value_or(core_->arena().cellCount());
-    const std::size_t start = std::max<std::size_t>(1, request.position);
+    const auto limit = scanEnd();
+    const std::size_t start =
+        std::max<std::size_t>(scanBegin(), request.position);
 
     for (std::size_t c = start; c < limit; ++c) {
       core_->arena().consumeWork();
@@ -364,10 +415,8 @@ public:
         if (!docTarget || *docTarget != *docCell) continue;
       }
 
-      const CellRef pCell =
-          core_->arena().makeScalarCell(static_cast<std::int64_t>(presCell));
-      const CellRef dCell =
-          core_->arena().makeScalarCell(static_cast<std::int64_t>(*docCell));
+      const CellRef pCell = referenceTo(core_->arena(), presCell);
+      const CellRef dCell = referenceTo(core_->arena(), *docCell);
       return RelationAnswer{
           .nextPosition = c + 1,
           .limit        = limit,
@@ -383,7 +432,7 @@ private:
 
 struct EdgeEntry {
   CellRef from{};
-  std::string dimName;
+  DimRef dim{};
   CellRef to{};
 };
 
@@ -392,6 +441,12 @@ public:
   explicit BridgeEdgeProvider3(VortexStdLib &stdlib) : stdlib_(stdlib) {}
 
   [[nodiscard]] std::size_t arity() const noexcept override { return 3; }
+
+  [[nodiscard]] std::span<const ArgKind> signature() const noexcept override {
+    static constexpr std::array<ArgKind, 3> kKinds{
+        ArgKind::Cell, ArgKind::Dimension, ArgKind::Cell};
+    return kKinds;
+  }
 
   [[nodiscard]] std::optional<RelationAnswer>
   next(const RelationRequest &request) override {
@@ -404,11 +459,14 @@ public:
     const auto bound2 = stdlib_.deref(request.arguments[2]);
     const bool isVar2 = !bound2 || stdlib_.isVar(*bound2);
 
-    const std::string reqDimName =
-        (!isVar1) ? core_->arena().textOf(*bound1) : "";
+    // Two dimensions that share a name are two dimensions: the filter is the
+    // cell the argument names.
+    const auto wantedDim =
+        isVar1 ? std::nullopt : cellRefArgument(core_->arena(), *bound1);
+    if (!isVar1 && !wantedDim) return std::nullopt;
 
     const auto matchesFilter = [&](const EdgeEntry &e) -> bool {
-      if (!reqDimName.empty() && e.dimName != reqDimName) return false;
+      if (wantedDim && *wantedDim != e.dim) return false;
       if (!isVar2) {
         const auto toTarget = cellRefArgument(core_->arena(), *bound2);
         if (!toTarget || *toTarget != e.to) return false;
@@ -417,27 +475,23 @@ public:
     };
 
     const auto edgesFrom =
-        [this, &reqDimName](CellRef from) -> std::vector<EdgeEntry> {
+        [this, &wantedDim](CellRef from) -> std::vector<EdgeEntry> {
       std::vector<EdgeEntry> entries;
       if (!core_->arena().contains(from)) return entries;
       for (const auto &dl : core_->arena().dimensionsOf(from)) {
         core_->arena().consumeWork();
         if (dl.pos == noCell) continue;
-        std::string dimName = core_->arena().textOf(dl.dim);
-        if (dimName.empty()) dimName = "d." + std::to_string(dl.dim);
-        if (!reqDimName.empty() && dimName != reqDimName) continue;
-        entries.push_back({from, dimName, dl.pos});
+        if (wantedDim && *wantedDim != dl.dim) continue;
+        entries.push_back({from, dl.dim, dl.pos});
       }
       return entries;
     };
 
     const auto makeAnswer = [this](const EdgeEntry &e, std::size_t nextPos,
                                    std::size_t limit) -> RelationAnswer {
-      const CellRef uCell =
-          core_->arena().makeScalarCell(static_cast<std::int64_t>(e.from));
-      const CellRef dCell = core_->arena().makeCell(e.dimName);
-      const CellRef vCell =
-          core_->arena().makeScalarCell(static_cast<std::int64_t>(e.to));
+      const CellRef uCell = referenceTo(core_->arena(), e.from);
+      const CellRef dCell = referenceTo(core_->arena(), e.dim);
+      const CellRef vCell = referenceTo(core_->arena(), e.to);
       return RelationAnswer{
           .nextPosition = nextPos,
           .limit        = limit,
@@ -459,12 +513,12 @@ public:
     }
 
     // Unbound U
-    const auto limit = request.limit.value_or(core_->arena().cellCount());
+    const auto limit               = scanEnd();
     constexpr unsigned kSubBits    = 7;
     constexpr std::size_t kSubMask = (1U << kSubBits) - 1U;
 
     const std::size_t startC =
-        std::max<std::size_t>(1, request.position >> kSubBits);
+        std::max<std::size_t>(scanBegin(), request.position >> kSubBits);
     const std::size_t startSub = request.position & kSubMask;
 
     for (std::size_t c = startC; c < limit; ++c) {

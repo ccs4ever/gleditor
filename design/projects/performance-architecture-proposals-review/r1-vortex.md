@@ -141,7 +141,7 @@ ______________________________________________________________________
 
 ## MAJOR
 
-### 4. (§2, line 60) Conflation of backtracking trail vs deterministic execution and local savepoints
+### 4. (§2, line 60) Review finding
 
 Full title: Conflation of nondeterministic backtracking trail with deterministic function calls and
 transient exception rollback
@@ -284,7 +284,12 @@ control state
 
 **Problem:** Proposal 1 lists 10 containers snapshotted by `ChoicePoint`, but does not clarify the
 status of `resumeValues_` and `resumeTokenIds_`. `vortex_vm.hpp:836-837` explicitly documents:
-`// Resume values are VM control state, deliberately not part of a ChoicePoint snapshot. Only token references in cellReferences_ backtrack.`
+
+```cpp
+// Resume values are VM control state, deliberately not part of a
+// ChoicePoint snapshot. Only token references in cellReferences_ backtrack.
+```
+
 When wrapping register writes into a unified trail mutator, the design must explicitly reaffirm that
 `resumeValues_` mutations do not enter the undo trail.
 

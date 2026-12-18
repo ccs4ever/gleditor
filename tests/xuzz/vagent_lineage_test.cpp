@@ -7,6 +7,7 @@
 #include <gmock/gmock.h>
 #include <gtest/gtest.h>
 
+#include <format>
 #include <map>
 #include <memory>
 #include <optional>
@@ -16,6 +17,7 @@
 #include <tuple>
 #include <vector>
 
+#include "../support/vagent_image.hpp"
 #include "common/xanadu/publication.hpp"
 #include "common/xanadu/scroll.hpp"
 #include "common/xanadu/store.hpp"
@@ -24,9 +26,12 @@
 #include "common/xanadu/vagent/executor.hpp"
 #include "common/xanadu/vagent/frontend.hpp"
 #include "common/xanadu/vagent/lineage.hpp"
+#include "common/xanadu/vagent/meta.hpp"
 #include "common/xanadu/vagent/records.hpp"
+#include "common/xanadu/vagent/step_marks.hpp"
 #include "common/xanadu/zigzag/cell_views.hpp"
 #include "common/xanadu/zigzag/dim_vector.hpp"
+#include "common/xanadu/zigzag/vlog.hpp"
 
 namespace {
 
@@ -123,6 +128,10 @@ TEST(VagentLineageTest, VocabularyCoversFixedListsAndSessionMints) {
   for (const auto name : kMetaDimensionNames) {
     EXPECT_TRUE(names.contains(std::string{name})) << name;
   }
+  for (const auto name : kFragmentRecordDimensionNames) {
+    EXPECT_TRUE(names.contains(std::string{name})) << name;
+  }
+  EXPECT_TRUE(names.contains(std::string{zigzag::vortex::scanDimensionName}));
   for (const auto name : kAgentDimensionNames) {
     EXPECT_TRUE(names.contains(std::string{name})) << name;
   }
@@ -242,7 +251,8 @@ TEST(VagentLineageTest, RegenesisPreservesSessionMutationsAcrossFolds) {
   // Session mutations in the promote-visible class: a fresh ephemeral
   // agent cell, and a d.vars record whose +d.values names a fresh
   // scalar — the d.vars serial counter's mint-and-repoint form.
-  const auto agent   = a0.makeCell("agent");
+  const auto agent = a0.makeCell("agent");
+  writeLineageShape(a0, h.context->core, agent);
   const auto vars    = a0.dimensionNamed("d.vars").value();
   const auto values  = a0.dimensionNamed("d.values").value();
   const auto record  = a0.makeCell("meta.serial");
@@ -292,6 +302,117 @@ TEST(VagentLineageTest, RegenesisPreservesSessionMutationsAcrossFolds) {
   ASSERT_TRUE(held7.has_value());
   EXPECT_EQ(a2.asInt64(*held7).value_or(-1), 7);
 }
+TEST(VagentLineageTest, RegenesisChecksTheLineageShapeBeforePromoting) {
+  LineageHarness h;
+  auto &a0             = h.arena();
+  const auto opsBefore = h.lineage.segmentedOps().size();
+
+  // A root with no version at all: the old shape, which predates the
+  // version cell. Nothing may be promoted before the refusal.
+  const auto missing = a0.makeCell("agent-without-shape");
+  auto refused       = regenesisCycle(h.lineage, a0, missing, 0);
+  ASSERT_FALSE(refused.has_value());
+  EXPECT_NE(refused.error().find("no lineage shape version"), std::string::npos)
+      << refused.error();
+  EXPECT_EQ(h.lineage.segmentedOps().size(), opsBefore);
+
+  // A root explicitly written at an older version names both numbers.
+  const auto old = a0.makeCell("agent-old-shape");
+  const auto record =
+      varsRecord(a0, h.context->core, old, kLineageShapeKey, true);
+  ASSERT_TRUE(record.has_value());
+  zigzag::expectWritten(a0.link(*record, h.context->core.dims().values, Posward,
+                                a0.makeScalarCell(kLineageShapeVersion - 1)));
+  refused = regenesisCycle(h.lineage, a0, old, 0);
+  ASSERT_FALSE(refused.has_value());
+  EXPECT_NE(refused.error().find(
+                std::format("version {} is not the supported version {}",
+                            kLineageShapeVersion - 1, kLineageShapeVersion)),
+            std::string::npos)
+      << refused.error();
+  EXPECT_EQ(h.lineage.segmentedOps().size(), opsBefore);
+}
+
+TEST(VagentLineageTest, PatternVariableCellsSurviveRegenesis) {
+  LineageHarness h;
+  auto &a0       = h.arena();
+  const auto dim = [](auto &arena, std::string_view name) {
+    return arena.dimensionNamed(name).value();
+  };
+  const auto agent = a0.makeCell("agent");
+  writeLineageShape(a0, h.context->core, agent);
+  auto vlog       = h.context->core.vlog();
+  const auto var  = vlog.makeVar();
+  const auto twin = vlog.makeVar();
+  vlog.nameVar(var, "x");
+  ASSERT_TRUE(vlog.unify(var, twin));
+  const auto pattern = vlog.makeTerm("price", {var});
+  const auto keys    = dim(a0, "d.record-key");
+  zigzag::expectWritten(
+      a0.link(zigzag::rankTail(a0, agent, keys), keys, Posward, pattern));
+
+  auto c1 = regenesisCycle(h.lineage, a0, agent, 0);
+  ASSERT_TRUE(c1.has_value()) << (c1 ? "" : c1.error());
+  auto &a1          = c1->context->arena;
+  const auto vars1  = dim(a1, "d.vars");
+  const auto keys1  = dim(a1, "d.record-key");
+  const auto clone1 = dim(a1, "d.clone");
+
+  CellRef pattern1 = noCell;
+  for (const auto cell : zigzag::rankAfter(a1, c1->agentCell, keys1))
+    if (a1.textOf(cell) == "price") pattern1 = cell;
+  ASSERT_NE(pattern1, noCell);
+  auto vlog1      = c1->context->core.vlog();
+  const auto args = vlog1.argumentsOf(pattern1);
+  ASSERT_EQ(args.size(), 1U);
+  EXPECT_TRUE(a1.linked(args[0], vars1, Posward).has_value() ||
+              a1.linked(args[0], vars1, zigzag::Negward).has_value());
+  EXPECT_TRUE(vlog1.isUnbound(args[0]));
+  EXPECT_EQ(vlog1.nameOfVar(args[0]), std::optional<std::string>{"x"});
+  EXPECT_TRUE(a1.linked(args[0], clone1, Posward).has_value() ||
+              a1.linked(args[0], clone1, zigzag::Negward).has_value())
+      << "the shared-variable clone rank folded";
+  const auto fact = a1.makeScalarCell(std::int64_t{4});
+  ASSERT_TRUE(vlog1.unify(args[0], fact));
+  EXPECT_EQ(vlog1.deref(args[0]), fact);
+}
+
+// V1c: a record keeps its functor, its field labels and a nested compound's
+// own arguments through a re-genesis.
+TEST(VagentLineageTest, RecordTermsSurviveRegenesis) {
+  LineageHarness h;
+  auto &a0         = h.arena();
+  const auto agent = a0.makeCell("agent");
+  writeLineageShape(a0, h.context->core, agent);
+  auto vlog = h.context->core.vlog();
+  const auto inner =
+      vlog.makeTerm("Inner", {a0.makeScalarCell(std::int64_t{3})});
+  const auto outer = vlog.makeRecord(
+      "Outer", {zigzag::Argument{inner, "loc"},
+                zigzag::Argument{a0.makeScalarCell(std::int64_t{9}), "n"}});
+  ASSERT_TRUE(outer.has_value());
+  const auto keys = h.context->core.findOrMintDimension("d.record-key");
+  zigzag::expectWritten(
+      a0.link(zigzag::rankTail(a0, agent, keys), keys, Posward, *outer));
+
+  auto c1 = regenesisCycle(h.lineage, a0, agent, 0);
+  ASSERT_TRUE(c1.has_value()) << (c1 ? "" : c1.error());
+  auto &a1       = c1->context->arena;
+  auto vlog1     = c1->context->core.vlog();
+  const auto k1  = c1->context->core.findOrMintDimension("d.record-key");
+  CellRef outer1 = noCell;
+  for (const auto cell : zigzag::rankAfter(a1, c1->agentCell, k1))
+    if (a1.textOf(cell) == "Outer") outer1 = cell;
+  ASSERT_NE(outer1, noCell);
+  ASSERT_EQ(vlog1.argumentsOf(outer1).size(), 2U);
+  const auto loc = vlog1.fieldOf(outer1, "loc");
+  const auto n   = vlog1.fieldOf(outer1, "n");
+  ASSERT_TRUE(loc && n);
+  EXPECT_EQ(a1.textOf(vlog1.deref(*loc)), "Inner");
+  EXPECT_EQ(vlog1.argumentsOf(vlog1.deref(*loc)).size(), 1U);
+  EXPECT_EQ(a1.asInt64(vlog1.deref(*n)).value_or(-1), 9);
+  EXPECT_TRUE(checkLineageShape(a1, c1->context->core, c1->agentCell));
+}
 
 TEST(VagentLineageTest, MarkedRefSlotsRestateThroughRegenesis) {
   LineageHarness h;
@@ -302,7 +423,8 @@ TEST(VagentLineageTest, MarkedRefSlotsRestateThroughRegenesis) {
   // edge inbound from the agent — the harvest is the only thing that
   // reaches it. Pre-mark this Int64 went verbatim through promote and
   // the rebuilt arena read a dead position.
-  const auto agent  = a0.makeCell("agent");
+  const auto agent = a0.makeCell("agent");
+  writeLineageShape(a0, h.context->core, agent);
   const auto member = a0.makeCell("child-member");
   const auto vars   = a0.dimensionNamed("d.vars").value();
   const auto values = a0.dimensionNamed("d.values").value();
@@ -325,22 +447,20 @@ TEST(VagentLineageTest, MarkedRefSlotsRestateThroughRegenesis) {
   ASSERT_NE(rec1, noCell) << "the d.vars record did not fold";
   const auto held = a1.linked(rec1, values1, Posward);
   ASSERT_TRUE(held.has_value());
-  const auto named = a1.asInt64(*held);
+  const auto named = referentOf(a1, *held);
   ASSERT_TRUE(named.has_value());
 
   // The slot restated: the Int64 names the member's persistent twin on
   // this fold, not the old ephemeral position (ephemeralBit set and
   // unreachable on a fresh context).
-  const auto restated = static_cast<CellRef>(*named);
+  const auto restated = *named;
   EXPECT_FALSE(zigzag::isEphemeral(restated))
       << "the member ref kept its ephemeral position across the fold";
   ASSERT_TRUE(a1.contains(restated));
   EXPECT_EQ(a1.textOf(restated), "child-member");
-  // The mark rode the slot's twin too — the next cycle can harvest the
-  // same manifest.
-  const auto reloc = a1.dimensionNamed("d.mesh.relocation");
-  ASSERT_TRUE(reloc.has_value());
-  EXPECT_TRUE(a1.linked(*held, *reloc, Posward).has_value());
+  // The holder is still a reference cell: the next cycle relocates it by what
+  // it names.
+  EXPECT_TRUE(a1.handleTarget(*held).has_value());
 }
 
 TEST(VagentLineageTest, VarSlotMemberRefRestatesThroughRegenesis) {
@@ -348,25 +468,23 @@ TEST(VagentLineageTest, VarSlotMemberRefRestatesThroughRegenesis) {
   auto &a0 = h.arena();
 
   // The shape storeVarRef's var.slot arm writes for `child := spawn
-  // A()`: a stable holder named "var.slot" whose typed value carries
-  // the member's arena position — writeValue keeps the slot identity
-  // (fragment bindings resolved it) and the relocation mark rides the
-  // holder beside it, the manifest restateRefSlots rewrites at.
-  const auto agent   = a0.makeCell("agent");
+  // A()`: a stable holder on d.var-slot whose value is a reference
+  // to the member — writeValue keeps the slot identity (fragment
+  // bindings resolved it) and promote relocates the reference by what it
+  // names, with no mark or manifest.
+  const auto agent = a0.makeCell("agent");
+  writeLineageShape(a0, h.context->core, agent);
   const auto member  = a0.makeCell("child-member");
   const auto vars    = a0.dimensionNamed("d.vars").value();
   const auto values  = a0.dimensionNamed("d.values").value();
-  const auto nameDim = a0.dimensionNamed("d.name").value();
-  const auto reloc   = a0.dimensionNamed("d.mesh.relocation").value();
+  const auto slotDim = a0.dimensionNamed("d.var-slot").value();
   const auto record  = a0.makeCell("child");
   const auto holder  = a0.makeCell();
   zigzag::expectWritten(a0.link(record, values, Posward, holder));
-  zigzag::expectWritten(
-      a0.link(holder, nameDim, Posward, a0.makeCell("var.slot")));
+  zigzag::expectWritten(a0.link(holder, slotDim, Posward, a0.makeCell()));
   h.context->core.writeValue(
       holder, 0, std::nullopt,
-      zigzag::vortex::CellValue{static_cast<std::int64_t>(member)});
-  zigzag::expectWritten(a0.link(holder, reloc, Posward, a0.makeCell("cell")));
+      zigzag::vortex::CellValue{zigzag::vortex::CellReference{member}});
   zigzag::expectWritten(
       a0.link(zigzag::rankTail(a0, agent, vars), vars, Posward, record));
 
@@ -383,18 +501,41 @@ TEST(VagentLineageTest, VarSlotMemberRefRestatesThroughRegenesis) {
   ASSERT_NE(rec1, noCell) << "the var record did not fold";
   const auto held = a1.linked(rec1, values1, Posward);
   ASSERT_TRUE(held.has_value());
-  const auto named = a1.asInt64(*held);
-  ASSERT_TRUE(named.has_value());
-  const auto restated = static_cast<CellRef>(*named);
+  const auto named = a1.handleTarget(*held);
+  ASSERT_TRUE(named.has_value()) << "the var.slot stayed a reference";
+  const auto restated = *named;
   EXPECT_TRUE(a1.contains(restated))
-      << "the var.slot's position names a live cell on the new arena";
-  if (a1.contains(restated)) EXPECT_EQ(a1.textOf(restated), "child-member");
+      << "the var.slot's reference names a live cell on the new arena";
+  if (a1.contains(restated)) {
+    EXPECT_EQ(a1.textOf(restated), "child-member");
+  }
+}
+
+TEST(VagentLineageTest, PidCellsSurviveRegenesis) {
+  LineageHarness h;
+  auto &a0         = h.arena();
+  auto &core0      = h.context->core;
+  const auto agent = a0.makeCell("agent");
+  writeLineageShape(a0, core0, agent);
+  const xanadu::identity::ActorPid pid{"n1:2", "3:c", 7, 9};
+  const auto rec = varsRecord(a0, core0, agent, "pid", true);
+  ASSERT_TRUE(rec);
+  writePid(a0, core0, *rec, pid);
+
+  auto c1 = regenesisCycle(h.lineage, a0, agent, 0);
+  ASSERT_TRUE(c1.has_value()) << (c1 ? "" : c1.error());
+  auto &a1 = c1->context->arena;
+  const auto rec1 =
+      varsRecord(a1, c1->context->core, c1->agentCell, "pid", false);
+  ASSERT_TRUE(rec1) << "the pid record did not fold";
+  EXPECT_EQ(readPid(a1, c1->context->core, *rec1), pid);
 }
 
 TEST(VagentLineageTest, SessionMintFilesOnceWithNoVisibleTwin) {
   LineageHarness h;
   auto &a0         = h.arena();
   const auto agent = a0.makeCell("agent");
+  writeLineageShape(a0, h.context->core, agent);
 
   auto c1 = regenesisCycle(h.lineage, a0, agent, 0);
   ASSERT_TRUE(c1.has_value()) << (c1 ? "" : c1.error());
@@ -448,10 +589,10 @@ TEST(VagentLineageTest, LearnedClauseCallsLearnedMethodAcrossFolds) {
 
   // A patch-installed shape: the agent's d.patch entry holds a clause
   // that calls a learned method — clause --d.ref--> symbol, symbol's
-  // +d.values naming its entry body (exportSymbol's shape,
-  // vortex_core.cpp:121-129). Every cell starts ephemeral; the whole
-  // graph is what promote folds.
-  const auto agent  = a0.makeCell("agent");
+  // +d.values naming its entry body (a module symbol's shape). Every cell
+  // starts ephemeral; the whole graph is what promote folds.
+  const auto agent = a0.makeCell("agent");
+  writeLineageShape(a0, h.context->core, agent);
   const auto patch  = a0.dimensionNamed("d.patch").value();
   const auto code   = a0.dimensionNamed("d.code").value();
   const auto ref    = a0.dimensionNamed("d.ref").value();
@@ -536,7 +677,8 @@ TEST(VagentLineageTest, DimensionFieldRecipeReadsFiledDimRefAfterFold) {
   // cells, never the integer's bits — so the session mint files in
   // cycle one, and the recipe records the persistent ref the name
   // resolved to after it.
-  const auto agent  = a0.makeCell("agent");
+  const auto agent = a0.makeCell("agent");
+  writeLineageShape(a0, h.context->core, agent);
   const auto minted = a0.ensureDimension("d.recipe-target");
   const auto marker = a0.makeCell("marker");
   zigzag::expectWritten(a0.link(agent, minted, Posward, marker));
@@ -657,7 +799,8 @@ TEST(VagentLineageTest, DelegatedRestorerRefsSurviveRegenesis) {
       fprintf(stderr, "frontend %zu:%zu: %s\n", d.loc.line, d.loc.column,
               d.detail.c_str());
   ASSERT_TRUE(artifacts.has_value());
-  auto image = lowerProgram(artifacts->program, ctx.core, ctx.vm, {},
+  auto image =
+      test::lowerRegistered(artifacts->program, ctx.core, ctx.vm, {},
                             &artifacts->expansion, &artifacts->fragmentInfo);
   if (!image)
     for (const auto &d : image.error())
@@ -670,7 +813,6 @@ TEST(VagentLineageTest, DelegatedRestorerRefsSurviveRegenesis) {
 
   auto &a0          = ctx.arena;
   const auto iDim   = ctx.core.findOrMintDimension("d.intention");
-  const auto reloc  = ctx.core.findOrMintDimension("d.mesh.relocation");
   const auto parked = zigzag::rankAfter(a0, image->agentCell, iDim) |
                       std::ranges::to<std::vector>();
   ASSERT_EQ(parked.size(), 2u) << "monitor plus delegated restorer";
@@ -680,7 +822,7 @@ TEST(VagentLineageTest, DelegatedRestorerRefsSurviveRegenesis) {
   CellRef restorer = noCell, monitor = noCell;
   for (const auto i : parked) {
     const auto delegator = fieldValue(a0, ctx.core, i, "delegator");
-    if (delegator != noCell && a0.asInt64(delegator).value_or(0) != 0) {
+    if (delegator != noCell && referentOf(a0, delegator).value_or(0) != 0) {
       restorer = i;
     } else {
       monitor = i;
@@ -695,8 +837,8 @@ TEST(VagentLineageTest, DelegatedRestorerRefsSurviveRegenesis) {
     for (const std::string_view key : {"goal", "plan"}) {
       const auto value = fieldValue(a0, ctx.core, i, key);
       ASSERT_NE(value, noCell) << key;
-      EXPECT_TRUE(a0.linked(value, reloc, Posward).has_value())
-          << "intention field " << key << " is not relocation-marked";
+      EXPECT_TRUE(a0.handleTarget(value).has_value())
+          << "intention field " << key << " is not a reference cell";
     }
   }
 
@@ -712,7 +854,7 @@ TEST(VagentLineageTest, DelegatedRestorerRefsSurviveRegenesis) {
   CellRef restorer1 = noCell, monitor1 = noCell;
   for (const auto i : twins) {
     const auto delegator = fieldValue(a1, c1->context->core, i, "delegator");
-    if (delegator != noCell && a1.asInt64(delegator).value_or(0) != 0) {
+    if (delegator != noCell && referentOf(a1, delegator).value_or(0) != 0) {
       restorer1 = i;
     } else {
       monitor1 = i;
@@ -726,26 +868,26 @@ TEST(VagentLineageTest, DelegatedRestorerRefsSurviveRegenesis) {
   const auto delegator1 =
       fieldValue(a1, c1->context->core, restorer1, "delegator");
   ASSERT_NE(delegator1, noCell);
-  const auto named = a1.asInt64(delegator1);
+  const auto named = referentOf(a1, delegator1);
   ASSERT_TRUE(named.has_value());
-  EXPECT_EQ(static_cast<CellRef>(*named), monitor1);
+  EXPECT_EQ(*named, monitor1);
 
   // Both intentions' goal field restates to the Keep symbol's twin —
   // the folded position names a live cell whose content is the name.
   for (const auto i : {monitor1, restorer1}) {
     const auto goal = fieldValue(a1, c1->context->core, i, "goal");
     ASSERT_NE(goal, noCell);
-    const auto pos = a1.asInt64(goal);
+    const auto pos = referentOf(a1, goal);
     ASSERT_TRUE(pos.has_value());
-    const auto referent = static_cast<CellRef>(*pos);
+    const auto referent = *pos;
     ASSERT_TRUE(a1.contains(referent))
         << "the folded goal position names a dead cell";
     EXPECT_EQ(a1.textOf(referent), "Keep");
     const auto plan = fieldValue(a1, c1->context->core, i, "plan");
     ASSERT_NE(plan, noCell);
-    const auto planPos = a1.asInt64(plan);
+    const auto planPos = referentOf(a1, plan);
     ASSERT_TRUE(planPos.has_value());
-    EXPECT_TRUE(a1.contains(static_cast<CellRef>(*planPos)))
+    EXPECT_TRUE(a1.contains(*planPos))
         << "the folded plan position names a dead cell";
   }
 }
@@ -756,13 +898,13 @@ TEST(VagentLineageTest, AdoptResultSlotRestatesThroughRegenesis) {
 
   // `task := adopt` is the real storeVarRef path: the hoisted result
   // binding writes the child intention's position through the var.slot
-  // holder with the relocation mark — the shape the earlier test mints
+  // holder as a reference cell — the shape the earlier test mints
   // by hand, driven here by an actual turn.
   auto artifacts =
       compileArtifacts("module demo\nevent Tick\nevent Go { x: Int, y: Int }\n"
                        "goal Work() perform\n"
                        "agent A {\n"
-                       "  var task: Opt<Intention> := none\n"
+                       "  var task: Intention := none\n"
                        "  on Tick { task := adopt Work() }\n"
                        "  plan p for Work { await Go as g within 99s }\n"
                        "}");
@@ -771,16 +913,16 @@ TEST(VagentLineageTest, AdoptResultSlotRestatesThroughRegenesis) {
       fprintf(stderr, "frontend %zu:%zu: %s\n", d.loc.line, d.loc.column,
               d.detail.c_str());
   ASSERT_TRUE(artifacts.has_value());
-  auto image = lowerProgram(artifacts->program, ctx.core, ctx.vm, {},
+  auto image =
+      test::lowerRegistered(artifacts->program, ctx.core, ctx.vm, {},
                             &artifacts->expansion, &artifacts->fragmentInfo);
   ASSERT_TRUE(image.has_value());
 
   VagentExecutor exec;
   ASSERT_TRUE(exec(tickOn(ctx), ctx));
 
-  auto &a0         = ctx.arena;
-  const auto reloc = ctx.core.findOrMintDimension("d.mesh.relocation");
-  const auto rec   = varsRecord(a0, ctx.core, image->agentCell, "task", false);
+  auto &a0       = ctx.arena;
+  const auto rec = varsRecord(a0, ctx.core, image->agentCell, "task", false);
   ASSERT_TRUE(rec.has_value());
   const auto slot = a0.linked(*rec, ctx.core.dims().values, Posward);
   ASSERT_TRUE(slot.has_value());
@@ -790,11 +932,11 @@ TEST(VagentLineageTest, AdoptResultSlotRestatesThroughRegenesis) {
   const auto parked = zigzag::rankAfter(a0, image->agentCell, iDim) |
                       std::ranges::to<std::vector>();
   ASSERT_EQ(parked.size(), 1u);
-  const auto held = a0.asInt64(*slot);
+  const auto held = a0.handleTarget(*slot);
   ASSERT_TRUE(held.has_value());
-  EXPECT_EQ(static_cast<CellRef>(*held), parked.front());
-  EXPECT_TRUE(a0.linked(*slot, reloc, Posward).has_value())
-      << "storeVarRef left the var.slot holder unmarked";
+  EXPECT_EQ(*held, parked.front());
+  EXPECT_TRUE(a0.handleTarget(*slot).has_value())
+      << "storeVarRef left the var.slot holder as a number";
 
   auto c1 = regenesisCycle(h.lineage, a0, image->agentCell, 0);
   ASSERT_TRUE(c1.has_value()) << (c1 ? "" : c1.error());
@@ -806,14 +948,14 @@ TEST(VagentLineageTest, AdoptResultSlotRestatesThroughRegenesis) {
   const auto slot1 =
       a1.linked(*rec1, a1.dimensionNamed("d.values").value(), Posward);
   ASSERT_TRUE(slot1.has_value());
-  const auto restated = a1.asInt64(*slot1);
+  const auto restated = a1.handleTarget(*slot1);
   ASSERT_TRUE(restated.has_value());
   const auto intention1 =
       zigzag::rankAfter(a1, c1->agentCell,
                         a1.dimensionNamed("d.intention").value()) |
       std::ranges::to<std::vector>();
   ASSERT_EQ(intention1.size(), 1u);
-  EXPECT_EQ(static_cast<CellRef>(*restated), intention1.front())
+  EXPECT_EQ(*restated, intention1.front())
       << "the slot names the intention's twin, not a dead position";
 }
 
@@ -844,7 +986,8 @@ TEST(VagentLineageTest, CapcallRefResultRestatesThroughRegenesis) {
       fprintf(stderr, "frontend %zu:%zu: %s\n", d.loc.line, d.loc.column,
               d.detail.c_str());
   ASSERT_TRUE(artifacts.has_value());
-  auto image = lowerProgram(artifacts->program, ctx.core, ctx.vm, {},
+  auto image =
+      test::lowerRegistered(artifacts->program, ctx.core, ctx.vm, {},
                             &artifacts->expansion, &artifacts->fragmentInfo);
   ASSERT_TRUE(image.has_value());
 
@@ -857,19 +1000,18 @@ TEST(VagentLineageTest, CapcallRefResultRestatesThroughRegenesis) {
   wake2.message.reset();
   ASSERT_TRUE(exec(wake2, ctx)); // emit Done
 
-  auto &a0         = ctx.arena;
-  const auto reloc = ctx.core.findOrMintDimension("d.mesh.relocation");
-  const auto rec   = varsRecord(a0, ctx.core, image->agentCell, "r", false);
+  auto &a0       = ctx.arena;
+  const auto rec = varsRecord(a0, ctx.core, image->agentCell, "r", false);
   ASSERT_TRUE(rec.has_value());
   const auto value = a0.linked(*rec, ctx.core.dims().values, Posward);
   ASSERT_TRUE(value.has_value());
-  const auto pos = a0.asInt64(*value);
+  const auto pos = referentOf(a0, *value);
   ASSERT_TRUE(pos.has_value());
-  const auto referent = static_cast<CellRef>(*pos);
+  const auto referent = *pos;
   ASSERT_TRUE(a0.contains(referent))
       << "the produced Ping term position names a live cell";
   EXPECT_EQ(a0.textOf(referent), "Ping");
-  EXPECT_TRUE(a0.linked(*value, reloc, Posward).has_value())
+  EXPECT_TRUE(a0.handleTarget(*value).has_value())
       << "a ref-typed capcall result must ride the manifest";
 
   auto c1 = regenesisCycle(h.lineage, a0, image->agentCell, 0);
@@ -882,9 +1024,9 @@ TEST(VagentLineageTest, CapcallRefResultRestatesThroughRegenesis) {
   const auto value1 =
       a1.linked(*rec1, a1.dimensionNamed("d.values").value(), Posward);
   ASSERT_TRUE(value1.has_value());
-  const auto restated = a1.asInt64(*value1);
+  const auto restated = referentOf(a1, *value1);
   ASSERT_TRUE(restated.has_value());
-  const auto twin = static_cast<CellRef>(*restated);
+  const auto twin = *restated;
   ASSERT_TRUE(a1.contains(twin))
       << "the folded r names a dead position — the mark was not restated";
 }
@@ -916,7 +1058,8 @@ TEST(VagentLineageTest, CapcallCodeResultRestatesThroughRegenesis) {
       fprintf(stderr, "frontend %zu:%zu: %s\n", d.loc.line, d.loc.column,
               d.detail.c_str());
   ASSERT_TRUE(artifacts.has_value());
-  auto image = lowerProgram(artifacts->program, ctx.core, ctx.vm, {},
+  auto image =
+      test::lowerRegistered(artifacts->program, ctx.core, ctx.vm, {},
                             &artifacts->expansion, &artifacts->fragmentInfo);
   ASSERT_TRUE(image.has_value());
 
@@ -929,23 +1072,22 @@ TEST(VagentLineageTest, CapcallCodeResultRestatesThroughRegenesis) {
   wake2.message.reset();
   ASSERT_TRUE(exec(wake2, ctx)); // emit Done
 
-  auto &a0         = ctx.arena;
-  const auto reloc = ctx.core.findOrMintDimension("d.mesh.relocation");
-  const auto rec   = varsRecord(a0, ctx.core, image->agentCell, "r", false);
+  auto &a0       = ctx.arena;
+  const auto rec = varsRecord(a0, ctx.core, image->agentCell, "r", false);
   ASSERT_TRUE(rec.has_value());
   const auto value = a0.linked(*rec, ctx.core.dims().values, Posward);
   ASSERT_TRUE(value.has_value());
-  const auto pos = a0.asInt64(*value);
+  const auto pos = referentOf(a0, *value);
   ASSERT_TRUE(pos.has_value())
       << "a code\"…\" result emits its namedRef head position, not ''";
-  const auto referent = static_cast<CellRef>(*pos);
+  const auto referent = *pos;
   ASSERT_TRUE(a0.contains(referent))
       << "the produced code literal head position names a live cell";
   EXPECT_TRUE(
       a0.linked(referent, ctx.core.findOrMintDimension("d.entry"), Posward)
           .has_value())
       << "the referent is the literal's emitted head";
-  EXPECT_TRUE(a0.linked(*value, reloc, Posward).has_value())
+  EXPECT_TRUE(a0.handleTarget(*value).has_value())
       << "a ref-typed capcall result must ride the manifest";
 
   auto c1 = regenesisCycle(h.lineage, a0, image->agentCell, 0);
@@ -958,9 +1100,9 @@ TEST(VagentLineageTest, CapcallCodeResultRestatesThroughRegenesis) {
   const auto value1 =
       a1.linked(*rec1, a1.dimensionNamed("d.values").value(), Posward);
   ASSERT_TRUE(value1.has_value());
-  const auto restated = a1.asInt64(*value1);
+  const auto restated = referentOf(a1, *value1);
   ASSERT_TRUE(restated.has_value());
-  const auto twin = static_cast<CellRef>(*restated);
+  const auto twin = *restated;
   ASSERT_TRUE(a1.contains(twin))
       << "the folded r names a dead position — the mark was not restated";
 }
@@ -994,7 +1136,8 @@ TEST(VagentLineageTest, RunSeesEnclosingLetLocals) {
                        "                    emit Done{} }\n"
                        "}");
   ASSERT_TRUE(artifacts.has_value());
-  auto image = lowerProgram(artifacts->program, ctx.core, ctx.vm, {},
+  auto image =
+      test::lowerRegistered(artifacts->program, ctx.core, ctx.vm, {},
                             &artifacts->expansion, &artifacts->fragmentInfo);
   if (!image)
     for (const auto &d : image.error())
@@ -1017,7 +1160,7 @@ TEST(VagentLineageTest, RunSeesEnclosingLetLocals) {
   ASSERT_TRUE(rec.has_value());
   const auto value = a0.linked(*rec, ctx.core.dims().values, Posward);
   ASSERT_TRUE(value.has_value());
-  const auto pos = a0.asInt64(*value);
+  const auto pos = referentOf(a0, *value);
   ASSERT_TRUE(pos.has_value())
       << "a run() result must surface as the bound scalar, not ''";
   EXPECT_EQ(*pos, 9)
@@ -1033,10 +1176,11 @@ TEST(VagentLineageTest, RunSeesOwnerFieldCaptures) {
   // but no frame local or state binding knows `v`: it lives on the
   // installed instance's fields rank and resolves through $owner.
   // compileFragment gives the literal the member convention's trailing
-  // $owner Cell parameter (RunCall skips it — the callee's #RESOLVE
-  // finds the caller's own binding on the shared vars rank) and the
-  // env join marks cap$0 owner-relative: its operand lowers to the
-  // same #FIND hop a bare `v` would, keyed on the field's own name.
+  // $owner Cell parameter, and RunCall forwards the caller's own $owner
+  // binding onto the callee's fresh vars rank — the callee's #RESOLVE
+  // finds it there — while the env join marks cap$0 owner-relative: its
+  // operand lowers to the same #FIND hop a bare `v` would, keyed on the
+  // field's own name.
   auto artifacts =
       compileArtifacts("module demo\nimport std:meta\nevent Tick\nevent Done\n"
                        "capacity Nav { def probe(): Int }\n"
@@ -1056,7 +1200,8 @@ TEST(VagentLineageTest, RunSeesOwnerFieldCaptures) {
                        "                    emit Done{} }\n"
                        "}");
   ASSERT_TRUE(artifacts.has_value());
-  auto image = lowerProgram(artifacts->program, ctx.core, ctx.vm, {},
+  auto image =
+      test::lowerRegistered(artifacts->program, ctx.core, ctx.vm, {},
                             &artifacts->expansion, &artifacts->fragmentInfo);
   if (!image)
     for (const auto &d : image.error())
@@ -1079,7 +1224,7 @@ TEST(VagentLineageTest, RunSeesOwnerFieldCaptures) {
   ASSERT_TRUE(rec.has_value());
   const auto value = a0.linked(*rec, ctx.core.dims().values, Posward);
   ASSERT_TRUE(value.has_value());
-  const auto pos = a0.asInt64(*value);
+  const auto pos = referentOf(a0, *value);
   ASSERT_TRUE(pos.has_value())
       << "a run() result must surface as the bound scalar, not ''";
   EXPECT_EQ(*pos, 8)
@@ -1109,7 +1254,8 @@ TEST(VagentLineageTest, AgentVarCaptureKeepsTheVarEdge) {
                        "                    emit Done{} }\n"
                        "}");
   ASSERT_TRUE(artifacts.has_value());
-  auto image = lowerProgram(artifacts->program, ctx.core, ctx.vm, {},
+  auto image =
+      test::lowerRegistered(artifacts->program, ctx.core, ctx.vm, {},
                             &artifacts->expansion, &artifacts->fragmentInfo);
   ASSERT_TRUE(image.has_value());
 
@@ -1120,7 +1266,7 @@ TEST(VagentLineageTest, AgentVarCaptureKeepsTheVarEdge) {
   ASSERT_TRUE(value.has_value())
       << "a cap$0 → v capture must not evict the var record's "
          "+d.values edge";
-  const auto pos = a0.asInt64(*value);
+  const auto pos = referentOf(a0, *value);
   ASSERT_TRUE(pos.has_value());
   EXPECT_EQ(*pos, 7);
 }
@@ -1130,9 +1276,8 @@ TEST(VagentLineageTest, MemberDefCallFromPlanAndHandler) {
   auto &ctx = *h.context;
 
   // `bump` is declared *after* both callsites: the member pre-pass
-  // mints every def's module symbol up front so a caller's emit needs
-  // only the symbol's position — RunCall hops `sym +d.values → head`
-  // at run once the callee's own walk has landed it. Tick: v = 7 →
+  // mints every def's head up front so a caller's emit binds it, and
+  // the callee's own walk later fills that head in. Tick: v = 7 →
   // bump → v = 8; plan: the let r is frame-local, so v := r carries
   // the second call's result state-side — 8 + 1 = 9.
   auto artifacts =
@@ -1148,7 +1293,8 @@ TEST(VagentLineageTest, MemberDefCallFromPlanAndHandler) {
                        "  def bump(): Int { v + 1 }\n"
                        "}");
   ASSERT_TRUE(artifacts.has_value());
-  auto image = lowerProgram(artifacts->program, ctx.core, ctx.vm, {},
+  auto image =
+      test::lowerRegistered(artifacts->program, ctx.core, ctx.vm, {},
                             &artifacts->expansion, &artifacts->fragmentInfo);
   if (!image)
     for (const auto &d : image.error())
@@ -1171,11 +1317,71 @@ TEST(VagentLineageTest, MemberDefCallFromPlanAndHandler) {
   ASSERT_TRUE(rec.has_value());
   const auto value = a0.linked(*rec, ctx.core.dims().values, Posward);
   ASSERT_TRUE(value.has_value());
-  const auto pos = a0.asInt64(*value);
+  const auto pos = referentOf(a0, *value);
   ASSERT_TRUE(pos.has_value());
   // 9 — not 8 — proves both calls ran: the handler's bump() first
   // (v 7→8), then the plan's bump() saw the updated state (8→9).
   EXPECT_EQ(*pos, 9) << "handler and plan must each run bump()";
+}
+
+TEST(VagentLineageTest, MemberDefCallBindsTheCalleeHeadItself) {
+  LineageHarness h;
+  auto &ctx = *h.context;
+
+  // The callsite precedes `bump`. Its RunCall and RunResume still name
+  // bump's head itself, the cell the module symbol's +d.values names
+  // and the one carrying +d.entry: VAgent resolved the member, so the
+  // VM is handed a direct head and follows no symbol.
+  auto artifacts = compileArtifacts("module demo\nevent Tick\n"
+                                    "agent A {\n"
+                                    "  var v: Int := 7\n"
+                                    "  on Tick { v := bump() }\n"
+                                    "  def bump(): Int { v + 1 }\n"
+                                    "}");
+  ASSERT_TRUE(artifacts.has_value());
+  auto image =
+      test::lowerRegistered(artifacts->program, ctx.core, ctx.vm, {},
+                            &artifacts->expansion, &artifacts->fragmentInfo);
+  ASSERT_TRUE(image.has_value());
+  EXPECT_THAT(image->stubbed, ::testing::IsEmpty());
+
+  auto &a0         = ctx.arena;
+  const auto &dims = ctx.core.dims();
+  std::optional<CellRef> head;
+  for (const auto symbol : image->symbols)
+    if (a0.textOf(symbol) == "bump")
+      head = a0.linked(symbol, dims.values, Posward);
+  ASSERT_TRUE(head.has_value());
+  EXPECT_TRUE(
+      a0.linked(*head, ctx.core.findOrMintDimension("d.entry"), Posward));
+
+  const auto opsRecord = a0.linked(
+      image->imageRecord, fragmentRecordDims(ctx.core).imageOps, Posward);
+  ASSERT_TRUE(opsRecord.has_value());
+  const auto opsHead = a0.linked(*opsRecord, dims.values, Posward);
+  ASSERT_TRUE(opsHead.has_value());
+  std::size_t namingOps = 0;
+  for (const auto cell : zigzag::rankAfter(a0, *opsHead, dims.step)) {
+    const auto op = a0.handleTarget(cell);
+    ASSERT_TRUE(op.has_value());
+    const auto kind = ctx.vm.getOpcodeKind(*op);
+    if (kind != zigzag::vortex::OpcodeKind::RunCall &&
+        kind != zigzag::vortex::OpcodeKind::RunResume)
+      continue;
+    ++namingOps;
+    const auto inputs = ctx.core.inputsOf(*op);
+    ASSERT_FALSE(inputs.empty());
+    EXPECT_EQ(inputs.front(), *head);
+  }
+  EXPECT_EQ(namingOps, 2U) << "one RunCall and one RunResume";
+
+  VagentExecutor exec;
+  ASSERT_TRUE(exec(tickOn(ctx), ctx));
+  const auto rec = varsRecord(a0, ctx.core, image->agentCell, "v", false);
+  ASSERT_TRUE(rec.has_value());
+  const auto value = a0.linked(*rec, dims.values, Posward);
+  ASSERT_TRUE(value.has_value());
+  EXPECT_EQ(referentOf(a0, *value), std::optional<CellRef>{8});
 }
 
 TEST(VagentLineageTest, StaticVarSeedEvalsAfterMemberWalk) {
@@ -1184,8 +1390,8 @@ TEST(VagentLineageTest, StaticVarSeedEvalsAfterMemberWalk) {
 
   // §5.5's deferred eval: `later` is declared *after* the var whose
   // initializer calls it — the drain runs once the member walk has
-  // linked `later`'s `sym +d.values → head`, so the seed folds its
-  // real result, not a placeholder.
+  // filled `later`'s head in, so the seed folds its real result, not a
+  // placeholder.
   auto artifacts = compileArtifacts("module demo\nevent Tick\nevent Done\n"
                                     "goal Work() perform\n"
                                     "agent A {\n"
@@ -1195,7 +1401,8 @@ TEST(VagentLineageTest, StaticVarSeedEvalsAfterMemberWalk) {
                                     "  def later(n: Int): Int { n * 2 }\n"
                                     "}");
   ASSERT_TRUE(artifacts.has_value());
-  auto image = lowerProgram(artifacts->program, ctx.core, ctx.vm, {},
+  auto image =
+      test::lowerRegistered(artifacts->program, ctx.core, ctx.vm, {},
                             &artifacts->expansion, &artifacts->fragmentInfo);
   if (!image)
     for (const auto &d : image.error())
@@ -1209,7 +1416,7 @@ TEST(VagentLineageTest, StaticVarSeedEvalsAfterMemberWalk) {
   ASSERT_TRUE(rec.has_value());
   const auto value = a0.linked(*rec, ctx.core.dims().values, Posward);
   ASSERT_TRUE(value.has_value());
-  const auto pos = a0.asInt64(*value);
+  const auto pos = referentOf(a0, *value);
   ASSERT_TRUE(pos.has_value());
   EXPECT_EQ(*pos, 42) << "var seed must fold later(21)*2 at drain";
 }
@@ -1233,7 +1440,8 @@ TEST(VagentLineageTest, StaticOperandSeesClosedLetsAndCalls) {
                        "  def later(n: Int): Int { n * 12 }\n"
                        "}");
   ASSERT_TRUE(artifacts.has_value());
-  auto image = lowerProgram(artifacts->program, ctx.core, ctx.vm, {},
+  auto image =
+      test::lowerRegistered(artifacts->program, ctx.core, ctx.vm, {},
                             &artifacts->expansion, &artifacts->fragmentInfo);
   if (!image)
     for (const auto &d : image.error())
@@ -1250,7 +1458,7 @@ TEST(VagentLineageTest, StaticOperandSeesClosedLetsAndCalls) {
   ASSERT_TRUE(rec.has_value());
   const auto value = a0.linked(*rec, ctx.core.dims().values, Posward);
   ASSERT_TRUE(value.has_value());
-  const auto pos = a0.asInt64(*value);
+  const auto pos = referentOf(a0, *value);
   ASSERT_TRUE(pos.has_value());
   EXPECT_EQ(*pos, 110) << "closed let and member call must each fold at drain";
 }
@@ -1272,7 +1480,8 @@ TEST(VagentLineageTest, StaticEvalChainsStaticLets) {
                                     "  plan p for Work { emit Done{} }\n"
                                     "}");
   ASSERT_TRUE(artifacts.has_value());
-  auto image = lowerProgram(artifacts->program, ctx.core, ctx.vm, {},
+  auto image =
+      test::lowerRegistered(artifacts->program, ctx.core, ctx.vm, {},
                             &artifacts->expansion, &artifacts->fragmentInfo);
   if (!image)
     for (const auto &d : image.error())
@@ -1289,7 +1498,7 @@ TEST(VagentLineageTest, StaticEvalChainsStaticLets) {
   ASSERT_TRUE(rec.has_value());
   const auto value = a0.linked(*rec, ctx.core.dims().values, Posward);
   ASSERT_TRUE(value.has_value());
-  const auto pos = a0.asInt64(*value);
+  const auto pos = referentOf(a0, *value);
   ASSERT_TRUE(pos.has_value());
   EXPECT_EQ(*pos, 7) << "chained static lets must drain in emission order";
 }
@@ -1318,7 +1527,8 @@ TEST(VagentLineageTest, MemberDefCallBindsPositionalArgs) {
                        "                    emit Done{} }\n"
                        "}");
   ASSERT_TRUE(artifacts.has_value());
-  auto image = lowerProgram(artifacts->program, ctx.core, ctx.vm, {},
+  auto image =
+      test::lowerRegistered(artifacts->program, ctx.core, ctx.vm, {},
                             &artifacts->expansion, &artifacts->fragmentInfo);
   if (!image)
     for (const auto &d : image.error())
@@ -1340,7 +1550,7 @@ TEST(VagentLineageTest, MemberDefCallBindsPositionalArgs) {
   ASSERT_TRUE(rec.has_value());
   const auto value = a0.linked(*rec, ctx.core.dims().values, Posward);
   ASSERT_TRUE(value.has_value());
-  const auto pos = a0.asInt64(*value);
+  const auto pos = referentOf(a0, *value);
   ASSERT_TRUE(pos.has_value());
   EXPECT_EQ(*pos, 42) << "add(v, 41) binds n=1, m=41 by descriptor name";
 
@@ -1377,7 +1587,8 @@ TEST(VagentLineageTest, MemberDefCallRefusesOutsideAgentScope) {
                        "  plan p for Work { emit Done{} }\n"
                        "}");
   ASSERT_TRUE(artifacts.has_value());
-  auto image = lowerProgram(artifacts->program, ctx.core, ctx.vm, {},
+  auto image =
+      test::lowerRegistered(artifacts->program, ctx.core, ctx.vm, {},
                             &artifacts->expansion, &artifacts->fragmentInfo);
   ASSERT_TRUE(image.has_value());
   EXPECT_THAT(image->stubbed, ::testing::Contains("probe"))
@@ -1385,4 +1596,361 @@ TEST(VagentLineageTest, MemberDefCallRefusesOutsideAgentScope) {
          "not bind the agent's helper";
 }
 
+// A field naming a cell is a reference cell, which promote relocates by what it
+// names.
+CellRef referenceTo(ArenaManifold &arena, zigzag::vortex::VortexCore &,
+                    CellRef target) {
+  return zigzag::vortex::makeReferenceCell(
+      arena, zigzag::vortex::CellReference{target});
+}
+
+TEST(
+    VagentLineageTest,
+    ScopedRelocationHarvestExcludesDetachedSubgraphsAndPreservesMultiHopChains) {
+  LineageHarness h;
+  auto &a0    = h.arena();
+  auto &core0 = h.context->core;
+  // Fields hang on the record-key rank, as varsRecord files them.
+  const auto vars  = recordKeyDim(core0);
+  const auto vals  = a0.dimensionNamed("d.values").value();
+  const auto reloc = core0.findOrMintDimension("d.mesh.relocation");
+
+  const auto attachVar = [](ArenaManifold &arena, DimRef varsDim,
+                            DimRef valuesDim, CellRef owner,
+                            std::string_view key, CellRef slot) {
+    const auto rec = arena.makeCell(key);
+    zigzag::expectWritten(arena.link(rec, valuesDim, Posward, slot));
+    zigzag::expectWritten(arena.link(zigzag::rankTail(arena, owner, varsDim),
+                                     varsDim, Posward, rec));
+    return rec;
+  };
+
+  // Agent subgraph with a 4-hop transitive relocation chain mixing marked
+  // Int64 and OpHandle slots; none of the hop targets have zigzag edges from
+  // `agent`, so only fixed-point harvesting reaches them.
+  const auto agent = a0.makeCell("agent");
+  writeLineageShape(a0, core0, agent);
+  const auto hop1Target = a0.makeCell("hop1-node");
+  const auto hop2Target = a0.makeCell("hop2-node");
+  const auto hop3Target = a0.makeCell("hop3-node");
+  const auto hop4Target = a0.makeCell("hop4-leaf");
+
+  attachVar(a0, vars, vals, agent, "hop1", referenceTo(a0, core0, hop1Target));
+  attachVar(a0, vars, vals, hop1Target, "hop2",
+            referenceTo(a0, core0, hop2Target));
+  const auto hop3Handle = a0.makeCell();
+  zigzag::expectWritten(
+      a0.setValueBits(hop3Handle, xanadu::ValueKind::OpHandle,
+                      static_cast<std::uint64_t>(hop3Target)));
+  zigzag::expectWritten(
+      a0.link(hop3Handle, reloc, Posward, a0.makeCell("cell")));
+  attachVar(a0, vars, vals, hop2Target, "hop3", hop3Handle);
+  attachVar(a0, vars, vals, hop3Target, "hop4",
+            referenceTo(a0, core0, hop4Target));
+
+  // Detached VortexStdLib-like ephemeral subgraph carrying relocation marks
+  // outside `agent`'s closure — larger than the tight `maxOps` budget below so
+  // an arena-wide harvest would both pull it in and overflow PromotionBudget.
+  const auto plantDetached = [&](ArenaManifold &arena,
+                                 zigzag::vortex::VortexCore &core,
+                                 std::string_view tag) {
+    const auto vDim   = recordKeyDim(core);
+    const auto valDim = arena.dimensionNamed("d.values").value();
+    const auto sDim   = arena.dimensionNamed("d.step").value();
+    const auto mod =
+        arena.makeCell(std::string{"detached-mod-"} + std::string{tag});
+    const auto head =
+        arena.makeCell(std::string{"detached-payload-"} + std::string{tag});
+    CellRef tail = head;
+    for (int i = 0; i < 120; ++i) {
+      const auto node =
+          arena.makeCell(std::format("detached-node-{}-{}", tag, i));
+      zigzag::expectWritten(arena.link(tail, sDim, Posward, node));
+      tail = node;
+    }
+    attachVar(arena, vDim, valDim, mod, "ref", referenceTo(arena, core, head));
+    // Also plant an unlinked standalone marked refCell pointing to a detached
+    // target cell.
+    const auto stray =
+        arena.makeCell(std::string{"detached-stray-"} + std::string{tag});
+    std::ignore = referenceTo(arena, core, stray);
+  };
+  plantDetached(a0, core0, "c1");
+
+  constexpr std::uint32_t kTightBudget = 64;
+  auto c1 = regenesisCycle(h.lineage, a0, agent, 0, kTightBudget);
+  ASSERT_TRUE(c1.has_value())
+      << "detached relocation marks must not count against agentRoot's "
+         "PromotionBudget: "
+      << (c1 ? "" : c1.error());
+
+  // Verify no detached cell entered the promoted fold.
+  const auto expectNoDetached = [&](const zigzag::Manifold &fold) {
+    const auto opCount = static_cast<CellRef>(h.lineage.segmentedOps().size());
+    for (CellRef ref = 0; ref < opCount; ++ref) {
+      if (!fold.contains(ref)) continue;
+      const auto text = fold.textOf(ref, h.lineage);
+      EXPECT_FALSE(text.starts_with("detached-"))
+          << "detached cell leaked into fold: " << text;
+    }
+  };
+  expectNoDetached(*c1->fold);
+
+  // Verify the entire 4-hop chain promoted and restated cleanly.
+  auto &a1                = c1->context->arena;
+  auto &core1             = c1->context->core;
+  const auto followIntRef = [&](CellRef owner, std::string_view key,
+                                std::string_view expectedText) -> CellRef {
+    const auto slot = fieldValue(a1, core1, owner, key);
+    EXPECT_NE(slot, noCell) << key;
+    if (slot == noCell) return noCell;
+    const auto named = a1.handleTarget(slot);
+    EXPECT_TRUE(named.has_value()) << key;
+    if (!named) return noCell;
+    const auto target = *named;
+    EXPECT_FALSE(zigzag::isEphemeral(target)) << key;
+    EXPECT_TRUE(a1.contains(target)) << key;
+    if (!a1.contains(target)) return noCell;
+    EXPECT_EQ(a1.textOf(target), expectedText) << key;
+    return target;
+  };
+
+  const CellRef h1 = followIntRef(c1->agentCell, "hop1", "hop1-node");
+  ASSERT_NE(h1, noCell);
+  const CellRef h2 = followIntRef(h1, "hop2", "hop2-node");
+  ASSERT_NE(h2, noCell);
+  const CellRef h3Slot = fieldValue(a1, core1, h2, "hop3");
+  ASSERT_NE(h3Slot, noCell);
+  const auto h3Target = a1.handleTarget(h3Slot);
+  ASSERT_TRUE(h3Target.has_value());
+  EXPECT_FALSE(zigzag::isEphemeral(*h3Target));
+  ASSERT_TRUE(a1.contains(*h3Target));
+  EXPECT_EQ(a1.textOf(*h3Target), "hop3-node");
+  const CellRef h4 = followIntRef(*h3Target, "hop4", "hop4-leaf");
+  ASSERT_NE(h4, noCell);
+
+  // Cycle 2: repoint the now-persistent `hop1` record (sitting behind an
+  // unshadowed base record) to point to a fresh 2-hop ephemeral chain while
+  // planting another oversized detached marked subgraph.
+  const CellRef hop1Slot1 = fieldValue(a1, core1, c1->agentCell, "hop1");
+  ASSERT_NE(hop1Slot1, noCell);
+  ASSERT_FALSE(zigzag::isEphemeral(hop1Slot1));
+  const CellRef updated      = a1.makeCell("hop1-updated");
+  const CellRef updatedChild = a1.makeCell("hop1-updated-child");
+  attachVar(a1, recordKeyDim(core1), a1.dimensionNamed("d.values").value(),
+            updated, "nested", referenceTo(a1, core1, updatedChild));
+  // The durable way: mint a fresh reference and repoint the record's
+  // +d.values, never an in-place write on the persistent slot.
+  const auto hop1Record = varsRecord(a1, core1, c1->agentCell, "hop1", false);
+  ASSERT_TRUE(hop1Record.has_value());
+  zigzag::expectWritten(a1.link(*hop1Record,
+                                a1.dimensionNamed("d.values").value(), Posward,
+                                referenceTo(a1, core1, updated)));
+  plantDetached(a1, core1, "c2");
+
+  auto c2 = regenesisCycle(h.lineage, a1, c1->agentCell, 0, kTightBudget);
+  ASSERT_TRUE(c2.has_value())
+      << "cycle 2 must promote shadowed base slot's ephemeral chain while "
+         "ignoring detached marks: "
+      << (c2 ? "" : c2.error());
+  expectNoDetached(*c2->fold);
+
+  auto &a2                = c2->context->arena;
+  auto &core2             = c2->context->core;
+  const CellRef hop1Slot2 = fieldValue(a2, core2, c2->agentCell, "hop1");
+  ASSERT_NE(hop1Slot2, noCell);
+  const auto namedUpd = a2.handleTarget(hop1Slot2);
+  ASSERT_TRUE(namedUpd.has_value());
+  const auto updTwin = *namedUpd;
+  EXPECT_FALSE(zigzag::isEphemeral(updTwin));
+  ASSERT_TRUE(a2.contains(updTwin));
+  EXPECT_EQ(a2.textOf(updTwin), "hop1-updated");
+
+  const CellRef nestedSlot = fieldValue(a2, core2, updTwin, "nested");
+  ASSERT_NE(nestedSlot, noCell);
+  const auto namedNested = a2.handleTarget(nestedSlot);
+  ASSERT_TRUE(namedNested.has_value());
+  const auto nestedTwin = *namedNested;
+  EXPECT_FALSE(zigzag::isEphemeral(nestedTwin));
+  ASSERT_TRUE(a2.contains(nestedTwin));
+  EXPECT_EQ(a2.textOf(nestedTwin), "hop1-updated-child");
+}
+
 } // namespace
+
+TEST(VagentLineageTest, RoleMarksSurviveRegenesis) {
+  LineageHarness h;
+  auto &ctx      = *h.context;
+  auto artifacts = compileArtifacts("module demo\nevent Tick\n"
+                                    "predicate fact(v: Int)\n"
+                                    "agent A {\n"
+                                    "  var n: Int := 5\n"
+                                    "  on Tick { tell parent fact(1) }\n"
+                                    "}");
+  ASSERT_TRUE(artifacts.has_value());
+  auto image =
+      test::lowerRegistered(artifacts->program, ctx.core, ctx.vm, {},
+                            &artifacts->expansion, &artifacts->fragmentInfo);
+  ASSERT_TRUE(image.has_value());
+
+  auto c1 = regenesisCycle(h.lineage, ctx.arena, image->agentCell, 0);
+  ASSERT_TRUE(c1.has_value()) << (c1 ? "" : c1.error());
+  auto &a1         = c1->context->arena;
+  auto &core1      = c1->context->core;
+  const auto marks = StepMarks::resolve(core1);
+
+  std::optional<CellRef> fact, tickSym;
+  if (const auto table = ownDeclarations(a1, core1, core1.home())) {
+    fact    = declarationNamed(a1, core1, *table, "fact");
+    tickSym = declarationNamed(a1, core1, *table, "Tick");
+  }
+  ASSERT_TRUE(fact.has_value());
+  ASSERT_TRUE(tickSym.has_value());
+  EXPECT_TRUE(StepMarks::has(a1, *fact, marks.predicate));
+
+  // The host step still decodes as `tell`, with its peer still marked.
+  std::vector<CellRef> steps;
+  for (const auto clause : zigzag::rankAfter(a1, *tickSym, core1.dims().clause))
+    for (const auto member : zigzag::rankAfter(a1, clause, core1.dims().step))
+      steps.push_back(member);
+  ASSERT_EQ(steps.size(), 1U);
+  EXPECT_EQ(marks.verbOf(a1, steps[0]), std::optional{HostVerb::Tell});
+  const auto peerRec = varsRecord(a1, core1, steps[0], "peer", false);
+  ASSERT_TRUE(peerRec.has_value());
+  const auto peer = a1.linked(*peerRec, core1.dims().values, Posward);
+  ASSERT_TRUE(peer.has_value());
+  EXPECT_TRUE(StepMarks::has(a1, *peer, marks.parentPeer));
+
+  // The declared var's holder is still a slot.
+  const auto rec = varsRecord(a1, core1, c1->agentCell, "n", false);
+  ASSERT_TRUE(rec.has_value());
+  const auto holder = a1.linked(*rec, core1.dims().values, Posward);
+  ASSERT_TRUE(holder.has_value());
+  EXPECT_TRUE(StepMarks::has(a1, *holder, marks.varSlot));
+}
+
+// V1e: retired beliefs are reachable from their bank, so the promote that
+// carries the live belief carries them too. They survive genesis, and what
+// they cost in operations is the same for the Nth revise as for the first.
+namespace {
+
+struct BeliefChain {
+  std::size_t live{0};
+  std::size_t history{0};
+  std::optional<std::int64_t> newestRetractedAt;
+};
+
+BeliefChain readBank(ArenaManifold &arena, CellRef agent) {
+  BeliefChain out;
+  const auto beliefDim  = arena.dimensionNamed("d.belief").value();
+  const auto clauseDim  = arena.dimensionNamed("d.clause").value();
+  const auto historyDim = arena.dimensionNamed("d.belief-history").value();
+  const auto retiredDim = arena.dimensionNamed("d.retracted").value();
+  for (const auto bank : zigzag::rankAfter(arena, agent, beliefDim)) {
+    if (arena.textOf(bank) != "reading") continue;
+    out.live = std::ranges::distance(zigzag::rankAfter(arena, bank, clauseDim));
+    for (const auto clause : zigzag::rankAfter(arena, bank, historyDim)) {
+      if (out.history++ == 0)
+        if (const auto at = arena.linked(clause, retiredDim, Posward))
+          out.newestRetractedAt = arena.asInt64(*at);
+    }
+  }
+  return out;
+}
+
+/// Revise one reading @p revises times in a fresh agent, then run one
+/// regenesis cycle. Returns the operations the cycle appended.
+std::size_t opsForRevises(int revises, BeliefChain *after = nullptr) {
+  LineageHarness h;
+  auto &ctx      = *h.context;
+  auto artifacts = compileArtifacts("module demo\nevent Tick\n"
+                                    "agent A { on Tick { } }");
+  EXPECT_TRUE(artifacts.has_value());
+  auto image =
+      test::lowerRegistered(artifacts->program, ctx.core, ctx.vm, {},
+                            &artifacts->expansion, &artifacts->fragmentInfo);
+  EXPECT_TRUE(image.has_value());
+  auto binds =
+      mintMetaBindSet(ctx.arena, ctx.core, ctx.core.home(), image->agentCell);
+  EXPECT_TRUE(binds.has_value());
+  MetaRuntime meta(ctx.core, ctx.vm, *binds);
+  const auto peer = ctx.arena.makeCell("peer");
+  const auto term = [&](std::int64_t n) {
+    return ctx.core.vlog().makeTerm("reading", {ctx.arena.makeScalarCell(n)});
+  };
+  EXPECT_TRUE(meta.believe("reading", term(0), peer, 0).has_value());
+  for (int i = 1; i <= revises; ++i)
+    EXPECT_TRUE(
+        meta.revise("reading", term(i - 1), term(i), peer, i).has_value());
+  const auto before = h.lineage.opCount();
+  auto c1           = regenesisCycle(h.lineage, ctx.arena, image->agentCell, 0);
+  EXPECT_TRUE(c1.has_value()) << (c1 ? "" : c1.error());
+  if (c1 && after) *after = readBank(c1->context->arena, c1->agentCell);
+  return h.lineage.opCount() - before;
+}
+
+} // namespace
+
+TEST(VagentLineageTest, RetiredBeliefsSurviveRegenesis) {
+  // A thousand: the chain is a rank, and promote must not recurse down it.
+  BeliefChain chain;
+  (void)opsForRevises(1000, &chain);
+  EXPECT_EQ(chain.live, 1u);
+  EXPECT_EQ(chain.history, 1000u)
+      << "genesis keeps the history; it is not dropped";
+  EXPECT_EQ(chain.newestRetractedAt, std::optional<std::int64_t>{1000});
+}
+
+TEST(VagentLineageTest, ARevisePromotesTheSameOperationsEveryTime) {
+  const auto at50  = opsForRevises(50);
+  const auto at100 = opsForRevises(100);
+  const auto at200 = opsForRevises(200);
+  std::fprintf(stderr,
+               "V1e: promoted ops: 50 revises %zu, 100 revises %zu, 200 "
+               "revises %zu (%.1f per revise)\n",
+               at50, at100, at200, static_cast<double>(at200 - at100) / 100.0);
+  // Linear: the second hundred costs what the first hundred did.
+  EXPECT_EQ(at200 - at100, (at100 - at50) * 2);
+}
+
+// What a second cycle does with a retirement made on a persisted belief: the
+// live clause leaves the live rank and joins the history, and both facts
+// reach the next fold.
+TEST(VagentLineageTest, ARetirementOnAPersistedBeliefReachesTheNextFold) {
+  LineageHarness h;
+  auto &ctx      = *h.context;
+  auto artifacts = compileArtifacts("module demo\nevent Tick\n"
+                                    "agent A { on Tick { } }");
+  ASSERT_TRUE(artifacts.has_value());
+  auto image =
+      test::lowerRegistered(artifacts->program, ctx.core, ctx.vm, {},
+                            &artifacts->expansion, &artifacts->fragmentInfo);
+  ASSERT_TRUE(image.has_value());
+  auto binds =
+      mintMetaBindSet(ctx.arena, ctx.core, ctx.core.home(), image->agentCell);
+  ASSERT_TRUE(binds.has_value());
+  MetaRuntime meta(ctx.core, ctx.vm, *binds);
+  const auto peer = ctx.arena.makeCell("peer");
+  const auto term = ctx.core.vlog().makeTerm(
+      "reading", {ctx.arena.makeScalarCell(std::int64_t{1})});
+  ASSERT_TRUE(meta.believe("reading", term, peer, 1).has_value());
+  auto c1 = regenesisCycle(h.lineage, ctx.arena, image->agentCell, 0);
+  ASSERT_TRUE(c1.has_value()) << (c1 ? "" : c1.error());
+  auto &a1    = c1->context->arena;
+  auto &core1 = c1->context->core;
+  EXPECT_EQ(readBank(a1, c1->agentCell).live, 1u);
+
+  auto binds1 = mintMetaBindSet(a1, core1, core1.home(), c1->agentCell);
+  ASSERT_TRUE(binds1.has_value());
+  MetaRuntime meta1(core1, c1->context->vm, *binds1);
+  const auto again =
+      core1.vlog().makeTerm("reading", {a1.makeScalarCell(std::int64_t{1})});
+  ASSERT_EQ(meta1.forget("reading", again, 2), 1u);
+  EXPECT_EQ(readBank(a1, c1->agentCell).live, 0u);
+
+  auto c2 = regenesisCycle(h.lineage, a1, c1->agentCell, 0);
+  ASSERT_TRUE(c2.has_value()) << (c2 ? "" : c2.error());
+  const auto after = readBank(c2->context->arena, c2->agentCell);
+  EXPECT_EQ(after.live, 0u);
+  EXPECT_EQ(after.history, 1u);
+}

@@ -22,7 +22,21 @@ Explicit `$f(a, b)` calls and fixed-formal lambda defaults also execute as nativ
 The closure-call parser/default tests exercise lazy omission, supplied empty streams, lexical and
 explicit-dot scope, preflight before argument effects, return failure cleanup, graph reload, host
 and Vquery SOURCE mesh execution. Real CLI and separate REPL queries cover exact integers and
-retained capture membership. Variadic value lambdas and named closure arguments remain unsupported.
+retained capture membership. Runtime value closures now support named actuals and final variadic
+formals through portable descriptor/frame graphs. The signature regressions cover source-order
+actual preparation, declaration-order defaults, omission versus explicit empty groups, per-group
+contracts and capture isolation, preflight refusals, frozen mutation guards and retained Groups
+ownership. Repeated cell identities survive native export/reload and host execution. Vquery SOURCE
+mesh now preserves repeated identities through the common versioned occurrence schema and shared
+bounded reader. The [mesh identity package](projects/vql-mesh-result-identity-plan.md) covers nested
+sharing, signed publication/import, Store reload and no-write refusal of ambiguous cross-Store raw
+references. Final route/lifecycle parity remains open.
+
+The [stream-call regressions](projects/vql-stream-call-semantics-plan.md) also cover a bare initial
+call inside an empty inherited frame context, empty explicit paths without downstream effects, and
+Cartesian existential comparison through the existing exact scalar matcher. Both operands execute
+once before pair iteration; empty either side yields false for all six operators. Portable graphs,
+caller context, repeated graph execution and budget failure/retry are covered.
 
 ## Historical engine matrix
 

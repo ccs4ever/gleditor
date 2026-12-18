@@ -366,7 +366,7 @@ VersionPrimary        ::= MicroversionLiteral
 
 PathMorphism          ::= ( PerspectiveQualifier? MorphismSubject ) ( "=>" ( SproutList | ValueExpr ) | "<~" TransclusionSource )
 PerspectiveQualifier  ::= "@" Identifier ":"
-MorphismSubject       ::= StringLiteral | SignedDimension | VariableRef
+MorphismSubject       ::= SignedDimension
 SproutList            ::= "list" "(" ValueExpr ( "," ValueExpr )* ")"
 TransclusionSource    ::= PathExpression ( "." RangeClamp )? ( "," "max_spend" ":" ValueExpr )?
 
@@ -481,7 +481,12 @@ A few grammar points worth calling out explicitly:
   Spelling a direction as `+1`/`-1` in an argument list was the one place this language wrote a
   direction differently from everywhere else — a path step has always been `/-d.name` — so a query
   moving posward then negward read as `+1` in one line and `-d.name` in the next for no reason. The
-  sign is the direction wherever it appears now, and `link`'s arity drops by one.
+  sign is the direction wherever it appears now, and `link`'s arity drops by one. The sign is
+  grammar, not text: `link`'s first argument is a `SignedDimension` that the parser produces and the
+  compiler resolves to a dimension cell and a direction. `link("+d.foo", ...)` is refused by name,
+  and a bare `link(d.foo, ...)` is the positive direction, as a bare `/d.foo` step is. A
+  `PathMorphism` subject is the same node (`$p/+d.comment => [...]`), no longer a `"+d.comment"`
+  string.
 
   It compiles to Vortex's `link(cell, dim, direction, target)` unchanged (Vortex §1); the split
   argument survives in the C++ reference engine, where a `cell_id` and a sign cannot share a field
@@ -939,11 +944,32 @@ neighborhood shapes:
   existing shape expression:
   - `{ $shape, !d.tag }`: derives a shape inheriting from `$shape`, filtering out `d.tag`.
   - `{ $shape, +d.tag: "new_value" }`: inherits from `$shape`, adding or overriding `+d.tag`.
-  - `{ $shape_a, $shape_b }`: composes two shapes, unioning their rules with right-to-left
-    precedence for overrides.
-- **Dynamic Shape Embedding (`{ func(.) }`)**: Because any `BaseShapeRule` can be a
-  `FunctionInvocation`, dynamic shape generation is fully coherent:
-  `{ func_returning_shape(.), !d.tag }` evaluates the shape at runtime and modifies it.
+  - `{ $shape_a, $shape_b }`: composes two shapes by concatenating their rules in source order. As
+    built, a later rule overrides an earlier one on the same dimension (a mask is built left to
+    right), which for dimension rules answers what "right-to-left precedence" meant; what is
+    order-sensitive is a wildcard, which resets every earlier dimension rule.
+- **Shape Embedding (`{ func(.) }`)**: Because any `BaseShapeRule` can be a `FunctionInvocation`, a
+  function that returns a shape can be named inside one: `{ func_returning_shape(), !d.tag }`. As
+  built, the shape is resolved **while the query is compiled** (decision D4(a): a shape is syntax,
+  held in the compiler's handle table, not data the graph computes with), not at run time. So the
+  function must be a definition whose whole body is a shape literal, a parameter that was given a
+  shape, or a call of such a definition, and its arguments must be shapes known at compile time. A
+  shape chosen at run time, such as the value of a `for` variable, refuses by name ("not statically
+  known"). The same resolution serves a shape held by a variable or returned by a call wherever a
+  predicate takes one: `[$s]`, `[{ $s, +d.x }]`, `?$s`, and the second argument of `any`, `all` and
+  `none`; a `{}` or `{*}` reached that way is tested exactly as the literal is (the foreign-owner
+  store-reference link is skipped). A shape handle is not a value. It is read only where a shape is
+  consumed: a shape rule or target, a predicate (`[ ]`, `?`, `where`), the second argument of
+  `any`/`all`/`none`, `project` and `apply_shape`, a call argument that is then used as a shape, a
+  `let`, and a top-level `return` of the handle itself. Every other read of a variable that holds
+  one (a builtin argument, an operand of `+` or a comparison, a path anchor, step or `for` source,
+  an `if` condition, a closure) refuses with "a shape value cannot be used as ...". A definition
+  handed a shape is compiled inline rather than as a call frame. A lambda that names a shape, a path
+  value or a static lens variable of its scope binds it in its body as the handle itself (not a
+  captured stream), so `apply_shape`, `project`, a shape predicate and a path step emit their
+  opcodes in the body and a held closure carries the handle (`vortex-export-relocation.md` §26). A
+  variable that still names a handle whose cell was released refuses as "not statically known"
+  instead of meaning whatever now sits at that number.
 
 #### 4.8.2 Short-Form Shape Matching and Predicate Invariants
 
@@ -1122,9 +1148,11 @@ preserved; surplus arguments refuse before evaluation unless a final variadic pa
 them. Function and lambda lexical bindings restore on success, contract mismatch and exceptions.
 This restores lexical scope, not topology already edited by a body.
 
-A path function maps over selected candidates; an empty path does not invoke a downstream body.
-Top-level function invocation is distinct. A script's final executed statement determines its result
-even when that result is empty; emptiness never resurrects an earlier result.
+A path function maps over selected candidates; an empty path does not invoke a downstream body. A
+bare initial invocation is distinct: it still runs once without a candidate when inherited context
+is empty. Explicit `./f()` and leading-slash relative functors retain path mapping semantics. A
+script's final executed statement determines its result even when that result is empty; emptiness
+never resurrects an earlier result.
 
 Function and lambda parameter lists support pattern destructuring, parameter defaults, and
 variadics:
@@ -1562,8 +1590,19 @@ return $u/+d.name
 
 - **Syntax & Scope**: Defined using `+d.dim := expr` within a shape projection.
 - **Path Transparency**: Virtual dimensions are traversed with standard path syntax (`$u/+d.age`).
-- **Lazy Evaluation**: The expression evaluates only when accessed, with results cached in the
-  active thread cursor's register bank.
+- **Lazy Evaluation**: The expression is compiled into the step taken on the view's handle and is
+  evaluated against the source cell each time the view is traversed, so it observes later edits to
+  the source. Nothing is cached and nothing is written: the source gains no link on the virtual
+  dimension, and a `%` write to it is refused by name (it has no put transform).
+- **Lowered subset**: a literal, or a path from the source (`./` steps along plain dimensions, then
+  `value()` or `count()`). Variables, predicates, arithmetic, other functions and nested views
+  refuse by name, because they would be compiled against the use site's bindings, not the binding
+  scope's. The example above is therefore not yet compilable (`now()` and arithmetic).
+- **One value**: the result is a fresh cell holding one value, as the oracle's `evaluateValueExpr`
+  answered (it took the first cell of a path result). The oracle dropped the rest silently; the
+  lowering instead fails at run time, naming the dimension, when the path answers more than one cell
+  for a source, so the first cell is never mistaken for the whole answer. A path that answers
+  nothing answers nothing. Only `value()` and `count()` may follow the step.
 
 #### 4.10.3 Bidirectional Morphisms: Put/Get Lenses
 
@@ -1582,6 +1621,11 @@ let $display_price := $item/$currency_lens
 // Write back through the lens
 weave $item/$currency_lens%19.99
 ```
+
+A lens write may also stand in a lambda body, as a block (`\($x, $v) { weave $x/$lens%$v }`) or as
+the bare path (`\($x, $v) $x/$lens%$v`); the value is the written cell. As built, the write lands in
+the arena of the program that applies the closure, so a held closure applied after its own program
+is released writes there and never into a store (`vortex-export-relocation.md` §27).
 
 - **`get` transform**: Projects the underlying cell representation into a virtual format.
 - **`put` transform**: Translates a write or creation step applied to the lens view into canonical
@@ -2214,34 +2258,42 @@ explicit refusals. The rulings below describe the intended semantics.
   compiled inline graphs. Anonymous path-step lambdas with zero or one nonvariadic formal use the
   same inline call graphs for types, destructuring and expression/block bodies. Their lexical scope
   preserves native recursion of an enclosing eligible function; signatures validate before mapping
-  even on empty inputs. Lambda values with multiple fixed formals and lazy whole-formal defaults
-  compile to native closure frames. Named, explicit-dot and destructured formals support the
-  existing primitive, union/optional, Stream and structural contracts. Compatible scalar/path/call
-  and block bodies can create nested closures, including staged currying. Explicit `$f(a, b)` calls
-  keep caller context separate from positional actuals. Contextual `/$f` supplies the candidate as
-  hidden context and, when a formal exists, actual zero; remaining formals are omitted. Predicate
-  traversal retains its own candidate context. Supplied empty streams suppress defaults; omitted
-  formals run defaults lazily after earlier parameter matches and before binding the current formal.
-  Callee identity and excess arity are checked before actual-argument effects, then Apply
-  revalidates graph metadata. Free alias streams snapshot membership at creation, including order,
-  duplicates and empty streams; referenced contents stay shared. Scoped named-helper dependencies
-  are captured too, except aliases supplied by a formal or prior body-local binding. Field defaults
-  retain pre-match lexical scope, lazy owner-context graph execution and filtering. Unknown formal
-  types are refused by name after bounded cycle/depth analysis and before application. Applying a
-  stored value as `/$f` requires exactly one structural function handle, without numeric pointer or
-  scalar coercion. Runtime handles can be applied inside reusable named and value-lambda bodies,
-  including typed formals, local bindings, captured value-lambda aliases and recursive forwarding.
-  Static templates retain separate graph variants. Static predicate aliases resolve in
-  callee/application scope; named-definition capture timing and static functor lowering retain their
-  earlier rules. Named closure arguments, variadic value-lambda formals, static AST-functor
-  whole-formal defaults, captured static functor ABI and remaining decorated recursive static
-  functors remain deferred. AST visits are bounded across the query. A separate 1,000,000-unit
-  post-analysis capture expansion budget counts callsites and callee/capture-name bytes; it does not
-  cap the initial scope walk, repeated nested analysis or total compile CPU/heap use. Runtime
-  Cell/Stream bindings export through a versioned graph descriptor and native initialization,
-  including literal aliases, duplicate/empty streams and closed iterator type markers. Live
-  continuations remain outside that transport boundary. Session query publication and the CLI REPL
-  retain successful top-level bindings for subsequent VM compilations. See
+  even on empty inputs. Lambda values with multiple fixed formals, a final variadic formal, and lazy
+  whole-formal defaults compile to native closure frames. Named, explicit-dot and destructured
+  formals support the existing primitive, union/optional, Stream and structural contracts.
+  Compatible scalar/path/call and block bodies can create nested closures, including staged
+  currying. Explicit `$f(a, b)` calls keep caller context separate from actuals. Named actuals
+  address string-named formals; unknown names, duplicate labels, positional/named collisions and
+  positional-after-named refuse before argument effects. A named rest actual contributes one
+  original group after any positional rest groups. Actuals prepare once in source order, then
+  matching/defaults run in declaration order. Typed/destructured rest checks each original group
+  before concatenation and publishes no per-group captures. A failed group filters the invocation.
+  An omitted rest default runs once as one group; an explicit empty group suppresses it. Contextual
+  `/$f` supplies the candidate as hidden context and fixed formal zero, leaving later formals
+  omitted; a variadic-only signature instead receives one present rest group. Predicate traversal
+  retains its own candidate context. Supplied empty streams suppress defaults; omitted formals run
+  defaults lazily after earlier parameter matches and before binding the current formal. Callee
+  identity and excess arity are checked before actual-argument effects, then Apply revalidates graph
+  metadata. Free alias streams snapshot membership at creation, including order, duplicates and
+  empty streams; referenced contents stay shared. Scoped named-helper dependencies are captured too,
+  except aliases supplied by a formal or prior body-local binding. Required aliases in conditional
+  rest contracts and omitted-rest defaults are validated at closure creation, even when a later call
+  supplies no group; bound-empty remains distinct from missing. Field defaults retain pre-match
+  lexical scope, lazy owner-context graph execution and filtering. Unknown formal types are refused
+  by name after bounded cycle/depth analysis and before application. Applying a stored value as
+  `/$f` requires exactly one structural function handle, without numeric pointer or scalar coercion.
+  Runtime handles can be applied inside reusable named and value-lambda bodies, including typed
+  formals, local bindings, captured value-lambda aliases and recursive forwarding. Static templates
+  retain separate graph variants. Static predicate aliases resolve in callee/application scope;
+  named-definition capture timing and static functor lowering retain their earlier rules. Static
+  AST-functor whole-formal defaults, captured static functor ABI and remaining decorated recursive
+  static functors remain deferred. AST visits are bounded across the query. A separate
+  1,000,000-unit post-analysis capture expansion budget counts callsites and callee/capture-name
+  bytes; it does not cap the initial scope walk, repeated nested analysis or total compile CPU/heap
+  use. Runtime Cell/Stream bindings export through a versioned graph descriptor and native
+  initialization, including literal aliases, duplicate/empty streams and closed iterator type
+  markers. Live continuations remain outside that transport boundary. Session query publication and
+  the CLI REPL retain successful top-level bindings for subsequent VM compilations. See
   [iterations 42 and 50–53](projects/vortex-vm-only-iterations.md). Omitted parameter expressions
   compile after earlier parameter guards; explicit arguments capture caller bindings, including
   untyped functor step vectors. Decorated functor captures freeze their body across rebinding;
@@ -2281,24 +2333,26 @@ explicit refusals. The rulings below describe the intended semantics.
   generic first-class shapes and other excluded forms remain refused. See
   [iterations 29–41](projects/vortex-vm-only-iterations.md). Matching still materializes subjects;
   no zero-copy or universal allocation guarantee follows. Step predicates retain cell identity
-  through guarded reference slots and Boolean control flow short-circuits. Nonempty literal shape
-  predicates lower directional presence/absence rules, scalar literal targets and nested static
-  shape targets to native one-hop probes and comparisons, including foreign neighbors and
-  self-links. Bidirectional targets accept either matching neighbor; negated rules retain
-  absence-only semantics and skip target evaluation. Dynamic targets still refuse. Scalar predicates
-  run before shape predicates and both precede the range clamp; the AST does not retain their source
-  interleaving. Empty/wildcard shape predicates and dynamic shape rules still require lowering.
-  Shape preflight rejects cycles, nesting beyond 128, and expanded shape work beyond 4096 units
-  across a compilation, accounting for duplicated bidirectional branches. Validation also permits at
-  most 4096 rule visits, including ignored targets and repeated shared subtrees. Unsupported cases
-  refuse explicitly. Runtime rank iterators and eager sequence registers now support per-member
-  typed filtering, stream cardinality, predicates and integer index clamps. Foreign neighbors
-  resolve through canonical arena proxies; choice points restore iterator state and proxy minting.
-  Computed defaults also execute inside eligible reusable frames, including self/mutual recursive
-  matching and return promises. Their temporary registers and captures are local to each activation.
-  Universal lazy streaming, decorated recursive static functors and value-lambda variadics, mutation
-  enforcement and complete frontend/parallel parity remain open. Compiled execution never silently
-  calls a direct evaluator.
+  through guarded reference slots and Boolean control flow short-circuits. Comparison operands
+  retain full streams and prepare once, left then right; native loops test pairs existentially
+  through the scalar matcher, including `!=`. Either empty stream yields false for every comparison
+  operator. Nonempty literal shape predicates lower directional presence/absence rules, scalar
+  literal targets and nested static shape targets to native one-hop probes and comparisons,
+  including foreign neighbors and self-links. Bidirectional targets accept either matching neighbor;
+  negated rules retain absence-only semantics and skip target evaluation. Dynamic targets still
+  refuse. Scalar predicates run before shape predicates and both precede the range clamp; the AST
+  does not retain their source interleaving. Empty/wildcard shape predicates and dynamic shape rules
+  still require lowering. Shape preflight rejects cycles, nesting beyond 128, and expanded shape
+  work beyond 4096 units across a compilation, accounting for duplicated bidirectional branches.
+  Validation also permits at most 4096 rule visits, including ignored targets and repeated shared
+  subtrees. Unsupported cases refuse explicitly. Runtime rank iterators and eager sequence registers
+  now support per-member typed filtering, stream cardinality, predicates and integer index clamps.
+  Foreign neighbors resolve through canonical arena proxies; choice points restore iterator state
+  and proxy minting. Computed defaults also execute inside eligible reusable frames, including
+  self/mutual recursive matching and return promises. Their temporary registers and captures are
+  local to each activation. Universal lazy streaming, decorated recursive static functors and
+  value-lambda variadics, mutation enforcement and complete frontend/parallel parity remain open.
+  Compiled execution never silently calls a direct evaluator.
 
 ______________________________________________________________________
 
@@ -2563,6 +2617,7 @@ table.
 | 15.0    | `f1d7b71` | 2026-10-20 | **Federated Docuverse & Sovereign Discovery Anchors**: Sovereign discovery anchors (`btpk`, `topic`, `citing`, `find`, `btih`, `ledger`, `system`), federated hops `/##`, private dimension mounts `mount ... as +d.dim`, zero-copy transclusion `<~` with in-band transcopyright micropayments, perspective-preserving quantum clone ranks `@persp: ±d.dim => val`, "No Remote Mutation" invariant with `d.ctl` action cells, reactive `watch` via ZZ9P `Zwatch`, and $O(1)$ dynamic virtual lenses (`<=>`, `:=`, `(get:, put:)`).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             |
 | 15.1    | `current` | 2026-10-20 | **First-Class Stores, Slices, Root Step Selectors, Functional Lenses & UFCS**: Stores, Slices, and Xanadocs as first-class runtime types; functional generators (`current()`, `local()`, `topic()`, `btpk()`, etc.); Uniform Function Call Syntax (UFCS) context propagation (`$store/slices("name")` $\equiv$ `slices($store, "name")`); universal `lens(type, args...)` primitive returning `Stream<Slice>`; root operator step selectors on slice contexts (`$slice/#`, `$slice/##`, `$slice/^`, `$slice/^^`, `$slice/^NAME`, `$slice/^^NAME`); multi-slice stream cursor filtering (`$slices/^foo`); bidirectional Anything-to-ZigZag Lens architecture (`ProjectionLens` / `ProjectionSession`) with canonical generic dimensions (`d.contains`, `d.seq`, `d.ref`, `d.clone`), character-level span provenance, and bidirectional unprojection; hypertime version pinning (`@(v1, v2)`) streaming living manifold folds; cell-level version pinning (`##@(v1, v2)`); first-class `MicroversionId` literals (`@2a9`); stack-inline hypertime arithmetic (`+`, `-`, `/`, `..`); 16-byte `HyperHandle` in-register lowerings; and strict equality operator reconciliation (`=` for comparison, `:=` for assignment/def, `!=` for inequality). |
 | 16.0    | `current` | 2026-10-21 | **Structural Typing, Unified Shape Contracts & Topological Functors**: Gradual structural type system with atomic handles (`Cell`, `Dim`, `Store`, `Slice`, `Version`), `Dim` renaming; `Doc` unified into `Slice`; unified shape contracts enabling seamless coexistence of destructuring, type contracts, defaults, and parameter aliasing (`$v: Cell { +d.codec: $c: String }`); first-class point-free traversal functors (`/+d.parent / /+d.title`); proposed packed CurriedMorphism layout and specialized traversal lowering (unbuilt; no ABI or timing guarantee).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      |
+| 16.2    | `current` | 2026-12-10 | **Signed dimensions are grammar**: `link` takes `+d.x`/`-d.x`, a `PathMorphism` subject is a `SignedDimension`, and the string spellings are refused.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           |
 
 [toc-01]: #1-architectural-foundations--operational-invariants
 [toc-02]: #2-syntactic-token--structural-shorthand-matrix

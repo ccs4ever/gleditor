@@ -1,0 +1,204 @@
+module std:compiler:compiler
+
+import std:meta
+import std:zigzag as zz
+import std:compiler:ast
+import std:compiler:lexer
+import std:compiler:parser
+import std:compiler:expand
+import std:compiler:resolve
+import std:compiler:checker
+import std:compiler:emitter
+import std:compiler:fragment
+import std:compiler:decls
+
+// The staged pipeline's turn-boundary contract: each stage emits one
+// StageRequest naming the pass module and agent that owns it, carrying
+// the previous stage's product as `input`, and the pass agent answers
+// StageCompleted with its own product — which the orchestrator's
+// guarded clause reads and hands to the next request. Sibling
+// std:compiler:* units check standalone — imports are capability gates,
+// so each pass module re-declares the request/completion records and
+// the percept name is the only legal cross-module channel until
+// inter-module def dispatch lands.
+event CompileRequested { text: Str }
+event StageRequest { stage: Str, module: Str, agent: Str, input: Cell }
+event StageCompleted { stage: Str, product: Cell }
+event CompileRefused { stage: Str, message: Str }
+event CompileCompleted { image: Str, stages: Int }
+
+// Pattern A (missing-features §4.1): the in-turn staged pipeline. A
+// host agent mounts this behavior; a delivered CompileRequested emits
+// the lex StageRequest inside the host's single WorkerContext/
+// ArenaManifold, and each StageCompleted the pass agents answer drives
+// the next request — the walk is a turn-per-stage state machine, not a
+// single-turn burst. fragment.vagent mounts as the descriptor-assembly
+// stage — its FragmentAssembler validates the image record the lowerer
+// emits.
+//
+// Host verbs lower only as top-level spine statements — an `emit`
+// nested in an `if`/`match`/def body stubs silently — so every clause
+// body is a flat statement sequence. The pure lookup defs stay callable
+// so a same-scope driver can read the dispatch table; giving nested
+// positions the spine treatment is the tracked residual that would let
+// this orchestration collapse back into helpers.
+behavior StagedCompiler {
+  var stage_index: Int := -1
+  var current_stage: Str := "idle"
+  var failed: () := none
+  var completed: () := none
+  var failure_stage: Str := ""
+  var failure_message: Str := ""
+  var request_count: Int := 0
+
+  // -------------------------------------------------------------------------
+  // Entry clauses — the refusal arm, the lex kickoff, and the seven
+  // product-chained stage transitions plus the assemble close.
+  // -------------------------------------------------------------------------
+  // The stage table lives only in the clauses' StageRequest literals
+  // below: member `def`s are unreachable outside agent scope, and emit
+  // payloads marshal literals/terms/records only — `stage_name(0)`
+  // cannot appear in a StageRequest, so accessor defs for the same
+  // table would be dead parallel copies (§6.5 residual, resolved by
+  // deletion).
+
+  // Lexical analysis is the only stage whose refusal the orchestrator
+  // can decide itself: an empty unit has no tokens to hand downstream.
+  // `as a` binds the delivered term and `a.text` reads the payload's
+  // named field — the same #FIND path record-field access uses.
+  on CompileRequested as a where a.text == "" {
+    stage_index := -1
+    current_stage := "idle"
+    failed := ()
+    completed := none
+    failure_stage := "lex"
+    failure_message := "empty source"
+    request_count := 0
+    emit CompileRefused{stage: "lex", message: "empty source"}
+  }
+
+  // The kickoff: hand the source text downstream as the lex stage's
+  // input cell. Every later hop waits on the pass agent's
+  // StageCompleted — the product IS the next request's input.
+  on CompileRequested as a where a.text != "" {
+    stage_index := 0
+    current_stage := "lex"
+    failed := none
+    completed := none
+    failure_stage := ""
+    failure_message := ""
+    request_count := 1
+    let text := a.text
+    let input := zz.make_cell(text)
+    emit StageRequest{stage: "lex",
+                      module: "std:compiler:lexer",
+                      agent: "Lexer",
+                      input: input}
+  }
+
+  on StageCompleted as a where a.stage == "lex" {
+    stage_index := 1
+    current_stage := "parse"
+    request_count := request_count + 1
+    let c := a.product
+    emit StageRequest{stage: "parse",
+                      module: "std:compiler:parser",
+                      agent: "AstParser",
+                      input: c}
+  }
+
+  on StageCompleted as a where a.stage == "parse" {
+    stage_index := 2
+    current_stage := "resolve"
+    request_count := request_count + 1
+    let c := a.product
+    emit StageRequest{stage: "resolve",
+                      module: "std:compiler:resolve",
+                      agent: "ScopeResolver",
+                      input: c}
+  }
+
+  on StageCompleted as a where a.stage == "resolve" {
+    stage_index := 3
+    current_stage := "expand"
+    request_count := request_count + 1
+    let c := a.product
+    emit StageRequest{stage: "expand",
+                      module: "std:compiler:expand",
+                      agent: "AstExpander",
+                      input: c}
+  }
+
+  on StageCompleted as a where a.stage == "expand" {
+    stage_index := 4
+    current_stage := "check"
+    request_count := request_count + 1
+    let c := a.product
+    emit StageRequest{stage: "check",
+                      module: "std:compiler:checker",
+                      agent: "AstChecker",
+                      input: c}
+  }
+
+  on StageCompleted as a where a.stage == "check" {
+    stage_index := 5
+    current_stage := "emit"
+    request_count := request_count + 1
+    let c := a.product
+    emit StageRequest{stage: "emit",
+                      module: "std:compiler:emitter",
+                      agent: "AstEmitter",
+                      input: c}
+  }
+
+  // The checker's verdict rides the StageCompleted stage field: a
+  // clean product reports "check" and takes the emit hop above; a
+  // product carrying err records reports "check-failed" and lands
+  // here — the walk refuses instead of emitting an image for a
+  // malformed unit. The err detail stays observable on the checker's
+  // check_product_text audit var; the refusal message is generic
+  // because behavior member defs can't scan the product cell.
+  on StageCompleted as a where a.stage == "check-failed" {
+    stage_index := 4
+    current_stage := "idle"
+    failed := ()
+    completed := none
+    failure_stage := "check"
+    failure_message := "checker reported errors"
+    emit CompileRefused{stage: "check", message: "checker reported errors"}
+  }
+
+  on StageCompleted as a where a.stage == "emit" {
+    stage_index := 6
+    current_stage := "lower"
+    request_count := request_count + 1
+    let c := a.product
+    emit StageRequest{stage: "lower",
+                      module: "std:compiler:decls",
+                      agent: "DeclLowerer",
+                      input: c}
+  }
+
+  on StageCompleted as a where a.stage == "lower" {
+    stage_index := 7
+    current_stage := "assemble"
+    request_count := request_count + 1
+    let c := a.product
+    emit StageRequest{stage: "assemble",
+                      module: "std:compiler:fragment",
+                      agent: "FragmentAssembler",
+                      input: c}
+  }
+
+  on StageCompleted as a where a.stage == "assemble" {
+    current_stage := "idle"
+    completed := ()
+    // The assemble product IS the image — its frag manifest
+    // serialization rides the completion record instead of a
+    // placeholder literal. let-bound Str works in emit payloads the
+    // same way `stage: st` does in the pass clauses.
+    let c := a.product
+    let img := zz.text_of(c)
+    emit CompileCompleted{image: img, stages: 8}
+  }
+}

@@ -17,9 +17,12 @@
 #include "common/xanadu/vagent/decls.hpp"
 #include "common/xanadu/vagent/frontend.hpp"
 #include "common/xanadu/vagent/lineage.hpp"
+#include "common/xanadu/vagent/module.hpp"
 #include "common/xanadu/vagent/percept_codec.hpp"
 #include "common/xanadu/vagent/token.hpp"
 #include "common/xanadu/vortex/mesh_actor.hpp"
+#include "common/xanadu/vortex/module_abi.hpp"
+#include "common/xanadu/vql/contract_executor.hpp"
 #include "common/xanadu/zigzag/cell_views.hpp"
 
 namespace {
@@ -106,7 +109,8 @@ std::string pidKey(const ActorPid &pid) {
          std::to_string(pid.spawnSequence);
 }
 
-bool runFile(std::string_view path, const std::vector<SendSpec> &sends) {
+bool runFile(std::string_view path, const std::vector<SendSpec> &sends,
+             const std::vector<std::string> &scriptArgs = {}) {
   std::string source;
   if (!readSource(path, source)) return false;
 
@@ -123,8 +127,11 @@ bool runFile(std::string_view path, const std::vector<SendSpec> &sends) {
   }
 
   // mint/file → fold → pin/inject → first-resolution: the program lowers
-  // into a context over the filed vocabulary so dimension names resolve to
-  // filed cells, then the whole image promotes into the lineage.
+  // into a scratch context over the filed vocabulary so dimension names
+  // resolve to filed cells. The module it builds is finished, published and
+  // instantiated in an ABI context over the same fold (module ABI §11.3);
+  // the image's agent is registered there and the context's image promotes
+  // into the lineage.
   xanadu::Store lineage;
   zigzag::ArenaManifold stage;
   auto filed = xanadu::vagent::fileDimensionVocabulary(lineage, stage, {});
@@ -133,6 +140,7 @@ bool runFile(std::string_view path, const std::vector<SendSpec> &sends) {
     return false;
   }
   WorkerContext compile{&filed->fold, &lineage};
+  compile.stdlib.setArgs(scriptArgs);
   auto image = xanadu::vagent::lowerProgram(
       artifacts->program, compile.core, compile.vm, {}, &artifacts->expansion,
       &artifacts->fragmentInfo);
@@ -143,8 +151,24 @@ bool runFile(std::string_view path, const std::vector<SendSpec> &sends) {
     }
     return false;
   }
-  auto seeded = xanadu::vagent::seedProgramImage(lineage, compile.arena,
-                                                 image->programRoot);
+  // A checked program can still lower with defs or vars stubbed — their
+  // types or forms are outside the lowering subset — and a stub runs as a
+  // silent no-op, so say so before the program starts.
+  for (const auto &name : image->stubbed)
+    std::cerr << path << ": warning: '" << name
+              << "' lowered as a stub and will not run as written\n";
+  auto loaded = xanadu::vagent::loadAgentImage(
+      &filed->fold, &lineage, compile.core, *image,
+      xanadu::vql::installContractExecutor);
+  if (!loaded) {
+    std::cerr << path << ": " << loaded.error() << '\n';
+    return false;
+  }
+  auto &host     = *loaded;
+  auto &arena    = host.vm->core().arena();
+  auto &hostCore = host.vm->core();
+  auto seeded =
+      xanadu::vagent::seedProgramImage(lineage, arena, hostCore.home());
   if (!seeded) {
     std::cerr << path << ": " << seeded.error() << '\n';
     return false;
@@ -156,7 +180,10 @@ bool runFile(std::string_view path, const std::vector<SendSpec> &sends) {
   // the runner signs (spawn, loopback deliveries) carries the same
   // fingerprint, which is what receive()'s owner check demands.
   const std::string node{"vagent-local"};
-  MeshActorRuntime runtime{node, 1};
+  // An actor may be handed any sealed program, VQL contracts included; the
+  // runtime itself names no frontend (module ABI §7.9).
+  MeshActorRuntime runtime{
+      node, 1, {.vmSetup = xanadu::vql::installContractExecutor}};
   VagentAdapter adapter;
   const Fingerprint identity{};
   const ActorPid client{node, "runner", 1, 1};
@@ -201,6 +228,7 @@ bool runFile(std::string_view path, const std::vector<SendSpec> &sends) {
   runtime.setGenesisHook(
       [&](const ActorGenesis &genesis,
           WorkerContext &ctx) -> std::expected<void, ActorError> {
+        ctx.stdlib.setArgs(scriptArgs);
         if (const auto outcome = adapter.genesis(genesis, ctx); !outcome)
           return outcome;
         // The host's sends land once the member exists: each stages a
@@ -243,10 +271,12 @@ bool runFile(std::string_view path, const std::vector<SendSpec> &sends) {
 
   const auto wallNow = std::chrono::system_clock::now();
   ActorMessage spawnRequest;
-  spawnRequest.type          = MessageType::ActorSpawn;
-  spawnRequest.requestId     = "spawn-1";
-  spawnRequest.source        = client;
-  spawnRequest.programRef    = "vagent:" + std::string{path};
+  spawnRequest.type      = MessageType::ActorSpawn;
+  spawnRequest.requestId = "spawn-1";
+  spawnRequest.source    = client;
+  // The root ModuleId pins the closure (module ABI §6.10); the runtime only
+  // compares it.
+  spawnRequest.programRef    = zigzag::vortex::abi::moduleProgramRef(host.id);
   spawnRequest.hashcashStamp = "local";
   spawnRequest.capability    = "local";
   auto pid                   = runtime.spawn(identity, spawnRequest, wallNow,
@@ -336,7 +366,7 @@ bool runFile(std::string_view path, const std::vector<SendSpec> &sends) {
       for (const auto event : zigzag::rankAfter(arena, *member, seen))
         std::cout << path << ": saw " << arena.textOf(event) << '\n';
       // The member's +d.vars is a shared rank — a record belongs to
-      // this agent only while its +d.owner scalar names it. `$` keys
+      // this agent only while its +d.owner reference names it. `$` keys
       // are executor internals ($turn/$stats), not program state.
       const auto of = core.findOrMintDimension("d.owner");
       for (const auto rec :
@@ -344,9 +374,7 @@ bool runFile(std::string_view path, const std::vector<SendSpec> &sends) {
         const auto key = arena.textOf(rec);
         if (key.empty() || key[0] == '$') continue;
         if (const auto scope = arena.linked(rec, of))
-          if (arena.asInt64(*scope).value_or(-1) !=
-              static_cast<std::int64_t>(*member))
-            continue;
+          if (arena.handleTarget(*scope) != std::optional{*member}) continue;
         const auto value = arena.linked(rec, core.dims().values);
         std::cout << path << ": var " << key << " = ";
         if (!value) {
@@ -363,6 +391,10 @@ bool runFile(std::string_view path, const std::vector<SendSpec> &sends) {
       }
     }
   std::cout << path << ": ran " << turns << " turns\n";
+  if (auto unloaded = xanadu::vagent::unloadAgentImage(host); !unloaded) {
+    std::cerr << path << ": " << unloaded.error() << '\n';
+    return false;
+  }
   return true;
 }
 
@@ -387,9 +419,16 @@ int main(int argc, char *argv[]) {
   // A --send binds to the FILE before it: the arg walk groups each
   // file with the sends that trail it, then runs the pairs in order.
   std::vector<std::pair<std::string, std::vector<SendSpec>>> units;
+  std::vector<std::string> scriptArgs;
   try {
     for (int index = 2; index < argc; ++index) {
       const std::string_view arg{argv[index]};
+      if (arg == "--") {
+        for (int rest = index + 1; rest < argc; ++rest) {
+          scriptArgs.emplace_back(argv[rest]);
+        }
+        break;
+      }
       if (arg == "--send") {
         if (!run || units.empty() || index + 1 >= argc) {
           usage(std::cerr);
@@ -404,11 +443,16 @@ int main(int argc, char *argv[]) {
         units.back().second.push_back(*spec);
         continue;
       }
+      if (run && !units.empty() && !arg.starts_with("--")) {
+        scriptArgs.emplace_back(arg);
+        continue;
+      }
       units.emplace_back(std::string{arg}, std::vector<SendSpec>{});
     }
     bool valid = true;
     for (const auto &[file, sends] : units)
-      valid = (run ? runFile(file, sends) : checkFile(file)) && valid;
+      valid =
+          (run ? runFile(file, sends, scriptArgs) : checkFile(file)) && valid;
     return valid ? 0 : 1;
   } catch (const std::exception &error) {
     std::cerr << "vagent: " << error.what() << '\n';

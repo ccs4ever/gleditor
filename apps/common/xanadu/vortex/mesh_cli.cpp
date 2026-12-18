@@ -227,7 +227,9 @@ Launch load(const std::filesystem::path &configuration) {
 }
 } // namespace
 
-std::optional<int> runMeshCommand(Frontend frontend, int argc, char **argv) {
+std::optional<int> runMeshCommand(Frontend frontend,
+                                  const SourceRoutes &sources, int argc,
+                                  char **argv) {
   if (argc < 2) return {};
   const std::string_view command(argv[1]);
   if (!command.starts_with("--mesh-")) return {};
@@ -249,11 +251,12 @@ std::optional<int> runMeshCommand(Frontend frontend, int argc, char **argv) {
     auto reserved = reserveNodeId(launch.deployment, fingerprint,
                                   launch.host.worker.keys.publicKey);
     if (!reserved) throw std::runtime_error(reserved.error());
-    launch.host.worker.node = *reserved;
-    launch.host.identity    = launch.controller;
-    const auto keys         = launch.host.worker.keys;
-    const auto budget       = launch.host.worker.budget;
-    const auto seedRoot     = launch.host.worker.seedRoot;
+    launch.host.worker.node    = *reserved;
+    launch.host.worker.sources = sources;
+    launch.host.identity       = launch.controller;
+    const auto keys            = launch.host.worker.keys;
+    const auto budget          = launch.host.worker.budget;
+    const auto seedRoot        = launch.host.worker.seedRoot;
     auto transport = std::make_shared<MeshSwarmTransport>(launch.controller,
                                                           launch.transport);
     std::optional<ProgramSeed> program;

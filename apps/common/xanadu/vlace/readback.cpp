@@ -46,11 +46,18 @@ std::expected<ValuePtr, EvalError> readbackCell(Compiler &compiler,
 std::optional<Lowered<ValuePtr>> readbackScalar(Compiler &compiler,
                                                 zigzag::CellRef cell) {
   auto &core = compiler.core();
-  // A register that references another cell holds that cell's handle, not a
-  // scalar of its own; reading its value here would return the handle. L3 owns
-  // referenced cells.
-  if (const auto ref = compiler.vm().cellReferenceOf(cell); ref && *ref != cell)
+  // A register the VM published as a reference slot: when it names a
+  // reference cell, the value is the cell that one names.
+  if (const auto ref = compiler.vm().cellReferenceOf(cell);
+      ref && *ref != cell) {
+    const auto &arena = core.arena();
+    if (const auto named = arena.handleTarget(*ref)) {
+      auto v       = makeValue(Value::Kind::Reference, cell);
+      v->reference = zigzag::vortex::CellReference{*named};
+      return v;
+    }
     return std::nullopt;
+  }
   // A term root keeps its fields on +d.grab; a scalar never has any, so a cell
   // with one belongs to the data hook.
   if (core.arena().linked(cell, core.dims().grab, zigzag::Posward))
@@ -72,9 +79,18 @@ std::optional<Lowered<ValuePtr>> readbackScalar(Compiler &compiler,
           auto v = makeValue(Value::Kind::Bool, cell);
           v->b   = held;
           return v;
-        } else {
+        } else if constexpr (std::is_same_v<T, std::string>) {
           auto v = makeValue(Value::Kind::Str, cell);
           v->s   = held;
+          return v;
+        } else if constexpr (std::is_same_v<T, zigzag::vortex::Absent>) {
+          // An absent cell is vlace's None, which readback does not rebuild
+          // from a value: the caller asks IsAbsent before it reads.
+          throw std::logic_error("vlace readback was given an absent value");
+        } else {
+          // A reference cell holds no number: the value is the cell it names.
+          auto v       = makeValue(Value::Kind::Reference, cell);
+          v->reference = held;
           return v;
         }
       },

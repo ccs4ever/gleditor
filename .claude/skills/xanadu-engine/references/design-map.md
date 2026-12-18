@@ -31,6 +31,10 @@ more than is built; check the code before relying on proposed behaviour.
   [`vpl-array-language.md`](../../../../design/vpl-array-language.md) — the runtime and the two
   front-end languages over the manifold. All three are implemented under `apps/common/xanadu/`; each
   doc carries a reconciliation section against the convergence and a versioned change history.
+- [`vortex-module-abi.md`](../../../../design/vortex-module-abi.md) — the module system and the
+  public VM–frontend ABI (`V/module_abi.hpp`): content-addressed modules, `Context` scopes, calls
+  and streams, retention, `.xuzzpkg` module packages, and each front end's exports. §15 lists the
+  cards and their status, §16.4 the conformance matrix and the open findings.
 - [`vlog-logic-extension.md`](../../../../design/vlog-logic-extension.md) — Vlog: unification and
   backtracking inside Vortex. §4–§5 (arena, choice points, trail, `unify()`) are built; §6–§7
   (clause selection and a solver written *in Vortex*) are not and are gated on U1. `vprolog` runs on
@@ -55,7 +59,7 @@ more than is built; check the code before relying on proposed behaviour.
 - [`osmic-microversioning-and-dag.md`](../../../../design/osmic-microversioning-and-dag.md) —
   hypertime naming.
 - [`system-xanadocs-customization-and-metasystem.md`](../../../../design/system-xanadocs-customization-and-metasystem.md)
-  — the settings model; §6.2 is the live ten-dimension geometry, §4.1 preset sharing is unbuilt.
+  — the settings model; §6.2 is the live eleven-dimension geometry, §4.1 preset sharing is unbuilt.
 - [`xudu-zigzag-unified-hypermedia-bridge.md`](../../../../design/xudu-zigzag-unified-hypermedia-bridge.md)
   and
   [`xudu-zigzag-hypermedia-bridge-next-stage.md`](../../../../design/xudu-zigzag-hypermedia-bridge-next-stage.md)

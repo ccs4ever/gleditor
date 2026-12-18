@@ -17,10 +17,11 @@
 #include <utility>
 #include <vector>
 
+#include "../support/scratch_dir.hpp"
+#include "common/ui/vortex_host.hpp"
 #include "common/xanadu/microversion.hpp"
 #include "common/xanadu/store.hpp"
 #include "common/xanadu/user_permascroll.hpp"
-#include "common/xanadu/vortex/vortex_host.hpp"
 #include "common/xanadu/zigzag/arena_manifold.hpp"
 #include "common/xanadu/zigzag/manifold.hpp"
 
@@ -48,7 +49,7 @@ struct ForeignProfileSource {
 
 ForeignSource makeForeignSource(const std::string_view name) {
   const auto directory =
-      fs::temp_directory_path() /
+      test_support::scratchRoot() /
       ("vql_foreign_projection_" + std::string{name} + "_" +
        std::to_string(
            std::chrono::steady_clock::now().time_since_epoch().count()));
@@ -94,7 +95,7 @@ CellRef appendProxy(ArenaManifold &arena, const std::uint32_t space,
 ForeignProfileSource makeForeignProfileSource(const std::size_t count,
                                               const std::string_view label) {
   const auto directory =
-      fs::temp_directory_path() /
+      test_support::scratchRoot() /
       ("vql_foreign_profile_" + std::string{label} + "_" +
        std::to_string(
            std::chrono::steady_clock::now().time_since_epoch().count()));
@@ -148,11 +149,10 @@ void profileForeignMask(const std::size_t count,
   std::vector<CellRef> cursors;
   cursors.reserve(count);
   for (const CellRef owner : owners) {
-    const CellRef opcode = vm.mintOpcode(OpcodeKind::VqlMaskLinks);
+    const CellRef opcode = vm.mintOpcode(OpcodeKind::MaskLinks);
     core.bindInput(opcode, owner);
     core.bindInput(opcode, arena.makeScalarCell(true));
-    core.bindInput(opcode,
-                   arena.makeScalarCell(static_cast<std::int64_t>(axis)));
+    core.bindInput(opcode, axis);
     core.bindInput(opcode, arena.makeScalarCell(std::int64_t{0}));
     cursors.push_back(vm.spawnCursor(opcode));
   }

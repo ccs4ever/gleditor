@@ -157,25 +157,22 @@ Operand emitBinary(LowerContext &ctx, OpcodeKind kind, CellRef lhs,
 Operand emitLinkRead(LowerContext &ctx, CellRef subject, zigzag::DimRef dim) {
   const auto out = ctx.newRegister();
   emit(ctx, OpcodeKind::Link, "#vlace_data_link",
-       {subject, intConstant(ctx, static_cast<std::int64_t>(dim)),
-        intConstant(ctx, linkPosward)},
-       {out.cell});
+       {subject, dim, intConstant(ctx, linkPosward)}, {out.cell});
   return out;
 }
 
 void emitLinkWrite(LowerContext &ctx, CellRef subject, zigzag::DimRef dim,
                    CellRef target) {
   emit(ctx, OpcodeKind::Link, "#vlace_data_link_write",
-       {subject, intConstant(ctx, static_cast<std::int64_t>(dim)),
-        intConstant(ctx, linkPosward), target});
+       {subject, dim, intConstant(ctx, linkPosward), target});
 }
 
-/// A fresh cell holding a copy of the scalar in @p constant (VqlBoxScalar mints
+/// A fresh cell holding a copy of the scalar in @p constant (BoxScalar mints
 /// a new cell on every execution, so a frame that runs often gets a distinct
 /// one each time).
 Operand emitFreshScalar(LowerContext &ctx, Operand constant) {
   const auto out = ctx.newRegister();
-  emit(ctx, OpcodeKind::VqlBoxScalar, "#vlace_data_fresh", {constant.cell},
+  emit(ctx, OpcodeKind::BoxScalar, "#vlace_data_fresh", {constant.cell},
        {out.cell});
   return out;
 }
@@ -670,9 +667,12 @@ Lowered<void> lowerPatLiteral(LowerContext &ctx, const PLiteral &p,
     // A term's tag is text too: a String pattern must not match the atom `Nil`
     // or a constructor named like the string. Only a term has a `+d.grab`.
     const auto header = emitLinkRead(ctx, scrut->cell, ctx.core().dims().grab);
-    testOrMismatch(
-        ctx, emitBinary(ctx, OpcodeKind::Eq, header.cell, intConstant(ctx, 0)),
-        site);
+    // A cell with no +d.grab link reads as the empty reference, whose truth
+    // value is false, so the header's negation is "not a term".
+    const auto notTerm = ctx.newRegister();
+    emit(ctx, OpcodeKind::Not, "#vlace_not_term", {header.cell},
+         {notTerm.cell});
+    testOrMismatch(ctx, notTerm, site);
     testOrMismatch(
         ctx,
         emitBinary(ctx, OpcodeKind::Eq, scrut->cell,

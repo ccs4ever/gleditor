@@ -5,6 +5,7 @@
  */
 #include <gtest/gtest.h>
 
+#include "../support/scratch_dir.hpp"
 #include "common/xanadu/media_manager.hpp"
 #include "common/xanadu/publication.hpp"
 #include "common/xanadu/store.hpp"
@@ -14,8 +15,7 @@
 namespace {
 
 TEST(CompoundPublicationTest, StageAndSealCompoundTorrents) {
-  const auto tempDir =
-      std::filesystem::temp_directory_path() / "test_compound_pub";
+  const auto tempDir = test_support::scratchRoot() / "test_compound_pub";
   std::filesystem::remove_all(tempDir);
   std::filesystem::create_directories(tempDir);
 

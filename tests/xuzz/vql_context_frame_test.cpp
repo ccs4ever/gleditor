@@ -10,12 +10,17 @@
 #include <system_error>
 #include <vector>
 
+#include "../support/contract_executor.hpp"
+#include "../support/scratch_dir.hpp"
+#include "../support/vortex_result_probe.hpp"
+#include "common/ui/vortex_host.hpp"
+#include "common/xanadu/frontend_runner.hpp"
 #include "common/xanadu/multi_store.hpp"
 #include "common/xanadu/store.hpp"
 #include "common/xanadu/user_permascroll.hpp"
 #include "common/xanadu/vortex/mesh_evaluator.hpp"
+#include "common/xanadu/vortex/mesh_result.hpp"
 #include "common/xanadu/vortex/vortex_core.hpp"
-#include "common/xanadu/vortex/vortex_host.hpp"
 #include "common/xanadu/vortex/vortex_vm.hpp"
 #include "common/xanadu/vql/compiler.hpp"
 #include "common/xanadu/vql/execution.hpp"
@@ -32,7 +37,7 @@ using zigzag::vortex::VortexVM;
 
 struct TempDir {
   std::filesystem::path path =
-      std::filesystem::temp_directory_path() /
+      test_support::scratchRoot() /
       ("vql_context_frames_" +
        std::to_string(
            std::chrono::steady_clock::now().time_since_epoch().count()));
@@ -178,28 +183,23 @@ TEST(VQLContextFrameTest, HostAndMeshVqlRoutesRunDotFrames) {
   EXPECT_EQ(host.core().arena().asInt64(hostResult->front()),
             std::optional<std::int64_t>{7});
 
-  namespace mesh = zigzag::vortex::mesh;
-  const auto meshResult =
-      mesh::evaluate(mesh::Frontend::Vquery,
-                     "def pure identity(. : Int): Int := .; identity(7)",
-                     {.maxCycles      = 10000,
-                      .maxCells       = 10000,
-                      .maxSolutions   = 16,
-                      .maxOutputBytes = 1024 * 1024});
+  namespace mesh        = zigzag::vortex::mesh;
+  const auto meshResult = xanadu::frontend_runner::evaluate(
+      mesh::Frontend::Vquery,
+      "def pure identity(. : Int): Int := .; identity(7)",
+      {.maxCycles      = 10000,
+       .maxCells       = 10000,
+       .maxSolutions   = 16,
+       .maxOutputBytes = 1024 * 1024});
   ASSERT_TRUE(meshResult) << meshResult.error();
-  const auto &arena = meshResult->context->arena;
-  std::optional<CellRef> items;
-  std::optional<CellRef> value;
-  for (const auto &cell : arena.cells()) {
-    if (arena.textOf(cell.birthOp) == "d.mesh.items") items = cell.birthOp;
-    if (arena.textOf(cell.birthOp) == "d.mesh.value") value = cell.birthOp;
-  }
-  ASSERT_TRUE(items);
-  ASSERT_TRUE(value);
-  const auto record = arena.linked(meshResult->root, *items, DimVector::POS);
-  ASSERT_TRUE(record);
-  const auto output = arena.linked(*record, *value, DimVector::POS);
-  ASSERT_TRUE(output);
+  const auto &arena  = meshResult->context->arena;
+  const auto decoded = zigzag::vortex::mesh::readResultCells(*meshResult);
+
+  ASSERT_TRUE(decoded) << decoded.error();
+
+  ASSERT_EQ(decoded->size(), 1U);
+
+  const auto output = std::optional<zigzag::CellRef>{decoded->front()};
   EXPECT_EQ(arena.asInt64(*output), std::optional<std::int64_t>{7});
 }
 
@@ -213,6 +213,9 @@ TEST(VQLContextFrameTest, ExportedDotFrameRunsAfterReloadInFreshVM) {
     const auto compiled =
         compiler.compile("def pure identity(. : Int): Int := .; identity(7)");
     ASSERT_TRUE(compiled.success) << compiled.errorMessage;
+    ASSERT_TRUE(compiled.terminalOpcode);
+    test_support::attachResultProbe(h.core, h.vm, *compiled.terminalOpcode,
+                                    compiled.resultSlots);
     xanadu::Store store(scroll);
     compiler.exportToStore(store);
     store.save((temporary.path / "program").string());
@@ -225,6 +228,7 @@ TEST(VQLContextFrameTest, ExportedDotFrameRunsAfterReloadInFreshVM) {
   zigzag::ArenaManifold arena(&manifold, store);
   VortexCore core(arena);
   VortexVM vm(core);
+  test_support::withContractExecutor(vm);
   const auto entry =
       arena.linked(core.home(), core.dims().spin, DimVector::POS);
   ASSERT_TRUE(entry);
@@ -234,13 +238,14 @@ TEST(VQLContextFrameTest, ExportedDotFrameRunsAfterReloadInFreshVM) {
 
   auto halt = *entry;
   auto next = arena.linked(halt, core.dims().spin, DimVector::POS);
-  while (next && vm.getOpcodeKind(*next) != OpcodeKind::Halt) {
+  while (next) {
     halt = *next;
     next = arena.linked(halt, core.dims().spin, DimVector::POS);
   }
-  ASSERT_TRUE(next);
-  halt               = *next;
-  const auto outputs = core.inputsOf(halt);
+  ASSERT_TRUE(next == std::nullopt);
+  const auto probe = test_support::resultProbeAtEnd(core, vm, *entry);
+  ASSERT_TRUE(probe);
+  const auto outputs = core.inputsOf(*probe);
   ASSERT_EQ(outputs.size(), 1u);
   const auto values = vm.resultCells(outputs.front());
   ASSERT_EQ(values.size(), 1u);

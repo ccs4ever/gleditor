@@ -2,17 +2,20 @@
  * @file vortex_host_test.cpp
  * @brief Unit tests for VortexHost runtime integration and stdlib modules.
  */
+#include <algorithm>
 #include <filesystem>
 #include <gmock/gmock.h>
 #include <gtest/gtest.h>
 
+#include "../support/scratch_dir.hpp"
+#include "common/ui/vortex_host.hpp"
 #include "common/xanadu/store.hpp"
 #include "common/xanadu/system_docs.hpp"
-#include "common/xanadu/vortex/vortex_host.hpp"
 #include "common/xanadu/vortex/vortex_worker_pool.hpp"
 #include "common/xanadu/zigzag/arena_manifold.hpp"
 #include "common/xanadu/zigzag/manifold.hpp"
 #include "common/xanadu/zigzag/zzstructure.hpp"
+#include "xuzz/xuzz_stdlib.hpp"
 
 using namespace zigzag;
 using namespace zigzag::vortex;
@@ -144,6 +147,8 @@ TEST(VortexHostTest, OpcodeAndSymbolCloning) {
   const auto opCell = host.cloneSymbolToChain("#LINK", root);
   ASSERT_TRUE(opCell);
   EXPECT_EQ(arena.textOf(*opCell), "#LINK");
+  EXPECT_EQ(host.vm().getOpcodeKind(*opCell), zigzag::vortex::OpcodeKind::Link);
+  EXPECT_FALSE(host.cloneSymbolToChain("#NOT_AN_OPCODE", root));
 
   // Clone stdlib symbol
   const auto symClone = host.cloneSymbolToChain("std:zigzag/step", root);
@@ -201,17 +206,42 @@ TEST(VortexHostTest, LogicBudgetFromStoreTripsASolve) {
   const std::string query =
       "X is 1+2+3+4+5+6+7+8+9+10+11+12+13+14+15+16+17+18.";
   VortexHost roomy;
-  EXPECT_EQ(roomy.solveLogic(query, 1).size(), 1U);
+  ASSERT_TRUE(roomy.solveLogic(query, 1));
+  EXPECT_EQ(roomy.solveLogic(query, 1)->size(), 1U);
 
   VortexHost tight;
   tight.loadConfigFromStore(store);
   EXPECT_EQ(tight.config().logicMaxCycles, 10U);
-  // solveLogic reports a spent budget as an empty answer (and on stderr).
-  testing::internal::CaptureStderr();
-  const auto sols       = tight.solveLogic(query, 1);
-  const std::string err = testing::internal::GetCapturedStderr();
-  EXPECT_TRUE(sols.empty());
-  EXPECT_NE(err.find("cycle budget"), std::string::npos) << err;
+  // A spent budget is an error that names the budget, not an empty answer.
+  const auto sols = tight.solveLogic(query, 1);
+  ASSERT_FALSE(sols.has_value());
+  EXPECT_NE(sols.error().message.find("cycle budget"), std::string::npos)
+      << sols.error().message;
+
+  // A refused goal names itself; a query with no solutions is still a
+  // success with an empty answer.
+  const auto refused = roomy.solveLogic("atom(a).", 1);
+  ASSERT_FALSE(refused.has_value());
+  EXPECT_NE(refused.error().message.find("atom/1"), std::string::npos)
+      << refused.error().message;
+  const auto none = roomy.solveLogic("member(x, [a, b]).", 1);
+  ASSERT_TRUE(none.has_value());
+  EXPECT_TRUE(none->empty());
+
+  // The command bar's :logic path reports the failure instead of "0
+  // solutions".
+  const auto script = roomy.executeScript(":logic atom(a).");
+  EXPECT_FALSE(script.success);
+  EXPECT_NE(script.message.find("atom/1"), std::string::npos) << script.message;
+
+  // The batch keeps the failure of one query beside the answers of the rest.
+  const auto batch =
+      roomy.solveLogicBatchParallel({"member(E, [a, b]).", "atom(a)."}, 5);
+  ASSERT_EQ(batch.size(), 2U);
+  ASSERT_TRUE(batch[0].has_value());
+  EXPECT_EQ(batch[0]->size(), 2U);
+  ASSERT_FALSE(batch[1].has_value());
+  EXPECT_NE(batch[1].error().message.find("atom/1"), std::string::npos);
 }
 
 TEST(VortexHostTest, VQLCompilationAndAttachmentToArena) {
@@ -260,6 +290,32 @@ TEST(VortexHostTest, VQLCompilationPromotionToStore) {
       updatedManifold.linked(targetCell, spinDim, DimVector::POS);
   ASSERT_TRUE(linkedToTarget);
   EXPECT_EQ(*linkedToTarget, promoted->cells.front());
+}
+
+TEST(VortexHostTest, APromotionThatWritesNothingNamesItsTypedReason) {
+  Store store;
+  auto parent          = store.sliceGenesis({});
+  auto manifold        = store.rebuildManifold(parent);
+  const auto opsBefore = store.opCount();
+  VortexHost host(&manifold);
+
+  const auto none = host.promoteAndAttachToStore(noCell, noCell, "d.spin",
+                                                 DimVector::POS, store, parent);
+  ASSERT_FALSE(none.has_value());
+  const auto *missing = std::get_if<MissingEntryOpcode>(&none.error());
+  ASSERT_NE(missing, nullptr) << toString(none.error());
+  EXPECT_FALSE(missing->entry.has_value());
+
+  // A cell the host's arena does not hold is a missing entry too, and says
+  // which cell it was given.
+  const CellRef elsewhere = zigzag::ephemeralBit | 0x7fffU;
+  const auto absent       = host.promoteAndAttachToStore(
+      elsewhere, noCell, "d.spin", DimVector::POS, store, parent);
+  ASSERT_FALSE(absent.has_value());
+  const auto *named = std::get_if<MissingEntryOpcode>(&absent.error());
+  ASSERT_NE(named, nullptr);
+  EXPECT_EQ(named->entry, std::optional<CellRef>{elsewhere});
+  EXPECT_EQ(store.opCount(), opsBefore);
 }
 
 TEST(VortexHostTest, VQLQuickNavigationEvaluation) {
@@ -356,8 +412,8 @@ TEST(VortexHostTest, KeymapActionDispatching) {
   EXPECT_EQ(axes.z_dimension, "d.branch");
 
   // UI action: view
-  EXPECT_TRUE(
-      host.dispatchAction("view d.foo d.bar d.baz", c1, axes, newFocus));
+  const std::array<std::string, 3> viewArgs{"d.foo", "d.bar", "d.baz"};
+  EXPECT_TRUE(host.dispatchCall("view", viewArgs, axes));
   EXPECT_EQ(axes.x_dimension, "d.foo");
   EXPECT_EQ(axes.y_dimension, "d.bar");
   EXPECT_EQ(axes.z_dimension, "d.baz");
@@ -381,9 +437,14 @@ TEST(VortexHostTest, KeymapActionDispatching) {
 }
 
 TEST(VortexHostTest, SovereignLibraryPackaging) {
-  VortexHost host;
+  // std:goal names home. A host over a store maps that reference onto the
+  // library's own home; a base-less arena's home has no such mapping and is
+  // refused unvouched (module ABI §6.9 step 4).
+  xanadu::Store hostStore;
+  const auto hostBase = hostStore.rebuildManifold(hostStore.sliceGenesis({}));
+  VortexHost host(&hostBase);
   namespace fs = std::filesystem;
-  auto tmpDir  = fs::temp_directory_path() / "vortex_host_lib_test";
+  auto tmpDir  = test_support::scratchRoot() / "vortex_host_lib_test";
   fs::create_directories(tmpDir);
   auto stdlibPath = (tmpDir / "stdlib.store").string();
   auto uiPath     = (tmpDir / "ui.store").string();
@@ -394,8 +455,43 @@ TEST(VortexHostTest, SovereignLibraryPackaging) {
   EXPECT_TRUE(host.exportLibrary("std:ui", uiPath));
   EXPECT_TRUE(fs::exists(uiPath));
 
+  // A library file names its dimensions with text in its author's
+  // permascroll. Read without it the names are gone, and the importer refuses
+  // rather than mapping dimensions it cannot name.
+  VortexHost refusing;
+  EXPECT_FALSE(refusing.importLibrary(stdlibPath));
+
+  // Saving seals the store's own "current" edition, a handle naming a version
+  // of that store. The library is a module and what it reaches, so the
+  // importer must not carry that record, and no reference may keep a number it
+  // was written with.
+  const auto authoredPath = (tmpDir / "authored.store").string();
+  xanadu::Store authored;
+  const auto exported =
+      host.primaryContext().stdlib.exportStandardLibraryToStore(authored);
+  ASSERT_TRUE(exported) << exported.error().message;
+  authored.save(authoredPath);
+  xanadu::Store saved(authored.userPermascrollPtr());
+  saved.load(authoredPath);
+  // The record is the last thing save wrote, after the version it names.
+  const auto savedFold   = saved.rebuildManifold(saved.allVersions().back());
+  const auto namesNoCell = [&](const zigzag::CellSlot &cell) {
+    const auto named = savedFold.slot(static_cast<CellRef>(cell.valueBits));
+    return xanadu::ValueKind::OpHandle ==
+               static_cast<xanadu::ValueKind>(cell.valueKind) &&
+           !(named && named->birthOp == cell.valueBits);
+  };
+  ASSERT_TRUE(std::ranges::any_of(savedFold.cells(), namesNoCell))
+      << "the saved library must hold the edition record this test is about";
+
   VortexHost host2;
-  EXPECT_TRUE(host2.importLibrary(stdlibPath));
+  EXPECT_TRUE(host2.importLibrary(saved));
+  const auto &imported = host2.arena();
+  for (const auto &cell : imported.cells()) {
+    if (const auto target = imported.handleTarget(cell.birthOp))
+      EXPECT_TRUE(imported.contains(*target))
+          << "reference " << cell.birthOp << " keeps raw number " << *target;
+  }
 
   fs::remove_all(tmpDir);
 }
@@ -431,7 +527,8 @@ TEST(VortexHostTest, LogicSolvingAndOmnibarQueries) {
   host.bindStore(&store);
 
   auto solutions = host.solveLogic("setting('fontSize', Val)");
-  EXPECT_FALSE(solutions.empty());
+  ASSERT_TRUE(solutions.has_value());
+  EXPECT_FALSE(solutions->empty());
 
   auto res = host.executeScript(":logic setting('fontSize', Val)");
   EXPECT_TRUE(res.success) << res.message;
@@ -493,7 +590,10 @@ TEST(VortexHostTest, AppActionDelegateAndCanonicalDispatch) {
   EXPECT_EQ(axes.x_dimension, "d.lexical");
   EXPECT_EQ(axes.y_dimension, "d.dynamic");
 
-  // Fallback to stdlib resolution for sovereign stdlib action
+  // Fallback to resolution for an installed module's action: std:xuzz is the
+  // application's catalog, which xuzz_app installs on its host.
+  EXPECT_FALSE(host.dispatchAction("std:xuzz/quit", root, axes, newFocus));
+  xuzz::installXuzzModules(host.stdlib());
   EXPECT_TRUE(host.dispatchAction("std:xuzz/quit", root, axes, newFocus));
 }
 
@@ -680,7 +780,8 @@ TEST(VortexHostTest, OrParallelLogicSearchIsDeterministic) {
   };
 
   // Baseline: flag OFF (default) runs serially on the primary context.
-  std::vector<std::vector<std::string>> baseline;
+  std::vector<std::expected<std::vector<std::string>, LogicQueryError>>
+      baseline;
   {
     VortexHost host;
     ASSERT_FALSE(host.config().orParallelSearch) << "default must be off";
@@ -689,10 +790,10 @@ TEST(VortexHostTest, OrParallelLogicSearchIsDeterministic) {
   ASSERT_EQ(baseline.size(), queries.size());
   // Sanity: the OR-backtracking queries produced multiple solutions and the
   // failing query produced none -- so the comparison below is meaningful.
-  EXPECT_EQ(baseline[0].size(), 3u) << "append(X,Y,[1,2]) solutions";
-  EXPECT_EQ(baseline[1].size(), 3u) << "member(E,[a,b,c]) solutions";
-  EXPECT_EQ(baseline[3].size(), 0u) << "member(x,[a,b]) must fail";
-  EXPECT_EQ(baseline[4].size(), 4u) << "append(X,Y,[p,q,r]) solutions";
+  EXPECT_EQ(baseline[0]->size(), 3u) << "append(X,Y,[1,2]) solutions";
+  EXPECT_EQ(baseline[1]->size(), 3u) << "member(E,[a,b,c]) solutions";
+  EXPECT_EQ(baseline[3]->size(), 0u) << "member(x,[a,b]) must fail";
+  EXPECT_EQ(baseline[4]->size(), 4u) << "append(X,Y,[p,q,r]) solutions";
 
   // Flag ON, across worker counts: must equal the serial baseline exactly,
   // including per-query solution ordering.

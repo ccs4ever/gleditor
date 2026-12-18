@@ -69,6 +69,7 @@ return `inplace_vector` or merely consumes the new `inplace_vector` from `core_.
 **Evidence:**
 
 - `apps/common/xanadu/vortex/vortex_frames.cpp:326-335`:
+
   ```cpp
   std::vector<CellRef> VortexVM::inputsOf(const CellRef opcode) const {
     auto slots = core_.inputsOf(opcode);
@@ -76,6 +77,7 @@ return `inplace_vector` or merely consumes the new `inplace_vector` from `core_.
     return slots;
   }
   ```
+
 - `apps/common/xanadu/vortex/vortex_vm.hpp:792-793`.
 
 **Fix:** Add `apps/common/xanadu/vortex/vortex_frames.cpp` and `vortex_vm.hpp` to the "Files
@@ -83,7 +85,7 @@ Touched" column for `P5` in the Proposal Register.
 
 ______________________________________________________________________
 
-### 2. (§2.5, line 215 & §5, line 272) C++26 namespace convention: prefer `gleditor::cpp26::inplace_vector` over `beman::`
+### 2. (§2.5, line 215 & §5, line 272) Review finding
 
 Full title: Use canonical `gleditor::cpp26::inplace_vector` alias per `AGENTS.md` rather than
 namespace `beman::`
@@ -105,7 +107,7 @@ and `beman::inplace_vector` via `cpp26_select.hpp`.
 
 ______________________________________________________________________
 
-### 3. (§2.1, lines 82-84) Unify `abortScopedChoices` and `abortOwnedMutationGroups` under `vmTrail_`
+### 3. (§2.1, lines 82-84) Review finding
 
 Full title: Explicitly record that `abortScopedChoices` and `abortOwnedMutationGroups` restore state
 via `vmTrail_` watermark
@@ -141,7 +143,9 @@ provides symmetric benefits.
 
 - `apps/common/xanadu/zigzag/manifold.hpp:369`:
   `[[nodiscard]] SlotRef slot(CellRef ref) const noexcept;`
+
 - `apps/common/xanadu/zigzag/manifold.cpp:136-139`:
+
   ```cpp
   SlotRef Manifold::slot(const CellRef ref) const noexcept {
     const auto dense = denseOf(ref);

@@ -17,6 +17,7 @@
 #include <variant>
 #include <vector>
 
+#include "../support/scratch_dir.hpp"
 #include "common/xanadu/format.hpp"
 #include "common/xanadu/ops.hpp"
 #include "common/xanadu/provenance.hpp"
@@ -91,30 +92,60 @@ normalisedChord(const std::string &chord) {
   return {parts, key};
 }
 
-// Two actions on one chord in one scope means one of them can never run from
-// the keyboard; the UX audit found eight. Different scopes are the point of
-// scopes: ZigZag's arrows step cells only while it has the keyboard.
+void initializeKeymapWithModalSetting(Store &store, std::string value,
+                                      std::vector<std::string> commands) {
+  store.setSystem(true);
+  auto version = xanadu::initializeSystemStoreGenesis(
+      store, SystemDocKind::Keymap, std::nullopt);
+  const xanadu::SettingSpec spec{
+      .name      = std::string(xanadu::settings::kModalGlobalCommands),
+      .schemas   = {{.expectedTypes = {"string"},
+                     .defaultValues = {std::move(value)}}},
+      .groupPath = std::vector<std::string>{},
+      .args      = std::move(commands)};
+  version = xanadu::ensureSetting(store, version, spec);
+  store.repointCurrentVersion(version);
+}
+
 TEST(SystemDocsTest, ModalCommandsAreKeymapDataAndNotBindings) {
   Store store;
   store.setSystem(true);
   xanadu::initializeSystemStore(store, SystemDocKind::Keymap);
   auto config = KeymapConfig::fromStore(store);
-  EXPECT_EQ(config.modalGlobalCommands,
-            std::vector<std::string>{"std:xuzz/quit"});
+  EXPECT_THAT(config.modalGlobalCommands,
+              testing::ElementsAre("std:xuzz/quit"));
   EXPECT_FALSE(config.bindingFor(xanadu::settings::kModalGlobalCommands));
-  const auto head =
-      xanadu::setSetting(store, store.primaryCurrentVersion(),
-                         xanadu::settings::kModalGlobalCommands, std::string{});
-  store.repointCurrentVersion(head);
-  EXPECT_TRUE(KeymapConfig::fromStore(store).modalGlobalCommands.empty());
+
+  const auto model = xanadu::SystemStoreModel::fromStore(store);
+  const auto entry = model.find(xanadu::settings::kModalGlobalCommands);
+  ASSERT_TRUE(entry.has_value());
+  EXPECT_THAT(entry->args, testing::ElementsAre("std:xuzz/quit"));
+  EXPECT_EQ(entry->value.asString(0), "");
 }
 
+TEST(SystemDocsTest, ModalCommandsAreOneCellEachAndEmptyRankDisables) {
+  Store cellwise;
+  initializeKeymapWithModalSetting(
+      cellwise, "", {"std:xuzz/quit std:xuzz/save", "std:xuzz/close"});
+  EXPECT_THAT(
+      KeymapConfig::fromStore(cellwise).modalGlobalCommands,
+      testing::ElementsAre("std:xuzz/quit std:xuzz/save", "std:xuzz/close"));
+
+  Store disabled;
+  initializeKeymapWithModalSetting(disabled, "std:xuzz/quit std:xuzz/save", {});
+  EXPECT_TRUE(KeymapConfig::fromStore(disabled).modalGlobalCommands.empty());
+}
+
+// Two actions on one chord in one scope means one of them can never run from
+// the keyboard; the UX audit found eight. Different scopes are the point of
+// scopes: ZigZag's arrows step cells only while it has the keyboard.
 TEST(SystemDocsTest, DefaultKeymapGivesEachChordOneActionPerScope) {
   std::map<
       std::pair<std::string, std::pair<std::vector<std::string>, std::string>>,
       std::string>
       seen;
   for (const auto &spec : xanadu::defaultSettingSpecs(SystemDocKind::Keymap)) {
+    if (spec.name == xanadu::settings::kModalGlobalCommands) continue;
     ASSERT_FALSE(spec.schemas.empty()) << spec.name;
     const auto &chord =
         std::get<std::string>(spec.schemas.front().defaultValues.front());
@@ -147,6 +178,63 @@ TEST(SystemDocsTest, LensVerbsHaveDefaultKeymapBindings) {
     }
   }
   EXPECT_EQ(got, want);
+}
+
+TEST(SystemDocsTest, VagentSettingsSeedWithDesignDefaults) {
+  using xanadu::settings::kVagentCompactEvery;
+  const auto specs = xanadu::defaultSettingSpecs(SystemDocKind::Settings);
+  const auto find  = [&](const std::string_view name) {
+    return std::ranges::find_if(
+        specs, [&](const auto &spec) { return spec.name == name; });
+  };
+  const std::vector<std::pair<std::string_view, xanadu::CellValue>> expected{
+      {"vagent.max_actors", std::int64_t{128}},
+      {"vagent.max_mailbox", std::int64_t{128}},
+      {"vagent.max_deliveries", std::int64_t{4096}},
+      {"vagent.value_operations", std::int64_t{65536}},
+      {"vagent.belief_event_depth", std::int64_t{16}},
+      {"vagent.condition_fuel", std::int64_t{1000}},
+      {"vagent.maintain_backoff", 30.0},
+      {"vagent.send_retries", std::int64_t{5}},
+      {"vagent.send_retry_interval", 1.0},
+      {"vagent.renew_fraction", 0.8},
+      {"vagent.ready_per_message", std::int64_t{4}},
+      {kVagentCompactEvery, std::int64_t{64}},
+      {"vagent.max_sources", std::int64_t{128}},
+      {"vagent.max_candidates", std::int64_t{1024}},
+      {"vagent.epistemic_scope_depth", std::int64_t{32}},
+      {"vagent.epistemic_nested_scopes", std::int64_t{8}},
+      {"vagent.epistemic_history", std::int64_t{4}},
+      {"vagent.epistemic_dedup", std::int64_t{16}},
+      {"vagent.epistemic_keys_per_source", std::int64_t{4}},
+      {"vagent.epistemic_ingress_queue", std::int64_t{64}},
+      {"vagent.epistemic_ingress_queue_per_source", std::int64_t{8}},
+      {"vagent.epistemic_outcome_log", std::int64_t{64}},
+      {"vagent.epistemic_cells", std::int64_t{24576}},
+      {"vagent.epistemic_ingest_per_wake", std::int64_t{4}},
+      {"vagent.epistemic_arena_slots", std::int64_t{1} << 30},
+      {"vagent.epistemic_health_half_life", std::int64_t{32}},
+      {"vagent.epistemic_suspect_fraction", 0.25},
+      {"vagent.epistemic_suspect_min_events", std::int64_t{8}},
+      {"vagent.epistemic_health_replay_ring", std::int64_t{8}},
+      {"vagent.epistemic_health_sequence_gap", std::int64_t{1024}},
+      {"vagent.epistemic_health_pending", std::int64_t{16}},
+      {"vagent.epistemic_health_pending_per_grant", std::int64_t{2}},
+      {"vagent.epistemic_control_per_wake", std::int64_t{32}},
+      {"vagent.epistemic_health_reasons", std::int64_t{3}},
+      {"vagent.epistemic_health_actions", std::int64_t{4}},
+      {"vagent.admission_pause_ms", std::int64_t{30000}},
+  };
+  for (const auto &[name, value] : expected) {
+    const auto it = find(name);
+    ASSERT_NE(it, specs.end()) << name;
+    ASSERT_EQ(it->schemas.size(), 1U) << name;
+    ASSERT_EQ(it->schemas.front().defaultValues.size(), 1U) << name;
+    EXPECT_EQ(it->schemas.front().defaultValues.front(), value) << name;
+  }
+  EXPECT_NE(xanadu::defaultSystemDocSchema(SystemDocKind::Settings)
+                .find("vagent.renew_fraction"),
+            std::string::npos);
 }
 
 TEST(SystemDocsTest, KeymapScopesFollowTheActionFamily) {
@@ -792,15 +880,17 @@ TEST(SystemDocsTest, StoreExclusiveConfigLoaders) {
 }
 
 TEST(SystemDocsTest, UserPermascrollWithheldSpanSealing) {
-  const auto tempDir =
-      std::filesystem::temp_directory_path() / "xudu_sysdoc_test_seal";
+  const auto tempDir = test_support::scratchRoot() / "xudu_sysdoc_test_seal";
   std::filesystem::remove_all(tempDir);
   std::filesystem::create_directories(tempDir);
 
   UserPermascroll scroll;
-  const auto pubSpan1 = scroll.append("Public header text. ");
-  const auto sysSpan  = scroll.append("secret_private_keymap_bindings_12345");
-  const auto pubSpan2 = scroll.append(" Public footer text.");
+  const auto pubSpan1 =
+      xanadu::requireSpoolWrite(scroll.append("Public header text. "));
+  const auto sysSpan = xanadu::requireSpoolWrite(
+      scroll.append("secret_private_keymap_bindings_12345"));
+  const auto pubSpan2 =
+      xanadu::requireSpoolWrite(scroll.append(" Public footer text."));
 
   PublishedHoleRecord hole;
   hole.at     = sysSpan.start;
@@ -808,7 +898,8 @@ TEST(SystemDocsTest, UserPermascrollWithheldSpanSealing) {
   hole.reason = HoleReason::Withheld;
 
   const auto prov = makeTestProvenance();
-  const auto seg  = scroll.sealIncremental(tempDir, prov, {hole});
+  const auto seg =
+      xanadu::requireSpoolWrite(scroll.sealIncremental(tempDir, prov, {hole}));
   ASSERT_TRUE(seg.has_value());
   EXPECT_EQ(seg->at, 0U);
   EXPECT_EQ(seg->length, scroll.size());
@@ -826,8 +917,7 @@ TEST(SystemDocsTest, UserPermascrollWithheldSpanSealing) {
 }
 
 TEST(SystemDocsTest, SealLocalSpoolWithheldSpanZeroFilledOnWire) {
-  const auto tempDir =
-      std::filesystem::temp_directory_path() / "xudu_sysdoc_test_spool";
+  const auto tempDir = test_support::scratchRoot() / "xudu_sysdoc_test_spool";
   std::filesystem::remove_all(tempDir);
   std::filesystem::create_directories(tempDir);
 

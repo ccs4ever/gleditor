@@ -1,0 +1,406 @@
+module std:compiler:fragment
+
+import std:meta
+import std:zigzag as zz
+import std:compiler:ast
+import std:compiler:emitter
+import std:goal (tab, upto)
+
+// The staged-pipeline contract, re-declared module-locally — see
+// lexer.vagent for why the percept name is the cross-module channel.
+event StageRequest { stage: Str, module: Str, agent: Str, input: Cell }
+event StageCompleted { stage: Str, product: Cell }
+
+agent FragmentAssembler {
+  var error_msg: Str := ""
+  var registered_count: Int := 0
+  var current_fragment_label: Str := ""
+  var entry_opcode_id: Int := 0
+  var result_slot_id: Int := 0
+  var produced_slot_id: Int := 0
+  var result_type_name: Str := "Int"
+  // Descriptor flags: () when the descriptor is impure or not closed,
+  // empty while it is pure and closed.
+  var impure: () := none
+  var unclosed: () := none
+  var parameter_count: Int := 0
+  var internal_refs_count: Int := 0
+  var recipe_tuples_count: Int := 0
+  var assemble_product_text: Str := ""
+
+  def configure_descriptor(label: Str, entry: Int, res_slot: Int, prod_slot: Int, res_type: Str, pure_val: Int, closed_val: Int, arity_val: Int) {
+    current_fragment_label := label
+    entry_opcode_id := entry
+    result_slot_id := res_slot
+    produced_slot_id := prod_slot
+    result_type_name := res_type
+    impure := none
+    if pure_val == 0 then impure := ()
+    unclosed := none
+    if closed_val == 0 then unclosed := ()
+    parameter_count := arity_val
+  }
+
+  def add_internal_ref(ref_id: Int): Int {
+    internal_refs_count := internal_refs_count + 1
+    internal_refs_count
+  }
+
+  def add_recipe_link_tuple(src_slot: Int, dim_name: Str, dst_slot: Int): Int {
+    recipe_tuples_count := recipe_tuples_count + 1
+    recipe_tuples_count
+  }
+
+  // Succeeds when the descriptor holds together; otherwise records why
+  // in error_msg and fails.
+  def validate_descriptor_invariants() {
+    if current_fragment_label == "" then {
+      error_msg := "fragment label cannot be empty"
+      fail
+    } else if entry_opcode_id < 0 then {
+      error_msg := "invalid entry opcode id"
+      fail
+    } else if result_slot_id < 0 then {
+      error_msg := "invalid result slot id"
+      fail
+    }
+  }
+
+  // Records why a step failed, and fails.
+  def refuse(msg: Str): Cell {
+    error_msg := msg
+    fail
+  }
+
+  // Builds, validates and registers the fragment, answering its head;
+  // fails, with error_msg set, when a step fails. Each host verb is a
+  // plain spine step, which fails the def when it has no answer, so the
+  // message naming that step is set just before it and put back after.
+  def build_and_register(spec: Cell): Cell {
+    let prev_msg := error_msg
+    error_msg := "build_fragment failed"
+    let h := build_fragment(spec)
+    error_msg := "validation failed"
+    validate(h)
+    error_msg := prev_msg
+    register(h)
+    registered_count := registered_count + 1
+    h
+  }
+
+  def status_of(h: Cell): Str {
+    registration(h)
+  }
+
+  def reset(): Int {
+    error_msg := ""
+    current_fragment_label := ""
+    entry_opcode_id := 0
+    result_slot_id := 0
+    produced_slot_id := 0
+    result_type_name := "Int"
+    impure := none
+    unclosed := none
+    parameter_count := 0
+    internal_refs_count := 0
+    recipe_tuples_count := 0
+    0
+  }
+
+  // -------------------------------------------------------------------------
+  // Assembly v1 — `decl\t<canonical>\t<name>\t<depth>` records become
+  // numbered `frag\t<ord>\t<canonical>\t<name>\t<parent>` records and
+  // end-of-stream appends `image\t<frag-count>`; stub/refuse/sym/tok/op/
+  // err records pass through. This is manifest assembly with real
+  // parentage — a decl parents to the innermost still-open decl body
+  // ("-" at top level) — not fragment-graph materialization:
+  // build_fragment/validate/register below remain the real cell-graph
+  // path once a spec Cell exists.
+  //
+  // Parentage state threaded as parameters (pure defs can't mutate
+  // agent vars):
+  //   ord     — next frag ordinal
+  //   bd      — current brace depth, counted from tok lines (matches
+  //             the parser's decl-depth field exactly)
+  //   bflags  — one '0'/'1' char per open brace, index = depth-1;
+  //             '1' marks a decl-body brace so record literals like
+  //             `Seen{v:1}` can't corrupt the decl stack on their `}`
+  //   pending — frag ordinal of a decl awaiting its body brace,
+  //             -1 when none; consumed by the next OpenBrace tok
+  //   stack   — comma-separated frag ordinals of open decl bodies,
+  //             newest first; parent = csv_nth(stack, 0)
+  // csv_nth/csv_tail scan the stack; field slicing stays inlined lets
+  // per the ~55-calls-per-turn budget.
+  // -------------------------------------------------------------------------
+
+  def frag_next(pos: Int, linelen: Int, len: Int): Int {
+    let np := pos + linelen + 1
+    if np > len then len else np
+  }
+
+  // Element i (0-based) of a comma list — "" past the end. The caller's
+  // string gets a sentinel comma appended per level so `upto(",")`
+  // always terminates; recursion depth is the index, which stays small
+  // (decl nesting depth).
+  def csv_nth(s: Str, i: Int): Str {
+    if i <= 0 then {
+      let t := s ++ ","
+      t ? (tab(upto(",")) | "")
+    } else {
+      let t := s ++ ","
+      let e := t ? (tab(upto(",")) | "")
+      csv_nth(str_slice(t, str_len(e) + 1, str_len(t)), i - 1)
+    }
+  }
+
+  // All but the first element of a comma list — the pop half of the
+  // top-first decl stack. The sentinel comma guarantees `upto(",")`
+  // terminates even when the list has one element.
+  def csv_tail(s: Str): Str {
+    let t := s ++ ","
+    let e := t ? (tab(upto(",")) | "")
+    if str_len(e) + 1 >= str_len(t) - 1 then {
+      ""
+    } else {
+      str_slice(t, str_len(e) + 1, str_len(t) - 1)
+    }
+  }
+
+  // `decl\t<canonical>\t<name>\t<depth>` →
+  // `frag\t<ord>\t<canonical>\t<name>\t<parent>`; the decl's own ordinal
+  // becomes `pending` so the next OpenBrace can push it, and its parent
+  // is the top of the open-decl stack ("-" when empty). Parentage comes
+  // from brace tracking, not the depth field: the stack-top answer is
+  // what nesting actually means. Two member
+  // calls — csv_nth, frag_stream — well under the per-def budget.
+  def frag_decl(src: Str, pos: Int, len: Int, acc: Str, ord: Int,
+                line: Str, bd: Int, bflags: Str, stack: Str): Str {
+    let f1 := line ? (tab(upto("\t")) | "")
+    let r1 := str_slice(line, str_len(f1) + 1, str_len(line))
+    let canon := r1 ? (tab(upto("\t")) | "")
+    let r2 := str_slice(r1, str_len(canon) + 1, str_len(r1))
+    let name := r2 ? (tab(upto("\t")) | "")
+    let parent := if stack == "" then "-" else csv_nth(stack, 0)
+    frag_stream(src, pos, len,
+                acc ++ "frag\t" ++ int_to_str(ord) ++ "\t" ++ canon ++
+                    "\t" ++ name ++ "\t" ++ parent ++ "\n",
+                ord + 1, bd, bflags, ord, stack)
+  }
+
+  // Conditional stack pop — kept out of frag_tok's if-expression so the
+  // member call stays in ordinary call position.
+  def frag_pop(stack: Str, flag: Str): Str {
+    if flag == "1" then csv_tail(stack) else stack
+  }
+
+  // Read-only lookahead over a statement's extent: the tok/op lines
+  // between the stmt head and its terminator, joined into one body
+  // string. Stops at a Newline record, at any non-tok/op record, or
+  // at a CloseBrace when ebd (expression brace depth) is 0 — that `}`
+  // closes the decl body, not the expression; record literals like
+  // `Seen{v:1}` push ebd first so their `}` continues the scan. Only
+  // tok/op lines contribute payload text (tok field 3, op field 4 —
+  // the surface spelling after the #NAME), space-joined without a
+  // trailing separator. ~1 member call per scanned line (the
+  // recursion); all slicing stays inline lets.
+  def frag_body(src: Str, pos: Int, len: Int, acc: Str,
+                ebd: Int): Str {
+    if pos >= len then {
+      acc
+    } else {
+      let rest := str_slice(src, pos, len)
+      let line := rest ? (tab(upto("\n")) | "")
+      let next := frag_next(pos, str_len(line), len)
+      let f1 := line ? (tab(upto("\t")) | "")
+      let r1 := str_slice(line, str_len(f1) + 1, str_len(line))
+      let f2 := r1 ? (tab(upto("\t")) | "")
+      if f1 == "op" then {
+        let r2 := str_slice(r1, str_len(f2) + 1, str_len(r1))
+        let n := r2 ? (tab(upto("\t")) | "")
+        let text := str_slice(r2, str_len(n) + 1, str_len(r2))
+        let sep := if str_len(acc) == 0 then "" else " "
+        frag_body(src, next, len, acc ++ sep ++ text, ebd)
+      } else {
+        if f1 == "tok" then {
+          if f2 == "Newline" then {
+            acc
+          } else {
+            if f2 == "CloseBrace" then {
+              if ebd <= 0 then {
+                acc
+              } else {
+                let text := str_slice(r1, str_len(f2) + 1,
+                                      str_len(r1))
+                let sep := if str_len(acc) == 0 then "" else " "
+                frag_body(src, next, len, acc ++ sep ++ text, ebd - 1)
+              }
+            } else {
+              if f2 == "OpenBrace" then {
+                let text := str_slice(r1, str_len(f2) + 1,
+                                      str_len(r1))
+                let sep := if str_len(acc) == 0 then "" else " "
+                frag_body(src, next, len, acc ++ sep ++ text, ebd + 1)
+              } else {
+                let text := str_slice(r1, str_len(f2) + 1,
+                                      str_len(r1))
+                let sep := if str_len(acc) == 0 then "" else " "
+                frag_body(src, next, len, acc ++ sep ++ text, ebd)
+              }
+            }
+          }
+        } else {
+          acc
+        }
+      }
+    }
+  }
+
+  // Marked records — `stmt` heads and `sig` signature tails — share
+  // one dispatcher so frag_stream keeps four member-call sites
+  // (decl/mark/tok/else); a fifth arm faulted the turn. stmt gains a
+  // trailing parent field (the stack top frag_decl used) plus a
+  // non-empty frag_body lookahead's lowered expression text;
+  // `sig\t<kw>\t<name>\t<depth>\t<text>` gains a trailing owner
+  // ordinal — the decl's frag number, exactly `pending` while the
+  // decl awaits its body brace ("-" if none), and pending is
+  // PRESERVED since the signature sits between decl record and `{`.
+  // Field slicing stays inline lets.
+  def frag_mark(src: Str, pos: Int, len: Int, acc: Str, ord: Int,
+                line: Str, bd: Int, bflags: Str, pending: Int,
+                stack: Str): Str {
+    let f1 := line ? (tab(upto("\t")) | "")
+    let r1 := str_slice(line, str_len(f1) + 1, str_len(line))
+    if f1 == "sig" then {
+      let kw := r1 ? (tab(upto("\t")) | "")
+      let r2 := str_slice(r1, str_len(kw) + 1, str_len(r1))
+      let name := r2 ? (tab(upto("\t")) | "")
+      let r3 := str_slice(r2, str_len(name) + 1, str_len(r2))
+      let dep := r3 ? (tab(upto("\t")) | "")
+      // sig text is the record's last field — the remainder, same
+      // rule as stmt names (no trailing tab for upto to find).
+      let text := str_slice(r3, str_len(dep) + 1, str_len(r3))
+      let parent := if pending >= 0 then int_to_str(pending) else "-"
+      frag_stream(src, pos, len,
+                  acc ++ "sig\t" ++ kw ++ "\t" ++ name ++ "\t" ++ dep ++
+                      "\t" ++ text ++ "\t" ++ parent ++ "\n",
+                  ord, bd, bflags, pending, stack)
+    } else {
+      let kw := r1 ? (tab(upto("\t")) | "")
+      let r2 := str_slice(r1, str_len(kw) + 1, str_len(r1))
+      let tag := r2 ? (tab(upto("\t")) | "")
+      let r3 := str_slice(r2, str_len(tag) + 1, str_len(r2))
+      let dep := r3 ? (tab(upto("\t")) | "")
+      // name is the record's last field — no trailing tab for upto
+      // to find — so it is the remainder itself, not a tab scan.
+      let name := str_slice(r3, str_len(dep) + 1, str_len(r3))
+      let parent := if stack == "" then "-" else csv_nth(stack, 0)
+      let body := frag_body(src, pos, len, "", 0)
+      let tail := if str_len(body) > 0 then "\t" ++ body else ""
+      frag_stream(src, pos, len,
+                  acc ++ "stmt\t" ++ kw ++ "\t" ++ tag ++ "\t" ++ dep ++
+                      "\t" ++ name ++ "\t" ++ parent ++ tail ++ "\n",
+                  ord, bd, bflags, -1, stack)
+    }
+  }
+
+  // `tok` records: brace kinds move bd/bflags/pending/stack — an
+  // OpenBrace consumes the pending decl marker (>=0 = the decl's frag
+  // ordinal) and pushes it top-first; a CloseBrace pops only when
+  // bflags says this brace was a decl body, so record literals stay
+  // '0' and can't corrupt parentage. pending resets on every other
+  // line: a decl's body brace must be the immediately following tok.
+  def frag_tok(src: Str, pos: Int, len: Int, acc: Str, ord: Int,
+               line: Str, bd: Int, bflags: Str, pending: Int,
+               stack: Str): Str {
+    let f1 := line ? (tab(upto("\t")) | "")
+    let r1 := str_slice(line, str_len(f1) + 1, str_len(line))
+    let kind := r1 ? (tab(upto("\t")) | "")
+    match kind with {
+      "OpenBrace" => {
+        let ch := if pending >= 0 then "1" else "0"
+        let pstr := int_to_str(pending)
+        let ns := if pending >= 0 then {
+          if stack == "" then pstr else pstr ++ "," ++ stack
+        } else {
+          stack
+        }
+        frag_stream(src, pos, len, acc ++ line ++ "\n", ord, bd + 1,
+                    bflags ++ ch, -1, ns)
+      }
+      "CloseBrace" => {
+        if bd <= 0 then {
+          frag_stream(src, pos, len, acc ++ line ++ "\n", ord, 0,
+                      bflags, -1, stack)
+        } else {
+          let flag := str_slice(bflags, bd - 1, bd)
+          let nb := str_slice(bflags, 0, bd - 1)
+          let ns := frag_pop(stack, flag)
+          frag_stream(src, pos, len, acc ++ line ++ "\n", ord, bd - 1,
+                      nb, -1, ns)
+        }
+      }
+      "Newline" => {
+        // EOL markers pass through but must NOT consume pending — a
+        // decl's body brace legitimately sits on the next line
+        // (`agent A\n{`), so the marker stays live across the break.
+        frag_stream(src, pos, len, acc ++ line ++ "\n", ord, bd,
+                    bflags, pending, stack)
+      }
+      _ => {
+        frag_stream(src, pos, len, acc ++ line ++ "\n", ord, bd,
+                    bflags, -1, stack)
+      }
+    }
+  }
+
+  def frag_stream(src: Str, pos: Int, len: Int, acc: Str, ord: Int,
+                  bd: Int, bflags: Str, pending: Int,
+                  stack: Str): Str {
+    if pos >= len then {
+      acc ++ "image\t" ++ int_to_str(ord) ++ "\n"
+    } else {
+      let rest := str_slice(src, pos, len)
+      let line := rest ? (tab(upto("\n")) | "")
+      let next := frag_next(pos, str_len(line), len)
+      let f1 := line ? (tab(upto("\t")) | "")
+      // stmt|sig share frag_mark so frag_stream stays at four member
+      // call sites.
+      if f1 == "decl" then {
+        frag_decl(src, next, len, acc, ord, line, bd, bflags, stack)
+      } else {
+        if f1 == ("stmt" | "sig") then {
+          frag_mark(src, next, len, acc, ord, line, bd, bflags,
+                    pending, stack)
+        } else {
+          if f1 == "tok" then {
+            frag_tok(src, next, len, acc, ord, line, bd, bflags,
+                     pending, stack)
+          } else {
+            frag_stream(src, next, len, acc ++ line ++ "\n", ord, bd,
+                        bflags, -1, stack)
+          }
+        }
+      }
+    }
+  }
+
+  // Stage-entry: the assemble stage's real body — decl records become
+  // numbered frag records plus an image-count trailer.
+  // assemble_product_text keeps the serialization on the agent record
+  // for audit.
+  def run_stage(c: Cell): Cell {
+    let anchor := agent_cell()
+    let t := zz.text_of(c)
+    let acc := frag_stream(t, 0, str_len(t), "", 0, 0, "", -1, "")
+    let cell := zz.make_cell(acc ++ "")
+    cell
+  }
+
+  on StageRequest as a where a.agent == "FragmentAssembler" {
+    let st := a.stage
+    let src := a.input
+    let product := run_stage(src)
+    assemble_product_text := zz.text_of(product)
+    emit StageCompleted{stage: st, product: product}
+  }
+}

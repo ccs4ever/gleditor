@@ -13,6 +13,8 @@
 #include <utility>
 #include <vector>
 
+#include "common/xanadu/vortex/module_builder.hpp"
+#include "common/xanadu/vortex/predicate_key.hpp"
 #include "common/xanadu/vortex/vortex_core.hpp"
 #include "common/xanadu/vortex/vortex_stdlib.hpp"
 #include "common/xanadu/vortex/vortex_vm.hpp"
@@ -50,13 +52,20 @@ public:
   lowerTerm(const Term &term,
             std::unordered_map<std::string, zigzag::CellRef> &varMap);
 
-  /// Returns the predicate cell for @p functor (and optional arity), creating
-  /// it if necessary.
+  /// The predicate cell of @p functor at @p arity, minted on first use.
+  /// append/2 and append/3 are two predicates, each with its own clauses.
   zigzag::CellRef getOrCreatePredicate(std::string_view functor,
-                                       std::size_t arity = 0);
+                                       std::size_t arity);
 
-  /// Returns all custom predicate cells defined in this compiler session.
+  /// Every predicate cell of this session, in the order of its first clause.
   [[nodiscard]] std::vector<zigzag::CellRef> customPredicates() const;
+
+  /// The session's predicates as a logic-package module (module ABI §11.5):
+  /// one PredicateSet export per (functor, arity) over its predicate cell,
+  /// whose clauses stay in source order on d.clause, and std:logic as a
+  /// dependency. Unbuilt: the caller finishes it into a Context.
+  [[nodiscard]] zigzag::vortex::abi::Result<zigzag::vortex::abi::ModuleBuilder>
+  moduleOf(std::string path, std::string versionLabel);
 
   /// Runs @p query on the VM; every solution, up to @p maxSolutions.
   std::vector<zigzag::vortex::LogicSolution>
@@ -76,8 +85,15 @@ private:
   zigzag::vortex::VortexVM vm_;
   zigzag::Vlog vlog_;
   zigzag::vortex::VortexStdLib stdlib_;
-  std::unordered_map<std::string, zigzag::CellRef> predicates_;
-  std::vector<zigzag::CellRef> predicateList_;
+  struct Predicate {
+    zigzag::vortex::logic::PredicateKey key;
+    zigzag::CellRef cell;
+  };
+  /// Source order, which a module's exports and a solve's candidates follow.
+  std::vector<Predicate> predicates_;
+  std::unordered_map<zigzag::vortex::logic::PredicateKey, std::size_t,
+                     zigzag::vortex::logic::PredicateKeyHash>
+      predicateIndex_;
 };
 
 } // namespace xanadu::vprolog

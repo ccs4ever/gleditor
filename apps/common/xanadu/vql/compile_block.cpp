@@ -1,5 +1,4 @@
 #include "common/xanadu/vql/compiler.hpp"
-#include "common/xanadu/vql/dynamic_view_registry.hpp"
 
 #include <functional>
 #include <memory>
@@ -65,23 +64,21 @@ VQLCompiler::compileExecutionBlock(const ExecutionBlock &block) {
 
     functorBindings_.erase(let.varName);
     std::vector<CellRef> values;
+    // `let $t := $s` passes a shape on; anything else reading it is a use.
     if (functorPath) {
+      const ShapeUseScope passesOn{*this, namesBareVariable(*functorPath),
+                                   "a let source"};
       compilePathExpression(*functorPath, core_.home());
       values = lastResultCells_;
     } else if (functorValue) {
+      const ShapeUseScope passesOn{*this, namesBareVariable(*functorValue),
+                                   "a let source"};
       values = compileArgument(*functorValue, ambientContext_);
     }
     streamBindings_[let.varName] = values;
     const std::optional<CellRef> value =
         values.empty() ? std::nullopt : std::optional{values.front()};
     varBindings_[let.varName] = value;
-    if (value) {
-      auto &reg = dynamicRegistry();
-      if (const auto it = reg.cellLenses.find(*value);
-          it != reg.cellLenses.end()) {
-        reg.namedLenses[let.varName] = it->second;
-      }
-    }
     if (value && dynamicStreams_.contains(*value)) return values;
 
     if (!inLoop) {
@@ -100,6 +97,11 @@ VQLCompiler::compileExecutionBlock(const ExecutionBlock &block) {
           if constexpr (std::is_same_v<Clause, ReturnClause>) {
             for (const auto &item : clause.items) {
               if (const auto *path = std::get_if<PathExpression>(&item.item)) {
+                // Returning the handle itself is allowed at the top of the
+                // query; inside a definition it would be a copy of the cell.
+                const ShapeUseScope returned{
+                    *this, activeCalls_.empty() && namesBareVariable(*path),
+                    "a definition's returned value"};
                 compilePathExpression(*path, core_.home());
                 emitAppendStream(resultStream, lastResultCells_);
               } else if (const auto *value =
@@ -115,6 +117,11 @@ VQLCompiler::compileExecutionBlock(const ExecutionBlock &block) {
                   throw std::invalid_argument(
                       "path functors cannot be returned as values");
                 }
+                const ShapeUseScope returned{
+                    *this,
+                    activeCalls_.empty() &&
+                        namesBareVariable(value->expression),
+                    "a definition's returned value"};
                 const auto values =
                     compileArgument(value->expression, ambientContext_);
                 emitAppendStream(resultStream, values);
@@ -144,6 +151,8 @@ VQLCompiler::compileExecutionBlock(const ExecutionBlock &block) {
             }
             endMutationGroup(group, "#EXPLICIT_WEAVE_GROUP_END");
           } else if constexpr (std::is_same_v<Clause, ConditionalClause>) {
+            // An if has no candidate for a shape to be tested against.
+            refuseShapeConditions(clause.condition, "an if condition");
             const auto condition = compileBooleanExpr(
                 clause.condition, ambientContext_.value_or(core_.home()));
             if (!condition) {
@@ -220,8 +229,9 @@ VQLCompiler::compileExecutionBlock(const ExecutionBlock &block) {
     const auto &loop = std::get<ForClause>(binding);
     compilePathExpression(loop.inPath, core_.home());
     std::vector<CellRef> source = lastResultCells_;
-    const CellRef iterator      = core_.arena().makeCell();
-    const CellRef begin         = emitOp(OpcodeKind::StreamBegin, "#FOR_BEGIN");
+    refuseViewHandles(source, "a for loop source");
+    const CellRef iterator = core_.arena().makeCell();
+    const CellRef begin    = emitOp(OpcodeKind::StreamBegin, "#FOR_BEGIN");
     for (const auto cell : source) emitInput(begin, cell);
     emitOutput(begin, iterator);
     emitIteratorLoop(iterator, [&](const CellRef item) {

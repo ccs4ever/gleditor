@@ -17,6 +17,7 @@
 
 #include "compact_op.hpp"
 #include "microversion.hpp"
+#include "spool_write.hpp"
 #include "virtual_memory_arena.hpp"
 
 namespace xanadu {
@@ -48,7 +49,53 @@ inline constexpr std::array<std::uint8_t, 12> opsSegmentSignature{
 /// is host-ordered by construction; the signature is a byte array and would
 /// pass, but a version of 1 read the wrong way round is 16,777,216, which is
 /// not a version this reader knows.
-inline constexpr std::uint32_t opsSegmentFormatVersion = 2;
+///
+/// Version 3: a Jump, Branch, Call or Choice operand that names its target is
+/// the target opcode cell itself, not an Int64 scalar holding its number. The
+/// node layout did not change, but a segment written as version 2 holds
+/// programs whose control operands now mean something else, and replaying one
+/// would jump to a number read as a cell (R11: refuse, do not carry a reader
+/// for the old shape).
+///
+/// Version 4: a shape or path handle operand is the handle's own cell, and the
+/// boxes that held a cell number (a rule's or step's d.vql.dim edge, a shared
+/// handle's d.vql.nested edge) are reference cells (OpHandle) naming it. The
+/// node layout did not change, but a version 3 segment holds those as Int64
+/// numbers, and reading one as a reference would follow a number that names
+/// whatever cell now sits there (R11: refuse, do not carry a reader for the
+/// old shape).
+///
+/// Version 5: an operand slot (a cell on an opcode's +d.grab wing) is a
+/// reference cell (OpHandle) naming the operand, not an Int64 holding its cell
+/// number, and the operands that held a term's cell or an edge's dimension by
+/// number are described in the opcode table so export relocates them. The node
+/// layout did not change, but a version 4 segment holds every slot as an Int64
+/// number, and reading one as a reference would find no slot at all (R11:
+/// refuse, do not carry a reader for the old shape).
+///
+/// Version 6: a constant dimension operand (a Link's, a RankBegin's, a mask's
+/// or a ProjectTopology edge's) is the dimension cell itself, not an Int64
+/// holding its number. The node layout did not change, but a version 5 segment
+/// holds every such operand as a number the relocation map rewrote, and
+/// reading one as a cell would name whatever cell now sits there (R11: refuse,
+/// do not carry a reader for the old shape).
+///
+/// Version 7: a cursor's program counter, a frame, closure or bindings
+/// descriptor record that names a cell, and a closure value's captured cells
+/// are reference cells (OpHandle), not Int64 numbers the relocation map
+/// rewrote. The node layout did not change, but a version 6 segment holds each
+/// of them as a number, and reading one as a reference would find no
+/// reference at all (R11: refuse, do not carry a reader for the old shape).
+///
+/// Version 8: a type contract is a tree of cells on d.vql.contract, a frame
+/// descriptor is a cell on d.vortex.frame with its port kinds as edges, and a
+/// closure descriptor's kind and a formal's name are cells, where version 7
+/// held a contract as VQL source text and the other two as text-tagged records
+/// (VQL_CONTRACT/4, VORTEX_FRAME/2, VORTEX_CLOSURE_DESCRIPTOR/3, and a role
+/// "name.formal:<name>"). The node layout did not change, but a version 7
+/// segment holds them as text that the new readers do not parse, so it is
+/// refused by number (R11: refuse, do not carry a reader for the old shape).
+inline constexpr std::uint32_t opsSegmentFormatVersion = 8;
 
 /**
  * @brief Bytes from the start of the file to the first node. 65,536.
@@ -246,14 +293,15 @@ public:
    * @brief Append a new operation to the active segment.
    * @param node The operation payload.
    * @param produces The microversion state produced.
-   * @return The 1-based index of the new operation.
+   * @return The 1-based index, or a read-only refusal before changing state.
    * @throws SpoolExhausted when the reservation is full, which is a fact
    *         about this document. Nothing is appended and the spool is left
    *         exactly as it was.
    * @throws std::bad_alloc when there is room in the reservation but the
    *         machine will not back it, which is a fact about the machine.
    */
-  std::uint32_t append(CompactOpNode node, const MicroversionId &produces);
+  SpoolResult<std::uint32_t> append(CompactOpNode node,
+                                    const MicroversionId &produces);
 
   /**
    * @brief Get a pointer to an operation by its 1-based index.
@@ -340,16 +388,22 @@ public:
   bool addSealedSegment(const std::filesystem::path &path);
 
   /**
-   * @brief Open the writable segment that new operations are appended to.
+   * @brief Open the active segment, optionally requiring read-only access.
    *
    * A file that does not exist yet, or exists and is empty, is created with a
    * header and nothing after it. A file that already holds nodes is adopted
    * rather than overwritten, so reopening a spool picks up where it left off.
-   * Anything appended after that is written to this file by flush().
+   * Anything appended after that is written to this file by flush(). A
+   * requested read-only open uses O_RDONLY only and refuses a missing or
+   * empty file rather than creating its header.
    *
    * @throws OpsSegmentUnreadable as addSealedSegment() does.
    */
-  bool openActiveSegment(const std::filesystem::path &path);
+  bool openActiveSegment(const std::filesystem::path &path,
+                         bool readOnly = false);
+
+  /// Whether this spool was opened without write access.
+  [[nodiscard]] bool isReadOnly() const noexcept { return readOnly; }
 
   /**
    * @brief Write every operation held to @p path as a whole segment file.
@@ -487,6 +541,7 @@ private:
   /// activeFlushedOps), so a flush writes from where it left off.
   std::uint32_t activeStartIndex{1};
   std::uint32_t activeFlushedOps{0};
+  bool readOnly{false};
 };
 
 } // namespace xanadu

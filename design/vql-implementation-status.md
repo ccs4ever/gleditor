@@ -1082,3 +1082,67 @@ profiling/benchmark probes. No failing name is new against `979e5b77`. Library/s
 the same one/two failures, and lint retains the same two unrelated UI typography violations.
 Independent Luna architecture, senior/runtime and resource gates accepted this bounded stage,
 including independent follow-up review of the fuel correction.
+
+## Stream invocation roots and Cartesian comparison graphs
+
+The [stream-call semantics package](projects/vql-stream-call-semantics-plan.md) distinguishes a bare
+initial invocation from a function after an empty traversal. The parser retains that distinction in
+compilation-only AST metadata; graph entry control and the first-step empty-context branch preserve
+native recursion without fabricating a candidate for explicit dot, relative functors or downstream
+calls. Historical step pins retain the initial-call rule. Inconsistent AST markers refuse before
+effects.
+
+Comparisons prepare both complete operand streams once, left then right, and run existential scalar
+pairs in native iterator loops. Every operator, including `!=`, returns false when either side is
+empty. Existing exact scalar and causal-version rules remain; uncertain runtime version ordering
+still refuses. Stream snapshot setup now charges each input before publishing its iterator, and
+unknown-call diagnostics retain name, argument count and typed error category.
+
+Full build and repository formatting passed. The broad matrix has 980 passes, 20 baseline failures,
+one opt-in skip and seven disabled probes. All 19 added tests passed. The final engine run has 4,427
+active tests: 4,367 passed, 32 baseline failures and 28 skipped, with 12 disabled probes. Six
+targeted baseline failures are fixed and no failing name is new against `f0f74ad0`. The real CLI
+returns `different`, `0` and recursive result `third`; AST-free Store reload, host and Vquery SOURCE
+mesh routes passed. Independent Luna architecture, senior and resource gates accepted the bounded
+implementation and its root-marker/history refinements. Slice/library and lint retain their existing
+failures. §4.12 and the overall specification remain incomplete.
+
+## Runtime closure named and variadic signatures
+
+The [signature package](projects/vql-closure-signatures-plan.md) combines named actuals, final
+value-lambda rest formals, declaration-order lazy defaults and per-original-group contracts. A
+single portable closure frame uses private Groups ports and a constant-size graph loop rather than
+per-arity body variants. Required contract aliases are captured at creation; matching retains
+pre-match scope and excludes per-group captures. Check/Apply preflight names before actual effects
+and revalidate mutable metadata before entry. Int64/Double remain distinct.
+
+All 82 focused tests pass, including 28 added cases and two updated supported-syntax cases. Full
+build, real CLI, AST-free native reload, host and distinct-output Vquery SOURCE mesh pass. The full
+engine run retains the same 32 baseline failures and records one additional headless UI selection
+failure that passed alone; 4,394 tests passed and 28 skipped, with 12 disabled. The affected subset
+has 1,619 passes, 21 baseline failures and one opt-in skip. Independent Luna architecture, senior
+and resource gates accepted the bounded package. No full-suite or speedup claim follows.
+
+Repeated mesh result identities expose an unchanged reciprocal-link packaging defect, explicitly
+recorded as C8 work. Static AST-functor defaults/captures, decorated static forms and remaining
+lifecycle/route/measurement acceptance keep §4.12 and the overall specification incomplete.
+
+Repository formatting passes with clang-format 19. Library and slice gates retain their existing
+one/two failures (841/266 passes), and lint retains the same two unrelated UI typography violations.
+
+## Portable mesh result occurrences and publication ownership
+
+The [mesh identity package](projects/vql-mesh-result-identity-plan.md) resolves repeated-result link
+loss across the common mesh producer. Versioned result roots carry a typed item count; every
+semantic value edge, including nested data, uses its own portable typed occurrence reference. A
+shared bounded decoder returns canonical values exactly once, preserving order and duplicates.
+Publication/import/reload retain exact canonical scalar kinds/bits after the evaluator is destroyed.
+Raw base references published into a different Store now refuse before effects, preventing local
+cell-number collisions; normal owning-Store workers and fresh-only results remain supported.
+
+Full build and 50 focused tests pass. The final engine run has 4,408 passes, the same 32 baseline
+failures and 28 skips, with 12 disabled probes; no failing name is new. The broad language/mesh
+matrix has 1,884 passes, 21 baseline failures and two skips. Thirteen new tests pass. Independent
+Luna architecture, senior and resource reviews accepted the implementation and safeguard. This is
+not a full-suite pass or §4.12 completion. Static callable, lifecycle, route and measurement gates
+remain open.

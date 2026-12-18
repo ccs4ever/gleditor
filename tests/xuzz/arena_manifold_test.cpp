@@ -17,6 +17,7 @@
 #include <gmock/gmock.h>
 #include <gtest/gtest.h>
 
+#include <algorithm>
 #include <array>
 #include <cstdint>
 #include <limits>
@@ -25,14 +26,19 @@
 #include <stdexcept>
 #include <string>
 #include <string_view>
+#include <type_traits>
+#include <utility>
 #include <vector>
 
 #include "common/xanadu/compact_op.hpp"
 #include "common/xanadu/microversion.hpp"
 #include "common/xanadu/ops.hpp"
+#include "common/xanadu/scalar.hpp"
 #include "common/xanadu/store.hpp"
+#include "common/xanadu/vortex/vortex_core.hpp"
 #include "common/xanadu/zigzag/arena_manifold.hpp"
 #include "common/xanadu/zigzag/arena_prefix_wire.hpp"
+#include "common/xanadu/zigzag/cell_views.hpp"
 #include "common/xanadu/zigzag/manifold.hpp"
 
 namespace {
@@ -50,6 +56,10 @@ using zigzag::isEphemeral;
 using zigzag::Manifold;
 using zigzag::noCell;
 using zigzag::Space;
+using zigzag::vortex::VortexCore;
+
+static_assert(std::is_copy_constructible_v<ArenaManifold>);
+static_assert(std::is_copy_assignable_v<ArenaManifold>);
 
 /// An arena with two dimensions minted, since every link needs one and a
 /// dimension here is just a cell (R12).
@@ -63,6 +73,17 @@ struct Arena {
     step  = m.makeCell("d.step");
   }
 };
+
+ArenaManifold::PrefixSnapshot
+prefixSnapshot(const std::string_view text = "hydrated") {
+  ArenaManifold source;
+  source.makeCell(text);
+  const auto mark = source.mark();
+  auto snapshot   = source.exportPrefix(mark);
+  EXPECT_TRUE(snapshot);
+  EXPECT_TRUE(source.discard(mark));
+  return snapshot.value();
+}
 
 // -- identity ---------------------------------------------------------------
 
@@ -285,6 +306,186 @@ TEST(ArenaManifoldTest, bindingAVariableToAVariableThenToATermPropagates) {
 }
 
 // -- choice points ----------------------------------------------------------
+
+TEST(ArenaManifoldTest, hydrationFloorIsNotReportedAsALiveMark) {
+  ArenaManifold arena;
+  ASSERT_TRUE(arena.hydratePrefix(prefixSnapshot()));
+  EXPECT_EQ(arena.outstandingMarks(), 1U);
+  EXPECT_EQ(arena.liveMarks(), 0U);
+
+  const auto outer = arena.mark();
+  EXPECT_EQ(arena.outstandingMarks(), 2U);
+  EXPECT_EQ(arena.liveMarks(), 1U);
+  const auto inner = arena.mark();
+  EXPECT_EQ(arena.outstandingMarks(), 3U);
+  EXPECT_EQ(arena.liveMarks(), 2U);
+
+  EXPECT_TRUE(arena.release(inner));
+  EXPECT_EQ(arena.outstandingMarks(), 2U);
+  EXPECT_EQ(arena.liveMarks(), 1U);
+
+  const auto nested = arena.mark();
+  EXPECT_TRUE(arena.discard(nested));
+  EXPECT_EQ(arena.outstandingMarks(), 2U);
+  EXPECT_EQ(arena.liveMarks(), 1U);
+  EXPECT_TRUE(arena.discard(outer));
+  EXPECT_EQ(arena.outstandingMarks(), 1U);
+  EXPECT_EQ(arena.liveMarks(), 0U);
+
+  arena.evictOldestMark();
+  EXPECT_EQ(arena.outstandingMarks(), 0U);
+  EXPECT_EQ(arena.liveMarks(), 0U);
+}
+
+TEST(ArenaManifoldTest, ordinaryNestedMarksAreAllLive) {
+  ArenaManifold arena;
+  const auto outer = arena.mark();
+  const auto inner = arena.mark();
+  EXPECT_EQ(arena.outstandingMarks(), 2U);
+  EXPECT_EQ(arena.liveMarks(), 2U);
+
+  EXPECT_TRUE(arena.release(inner));
+  EXPECT_EQ(arena.liveMarks(), 1U);
+  EXPECT_TRUE(arena.discard(outer));
+  EXPECT_EQ(arena.liveMarks(), 0U);
+}
+
+TEST(ArenaManifoldTest, evictingTheOldestHydrationFloorKeepsRealMarksLive) {
+  ArenaManifold arena;
+  ASSERT_TRUE(arena.hydratePrefix(prefixSnapshot()));
+  const auto outer = arena.mark();
+  const auto inner = arena.mark();
+  ASSERT_EQ(arena.outstandingMarks(), 3U);
+  ASSERT_EQ(arena.liveMarks(), 2U);
+
+  arena.evictOldestMark();
+  EXPECT_EQ(arena.outstandingMarks(), 2U);
+  EXPECT_EQ(arena.liveMarks(), 2U);
+  EXPECT_TRUE(arena.release(inner));
+  EXPECT_EQ(arena.outstandingMarks(), 1U);
+  EXPECT_EQ(arena.liveMarks(), 1U);
+  EXPECT_TRUE(arena.discard(outer));
+  EXPECT_EQ(arena.outstandingMarks(), 0U);
+  EXPECT_EQ(arena.liveMarks(), 0U);
+}
+
+TEST(ArenaManifoldTest, hydrationUnderARealMarkRefusesWithoutMutation) {
+  ArenaManifold arena;
+  const auto cell           = arena.makeCell("before");
+  const auto dim            = arena.makeCell("d.test");
+  const auto originalTarget = arena.makeCell("original target");
+  ASSERT_TRUE(arena.link(cell, dim, DimVector::POS, originalTarget));
+  const auto mark  = arena.mark();
+  const auto fresh = arena.makeCell("under mark");
+  ASSERT_TRUE(arena.link(cell, dim, DimVector::POS, fresh));
+  const auto beforeCells = arena.cellCount();
+  const auto beforeTrail = arena.trailSize();
+
+  const auto refused = arena.hydratePrefix(prefixSnapshot("replacement"));
+  ASSERT_FALSE(refused);
+  EXPECT_EQ(refused.error(), zigzag::ArenaRefusal::MarksOutstanding);
+  EXPECT_EQ(zigzag::toString(refused.error()), "marks outstanding");
+  EXPECT_EQ(arena.cellCount(), beforeCells);
+  EXPECT_EQ(arena.outstandingMarks(), 1U);
+  EXPECT_EQ(arena.liveMarks(), 1U);
+  EXPECT_EQ(arena.trailSize(), beforeTrail);
+  EXPECT_EQ(arena.textOf(cell), "before");
+  EXPECT_EQ(arena.textOf(fresh), "under mark");
+  EXPECT_EQ(arena.linked(cell, dim, DimVector::POS), fresh);
+
+  EXPECT_TRUE(arena.release(mark));
+  EXPECT_EQ(arena.cellCount(), 3U);
+  EXPECT_EQ(arena.textOf(cell), "before");
+  EXPECT_EQ(arena.linked(cell, dim, DimVector::POS), originalTarget);
+}
+
+TEST(ArenaManifoldTest, evictedHydrationFloorCanBeRehydrated) {
+  ArenaManifold arena;
+  const auto snapshot = prefixSnapshot();
+  ASSERT_TRUE(arena.hydratePrefix(snapshot));
+  const auto hydratedCell = ArenaManifold::refOf(0);
+  ASSERT_EQ(arena.textOf(hydratedCell), "hydrated");
+
+  arena.evictOldestMark();
+  EXPECT_EQ(arena.outstandingMarks(), 0U);
+  EXPECT_EQ(arena.liveMarks(), 0U);
+  EXPECT_EQ(arena.textOf(hydratedCell), "hydrated");
+
+  ASSERT_TRUE(arena.hydratePrefix(snapshot));
+  EXPECT_EQ(arena.outstandingMarks(), 1U);
+  EXPECT_EQ(arena.liveMarks(), 0U);
+  EXPECT_EQ(arena.textOf(hydratedCell), "hydrated");
+}
+
+TEST(ArenaManifoldTest, staleReleaseOrDiscardCannotConsumeSoleHydrationFloor) {
+  ArenaManifold arena;
+  ASSERT_TRUE(arena.hydratePrefix(prefixSnapshot()));
+  EXPECT_FALSE(arena.release(zigzag::Mark{}));
+  EXPECT_EQ(arena.outstandingMarks(), 1U);
+  EXPECT_EQ(arena.liveMarks(), 0U);
+  EXPECT_FALSE(arena.discard(zigzag::Mark{}));
+  EXPECT_EQ(arena.outstandingMarks(), 1U);
+  EXPECT_EQ(arena.liveMarks(), 0U);
+}
+
+TEST(ArenaManifoldTest, movesTransferHydrationAndRealMarksAndResetSources) {
+  ArenaManifold source;
+  ASSERT_TRUE(source.hydratePrefix(prefixSnapshot()));
+  const auto realMark = source.mark();
+  const auto realCell = source.makeCell("real");
+
+  ArenaManifold moved(std::move(source));
+  EXPECT_EQ(moved.outstandingMarks(), 2U);
+  EXPECT_EQ(moved.liveMarks(), 1U);
+  EXPECT_EQ(moved.textOf(ArenaManifold::refOf(0)), "hydrated");
+  EXPECT_EQ(moved.textOf(realCell), "real");
+  EXPECT_EQ(source.outstandingMarks(), 0U);
+  EXPECT_EQ(source.liveMarks(), 0U);
+  EXPECT_EQ(source.cellCount(), 0U);
+  const auto sourceCell = source.makeCell("usable");
+  EXPECT_EQ(source.textOf(sourceCell), "usable");
+  const auto sourceMark = source.mark();
+  EXPECT_TRUE(source.release(sourceMark));
+  EXPECT_TRUE(moved.release(realMark));
+  EXPECT_EQ(moved.outstandingMarks(), 1U);
+  EXPECT_EQ(moved.liveMarks(), 0U);
+
+  Store store;
+  const auto genesis = store.sliceGenesis(MicroversionId{});
+  const auto base    = store.rebuildManifold(genesis);
+  ArenaManifold assigning(&base, &store);
+  assigning.setDefaultSpanReader(&store);
+  assigning.setExecutionLimits(100U, 17U, 1024U);
+  ASSERT_TRUE(assigning.hydratePrefix(prefixSnapshot()));
+  const auto outer         = assigning.mark();
+  const auto inner         = assigning.mark();
+  const auto assignedCell  = assigning.makeCell("assigned");
+  const auto remainingWork = assigning.workRemaining();
+
+  ArenaManifold destination;
+  destination.makeCell("old destination");
+  destination = std::move(assigning);
+  EXPECT_EQ(destination.outstandingMarks(), 3U);
+  EXPECT_EQ(destination.liveMarks(), 2U);
+  EXPECT_EQ(destination.base(), &base);
+  EXPECT_EQ(destination.store(), &store);
+  EXPECT_EQ(destination.allocationLimit(), 100U);
+  EXPECT_EQ(destination.workRemaining(), remainingWork);
+  EXPECT_EQ(destination.textOf(assignedCell), "assigned");
+  EXPECT_EQ(assigning.outstandingMarks(), 0U);
+  EXPECT_EQ(assigning.liveMarks(), 0U);
+  EXPECT_EQ(assigning.cellCount(), 0U);
+  const auto fresh = assigning.makeCell("reused source");
+  EXPECT_EQ(assigning.textOf(fresh), "reused source");
+
+  EXPECT_TRUE(destination.release(inner));
+  EXPECT_TRUE(destination.discard(outer));
+  EXPECT_EQ(destination.outstandingMarks(), 1U);
+  EXPECT_EQ(destination.liveMarks(), 0U);
+  destination.evictOldestMark();
+  EXPECT_EQ(destination.outstandingMarks(), 0U);
+  EXPECT_EQ(destination.liveMarks(), 0U);
+}
 
 TEST(ArenaManifoldTest, releaseTruncatesCellsMintedUnderTheMark) {
   Arena arena;
@@ -1020,6 +1221,95 @@ TEST(ArenaManifoldTest, promoteWritesTheReachableAnswerAndNothingElse) {
   }
 }
 
+TEST(ArenaManifoldTest, defaultPromotionDoesNotTraverseTheDimensionRegistry) {
+  ArenaManifold arena;
+  VortexCore core{arena};
+  ASSERT_NE(core.findOrMintDimension("d.unused"), noCell);
+
+  Store store;
+  const auto promoted =
+      zigzag::promote(store, MicroversionId{}, arena, core.home());
+  ASSERT_TRUE(promoted);
+  // Home brings its system roles along d.role, which a fold must keep, and
+  // the d.role cell that names their links; the d.dims registry rank, with
+  // every other dimension on it, stays behind.
+  const auto roles = static_cast<std::size_t>(std::ranges::distance(
+      zigzag::rankAfter(arena, core.home(), core.dims().role)));
+  for (const auto cell : promoted->arena)
+    EXPECT_TRUE(cell == core.home() || cell == core.dims().role ||
+                arena.linked(cell, core.dims().role, DimVector::NEG))
+        << arena.textOf(cell);
+  ASSERT_EQ(promoted->cells.size(), 2U + roles);
+
+  const auto folded = store.rebuildManifold(promoted->version);
+  ASSERT_TRUE(folded.home());
+  EXPECT_EQ(*folded.home(), promoted->cells.front());
+  EXPECT_FALSE(folded.dimensionNamed("d.unused", store));
+  EXPECT_FALSE(folded.dimensionNamed("d.grab", store));
+}
+
+TEST(ArenaManifoldTest,
+     wholeSpacePromotionIncludesRegistryAndPreservesGenesisOrder) {
+  ArenaManifold arena;
+  VortexCore core{arena};
+  ASSERT_NE(core.findOrMintDimension("d.unused"), noCell);
+
+  std::vector<std::string> dimensionNames;
+  CellRef dimension = core.home();
+  while (const auto next =
+             arena.linked(dimension, core.dims().dims, DimVector::POS)) {
+    dimension = *next;
+    dimensionNames.push_back(arena.textOf(dimension));
+  }
+  ASSERT_FALSE(dimensionNames.empty());
+
+  Store store;
+  const std::array roots{core.home(), core.dims().dims};
+  zigzag::PromotionBudget budget{};
+  budget.wholeSpace   = true;
+  const auto promoted = zigzag::promote(store, MicroversionId{}, arena,
+                                        core.home(), budget, roots);
+  ASSERT_TRUE(promoted);
+  ASSERT_GE(promoted->cells.size(), 2U);
+  ASSERT_EQ(promoted->arena[0], core.home());
+  ASSERT_EQ(promoted->arena[1], core.dims().dims);
+
+  const auto folded = store.rebuildManifold(promoted->version);
+  ASSERT_TRUE(folded.home());
+  ASSERT_TRUE(folded.dimsDimension());
+  EXPECT_EQ(*folded.home(), promoted->cells[0]);
+  EXPECT_EQ(*folded.dimsDimension(), promoted->cells[1]);
+  EXPECT_EQ(folded.dimensions().size(), dimensionNames.size());
+  for (const auto &name : dimensionNames) {
+    EXPECT_TRUE(folded.dimensionNamed(name, store)) << name;
+  }
+  EXPECT_TRUE(folded.dimensionNamed("d.unused", store));
+  EXPECT_EQ(folded.refusedOps(), 0U);
+}
+
+TEST(ArenaManifoldTest, wholeSpacePromotionStillExcludesLineageContents) {
+  ArenaManifold arena;
+  VortexCore core{arena};
+  const auto lineage     = core.findOrMintDimension("d.lineage");
+  const auto lineageOnly = arena.makeCell("lineage-only payload");
+  ASSERT_TRUE(arena.link(core.home(), lineage, DimVector::POS, lineageOnly));
+
+  Store store;
+  const std::array roots{core.home(), core.dims().dims};
+  zigzag::PromotionBudget budget{};
+  budget.wholeSpace   = true;
+  const auto promoted = zigzag::promote(store, MicroversionId{}, arena,
+                                        core.home(), budget, roots);
+  ASSERT_TRUE(promoted);
+  EXPECT_EQ(
+      std::find(promoted->arena.begin(), promoted->arena.end(), lineageOnly),
+      promoted->arena.end());
+
+  const auto folded = store.rebuildManifold(promoted->version);
+  EXPECT_TRUE(folded.dimensionNamed("d.lineage", store));
+  EXPECT_EQ(folded.refusedOps(), 0U);
+}
+
 TEST(ArenaManifoldTest, promotionCarriesTheLinksWithBothEndsIntact) {
   Store store;
   auto at = store.sliceGenesis(MicroversionId{});
@@ -1069,6 +1359,154 @@ TEST(ArenaManifoldTest, aPromotedScalarRegainsTheRenderingTheArenaDeferred) {
   EXPECT_EQ(manifold.textOf(cell, store), "42");
 }
 
+// -- a typed cell's own text (R6: the spelling is the user's) ---------------
+
+/// The spellings a canonical rendering would rewrite. Each infers a kind, and
+/// none of them is that kind's shortest round-trip text.
+constexpr std::string_view kUserSpellings[] = {"1e3",  "007", "on",   "yes",
+                                               "-0.0", "+5",  "1.50", "NaN"};
+
+/// A typed scratch cell, the shape copyCell, VPL copy and mesh import leave:
+/// the user's text, and the bits inference reads from it.
+CellRef typedTextCell(ArenaManifold &arena, const std::string_view text) {
+  const auto inferred = xanadu::inferTextValue(text);
+  EXPECT_NE(inferred.kind, ValueKind::None) << text;
+  const auto cell = arena.makeCell(text);
+  EXPECT_TRUE(arena.setValueBits(cell, inferred.kind, inferred.bits));
+  return cell;
+}
+
+/// @p cell, persisted, still spells @p text and is what @p text infers to.
+void expectKeepsText(const Manifold &manifold, const Store &store,
+                     const CellRef cell, const std::string_view text) {
+  const auto inferred = xanadu::inferTextValue(text);
+  EXPECT_EQ(manifold.textOf(cell, store), text);
+  EXPECT_EQ(manifold.valueKindOf(cell), inferred.kind) << text;
+  ASSERT_TRUE(manifold.slot(cell)) << text;
+  EXPECT_EQ(manifold.slot(cell)->valueBits, inferred.bits) << text;
+}
+
+TEST(ArenaManifoldTest, promoteKeepsATypedCellsOwnSpelling) {
+  for (const auto text : kUserSpellings) {
+    Store store;
+    const auto at = store.sliceGenesis(MicroversionId{});
+    Arena arena;
+    const auto cell = typedTextCell(arena.m, text);
+
+    const auto promoted = zigzag::promote(store, at, arena.m, cell);
+    ASSERT_TRUE(promoted.has_value()) << text;
+    expectKeepsText(store.rebuildManifold(promoted->version), store,
+                    promoted->cells.front(), text);
+  }
+}
+
+TEST(ArenaManifoldTest, promoteOverlayKeepsATypedCellsOwnSpelling) {
+  for (const auto text : kUserSpellings) {
+    Store store;
+    const auto at = store.sliceGenesis(MicroversionId{});
+    ArenaManifold arena;
+    const auto cell = typedTextCell(arena, text);
+
+    const auto promoted = zigzag::promoteOverlay(arena, cell, store, at);
+    ASSERT_TRUE(promoted.has_value()) << text;
+    expectKeepsText(store.rebuildManifold(promoted->version), store,
+                    promoted->mapping.at(cell), text);
+  }
+}
+
+TEST(ArenaManifoldTest, aSecondPromotionStillKeepsTheSpelling) {
+  // A checkpoint, a resume over it, and the next checkpoint: the hop that
+  // used to render "007" as "7".
+  Store store;
+  const auto at = store.sliceGenesis(MicroversionId{});
+  Arena first;
+  const auto cell = typedTextCell(first.m, "007");
+  const auto once = zigzag::promote(store, at, first.m, cell);
+  ASSERT_TRUE(once.has_value());
+
+  const auto fold = store.rebuildManifold(once->version);
+  ArenaManifold resumed{&fold, store};
+  const auto copy =
+      resumed.makeCell(resumed.contentOf(once->cells.front()).front());
+  ASSERT_TRUE(resumed.setValueBits(copy, ValueKind::Int64, 7U));
+  const auto twice = zigzag::promote(store, once->version, resumed, copy);
+  ASSERT_TRUE(twice.has_value());
+  expectKeepsText(store.rebuildManifold(twice->version), store,
+                  twice->cells.front(), "007");
+}
+
+TEST(ArenaManifoldTest, aTypedQuotationPromotesToTheSameAddress) {
+  Store store;
+  auto at              = store.sliceGenesis(MicroversionId{});
+  at                   = store.makeCell(at, std::string_view{"1e3"});
+  const auto source    = store.cellRefOf(at).value();
+  const auto base      = store.rebuildManifold(at);
+  const auto sourceRun = base.contentOf(source);
+  ASSERT_EQ(sourceRun.size(), 1U);
+  const auto address = sourceRun.front();
+
+  // A typed copy quoting the store's bytes, as VPL copy and mesh import make.
+  Arena arena;
+  const auto quote = arena.m.makeCell(address);
+  ASSERT_TRUE(arena.m.setValueBits(quote, ValueKind::Double,
+                                   xanadu::canonicalDoubleBits(1000.0)));
+
+  const auto promoted = zigzag::promote(store, at, arena.m, quote);
+  ASSERT_TRUE(promoted.has_value());
+  const auto after = store.rebuildManifold(promoted->version);
+  const auto cell  = promoted->cells.front();
+  const auto run   = after.contentOf(cell);
+  ASSERT_EQ(run.size(), 1U);
+  // The transclusion survives: the same bytes, not a fresh rendering of them.
+  EXPECT_EQ(run.front(), address);
+  EXPECT_EQ(after.asDouble(cell), 1000.0);
+}
+
+TEST(ArenaManifoldTest, textThatNoLongerReadsAsTheBitsIsRendered) {
+  // Bits restated without the text, as an evaluator writing through a cell
+  // does: the text says 1000, the cell holds 7, and only the bits are true.
+  for (const bool overlay : {false, true}) {
+    Store store;
+    const auto at = store.sliceGenesis(MicroversionId{});
+    ArenaManifold arena;
+    const auto cell = arena.makeCell("1e3");
+    ASSERT_TRUE(arena.setValueBits(cell, ValueKind::Int64, 7U));
+
+    std::optional<zigzag::Promoted> promoted;
+    if (overlay) {
+      promoted = zigzag::promoteOverlay(arena, cell, store, at);
+    } else if (auto direct = zigzag::promote(store, at, arena, cell)) {
+      promoted = std::move(*direct);
+    }
+    ASSERT_TRUE(promoted.has_value());
+    const auto after = store.rebuildManifold(promoted->version);
+    const auto real  = promoted->mapping.at(cell);
+    EXPECT_EQ(after.asInt64(real), 7);
+    EXPECT_EQ(after.textOf(real, store), "7");
+  }
+}
+
+TEST(ArenaManifoldTest, aComputedScalarStillRendersCanonicallyFromEitherRoad) {
+  for (const bool overlay : {false, true}) {
+    Store store;
+    const auto at = store.sliceGenesis(MicroversionId{});
+    ArenaManifold arena;
+    const auto cell = arena.makeScalarCell(1000.0);
+
+    std::optional<zigzag::Promoted> promoted;
+    if (overlay) {
+      promoted = zigzag::promoteOverlay(arena, cell, store, at);
+    } else if (auto direct = zigzag::promote(store, at, arena, cell)) {
+      promoted = std::move(*direct);
+    }
+    ASSERT_TRUE(promoted.has_value());
+    const auto after = store.rebuildManifold(promoted->version);
+    const auto real  = promoted->mapping.at(cell);
+    EXPECT_EQ(after.asDouble(real), 1000.0);
+    EXPECT_EQ(after.textOf(real, store), "1000");
+  }
+}
+
 TEST(ArenaManifoldTest, promotionRefusesAboveItsBudgetAndWritesNothing) {
   Store store;
   const auto at = store.sliceGenesis(MicroversionId{});
@@ -1092,6 +1530,21 @@ TEST(ArenaManifoldTest, promotionRefusesAboveItsBudgetAndWritesNothing) {
   EXPECT_EQ(manifold.cellCount(), 2U); // home and d.dims, and no more
 
   EXPECT_FALSE(zigzag::promote(store, at, arena.m, noCell).has_value());
+}
+
+TEST(ArenaManifoldTest,
+     wholeSpacePromotionRefusesAboveItsBudgetWithoutWriting) {
+  ArenaManifold arena;
+  VortexCore core{arena};
+  Store store;
+
+  const std::array roots{core.home(), core.dims().dims};
+  zigzag::PromotionBudget budget{};
+  budget.maxOps     = 2;
+  budget.wholeSpace = true;
+  EXPECT_FALSE(zigzag::promote(store, MicroversionId{}, arena, core.home(),
+                               budget, roots));
+  EXPECT_EQ(store.opCount(), 0U);
 }
 
 // -- the overlay ------------------------------------------------------------
@@ -1447,6 +1900,78 @@ TEST(ArenaManifoldTest, suppressEmitsNothingNotEvenAdds) {
   // first's repoint never committed: the base edge is still to second.
   EXPECT_EQ(after.linked(doc.first, doc.dim, DimVector::POS), doc.second);
   EXPECT_EQ(after.refusedOps(), 0U);
+}
+
+TEST(ArenaManifoldTest, externRefQuoteOccurrencesKeepLocalLinksAndRollback) {
+  Document doc;
+  const auto base = doc.manifold();
+  ArenaManifold arena{&base, &doc.store};
+  const auto space = arena.attach(
+      Space{.manifold = &base, .store = &doc.store, .label = "quoted"});
+  const auto dim = arena.ensureDimension("d.step");
+  arena.bindDimension(dim, space, doc.dim);
+  const auto proxy       = arena.proxyFor(space, doc.first);
+  const auto proxyTarget = arena.proxyFor(space, doc.second);
+  ASSERT_EQ(arena.linked(proxy, dim, DimVector::POS), proxyTarget);
+
+  const auto occurrence  = arena.quoteOccurrence(1, proxy);
+  const auto foreignBits = (static_cast<std::uint64_t>(space) << 32) |
+                           static_cast<std::uint32_t>(doc.first);
+  ASSERT_EQ(arena.valueKindOf(occurrence), ValueKind::None);
+  EXPECT_FALSE(arena.linked(occurrence, dim, DimVector::POS));
+  EXPECT_FALSE(arena.linked(occurrence, dim, DimVector::NEG));
+
+  const auto localPos = arena.makeCell("quote local POS");
+  const auto localNeg = arena.makeCell("quote local NEG");
+  ASSERT_TRUE(arena.link(occurrence, dim, DimVector::POS, localPos));
+  ASSERT_TRUE(arena.link(localNeg, dim, DimVector::POS, occurrence));
+  EXPECT_EQ(arena.linked(occurrence, dim, DimVector::POS), localPos);
+  EXPECT_EQ(arena.linked(occurrence, dim, DimVector::NEG), localNeg);
+  EXPECT_EQ(arena.linked(localPos, dim, DimVector::NEG), occurrence);
+  EXPECT_EQ(arena.linked(localNeg, dim, DimVector::POS), occurrence);
+
+  ASSERT_TRUE(
+      arena.setValueBits(occurrence, ValueKind::ExternRef, foreignBits));
+  EXPECT_EQ(arena.linked(occurrence, dim, DimVector::POS), localPos);
+  EXPECT_EQ(arena.linked(occurrence, dim, DimVector::NEG), localNeg);
+
+  const auto mark         = arena.mark();
+  const auto temporaryPos = arena.makeCell("temporary quote POS");
+  const auto temporaryNeg = arena.makeCell("temporary quote NEG");
+  ASSERT_TRUE(arena.link(occurrence, dim, DimVector::POS, temporaryPos));
+  ASSERT_TRUE(arena.link(temporaryNeg, dim, DimVector::POS, occurrence));
+  ASSERT_TRUE(arena.setValueBits(occurrence, ValueKind::Int64, 9));
+  EXPECT_EQ(arena.linked(occurrence, dim, DimVector::POS), temporaryPos);
+  EXPECT_EQ(arena.linked(occurrence, dim, DimVector::NEG), temporaryNeg);
+  ASSERT_TRUE(
+      arena.setValueBits(occurrence, ValueKind::ExternRef, foreignBits));
+  EXPECT_EQ(arena.linked(occurrence, dim, DimVector::POS), temporaryPos);
+  EXPECT_EQ(arena.linked(occurrence, dim, DimVector::NEG), temporaryNeg);
+  EXPECT_TRUE(arena.release(mark));
+  // An occurrence reads its value through its canonical proxy, so its kind
+  // is the quoted cell's whatever it holds locally; the edges are its own.
+  EXPECT_EQ(arena.valueKindOf(occurrence), arena.valueKindOf(proxy));
+  EXPECT_EQ(arena.linked(occurrence, dim, DimVector::POS), localPos);
+  EXPECT_EQ(arena.linked(occurrence, dim, DimVector::NEG), localNeg);
+  EXPECT_FALSE(arena.contains(temporaryPos));
+  EXPECT_FALSE(arena.contains(temporaryNeg));
+
+  // A canonical proxy's locally shadowed edge wins while present; releasing
+  // the branch restores foreign delegation through its original POS edge.
+  const auto proxyMark    = arena.mark();
+  const auto shadowTarget = arena.makeCell("proxy local target");
+  ASSERT_TRUE(arena.link(proxy, dim, DimVector::POS, shadowTarget));
+  EXPECT_EQ(arena.linked(proxy, dim, DimVector::POS), shadowTarget);
+  EXPECT_EQ(arena.linked(shadowTarget, dim, DimVector::NEG), proxy);
+  EXPECT_TRUE(arena.release(proxyMark));
+  EXPECT_FALSE(arena.contains(shadowTarget));
+  EXPECT_EQ(arena.linked(proxy, dim, DimVector::POS), proxyTarget);
+
+  // A persistent base cell can be shadowed with ExternRef too. It stays on
+  // the local/base-cell edge path rather than proxy resolution.
+  ASSERT_TRUE(arena.setValueBits(doc.first, ValueKind::ExternRef, foreignBits));
+  EXPECT_EQ(arena.linked(doc.first, doc.dim, DimVector::POS), doc.second);
+  EXPECT_FALSE(arena.linked(doc.first, doc.dim, DimVector::NEG));
 }
 
 TEST(ArenaManifoldTest, netIdenticalShadowEmitsNothing) {

@@ -7,6 +7,7 @@
 #include <string>
 #include <vector>
 
+#include "../support/scratch_dir.hpp"
 #include "common/xanadu/resolver.hpp"
 #include "common/xanadu/scroll.hpp"
 #include "common/xanadu/store.hpp"
@@ -178,7 +179,7 @@ TEST(TranscopyrightUiTest,
      storeAndResolverEndToEndTranscopyrightUnlockPipeline) {
   namespace fs = std::filesystem;
   const auto tempDir =
-      fs::temp_directory_path() /
+      test_support::scratchRoot() /
       ("xudu_tc_ui_test_" +
        std::to_string(
            std::chrono::steady_clock::now().time_since_epoch().count()));

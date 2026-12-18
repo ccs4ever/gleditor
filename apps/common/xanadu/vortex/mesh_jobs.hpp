@@ -83,6 +83,11 @@ struct JobWorkerOptions {
   std::shared_ptr<const xanadu::ContentSource> source;
   std::filesystem::path seedRoot;
   EvaluationBudget budget{};
+  /// The source routes this worker admits. Empty admits sealed artifacts
+  /// only; a job whose tag has no route fails by name.
+  SourceRoutes sources;
+  /// Bounds a job's source or artifact before it is parsed or decoded.
+  SyntaxLimits syntax{};
   ValueLimits values;
   std::size_t maxQueued{64};
   std::size_t maxRetained{1024};

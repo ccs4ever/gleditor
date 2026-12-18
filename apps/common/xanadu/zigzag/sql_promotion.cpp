@@ -142,7 +142,7 @@ SqlPromotion::promoteImpl(const ExternalKey &key) {
   auto res = promote(store_, head_, staging_, *env);
   zigzag::expectMarkOrder(staging_.release(guard));
   if (!res.has_value()) {
-    return std::unexpected("promote() refused the envelope");
+    return std::unexpected(zigzag::toString(res.error()));
   }
   head_ = res->version;
   if (auto r = refold(); !r) {

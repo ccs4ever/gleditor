@@ -13,6 +13,7 @@
 #include <system_error>
 #include <vector>
 
+#include "../support/scratch_dir.hpp"
 #include "common/xanadu/microversion.hpp"
 #include "common/xanadu/store.hpp"
 #include "common/xanadu/user_permascroll.hpp"
@@ -25,7 +26,7 @@ namespace fs = std::filesystem;
 
 struct TempDir {
   fs::path path =
-      fs::temp_directory_path() /
+      test_support::scratchRoot() /
       ("vortex_foreign_mask_export_" +
        std::to_string(
            std::chrono::steady_clock::now().time_since_epoch().count()));
@@ -95,11 +96,10 @@ TEST(VortexForeignMaskExportTest,
     core.bindOutput(copy, firstOwnerSlot);
     core.bindOutput(copy, secondOwnerSlot);
     const auto makeMask = [&](const CellRef ownerSlot) {
-      const CellRef mask = vm.mintOpcode(OpcodeKind::VqlMaskLinks);
+      const CellRef mask = vm.mintOpcode(OpcodeKind::MaskLinks);
       core.bindInput(mask, ownerSlot);
       core.bindInput(mask, arena.makeScalarCell(true));
-      core.bindInput(mask,
-                     arena.makeScalarCell(static_cast<std::int64_t>(axis)));
+      core.bindInput(mask, axis);
       core.bindInput(mask, arena.makeScalarCell(std::int64_t{0}));
       return mask;
     };
@@ -134,11 +134,11 @@ TEST(VortexForeignMaskExportTest,
   ASSERT_EQ(vm.getOpcodeKind(*copy), OpcodeKind::CopyCellRefs);
   const auto firstMask = arena.linked(*copy, core.dims().spin, DimVector::POS);
   ASSERT_TRUE(firstMask);
-  ASSERT_EQ(vm.getOpcodeKind(*firstMask), OpcodeKind::VqlMaskLinks);
+  ASSERT_EQ(vm.getOpcodeKind(*firstMask), OpcodeKind::MaskLinks);
   const auto secondMask =
       arena.linked(*firstMask, core.dims().spin, DimVector::POS);
   ASSERT_TRUE(secondMask);
-  ASSERT_EQ(vm.getOpcodeKind(*secondMask), OpcodeKind::VqlMaskLinks);
+  ASSERT_EQ(vm.getOpcodeKind(*secondMask), OpcodeKind::MaskLinks);
   const auto firstMaskInputs  = core.inputsOf(*firstMask);
   const auto secondMaskInputs = core.inputsOf(*secondMask);
   ASSERT_EQ(firstMaskInputs.size(), 4U);
@@ -151,8 +151,7 @@ TEST(VortexForeignMaskExportTest,
 
   const auto axis = arena.dimensionNamed("d.foreign-axis");
   ASSERT_TRUE(axis);
-  ASSERT_EQ(arena.asInt64(firstMaskInputs[2]),
-            static_cast<std::int64_t>(*axis));
+  ASSERT_EQ(firstMaskInputs[2], *axis);
   const auto firstSpace  = attach(arena, first, "first");
   const auto secondSpace = attach(arena, second, "second");
   ASSERT_NE(firstSpace, secondSpace);

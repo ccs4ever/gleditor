@@ -2,7 +2,7 @@ event Start
 event Cancel
 goal Count() perform
 agent Pauses {
-  var job: Opt<Intention> := none
+  var job: Intention := none
   var progress: Int := 0
   on Start { job := adopt Count() }
   on Cancel {

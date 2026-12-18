@@ -33,6 +33,7 @@
 #include <vector>
 
 #include "common/xanadu/vicon/ast.hpp"
+#include "common/xanadu/vortex/module_builder.hpp"
 #include "common/xanadu/vortex/vortex_core.hpp"
 #include "common/xanadu/vortex/vortex_stdlib.hpp"
 #include "common/xanadu/vortex/vortex_vm.hpp"
@@ -42,11 +43,23 @@ namespace xanadu::vicon {
 /// One compiled vicon program: its entry opcode, the result and suspension
 /// plumbing the driver needs, and the procedures it exported.
 struct CompiledProgram {
-  zigzag::CellRef entry{zigzag::noCell};
-  zigzag::CellRef resultCell{zigzag::noCell}; ///< each produce writes here
-  zigzag::CellRef haltOp{zigzag::noCell};     ///< the shared suspension point
-  zigzag::CellRef failOp{zigzag::noCell};     ///< shared `#Fail` for resume()
+  // compile() returns a CompiledProgram only once every one of these exists
+  // (a failure is a std::unexpected), so none of them is optional.
+  zigzag::CellRef entry;
+  zigzag::CellRef resultCell; ///< each produce writes here
+  zigzag::CellRef haltOp;     ///< the shared suspension point
+  zigzag::CellRef failOp;     ///< shared `#Fail` for resume()
   std::vector<std::pair<std::string, zigzag::CellRef>> procedures;
+  /// Filled only by a compiler built withExports(): the export of `main` and
+  /// one stub per procedure, and every instruction the program minted (the
+  /// module's op enumeration).
+  struct ExportStub {
+    std::string name;
+    zigzag::CellRef entry; ///< a Nop shell whose input wings are the actuals
+    std::size_t arity;
+  };
+  std::vector<ExportStub> exports;
+  std::vector<zigzag::CellRef> ops;
 };
 
 /// Why a source expression could not be compiled — named, so a REPL can say
@@ -90,6 +103,20 @@ public:
     scanSubject_ = subject;
     return this;
   }
+  /// compile() also emits the export stubs of module ABI §11.4 and records
+  /// the op enumeration, for moduleOf().
+  Compiler *withExports(const bool exports = true) noexcept {
+    exports_ = exports;
+    return this;
+  }
+
+  /// @p program, compiled withExports(), as a module (module ABI §11.4):
+  /// `main` and each procedure a wing-bound Generator whose yield point is
+  /// the program's `VICON_HALT` and result cell, with std:goal as a
+  /// dependency. Unbuilt: the caller finishes it into a Context.
+  [[nodiscard]] zigzag::vortex::abi::Result<zigzag::vortex::abi::ModuleBuilder>
+  moduleOf(const CompiledProgram &program, std::string path,
+           std::string versionLabel);
 
   [[nodiscard]] zigzag::vortex::VortexCore &core() noexcept { return core_; }
   [[nodiscard]] zigzag::vortex::VortexVM &vm() noexcept { return vm_; }
@@ -100,20 +127,38 @@ public:
 private:
   // Emission helpers shared by every node kind. Each emit* writes opcode
   // cells into the arena and returns the entry cell of that fragment.
-  struct EmitResult {
-    zigzag::CellRef entry{zigzag::noCell};
-    zigzag::CellRef produceCont{zigzag::noCell}; ///< where produce jumps
-  };
-
   /// Loop context: flags consulted on every produce path in the loop's
   /// dynamic extent (design doc, break/next idiom).
   struct LoopContext {
-    zigzag::CellRef breakFlag{zigzag::noCell};
-    zigzag::CellRef nextFlag{zigzag::noCell};
-    zigzag::CellRef afterLoop{zigzag::noCell};
-    zigzag::CellRef loopHead{zigzag::noCell};
-    zigzag::CellRef resultCell{zigzag::noCell};
+    std::optional<zigzag::CellRef> breakFlag;
+    std::optional<zigzag::CellRef> nextFlag;
+    std::optional<zigzag::CellRef> afterLoop;
+    std::optional<zigzag::CellRef> loopHead;
+    std::optional<zigzag::CellRef> resultCell;
   };
+
+  /// The cells one compile() mints before it emits anything and every emit*
+  /// then relies on. They are a group, not independent optionals: they exist
+  /// together from the start of compile() on, so one optional guards them all
+  /// and plumbing() names the misuse (an emit* called outside compile()) once.
+  struct Plumbing {
+    zigzag::CellRef produceOut; ///< where the current fragment's produce writes
+    zigzag::CellRef produceCont; ///< where produce jumps
+    zigzag::CellRef resultCell;  ///< top-level produce sink
+    zigzag::CellRef haltOp;      ///< shared suspension point
+    zigzag::CellRef failOp;      ///< shared resume/fail op
+    zigzag::CellRef nullCell;    ///< &null
+    zigzag::CellRef scratchCell;
+    zigzag::CellRef zero;
+    zigzag::CellRef one;
+    zigzag::CellRef negOne;
+    zigzag::CellRef retResolve; ///< the one shared Return
+  };
+  [[nodiscard]] Plumbing &plumbing() {
+    if (!plumbing_)
+      throw std::logic_error("vicon emission used outside compile()");
+    return *plumbing_;
+  }
 
   std::expected<zigzag::CellRef, CompileFailure> emitExpr(const Expr &e);
   std::expected<zigzag::CellRef, CompileFailure>
@@ -150,6 +195,9 @@ private:
   /// into scratch and fall through to the next; the last produces outward.
   std::expected<zigzag::CellRef, CompileFailure>
   emitSequence(const std::vector<ExprPtr> &exprs);
+  /// The export stub of procedure @p decl: `p(a1, ..., an)` at top level
+  /// over a Nop shell whose input wings are the actual cells (§11.4).
+  zigzag::CellRef emitExportStub(const ProcDecl &decl);
   /// Guard @p alt with every active `e \ n` kill flag: returns @p alt when
   /// no limit is being emitted, else the head of a `Branch kill -> KILL`
   /// chain falling through to @p alt (design's poisoned-resume idiom).
@@ -159,31 +207,18 @@ private:
   zigzag::vortex::VortexVM vm_;
   zigzag::vortex::VortexStdLib stdlib_;
   std::vector<LoopContext> loopStack_;
-  std::unordered_map<std::string, zigzag::CellRef> procedures_;
-  zigzag::CellRef scanSubject_{zigzag::noCell};
-
-  // -- Per-program emission state --------------------------------------------
-  // Produce context: emitExpr threads the current fragment's result sink
-  // through these members because the emit* signatures return only the
-  // fragment's entry op (the header contract fixed in I1).
-  zigzag::CellRef produceOut_{zigzag::noCell};
-  zigzag::CellRef produceCont_{zigzag::noCell};
-  zigzag::CellRef resultCell_{zigzag::noCell}; ///< top-level produce sink
-  zigzag::CellRef haltOp_{zigzag::noCell};     ///< shared suspension point
-  zigzag::CellRef failOp_{zigzag::noCell};     ///< shared resume/fail op
-  zigzag::CellRef nullCell_{zigzag::noCell};   ///< &null
-  zigzag::CellRef scratchCell_{zigzag::noCell};
-  zigzag::CellRef zero_{zigzag::noCell};
-  zigzag::CellRef one_{zigzag::noCell};
-  zigzag::CellRef negOne_{zigzag::noCell};
-  // Procedure call plumbing: every call site binds __vicon_ret to its own
-  // produce-continuation op and jumps through a per-procedure indirection
-  // cell, patched once the body is emitted (forward refs and recursion).
-  zigzag::CellRef retResolve_{zigzag::noCell};
-  zigzag::CellRef retTmp_{zigzag::noCell};
-  zigzag::CellRef procRes_{zigzag::noCell};
-  bool insideProc_{false};
-  /// name -> scalar cell whose value is patched to the body's entry op.
+  std::optional<zigzag::CellRef> scanSubject_;
+  bool exports_{false};
+  /// Every op mintOp() made since compile() began, for the op enumeration.
+  std::vector<zigzag::CellRef> minted_;
+  std::optional<Plumbing> plumbing_;
+  /// The result cell of the procedure body being emitted; absent at top level,
+  /// which is also how `return` tells the two apart. A call site's Call pushes
+  /// the return address on the cursor's d.stack and every body ends in the
+  /// shared Return.
+  std::optional<zigzag::CellRef> procRes_;
+  /// name -> the Nop a call site targets, linked to the body's entry once the
+  /// body is emitted (a call may precede the body it names).
   std::unordered_map<std::string, zigzag::CellRef> procTargets_;
   /// name -> emitted entry op, for CompiledProgram::procedures.
   std::unordered_map<std::string, zigzag::CellRef> procEntries_;

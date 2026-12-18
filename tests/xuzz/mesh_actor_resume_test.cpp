@@ -1,8 +1,10 @@
 #include <gtest/gtest.h>
 
+#include "../support/scratch_dir.hpp"
 #include "common/xanadu/vortex/mesh_actor.hpp"
 #include "common/xanadu/vortex/mesh_checkpoint.hpp"
 #include "common/xanadu/vortex/mesh_value.hpp"
+#include "common/xanadu/vql/contract_executor.hpp"
 
 namespace zigzag::vortex::mesh {
 namespace {
@@ -40,7 +42,7 @@ protected:
   std::shared_ptr<xanadu::DirectoryContentSource> source =
       std::make_shared<xanadu::DirectoryContentSource>();
   std::filesystem::path directory =
-      std::filesystem::temp_directory_path() /
+      test_support::scratchRoot() /
       ("mesh-actor-resume-" + keys.publicKey.hex());
   MeshActorRuntime previous{priorNode.str(), 7};
   std::string checkpointHash;
@@ -167,6 +169,32 @@ protected:
     return message;
   }
 };
+
+TEST_F(MeshActorResumeTest, TheVmSetupRunsOnAResumedActorBeforeItsGenesis) {
+  const auto seed = seal();
+  ASSERT_TRUE(seed) << seed.error();
+  auto checkpoint = load(*seed);
+  ASSERT_TRUE(checkpoint) << checkpoint.error();
+  std::size_t calls = 0;
+  ActorOptions options;
+  options.vmSetup = [&](VortexVM &vm) {
+    ++calls;
+    return xanadu::vql::installContractExecutor(vm);
+  };
+  MeshActorRuntime resumed("new-device-node", 11, options);
+  configure(resumed, true);
+  std::optional<bool> installedAtGenesis;
+  resumed.setGenesisHook(
+      [&](const ActorGenesis &,
+          WorkerContext &context) -> std::expected<void, ActorError> {
+        installedAtGenesis = context.vm.hasContractExecutor();
+        return {};
+      });
+  ASSERT_TRUE(resumed.resume(owner, freshRequest(), std::move(*checkpoint),
+                             source, wall));
+  EXPECT_EQ(calls, 1U);
+  EXPECT_EQ(installedAtGenesis, true);
+}
 
 TEST_F(MeshActorResumeTest, ReactivationPreservesStateDedupAndChangesPid) {
   const auto seed = seal();
