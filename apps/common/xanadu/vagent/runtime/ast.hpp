@@ -331,10 +331,13 @@ struct PredParam {
   std::string name;
   TypeExpr type;
 };
-/// One `key: literal` of an `arbitrated by` clause; the checker types it.
+/// One `key: literal` (or `key: [literal, ...]`) of an `arbitrated by` clause;
+/// the checker types it.
 struct PolicyArg {
   std::string key;
   ELiteral value;
+  bool isList{false};
+  std::vector<ELiteral> listValues;
   SourceLocation loc{};
 };
 /// `arbitrated by strategy(key: literal, ...)` (P19.4).

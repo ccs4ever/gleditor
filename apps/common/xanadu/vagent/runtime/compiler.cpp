@@ -60,6 +60,7 @@
 #include "common/xanadu/foreign_op_handle.hpp"
 #include "common/xanadu/vagent/runtime/compiler_gen.hpp"
 #include "common/xanadu/vagent/runtime/epistemic_abi_clock.hpp"
+#include "common/xanadu/vagent/runtime/epistemic_abi_policy.hpp"
 #include "common/xanadu/vagent/runtime/epistemic_policy.hpp"
 #include "common/xanadu/vagent/runtime/prelude.hpp"
 #include "common/xanadu/zigzag/cell_views.hpp"
@@ -3196,7 +3197,7 @@ void Gen::mintPredicates() {
 /// have no field rather than a sentinel value.
 void Gen::mintPolicyMaster(CellRef predicate, const ArbitrationPolicy &p,
                            const std::optional<std::string> &signature) {
-  const CellRef master = arena_.makeCell(std::string_view("EpistemicPolicy"));
+  const CellRef master = arena_.makeCell(kEpistemicPolicyRecordName);
   zigzag::expectWritten(
       arena_.link(predicate, dims_.epistemic, DimVector::POS, master));
   CellRef tail     = master;
@@ -3218,10 +3219,11 @@ void Gen::mintPolicyMaster(CellRef predicate, const ArbitrationPolicy &p,
                         const std::optional<std::string> &v) {
     if (v) field(name, arena_.makeCell(std::string_view(*v)));
   };
-  // Shape 1 (epistemic_shape.hpp): the tag and the full signature are
-  // readable from a checkpoint, which the hash alone is not.
-  text("encoding", std::string(kPolicyEncoding));
-  text("signature", signature);
+  text(kPolicyEncodingField, std::string(kPolicyEncoding));
+  text(kPolicySignature, signature);
+  text(kPolicyDomain, arena_.textOf(predicate));
+  field(kPolicyGroupEpoch, arena_.makeScalarCell(std::int64_t{0}));
+  field(kPolicyGroups, arena_.makeCell(kListContent));
   text("strategy", std::string(strategyName(p.strategy)));
   text("model", p.model);
   real("min_confidence", p.minConfidence);
@@ -3235,6 +3237,12 @@ void Gen::mintPolicyMaster(CellRef predicate, const ArbitrationPolicy &p,
   ms("alignment", p.alignmentMs);
   real("score_tolerance", p.scoreTolerance);
   field("allow_untested", arena_.makeScalarCell(p.allowUntested));
+  text("risk", std::string(riskModelName(p.risk)));
+  real("c", p.c);
+  real("epsilon_w", p.epsilonW);
+  real("epsilon_floor", p.epsilonFloor);
+  ms("feedback_horizon", p.feedbackHorizonMs);
+  text("alternative_set", std::string(alternativeSetName(p.alternativeSet)));
   field("continuous", arena_.makeScalarCell(p.continuous));
   real("cluster_tolerance", p.clusterTolerance);
   text("frame", p.frame);
@@ -3244,7 +3252,31 @@ void Gen::mintPolicyMaster(CellRef predicate, const ArbitrationPolicy &p,
   real("max_cluster_diameter", p.maxClusterDiameter);
   real("max_slew", p.maxSlew);
   real("innovation", p.innovation);
-  text("hash", policyHash(p));
+  real("eta0", p.eta0);
+  real("lambda_reg", p.lambdaReg);
+  real("weight_clip", p.weightClip);
+  real("feature_clip", p.featureClip);
+  ms("warmup_labels", p.warmupLabels);
+  ms("abstain_min_labels", p.abstainMinLabels);
+  real("abstain_margin", p.abstainMargin);
+  if (p.features) {
+    const CellRef head = arena_.makeCell(kListContent);
+    std::optional<CellRef> prev;
+    for (const auto &feat : *p.features) {
+      const CellRef elem = arena_.makeCell(std::string_view(feat));
+      if (!prev) {
+        zigzag::expectWritten(
+            arena_.link(head, core_.dims().grab, DimVector::POS, elem));
+      } else {
+        zigzag::expectWritten(
+            arena_.link(*prev, core_.dims().step, DimVector::POS, elem));
+      }
+      prev = elem;
+    }
+    field("features", head);
+  }
+  real("feature_floor", p.featureFloor);
+  text(kPolicyHash, policyHash(p));
 }
 
 const Gen::PredInfo &Gen::predOf(const Term &t) {

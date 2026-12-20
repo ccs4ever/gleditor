@@ -27,6 +27,7 @@
 #include "common/xanadu/system_docs.hpp"
 #include "common/xanadu/torrent.hpp"
 #include "common/xanadu/user_permascroll.hpp"
+#include "common/xanadu/vagent/runtime/agent_executor.hpp"
 #include "common/xanadu/vagent/runtime/epistemic_limits.hpp"
 
 namespace {
@@ -199,6 +200,20 @@ TEST(SystemDocsTest, VagentSettingsSeedWithDesignDefaults) {
       {"vagent.epistemic_report_interval_ms", std::int64_t{1000}},
       {"vagent.epistemic_freeze_min_readings", std::int64_t{4}},
       {"vagent.epistemic_freeze_majority", 0.5},
+      {"vagent.epistemic_gate_half_life", std::int64_t{64}},
+      {"vagent.epistemic_gate_suspect_fraction", 0.30},
+      {"vagent.epistemic_gate_suspect_min_events", std::int64_t{16}},
+      {"vagent.epistemic_gate_fault_fraction", 0.70},
+      {"vagent.epistemic_gate_fault_min_events", std::int64_t{48}},
+      {"vagent.epistemic_gate_slow_half_life", std::int64_t{4096}},
+      {"vagent.epistemic_gate_slow_fraction", 0.70},
+      {"vagent.epistemic_gate_slow_min_events", std::int64_t{2048}},
+      {"vagent.epistemic_ledger_cap", std::int64_t{64}},
+      {"vagent.epistemic_ledger_global_cap", std::int64_t{256}},
+      {"vagent.epistemic_token_cap", std::int64_t{32}},
+      {"vagent.epistemic_token_retention_turns", std::int64_t{256}},
+      {"vagent.epistemic_verify_pending_life_turns", std::int64_t{128}},
+      {"vagent.epistemic_verify_retransmit_bound_turns", std::int64_t{64}},
       {"vagent.admission_pause_ms", std::int64_t{30000}},
   };
   for (const auto &[name, value] : expected) {
@@ -303,6 +318,277 @@ TEST(SystemDocsTest, EpistemicReportLimitsValidateBoundaries) {
             EpistemicLimitError::InvalidReportInterval);
   EXPECT_EQ(epistemicLimitErrorName(EpistemicLimitError::InvalidReportInterval),
             "InvalidReportInterval");
+}
+
+TEST(SystemDocsTest, EpistemicI4GateLedgerTokenLimitsValidateBoundaries) {
+  using namespace xanadu::vagent::runtime;
+  const EpistemicLimits defaults;
+  EXPECT_EQ(defaults.gateHalfLife, 64);
+  EXPECT_DOUBLE_EQ(defaults.gateSuspectFraction, 0.30);
+  EXPECT_EQ(defaults.gateSuspectMinEvents, 16);
+  EXPECT_DOUBLE_EQ(defaults.gateFaultFraction, 0.70);
+  EXPECT_EQ(defaults.gateFaultMinEvents, 48);
+  EXPECT_EQ(defaults.gateSlowHalfLife, 4096);
+  EXPECT_DOUBLE_EQ(defaults.gateSlowFraction, 0.70);
+  EXPECT_EQ(defaults.gateSlowMinEvents, 2048);
+  EXPECT_EQ(defaults.ledgerCap, 64);
+  EXPECT_EQ(defaults.ledgerGlobalCap, 256);
+  EXPECT_EQ(defaults.tokenCap, 32);
+  EXPECT_EQ(defaults.tokenRetentionTurns, 256);
+  EXPECT_EQ(defaults.verifyPendingLifeTurns, 128);
+  EXPECT_EQ(defaults.verifyRetransmitBoundTurns, 64);
+  EXPECT_TRUE(defaults.validate());
+
+  // Seeded system://settings loads all 14 settings and custom valid values.
+  {
+    xanadu::Store store;
+    store.setSystem(true);
+    xanadu::initializeSystemStore(store, SystemDocKind::Settings);
+    auto model = xanadu::SystemStoreModel::fromStore(store);
+    ASSERT_TRUE(model.isValid()) << model.validationError();
+    EXPECT_EQ(AgentSettings::fromModel(model).epistemic, EpistemicLimits{});
+
+    auto head = store.primaryCurrentVersion();
+    head      = xanadu::setSetting(store, head,
+                                   xanadu::settings::kVagentEpistemicGateHalfLife,
+                                   std::int64_t{128});
+    head      = xanadu::setSetting(
+        store, head, xanadu::settings::kVagentEpistemicGateSuspectFraction,
+        0.25);
+    head = xanadu::setSetting(
+        store, head, xanadu::settings::kVagentEpistemicGateSuspectMinEvents,
+        std::int64_t{20});
+    head = xanadu::setSetting(
+        store, head, xanadu::settings::kVagentEpistemicGateFaultFraction, 0.80);
+    head = xanadu::setSetting(
+        store, head, xanadu::settings::kVagentEpistemicGateFaultMinEvents,
+        std::int64_t{60});
+    head = xanadu::setSetting(
+        store, head, xanadu::settings::kVagentEpistemicGateSlowHalfLife,
+        std::int64_t{2048});
+    head = xanadu::setSetting(
+        store, head, xanadu::settings::kVagentEpistemicGateSlowFraction, 0.75);
+    head = xanadu::setSetting(
+        store, head, xanadu::settings::kVagentEpistemicGateSlowMinEvents,
+        std::int64_t{1024});
+    head = xanadu::setSetting(store, head,
+                              xanadu::settings::kVagentEpistemicLedgerCap,
+                              std::int64_t{32});
+    head = xanadu::setSetting(store, head,
+                              xanadu::settings::kVagentEpistemicLedgerGlobalCap,
+                              std::int64_t{512});
+    head = xanadu::setSetting(store, head,
+                              xanadu::settings::kVagentEpistemicTokenCap,
+                              std::int64_t{16});
+    head = xanadu::setSetting(
+        store, head, xanadu::settings::kVagentEpistemicTokenRetentionTurns,
+        std::int64_t{300});
+    head = xanadu::setSetting(
+        store, head, xanadu::settings::kVagentEpistemicVerifyPendingLifeTurns,
+        std::int64_t{150});
+    head = xanadu::setSetting(
+        store, head,
+        xanadu::settings::kVagentEpistemicVerifyRetransmitBoundTurns,
+        std::int64_t{100});
+    store.repointCurrentVersion(head);
+    const auto customModel = xanadu::SystemStoreModel::fromStore(store);
+    ASSERT_TRUE(customModel.isValid()) << customModel.validationError();
+    const auto loaded = AgentSettings::fromModel(customModel).epistemic;
+    EXPECT_EQ(loaded.gateHalfLife, 128);
+    EXPECT_DOUBLE_EQ(loaded.gateSuspectFraction, 0.25);
+    EXPECT_EQ(loaded.gateSuspectMinEvents, 20);
+    EXPECT_DOUBLE_EQ(loaded.gateFaultFraction, 0.80);
+    EXPECT_EQ(loaded.gateFaultMinEvents, 60);
+    EXPECT_EQ(loaded.gateSlowHalfLife, 2048);
+    EXPECT_DOUBLE_EQ(loaded.gateSlowFraction, 0.75);
+    EXPECT_EQ(loaded.gateSlowMinEvents, 1024);
+    EXPECT_EQ(loaded.ledgerCap, 32);
+    EXPECT_EQ(loaded.ledgerGlobalCap, 512);
+    EXPECT_EQ(loaded.tokenCap, 16);
+    EXPECT_EQ(loaded.tokenRetentionTurns, 300);
+    EXPECT_EQ(loaded.verifyPendingLifeTurns, 150);
+    EXPECT_EQ(loaded.verifyRetransmitBoundTurns, 100);
+  }
+
+  const auto check = [](auto change) {
+    EpistemicLimits l;
+    change(l);
+    return l.validate();
+  };
+  const double nan = std::numeric_limits<double>::quiet_NaN();
+  const double inf = std::numeric_limits<double>::infinity();
+
+  // gate_half_life: [1, 1'000'000]
+  EXPECT_EQ(check([](auto &l) { l.gateHalfLife = 0; }).error(),
+            EpistemicLimitError::InvalidGateHalfLife);
+  EXPECT_EQ(check([](auto &l) { l.gateHalfLife = 1'000'001; }).error(),
+            EpistemicLimitError::InvalidGateHalfLife);
+  EXPECT_TRUE(check([](auto &l) {
+    l.gateHalfLife         = 1;
+    l.gateSuspectMinEvents = 1;
+    l.gateFaultMinEvents   = 1;
+    l.gateSlowHalfLife     = 8;
+    l.gateSlowMinEvents    = 1;
+  }));
+  EXPECT_TRUE(check([](auto &l) {
+                l.gateHalfLife     = 1'000'000;
+                l.gateSlowHalfLife = 8'000'000; // still fails slow max below
+              }).error() == EpistemicLimitError::InvalidGateSlowHalfLife);
+  EXPECT_TRUE(check([](auto &l) {
+    l.gateHalfLife     = 125'000;
+    l.gateSlowHalfLife = 1'000'000;
+  }));
+
+  // gate_suspect_fraction: (0, 1]
+  for (const double bad : {0.0, -0.1, 1.0001, nan, inf, -inf}) {
+    EXPECT_EQ(check([&](auto &l) { l.gateSuspectFraction = bad; }).error(),
+              EpistemicLimitError::InvalidGateSuspectFraction)
+        << bad;
+  }
+  EXPECT_TRUE(check([](auto &l) { l.gateSuspectFraction = 1e-6; }));
+  EXPECT_TRUE(check([](auto &l) {
+                l.gateSuspectFraction = 1.0;
+                l.gateFaultFraction   = 1.0; // must be strictly > suspect
+              }).error() == EpistemicLimitError::InvalidGateFaultFraction);
+
+  // gate_suspect_min_events: [1, floor(0.9 * healthWeightCap(64)) == 83]
+  EXPECT_EQ(check([](auto &l) { l.gateSuspectMinEvents = 0; }).error(),
+            EpistemicLimitError::InvalidGateSuspectMinEvents);
+  EXPECT_EQ(check([](auto &l) { l.gateSuspectMinEvents = 84; }).error(),
+            EpistemicLimitError::InvalidGateSuspectMinEvents);
+  EXPECT_TRUE(check([](auto &l) {
+    l.gateSuspectMinEvents = 83;
+    l.gateFaultMinEvents   = 83;
+  }));
+
+  // gate_fault_fraction: (gate_suspect_fraction, 1]
+  for (const double bad : {0.30, 0.29, 1.0001, nan, inf, -inf}) {
+    EXPECT_EQ(check([&](auto &l) { l.gateFaultFraction = bad; }).error(),
+              EpistemicLimitError::InvalidGateFaultFraction)
+        << bad;
+  }
+  EXPECT_TRUE(check([](auto &l) { l.gateFaultFraction = 1.0; }));
+
+  // gate_fault_min_events: [gate_suspect_min_events, 83]
+  EXPECT_EQ(check([](auto &l) { l.gateFaultMinEvents = 15; }).error(),
+            EpistemicLimitError::InvalidGateFaultMinEvents);
+  EXPECT_EQ(check([](auto &l) { l.gateFaultMinEvents = 84; }).error(),
+            EpistemicLimitError::InvalidGateFaultMinEvents);
+  EXPECT_TRUE(check([](auto &l) { l.gateFaultMinEvents = 16; }));
+  EXPECT_TRUE(check([](auto &l) { l.gateFaultMinEvents = 83; }));
+
+  // gate_slow_half_life: [8 * gate_half_life, 1'000'000]
+  EXPECT_EQ(check([](auto &l) { l.gateSlowHalfLife = 511; }).error(),
+            EpistemicLimitError::InvalidGateSlowHalfLife);
+  EXPECT_EQ(check([](auto &l) { l.gateSlowHalfLife = 1'000'001; }).error(),
+            EpistemicLimitError::InvalidGateSlowHalfLife);
+  EXPECT_TRUE(check([](auto &l) {
+    l.gateSlowHalfLife  = 512;
+    l.gateSlowMinEvents = 1;
+  }));
+  EXPECT_TRUE(check([](auto &l) { l.gateSlowHalfLife = 1'000'000; }));
+
+  // gate_slow_fraction: (gate_suspect_fraction, 1]
+  for (const double bad : {0.30, 0.25, 1.0001, nan, inf, -inf}) {
+    EXPECT_EQ(check([&](auto &l) { l.gateSlowFraction = bad; }).error(),
+              EpistemicLimitError::InvalidGateSlowFraction)
+        << bad;
+  }
+  EXPECT_TRUE(check([](auto &l) { l.gateSlowFraction = 1.0; }));
+
+  // gate_slow_min_events: [1, floor(0.9 * healthWeightCap(4096)) == 5318]
+  EXPECT_EQ(check([](auto &l) { l.gateSlowMinEvents = 0; }).error(),
+            EpistemicLimitError::InvalidGateSlowMinEvents);
+  EXPECT_EQ(check([](auto &l) { l.gateSlowMinEvents = 5319; }).error(),
+            EpistemicLimitError::InvalidGateSlowMinEvents);
+  EXPECT_TRUE(check([](auto &l) { l.gateSlowMinEvents = 1; }));
+  EXPECT_TRUE(check([](auto &l) { l.gateSlowMinEvents = 5318; }));
+
+  // ledger_cap: [1, 1024] & ledger_global_cap: [ledger_cap, 4096]
+  EXPECT_EQ(check([](auto &l) { l.ledgerCap = 0; }).error(),
+            EpistemicLimitError::InvalidLedgerCap);
+  EXPECT_EQ(check([](auto &l) { l.ledgerCap = 1025; }).error(),
+            EpistemicLimitError::InvalidLedgerCap);
+  EXPECT_TRUE(check([](auto &l) { l.ledgerCap = 1; }));
+  EXPECT_TRUE(check([](auto &l) {
+    l.ledgerCap       = 1024;
+    l.ledgerGlobalCap = 1024;
+  }));
+  EXPECT_EQ(check([](auto &l) { l.ledgerGlobalCap = 63; }).error(),
+            EpistemicLimitError::InvalidLedgerGlobalCap);
+  EXPECT_EQ(check([](auto &l) { l.ledgerGlobalCap = 4097; }).error(),
+            EpistemicLimitError::InvalidLedgerGlobalCap);
+  EXPECT_TRUE(check([](auto &l) { l.ledgerGlobalCap = 4096; }));
+
+  // token_cap: [1, 512]
+  EXPECT_EQ(check([](auto &l) { l.tokenCap = 0; }).error(),
+            EpistemicLimitError::InvalidTokenCap);
+  EXPECT_EQ(check([](auto &l) { l.tokenCap = 513; }).error(),
+            EpistemicLimitError::InvalidTokenCap);
+  EXPECT_TRUE(check([](auto &l) { l.tokenCap = 1; }));
+  EXPECT_TRUE(check([](auto &l) { l.tokenCap = 512; }));
+
+  // token_retention_turns, verify_pending_life_turns,
+  // verify_retransmit_bound_turns, and cross-field retention >= pending +
+  // retransmit
+  EXPECT_EQ(check([](auto &l) { l.tokenRetentionTurns = 1; }).error(),
+            EpistemicLimitError::InvalidTokenRetentionTurns);
+  EXPECT_EQ(check([](auto &l) { l.tokenRetentionTurns = 1'000'001; }).error(),
+            EpistemicLimitError::InvalidTokenRetentionTurns);
+  EXPECT_EQ(check([](auto &l) { l.tokenRetentionTurns = 191; }).error(),
+            EpistemicLimitError::InvalidTokenRetentionTurns);
+  EXPECT_TRUE(check([](auto &l) { l.tokenRetentionTurns = 192; }));
+  EXPECT_TRUE(check([](auto &l) { l.tokenRetentionTurns = 1'000'000; }));
+
+  EXPECT_EQ(check([](auto &l) { l.verifyPendingLifeTurns = 0; }).error(),
+            EpistemicLimitError::InvalidVerifyPendingLifeTurns);
+  EXPECT_EQ(check([](auto &l) { l.verifyPendingLifeTurns = 500'001; }).error(),
+            EpistemicLimitError::InvalidVerifyPendingLifeTurns);
+  EXPECT_TRUE(check([](auto &l) {
+    l.verifyPendingLifeTurns = 500'000;
+    l.tokenRetentionTurns    = 500'064;
+  }));
+
+  EXPECT_EQ(check([](auto &l) { l.verifyRetransmitBoundTurns = 0; }).error(),
+            EpistemicLimitError::InvalidVerifyRetransmitBoundTurns);
+  EXPECT_EQ(
+      check([](auto &l) { l.verifyRetransmitBoundTurns = 500'001; }).error(),
+      EpistemicLimitError::InvalidVerifyRetransmitBoundTurns);
+  EXPECT_TRUE(check([](auto &l) {
+    l.verifyRetransmitBoundTurns = 500'000;
+    l.tokenRetentionTurns        = 500'128;
+  }));
+
+  for (const auto &[err, name] :
+       std::array<std::pair<EpistemicLimitError, std::string_view>, 14>{{
+           {EpistemicLimitError::InvalidGateHalfLife, "InvalidGateHalfLife"},
+           {EpistemicLimitError::InvalidGateSuspectFraction,
+            "InvalidGateSuspectFraction"},
+           {EpistemicLimitError::InvalidGateSuspectMinEvents,
+            "InvalidGateSuspectMinEvents"},
+           {EpistemicLimitError::InvalidGateFaultFraction,
+            "InvalidGateFaultFraction"},
+           {EpistemicLimitError::InvalidGateFaultMinEvents,
+            "InvalidGateFaultMinEvents"},
+           {EpistemicLimitError::InvalidGateSlowHalfLife,
+            "InvalidGateSlowHalfLife"},
+           {EpistemicLimitError::InvalidGateSlowFraction,
+            "InvalidGateSlowFraction"},
+           {EpistemicLimitError::InvalidGateSlowMinEvents,
+            "InvalidGateSlowMinEvents"},
+           {EpistemicLimitError::InvalidLedgerCap, "InvalidLedgerCap"},
+           {EpistemicLimitError::InvalidLedgerGlobalCap,
+            "InvalidLedgerGlobalCap"},
+           {EpistemicLimitError::InvalidTokenCap, "InvalidTokenCap"},
+           {EpistemicLimitError::InvalidTokenRetentionTurns,
+            "InvalidTokenRetentionTurns"},
+           {EpistemicLimitError::InvalidVerifyPendingLifeTurns,
+            "InvalidVerifyPendingLifeTurns"},
+           {EpistemicLimitError::InvalidVerifyRetransmitBoundTurns,
+            "InvalidVerifyRetransmitBoundTurns"},
+       }}) {
+    EXPECT_EQ(epistemicLimitErrorName(err), name);
+  }
 }
 
 TEST(SystemDocsTest, KeymapScopesFollowTheActionFamily) {

@@ -6,7 +6,9 @@
 #include <stdexcept>
 
 #include "common/xanadu/vagent/runtime/agent_executor.hpp"
+#include "common/xanadu/vagent/runtime/epistemic_abi_policy.hpp"
 #include "common/xanadu/vagent/runtime/epistemic_limits.hpp"
+#include "common/xanadu/vagent/runtime/epistemic_policy.hpp"
 #include "common/xanadu/vagent/runtime/program.hpp"
 #include "common/xanadu/vagent/runtime/runtime_abi.hpp"
 
@@ -279,5 +281,21 @@ agent A {
   const auto *context = host.executor().context(*pid);
   ASSERT_NE(context, nullptr);
   EXPECT_FALSE(context->vm.scopedEvaluationLimits());
+}
+
+TEST(VagentEpistemicAbi, PolicyRecordAndEncodingArePinned) {
+  EXPECT_EQ(kPolicyEncoding, "vagent-policy-3");
+  EXPECT_EQ(kEpistemicPolicyRecordName, "EpistemicPolicy");
+  EXPECT_EQ(kPolicyEncodingField, "encoding");
+  EXPECT_EQ(kPolicySignature, "signature");
+  EXPECT_EQ(kPolicyHash, "hash");
+  EXPECT_EQ(kPolicyDomain, "domain");
+  EXPECT_EQ(kPolicyGroupEpoch, "group_epoch");
+  EXPECT_EQ(kPolicyGroups, "groups");
+  EXPECT_DOUBLE_EQ(kDefaultScoreTolerance, 1e-9);
+  EXPECT_DOUBLE_EQ(kDefaultEpsilonW, 1e-6);
+  EXPECT_DOUBLE_EQ(kDefaultEpsilonFloor, 1e-3);
+  EXPECT_DOUBLE_EQ(kDefaultRiskC, 1.0);
+  EXPECT_DOUBLE_EQ(kDefaultSgdFeatureClip, 10.0);
 }
 } // namespace

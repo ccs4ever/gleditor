@@ -389,6 +389,34 @@ inline constexpr std::string_view kVagentEpistemicFreezeMajority =
     "vagent.epistemic_freeze_majority";
 inline constexpr std::string_view kVagentEpistemicSequenceGapNote =
     "vagent.epistemic_sequence_gap_note";
+inline constexpr std::string_view kVagentEpistemicGateHalfLife =
+    "vagent.epistemic_gate_half_life";
+inline constexpr std::string_view kVagentEpistemicGateSuspectFraction =
+    "vagent.epistemic_gate_suspect_fraction";
+inline constexpr std::string_view kVagentEpistemicGateSuspectMinEvents =
+    "vagent.epistemic_gate_suspect_min_events";
+inline constexpr std::string_view kVagentEpistemicGateFaultFraction =
+    "vagent.epistemic_gate_fault_fraction";
+inline constexpr std::string_view kVagentEpistemicGateFaultMinEvents =
+    "vagent.epistemic_gate_fault_min_events";
+inline constexpr std::string_view kVagentEpistemicGateSlowHalfLife =
+    "vagent.epistemic_gate_slow_half_life";
+inline constexpr std::string_view kVagentEpistemicGateSlowFraction =
+    "vagent.epistemic_gate_slow_fraction";
+inline constexpr std::string_view kVagentEpistemicGateSlowMinEvents =
+    "vagent.epistemic_gate_slow_min_events";
+inline constexpr std::string_view kVagentEpistemicLedgerCap =
+    "vagent.epistemic_ledger_cap";
+inline constexpr std::string_view kVagentEpistemicLedgerGlobalCap =
+    "vagent.epistemic_ledger_global_cap";
+inline constexpr std::string_view kVagentEpistemicTokenCap =
+    "vagent.epistemic_token_cap";
+inline constexpr std::string_view kVagentEpistemicTokenRetentionTurns =
+    "vagent.epistemic_token_retention_turns";
+inline constexpr std::string_view kVagentEpistemicVerifyPendingLifeTurns =
+    "vagent.epistemic_verify_pending_life_turns";
+inline constexpr std::string_view kVagentEpistemicVerifyRetransmitBoundTurns =
+    "vagent.epistemic_verify_retransmit_bound_turns";
 inline constexpr std::string_view kVagentTuiBorders = "vagent.tui.borders";
 inline constexpr std::string_view kVagentTuiHistorySize =
     "vagent.tui.history_size";

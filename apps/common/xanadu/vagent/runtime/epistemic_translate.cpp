@@ -13,6 +13,7 @@
 #include "common/xanadu/provenance.hpp"
 #include "common/xanadu/scalar.hpp"
 #include "common/xanadu/vagent/runtime/epistemic_abi_health.hpp"
+#include "common/xanadu/vagent/runtime/epistemic_abi_policy.hpp"
 #include "common/xanadu/vagent/runtime/epistemic_limits.hpp"
 #include "common/xanadu/vagent/runtime/epistemic_translate_registry.hpp"
 #include "common/xanadu/vagent/runtime/runtime_abi.hpp"
@@ -110,31 +111,60 @@ decodePolicy(const zigzag::ArenaManifold &arena, const ValueDims &vd,
   const auto c      = std::ranges::find_if(
       clocks, [&](auto v) { return clockName(v) == *clock; });
   if (c == clocks.end()) return std::nullopt;
-  p.clock                  = *c;
-  p.model                  = *model;
-  const auto minConfidence = real("min_confidence");
-  const auto alpha         = real("prior_alpha");
-  const auto beta          = real("prior_beta");
-  const auto maxAge        = integer("max_age");
-  const auto skew          = integer("clock_skew");
-  const auto uncertainty   = integer("max_uncertainty");
-  const auto tolerance     = real("score_tolerance");
-  const auto untested      = flag("allow_untested");
-  const auto continuous    = flag("continuous");
+  p.clock                    = *c;
+  p.model                    = *model;
+  const auto minConfidence   = real("min_confidence");
+  const auto alpha           = real("prior_alpha");
+  const auto beta            = real("prior_beta");
+  const auto maxAge          = integer("max_age");
+  const auto skew            = integer("clock_skew");
+  const auto uncertainty     = integer("max_uncertainty");
+  const auto alignment       = integer("alignment");
+  const auto tolerance       = real("score_tolerance");
+  const auto untested        = flag("allow_untested");
+  const auto risk            = text("risk");
+  const auto riskC           = real("c");
+  const auto epsilonW        = real("epsilon_w");
+  const auto epsilonFloor    = real("epsilon_floor");
+  const auto feedbackHorizon = integer("feedback_horizon");
+  const auto altSet          = text("alternative_set");
+  const auto continuous      = flag("continuous");
   if (!minConfidence || !alpha || !beta || !maxAge || !skew || !uncertainty ||
-      !tolerance || !untested || !continuous)
+      !alignment || !tolerance || !untested || !risk || !epsilonW ||
+      !epsilonFloor || !feedbackHorizon || !altSet || !continuous)
     return std::nullopt;
+  if (*risk == riskModelName(RiskModel::Mean)) {
+    if (riskC) return std::nullopt;
+    p.risk = RiskModel::Mean;
+  } else if (*risk == riskModelName(RiskModel::Lcb)) {
+    if (!riskC) return std::nullopt;
+    p.risk = RiskModel::Lcb;
+    p.c    = riskC;
+  } else {
+    return std::nullopt;
+  }
+  if (*altSet == alternativeSetName(AlternativeSet::Open)) {
+    p.alternativeSet = AlternativeSet::Open;
+  } else if (*altSet ==
+             alternativeSetName(AlternativeSet::FunctionalExhaustive)) {
+    p.alternativeSet = AlternativeSet::FunctionalExhaustive;
+  } else {
+    return std::nullopt;
+  }
   p.minConfidence      = *minConfidence;
   p.priorAlpha         = *alpha;
   p.priorBeta          = *beta;
   p.maxAgeMs           = *maxAge;
   p.clockSkewMs        = *skew;
   p.maxUncertaintyMs   = *uncertainty;
+  p.decayMs            = integer("decay");
+  p.alignmentMs        = *alignment;
   p.scoreTolerance     = *tolerance;
   p.allowUntested      = *untested;
+  p.epsilonW           = *epsilonW;
+  p.epsilonFloor       = *epsilonFloor;
+  p.feedbackHorizonMs  = *feedbackHorizon;
   p.continuous         = *continuous;
-  p.decayMs            = integer("decay");
-  p.alignmentMs        = integer("alignment");
   p.clusterTolerance   = real("cluster_tolerance");
   p.frame              = text("frame");
   p.units              = text("units");
@@ -143,6 +173,25 @@ decodePolicy(const zigzag::ArenaManifold &arena, const ValueDims &vd,
   p.maxClusterDiameter = real("max_cluster_diameter");
   p.maxSlew            = real("max_slew");
   p.innovation         = real("innovation");
+  if (p.model == kOnlineSgdModel) {
+    p.eta0             = real("eta0");
+    p.lambdaReg        = real("lambda_reg");
+    p.weightClip       = real("weight_clip");
+    p.featureClip      = real("feature_clip");
+    p.warmupLabels     = integer("warmup_labels");
+    p.abstainMinLabels = integer("abstain_min_labels");
+    p.abstainMargin    = real("abstain_margin");
+    p.featureFloor     = real("feature_floor");
+    if (const auto feats = cell("features")) {
+      std::vector<std::string> names;
+      if (const auto first = arena.linked(*feats, vd.grab)) {
+        names.push_back(arena.textOf(*first));
+        for (const auto e : zigzag::rankAfter(arena, *first, vd.step))
+          names.push_back(arena.textOf(e));
+      }
+      p.features = std::move(names);
+    }
+  }
   return p;
 }
 
@@ -182,7 +231,7 @@ checkPredicateKeys(const zigzag::ArenaManifold &arena, const CellRef agent,
     const auto name   = arena.textOf(predicate);
     const auto master = arena.linked(predicate, *dims.epistemic);
     const auto was =
-        master ? textField(arena, *vd, *master, "hash") : std::nullopt;
+        master ? textField(arena, *vd, *master, kPolicyHash) : std::nullopt;
     const auto next = into.predicates.find(name);
     if (next == into.predicates.end()) {
       // A plain predicate is dropped as it always was; one with a policy
@@ -198,7 +247,7 @@ checkPredicateKeys(const zigzag::ArenaManifold &arena, const CellRef agent,
     // A tag change changes the hash too, so the tag is read first: it names
     // the cause where the hash only says that something differs.
     if (was) {
-      const auto tag = textField(arena, *vd, *master, "encoding");
+      const auto tag = textField(arena, *vd, *master, kPolicyEncodingField);
       if (tag != std::optional<std::string>{kPolicyEncoding})
         return refuse(TransferCode::PolicyEncodingChanged,
                       {.subject = name,
@@ -215,9 +264,17 @@ checkPredicateKeys(const zigzag::ArenaManifold &arena, const CellRef agent,
     auto decoded = decodePolicy(arena, *vd, *master);
     if (!decoded || policyHash(*decoded) != *was)
       return refuse(TransferCode::StateInconsistent, {.subject = name});
+    const auto domain    = textField(arena, *vd, *master, kPolicyDomain);
+    const auto epochCell = fieldValue(arena, *vd, *master, kPolicyGroupEpoch);
+    const auto epoch     = epochCell ? arena.asInt64(*epochCell) : std::nullopt;
+    const auto groupsCell = fieldValue(arena, *vd, *master, kPolicyGroups);
+    if (!domain || domain->empty() || !epoch || *epoch < 0 || !groupsCell ||
+        arena.textOf(*groupsCell) != kListContent)
+      return refuse(TransferCode::StateInconsistent, {.subject = name});
     const PredicateKey saved{
-        .signature = textField(arena, *vd, *master, "signature").value_or(""),
-        .policy    = std::move(decoded)};
+        .signature =
+            textField(arena, *vd, *master, kPolicySignature).value_or(""),
+        .policy = std::move(decoded)};
     const auto expected = keyOf(name, next->second);
     if (matcher.find(saved)) continue;
     if (saved.policy != expected.policy)

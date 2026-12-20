@@ -287,6 +287,39 @@ inline constexpr std::int64_t kDefaultCommonCauseWindowMs = 10'000;
 inline constexpr std::int64_t kMinCommonCauseWindowMs     = 100;
 inline constexpr std::int64_t kMaxCommonCauseWindowMs     = 3'600'000;
 
+// Residual-gate health bounds (I4-D1 section 7.2, I4-D2 section 2.3).
+inline constexpr std::int64_t kDefaultEpistemicGateHalfLife         = 64;
+inline constexpr std::int64_t kMinEpistemicGateHalfLife             = 1;
+inline constexpr std::int64_t kMaxEpistemicGateHalfLife             = 1'000'000;
+inline constexpr double kDefaultEpistemicGateSuspectFraction        = 0.30;
+inline constexpr std::int64_t kDefaultEpistemicGateSuspectMinEvents = 16;
+inline constexpr double kDefaultEpistemicGateFaultFraction          = 0.70;
+inline constexpr std::int64_t kDefaultEpistemicGateFaultMinEvents   = 48;
+inline constexpr std::int64_t kDefaultEpistemicGateSlowHalfLife     = 4096;
+inline constexpr std::int64_t kMaxEpistemicGateSlowHalfLife         = 1'000'000;
+inline constexpr std::int64_t kGateSlowHalfLifeMultiplier           = 8;
+inline constexpr double kDefaultEpistemicGateSlowFraction           = 0.70;
+inline constexpr std::int64_t kDefaultEpistemicGateSlowMinEvents    = 2048;
+
+// Calibration ledger and commit-point verification token bounds (I4-D2 2.3).
+inline constexpr std::int64_t kDefaultEpistemicLedgerCap           = 64;
+inline constexpr std::int64_t kMinEpistemicLedgerCap               = 1;
+inline constexpr std::int64_t kMaxEpistemicLedgerCap               = 1024;
+inline constexpr std::int64_t kDefaultEpistemicLedgerGlobalCap     = 256;
+inline constexpr std::int64_t kMaxEpistemicLedgerGlobalCap         = 4096;
+inline constexpr std::int64_t kDefaultEpistemicTokenCap            = 32;
+inline constexpr std::int64_t kMinEpistemicTokenCap                = 1;
+inline constexpr std::int64_t kMaxEpistemicTokenCap                = 512;
+inline constexpr std::int64_t kDefaultEpistemicTokenRetentionTurns = 256;
+inline constexpr std::int64_t kMinEpistemicTokenRetentionTurns     = 2;
+inline constexpr std::int64_t kMaxEpistemicTokenRetentionTurns     = 1'000'000;
+inline constexpr std::int64_t kDefaultEpistemicVerifyPendingLifeTurns = 128;
+inline constexpr std::int64_t kMinEpistemicVerifyPendingLifeTurns     = 1;
+inline constexpr std::int64_t kMaxEpistemicVerifyPendingLifeTurns     = 500'000;
+inline constexpr std::int64_t kDefaultEpistemicVerifyRetransmitBoundTurns = 64;
+inline constexpr std::int64_t kMinEpistemicVerifyRetransmitBoundTurns     = 1;
+inline constexpr std::int64_t kMaxEpistemicVerifyRetransmitBoundTurns = 500'000;
+
 enum class EpistemicLimitError : std::uint8_t {
   InvalidSources,
   InvalidCandidates,
@@ -316,6 +349,20 @@ enum class EpistemicLimitError : std::uint8_t {
   InvalidHeartbeatFloor,
   InvalidFreezeMinReadings,
   InvalidFreezeMajority,
+  InvalidGateHalfLife,
+  InvalidGateSuspectFraction,
+  InvalidGateSuspectMinEvents,
+  InvalidGateFaultFraction,
+  InvalidGateFaultMinEvents,
+  InvalidGateSlowHalfLife,
+  InvalidGateSlowFraction,
+  InvalidGateSlowMinEvents,
+  InvalidLedgerCap,
+  InvalidLedgerGlobalCap,
+  InvalidTokenCap,
+  InvalidTokenRetentionTurns,
+  InvalidVerifyPendingLifeTurns,
+  InvalidVerifyRetransmitBoundTurns,
 };
 
 [[nodiscard]] constexpr std::string_view
@@ -377,6 +424,34 @@ epistemicLimitErrorName(EpistemicLimitError error) noexcept {
     return "InvalidFreezeMinReadings";
   case EpistemicLimitError::InvalidFreezeMajority:
     return "InvalidFreezeMajority";
+  case EpistemicLimitError::InvalidGateHalfLife:
+    return "InvalidGateHalfLife";
+  case EpistemicLimitError::InvalidGateSuspectFraction:
+    return "InvalidGateSuspectFraction";
+  case EpistemicLimitError::InvalidGateSuspectMinEvents:
+    return "InvalidGateSuspectMinEvents";
+  case EpistemicLimitError::InvalidGateFaultFraction:
+    return "InvalidGateFaultFraction";
+  case EpistemicLimitError::InvalidGateFaultMinEvents:
+    return "InvalidGateFaultMinEvents";
+  case EpistemicLimitError::InvalidGateSlowHalfLife:
+    return "InvalidGateSlowHalfLife";
+  case EpistemicLimitError::InvalidGateSlowFraction:
+    return "InvalidGateSlowFraction";
+  case EpistemicLimitError::InvalidGateSlowMinEvents:
+    return "InvalidGateSlowMinEvents";
+  case EpistemicLimitError::InvalidLedgerCap:
+    return "InvalidLedgerCap";
+  case EpistemicLimitError::InvalidLedgerGlobalCap:
+    return "InvalidLedgerGlobalCap";
+  case EpistemicLimitError::InvalidTokenCap:
+    return "InvalidTokenCap";
+  case EpistemicLimitError::InvalidTokenRetentionTurns:
+    return "InvalidTokenRetentionTurns";
+  case EpistemicLimitError::InvalidVerifyPendingLifeTurns:
+    return "InvalidVerifyPendingLifeTurns";
+  case EpistemicLimitError::InvalidVerifyRetransmitBoundTurns:
+    return "InvalidVerifyRetransmitBoundTurns";
   }
   return "Unknown";
 }
@@ -560,6 +635,23 @@ struct EpistemicLimits {
   std::int64_t healthDeviceReasons{kDefaultEpistemicHealthDeviceReasons};
   std::int64_t healthEvidenceReasons{kDefaultEpistemicHealthEvidenceReasons};
   std::int64_t reportIntervalMs{kDefaultEpistemicReportIntervalMs};
+  /// Residual-gate health estimator settings (I4-D1 section 7.2).
+  std::int64_t gateHalfLife{kDefaultEpistemicGateHalfLife};
+  double gateSuspectFraction{kDefaultEpistemicGateSuspectFraction};
+  std::int64_t gateSuspectMinEvents{kDefaultEpistemicGateSuspectMinEvents};
+  double gateFaultFraction{kDefaultEpistemicGateFaultFraction};
+  std::int64_t gateFaultMinEvents{kDefaultEpistemicGateFaultMinEvents};
+  std::int64_t gateSlowHalfLife{kDefaultEpistemicGateSlowHalfLife};
+  double gateSlowFraction{kDefaultEpistemicGateSlowFraction};
+  std::int64_t gateSlowMinEvents{kDefaultEpistemicGateSlowMinEvents};
+  /// Calibration ledger and verification token bounds (I4-D2 section 2.3).
+  std::int64_t ledgerCap{kDefaultEpistemicLedgerCap};
+  std::int64_t ledgerGlobalCap{kDefaultEpistemicLedgerGlobalCap};
+  std::int64_t tokenCap{kDefaultEpistemicTokenCap};
+  std::int64_t tokenRetentionTurns{kDefaultEpistemicTokenRetentionTurns};
+  std::int64_t verifyPendingLifeTurns{kDefaultEpistemicVerifyPendingLifeTurns};
+  std::int64_t verifyRetransmitBoundTurns{
+      kDefaultEpistemicVerifyRetransmitBoundTurns};
 
   /// Slots past `arenaSlots` that only settle turns may use, so a batch of
   /// belief events still settles when the allowance is spent. Zero for a tiny
@@ -663,6 +755,56 @@ struct EpistemicLimits {
     if (reportIntervalMs < kMinEpistemicReportIntervalMs ||
         reportIntervalMs > kMaxEpistemicReportIntervalMs)
       return std::unexpected(EpistemicLimitError::InvalidReportInterval);
+    if (gateHalfLife < kMinEpistemicGateHalfLife ||
+        gateHalfLife > kMaxEpistemicGateHalfLife)
+      return std::unexpected(EpistemicLimitError::InvalidGateHalfLife);
+    if (!std::isfinite(gateSuspectFraction) || gateSuspectFraction <= 0.0 ||
+        gateSuspectFraction > 1.0)
+      return std::unexpected(EpistemicLimitError::InvalidGateSuspectFraction);
+    const double gateFastWeightBound = std::floor(
+        kSuspectMinEventsWeightShare * healthWeightCap(gateHalfLife));
+    if (gateSuspectMinEvents < 1 ||
+        static_cast<double>(gateSuspectMinEvents) > gateFastWeightBound)
+      return std::unexpected(EpistemicLimitError::InvalidGateSuspectMinEvents);
+    if (!std::isfinite(gateFaultFraction) ||
+        gateFaultFraction <= gateSuspectFraction || gateFaultFraction > 1.0)
+      return std::unexpected(EpistemicLimitError::InvalidGateFaultFraction);
+    if (gateFaultMinEvents < gateSuspectMinEvents ||
+        static_cast<double>(gateFaultMinEvents) > gateFastWeightBound)
+      return std::unexpected(EpistemicLimitError::InvalidGateFaultMinEvents);
+    if (gateSlowHalfLife < kGateSlowHalfLifeMultiplier * gateHalfLife ||
+        gateSlowHalfLife > kMaxEpistemicGateSlowHalfLife)
+      return std::unexpected(EpistemicLimitError::InvalidGateSlowHalfLife);
+    if (!std::isfinite(gateSlowFraction) ||
+        gateSlowFraction <= gateSuspectFraction || gateSlowFraction > 1.0)
+      return std::unexpected(EpistemicLimitError::InvalidGateSlowFraction);
+    if (gateSlowMinEvents < 1 ||
+        static_cast<double>(gateSlowMinEvents) >
+            std::floor(kSuspectMinEventsWeightShare *
+                       healthWeightCap(gateSlowHalfLife)))
+      return std::unexpected(EpistemicLimitError::InvalidGateSlowMinEvents);
+    if (ledgerCap < kMinEpistemicLedgerCap ||
+        ledgerCap > kMaxEpistemicLedgerCap)
+      return std::unexpected(EpistemicLimitError::InvalidLedgerCap);
+    if (ledgerGlobalCap < ledgerCap ||
+        ledgerGlobalCap > kMaxEpistemicLedgerGlobalCap)
+      return std::unexpected(EpistemicLimitError::InvalidLedgerGlobalCap);
+    if (tokenCap < kMinEpistemicTokenCap || tokenCap > kMaxEpistemicTokenCap)
+      return std::unexpected(EpistemicLimitError::InvalidTokenCap);
+    if (tokenRetentionTurns < kMinEpistemicTokenRetentionTurns ||
+        tokenRetentionTurns > kMaxEpistemicTokenRetentionTurns)
+      return std::unexpected(EpistemicLimitError::InvalidTokenRetentionTurns);
+    if (verifyPendingLifeTurns < kMinEpistemicVerifyPendingLifeTurns ||
+        verifyPendingLifeTurns > kMaxEpistemicVerifyPendingLifeTurns)
+      return std::unexpected(
+          EpistemicLimitError::InvalidVerifyPendingLifeTurns);
+    if (verifyRetransmitBoundTurns < kMinEpistemicVerifyRetransmitBoundTurns ||
+        verifyRetransmitBoundTurns > kMaxEpistemicVerifyRetransmitBoundTurns)
+      return std::unexpected(
+          EpistemicLimitError::InvalidVerifyRetransmitBoundTurns);
+    if (tokenRetentionTurns <
+        verifyPendingLifeTurns + verifyRetransmitBoundTurns)
+      return std::unexpected(EpistemicLimitError::InvalidTokenRetentionTurns);
     return {};
   }
 

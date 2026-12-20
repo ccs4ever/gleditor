@@ -6952,6 +6952,33 @@ AgentSettings AgentSettings::fromModel(const xanadu::SystemStoreModel &model) {
              ep.freezeMinReadings);
   ep.freezeMajority = model.getDouble(
       xanadu::settings::kVagentEpistemicFreezeMajority, ep.freezeMajority);
+  loadSigned(xanadu::settings::kVagentEpistemicGateHalfLife, ep.gateHalfLife);
+  ep.gateSuspectFraction =
+      model.getDouble(xanadu::settings::kVagentEpistemicGateSuspectFraction,
+                      ep.gateSuspectFraction);
+  loadSigned(xanadu::settings::kVagentEpistemicGateSuspectMinEvents,
+             ep.gateSuspectMinEvents);
+  ep.gateFaultFraction =
+      model.getDouble(xanadu::settings::kVagentEpistemicGateFaultFraction,
+                      ep.gateFaultFraction);
+  loadSigned(xanadu::settings::kVagentEpistemicGateFaultMinEvents,
+             ep.gateFaultMinEvents);
+  loadSigned(xanadu::settings::kVagentEpistemicGateSlowHalfLife,
+             ep.gateSlowHalfLife);
+  ep.gateSlowFraction = model.getDouble(
+      xanadu::settings::kVagentEpistemicGateSlowFraction, ep.gateSlowFraction);
+  loadSigned(xanadu::settings::kVagentEpistemicGateSlowMinEvents,
+             ep.gateSlowMinEvents);
+  loadSigned(xanadu::settings::kVagentEpistemicLedgerCap, ep.ledgerCap);
+  loadSigned(xanadu::settings::kVagentEpistemicLedgerGlobalCap,
+             ep.ledgerGlobalCap);
+  loadSigned(xanadu::settings::kVagentEpistemicTokenCap, ep.tokenCap);
+  loadSigned(xanadu::settings::kVagentEpistemicTokenRetentionTurns,
+             ep.tokenRetentionTurns);
+  loadSigned(xanadu::settings::kVagentEpistemicVerifyPendingLifeTurns,
+             ep.verifyPendingLifeTurns);
+  loadSigned(xanadu::settings::kVagentEpistemicVerifyRetransmitBoundTurns,
+             ep.verifyRetransmitBoundTurns);
 
   if (const auto checked = ep.validate(); checked.has_value()) {
     settings.epistemic = ep;

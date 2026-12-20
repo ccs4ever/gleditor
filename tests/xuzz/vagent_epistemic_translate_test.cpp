@@ -22,6 +22,7 @@
 #include <vector>
 
 #include "common/xanadu/vagent/runtime/epistemic_abi_liveness.hpp"
+#include "common/xanadu/vagent/runtime/epistemic_abi_policy.hpp"
 #include "common/xanadu/vagent/runtime/epistemic_translate.hpp"
 #include "common/xanadu/vagent/runtime/epistemic_translate_registry.hpp"
 #include "common/xanadu/vagent/runtime/health_grants.hpp"
@@ -256,6 +257,29 @@ TEST(TranslateRegistry, RegistryIsConsistent) {
   for (const auto name : kAgentDimensionNames)
     EXPECT_TRUE(covered.contains(name)) << name;
   EXPECT_FALSE(hostState().empty());
+
+  const auto findEntry = [](std::string_view id) -> const OwnedStructure * {
+    const auto &all = allOwnedStructures();
+    const auto it   = std::ranges::find(all, id, &OwnedStructure::id);
+    return it == all.end() ? nullptr : &*it;
+  };
+  const auto *domainPolicy = findEntry("domain_policy_record");
+  ASSERT_NE(domainPolicy, nullptr);
+  EXPECT_EQ(domainPolicy->resume, Fate::Derived);
+  EXPECT_EQ(domainPolicy->upgrade, Fate::Derived);
+  EXPECT_EQ(domainPolicy->since, 2);
+
+  const auto *groupEpoch = findEntry("dependence_group_epoch");
+  ASSERT_NE(groupEpoch, nullptr);
+  EXPECT_EQ(groupEpoch->resume, Fate::Carried);
+  EXPECT_EQ(groupEpoch->upgrade, Fate::Carried);
+  EXPECT_EQ(groupEpoch->since, 2);
+
+  const auto *groups = findEntry("dependence_groups");
+  ASSERT_NE(groups, nullptr);
+  EXPECT_EQ(groups->resume, Fate::Carried);
+  EXPECT_EQ(groups->upgrade, Fate::Carried);
+  EXPECT_EQ(groups->since, 2);
 }
 
 TEST(TranslateKeys, PredicateKeysDecodeAndRoundTrip) {
@@ -297,6 +321,63 @@ agent A { var n: Int := 0 }
     EXPECT_EQ(*decoded, expected.policy);
     EXPECT_EQ(policyHash(*decoded), expected.hash);
   }
+}
+
+TEST(TranslateKeys, DomainPolicyMasterRoundTripsAllNewFields) {
+  constexpr std::string_view v3Full = R"vagent(
+predicate at(key who: Str, x: Float)
+  arbitrated by truest(model: "beta_reputation", min_confidence: 0.65,
+    prior_alpha: 1.5, prior_beta: 2.5, clock: "actor_mapped", max_age: 12s,
+    clock_skew: 50ms, max_uncertainty: 5s, decay: 2s, alignment: 250ms,
+    score_tolerance: 1e-7, allow_untested: true, risk: "lcb", c: 2.25,
+    epsilon_w: 1e-5, epsilon_floor: 0.02, feedback_horizon: 4s,
+    alternative_set: "functional_exhaustive", cluster_tolerance: 0.5,
+    frame: "enu", units: "m", min_variance: 0.0001, max_variance: 100.0,
+    max_cluster_diameter: 1.5, max_slew: 12.5, innovation: 7.81)
+agent A { var n: Int := 0 }
+)vagent";
+  auto program                      = CompiledProgram::fromSource(v3Full);
+  ASSERT_TRUE(program) << program.error();
+  const auto expected =
+      *program->upgradeSchema().predicates.at("at").epistemicPolicy;
+  LocalHost host(std::move(*program));
+  const auto pid = host.launch("A", "a");
+  ASSERT_TRUE(pid);
+  host.pump();
+  const auto &ctx = *host.executor().context(*pid);
+  auto &arena     = const_cast<zigzag::ArenaManifold &>(ctx.arena);
+  const auto d    = registerDimensions(arena);
+  const auto predicate =
+      *zigzag::rankAfter(arena, *host.executor().agentCell(*pid), d.belief)
+           .begin();
+  const auto master = arena.linked(predicate, d.epistemic);
+  ASSERT_TRUE(master);
+  const auto vd      = valueDims(ctx.core);
+  const auto decoded = decodePolicy(arena, vd, *master);
+  ASSERT_TRUE(decoded);
+  EXPECT_EQ(*decoded, expected.policy);
+  EXPECT_EQ(policyHash(*decoded), expected.hash);
+  EXPECT_EQ(decoded->risk, RiskModel::Lcb);
+  EXPECT_EQ(decoded->c, 2.25);
+  EXPECT_DOUBLE_EQ(decoded->epsilonW, 1e-5);
+  EXPECT_DOUBLE_EQ(decoded->epsilonFloor, 0.02);
+  EXPECT_EQ(decoded->feedbackHorizonMs, 4000);
+  EXPECT_EQ(decoded->alternativeSet, AlternativeSet::FunctionalExhaustive);
+  EXPECT_EQ(decoded->alignmentMs, 250);
+  EXPECT_DOUBLE_EQ(decoded->scoreTolerance, 1e-7);
+
+  const auto enc = fieldValue(arena, vd, *master, kPolicyEncodingField);
+  ASSERT_TRUE(enc);
+  EXPECT_EQ(arena.textOf(*enc), "vagent-policy-3");
+  const auto dom = fieldValue(arena, vd, *master, kPolicyDomain);
+  ASSERT_TRUE(dom);
+  EXPECT_EQ(arena.textOf(*dom), "at");
+  const auto epoch = fieldValue(arena, vd, *master, kPolicyGroupEpoch);
+  ASSERT_TRUE(epoch);
+  EXPECT_EQ(arena.asInt64(*epoch), 0);
+  const auto groups = fieldValue(arena, vd, *master, kPolicyGroups);
+  ASSERT_TRUE(groups);
+  EXPECT_EQ(arena.textOf(*groups), kListContent);
 }
 
 TEST(TranslateKeys, AForcedFullKeyHashCollisionDoesNotMatch) {
@@ -1182,6 +1263,136 @@ TEST_F(Translate, BindingsSurviveAnUnchangedPolicyAndAChangedOneIsRefused) {
   const auto after = a.observe(reading(kP1, "left", 51, 2.0));
   ASSERT_TRUE(after);
   EXPECT_EQ(after->kind, IngestOutcome::Kind::Committed) << kind(after);
+}
+
+TEST_F(Translate, DomainPolicyMasterSurvivesResumeAndUpgradeAndRejectsCorrupt) {
+  constexpr std::string_view kRichSource = R"vagent(
+predicate at(key who: Str, x: Float)
+  arbitrated by truest(model: "beta_reputation", min_confidence: 0.5,
+    prior_alpha: 1, prior_beta: 1, clock: "wall", max_age: 10s,
+    risk: "lcb", c: 2.5, epsilon_w: 1e-5, epsilon_floor: 0.01,
+    feedback_horizon: 5s, alternative_set: "functional_exhaustive",
+    cluster_tolerance: 0.5, frame: "enu", units: "m",
+    min_variance: 0.0001, max_variance: 100.0)
+agent A {
+  var adds: Int := 0
+  on +at(?w, ?x) { adds := adds + 1 }
+}
+)vagent";
+  Side s1, s2;
+  {
+    auto prog = CompiledProgram::fromSource(kRichSource);
+    ASSERT_TRUE(prog) << prog.error();
+    s1.host.emplace(std::move(*prog));
+    const auto launched = s1.host->launch("A", "a");
+    ASSERT_TRUE(launched);
+    s1.pid = *launched;
+    s1.host->pump();
+    s1.executor().setWallClockSynchronised(true);
+    s1.bind(kP1);
+    ASSERT_TRUE(s1.observe(reading(kP1, "left", 1, 1.0)));
+  }
+
+  const auto checkMaster = [&](Side &side, const std::string &expectedHash) {
+    const auto pred =
+        *zigzag::rankAfter(side.arena(), side.agent(), side.dims().belief)
+             .begin();
+    const auto master = side.arena().linked(pred, side.dims().epistemic);
+    ASSERT_TRUE(master);
+    const auto enc = side.field(*master, kPolicyEncodingField);
+    ASSERT_TRUE(enc);
+    EXPECT_EQ(side.arena().textOf(*enc), "vagent-policy-3");
+    const auto dom = side.field(*master, kPolicyDomain);
+    ASSERT_TRUE(dom);
+    EXPECT_EQ(side.arena().textOf(*dom), "at");
+    const auto epoch = side.field(*master, kPolicyGroupEpoch);
+    ASSERT_TRUE(epoch);
+    EXPECT_EQ(side.arena().asInt64(*epoch), 0);
+    const auto groups = side.field(*master, kPolicyGroups);
+    ASSERT_TRUE(groups);
+    EXPECT_EQ(side.arena().textOf(*groups), kListContent);
+    const auto decoded = decodePolicy(side.arena(), side.vd(), *master);
+    ASSERT_TRUE(decoded);
+    EXPECT_EQ(policyHash(*decoded), expectedHash);
+    EXPECT_EQ(decoded->risk, RiskModel::Lcb);
+    EXPECT_EQ(decoded->c, 2.5);
+    EXPECT_EQ(decoded->alternativeSet, AlternativeSet::FunctionalExhaustive);
+  };
+
+  const auto expectedHash = s1.host->program()
+                                .upgradeSchema()
+                                .predicates.at("at")
+                                .epistemicPolicy->hash;
+  checkMaster(s1, expectedHash);
+  ASSERT_TRUE(resumeOn(s1, s2, kRichSource));
+  checkMaster(s2, expectedHash);
+
+  {
+    auto next = CompiledProgram::fromSource(std::string(kRichSource) + "\n");
+    ASSERT_TRUE(next) << next.error();
+    auto held = s1.host->retainProgram(std::move(*next));
+    ASSERT_TRUE(held);
+    s1.settle();
+    const auto upgraded = s1.host->upgrade(s1.pid, held);
+    ASSERT_TRUE(upgraded) << toString(upgraded.error());
+    checkMaster(s1, expectedHash);
+  }
+
+  // Corrupting `domain`, `group_epoch`, `groups`, or injecting `c` under `mean`
+  // must refuse `StateInconsistent` on both resume preflight and upgrade.
+  const auto expectInconsistent = [&](auto mutate) {
+    Side bad;
+    auto prog = CompiledProgram::fromSource(kSource);
+    ASSERT_TRUE(prog) << prog.error();
+    bad.host.emplace(std::move(*prog));
+    const auto launched = bad.host->launch("A", "a");
+    ASSERT_TRUE(launched);
+    bad.pid = *launched;
+    bad.host->pump();
+    bad.bind(kP1);
+    const auto pred =
+        *zigzag::rankAfter(bad.arena(), bad.agent(), bad.dims().belief).begin();
+    const auto master = bad.arena().linked(pred, bad.dims().epistemic);
+    ASSERT_TRUE(master);
+    mutate(bad, *master);
+    bad.settle();
+
+    const auto saved = bad.executor().checkpoint(bad.pid);
+    ASSERT_TRUE(saved);
+    const auto preflight = bad.executor().preflightResume(*saved);
+    ASSERT_TRUE(preflight);
+    EXPECT_EQ(preflight->code, TransferCode::StateInconsistent);
+
+    auto next = CompiledProgram::fromSource(std::string(kSource) + "\n");
+    ASSERT_TRUE(next);
+    const auto up =
+        bad.host->upgrade(bad.pid, bad.host->retainProgram(std::move(*next)));
+    ASSERT_FALSE(up);
+    EXPECT_EQ(up.error().code, TransferCode::StateInconsistent);
+  };
+
+  expectInconsistent([](Side &s, CellRef master) {
+    const auto dom = s.field(master, kPolicyDomain);
+    ASSERT_TRUE(dom);
+    zigzag::expectWritten(s.arena().setContent(*dom, {}));
+  });
+  expectInconsistent([](Side &s, CellRef master) {
+    const auto epoch = s.field(master, kPolicyGroupEpoch);
+    ASSERT_TRUE(epoch);
+    zigzag::expectWritten(
+        s.arena().setValueBits(*epoch, xanadu::ValueKind::Int64,
+                               std::bit_cast<std::uint64_t>(std::int64_t{-1})));
+  });
+  expectInconsistent([](Side &s, CellRef master) {
+    const auto groups = s.field(master, kPolicyGroups);
+    ASSERT_TRUE(groups);
+    zigzag::expectWritten(
+        s.arena().setContent(*groups, std::array{s.arena().intern("{}")}));
+  });
+  expectInconsistent([](Side &s, CellRef master) {
+    setField(s.arena(), s.vd(), master, "c",
+             writeValue(s.arena(), s.vd(), WireValue::real(1.0)));
+  });
 }
 
 /// A full graph: the largest the executor admits, resumed within the budgets,

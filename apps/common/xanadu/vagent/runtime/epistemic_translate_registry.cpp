@@ -6,6 +6,7 @@
 #include "common/xanadu/vagent/runtime/epistemic_abi_clock.hpp"
 #include "common/xanadu/vagent/runtime/epistemic_abi_health.hpp"
 #include "common/xanadu/vagent/runtime/epistemic_abi_liveness.hpp"
+#include "common/xanadu/vagent/runtime/epistemic_abi_policy.hpp"
 #include "common/xanadu/vagent/runtime/epistemic_shape.hpp"
 #include "common/xanadu/vagent/runtime/runtime_abi.hpp"
 #include "common/xanadu/zigzag/cell_views.hpp"
@@ -347,9 +348,11 @@ constexpr std::array kRecordFields{kObsStatus,
                                    kObsClockInstance,
                                    kObsRetiredBy};
 
-// The shipped names above are the only ones pinned at compile time; the
-// header and the master are the program's own cells, not profile fields.
-constexpr std::array kShapeFields{kShapeHeaderName, kShapeVersionField};
+// The extended predicate policy master (I4-1a, i4-d2-design.md §3.1 & §9.3).
+constexpr std::array kDomainPolicyFields{kPolicyEncodingField, kPolicySignature,
+                                         kPolicyHash, kPolicyDomain};
+constexpr std::array kGroupEpochFields{kPolicyGroupEpoch};
+constexpr std::array kGroupListFields{kPolicyGroups};
 // The audience record (I3-3a2): its name and its one field.
 constexpr std::array kAudienceFields{kAudienceRecordName, kAudienceTokenField};
 // The clock lineage (I3-3b2): the record, its list and a segment's fields.
@@ -357,7 +360,7 @@ constexpr std::array kLineageFields{
     kLineageRecordName, kLineageSegments, kLineageSegmentName, kSegInstance,
     kSegStartSteady,    kSegAnchorSteady, kSegAnchorWall,      kSegAnchorSync};
 
-constexpr std::array<OwnedStructure, 22> kOwned{{
+constexpr std::array<OwnedStructure, 24> kOwned{{
     {"agent.shape_header",
      "d.epistemic",
      "agent header",
@@ -556,14 +559,32 @@ constexpr std::array<OwnedStructure, 22> kOwned{{
      {},
      1,
      populateRetiredChain},
-    {"predicate.policy_master",
+    {"domain_policy_record",
      "d.epistemic",
      "predicate master",
-     kShapeFields,
+     kDomainPolicyFields,
      Fate::Derived,
      Fate::Derived,
      {},
-     1,
+     2,
+     populateNothing},
+    {"dependence_group_epoch",
+     "d.epistemic",
+     "predicate master",
+     kGroupEpochFields,
+     Fate::Carried,
+     Fate::Carried,
+     {},
+     2,
+     populateNothing},
+    {"dependence_groups",
+     "d.epistemic",
+     "predicate master",
+     kGroupListFields,
+     Fate::Carried,
+     Fate::Carried,
+     {},
+     2,
      populateNothing},
 }};
 

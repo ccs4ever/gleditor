@@ -579,23 +579,40 @@ PredicateDecl Parser::parsePredicate() {
       // the checker's domain rule rather than failing to parse.
       const bool negative = accept(TokenKind::Minus);
       const auto value    = parsePrimary();
-      const auto *literal = std::get_if<ELiteral>(&value->node);
-      if (literal == nullptr) {
-        fail(ParseErrorCode::UnexpectedToken,
-             "a policy value must be a literal", value->loc);
-      }
-      arg.value = *literal;
-      if (negative) {
-        using LK = ELiteral::Kind;
-        if (arg.value.kind == LK::Int) {
-          arg.value.intValue = -arg.value.intValue;
-        } else if (arg.value.kind == LK::Float) {
-          arg.value.floatValue = -arg.value.floatValue;
-        } else if (arg.value.kind == LK::Duration) {
-          arg.value.durationMs = -arg.value.durationMs;
-        } else {
+      if (const auto *list = std::get_if<EList>(&value->node)) {
+        if (negative) {
           fail(ParseErrorCode::UnexpectedToken,
                "only a number or duration can be negative", value->loc);
+        }
+        arg.isList = true;
+        arg.listValues.reserve(list->elems.size());
+        for (const auto &elem : list->elems) {
+          const auto *elemLit = std::get_if<ELiteral>(&elem->node);
+          if (elemLit == nullptr) {
+            fail(ParseErrorCode::UnexpectedToken,
+                 "a policy value must be a literal", elem->loc);
+          }
+          arg.listValues.push_back(*elemLit);
+        }
+      } else {
+        const auto *literal = std::get_if<ELiteral>(&value->node);
+        if (literal == nullptr) {
+          fail(ParseErrorCode::UnexpectedToken,
+               "a policy value must be a literal", value->loc);
+        }
+        arg.value = *literal;
+        if (negative) {
+          using LK = ELiteral::Kind;
+          if (arg.value.kind == LK::Int) {
+            arg.value.intValue = -arg.value.intValue;
+          } else if (arg.value.kind == LK::Float) {
+            arg.value.floatValue = -arg.value.floatValue;
+          } else if (arg.value.kind == LK::Duration) {
+            arg.value.durationMs = -arg.value.durationMs;
+          } else {
+            fail(ParseErrorCode::UnexpectedToken,
+                 "only a number or duration can be negative", value->loc);
+          }
         }
       }
       clause.args.push_back(std::move(arg));

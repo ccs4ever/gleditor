@@ -1296,6 +1296,111 @@ std::vector<SettingSpec> defaultSettingSpecs(const SystemDocKind kind) {
          .schemas =
              {{.expectedTypes = {"integer"},
                .defaultValues = {vagent::runtime::kDefaultSequenceGapNote}}}},
+        {.name    = std::string(settings::kVagentEpistemicGateHalfLife),
+         .notes   = "vagent: counted tested events over which a source's fast "
+                    "residual-gate rejection fraction halves its memory, 1 to "
+                    "1000000 (I4-D1 section 7.2)",
+         .schemas = {{.expectedTypes = {"integer"},
+                      .defaultValues =
+                          {vagent::runtime::kDefaultEpistemicGateHalfLife}}}},
+        {.name  = std::string(settings::kVagentEpistemicGateSuspectFraction),
+         .notes = "vagent: fast gate rejection fraction in (0, 1] at or above "
+                  "which a record reads SUSPECT",
+         .schemas =
+             {{.expectedTypes = {"float"},
+               .defaultValues =
+                   {vagent::runtime::kDefaultEpistemicGateSuspectFraction}}}},
+        {.name  = std::string(settings::kVagentEpistemicGateSuspectMinEvents),
+         .notes = "vagent: fast gate estimator weight below which the suspect "
+                  "fraction does not decide, 1 to floor(0.9 * weight_cap)",
+         .schemas =
+             {{.expectedTypes = {"integer"},
+               .defaultValues =
+                   {vagent::runtime::kDefaultEpistemicGateSuspectMinEvents}}}},
+        {.name  = std::string(settings::kVagentEpistemicGateFaultFraction),
+         .notes = "vagent: fast gate rejection fraction in "
+                  "(gate_suspect_fraction, 1] required with the slow pair to "
+                  "latch FAULTED",
+         .schemas =
+             {{.expectedTypes = {"float"},
+               .defaultValues =
+                   {vagent::runtime::kDefaultEpistemicGateFaultFraction}}}},
+        {.name  = std::string(settings::kVagentEpistemicGateFaultMinEvents),
+         .notes = "vagent: fast gate estimator weight required for FAULTED, "
+                  "gate_suspect_min_events to floor(0.9 * weight_cap)",
+         .schemas =
+             {{.expectedTypes = {"integer"},
+               .defaultValues =
+                   {vagent::runtime::kDefaultEpistemicGateFaultMinEvents}}}},
+        {.name  = std::string(settings::kVagentEpistemicGateSlowHalfLife),
+         .notes = "vagent: counted tested events over which a source's slow "
+                  "residual-gate rejection fraction halves its memory, 8 * "
+                  "gate_half_life to 1000000",
+         .schemas =
+             {{.expectedTypes = {"integer"},
+               .defaultValues =
+                   {vagent::runtime::kDefaultEpistemicGateSlowHalfLife}}}},
+        {.name  = std::string(settings::kVagentEpistemicGateSlowFraction),
+         .notes = "vagent: slow gate rejection fraction in "
+                  "(gate_suspect_fraction, 1] required with the fast pair to "
+                  "latch FAULTED",
+         .schemas =
+             {{.expectedTypes = {"float"},
+               .defaultValues =
+                   {vagent::runtime::kDefaultEpistemicGateSlowFraction}}}},
+        {.name  = std::string(settings::kVagentEpistemicGateSlowMinEvents),
+         .notes = "vagent: slow gate estimator weight required for FAULTED, "
+                  "1 to floor(0.9 * slow_weight_cap)",
+         .schemas =
+             {{.expectedTypes = {"integer"},
+               .defaultValues =
+                   {vagent::runtime::kDefaultEpistemicGateSlowMinEvents}}}},
+        {.name    = std::string(settings::kVagentEpistemicLedgerCap),
+         .notes   = "vagent: active label ledger entries per (source, domain, "
+                    "calibration_epoch), 1 to 1024",
+         .schemas = {{.expectedTypes = {"integer"},
+                      .defaultValues =
+                          {vagent::runtime::kDefaultEpistemicLedgerCap}}}},
+        {.name  = std::string(settings::kVagentEpistemicLedgerGlobalCap),
+         .notes = "vagent: active label ledger entries actor-wide, ledger_cap "
+                  "to 4096",
+         .schemas =
+             {{.expectedTypes = {"integer"},
+               .defaultValues =
+                   {vagent::runtime::kDefaultEpistemicLedgerGlobalCap}}}},
+        {.name  = std::string(settings::kVagentEpistemicTokenCap),
+         .notes = "vagent: live commit-point verification tokens held "
+                  "actor-wide, 1 to 512",
+         .schemas =
+             {{.expectedTypes = {"integer"},
+               .defaultValues = {vagent::runtime::kDefaultEpistemicTokenCap}}}},
+        {.name = std::string(settings::kVagentEpistemicTokenRetentionTurns),
+         .notes =
+             "vagent: committed actor turns a commit-point verification token "
+             "is retained, 2 to 1000000 and >= verify_pending_life_turns + "
+             "verify_retransmit_bound_turns",
+         .schemas =
+             {{.expectedTypes = {"integer"},
+               .defaultValues =
+                   {vagent::runtime::kDefaultEpistemicTokenRetentionTurns}}}},
+        {.name = std::string(settings::kVagentEpistemicVerifyPendingLifeTurns),
+         .notes =
+             "vagent: committed actor turns a pending verification request may "
+             "remain active, 1 to 500000",
+         .schemas = {{.expectedTypes = {"integer"},
+                      .defaultValues =
+                          {
+                              vagent::runtime::
+                                  kDefaultEpistemicVerifyPendingLifeTurns}}}},
+        {.name =
+             std::string(settings::kVagentEpistemicVerifyRetransmitBoundTurns),
+         .notes = "vagent: committed actor turns reserved for verification "
+                  "retransmission, 1 to 500000",
+         .schemas =
+             {{.expectedTypes = {"integer"},
+               .defaultValues =
+                   {vagent::runtime::
+                        kDefaultEpistemicVerifyRetransmitBoundTurns}}}},
         {.name  = std::string(settings::kVagentAdmissionPauseMs),
          .notes = "vagent: milliseconds `pauseAdmission` closes an actor's "
                   "door for when it is not given a ttl, 1000 to 600000. The "

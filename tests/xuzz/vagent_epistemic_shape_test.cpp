@@ -446,6 +446,48 @@ TEST(EpistemicShapeTest, ResumeOfAChangedPolicyTagNamesTheTag) {
   EXPECT_EQ(b.pump(), 0U);
 }
 
+TEST(EpistemicShapeTest,
+     OldV2AndUnknownPolicyTagsRefusedAcrossResumeAndUpgrade) {
+  for (const std::string_view badTag :
+       {"vagent-policy-2", "vagent-policy-unknown"}) {
+    SCOPED_TRACE(badTag);
+    Live a(kSource, "ref-1", true);
+    const auto m = a.master("at");
+    const auto encoding =
+        fieldValue(a.ctx().arena, valueDims(a.ctx().core), m, "encoding");
+    ASSERT_TRUE(encoding);
+    a.setText(*encoding, badTag);
+    const auto saved = a.checkpoint();
+
+    LocalHost b(std::move(*unitProgram(kSource, "ref-1")));
+    const auto preflight = b.executor().preflightResume(saved);
+    ASSERT_TRUE(preflight);
+    EXPECT_EQ(preflight->code, TransferCode::PolicyEncodingChanged);
+    EXPECT_EQ(preflight->route, TransferRoute::Resume);
+    EXPECT_EQ(preflight->detail.subject, "at");
+    EXPECT_EQ(preflight->detail.saved, badTag);
+    EXPECT_EQ(preflight->detail.current, kPolicyEncoding);
+
+    const auto resumed = b.executor().resume(saved);
+    ASSERT_FALSE(resumed);
+    EXPECT_EQ(resumed.error().code, TransferCode::PolicyEncodingChanged);
+    EXPECT_EQ(resumed.error().detail.saved, badTag);
+    EXPECT_EQ(resumed.error().detail.current, kPolicyEncoding);
+    EXPECT_EQ(b.runtime().actorCount(), 0U);
+
+    const auto beforeCtx = a.host->executor().context(a.pid);
+    const auto upgraded =
+        a.host->upgrade(a.pid, a.host->retainProgram(nextVersion(kSource)));
+    ASSERT_FALSE(upgraded);
+    EXPECT_EQ(upgraded.error().code, TransferCode::PolicyEncodingChanged);
+    EXPECT_EQ(upgraded.error().route, TransferRoute::UpgradeSchema);
+    EXPECT_EQ(upgraded.error().detail.subject, "at");
+    EXPECT_EQ(upgraded.error().detail.saved, badTag);
+    EXPECT_EQ(upgraded.error().detail.current, kPolicyEncoding);
+    EXPECT_EQ(a.host->executor().context(a.pid), beforeCtx);
+  }
+}
+
 TEST(EpistemicShapeTest, ResumeOfAChangedSignatureIsPredicateIncompatible) {
   Live a(kSource, "ref-1", true);
   const auto saved = a.checkpoint();
