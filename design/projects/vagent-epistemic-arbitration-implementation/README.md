@@ -72,6 +72,10 @@ preserved. Only accepted iteration files are staged/committed, with material lim
   census; anchored by the `S0` spike in [s0-spike.patch](i4-d2-evidence/s0-spike.patch) and
   [s0-spike.log](i4-d2-evidence/s0-spike.log)) is accepted on 2026-12-14 at revision 2 after ML Gate
   PASS and ARCH/VM PASS ([I4-D2 design](i4-d2-design.md)).
+- V-D (verification loop design for Milestone M5, covering `I3-4a`..`I3-4c`, `I5-1b`, `W2`,
+  specifying signed verification ingestion, `expires` ruling, retransmit schedule, verification
+  tokens, ledger updates, and cell census) is accepted on 2026-12-20 at revision 2 after ML Gate
+  PASS and DIST/SEC PASS ([V-D design](v-design.md)).
 - The existing actor compiler has declarations for goal/plan lowering but does not implement the
   complete source-to-intention pipeline. Active-intention upgrade must explicitly refuse where
   compatibility/remapping cannot be proved. This prerequisite remains open; no full P17/P19

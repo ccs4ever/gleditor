@@ -139,6 +139,12 @@ the section 5 table implied more than 200.
   [I4-D2 revision 2](i4-d2-design.md) is accepted, proposing amendments A22, A23 and A24; Milestone
   M3 (`I4-1a`..`I4-4`) may start.
 
+- 2026-12-20: V-D (verification loop design for Milestone M5, [v-design.md](v-design.md)) round 1
+  two-persona review (ML Gate: 6 findings; DIST/SEC: 11 findings). Revision 2 resolves all 17
+  findings; both ML Gate and DIST/SEC returned confirmation PASS with 0 open findings.
+  [V-D revision 2](v-design.md) is accepted; Milestone M5 (`I3-4a`..`I3-4c`, `I5-1b`, `W2`) may
+  start.
+
 ## 1. I3-2 round-2 decisions
 
 The items marked `DECISION` in [findings-r2.md](i3-2-review/findings-r2.md):
