@@ -85,6 +85,8 @@ struct HostStateRow {
 [[nodiscard]] bool ownsProfileField(std::string_view name) noexcept;
 [[nodiscard]] bool ownsRecordField(std::string_view name) noexcept;
 [[nodiscard]] bool ownsCalibField(std::string_view name) noexcept;
+[[nodiscard]] bool ownsLedgerField(std::string_view name) noexcept;
+[[nodiscard]] bool ownsVerVerField(std::string_view name) noexcept;
 /// Whether a dimension a profile, a view or a record links along is one the
 /// registry owns or one of the four value dimensions.
 [[nodiscard]] bool ownsDimension(std::string_view name) noexcept;

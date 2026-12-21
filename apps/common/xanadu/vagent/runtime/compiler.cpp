@@ -6645,6 +6645,8 @@ CompiledAgent Gen::run() {
     emitDeviceReportEntry(*out.deviceReportEntry);
     out.clockEntry = newLabel();
     emitClockEntry(*out.clockEntry);
+    out.ledgerEntry = newLabel();
+    emitLedgerEntry(*out.ledgerEntry);
   }
   for (const auto &member : agent_->members) {
     if (const auto *field = std::get_if<VarDecl>(&member))

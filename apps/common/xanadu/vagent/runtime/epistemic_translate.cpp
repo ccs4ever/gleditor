@@ -14,6 +14,7 @@
 #include "common/xanadu/scalar.hpp"
 #include "common/xanadu/vagent/runtime/epistemic_abi_calibration.hpp"
 #include "common/xanadu/vagent/runtime/epistemic_abi_health.hpp"
+#include "common/xanadu/vagent/runtime/epistemic_abi_ledger.hpp"
 #include "common/xanadu/vagent/runtime/epistemic_abi_policy.hpp"
 #include "common/xanadu/vagent/runtime/epistemic_health.hpp"
 #include "common/xanadu/vagent/runtime/epistemic_limits.hpp"
@@ -529,6 +530,7 @@ planTranslation(const PlanRequest &q) {
     std::int64_t countedCodesVersion{0};
   };
   std::map<CalibGroupKey, CalibHead> calibHeads;
+  std::int64_t totalLedgerEntries = 0;
 
   std::unordered_set<CellRef> views;
   for (const auto profile : ranked(arena, q.fromAgent, dims.trust)) {
@@ -639,6 +641,76 @@ planTranslation(const PlanRequest &q) {
       const auto led = fieldValue(arena, *vd, calib, kCalibLedger);
       if (!led || arena.textOf(*led) != kListContent)
         return badCalib(kCalibLedger);
+      {
+        const auto ledgerItems =
+            listEntries(arena, *vd, dims, calib, kCalibLedger);
+        if (std::cmp_not_equal(ledgerItems.size(), *lblCnt))
+          return badCalib(kCalibLabelCount);
+        std::int64_t prevOrd       = -1;
+        std::int64_t computedCells = 0;
+        std::unordered_set<std::string> seenObs, seenEff;
+        for (const auto entry : ledgerItems) {
+          if (arena.textOf(entry) != kLedgerEntryRecordName)
+            return badCalib(kCalibLedger);
+          if (const auto stray = checkDims(entry))
+            return refuse(TransferCode::UnregisteredOwnedStructure,
+                          {.subject = *stray});
+          const auto eFields = fieldsOf(arena, *vd, entry);
+          for (const auto &[fn, fv] : eFields) {
+            const auto field = arena.textOf(fn);
+            if (!ownsLedgerField(field))
+              return refuse(TransferCode::UnregisteredOwnedStructure,
+                            {.subject = field});
+            if (!fv) return badCalib(field);
+          }
+          const auto eObsId  = textField(arena, *vd, entry, kLedgerTargetObsId);
+          const auto eEffId  = textField(arena, *vd, entry, kLedgerEffectiveId);
+          const auto eEvRef  = textField(arena, *vd, entry, kLedgerEvidenceRef);
+          const auto ePredId = textField(arena, *vd, entry, kLedgerPredecessor);
+          if (!eObsId || eObsId->empty() || !seenObs.insert(*eObsId).second ||
+              !eEffId || eEffId->empty() || !seenEff.insert(*eEffId).second ||
+              !eEvRef || eEvRef->empty())
+            return badCalib(kCalibLedger);
+          if (ePredId && ePredId->empty()) return badCalib(kLedgerPredecessor);
+          const auto eInt =
+              [&](std::string_view fn) -> std::optional<std::int64_t> {
+            const auto c = fieldValue(arena, *vd, entry, fn);
+            return c ? arena.asInt64(*c) : std::nullopt;
+          };
+          const auto eVer = eInt(kLedgerTargetVersion);
+          const auto eCal = eInt(kLedgerCalibrationEpoch);
+          const auto eMod = eInt(kLedgerModelEpoch);
+          const auto eSch = eInt(kLedgerFeatureSchema);
+          const auto eY   = eInt(kLedgerY);
+          const auto eOrd = eInt(kLedgerOrdinal);
+          if (!eVer || *eVer < 1 || !eCal || *eCal != *calEp || !eMod ||
+              *eMod != *modEp || !eSch || *eSch != *featSch || !eY ||
+              (*eY != 0 && *eY != 1) || !eOrd || *eOrd <= prevOrd ||
+              *eOrd >= *nxtOrd)
+            return badCalib(kCalibLedger);
+          prevOrd       = *eOrd;
+          const auto qC = fieldValue(arena, *vd, entry, kLedgerQ);
+          const auto qD = qC ? arena.asDouble(*qC) : std::nullopt;
+          if (!qD || !std::isfinite(*qD) || !(*qD > 0.0) || *qD > 1.0)
+            return badCalib(kLedgerQ);
+          std::int64_t featCells = 0;
+          if (const auto feats =
+                  fieldValue(arena, *vd, entry, kLedgerFeatures)) {
+            if (arena.textOf(*feats) != kListContent)
+              return badCalib(kLedgerFeatures);
+            for (const auto fe :
+                 listEntries(arena, *vd, dims, entry, kLedgerFeatures)) {
+              const auto fd = arena.asDouble(fe);
+              if (!fd || !std::isfinite(*fd)) return badCalib(kLedgerFeatures);
+              ++featCells;
+            }
+          }
+          computedCells +=
+              1 + static_cast<std::int64_t>(eFields.size()) * 2 + featCells;
+        }
+        if (computedCells != *ledCls) return badCalib(kCalibLedgerCells);
+        totalLedgerEntries += *lblCnt;
+      }
       const auto pv   = fieldValue(arena, *vd, calib, kCalibPolicyView);
       const auto pvIt = pv ? oldPolicyViews.find(*pv) : oldPolicyViews.end();
       if (pvIt == oldPolicyViews.end() || pvIt->second.predicate != *calPred)
@@ -661,6 +733,18 @@ planTranslation(const PlanRequest &q) {
                 .countedCodesVersion = *codVer};
       }
     }
+  }
+  {
+    std::int64_t recordedGlobalEntries = 0;
+    for (const auto rec : plan.agentRecords) {
+      if (arena.textOf(rec) == kLedgerCounterRecordName) {
+        if (const auto c = fieldValue(arena, *vd, rec, kLedgerCounterField))
+          recordedGlobalEntries = arena.asInt64(*c).value_or(0);
+      }
+    }
+    if (recordedGlobalEntries != totalLedgerEntries)
+      return refuse(TransferCode::StateInconsistent,
+                    {.subject = std::string(kLedgerCounterRecordName)});
   }
 
   for (const auto &[gk, head] : calibHeads) {

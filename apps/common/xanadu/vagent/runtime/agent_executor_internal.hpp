@@ -101,6 +101,11 @@ struct ClockTurn {
   std::vector<std::string> livenessSilent;
 };
 
+struct QueuedLedger {
+  std::uint64_t id{};
+  LedgerApplyRequest req;
+};
+
 struct AgentExecutor::Flight {
   std::uint64_t token{};
   std::string skill;
@@ -151,6 +156,7 @@ struct AgentExecutor::HostEvent {
   std::optional<QueuedHealth> health;
   std::optional<QueuedDeviceReport> deviceReport;
   std::optional<ClockTurn> clockTurn;
+  std::optional<QueuedLedger> ledger;
   std::optional<zigzag::CellRef> entry;
   WireRecord turnFields;
 };
@@ -233,6 +239,7 @@ struct AgentExecutor::PostBox {
     std::optional<QueuedHealthBatch> healthBatch;
     std::optional<QueuedDeviceReport> deviceReport;
     std::optional<ClockTurn> clockTurn;
+    std::optional<QueuedLedger> ledger;
     /// The host's clocks when an observation was queued: its turn's second
     /// detector of a jump (design 4.4), tagged with the host clock generation
     /// at submission so a reading queued before a jump never overwrites the
@@ -420,6 +427,8 @@ struct AgentExecutor::Ingress {
   static constexpr std::size_t kMaxPendingDeviceReports = 16;
   std::map<std::string, std::size_t> pendingReports;
   std::map<SourceKey, std::size_t> pendingReportsBy;
+  std::uint64_t nextLedgerId{1};
+  std::unordered_map<std::uint64_t, IngestOutcome> ledgerOutcomes;
   using IncarnationKey = std::tuple<std::string, std::string, std::uint64_t>;
   /// Monotonic highest verified sequence per `(pid, principal, incarnation)`
   /// (SEC-1/ML-6), snapshotted by operator `Clear {code, origin: device}`

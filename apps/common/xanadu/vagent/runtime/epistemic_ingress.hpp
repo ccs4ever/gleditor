@@ -114,6 +114,27 @@ struct TransportReceipt {
   std::string eventId;
 };
 
+/// One label adjudication request handed to `AgentExecutor::applyLedger`
+/// (`I5-1a` harness & `M5` processing turns).
+struct LedgerApplyRequest {
+  std::string source;
+  std::string predicate;
+  std::string domain;
+  std::string targetObsId;
+  std::string effectiveId;
+  std::optional<std::string> predecessor;
+  std::int64_t y{1};
+  double q{1.0};
+  std::string evidenceRef{"ev-1"};
+  std::string issuer;
+  std::uint64_t incarnation{1};
+  std::uint64_t sequence{1};
+  std::string action{"confirm"};
+  double wall{0.0};
+  std::string grantId{"verify-grant"};
+  std::optional<std::vector<double>> features;
+};
+
 /// Refusals the executor gives before queueing (binding and observation
 /// checks that need no arena). Each is also recorded in the outcome log.
 enum class EpistemicRefusal : std::uint8_t {

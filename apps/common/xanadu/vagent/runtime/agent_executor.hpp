@@ -251,6 +251,7 @@ struct TimeVerdict;
 struct SourceChange;
 struct ClockReading;
 struct ClockTurn;
+struct QueuedLedger;
 
 class AgentExecutor {
 public:
@@ -709,6 +710,16 @@ public:
   [[nodiscard]] std::optional<IngestOutcome>
   reportOutcome(const identity::ActorPid &target, std::string_view principal,
                 std::uint64_t incarnation, std::uint64_t sequence) const;
+
+  /// Queue one label adjudication turn (`P19 I5-1a`, `ledgerApply`).
+  /// Enforces `admitCells` (`ARCH-4`) before dispatching the turn.
+  [[nodiscard]] std::expected<std::uint64_t, EpistemicRefusal>
+  applyLedger(const identity::ActorPid &target,
+              const LedgerApplyRequest &request);
+
+  /// Outcome of a queued `applyLedger` request by its receipt.
+  [[nodiscard]] std::optional<IngestOutcome>
+  ledgerOutcome(const identity::ActorPid &target, std::uint64_t receipt) const;
 
   /// Post an event of type @p type to @p target as a percept (§7.5): a host
   /// delivery with no source, run in a wake turn of its own, in arrival order
@@ -1180,12 +1191,13 @@ private:
   /// (design 6.6): `healthBound - health_cells` summed over every profile
   /// that is not a tombstone.
   [[nodiscard]] std::size_t epistemicReserve(const State &state) const;
-  /// The admission test run between a turn's halt and its commit. Ordinary
+  /// The admission test run between a turn's halt and its commit (and before
+  /// dispatching ledger/verification turns with `netDelta`, `ARCH-4`). Ordinary
   /// entries (ingestion, bookkeeping, a degrade) must fit the ceiling with the
   /// live profiles' reserve; exempt entries (isolate, clear, reset, settle,
   /// any action on a tombstone) only the headroom above it (design 6.6).
-  [[nodiscard]] std::optional<std::string> admitCells(const State &state,
-                                                      bool exempt) const;
+  [[nodiscard]] std::optional<std::string>
+  admitCells(const State &state, bool exempt, std::size_t netDelta = 0) const;
   [[nodiscard]] SourceHealth readSourceHealth(const State &state,
                                               zigzag::CellRef profile) const;
   /// The state the actor can be read in, or null (`sourceHealth`).
@@ -1246,6 +1258,12 @@ private:
   void finishDeviceReport(const identity::ActorPid &target,
                           const QueuedDeviceReport &report,
                           std::string_view code);
+  TurnOutcome deliverLedger(State &state, zigzag::CellRef cursor,
+                            const zigzag::vortex::mesh::ActorGrant &grant,
+                            zigzag::vortex::WorkerContext &context,
+                            const QueuedLedger &ledger);
+  void finishLedger(const identity::ActorPid &target, std::uint64_t id,
+                    std::string_view code);
   [[nodiscard]] bool wouldChangeHealth(const HealthAction &action,
                                        const SourceHealth &snapshot,
                                        const identity::ActorPid &target,

@@ -1813,6 +1813,9 @@ AgentExecutor::TurnOutcome AgentExecutor::deliverHost(State &state,
       return deliverDeviceReport(state, cursor, grant, context,
                                  *event.deviceReport);
     }
+    if (event.ledger) {
+      return deliverLedger(state, cursor, grant, context, *event.ledger);
+    }
     if (event.clockTurn && event.clockTurn->rebase)
       armRebase(spec, *event.clockTurn->rebase);
     if (event.clockTurn && event.clockTurn->freezeCheck)
@@ -2133,6 +2136,9 @@ void AgentExecutor::dropHostEvents(State &state) {
     if (event.deviceReport) {
       finishDeviceReport(state.pid, *event.deviceReport,
                          kTurnResultUndelivered);
+    }
+    if (event.ledger) {
+      finishLedger(state.pid, event.ledger->id, kTurnResultUndelivered);
     }
   }
 }
@@ -3568,14 +3574,15 @@ std::size_t AgentExecutor::epistemicReserve(const State &state) const {
   return reserve;
 }
 
-std::optional<std::string> AgentExecutor::admitCells(const State &state,
-                                                     bool exempt) const {
+std::optional<std::string>
+AgentExecutor::admitCells(const State &state, bool exempt,
+                          std::size_t netDelta) const {
   const auto ceiling = settings_.epistemic.cells;
   // Past the ceiling by a sixteenth, so an isolate or a reset on a full
   // arena can still land.
   const auto limit = exempt ? ceiling + ceiling / kHeadroomDivisor : ceiling;
   const auto used  = epistemicCellsWithin(state, limit);
-  if (used + (exempt ? 0 : epistemicReserve(state)) > limit)
+  if (used + (exempt ? 0 : epistemicReserve(state)) + netDelta > limit)
     return std::string(kTurnResultEpistemicBudget);
   return std::nullopt;
 }
@@ -4600,10 +4607,14 @@ void AgentExecutor::drainPosted() {
     if (item.deviceReport) {
       finishDeviceReport(item.pid, *item.deviceReport, kTurnResultUndelivered);
     }
+    if (item.ledger) {
+      finishLedger(item.pid, item.ledger->id, kTurnResultUndelivered);
+    }
   };
   const auto epistemic = [](const PostBox::Item &item) {
     return item.ingest || item.refusalsOf || item.sourceChange || item.health ||
-           item.healthBatch || item.deviceReport || item.clockTurn;
+           item.healthBatch || item.deviceReport || item.clockTurn ||
+           item.ledger;
   };
   for (auto &item : items) {
     // A pid the runtime has never heard of gets nothing; one posted between a
@@ -4724,6 +4735,15 @@ void AgentExecutor::drainPosted() {
           state.hostEvents,
           [](const HostEvent &event) { return isControl(event); });
       state.hostEvents.insert(after, std::move(turn));
+    } else if (item.ledger) {
+      if (!state.agent.ledgerEntry) {
+        abandon(item);
+        continue;
+      }
+      HostEvent turn;
+      turn.entry  = state.agent.ledgerEntry;
+      turn.ledger = std::move(item.ledger);
+      state.hostEvents.push_back(std::move(turn));
     } else if (item.refusalsOf) {
       Ingress::Charge charge;
       if (item.charge) {

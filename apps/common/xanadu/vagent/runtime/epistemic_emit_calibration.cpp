@@ -389,20 +389,19 @@ void Gen::emitResetCalibrations(CellRef prof, CellRef nextEpoch,
     mov(S(hashElem), S(rd(D(hashElem), core_.dims().step)));
     place(skipHash);
   }
-  // Reset (alpha, beta) = (prior_alpha, prior_beta) from policy_view -> master.
+  // Reset (alpha, beta) = (prior_alpha, prior_beta) via `rtLedgerRecompute_`
+  // over the empty new-epoch ledger (`P2-4` `O(1)` reset rule).
   {
     const CellRef pv = reg(), master = reg(), pa = reg(), pb = reg(),
-                  noMaster = newLabel(), skipBeta = newLabel();
+                  noMaster = newLabel();
     find(c, kCalibPolicyView, pv);
     branchIfZero(pv, noMaster);
     headOf(pv, core_.dims().clone, master);
     find(master, "prior_alpha", pa);
-    branchIfZero(pa, skipBeta);
-    putScalar(c, kCalibAlpha, D(pa));
-    place(skipBeta);
+    branchIfZero(pa, noMaster);
     find(master, "prior_beta", pb);
     branchIfZero(pb, noMaster);
-    putScalar(c, kCalibBeta, D(pb));
+    callLedgerRecompute(c, pa, pb);
     place(noMaster);
   }
 

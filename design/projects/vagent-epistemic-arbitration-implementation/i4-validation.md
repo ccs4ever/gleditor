@@ -317,3 +317,137 @@ All suites ran headless (`SDL_VIDEODRIVER=offscreen`, `SDL_AUDIODRIVER=dummy`,
 | `python3 tools/check-counted-sites.py`                                                              | exit 0                                                               |
 | `python3 -I tools/vagent-epistemic/check_vectors.py tests/samples/vagent/epistemic_vectors.tsv all` | exit 0 (704 vectors: `host`, `perturb`, and all 6 mutants killed)    |
 | `clang-format-19 --style=file --dry-run --Werror`                                                   | exit 0 across all 6 modified/new C++ files                           |
+
+## I5-1a: Label ledger, Neumaier recompute, and P2-5/P2-4 caps
+
+Source baseline: `e2f946ac` on `design/vagent-epistemic-arbitration`. Authority: `I4-D2` revision 2
+([i4-d2-design.md](i4-d2-design.md)) sections 5.1 to 5.5, 8.1 to 8.2, 9.1, and 9.5 (`I5-1a` row).
+Paths are relative to `apps/common/xanadu/` unless they start with `tests/`, `tools/`, or `design/`.
+
+### What changed
+
+- **Ledger ABI and host admission (`vagent/runtime/epistemic_abi_ledger.hpp`,
+  `agent_executor_ledger.cpp`, `agent_executor.{hpp,cpp}`, `agent_executor_internal.hpp`,
+  `epistemic_ingress.hpp`, `runtime_abi.hpp`).**
+  - Added `epistemic_abi_ledger.hpp` defining `kLedgerEntryRecordName` (`"LabelLedgerEntry"`, 21
+    base cells, `kLedgerMaxCellsPerEntry = 29` with optional `predecessor` + 4 features),
+    `kVerVerRecordName` (`"VerificationVersion"`, `kVerVerCells = 15`), `$turn.ledger` field
+    constants (`kLedgerTurn*`), refusal codes (`VerificationConflict`, `ExpiredLabel`,
+    `FrozenObservation`, `InvalidEpistemicState`), and observation verdict constants (`ACCEPTED`,
+    `REJECTED`).
+  - Added `LedgerApplyRequest`, `AgentExecutor::applyLedger`, and `AgentExecutor::ledgerOutcome`
+    routed via `AgentExecutor::deliverLedger` and `finishLedger`.
+  - Enforced `ARCH-4` pre-dispatch cell ceiling in
+    `AgentExecutor::admitCells(state, false, netDelta)`
+    (`used + epistemicReserve(state) + netDelta <= epistemic_cells`) before running any
+    `ledgerEntry` turn.
+- **Emitted `ledgerEntry` and Neumaier `rtLedgerRecompute_`
+  (`vagent/runtime/epistemic_emit_ledger.cpp`, `epistemic_emit_calibration.cpp`, `compiler_gen.hpp`,
+  `compiler.cpp`).**
+  - Implemented `Gen::emitRtLedgerRecompute` scanning `CalibrationRecord.ledger` in ascending
+    `ordinal` order with Neumaier compensated summation (`(sPos, cPos)` for `y == 1`, `(sNeg, cNeg)`
+    for `y == 0`) over `q`, then computing `alpha = prior_alpha + (sPos + cPos)` and
+    `beta = prior_beta + (sNeg + cNeg)`.
+  - Implemented `Gen::emitLedgerEntry` (`ledgerApply`):
+    - **Domain & `ML-4`/`m8`/`ML-5` eligibility gates:** validates `y in {0, 1}`, finite
+      `q in (0, 1]`, and finite `features` (`InvalidEpistemicState`); checks
+      `obs.retired_by != "reset"`, `CalibrationRecord` presence,
+      `cal.calibration_epoch == prof.reset_epoch`,
+      `obs.{calibration_epoch, model_epoch, feature_schema} == cal.*`, `m8` `rtClockRebase_`
+      (`r0 == kRebaseOk`, refusing `kRebaseGone` as well as horizon expiry via `ExpiredLabel`), and
+      `wall` `feedback_horizon`; checks `obs.frozen != true` (`ML-5`, `FrozenObservation`).
+    - **`ML-3` in-place replacement splicing & `P2-5` caps:** appends at `ordinal = next_ordinal`
+      subject to `label_count < ledger_cap` (default 64) and
+      `EpistemicLedgerCounter.entries < ledger_global_cap` (default 256, `EpistemicBudget`) and
+      unique `target_obs_id` (`VerificationConflict`), or splices a replacement `LabelLedgerEntry`
+      in place of its matching `predecessor` preserving the original `ordinal`, updating
+      `ledger_cells`, and bypassing append caps (`ML-3`); stamps `obs.verdict`, `obs.verdict_epoch`,
+      and appends to `obs.verdict_revisions`; runs `callLedgerRecompute` and `callBumpStateVersion`.
+  - Updated `epistemic_emit_calibration.cpp` (`emitResetCalibrations`) so `P2-4` `Reset` restores
+    `(alpha, beta)` to prior via `O(1)` epoch rotation, zeroes `label_count`/`next_ordinal`/
+    `ledger_cells`, swaps `ledger` to `[]`, and subtracts `label_count` from
+    `EpistemicLedgerCounter.entries`.
+- **Translator validation, carrying, and coverage (`vagent/runtime/epistemic_translate.cpp`,
+  `epistemic_translate_ingress.cpp`, `epistemic_translate_registry.{hpp,cpp}`,
+  `tools/check-translator-coverage.py`).**
+  - Registered `label_ledger` (`kLabelLedgerFields`, `Fate::Carried`/`Carried`, `since = 2`) and
+    `verification_versions` (`kVerVerFields`, `Fate::Carried`/`Carried`, `since = 2`) in
+    `TranslatorRegistry` (`kOwned` 33 entries) with `ownsLedgerField` and `ownsVerVerField`.
+  - Extended `planTranslation` (`epistemic_translate.cpp`) and `agentRankRecords`
+    (`epistemic_translate_ingress.cpp`) to validate `LabelLedgerEntry` invariants (strictly
+    ascending `ordinal`, `0 < q <= 1` finite, unique `target_obs_id`/`effective_id`, matching
+    epochs/schema, exact `ledger_cells`, and `EpistemicLedgerCounter.entries` sum) and
+    `VerificationVersion` fields, refusing malformed state with `TransferCode::StateInconsistent` or
+    `UnregisteredOwnedStructure`.
+  - Updated `tools/check-translator-coverage.py` (`FIELD_PREFIXES += "kLedger", "kVerVer"`, plus
+    `VALUE_CONSTANTS` entries).
+- **Tests (`tests/xuzz/vagent_epistemic_ledger_test.cpp`).**
+  - Added 8 tests in `VagentEpistemicLedger`:
+    - `FullRecomputeMatchesClosedFormsAndNeumaierSumC` (closed-form `(alpha, beta)` + 33-term
+      `1.0 + 32 * 1e-16` Neumaier compensated precision test);
+    - `ReplacementSplicesInPlacePreservingOrdinalAndSucceedsAtCap` (head/interior/tail `ML-3`
+      splicing at `ledger_cap = 4`, ordinal preservation, `VerificationConflict`, `EpistemicBudget`,
+      `verdict_revisions`);
+    - `EligibilityGatesDomainEpochM8RebaseHorizonAndFrozen` (`y`/`q` domain checks, `ML-5`
+      `FrozenObservation`, `ML-4` wall `feedback_horizon`, `model_epoch` and `feature_schema`
+      mismatches, `m8` `actor_mapped` rebase + horizon);
+    - `GlobalCapAndHostAdmitCellsEnforcement` (`ledger_global_cap = 6`, replacement at global cap,
+      host `ARCH-4` `admitCells` refusal before turn dispatch);
+    - `P2_4ResetO1AndWithinTurnGrantBudget` (`O(1)` reset of 64-entry ledger `< 100k` cycles vs.
+      1-entry ledger, post-reset pre-epoch `ExpiredLabel`, post-reset label = prior + new);
+    - `ResumeUpgradeBitEqualParityAndFull256LedgerCheckpoint` (4 sources x 64 entries = `256` global
+      cap under default `epistemic_cells = 24,576`, bit-exact `(alpha, beta)` and `ModuloClock`
+      digest across `checkpoint`/`resume` and live `upgrade` within the 32 KiB scratch cap);
+    - `M8SegmentEvictionRefusesExpiredLabel` (`clockLineage = 2` segment eviction yielding
+      `Status::SegmentGone` / `kRebaseGone` -> `ExpiredLabel` while retained segment within horizon
+      commits);
+    - `TranslatorRejectsCorruptedLedgerEntriesAndCounterMismatch` (`StateInconsistent` on both
+      `Resume` and `Upgrade` for non-ascending `ordinal`, `q <= 0`, `q = NaN`, and
+      `EpistemicLedgerCounter.entries` mismatch).
+
+### C++ justification and file-growth audit
+
+- **Why C++ rather than Vortex:** ABI field tables (`epistemic_abi_ledger.hpp`), host admission and
+  turn dispatch (`agent_executor_ledger.cpp`, `agent_executor.cpp`), compiler wiring
+  (`compiler.cpp`), and checkpoint/upgrade translation (`epistemic_translate*.{hpp,cpp}`) live in
+  the host/compiler/translator; all `ledgerApply` gating, `ML-3` list splicing, Neumaier
+  `rtLedgerRecompute_`, `P2-4` ledger reset, and `EpistemicStateVersion` bumps run in emitted Vortex
+  IR (`epistemic_emit_ledger.cpp`, `epistemic_emit_calibration.cpp`).
+- **File growth (source files):**
+  - `vagent/runtime/compiler.cpp`: `+2 / -0` (**+2 net**, within the `<= 100`-line ceiling).
+  - `vagent/runtime/agent_executor.cpp`: `+24 / -4` (**+20 net**, within the `<= 400`-line ceiling).
+  - Total across modified files in `apps/` and `tools/`: `+381 / -18` (`+363` net) plus `86` lines
+    in `vagent/runtime/epistemic_abi_ledger.hpp`, `645` lines in
+    `vagent/runtime/epistemic_emit_ledger.cpp`, and `205` lines in
+    `vagent/runtime/agent_executor_ledger.cpp` (**+1,299 net lines** across `apps/` and `tools/`),
+    plus `991` lines in `tests/xuzz/vagent_epistemic_ledger_test.cpp`.
+
+### Measurements
+
+- **256-entry full ledger & upgrade scratch (`VagentEpistemicLedger`, `Translate`,
+  `VagentEpistemicResume`):**
+  - `VagentEpistemicLedger.ResumeUpgradeBitEqualParityAndFull256LedgerCheckpoint`: `4 x 64 = 256`
+    entries (`kDefaultEpistemicLedgerGlobalCap`) fit under default `epistemic_cells = 24,576`,
+    checkpoint/resume and live schema upgrade pass with bit-identical `(alpha, beta)` and
+    `ModuloClock` digest within the 32 KiB upgrade scratch cap.
+  - `Translate.AnUpgradeWithinTheScratchBudgetCarriesAndIsMeasured`: `cells=1,252`, `charges=19,722`
+    (`15.75/cell`), within the 32 KiB upgrade scratch cap.
+  - `Translate.AFullBudgetResumesWithinThePeakAndNotInPlace`: `cells=21,689`,
+    `resume_charges=343,733` (`15.85/cell`, `preflight_ms=1,905.6`).
+  - `VagentEpistemicLedger.P2_4ResetO1AndWithinTurnGrantBudget`: 64-entry `Reset` completes in
+    `< 100,000` VM cycles (`O(1)` relative to 1-entry ledger, `< 1%` of the 10M turn grant).
+
+### Tests and suite results
+
+All suites ran headless (`SDL_VIDEODRIVER=offscreen`, `SDL_AUDIODRIVER=dummy`,
+`LIBGL_ALWAYS_SOFTWARE=1`, XDG under `build/xdg`); all 16 modified/new C++ files pass
+`clang-format-19 --style=file --dry-run --Werror`.
+
+| Suite / Check                                     | Result                                                             |
+| ------------------------------------------------- | ------------------------------------------------------------------ |
+| `make -j$(nproc) test/vagent-actor`               | **1,684 passed** (137 test suites, 0 failed; 8/8 new ledger tests) |
+| `make -j$(nproc) test/vagent-runtime`             | **245 passed** (10 test suites, 0 failed)                          |
+| `make -j$(nproc) test/vagent-compiler`            | **65 passed** (1 test suite, 0 failed)                             |
+| `make test/translator-coverage`                   | exit 0                                                             |
+| `python3 tools/check-counted-sites.py`            | exit 0                                                             |
+| `clang-format-19 --style=file --dry-run --Werror` | exit 0 across all 16 modified/new C++ files                        |

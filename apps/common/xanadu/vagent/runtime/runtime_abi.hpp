@@ -39,6 +39,8 @@
 #include <string_view>
 #include <vector>
 
+#include "common/xanadu/vagent/runtime/epistemic_abi_ledger.hpp"
+
 #include "common/xanadu/vagent/runtime/epistemic_abi_calibration.hpp"
 #include "common/xanadu/vagent/runtime/epistemic_abi_health.hpp"
 #include "common/xanadu/zigzag/arena_manifold.hpp"
@@ -910,6 +912,9 @@ struct CompiledAgent {
   /// test, answers `$turn.clock_rebase` (P19 I3-3b2); present exactly when
   /// `observeEntry` is.
   std::optional<zigzag::CellRef> clockEntry{};
+  /// Applies one label adjudication per `$turn.ledger` (`P19 I5-1a`); present
+  /// exactly when `observeEntry` is.
+  std::optional<zigzag::CellRef> ledgerEntry{};
   std::map<std::string, zigzag::CellRef, std::less<>> fieldDefaults;
   std::map<std::string, CompiledContainer, std::less<>> skills;
   std::map<std::string, CompiledContainer, std::less<>> behaviors;

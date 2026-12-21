@@ -10,11 +10,14 @@
  * after that header.
  */
 #include <algorithm>
+#include <cmath>
 #include <ranges>
 #include <utility>
 
 #include "common/xanadu/vagent/runtime/epistemic_abi_clock.hpp"
+#include "common/xanadu/vagent/runtime/epistemic_abi_ledger.hpp"
 #include "common/xanadu/vagent/runtime/epistemic_translate.hpp"
+#include "common/xanadu/vagent/runtime/epistemic_translate_registry.hpp"
 #include "common/xanadu/vagent/runtime/runtime_abi.hpp"
 #include "common/xanadu/zigzag/cell_views.hpp"
 
@@ -107,6 +110,42 @@ agentRankRecords(const zigzag::ArenaManifold &arena, const CellRef agent,
           !checkCounter(cell, kLedgerCounterField))
         return refuse(TransferCode::StateInconsistent,
                       std::string(kLedgerCounterRecordName));
+    } else if (name == kVerVerRecordName) {
+      const auto fields = fieldsOf(arena, vd, cell);
+      if (fields.size() != 7)
+        return refuse(TransferCode::StateInconsistent,
+                      std::string(kVerVerRecordName));
+      for (const auto &[fname, fval] : fields) {
+        const auto fn = arena.textOf(fname);
+        if (!ownsVerVerField(fn))
+          return refuse(TransferCode::UnregisteredOwnedStructure, fn);
+        if (!fval)
+          return refuse(TransferCode::StateInconsistent,
+                        std::string(kVerVerRecordName));
+      }
+      const auto textOf =
+          [&](std::string_view fn) -> std::optional<std::string> {
+        const auto c = fieldValue(arena, vd, cell, fn);
+        return c ? std::optional{arena.textOf(*c)} : std::nullopt;
+      };
+      const auto intOf =
+          [&](std::string_view fn) -> std::optional<std::int64_t> {
+        const auto c = fieldValue(arena, vd, cell, fn);
+        return c ? arena.asInt64(*c) : std::nullopt;
+      };
+      const auto evRef  = textOf(kVerVerEvidenceRef);
+      const auto issuer = textOf(kVerVerIssuer);
+      const auto inc    = intOf(kVerVerIncarnation);
+      const auto seq    = intOf(kVerVerSequence);
+      const auto action = textOf(kVerVerAction);
+      const auto wallC  = fieldValue(arena, vd, cell, kVerVerWall);
+      const auto wall   = wallC ? arena.asDouble(*wallC) : std::nullopt;
+      const auto grant  = textOf(kVerVerGrantId);
+      if (!evRef || evRef->empty() || !issuer || !isAudienceToken(*issuer) ||
+          !inc || *inc < 0 || !seq || *seq < 0 || !action || action->empty() ||
+          !wall || !std::isfinite(*wall) || !grant || grant->empty())
+        return refuse(TransferCode::StateInconsistent,
+                      std::string(kVerVerRecordName));
     } else {
       return refuse(TransferCode::UnregisteredOwnedStructure, "d.epistemic");
     }
