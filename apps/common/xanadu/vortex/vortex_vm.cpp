@@ -5,6 +5,7 @@
 #include "common/xanadu/vortex/vortex_vm.hpp"
 
 #include <algorithm>
+#include <cfloat>
 #include <chrono>
 #include <cmath>
 #include <expected>
@@ -3681,6 +3682,8 @@ VortexVM::executeOpcodeBody(OpcodeKind kind, CellRef opcode,
   case OpcodeKind::Exp:
   case OpcodeKind::Ln:
   case OpcodeKind::Sqrt: {
+    static_assert(FLT_EVAL_METHOD == 0,
+                  "I4-D1 requires IEEE binary64 without excess precision");
     if (inputs.size() != 1 || !std::holds_alternative<double>(inputs[0])) {
       return mathFailure("Math opcode requires exactly one Float input");
     }

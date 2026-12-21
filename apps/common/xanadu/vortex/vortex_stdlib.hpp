@@ -71,6 +71,15 @@ struct GridResult {
   std::size_t cols{};
 };
 
+/// Result of running a `std:epistemic` routine via its ScopedEvaluate
+/// harness (`I4-D2` §6.2 / `ARCH-1`).
+struct EpistemicCallResult {
+  bool ok{false};
+  std::string status;
+  std::vector<CellValue> values;
+  std::optional<ScopedRefusal> scopedRefusal;
+};
+
 class VortexStdLib {
 public:
   VortexStdLib(VortexCore &core, VortexVM &vm);
@@ -78,6 +87,11 @@ public:
   // -- System Bootstrap -------------------------------------------------------
   /// Weaves the 7 standard modules into the manifold along +d.stdlib off home.
   void bootstrap();
+
+  /// Materializes `std:epistemic/*` routines on demand. Never called from
+  /// `bootstrap()` so unrelated actors preserve their 32 KiB upgrade scratch
+  /// budget (`I4-D2` §6.3). Idempotent.
+  void bootstrapEpistemic();
 
   // -- Spatial Symbol Resolution (import) -------------------------------------
   /// Resolves "std:<module>/<symbol>" to its entry opcode or "std:<module>" to
@@ -103,6 +117,20 @@ public:
 
   /// Calls an opcode or subroutine with arguments.
   std::vector<CellValue> call(CellRef fnOp, const std::vector<CellValue> &args);
+
+  /// Runs a `std:epistemic/*` routine through its `ScopedEvaluate` harness
+  /// under `stepScopedStructure` with an explicit cycle budget (`I4-D2` §6.2).
+  [[nodiscard]] EpistemicCallResult
+  callEpistemicEx(std::string_view path, const std::vector<CellValue> &args,
+                  std::size_t maxCycles             = 100'000,
+                  std::optional<CellRef> pinnedRoot = std::nullopt);
+
+  /// Convenience wrapper returning decoded output values on `status == "ok"`,
+  /// or an empty vector on refusal.
+  std::vector<CellValue>
+  callEpistemic(std::string_view path, const std::vector<CellValue> &args,
+                std::size_t maxCycles             = 100'000,
+                std::optional<CellRef> pinnedRoot = std::nullopt);
 
   // -- Module 1: std:memoize --------------------------------------------------
   CellRef memoize(CellRef op, std::string_view cacheKey,
@@ -575,6 +603,7 @@ private:
   void buildBridgeModule(CellRef mod);
   void buildXuzzModule(CellRef mod);
   void buildXuduModule(CellRef mod);
+  void buildEpistemicScoreModule(CellRef mod);
 
   VortexCore &core_;
   VortexVM &vm_;
@@ -592,6 +621,20 @@ private:
     std::vector<CellRef> outputParams;
   };
   std::unordered_map<CellRef, RoutineBinding> routineBindings_;
+
+  struct EpistemicHarness {
+    CellRef invokeOp{noCell};
+    CellRef argsRecord{noCell};
+    CellRef destRecord{noCell};
+    CellRef destResetName{noCell};
+    CellRef pinArgs{noCell};
+    CellRef pinRoot{noCell};
+    std::vector<CellRef> userArgCells;
+    std::vector<std::string> userArgKinds;
+    std::vector<std::string> resultFieldOrder;
+  };
+  bool epistemicBootstrapped_{false};
+  std::unordered_map<CellRef, EpistemicHarness> epistemicHarnesses_;
 
   // std:goal's shared suspension plumbing, minted by buildGoalModule().
   CellRef goalHalt_{noCell};     ///< the produce-side Jump target

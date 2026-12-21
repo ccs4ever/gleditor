@@ -236,3 +236,84 @@ modified/new C++ files pass `clang-format-19 --style=file --dry-run --Werror`.
 | `make test/translator-coverage`                                               | exit 0                                                |
 | `python3 tools/check-counted-sites.py`                                        | exit 0                                                |
 | `clang-format-19 --style=file --dry-run --Werror`                             | exit 0 across all 39 modified/new C++ files           |
+
+## I4-2: `std:epistemic` scoring routines and TSV vector verification
+
+Source baseline: `f57596c2` on `design/vagent-epistemic-arbitration`. Authority: `I4-D2` revision 2
+([i4-d2-design.md](i4-d2-design.md)) sections 6.1 to 6.3 and 9.5 (`I4-2` row). Paths are relative to
+`apps/common/xanadu/` unless they start with `tests/`, `tools/`, `design/`, or `Makefile`.
+
+### What changed
+
+- **Shared `ScopedEvaluate` pure-opcode builder (`vortex/epistemic_op_emitter.hpp`).**
+  - Added device-free `EpistemicOpEmitter` and `EpistemicSeq` emitting closed `effect_graph`
+    subgraphs whose constants, navigation strings, and status strings enter via `args`, with every
+    wing slot and binding register wrapped as a `cellRelocationMarker`-tagged `OpHandle` and
+    `PrimediaSpan` deduplication per emitter.
+- **`std:epistemic/*` scoring module and budgeted harness
+  (`vortex/vortex_stdlib_epistemic_score.cpp`, `vortex/vortex_stdlib.{hpp,cpp}`).**
+  - Implemented `emitFiniteCheck`, `emitRequireFinite`, `emitExpm1Series` (17-term Horner series),
+    `emitBetaPair` (non-trapping `0.5 * alpha + 0.5 * beta <= DBL_MAX * 0.5` overflow check),
+    `emitBetaVar`, `emitShrink`, `emitDecay` (`expm1_series` below `x = 0.5` and pre-`Div`
+    `tau <= DBL_MAX / 1200` guard), `emitClampLogit`, and `emitSigmoid`.
+  - Registered `finite`, `expm1_series`, `beta_mean`, `beta_var`, `shrink`, `decay`, `clamp_logit`,
+    and `sigmoid` under `std:epistemic` via on-demand, idempotent
+    `VortexStdLib::bootstrapEpistemic()` (never invoked by `VortexStdLib::bootstrap()`, preserving
+    the 32 KiB upgrade scratch budget of unrelated actors).
+  - Added `VortexStdLib::callEpistemicEx` and `VortexStdLib::callEpistemic` (default 100,000 cycle
+    budget under `stepScopedStructure`), restoring prior `ScopedEvaluationLimits` and unlinking pin
+    markers via RAII guards, and mapping `ScopedRefusal::TypeMismatch` /
+    `ScopedRefusal::CallbackFault` to `refuse_InvalidEpistemicState` /
+    `refuse_EpistemicNumericFault`.
+- **IEEE binary64 strictness (`Makefile`, `vortex/vortex_vm.cpp`,
+  `vortex/vortex_stdlib_epistemic_score.cpp`,
+  `tests/xuzz/vortex_stdlib_epistemic_score_test.cpp`).**
+  - Added `-ffp-contract=off` per-object `CXXFLAGS` on `vortex_vm`, `vortex_stdlib_epistemic_score`,
+    and `vortex_stdlib_epistemic_score_test` in `Makefile`, paired with
+    `static_assert(FLT_EVAL_METHOD == 0)` in `VortexVM::executeOpcodeBody` (`Exp`/`Ln`/`Sqrt`),
+    `vortex_stdlib_epistemic_score.cpp`, and `vortex_stdlib_epistemic_score_test.cpp`.
+- **Tests (`tests/xuzz/vortex_stdlib_epistemic_score_test.cpp`, `Makefile`).**
+  - Added `vortex_stdlib_epistemic_score_test.cpp` to `VAGENT_RUNTIME_TEST_OBJS` covering:
+    - `BootstrapIsOnDemandAndIdempotent` (on-demand presence, 8 exported symbols, zero-cell
+      idempotency);
+    - `I4D1CommittedTsvVectors` (all **562 / 562** `I4-2` scalar & libm rows from
+      `tests/samples/vagent/epistemic_vectors.tsv`: 63 `beta_mean`, 60 `beta_var`, 117 `shrink`, 54
+      `decay`, 132 `clamp_logit`, 56 `sigmoid`, 40 `libm_exp`, 40 `libm_ln`);
+    - `O9ShrinkAndMetamorphicProperties` (`O9` uniform/directional `shrink` monotonicity and oddness
+      of `clamp_logit` around `0.5`);
+    - `DomainRefusalsAndCleanPinLifecycle` (refusal paths, pin cleanup, and `ScopedEvaluationLimits`
+      restoration);
+    - `I4D1MutantsAreKilledByCommittedTsvVectors` (**5 / 5** `I4-2` mutants killed against the
+      committed TSV vectors matching `tools/vagent-epistemic/check_vectors.py` semantics: `var_old`
+      killed by 27 `beta_var` cases, `lcb` by 95 `shrink` cases, `decay_naive` by 8 `decay` cases,
+      `logit_diff` by 33 `clamp_logit` cases, and `eps_const` by 67 `clamp_logit` cases).
+
+### C++ justification and file-growth audit
+
+- **Why C++ rather than Vortex:** C++ constructs the closed `effect_graph` IR subgraphs
+  (`EpistemicOpEmitter`), manages `ScopedEvaluate` pin/limit guards (`callEpistemicEx`), and hosts
+  the test harness; all scoring arithmetic executes as pure Vortex VM opcodes inside
+  `ScopedEvaluate`.
+- **File growth (source files):**
+  - `vortex/vortex_stdlib.cpp`: `+9 / -0` (**+9 net**).
+  - `vortex/vortex_stdlib.hpp`: `+43 / -0` (**+43 net**).
+  - `vortex/vortex_vm.cpp`: `+3 / -0` (**+3 net**).
+  - `Makefile`: `+7 / -1` (**+6 net**).
+  - New engine files: `512` lines in `vortex/epistemic_op_emitter.hpp` and `857` lines in
+    `vortex/vortex_stdlib_epistemic_score.cpp` (**+1,369 lines**), plus `611` lines in
+    `tests/xuzz/vortex_stdlib_epistemic_score_test.cpp`.
+
+### Tests and suite results
+
+All suites ran headless (`SDL_VIDEODRIVER=offscreen`, `SDL_AUDIODRIVER=dummy`,
+`LIBGL_ALWAYS_SOFTWARE=1`, XDG under `build/xdg`); all 6 modified/new C++ files pass
+`clang-format-19 --style=file --dry-run --Werror`.
+
+| Suite / Check                                                                                       | Result                                                               |
+| --------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------- |
+| `make -j$(nproc) test/vagent-runtime`                                                               | **245 passed** (10 test suites, 0 failed; 5/5 epistemic score tests) |
+| `make -j$(nproc) test/vagent-actor`                                                                 | **1,676 passed** (136 test suites, 0 failed)                         |
+| `make test/translator-coverage`                                                                     | exit 0                                                               |
+| `python3 tools/check-counted-sites.py`                                                              | exit 0                                                               |
+| `python3 -I tools/vagent-epistemic/check_vectors.py tests/samples/vagent/epistemic_vectors.tsv all` | exit 0 (704 vectors: `host`, `perturb`, and all 6 mutants killed)    |
+| `clang-format-19 --style=file --dry-run --Werror`                                                   | exit 0 across all 6 modified/new C++ files                           |

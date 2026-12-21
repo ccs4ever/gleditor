@@ -137,6 +137,15 @@ void VortexStdLib::bootstrap() {
   buildXuduModule(modXudu);
 }
 
+void VortexStdLib::bootstrapEpistemic() {
+  if (epistemicBootstrapped_) {
+    return;
+  }
+  epistemicBootstrapped_ = true;
+  CellRef modEpistemic   = getOrCreateModule("std:epistemic");
+  buildEpistemicScoreModule(modEpistemic);
+}
+
 void VortexStdLib::buildMathModule(CellRef mod) {
   // Export executable primitives; graph callers still supply their own call
   // ABI.
