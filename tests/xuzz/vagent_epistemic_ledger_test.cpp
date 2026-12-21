@@ -988,4 +988,57 @@ TEST(VagentEpistemicLedger,
       kLedgerCounterRecordName);
 }
 
+TEST(VagentEpistemicLedger, RejectsEmptyIdentifiersAndDuplicateEffectiveIds) {
+  LedgerHost h;
+  h.start(kWallProgram);
+  h.bind(kP1);
+
+  std::vector<std::string> obsIds;
+  for (int i = 0; i < 3; ++i) {
+    auto o = h.reading(kP1, "k" + std::to_string(i), 1.0 + i);
+    obsIds.push_back(o.eventId);
+    ASSERT_EQ(h.observe(o)->kind, IngestOutcome::Kind::Committed);
+  }
+
+  // Empty target_obs_id, effective_id, or evidence_ref refuses
+  // InvalidEpistemicState.
+  EXPECT_EQ(h.applyCode(makeLabel(kP1, "", "e-empty-obs", 1, 0.5)),
+            "InvalidEpistemicState");
+  EXPECT_EQ(h.applyCode(makeLabel(kP1, obsIds[0], "", 1, 0.5)),
+            "InvalidEpistemicState");
+  {
+    auto r        = makeLabel(kP1, obsIds[0], "e-empty-ev", 1, 0.5);
+    r.evidenceRef = "";
+    EXPECT_EQ(h.applyCode(std::move(r)), "InvalidEpistemicState");
+  }
+
+  ASSERT_EQ(h.applyCode(makeLabel(kP1, obsIds[0], "e-0", 1, 0.5)), "Committed");
+  ASSERT_EQ(h.applyCode(makeLabel(kP1, obsIds[1], "e-1", 1, 0.5)), "Committed");
+
+  // Append on a fresh observation with duplicate effective_id refuses
+  // VerificationConflict.
+  EXPECT_EQ(h.applyCode(makeLabel(kP1, obsIds[2], "e-0", 1, 0.5)),
+            "VerificationConflict");
+
+  // Replacement with effective_id == predecessor refuses VerificationConflict.
+  EXPECT_EQ(h.applyCode(makeLabel(kP1, obsIds[0], "e-0", 0, 0.5, "e-0")),
+            "VerificationConflict");
+
+  // Replacement with effective_id colliding with another entry (after or before
+  // the replaced entry in record.ledger) refuses VerificationConflict.
+  EXPECT_EQ(h.applyCode(makeLabel(kP1, obsIds[0], "e-1", 0, 0.5, "e-0")),
+            "VerificationConflict");
+  EXPECT_EQ(h.applyCode(makeLabel(kP1, obsIds[1], "e-0", 0, 0.5, "e-1")),
+            "VerificationConflict");
+
+  const auto entries = h.ledgerEntries(*h.firstCalib(kP1));
+  ASSERT_EQ(entries.size(), 2U);
+  EXPECT_EQ(h.arena().textOf(
+                *fieldValue(h.arena(), h.vd(), entries[0], kLedgerEffectiveId)),
+            "e-0");
+  EXPECT_EQ(h.arena().textOf(
+                *fieldValue(h.arena(), h.vd(), entries[1], kLedgerEffectiveId)),
+            "e-1");
+}
+
 } // namespace

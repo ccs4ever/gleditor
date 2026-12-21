@@ -3889,6 +3889,11 @@ AgentExecutor::bindSource(const identity::ActorPid &target,
       if (!g.revoked && steadyNow() <= g.expiresAt && g.issuer &&
           g.issuer->asString() == grant.principal)
         return std::unexpected(EpistemicRefusal::SelfCertification);
+  for (const auto &[_, grants] : ingress_->dependenceGrants)
+    for (const auto &g : grants)
+      if (!g.revoked && steadyNow() <= g.expiresAt && g.issuer &&
+          g.issuer->asString() == grant.principal)
+        return std::unexpected(EpistemicRefusal::SelfCertification);
   if (const auto routed = ingress_->aliases.find({pid, grant.alias});
       routed != ingress_->aliases.end() && routed->second != grant.principal)
     return std::unexpected(EpistemicRefusal::AliasInUse);

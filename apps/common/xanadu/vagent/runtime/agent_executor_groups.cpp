@@ -288,6 +288,7 @@ AgentExecutor::deliverGroups(State &state, zigzag::CellRef cursor,
   const auto pid = pidKey(state.pid);
   const auto now = steadyNow();
   WireRecord boundIncs;
+  bool selfCert = false;
   {
     const std::lock_guard lock(ingress_->mutex);
     StoredDependenceGrant *matched = nullptr;
@@ -305,7 +306,7 @@ AgentExecutor::deliverGroups(State &state, zigzag::CellRef cursor,
         }
       }
     }
-    bool selfCert = !matched || !matched->issuer;
+    selfCert = !matched || !matched->issuer;
     if (!selfCert) {
       const auto &issuerStr = matched->issuer->asString();
       for (const auto &[key, _] : ingress_->bindings) {
@@ -315,34 +316,42 @@ AgentExecutor::deliverGroups(State &state, zigzag::CellRef cursor,
         }
       }
       if (!selfCert) {
-        for (const auto prof : zigzag::rankAfter(
-                 context.arena, state.agent.agentCell, state.dims.trust)) {
-          if (context.arena.textOf(prof) == issuerStr) {
-            selfCert = true;
-            break;
+        for (const auto &[actorKey, statePtr] : states_) {
+          (void)actorKey;
+          if (statePtr && statePtr->context && statePtr->prepared) {
+            const auto &arena = statePtr->context->arena;
+            for (const auto prof : zigzag::rankAfter(
+                     arena, statePtr->agent.agentCell, statePtr->dims.trust)) {
+              if (arena.textOf(prof) == issuerStr) {
+                selfCert = true;
+                break;
+              }
+            }
+            if (selfCert) break;
           }
         }
       }
     }
-    if (selfCert) {
-      finishGroups(state.pid, groups,
-                   kTurnResultUnauthorizedDependenceAdmission);
-      TurnOutcome refused;
-      refused.result = std::string(kTurnResultUnauthorizedDependenceAdmission);
-      return refused;
-    }
-    matched->remainingActions--;
+    if (!selfCert) {
+      matched->remainingActions--;
 
-    for (const auto &g : groups.groups) {
-      for (const auto &m : g.members) {
-        if (const auto bIt =
-                ingress_->bindings.find({pid, m, groups.predicate});
-            bIt != ingress_->bindings.end() && now <= bIt->second.expiresAt) {
-          boundIncs.set(m, WireValue::integer(static_cast<std::int64_t>(
-                               bIt->second.incarnation)));
+      for (const auto &g : groups.groups) {
+        for (const auto &m : g.members) {
+          if (const auto bIt =
+                  ingress_->bindings.find({pid, m, groups.predicate});
+              bIt != ingress_->bindings.end() && now <= bIt->second.expiresAt) {
+            boundIncs.set(m, WireValue::integer(static_cast<std::int64_t>(
+                                 bIt->second.incarnation)));
+          }
         }
       }
     }
+  }
+  if (selfCert) {
+    finishGroups(state.pid, groups, kTurnResultUnauthorizedDependenceAdmission);
+    TurnOutcome refused;
+    refused.result = std::string(kTurnResultUnauthorizedDependenceAdmission);
+    return refused;
   }
 
   if (context.arena.cellCount() >=
@@ -387,13 +396,30 @@ AgentExecutor::deliverGroups(State &state, zigzag::CellRef cursor,
     break;
   }
 
-  std::size_t newGroupCells = 0;
+  std::set<std::string> existingProfiles;
+  for (const auto prof : zigzag::rankAfter(context.arena, state.agent.agentCell,
+                                           state.dims.trust))
+    existingProfiles.insert(context.arena.textOf(prof));
+
+  const auto &ep = settings_.epistemic;
+  const std::size_t newProfileReserve =
+      kProfileBaseCells + static_cast<std::size_t>(healthBound(
+                              ep.healthReasons, ep.healthDeviceReasons,
+                              ep.healthEvidenceReasons, ep.healthActions));
+
+  std::size_t newGroupCells   = 0;
+  std::size_t newProfileCells = 0;
   const std::size_t perGroup =
       static_cast<std::size_t>(kGroupBaseCells) + (groups.auditWall ? 2 : 0);
-  for (const auto &g : groups.groups)
+  for (const auto &g : groups.groups) {
     newGroupCells += perGroup + g.members.size();
-  const std::size_t netDelta =
+    for (const auto &m : g.members) {
+      if (!existingProfiles.contains(m)) newProfileCells += newProfileReserve;
+    }
+  }
+  const std::size_t groupDelta =
       newGroupCells > oldGroupCells ? newGroupCells - oldGroupCells : 0;
+  const std::size_t netDelta = groupDelta + newProfileCells;
 
   if (auto denied = admitCells(state, false, netDelta)) {
     finishGroups(state.pid, groups, *denied);

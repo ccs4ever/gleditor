@@ -3,6 +3,7 @@
 #include "common/xanadu/vortex/vortex_vm.hpp"
 #include <algorithm>
 #include <array>
+#include <cmath>
 #include <gtest/gtest.h>
 #include <limits>
 namespace zigzag::vortex {
@@ -2117,6 +2118,99 @@ TEST_F(ScopedEvaluationTest, OpcodeNumbersAppendAndDecodeStable) {
   auto unknown = arena.makeScalarCell(
       static_cast<std::int64_t>(OpcodeKind::ScopedEvaluate) + 1);
   EXPECT_FALSE(vm.getOpcodeKind(unknown));
+}
+
+TEST_F(ScopedStructureTest, MinMaxClampPropagateNaNAndAbortScopedEvaluate) {
+  const double nan = std::numeric_limits<double>::quiet_NaN();
+
+  // Direct VM execution: NaN in any operand produces NaN (never swallowed).
+  for (const auto kind : {OpcodeKind::Min, OpcodeKind::Max}) {
+    for (const auto &[a, b] :
+         std::vector<std::pair<double, double>>{{nan, 1.0}, {1.0, nan}}) {
+      const auto cA   = arena.makeScalarCell(a);
+      const auto cB   = arena.makeScalarCell(b);
+      const auto cOut = arena.makeCell();
+      const auto node = vm.mintOpcode(kind);
+      const auto done = vm.mintOpcode(OpcodeKind::Halt);
+      core.bindInput(node, cA);
+      core.bindInput(node, cB);
+      core.bindOutput(node, cOut);
+      ASSERT_TRUE(arena.link(node, core.dims().spin, DimVector::POS, done));
+      const auto res = vm.run(vm.spawnCursor(node));
+      ASSERT_TRUE(res.success) << res.errorMessage;
+      const auto val = arena.asDouble(cOut);
+      ASSERT_TRUE(val.has_value());
+      EXPECT_TRUE(std::isnan(*val));
+    }
+  }
+  for (const auto &[v, lo, hi] :
+       std::vector<std::tuple<double, double, double>>{
+           {nan, 0.0, 1.0}, {0.5, nan, 1.0}, {0.5, 0.0, nan}}) {
+    const auto cV   = arena.makeScalarCell(v);
+    const auto cLo  = arena.makeScalarCell(lo);
+    const auto cHi  = arena.makeScalarCell(hi);
+    const auto cOut = arena.makeCell();
+    const auto node = vm.mintOpcode(OpcodeKind::Clamp);
+    const auto done = vm.mintOpcode(OpcodeKind::Halt);
+    core.bindInput(node, cV);
+    core.bindInput(node, cLo);
+    core.bindInput(node, cHi);
+    core.bindOutput(node, cOut);
+    ASSERT_TRUE(arena.link(node, core.dims().spin, DimVector::POS, done));
+    const auto res = vm.run(vm.spawnCursor(node));
+    ASSERT_TRUE(res.success) << res.errorMessage;
+    const auto val = arena.asDouble(cOut);
+    ASSERT_TRUE(val.has_value());
+    EXPECT_TRUE(std::isnan(*val));
+  }
+
+  // Inside ScopedEvaluate: coercing a Str "nan" alongside Float operands
+  // must propagate NaN and abort with CallbackFault in every operand slot.
+  for (const auto kind : {OpcodeKind::Min, OpcodeKind::Max}) {
+    for (const bool nanFirst : {false, true}) {
+      setup();
+      const auto argX = reg("arg.x"), argNan = reg("arg.nan"),
+                 outR      = reg("result.out");
+      const CellRef opNode = nanFirst ? op(kind, {argNan, argX}, {outR})
+                                      : op(kind, {argX, argNan}, {outR});
+      install(
+          recordSchema({field("x", "Float"), str("nan")}),
+          recordSchema({field("out", "Float")}),
+          {bind(argX, "arg.x", "Float"), bind(argNan, "arg.nan", "Str"),
+           bind(outR, "result.out", "Float")},
+          {opNode},
+          {{"x", arena.makeScalarCell(1.0)}, {"nan", arena.makeCell("nan")}});
+      const auto res = vm.run(cursor);
+      EXPECT_FALSE(res.success);
+      EXPECT_EQ(res.scopedRefusal, ScopedRefusal::CallbackFault);
+      EXPECT_EQ(outcome(), "Refused");
+    }
+  }
+  for (const int slot : {0, 1, 2}) {
+    setup();
+    const auto argV = reg("arg.v"), argLo = reg("arg.lo"),
+               argHi = reg("arg.hi"), argNan = reg("arg.nan"),
+               outR = reg("result.out");
+    const CellRef clampNode =
+        slot == 0   ? op(OpcodeKind::Clamp, {argNan, argLo, argHi}, {outR})
+        : slot == 1 ? op(OpcodeKind::Clamp, {argV, argNan, argHi}, {outR})
+                    : op(OpcodeKind::Clamp, {argV, argLo, argNan}, {outR});
+    install(recordSchema({field("v", "Float"), field("lo", "Float"),
+                          field("hi", "Float"), str("nan")}),
+            recordSchema({field("out", "Float")}),
+            {bind(argV, "arg.v", "Float"), bind(argLo, "arg.lo", "Float"),
+             bind(argHi, "arg.hi", "Float"), bind(argNan, "arg.nan", "Str"),
+             bind(outR, "result.out", "Float")},
+            {clampNode},
+            {{"v", arena.makeScalarCell(0.5)},
+             {"lo", arena.makeScalarCell(0.0)},
+             {"hi", arena.makeScalarCell(1.0)},
+             {"nan", arena.makeCell("nan")}});
+    const auto res = vm.run(cursor);
+    EXPECT_FALSE(res.success);
+    EXPECT_EQ(res.scopedRefusal, ScopedRefusal::CallbackFault);
+    EXPECT_EQ(outcome(), "Refused");
+  }
 }
 } // namespace
 } // namespace zigzag::vortex

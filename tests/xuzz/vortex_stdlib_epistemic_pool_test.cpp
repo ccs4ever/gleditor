@@ -270,6 +270,20 @@ TEST(VortexStdLibEpistemicPoolTest, I4D1CommittedTsvSumAndPoolVectors) {
       ASSERT_TRUE(res.ok) << vc.id << " status=" << res.status;
       ASSERT_EQ(res.values.size(), 1u) << vc.id;
       checkOutputs(vc, {{"sum", std::get<double>(res.values[0])}});
+
+      double sumAbsX = 0.0;
+      for (const double x : xs) sumAbsX += std::abs(x);
+      const double n      = static_cast<double>(xs.size());
+      const double sumRef = parseDoubleExact(vc.out.at("sum"));
+      const double floor =
+          (vc.range.find("subnormal") != std::string::npos) ? 0x1p-1070 : 0.0;
+      const double capSum =
+          2.0 * kUnitRoundoff * std::abs(sumRef) +
+          2.0 * n * n * (kUnitRoundoff * kUnitRoundoff) * sumAbsX + floor;
+      // `bound` in the TSV is formatted to 4 significant digits while for
+      // `sum` the I4-D1 §3.1 cap equals the exact bound.
+      EXPECT_LE(parseDoubleExact(vc.bound.at("sum")), capSum * (1.0 + 1.0e-3))
+          << vc.id;
       continue;
     }
 
@@ -298,6 +312,21 @@ TEST(VortexStdLibEpistemicPoolTest, I4D1CommittedTsvSumAndPoolVectors) {
       const double aVal    = std::get<double>(res.values[3]);
       const double neffVal = std::get<double>(res.values[4]);
       checkOutputs(vc, {{"s", sVal}, {"W", wVal}, {"one_minus_W", wcVal}});
+
+      const double floor =
+          (vc.range.find("subnormal") != std::string::npos) ? 0x1p-1070 : 0.0;
+      const double capS  = 16.0 * kUnitRoundoff * aVal;
+      const double refW  = parseDoubleExact(vc.out.at("W"));
+      const double refWc = parseDoubleExact(vc.out.at("one_minus_W"));
+      const double m     = std::min(refW, refWc);
+      const double cs    = capS * (1.0 + capS);
+      const double capW = (refW <= refWc ? 1.5 : 1.0) * m * cs + 0x1p-49 * refW;
+      const double capWc =
+          (refWc <= refW ? 1.5 : 1.0) * m * cs + 0x1p-49 * refWc;
+      EXPECT_LE(parseDoubleExact(vc.bound.at("s")), capS + floor) << vc.id;
+      EXPECT_LE(parseDoubleExact(vc.bound.at("W")), capW + floor) << vc.id;
+      EXPECT_LE(parseDoubleExact(vc.bound.at("one_minus_W")), capWc + floor)
+          << vc.id;
 
       ASSERT_EQ(vc.decision.at("name"), "min_confidence") << vc.id;
       const double theta    = parseDoubleExact(vc.decision.at("threshold"));

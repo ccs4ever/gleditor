@@ -1085,6 +1085,11 @@ $(OBJDIR)/zigzag_test: $(ZIGZAG_TEST_OBJS) $(ZIGZAG_SHARED_CORE_OBJS) $(COMMON_U
 FUZZ_OBJDIR   := $(OBJDIR)/fuzz
 FUZZ_FLAGS    := -fsanitize=fuzzer-no-link,address,undefined
 FUZZ_CORE_OBJS := $(patsubst %.cpp,$(FUZZ_OBJDIR)/%.o,$(XUDU_CORE_SRCS))
+# P19 I4-D1 §5.1: prohibit FMA contraction on Vortex IEEE binary64 math and
+# epistemic scoring translation units in fuzz builds as well.
+$(FUZZ_OBJDIR)/apps/common/xanadu/vortex/vortex_vm.o: private CXXFLAGS += -ffp-contract=off
+$(FUZZ_OBJDIR)/apps/common/xanadu/vortex/vortex_stdlib_epistemic_score.o: private CXXFLAGS += -ffp-contract=off
+$(FUZZ_OBJDIR)/apps/common/xanadu/vortex/vortex_stdlib_epistemic_pool.o: private CXXFLAGS += -ffp-contract=off
 $(foreach adapter,$(EVIDENCE_CURL_ADAPTERS),$(FUZZ_OBJDIR)/apps/common/xanadu/evidence/$(adapter).o): private CXXFLAGS += $(shell pkg-config --cflags libcurl)
 ifdef GLEDITOR_HAVE_ETPAN
 $(FUZZ_OBJDIR)/apps/common/xanadu/evidence/mail_transport.o: private CXXFLAGS += $(shell pkg-config --cflags libetpan)

@@ -420,14 +420,75 @@ TEST(VagentEpistemicGroups, GrantAuthorizationAndF14SelfCertification) {
   ASSERT_FALSE(revoked);
   EXPECT_EQ(revoked.error(), EpistemicRefusal::UnauthorizedDependenceAdmission);
 
-  // Post-grant binding of issuer triggers F14 at admission.
-  const auto tok3 = h.grantAll("g-post", {"at"}, 4);
-  h.bind(kIssuer);
+  // M3-EPI-1: grantDependence by X followed by bindSource for X refuses
+  // SelfCertification.
+  const auto tok3     = h.grantAll("g-post", {"at"}, 4);
+  const auto selfBind = h.ex().bindSource(
+      h.pid, {"sensor:" + kIssuer, kIssuer, 1, "at", std::chrono::hours(1)});
+  ASSERT_FALSE(selfBind);
+  EXPECT_EQ(selfBind.error(), EpistemicRefusal::SelfCertification);
+
+  // Post-grant resumption of an actor carrying X's profile triggers F14 at
+  // admission.
+  GroupHost srcHost;
+  srcHost.start();
+  srcHost.bind(kIssuer);
+  srcHost.observe(kIssuer, "k", 1.0);
+  const auto ckpt = srcHost.ex().checkpoint(srcHost.pid);
+  ASSERT_TRUE(ckpt);
+  const auto resumedA = h.ex().resume(*ckpt);
+  ASSERT_TRUE(resumedA);
+  h.host->pump();
   const auto postSelf = h.ex().admitDependenceGroups(
       h.pid, {tok3, "at", "", {{"g1", 0.5, {kP2}}}, std::nullopt});
   ASSERT_FALSE(postSelf);
   EXPECT_EQ(postSelf.error(),
             EpistemicRefusal::UnauthorizedDependenceAdmission);
+}
+
+TEST(VagentEpistemicGroups,
+     F14RefusesDeliverGroupsAcrossActorsWithTombstoneProfile) {
+  // M3-EPI-2: principal X bound and retired to tombstone on Actor A refuses
+  // deliverGroups on Actor B.
+  GroupHost a;
+  a.start();
+  a.bind(kIssuer);
+  a.observe(kIssuer, "k", 1.0);
+  ASSERT_TRUE(a.ex().retireSource(a.pid, kIssuer));
+  a.host->pump();
+  const auto retired = a.ex().sourceHealth(a.pid, kIssuer);
+  ASSERT_TRUE(retired);
+  EXPECT_TRUE(retired->tombstone);
+  const auto savedA = a.ex().checkpoint(a.pid);
+  ASSERT_TRUE(savedA);
+
+  GroupHost b;
+  b.start();
+  b.bind(kP1);
+  const auto tok  = b.grantAll("g-xactor", {"at"}, 1);
+  const auto rcpt = b.ex().admitDependenceGroups(
+      b.pid, {tok, "at", "", {{"g1", 0.5, {kP1}}}, std::nullopt});
+  ASSERT_TRUE(rcpt);
+  // Resume Actor A onto host B before pumping Actor B's queued control turn.
+  const auto resumedA = b.ex().resume(*savedA);
+  ASSERT_TRUE(resumedA);
+  b.host->pump();
+
+  const auto out = b.ex().dependenceOutcome(b.pid, *rcpt);
+  ASSERT_TRUE(out);
+  EXPECT_EQ(out->kind, IngestOutcome::Kind::Refused);
+  EXPECT_EQ(out->code, kTurnResultUnauthorizedDependenceAdmission);
+  EXPECT_EQ(b.groupEpoch(), 0);
+
+  // Subsequent grantDependence on Actor B also refuses SelfCertification.
+  const auto gRefused =
+      b.ex().grantDependence(b.pid, {"g-xactor-2",
+                                     *HealthIssuer::fromPrincipal(kIssuer),
+                                     {"at"},
+                                     std::chrono::hours(1),
+                                     4});
+  ASSERT_FALSE(gRefused);
+  EXPECT_EQ(gRefused.error(), EpistemicRefusal::SelfCertification);
 }
 
 TEST(VagentEpistemicGroups, ML2UnassignedSourceCollapsesPoolToRhoOne) {
@@ -808,6 +869,25 @@ TEST(VagentEpistemicGroups, TranslatorRejectsCorruptedDependenceGroups) {
             h.arena().link(*m0, h.vd().step, DimVector::POS, dup));
       },
       kGroupMembers);
+
+  // Unsorted group_id order across DependenceGroup records (`M3-ML-4`).
+  checkRejected(
+      [](GroupHost &h) {
+        const auto gs = h.groupCells();
+        ASSERT_EQ(gs.size(), 2U);
+        const auto id0 = fieldValue(h.arena(), h.vd(), gs[0], kGroupId);
+        const auto id1 = fieldValue(h.arena(), h.vd(), gs[1], kGroupId);
+        ASSERT_TRUE(id0 && id1);
+        zigzag::expectWritten(
+            h.arena().setContent(*id0, std::array{h.arena().intern("g-b")}));
+        zigzag::expectWritten(
+            h.arena().setValueBits(*id0, xanadu::ValueKind::None, 0));
+        zigzag::expectWritten(
+            h.arena().setContent(*id1, std::array{h.arena().intern("g-a")}));
+        zigzag::expectWritten(
+            h.arena().setValueBits(*id1, xanadu::ValueKind::None, 0));
+      },
+      kGroupId);
 }
 
 } // namespace

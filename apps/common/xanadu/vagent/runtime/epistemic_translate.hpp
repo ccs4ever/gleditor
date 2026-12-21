@@ -240,7 +240,7 @@ using EpistemicTranslator =
     std::function<std::expected<TranslationReport, TransferRefusal>(
         const TranslationPlan &, const ApplyRequest &)>;
 
-/// The translator for shape 1, registered at construction.
+/// The translator for shape 2, registered at construction.
 [[nodiscard]] EpistemicTranslator defaultEpistemicTranslator();
 
 enum class DigestMode : std::uint8_t {

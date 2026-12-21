@@ -555,6 +555,9 @@ void VortexStdLib::registerEpistemicRoutine(
 }
 
 void VortexStdLib::buildEpistemicScoreModule(CellRef mod) {
+  // `std:epistemic/finite` is a schema-guarded helper: non-finite Float
+  // arguments are rejected at `ScopeCodec`/`callEpistemicEx` entry, while
+  // `emitFiniteCheck` checks computed intermediates inline without trapping.
   registerEpistemicRoutine(
       mod, "finite",
       [](EpistemicOpEmitter &e, CellRef /*refuseInvalidOp*/,

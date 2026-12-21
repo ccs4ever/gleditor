@@ -249,6 +249,27 @@ TEST(VortexStdLibEpistemicScoreTest, I4D1CommittedTsvVectors) {
           << " allowed=" << allowed
           << (vc.routine.starts_with("libm_") ? " (LIBM > 2 ULP PROBE FAILURE)"
                                               : "");
+
+      const double floor =
+          (vc.range.find("subnormal") != std::string::npos) ? 0x1p-1070 : 0.0;
+      double cap = std::numeric_limits<double>::infinity();
+      if (vc.routine == "beta_mean") {
+        cap = 0x1p-51 * std::abs(refd) + floor;
+      } else if (vc.routine == "beta_var") {
+        cap = 0x1p-49 * std::abs(refd) + floor;
+      } else if (vc.routine == "shrink") {
+        cap = 0x1p-49 + floor;
+      } else if (vc.routine == "decay") {
+        cap = 0x1p-49 * std::abs(refd) + floor;
+      } else if (vc.routine == "clamp_logit") {
+        cap = 8.0 * kUnitRoundoff * (1.0 + std::abs(refd)) + floor;
+      } else if (vc.routine == "sigmoid") {
+        cap = 0x1p-49 * std::abs(refd) + floor;
+      } else if (vc.routine.starts_with("libm_")) {
+        cap = 0.0;
+      }
+      EXPECT_LE(bound, cap) << vc.id << " output " << k << " bound=" << bound
+                            << " exceeds I4-D1 §3.1 cap=" << cap;
     }
   };
 

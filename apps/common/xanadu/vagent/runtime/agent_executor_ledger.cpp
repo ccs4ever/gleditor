@@ -5,7 +5,9 @@
  */
 #include "common/xanadu/vagent/runtime/agent_executor_internal.hpp"
 #include "common/xanadu/vagent/runtime/epistemic_abi_ledger.hpp"
+#include "common/xanadu/vagent/runtime/epistemic_shape.hpp"
 #include "common/xanadu/vagent/runtime/program.hpp"
+#include "common/xanadu/zigzag/cell_views.hpp"
 
 #include <algorithm>
 #include <utility>
@@ -102,16 +104,24 @@ AgentExecutor::deliverLedger(State &state, zigzag::CellRef cursor,
   // Host cell-ceiling admission (`ARCH-4`, `i4-d2-design.md` §5.2): enforce
   // `epistemicCells + epistemicReserve(state) + netDelta <= epistemic_cells`
   // before dispatching the turn.
+  const bool hasCounter = std::ranges::any_of(
+      zigzag::rankAfter(context.arena, state.agent.agentCell,
+                        state.dims.epistemic),
+      [&](const zigzag::CellRef c) {
+        return context.arena.textOf(c) == kLedgerCounterRecordName;
+      });
   const std::size_t featCount = req.features ? req.features->size() : 0;
   const std::size_t entryDelta =
       req.predecessor
-          ? (std::size_t{2} + featCount)
+          ? (req.features ? std::size_t{4} + featCount : std::size_t{2})
           : std::max<std::size_t>(
                 static_cast<std::size_t>(kLedgerMaxCellsPerEntry),
                 static_cast<std::size_t>(kLedgerBaseCells) +
                     (req.features ? std::size_t{2} + featCount : 0));
-  const std::size_t netDelta =
-      static_cast<std::size_t>(kVerVerCells) + entryDelta + std::size_t{1};
+  const std::size_t counterDelta =
+      (!req.predecessor && !hasCounter) ? std::size_t{3} : std::size_t{0};
+  const std::size_t netDelta = static_cast<std::size_t>(kVerVerCells) +
+                               entryDelta + std::size_t{1} + counterDelta;
   if (auto denied = admitCells(state, false, netDelta)) {
     finishLedger(state.pid, ledger.id, *denied);
     TurnOutcome refused;

@@ -4064,9 +4064,10 @@ void Gen::emitSourceChange(CellRef entryLabel) {
   {
     const CellRef v = reg(), nextV = reg(), rec = reg(), sup = reg(),
                   cl = reg(), pred = reg(), nm = reg(), st = reg(), pin = reg(),
-                  wasCurrent = reg();
+                  wasCurrent = reg(), changed = reg();
     const CellRef walk = newLabel(), detached = newLabel(), kept = newLabel(),
                   next = newLabel(), done = newLabel();
+    movC(changed, false_);
     mov(S(v), S(rd(D(prof), core_.dims().clone)));
     place(walk);
     branchIfZero(v, done);
@@ -4074,12 +4075,18 @@ void Gen::emitSourceChange(CellRef entryLabel) {
     recordOf(v, rec, next);
     find(rec, kObsStatus, st);
     {
-      const CellRef none = newLabel();
+      const CellRef none = newLabel(), alreadyRet = reg(),
+                    keepStatus = newLabel();
       movC(wasCurrent, false_);
       branchIfZero(st, none);
       emit(OpcodeKind::Eq, "current?",
            {D(st), S(cStr(std::string(kObsStatusCurrent)))}, {wasCurrent});
+      emit(OpcodeKind::Eq, "retired?",
+           {D(st), S(cStr(std::string(kObsStatusRetired)))}, {alreadyRet});
+      branch(S(alreadyRet), keepStatus);
       mov(D(st), S(cStr(std::string(kObsStatusRetired))));
+      movC(changed, true_);
+      place(keepStatus);
       place(none);
     }
     // I4-1b: a retire withdraws supports; bump the epistemic-state version.
@@ -4095,6 +4102,7 @@ void Gen::emitSourceChange(CellRef entryLabel) {
     mov(S(a1_), S(cl));
     mov(S(a2_), S(nm));
     callLabel(rtBDrop_);
+    movC(changed, true_);
     place(detached);
     // Pinned records stay until I3-4 can release the pin.
     find(rec, kObsPinned, pin);
@@ -4108,11 +4116,13 @@ void Gen::emitSourceChange(CellRef entryLabel) {
       requireTrue(t, excise);
       requireTrue(wasCurrent, stamped);
       putScalar(rec, kObsRetiredBy, S(cStr(std::string(kRetiredByRetire))));
+      movC(changed, true_);
       place(stamped);
       jump(next);
       place(excise);
     }
     place(kept);
+    movC(changed, true_);
     unlinkFromRank(v, core_.dims().clone);
     {
       // Live observations sit on `support + d.epistemic`; records retired by an
@@ -4131,16 +4141,32 @@ void Gen::emitSourceChange(CellRef entryLabel) {
     mov(S(v), S(nextV));
     jump(walk);
     place(done);
-    callClearField(prof, std::string(kProfileDedup));
-    callClearField(prof, std::string(kProfileStreams));
-    setField(prof, kProfileRetired, S(true_));
+    for (const auto fname : {kProfileDedup, kProfileStreams}) {
+      const CellRef f = reg(), skip = newLabel();
+      find(prof, fname, f);
+      branchIfZero(f, skip);
+      callClearField(prof, std::string(fname));
+      movC(changed, true_);
+      place(skip);
+    }
+    {
+      const CellRef alreadyTomb = newLabel();
+      branch(S(tomb), alreadyTomb);
+      setField(prof, kProfileRetired, S(true_));
+      movC(changed, true_);
+      place(alreadyTomb);
+    }
     const CellRef keep = newLabel();
     branchIfZero(inc, keep);
     emit(OpcodeKind::Lt, "higher?", {D(profInc), D(inc)}, {lower});
     requireTrue(lower, keep);
     mov(D(profInc), D(inc));
+    movC(changed, true_);
     place(keep);
+    const CellRef skipBump = newLabel();
+    requireTrue(changed, skipBump);
     callBumpStateVersion();
+    place(skipBump);
     endObservation(kTurnResultCommitted);
   }
   place(stale);

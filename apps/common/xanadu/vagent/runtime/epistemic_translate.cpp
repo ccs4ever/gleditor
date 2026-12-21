@@ -844,6 +844,7 @@ planTranslation(const PlanRequest &q) {
           .predicate = predName, .groupEpoch = *masterEp, .groups = {}};
       std::unordered_set<std::string> seenIds;
       std::unordered_set<std::string> seenMembers;
+      std::optional<std::string> prevId;
       const auto badGroup = [&](std::string_view subject) {
         return refuse(TransferCode::StateInconsistent,
                       {.subject = std::string(subject)});
@@ -871,8 +872,10 @@ planTranslation(const PlanRequest &q) {
         const auto gGrant  = textField(arena, *vd, g, kGroupAuditGrant);
         const auto gSeqC   = fieldValue(arena, *vd, g, kGroupAuditSeq);
         const auto gSeq    = gSeqC ? arena.asInt64(*gSeqC) : std::nullopt;
-        if (!gId || gId->empty() || !seenIds.insert(*gId).second)
+        if (!gId || gId->empty() || !seenIds.insert(*gId).second ||
+            (prevId && !(*prevId < *gId)))
           return badGroup(kGroupId);
+        prevId = *gId;
         if (!gDom || *gDom != *masterDom) return badGroup(kGroupDomain);
         if (!gEp || *gEp != *masterEp) return badGroup(kGroupEpoch);
         if (!gRho || !std::isfinite(*gRho) || *gRho < 0.0 || *gRho > 1.0)

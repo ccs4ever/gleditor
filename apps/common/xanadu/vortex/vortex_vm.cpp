@@ -3711,8 +3711,11 @@ VortexVM::executeOpcodeBody(OpcodeKind kind, CellRef opcode,
     if (inputs.size() >= 2) {
       if (std::holds_alternative<double>(inputs[0]) ||
           std::holds_alternative<double>(inputs[1])) {
-        outputs.emplace_back(
-            std::min(toDouble(inputs[0]), toDouble(inputs[1])));
+        const double a = toDouble(inputs[0]);
+        const double b = toDouble(inputs[1]);
+        outputs.emplace_back((std::isnan(a) || std::isnan(b))
+                                 ? std::numeric_limits<double>::quiet_NaN()
+                                 : std::min(a, b));
       } else {
         outputs.emplace_back(std::min(toInt(inputs[0]), toInt(inputs[1])));
       }
@@ -3723,8 +3726,11 @@ VortexVM::executeOpcodeBody(OpcodeKind kind, CellRef opcode,
     if (inputs.size() >= 2) {
       if (std::holds_alternative<double>(inputs[0]) ||
           std::holds_alternative<double>(inputs[1])) {
-        outputs.emplace_back(
-            std::max(toDouble(inputs[0]), toDouble(inputs[1])));
+        const double a = toDouble(inputs[0]);
+        const double b = toDouble(inputs[1]);
+        outputs.emplace_back((std::isnan(a) || std::isnan(b))
+                                 ? std::numeric_limits<double>::quiet_NaN()
+                                 : std::max(a, b));
       } else {
         outputs.emplace_back(std::max(toInt(inputs[0]), toInt(inputs[1])));
       }
@@ -3736,10 +3742,12 @@ VortexVM::executeOpcodeBody(OpcodeKind kind, CellRef opcode,
       if (std::holds_alternative<double>(inputs[0]) ||
           std::holds_alternative<double>(inputs[1]) ||
           std::holds_alternative<double>(inputs[2])) {
-        double v  = toDouble(inputs[0]);
-        double lo = toDouble(inputs[1]);
-        double hi = toDouble(inputs[2]);
-        outputs.emplace_back(std::clamp(v, lo, hi));
+        const double v  = toDouble(inputs[0]);
+        const double lo = toDouble(inputs[1]);
+        const double hi = toDouble(inputs[2]);
+        outputs.emplace_back((std::isnan(v) || std::isnan(lo) || std::isnan(hi))
+                                 ? std::numeric_limits<double>::quiet_NaN()
+                                 : std::clamp(v, lo, hi));
       } else {
         std::int64_t v  = toInt(inputs[0]);
         std::int64_t lo = toInt(inputs[1]);

@@ -174,8 +174,13 @@ void Gen::emitLedgerEntry(CellRef entryLabel) {
   find(lr, kLedgerTurnFeatures, vcFeats);
   find(lr, kLedgerTurnNowWall, vcNowWall);
 
-  // Step 1a: Domain check on y in {0, 1}, q finite in (0, 1], and finite
-  // features (`ML-4`).
+  // Step 1a: Reject empty required identifiers and domain-check y in {0, 1},
+  // q finite in (0, 1], and finite features (`ML-4`).
+  for (const auto reqText : {vcTargetObs, vcEffId, vcEvRef}) {
+    const CellRef isEmpty = reg();
+    textEq(D(reqText), S(cStr("")), isEmpty);
+    branch(S(isEmpty), invalidState);
+  }
   {
     const CellRef isZ = reg(), isO = reg(), yOk = reg(), qVal = reg(),
                   qGt = reg(), qLe = reg(), qOk = reg();
@@ -466,30 +471,37 @@ void Gen::emitLedgerEntry(CellRef entryLabel) {
   // Replacement path (`ML-3`, exempt from `ledger_cap` and
   // `ledger_global_cap`).
   {
-    const CellRef oldEntry = reg(), f = reg(), eq = reg(), oldOrd = reg(),
-                  oldCells = reg(), newEntry = reg(), newCells = reg(),
-                  prevE = reg(), nxtE = reg();
-    const CellRef scan = newLabel(), nextE = newLabel(), found = newLabel(),
+    const CellRef oldEntry = reg(), cur = reg(), f = reg(), eq = reg(),
+                  oldOrd = reg(), oldCells = reg(), newEntry = reg(),
+                  newCells = reg(), prevE = reg(), nxtE = reg();
+    const CellRef scan = newLabel(), nextE = newLabel(), scanDone = newLabel(),
                   spliceHead = newLabel(), spliceTail = newLabel(),
                   spliceDone = newLabel();
 
-    mov(S(oldEntry), S(rd(D(ledgerHead), core_.dims().grab)));
+    textEq(D(vcEffId), D(vcPredId), eq);
+    branch(S(eq), conflict);
+
+    movC(oldEntry, zero_);
+    mov(S(cur), S(rd(D(ledgerHead), core_.dims().grab)));
     place(scan);
-    branchIfZero(oldEntry, conflict);
-    find(oldEntry, kLedgerEffectiveId, f);
+    branchIfZero(cur, scanDone);
+    find(cur, kLedgerEffectiveId, f);
     branchIfZero(f, nextE);
+    textEq(D(f), D(vcEffId), eq);
+    branch(S(eq), conflict);
     textEq(D(f), D(vcPredId), eq);
     requireTrue(eq, nextE);
-    find(oldEntry, kLedgerTargetObsId, f);
+    find(cur, kLedgerTargetObsId, f);
     branchIfZero(f, nextE);
     textEq(D(f), D(vcTargetObs), eq);
     requireTrue(eq, nextE);
-    jump(found);
+    mov(S(oldEntry), S(cur));
     place(nextE);
-    mov(S(oldEntry), S(rd(D(oldEntry), core_.dims().step)));
+    mov(S(cur), S(rd(D(cur), core_.dims().step)));
     jump(scan);
 
-    place(found);
+    place(scanDone);
+    branchIfZero(oldEntry, conflict);
     find(oldEntry, kLedgerOrdinal, oldOrd);
     branchIfZero(oldOrd, invalidState);
 
@@ -545,13 +557,18 @@ void Gen::emitLedgerEntry(CellRef entryLabel) {
     branch(S(over), budget);
 
     const CellRef e = reg(), f = reg(), eq = reg(), scan = newLabel(),
-                  nextE = newLabel(), okNew = newLabel();
+                  checkEff = newLabel(), nextE = newLabel(), okNew = newLabel();
     mov(S(e), S(rd(D(ledgerHead), core_.dims().grab)));
     place(scan);
     branchIfZero(e, okNew);
     find(e, kLedgerTargetObsId, f);
-    branchIfZero(f, nextE);
+    branchIfZero(f, checkEff);
     textEq(D(f), D(vcTargetObs), eq);
+    branch(S(eq), conflict);
+    place(checkEff);
+    find(e, kLedgerEffectiveId, f);
+    branchIfZero(f, nextE);
+    textEq(D(f), D(vcEffId), eq);
     branch(S(eq), conflict);
     place(nextE);
     mov(S(e), S(rd(D(e), core_.dims().step)));
