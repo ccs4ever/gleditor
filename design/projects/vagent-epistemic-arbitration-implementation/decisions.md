@@ -23,7 +23,9 @@ Acceptances under this rule: the I3-2 design, revision 4, proceeds to implementa
 from architect, distributed and codebase; ML, epistemology, hardware and security confirm their
 round-3 findings in the I3-2 implementation review). Remaining-plan draft 3 is the working plan
 (round-2 MAJOR findings resolved by P2-1 to P2-6; open MINOR points are fixed in later updates). E1
-is accepted (codebase and architect PASS); its MINOR m1 (`inline constexpr`) goes to 2a.
+is accepted (codebase and architect PASS); its MINOR m1 (`inline constexpr`) goes to 2a. `I5-D` Rev
+3 is accepted (2026-12-20, ML Gate PASS & ARCH/VM+NUM PASS; authorizes Milestone M7). `I6-D` Rev 3
+is accepted (2026-12-20, ML Gate PASS & DIST/SEC PASS; authorizes Milestone M8).
 
 ### 0.1 Milestone reviews (owner steering, 2026-11-04)
 
