@@ -3796,12 +3796,12 @@ void Gen::emitRtSourceDrop() {
     callLabel(rtFind_);
     mov(S(out), S(r0_));
   };
-  // A clone occurrence is the value of its record's `profile` field.
-  const auto recordOf = [&](CellRef view, CellRef out) {
+  // A clone occurrence is the value of its record's `profile` field (or a
+  // `DependenceGroup` member link, which has no negward `d.values`).
+  const auto recordOf = [&](CellRef view, CellRef out, CellRef notObs) {
     const CellRef name = reg();
     mov(S(name), S(rd(D(view), core_.dims().values, true)));
-    // An occurrence no record names is a broken rank, not a record.
-    branchIfZero(name, bad);
+    branchIfZero(name, notObs);
     headOf(name, core_.dims().vars, out);
   };
   {
@@ -3809,7 +3809,7 @@ void Gen::emitRtSourceDrop() {
     mov(S(v), S(rd(D(prof), core_.dims().clone)));
     place(walk);
     branchIfZero(v, done);
-    recordOf(v, rec);
+    recordOf(v, rec, next);
     find(rec, kObsIncarnation, ri);
     branchIfZero(ri, next);
     emit(OpcodeKind::Lt, "older?", {D(ri), D(incBelow)}, {t});
@@ -3835,7 +3835,7 @@ void Gen::emitRtSourceDrop() {
     mov(S(v), S(rd(D(prof), core_.dims().clone)));
     place(walk);
     branchIfZero(v, done);
-    recordOf(v, rec);
+    recordOf(v, rec, next);
     // Only a record this call retired is dropped; a live one stays.
     find(rec, kObsStatus, st);
     branchIfZero(st, next);
@@ -3953,12 +3953,12 @@ void Gen::emitSourceChange(CellRef entryLabel) {
   const auto head = [&](CellRef from, DimRef dim, CellRef out) {
     headOf(from, dim, out);
   };
-  // A clone occurrence is the value of its record's `profile` field.
-  const auto recordOf = [&](CellRef view, CellRef out) {
+  // A clone occurrence is the value of its record's `profile` field (or a
+  // `DependenceGroup` member link, which has no negward `d.values`).
+  const auto recordOf = [&](CellRef view, CellRef out, CellRef notObs) {
     const CellRef name = reg();
     mov(S(name), S(rd(D(view), core_.dims().values, true)));
-    // An occurrence no record names is a broken rank, not a record.
-    branchIfZero(name, malformed);
+    branchIfZero(name, notObs);
     head(name, core_.dims().vars, out);
   };
 
@@ -4071,7 +4071,7 @@ void Gen::emitSourceChange(CellRef entryLabel) {
     place(walk);
     branchIfZero(v, done);
     mov(S(nextV), S(rd(D(v), core_.dims().clone)));
-    recordOf(v, rec);
+    recordOf(v, rec, next);
     find(rec, kObsStatus, st);
     {
       const CellRef none = newLabel();
@@ -6647,6 +6647,8 @@ CompiledAgent Gen::run() {
     emitClockEntry(*out.clockEntry);
     out.ledgerEntry = newLabel();
     emitLedgerEntry(*out.ledgerEntry);
+    out.groupEntry = newLabel();
+    emitGroupEntry(*out.groupEntry);
   }
   for (const auto &member : agent_->members) {
     if (const auto *field = std::get_if<VarDecl>(&member))

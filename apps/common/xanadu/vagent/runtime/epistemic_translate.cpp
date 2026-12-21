@@ -13,6 +13,7 @@
 #include "common/xanadu/provenance.hpp"
 #include "common/xanadu/scalar.hpp"
 #include "common/xanadu/vagent/runtime/epistemic_abi_calibration.hpp"
+#include "common/xanadu/vagent/runtime/epistemic_abi_groups.hpp"
 #include "common/xanadu/vagent/runtime/epistemic_abi_health.hpp"
 #include "common/xanadu/vagent/runtime/epistemic_abi_ledger.hpp"
 #include "common/xanadu/vagent/runtime/epistemic_abi_policy.hpp"
@@ -313,6 +314,10 @@ std::uint64_t distinctTextBytes(const zigzag::ArenaManifold &arena,
     for (const auto view : profile.views) admit(view);
   }
   for (const auto &calib : plan.calibrations) admit(calib.cell);
+  for (const auto &pg : plan.predicateGroups) {
+    if (pg.groupEpoch != 0) texts.insert(std::to_string(pg.groupEpoch));
+    for (const auto &g : pg.groups) admit(g.cell);
+  }
   for (const auto &record : plan.records) admit(record.cell);
   for (const auto record : plan.agentRecords) admit(record);
   const std::array<std::optional<DimRef>, 4> reach{vd.vars, vd.values,
@@ -533,6 +538,7 @@ planTranslation(const PlanRequest &q) {
   std::int64_t totalLedgerEntries = 0;
 
   std::unordered_set<CellRef> views;
+  std::unordered_map<CellRef, std::string> viewProfile;
   for (const auto profile : ranked(arena, q.fromAgent, dims.trust)) {
     const auto token = arena.textOf(profile);
     if (!isToken(token))
@@ -582,6 +588,7 @@ planTranslation(const PlanRequest &q) {
          v; v   = arena.linked(*v, *dims.clone)) {
       if (!views.insert(*v).second)
         return refuse(TransferCode::StateInconsistent, {.subject = token});
+      viewProfile.emplace(*v, token);
       entry.views.push_back(*v);
     }
     plan.profiles.push_back(std::move(entry));
@@ -815,10 +822,83 @@ planTranslation(const PlanRequest &q) {
   for (const auto &calib : plan.calibrations)
     if (auto refused = addRecords(calib.cell, dims.trust, true))
       return std::unexpected(std::move(*refused));
-  // Every support's history on an arbitrated predicate: the predicate heads
-  // its policy master on `d.epistemic`, which only arbitration mints.
+  // Every support's history and dependence groups on an arbitrated predicate:
+  // the predicate heads its policy master on `d.epistemic`, which only
+  // arbitration mints.
   for (const auto predicate : ranked(arena, q.fromAgent, dims.belief)) {
-    if (!dims.epistemic || !arena.linked(predicate, *dims.epistemic)) continue;
+    if (!dims.epistemic) continue;
+    const auto master = arena.linked(predicate, *dims.epistemic);
+    if (!master) continue;
+    const auto predName  = arena.textOf(predicate);
+    const auto masterDom = textField(arena, *vd, *master, kPolicyDomain);
+    const auto epCell    = fieldValue(arena, *vd, *master, kPolicyGroupEpoch);
+    const auto masterEp  = epCell ? arena.asInt64(*epCell) : std::nullopt;
+    const auto groupCells =
+        listEntries(arena, *vd, dims, *master, kPolicyGroups);
+    if (!masterDom || masterDom->empty() || !masterEp || *masterEp < 0 ||
+        (*masterEp == 0 && !groupCells.empty()))
+      return refuse(TransferCode::StateInconsistent,
+                    {.subject = std::string(kPolicyGroups)});
+    if (*masterEp != 0 || !groupCells.empty()) {
+      TranslationPlan::PredicateGroups pg{
+          .predicate = predName, .groupEpoch = *masterEp, .groups = {}};
+      std::unordered_set<std::string> seenIds;
+      std::unordered_set<std::string> seenMembers;
+      const auto badGroup = [&](std::string_view subject) {
+        return refuse(TransferCode::StateInconsistent,
+                      {.subject = std::string(subject)});
+      };
+      for (const auto g : groupCells) {
+        if (arena.textOf(g) != kGroupRecordName)
+          return badGroup(kGroupRecordName);
+        if (const auto stray = checkDims(g))
+          return refuse(TransferCode::UnregisteredOwnedStructure,
+                        {.subject = *stray});
+        for (const auto &[fn, fv] : fieldsOf(arena, *vd, g)) {
+          const auto field = arena.textOf(fn);
+          if (!ownsGroupField(field))
+            return refuse(TransferCode::UnregisteredOwnedStructure,
+                          {.subject = field});
+          if (!fv) return badGroup(field);
+        }
+        const auto gId     = textField(arena, *vd, g, kGroupId);
+        const auto gDom    = textField(arena, *vd, g, kGroupDomain);
+        const auto gEpC    = fieldValue(arena, *vd, g, kGroupEpoch);
+        const auto gEp     = gEpC ? arena.asInt64(*gEpC) : std::nullopt;
+        const auto gRhoC   = fieldValue(arena, *vd, g, kGroupRho);
+        const auto gRho    = gRhoC ? arena.asDouble(*gRhoC) : std::nullopt;
+        const auto gIssuer = textField(arena, *vd, g, kGroupAuditIssuer);
+        const auto gGrant  = textField(arena, *vd, g, kGroupAuditGrant);
+        const auto gSeqC   = fieldValue(arena, *vd, g, kGroupAuditSeq);
+        const auto gSeq    = gSeqC ? arena.asInt64(*gSeqC) : std::nullopt;
+        if (!gId || gId->empty() || !seenIds.insert(*gId).second)
+          return badGroup(kGroupId);
+        if (!gDom || *gDom != *masterDom) return badGroup(kGroupDomain);
+        if (!gEp || *gEp != *masterEp) return badGroup(kGroupEpoch);
+        if (!gRho || !std::isfinite(*gRho) || *gRho < 0.0 || *gRho > 1.0)
+          return badGroup(kGroupRho);
+        if (!gIssuer || !isToken(*gIssuer)) return badGroup(kGroupAuditIssuer);
+        if (!gGrant || gGrant->empty()) return badGroup(kGroupAuditGrant);
+        if (!gSeq || *gSeq < 0) return badGroup(kGroupAuditSeq);
+        if (const auto wC = fieldValue(arena, *vd, g, kGroupAuditWall)) {
+          const auto w = arena.asDouble(*wC);
+          if (!w || !std::isfinite(*w)) return badGroup(kGroupAuditWall);
+        }
+        const auto memHead = fieldValue(arena, *vd, g, kGroupMembers);
+        if (!memHead || arena.textOf(*memHead) != kListContent)
+          return badGroup(kGroupMembers);
+        auto members = listEntries(arena, *vd, dims, g, kGroupMembers);
+        if (members.empty()) return badGroup(kGroupMembers);
+        for (const auto m : members) {
+          const auto vpIt = viewProfile.find(m);
+          if (vpIt == viewProfile.end() || arena.textOf(m) != vpIt->second ||
+              !seenMembers.insert(vpIt->second).second)
+            return badGroup(kGroupMembers);
+        }
+        pg.groups.push_back({.cell = g, .members = std::move(members)});
+      }
+      plan.predicateGroups.push_back(std::move(pg));
+    }
     for (const auto clause : ranked(arena, predicate, dims.clause))
       for (const auto support : ranked(arena, clause, dims.source))
         if (auto refused = addRecords(support, dims.epistemic, false))
@@ -1057,6 +1137,55 @@ public:
       const auto profIt = map_.find(calib.profile);
       if (profIt == map_.end()) inconsistent("calibration profile");
       appendToRank(into_, profIt->second, to_.epistemic, copyGraph(calib.cell));
+    }
+    // Pass 1c: carried `group_epoch` and `DependenceGroup`s on each predicate
+    // policy master, rebuilding `members` `+d.step` links between Pass-1
+    // mapped `d.clone` member occurrences.
+    for (const auto &pg : plan.predicateGroups) {
+      const auto masterIt = newMasterByPred.find(pg.predicate);
+      if (masterIt == newMasterByPred.end()) inconsistent(kPolicyGroups);
+      const CellRef newMaster = masterIt->second;
+      if (pg.groupEpoch != 0) {
+        const auto epCell =
+            fieldValue(into_, ivd_, newMaster, kPolicyGroupEpoch);
+        if (!epCell) inconsistent(kPolicyGroupEpoch);
+        charge();
+        zigzag::expectWritten(
+            into_.setValueBits(*epCell, xanadu::ValueKind::Int64,
+                               static_cast<std::uint64_t>(pg.groupEpoch)));
+        auto text = std::to_string(pg.groupEpoch);
+        auto span = spans_.find(text);
+        if (span == spans_.end()) {
+          if (const auto left = into_.remainingScratchBytes();
+              left && text.size() > *left)
+            throw Refused{TransferRefusal::make(
+                TransferCode::PeakCopyBudget, route_, ActorError::ResourceLimit,
+                {.subject    = "scratch bytes",
+                 .savedCount = text.size(),
+                 .limit      = *left})};
+          auto interned = into_.intern(text);
+          span          = spans_.emplace(std::move(text), interned).first;
+        }
+        const std::array one{span->second};
+        zigzag::expectWritten(into_.setContent(*epCell, one));
+      }
+      if (!pg.groups.empty()) {
+        const auto newGroupsList =
+            fieldValue(into_, ivd_, newMaster, kPolicyGroups);
+        if (!newGroupsList) inconsistent(kPolicyGroups);
+        const auto freshHead = copyGraph(pg.groups.front().cell);
+        zigzag::expectWritten(
+            into_.link(*newGroupsList, to_.grab, DimVector::POS, freshHead));
+        for (const auto &g : pg.groups) {
+          (void)copyGraph(g.cell);
+          for (std::size_t j = 0; j + 1 < g.members.size(); ++j) {
+            charge();
+            zigzag::expectWritten(into_.link(map_.at(g.members[j]), to_.step,
+                                             DimVector::POS,
+                                             map_.at(g.members[j + 1])));
+          }
+        }
+      }
     }
     // Pass 2: each record, re-linked in its old order to the mapped support or
     // calibration record, its `profile` field pointing at the mapped view.
@@ -1393,6 +1522,16 @@ std::string epistemicStateDigest(const zigzag::ArenaManifold &arena,
     if (!dims.epistemic || !arena.linked(predicate, *dims.epistemic)) continue;
     h.out().tag('B');
     h.out().bytes(arena.textOf(predicate));
+    if (const auto master = arena.linked(predicate, *dims.epistemic)) {
+      if (const auto ep = fieldValue(arena, *vd, *master, kPolicyGroupEpoch)) {
+        h.out().tag('E');
+        h.cell(*ep, false);
+      }
+      if (const auto groups = fieldValue(arena, *vd, *master, kPolicyGroups)) {
+        h.out().tag('G');
+        h.cell(*groups, true);
+      }
+    }
     for (const auto clause : ranked(arena, predicate, dims.clause))
       for (const auto support : ranked(arena, clause, dims.source)) {
         h.out().tag('S');

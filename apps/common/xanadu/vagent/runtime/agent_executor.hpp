@@ -252,6 +252,8 @@ struct SourceChange;
 struct ClockReading;
 struct ClockTurn;
 struct QueuedLedger;
+struct QueuedGroups;
+struct QueuedGroupResolve;
 
 class AgentExecutor {
 public:
@@ -720,6 +722,37 @@ public:
   /// Outcome of a queued `applyLedger` request by its receipt.
   [[nodiscard]] std::optional<IngestOutcome>
   ledgerOutcome(const identity::ActorPid &target, std::uint64_t receipt) const;
+
+  /// Grant authority to admit dependence-group partitions on @p target
+  /// (`I4-4`).
+  [[nodiscard]] std::expected<HealthGrantToken, EpistemicRefusal>
+  grantDependence(const identity::ActorPid &target,
+                  const EpistemicDependenceGrant &grant);
+
+  /// Revoke a dependence grant by its audit id.
+  [[nodiscard]] std::expected<std::size_t, EpistemicRefusal>
+  revokeDependenceGrant(const identity::ActorPid &target, std::string_view id);
+
+  /// Queue one audited dependence-group partition admission (`I4-4`).
+  [[nodiscard]] std::expected<HealthReceipt, EpistemicRefusal>
+  admitDependenceGroups(const identity::ActorPid &target,
+                        const DependenceAdmissionRequest &request);
+
+  /// Outcome of a queued `admitDependenceGroups` request by its receipt.
+  [[nodiscard]] std::optional<IngestOutcome>
+  dependenceOutcome(const identity::ActorPid &target,
+                    const HealthReceipt &receipt) const;
+
+  /// TEST AND DIAGNOSTIC SURFACE (`I4-4`). Queue a read-only turn running
+  /// `rtResolveCandidateGroups_` on @p predicate for @p sources (`ML-2`).
+  [[nodiscard]] std::optional<std::uint64_t>
+  requestGroupResolve(const identity::ActorPid &target,
+                      std::string_view predicate,
+                      std::vector<std::string> sources);
+
+  /// Result of a diagnostic `requestGroupResolve`, or nullopt while pending.
+  [[nodiscard]] std::optional<std::expected<DependenceResolution, std::string>>
+  groupResolveResult(std::uint64_t request) const;
 
   /// Post an event of type @p type to @p target as a percept (§7.5): a host
   /// delivery with no source, run in a wake turn of its own, in arrival order
@@ -1264,6 +1297,19 @@ private:
                             const QueuedLedger &ledger);
   void finishLedger(const identity::ActorPid &target, std::uint64_t id,
                     std::string_view code);
+  TurnOutcome deliverGroups(State &state, zigzag::CellRef cursor,
+                            const zigzag::vortex::mesh::ActorGrant &grant,
+                            zigzag::vortex::WorkerContext &context,
+                            const QueuedGroups &groups);
+  void finishGroups(const identity::ActorPid &target,
+                    const QueuedGroups &groups, std::string_view code);
+  TurnOutcome deliverGroupResolve(State &state, zigzag::CellRef cursor,
+                                  const zigzag::vortex::mesh::ActorGrant &grant,
+                                  zigzag::vortex::WorkerContext &context,
+                                  const QueuedGroupResolve &resolve);
+  void
+  finishGroupResolve(const identity::ActorPid &target, std::uint64_t id,
+                     std::expected<DependenceResolution, std::string> result);
   [[nodiscard]] bool wouldChangeHealth(const HealthAction &action,
                                        const SourceHealth &snapshot,
                                        const identity::ActorPid &target,

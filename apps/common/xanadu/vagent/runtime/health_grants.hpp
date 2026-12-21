@@ -195,6 +195,43 @@ struct HealthAudit {
 
 using HealthAuditSink = std::function<void(const HealthAudit &)>;
 
+/// Grant authorizing dependence-group partition admission (`P19 I4-4`).
+struct EpistemicDependenceGrant {
+  std::string id; // audit label: [A-Za-z0-9_.:-], 1..kMaxObservationNameBytes
+  HealthIssuer issuer;
+  std::vector<std::string> predicates; // 1..N distinct arbitrated predicates
+  std::chrono::steady_clock::duration
+      lifetime{};             // (0, kMaxHealthGrantLifetime]
+  std::uint32_t maxActions{}; // [1, kMaxHealthGrantActions]
+};
+
+struct DependenceGroupSpec {
+  std::string groupId;
+  double rho{1.0};
+  std::vector<std::string> members;
+};
+
+struct DependenceAdmissionRequest {
+  HealthGrantToken token;
+  std::string predicate;
+  std::string domain;
+  std::vector<DependenceGroupSpec> groups;
+  std::optional<std::uint64_t> expectGroupEpoch;
+};
+
+struct DependenceResolvedGroup {
+  std::string groupId;
+  double rho{1.0};
+  std::vector<std::string> members;
+  bool operator==(const DependenceResolvedGroup &) const = default;
+};
+
+struct DependenceResolution {
+  bool collapsed{false};
+  std::vector<DependenceResolvedGroup> groups;
+  bool operator==(const DependenceResolution &) const = default;
+};
+
 [[nodiscard]] bool isValidHealthCode(std::string_view code) noexcept;
 [[nodiscard]] bool isReservedDerivedHealthCode(std::string_view code) noexcept;
 [[nodiscard]] bool isValidHealthGrantId(std::string_view id) noexcept;

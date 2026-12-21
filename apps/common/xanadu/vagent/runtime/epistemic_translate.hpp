@@ -154,6 +154,15 @@ struct TranslationPlan {
     double priorBeta{1.0};
     std::string keyHash;
   };
+  struct DependenceGroup {
+    zigzag::CellRef cell;
+    std::vector<zigzag::CellRef> members;
+  };
+  struct PredicateGroups {
+    std::string predicate;
+    std::int64_t groupEpoch{0};
+    std::vector<DependenceGroup> groups;
+  };
   struct Record {
     zigzag::CellRef cell;
     /// The support (`d.epistemic`) or calibration record (`d.trust`) holding
@@ -164,6 +173,7 @@ struct TranslationPlan {
   std::vector<Profile> profiles;
   std::vector<Calibration> calibrations;
   std::vector<Ml7Epoch> ml7Epochs;
+  std::vector<PredicateGroups> predicateGroups;
   std::vector<Record> records;
   /// Records on the agent's own `d.epistemic` rank besides the shape header,
   /// in rank order: the audience record (I3-3a2) and the clock lineage

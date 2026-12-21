@@ -157,6 +157,8 @@ struct AgentExecutor::HostEvent {
   std::optional<QueuedDeviceReport> deviceReport;
   std::optional<ClockTurn> clockTurn;
   std::optional<QueuedLedger> ledger;
+  std::optional<QueuedGroups> groups;
+  std::optional<QueuedGroupResolve> groupResolve;
   std::optional<zigzag::CellRef> entry;
   WireRecord turnFields;
 };
@@ -164,7 +166,8 @@ struct AgentExecutor::HostEvent {
 [[nodiscard]] inline bool
 isControl(const AgentExecutor::HostEvent &event) noexcept {
   return event.sourceChange.has_value() || event.health.has_value() ||
-         event.deviceReport.has_value() || event.clockTurn.has_value();
+         event.deviceReport.has_value() || event.clockTurn.has_value() ||
+         event.groups.has_value() || event.groupResolve.has_value();
 }
 
 [[nodiscard]] inline bool
@@ -240,6 +243,8 @@ struct AgentExecutor::PostBox {
     std::optional<QueuedDeviceReport> deviceReport;
     std::optional<ClockTurn> clockTurn;
     std::optional<QueuedLedger> ledger;
+    std::optional<QueuedGroups> groups;
+    std::optional<QueuedGroupResolve> groupResolve;
     /// The host's clocks when an observation was queued: its turn's second
     /// detector of a jump (design 4.4), tagged with the host clock generation
     /// at submission so a reading queued before a jump never overwrites the
@@ -321,7 +326,8 @@ struct AgentExecutor::PostBox {
 isControl(const AgentExecutor::PostBox::Item &item) noexcept {
   return item.sourceChange.has_value() || item.health.has_value() ||
          item.healthBatch.has_value() || item.deviceReport.has_value() ||
-         item.clockTurn.has_value();
+         item.clockTurn.has_value() || item.groups.has_value() ||
+         item.groupResolve.has_value();
 }
 
 [[nodiscard]] inline bool
@@ -429,6 +435,12 @@ struct AgentExecutor::Ingress {
   std::map<SourceKey, std::size_t> pendingReportsBy;
   std::uint64_t nextLedgerId{1};
   std::unordered_map<std::uint64_t, IngestOutcome> ledgerOutcomes;
+  std::map<std::string, std::vector<StoredDependenceGrant>> dependenceGrants;
+  std::map<std::string, std::uint64_t> dependenceAuditSeq;
+  std::map<std::uint64_t, IngestOutcome> dependenceOutcomes;
+  std::uint64_t nextGroupResolveId{1};
+  std::map<std::uint64_t, std::expected<DependenceResolution, std::string>>
+      groupResolves;
   using IncarnationKey = std::tuple<std::string, std::string, std::uint64_t>;
   /// Monotonic highest verified sequence per `(pid, principal, incarnation)`
   /// (SEC-1/ML-6), snapshotted by operator `Clear {code, origin: device}`
@@ -747,6 +759,8 @@ struct AgentExecutor::Ingress {
     std::erase_if(changes, mine);
     std::erase_if(charges, mine);
     healthGrants.erase(pid);
+    dependenceGrants.erase(pid);
+    dependenceAuditSeq.erase(pid);
     reportVocabularies.erase(pid);
     std::erase_if(lastReportCommit, mine);
     pendingReports.erase(pid);

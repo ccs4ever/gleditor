@@ -540,3 +540,121 @@ All suites ran headless (`SDL_VIDEODRIVER=offscreen`, `SDL_AUDIODRIVER=dummy`,
 | `python3 tools/check-counted-sites.py`                                                              | exit 0                                                              |
 | `python3 -I tools/vagent-epistemic/check_vectors.py tests/samples/vagent/epistemic_vectors.tsv all` | exit 0 (704 vectors: `host`, `perturb`, and all 6 mutants killed)   |
 | `clang-format-19 --style=file --dry-run --Werror`                                                   | exit 0 across all 6 modified/new `I4-3` C++ files                   |
+
+## I4-4: Audited dependence groups, F14 grant admission, and `ML-2` collapse
+
+Source baseline: `114e937a` on `design/vagent-epistemic-arbitration`. Authority: `I4-D2` revision 2
+([i4-d2-design.md](i4-d2-design.md)) sections 3.1, 4.2, 9.1 to 9.3, and 9.5 (`I4-4` row). Paths are
+relative to `apps/common/xanadu/` unless they start with `tests/`, `tools/`, or `design/`.
+
+### What changed
+
+- **`DependenceGroup` ABI on `predicate + d.epistemic.groups`
+  (`vagent/runtime/epistemic_abi_groups.hpp`, `epistemic_ingress.hpp`, `runtime_abi.hpp`,
+  `compiler.{hpp,cpp}`, `compiler_gen.hpp`).**
+  - Added `epistemic_abi_groups.hpp` defining `kGroupRecordName` (`"DependenceGroup"`,
+    `kGroupBaseCells = 17` plus optional 2-cell `audit_wall` and 1 clone-occurrence cell per
+    member), `$turn.groups` constants (`kTurnGroups`, `kGroupTurn*`), diagnostic
+    `$turn.group_resolve` constants (`kTurnGroupResolve`, `kGroupResolve*`), and refusal codes
+    (`InvalidDependencePartition`, `UnauthorizedDependenceAdmission`, `DependentMeasurements`).
+  - Updated `Gen::emitSourceChange` and `Gen::emitRtSourceDrop` in `compiler.cpp` so
+    `profile + d.clone` walks skip `DependenceGroup` member clone occurrences (which have no negward
+    `d.values`), and wired `CompiledAgent.groupEntry` (`emitGroupEntry`) into `Gen::run()`.
+- **Emitted `groupEntry` and `rtResolveCandidateGroups_`
+  (`vagent/runtime/epistemic_emit_groups.cpp`).**
+  - `Gen::emitRtResolveCandidateGroups`: checks every supporting source against admitted
+    `DependenceGroup.members` matching `master.group_epoch`; if any supporting source is unassigned
+    (`ML-2`), collapses the entire candidate pool to one implicit group (`group_id = ""`,
+    `rho = 1.0`, `collapsed = true`); otherwise emits partitioned groups in ascending `group_id`
+    order.
+  - `Gen::emitGroupEntry`: handles both the read-only rolled-back `$turn.group_resolve` diagnostic
+    surface and `$turn.groups` admission (verifies `domain == master.domain`, optional
+    `expect_epoch`, non-empty disjoint partition, finite `rho in [0, 1]`, and bound non-retired
+    members; unlinks prior member clone occurrences, bumps `master.group_epoch`, mints member clone
+    occurrences on `profile + d.clone`, inserts `DependenceGroup` records in ascending `group_id`
+    order, and calls `callBumpStateVersion()`).
+- **`EpistemicDependenceGrant`, F14 self-certification, and host admission
+  (`vagent/runtime/health_grants.hpp`, `agent_executor_groups.cpp`, `agent_executor.{hpp,cpp}`,
+  `agent_executor_health.hpp`, `agent_executor_internal.hpp`).**
+  - Added `EpistemicDependenceGrant`, `DependenceGroupSpec`, `DependenceAdmissionRequest`,
+    `DependenceResolvedGroup`, `DependenceResolution`, and
+    `AgentExecutor::{grantDependence,revokeDependenceGrant,admitDependenceGroups,dependenceOutcome,requestGroupResolve,groupResolveResult}`.
+  - Enforces F14 self-certification (refusing bound principals and existing `d.trust` profiles both
+    at `grantDependence` and at admission/delivery), predicate scope, grant revocation/expiry/action
+    budget, disjoint non-empty partition validation, and `ARCH-4`
+    `admitCells(state, false, netDelta)` charging before dispatching `groupEntry`.
+- **`countOwnedCells`, `Copier` Pass 1c, and translator coverage
+  (`vagent/runtime/epistemic_preflight.cpp`, `epistemic_translate.{hpp,cpp}`,
+  `epistemic_translate_registry.{hpp,cpp}`, `tools/check-translator-coverage.py`).**
+  - `countOwnedCells` traverses `predicate + d.epistemic` `groups` so `DependenceGroup` records and
+    member cells count toward `vagent.epistemic_cells`.
+  - `planTranslation` validates carried `DependenceGroup` fields (`group_id` uniqueness,
+    `domain == master.domain`, `epoch == master.group_epoch`, finite `rho in [0, 1]`, audit fields,
+    and non-empty disjoint `d.clone` member occurrences), refusing corrupted state via
+    `TransferCode::StateInconsistent` or `UnregisteredOwnedStructure`; `Copier` Pass 1c carries
+    `group_epoch`, copies `DependenceGroup` subtrees, and rebuilds `members` `+d.step` links across
+    Pass-1 mapped `d.clone` occurrences within the 32 KiB scratch cap.
+  - Added `ownsGroupField` to `TranslatorRegistry` and extended `tools/check-translator-coverage.py`
+    with `FIELD_PREFIXES += "kGroup"` and `VALUE_CONSTANTS` entries for `GroupRecordName`,
+    `GroupTurn*`, and `GroupResolve*`.
+- **Tests (`tests/xuzz/vagent_epistemic_groups_test.cpp`,
+  `tests/xuzz/vagent_epistemic_settle_test.cpp`).**
+  - Added 10 tests in `VagentEpistemicGroups`: partition admission, canonical sorting, and clone
+    splicing; partition replacement, unlinking, and source retirement; invalid partition and
+    `expect_epoch` refusals; grant authorization and F14 self-certification; `ML-2`
+    unassigned-source `rho = 1.0` pool collapse; `countOwnedCells` (`+40` cells for 2 groups) and
+    `EpistemicBudget`; turn fuel exhaustion; bit-equal `Resume` and live `Upgrade` parity within the
+    32 KiB scratch cap; zero-write verification on revoked/expired/predicate-mismatched grants and
+    `expect_epoch` mismatches; and `Resume`/`Upgrade` translator rejections for corrupted `rho`
+    (`-0.01`, `1.01`, `NaN`, `+inf`), `epoch`, `domain`, and cross-group duplicate members.
+  - Updated `VagentEpistemicSettle.TheDiscardSucceedsWithTheSlotGateClosed`
+    (`tests/xuzz/vagent_epistemic_settle_test.cpp`) from 16 to 24 keys (`kKeys = 24`) so the retire
+    slot delta remains above `slots / 64` after `groupEntry` increased the compiled actor's base
+    arena slots (`61,629`).
+
+### C++ justification and file-growth audit
+
+- **Why C++ rather than Vortex:** ABI constants (`epistemic_abi_groups.hpp`), host grant storage,
+  F14 self-certification, `admitCells` admission (`agent_executor_groups.cpp`), `countOwnedCells`
+  (`epistemic_preflight.cpp`), and resume/upgrade translation (`epistemic_translate*.{hpp,cpp}`)
+  execute in the host/compiler/translator; `rtResolveCandidateGroups_` (`ML-2` collapse) and
+  `groupEntry` partition validation/splicing/epoch bumps run in emitted Vortex IR
+  (`epistemic_emit_groups.cpp`).
+- **File growth (source files):**
+  - `vagent/runtime/compiler.cpp`: `+13 / -11` (**+2 net**, within the `<= 100`-line ceiling).
+  - `vagent/runtime/agent_executor.cpp`: `+54 / -2` (**+52 net**, within the `<= 400`-line ceiling).
+  - Total across modified files in `apps/` and `tools/`: `+460 / -25` (`+435` net), plus `69` lines
+    in `vagent/runtime/epistemic_abi_groups.hpp`, `555` lines in
+    `vagent/runtime/epistemic_emit_groups.cpp`, and `565` lines in
+    `vagent/runtime/agent_executor_groups.cpp` (**+1,624 net lines** across `apps/` and `tools/`),
+    plus `813` lines in `tests/xuzz/vagent_epistemic_groups_test.cpp` and `+7 / -5` (`+2` net) in
+    `tests/xuzz/vagent_epistemic_settle_test.cpp`.
+
+### Measurements
+
+- **Launch arena slots (`VagentEpistemicHealth.MeasureTheCostOfAnIngestionAndABookkeepingTurn`):**
+  **55,671** slots at launch (`7,912` ingestion cycles / `218` slots; `3,546` refusal cycles / `69`
+  slots).
+- **Upgrade scratch & full-budget checkpoint (`Translate`, `VagentEpistemicGroups`):**
+  - `Translate.AnUpgradeWithinTheScratchBudgetCarriesAndIsMeasured`: `cells=1,252`, `charges=19,722`
+    (`15.75/cell`), within the 32 KiB upgrade scratch cap.
+  - `Translate.AFullBudgetResumesWithinThePeakAndNotInPlace`: `cells=21,689`,
+    `resume_charges=343,733` (`15.85/cell`, `preflight_ms=1,890.9`).
+  - `VagentEpistemicGroups.ResumeAndUpgradeParityWithin32KiBScratchCap`: `Resume`, live `Upgrade`,
+    and post-resume `Upgrade` all pass bit-equal `rho` and `ModuloClock` digest checks within the 32
+    KiB scratch cap.
+
+### Tests and suite results
+
+All suites ran headless (`SDL_VIDEODRIVER=offscreen`, `SDL_AUDIODRIVER=dummy`,
+`LIBGL_ALWAYS_SOFTWARE=1`, XDG under `build/xdg`); all 19 modified/new `I4-4` C++ files pass
+`clang-format-19 --style=file --dry-run --Werror`.
+
+| Suite / Check                                     | Result                                                              |
+| ------------------------------------------------- | ------------------------------------------------------------------- |
+| `make -j$(nproc) test/vagent-actor`               | **1,694 passed** (138 test suites, 0 failed; 10/10 new group tests) |
+| `make -j$(nproc) test/vagent-runtime`             | **251 passed** (11 test suites, 0 failed)                           |
+| `make -j$(nproc) test/vagent-compiler`            | **65 passed** (1 test suite, 0 failed)                              |
+| `make test/translator-coverage`                   | exit 0                                                              |
+| `python3 tools/check-counted-sites.py`            | exit 0                                                              |
+| `clang-format-19 --style=file --dry-run --Werror` | exit 0 across all 19 modified/new `I4-4` C++ files                  |

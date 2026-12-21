@@ -112,6 +112,37 @@ struct ResetMark {
   std::uint64_t committed{0};
 };
 
+struct StoredDependenceGrant {
+  std::string id;
+  std::optional<HealthIssuer> issuer;
+  std::vector<std::string> predicates;
+  std::chrono::steady_clock::time_point expiresAt{};
+  std::uint32_t maxActions{};
+  std::uint32_t remainingActions{};
+  std::array<std::byte, 32> tokenDigest{};
+  bool revoked{false};
+};
+
+struct QueuedGroups {
+  HealthReceipt receipt;
+  std::array<std::byte, 32> tokenDigest{};
+  std::string grantId;
+  std::string auditGrant;
+  std::optional<HealthIssuer> issuer;
+  std::uint64_t auditSeq{};
+  std::optional<double> auditWall;
+  std::string predicate;
+  std::string domain;
+  std::vector<DependenceGroupSpec> groups;
+  std::optional<std::uint64_t> expectGroupEpoch;
+};
+
+struct QueuedGroupResolve {
+  std::uint64_t id{};
+  std::string predicate;
+  std::vector<std::string> sources;
+};
+
 } // namespace xanadu::vagent::runtime
 
 #endif // COMMON_XANADU_VAGENT_RUNTIME_AGENT_EXECUTOR_HEALTH_HPP

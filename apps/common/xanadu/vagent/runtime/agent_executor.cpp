@@ -1816,6 +1816,13 @@ AgentExecutor::TurnOutcome AgentExecutor::deliverHost(State &state,
     if (event.ledger) {
       return deliverLedger(state, cursor, grant, context, *event.ledger);
     }
+    if (event.groups) {
+      return deliverGroups(state, cursor, grant, context, *event.groups);
+    }
+    if (event.groupResolve) {
+      return deliverGroupResolve(state, cursor, grant, context,
+                                 *event.groupResolve);
+    }
     if (event.clockTurn && event.clockTurn->rebase)
       armRebase(spec, *event.clockTurn->rebase);
     if (event.clockTurn && event.clockTurn->freezeCheck)
@@ -2139,6 +2146,13 @@ void AgentExecutor::dropHostEvents(State &state) {
     }
     if (event.ledger) {
       finishLedger(state.pid, event.ledger->id, kTurnResultUndelivered);
+    }
+    if (event.groups) {
+      finishGroups(state.pid, *event.groups, kTurnResultUndelivered);
+    }
+    if (event.groupResolve) {
+      finishGroupResolve(state.pid, event.groupResolve->id,
+                         std::unexpected(std::string(kTurnResultUndelivered)));
     }
   }
 }
@@ -3803,7 +3817,8 @@ OutcomeClass outcomeClassOf(std::string_view code) noexcept {
       code == "NoProfile" || code == "HealthReasonsFull" ||
       code == "HealthUnavailable" || code == "DelegationExpired" ||
       code == "KeyRevoked" || code == "PolicyMismatch" ||
-      code == "IncarnationStep" || code == "InvalidClockMapping")
+      code == "IncarnationStep" || code == "InvalidClockMapping" ||
+      code == "UnauthorizedDependenceAdmission")
     return OutcomeClass::NeedsHostAction;
   return OutcomeClass::Terminal;
 }
@@ -4413,6 +4428,12 @@ std::string_view epistemicRefusalName(EpistemicRefusal refusal) noexcept {
     return "SelfCertification";
   case EpistemicRefusal::EntropyUnavailable:
     return "EntropyUnavailable";
+  case EpistemicRefusal::InvalidDependencePartition:
+    return "InvalidDependencePartition";
+  case EpistemicRefusal::UnauthorizedDependenceAdmission:
+    return "UnauthorizedDependenceAdmission";
+  case EpistemicRefusal::DependentMeasurements:
+    return "DependentMeasurements";
   case EpistemicRefusal::SourceFaulted:
     return "SourceFaulted";
   case EpistemicRefusal::AdmissionClosed:
@@ -4610,11 +4631,18 @@ void AgentExecutor::drainPosted() {
     if (item.ledger) {
       finishLedger(item.pid, item.ledger->id, kTurnResultUndelivered);
     }
+    if (item.groups) {
+      finishGroups(item.pid, *item.groups, kTurnResultUndelivered);
+    }
+    if (item.groupResolve) {
+      finishGroupResolve(item.pid, item.groupResolve->id,
+                         std::unexpected(std::string(kTurnResultUndelivered)));
+    }
   };
   const auto epistemic = [](const PostBox::Item &item) {
     return item.ingest || item.refusalsOf || item.sourceChange || item.health ||
            item.healthBatch || item.deviceReport || item.clockTurn ||
-           item.ledger;
+           item.ledger || item.groups || item.groupResolve;
   };
   for (auto &item : items) {
     // A pid the runtime has never heard of gets nothing; one posted between a
@@ -4744,6 +4772,30 @@ void AgentExecutor::drainPosted() {
       turn.entry  = state.agent.ledgerEntry;
       turn.ledger = std::move(item.ledger);
       state.hostEvents.push_back(std::move(turn));
+    } else if (item.groups) {
+      if (!state.agent.groupEntry) {
+        abandon(item);
+        continue;
+      }
+      HostEvent turn;
+      turn.entry       = state.agent.groupEntry;
+      turn.groups      = std::move(item.groups);
+      const auto after = std::ranges::find_if_not(
+          state.hostEvents,
+          [](const HostEvent &event) { return isControl(event); });
+      state.hostEvents.insert(after, std::move(turn));
+    } else if (item.groupResolve) {
+      if (!state.agent.groupEntry) {
+        abandon(item);
+        continue;
+      }
+      HostEvent turn;
+      turn.entry        = state.agent.groupEntry;
+      turn.groupResolve = std::move(item.groupResolve);
+      const auto after  = std::ranges::find_if_not(
+          state.hostEvents,
+          [](const HostEvent &event) { return isControl(event); });
+      state.hostEvents.insert(after, std::move(turn));
     } else if (item.refusalsOf) {
       Ingress::Charge charge;
       if (item.charge) {

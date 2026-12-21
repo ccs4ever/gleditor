@@ -1293,7 +1293,7 @@ private:
       rtLivenessTurn_, rtFreezeCheck_, rtPruneProfile_;
   std::optional<CellRef> stateVersionCell_;
   std::optional<CellRef> rtBumpStateVersion_, rtCalibFind_, rtCalibEnsure_,
-      rtLedgerRecompute_;
+      rtLedgerRecompute_, rtResolveCandidateGroups_;
 
   struct PruneContext {
     CellRef ingest{};
@@ -1479,6 +1479,11 @@ private:
   void callLedgerRecompute(CellRef calib, CellRef priorAlpha,
                            CellRef priorBeta);
   void emitLedgerEntry(CellRef entryLabel);
+  /// Dependence group emitters (`I4-4`, `epistemic_emit_groups.cpp`).
+  void emitRtResolveCandidateGroups();
+  void callResolveCandidateGroups(CellRef master, CellRef sources,
+                                  CellRef outCollapsed, CellRef outGroups);
+  void emitGroupEntry(CellRef entryLabel);
   void emitObserveRefusalHealth(CellRef prof, CellRef k, CellRef c, CellRef h,
                                 CellRef s, CellRef m);
   /// `ML-5` ingestion `frozen: Bool` stamp (`epistemic_emit_freeze.cpp`).

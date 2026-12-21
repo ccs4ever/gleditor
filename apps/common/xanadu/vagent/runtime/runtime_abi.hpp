@@ -915,6 +915,10 @@ struct CompiledAgent {
   /// Applies one label adjudication per `$turn.ledger` (`P19 I5-1a`); present
   /// exactly when `observeEntry` is.
   std::optional<zigzag::CellRef> ledgerEntry{};
+  /// Admits a dependence-group partition per `$turn.groups` (and answers
+  /// diagnostic `$turn.group_resolve`, `P19 I4-4`); present exactly when
+  /// `observeEntry` is.
+  std::optional<zigzag::CellRef> groupEntry{};
   std::map<std::string, zigzag::CellRef, std::less<>> fieldDefaults;
   std::map<std::string, CompiledContainer, std::less<>> skills;
   std::map<std::string, CompiledContainer, std::less<>> behaviors;

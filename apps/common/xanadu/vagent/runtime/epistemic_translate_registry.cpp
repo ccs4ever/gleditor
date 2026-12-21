@@ -5,6 +5,7 @@
 
 #include "common/xanadu/vagent/runtime/epistemic_abi_calibration.hpp"
 #include "common/xanadu/vagent/runtime/epistemic_abi_clock.hpp"
+#include "common/xanadu/vagent/runtime/epistemic_abi_groups.hpp"
 #include "common/xanadu/vagent/runtime/epistemic_abi_health.hpp"
 #include "common/xanadu/vagent/runtime/epistemic_abi_ledger.hpp"
 #include "common/xanadu/vagent/runtime/epistemic_abi_liveness.hpp"
@@ -434,6 +435,64 @@ void populateVerificationVersions(const PopulateContext &c) {
                    DimVector::POS, vv));
 }
 
+void populateDependenceGroups(const PopulateContext &c) {
+  const auto agent  = agentOfProfile(c);
+  const auto belief = registerDimensions(c.arena).belief;
+  const auto token  = c.arena.textOf(c.profile);
+  for (const auto pred : zigzag::rankAfter(c.arena, agent, belief)) {
+    const auto master = c.arena.linked(pred, c.epistemic);
+    if (!master) continue;
+    const auto predName = c.arena.textOf(pred);
+    setField(c.arena, c.vd, *master, kPolicyGroupEpoch,
+             c.arena.makeScalarCell(std::int64_t{1}));
+    auto groups = fieldValue(c.arena, c.vd, *master, kPolicyGroups);
+    if (!groups) {
+      setField(c.arena, c.vd, *master, kPolicyGroups,
+               c.arena.makeCell(kListContent));
+      groups = fieldValue(c.arena, c.vd, *master, kPolicyGroups);
+    }
+    if (!groups) return;
+
+    const auto mClone = c.arena.makeCell(std::string_view(token));
+    const auto old    = c.arena.linked(c.profile, c.clone);
+    zigzag::expectWritten(
+        c.arena.link(c.profile, c.clone, DimVector::POS, mClone));
+    if (old)
+      zigzag::expectWritten(c.arena.link(mClone, c.clone, DimVector::POS, old));
+
+    const auto memList = c.arena.makeCell(kListContent);
+    zigzag::expectWritten(
+        c.arena.link(memList, c.vd.grab, DimVector::POS, mClone));
+
+    const auto g = c.arena.makeCell(kGroupRecordName);
+    setField(c.arena, c.vd, g, kGroupId,
+             c.arena.makeCell(std::string_view("sample-g0")));
+    setField(c.arena, c.vd, g, kGroupDomain,
+             c.arena.makeCell(std::string_view(predName)));
+    setField(c.arena, c.vd, g, kGroupEpoch,
+             c.arena.makeScalarCell(std::int64_t{1}));
+    setField(c.arena, c.vd, g, kGroupRho, c.arena.makeScalarCell(0.25));
+    setField(c.arena, c.vd, g, kGroupAuditIssuer,
+             c.arena.makeCell(std::string_view(std::string(64, 'e'))));
+    setField(c.arena, c.vd, g, kGroupAuditGrant,
+             c.arena.makeCell(std::string_view("grant-g0")));
+    setField(c.arena, c.vd, g, kGroupAuditSeq,
+             c.arena.makeScalarCell(std::int64_t{1}));
+    setField(c.arena, c.vd, g, kGroupAuditWall, c.arena.makeScalarCell(100.25));
+    setField(c.arena, c.vd, g, kGroupMembers, memList);
+
+    if (const auto first = c.arena.linked(*groups, c.vd.grab)) {
+      zigzag::expectWritten(
+          c.arena.link(zigzag::rankTail(c.arena, *first, c.vd.step), c.vd.step,
+                       DimVector::POS, g));
+    } else {
+      zigzag::expectWritten(
+          c.arena.link(*groups, c.vd.grab, DimVector::POS, g));
+    }
+    return;
+  }
+}
+
 // -- Constants each entry covers, by C++ name --------------------------------
 
 constexpr std::array<std::string_view, 0> kNoFields{};
@@ -504,7 +563,10 @@ constexpr std::array kRecordFields{kObsStatus,
 constexpr std::array kDomainPolicyFields{kPolicyEncodingField, kPolicySignature,
                                          kPolicyHash, kPolicyDomain};
 constexpr std::array kGroupEpochFields{kPolicyGroupEpoch};
-constexpr std::array kGroupListFields{kPolicyGroups};
+constexpr std::array kGroupListFields{
+    kPolicyGroups,   kGroupId,          kGroupDomain,     kGroupEpoch,
+    kGroupRho,       kGroupAuditIssuer, kGroupAuditGrant, kGroupAuditSeq,
+    kGroupAuditWall, kGroupMembers};
 // Shape 2 headers, counters, calibration and stamps (I4-1b, §9.3).
 constexpr std::array kStateVersionFields{kStateVersionHeaderName,
                                          kStateVersionField};
@@ -838,7 +900,7 @@ constexpr std::array<OwnedStructure, 33> kOwned{{
      Fate::Carried,
      {},
      2,
-     populateNothing},
+     populateDependenceGroups},
     {"label_ledger",
      "d.epistemic",
      "calibration rank",
@@ -1004,6 +1066,14 @@ bool ownsVerVerField(const std::string_view name) noexcept {
   return std::ranges::any_of(kOwned, [&](const OwnedStructure &entry) {
     return entry.id == "verification_versions" && contains(entry.fields, name);
   });
+}
+
+bool ownsGroupField(const std::string_view name) noexcept {
+  return name != kPolicyGroups &&
+         std::ranges::any_of(kOwned, [&](const OwnedStructure &entry) {
+           return entry.id == "dependence_groups" &&
+                  contains(entry.fields, name);
+         });
 }
 
 bool ownsDimension(const std::string_view name) noexcept {

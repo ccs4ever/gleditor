@@ -24,11 +24,12 @@ VALUE_CONSTANTS = re.compile(
     r"|ObsHealth(Nominal|Faulted|Suspect|Degraded)"
     r"|Reason(Kind|Origin)[A-Z]\w*|RetiredBy[A-Z]\w*"
     r"|CalibRecordName|LedgerEntryRecordName|VerVerRecordName"
+    r"|GroupRecordName|GroupTurn[A-Z]\w*|GroupResolve[A-Z]\w*"
     r"|LedgerTurn[A-Z]\w*)$"
 )
 FIELD_PREFIXES = (
     "kProfile", "kObs", "kReason", "kAction", "kPolicy", "kCalib",
-    "kLedger", "kVerVer",
+    "kLedger", "kVerVer", "kGroup",
 )
 CONSTANT = re.compile(r"inline\s+constexpr\s+std::string_view\s+(k\w+)\s*=")
 DIMENSION = re.compile(r'ensureDimension\("(d\.[\w.]+)"\)')

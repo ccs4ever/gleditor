@@ -7,6 +7,7 @@
 #include <unordered_set>
 #include <vector>
 
+#include "common/xanadu/vagent/runtime/epistemic_abi_policy.hpp"
 #include "common/xanadu/vagent/runtime/epistemic_limits.hpp"
 #include "common/xanadu/vagent/runtime/epistemic_policy.hpp"
 #include "common/xanadu/vagent/runtime/epistemic_shape.hpp"
@@ -96,10 +97,28 @@ std::size_t countOwnedCells(const zigzag::ArenaManifold &arena, CellRef agent,
     if (name != kShapeHeaderName && name != kStateVersionHeaderName)
       admit(record);
   }
-  // Every support's history on an arbitrated predicate: the predicate heads
-  // its policy master on `d.epistemic`, which only arbitration mints.
+  // Every support's history and dependence groups on an arbitrated predicate:
+  // the predicate heads its policy master on `d.epistemic`, which only
+  // arbitration mints.
   for (const auto predicate : ranked(arena, agent, dims.belief)) {
-    if (!dims.epistemic || !arena.linked(predicate, *dims.epistemic)) continue;
+    if (!dims.epistemic) continue;
+    const auto master = arena.linked(predicate, *dims.epistemic);
+    if (!master) continue;
+    if (dims.vars && dims.values) {
+      const ValueDims vd{.vars   = *dims.vars,
+                         .values = *dims.values,
+                         .grab   = dims.grab.value_or(*dims.vars),
+                         .step   = dims.step.value_or(*dims.vars)};
+      if (const auto groups = fieldValue(arena, vd, *master, kPolicyGroups)) {
+        if (const auto first =
+                dims.grab ? arena.linked(*groups, *dims.grab) : std::nullopt) {
+          admit(*first);
+          if (dims.step)
+            for (const auto g : zigzag::rankAfter(arena, *first, *dims.step))
+              admit(g);
+        }
+      }
+    }
     for (const auto clause : ranked(arena, predicate, dims.clause))
       for (const auto support : ranked(arena, clause, dims.source))
         for (const auto record : ranked(arena, support, dims.epistemic))
