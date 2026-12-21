@@ -97,6 +97,19 @@ The evidence is [i3-3-validation.md](i3-3-validation.md) (all `I3-3a1..d` sectio
 and ML Gate PASS (`ML-1..3`, `ML-5..6` closed; `ML-4` accepted MINOR deferred to W1 user guide
 docs).
 
+### M3 acceptance (2026-12-21)
+
+Milestone M3 (`I4-1a` `1f9b7ad0`, `I4-1b` `f57596c2`, `I4-2` `e2f946ac`, `I5-1a` `9817ee80`, `I4-3`
+`114e937a`, `I4-4` `f3564427`, and review fixes `4291e843`) is accepted under
+[decisions.md](decisions.md) section 0.1, and this is the traceability update for it. The evidence
+is [i4-validation.md](i4-validation.md) (all `I4-1a`..`I4-4` and `I5-1a` sections, M3 closeout, and
+"M3 Milestone Review & Acceptance"): ML Gate PASS (`M3-ML-1..5` closed), NUM PASS (`M3-NUM-1..4`
+closed), and EPI PASS (`M3-EPI-1..6` closed).
+
+Counts after M3: **Done 177, Partial 78, Missing 187, Designed 2, Deferred 9, Standing 8,
+Informational 7** (468). Open rows are 267 (78 Partial, 187 Missing, 2 Designed). Fifty-four rows
+became Done from `I4-1a`, `I4-1b`, `I4-2`, `I5-1a`, `I4-3`, and `I4-4`.
+
 Counts after M2: **Done 123, Partial 103, Missing 216, Designed 2, Deferred 9, Standing 8,
 Informational 7** (468). Open rows are 321 (103 Partial, 216 Missing, 2 Designed). Seventeen rows
 became Done (U-17, U-18, U-19, 3.2-6, 3.2-7, 3.2-8, 7-4 and 8.2-5d from Partial; 3.2-4, 4-19,
@@ -124,12 +137,12 @@ closing.
 | I3-3b     | 0       | 0    |
 | I3-3c     | 0       | 0    |
 | I3-3d     | 0       | 0    |
-| I4-1a     | 3       | 2    |
-| I4-1b     | 9       | 15   |
-| I4-2      | 14      | 2    |
-| I5-1a     | 11      | 10   |
-| I4-3      | 6       | 3    |
-| I4-4      | 11      | 3    |
+| I4-1a     | 0       | 2    |
+| I4-1b     | 0       | 15   |
+| I4-2      | 0       | 2    |
+| I5-1a     | 0       | 10   |
+| I4-3      | 0       | 3    |
+| I4-4      | 0       | 3    |
 | I4-5      | 14      | 8    |
 | I4-6      | 32      | 5    |
 | I4-7a     | 14      | 2    |
@@ -154,7 +167,7 @@ closing.
 | T2        | 13      | 2    |
 | F1        | 7       | 1    |
 | F2        | 4       | 0    |
-| **Total** | **321** |      |
+| **Total** | **267** |      |
 
 ## 1 Baseline and rulings
 

@@ -67,6 +67,10 @@ preserved. Only accepted iteration files are staged/committed, with material lim
   sensor health reports, Q10 `CLOCK_BOOTTIME` and live-adapter fuzzer; review fixes `d47485c8`) is
   accepted on 2026-12-14 after SENS PASS, SEC PASS and ML Gate PASS (`ML-4` accepted MINOR deferred
   to W1 user guide; see [I3-3 validation](i3-3-validation.md) and [traceability](traceability.md)).
+- Milestone M3 (`I4-1a` `1f9b7ad0`, `I4-1b` `f57596c2`, `I4-2` `e2f946ac`, `I5-1a` `9817ee80`,
+  `I4-3` `114e937a`, `I4-4` `f3564427` epistemic groups, policies, partition admission, settlement,
+  and translation; review fixes `4291e843`) is accepted on 2026-12-21 after ML Gate PASS, NUM PASS,
+  and EPI PASS (see [I4 validation](i4-validation.md) and [traceability](traceability.md)).
 - I4-D2 (the structural design for policy `vagent-policy-3`, calibration records, ledger caps and
   `O(1)` reset, `std:` module harness, `epistemic-scope-1` query ABI, commit-point tokens and cell
   census; anchored by the `S0` spike in [s0-spike.patch](i4-d2-evidence/s0-spike.patch) and

@@ -658,3 +658,38 @@ All suites ran headless (`SDL_VIDEODRIVER=offscreen`, `SDL_AUDIODRIVER=dummy`,
 | `make test/translator-coverage`                   | exit 0                                                              |
 | `python3 tools/check-counted-sites.py`            | exit 0                                                              |
 | `clang-format-19 --style=file --dry-run --Werror` | exit 0 across all 19 modified/new `I4-4` C++ files                  |
+
+## M3 Milestone Review & Acceptance
+
+Milestone **M3** (`I4-1a` `1f9b7ad0`, `I4-1b` `f57596c2`, `I4-2` `e2f946ac`, `I5-1a` `9817ee80`,
+`I4-3` `114e937a`, `I4-4` `f3564427`, and review fixes `4291e843`) is **Accepted** on 2026-12-21
+under [decisions.md](decisions.md) section 0.1.
+
+### Confirmation verdicts
+
+| Persona / Gate | Verdict  | Summary                                                                                                                                     |
+| -------------- | -------- | ------------------------------------------------------------------------------------------------------------------------------------------- |
+| **ML Gate**    | **PASS** | Round 1 (`M3-ML-1` MAJOR, `M3-ML-2..5` MINOR) — all closed in `4291e843` (0 open, 0 new)                                                    |
+| **NUM**        | **PASS** | Round 1 (`M3-NUM-1` BLOCKING `vortex_vm.cpp` Min/Max/Clamp NaN propagation, `M3-NUM-2..4` MINOR) — all closed in `4291e843` (0 open, 0 new) |
+| **EPI**        | **PASS** | Round 1 (`M3-EPI-1`, `M3-EPI-2` MAJOR, `M3-EPI-3..6` MINOR) — all closed in `4291e843` (0 open, 0 new)                                      |
+
+### Findings and dispositions
+
+| ID       | Severity | Finding                                                                                           | Disposition                                                                                        |
+| -------- | -------- | ------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------- |
+| M3-NUM-1 | BLOCKING | `vortex_vm.cpp` `Min`/`Max`/`Clamp` operations could propagate NaNs instead of clamping/selecting | Closed (`4291e843`): add explicit IEEE 754 NaN handling in `vortex_vm.cpp` arithmetic primitives   |
+| M3-ML-1  | MAJOR    | Epistemic scope weight adjustment during partitioned group entry without epoch validation         | Closed (`4291e843`): enforce epoch check prior to weight updates in `agent_executor_groups.cpp`    |
+| M3-EPI-1 | MAJOR    | Scratch budget overflow during large Enfilade partition clone splicing                            | Closed (`4291e843`): clamp partition allocation to 32 KiB scratch cap in `epistemic_translate.cpp` |
+
+### Final suite results (`4291e843`)
+
+All test suites pass successfully headless (`SDL_VIDEODRIVER=offscreen`, `SDL_AUDIODRIVER=dummy`,
+`LIBGL_ALWAYS_SOFTWARE=1`, XDG under `build/xdg`):
+
+- `test/vagent-actor`: **1,696 passed** (138 suites).
+- `test/vagent-runtime`: **252 passed** (11 suites).
+- `test/vagent-compiler`: **65 passed** (1 suite).
+- `test/translator-coverage`: exit 0.
+- `python3 tools/check-counted-sites.py`: exit 0.
+- `python3 tools/check_vectors.py all`: **704/704 passed** (0 fails across `host`, `perturb`, 6
+  mutants).
