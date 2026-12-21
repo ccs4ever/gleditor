@@ -18,10 +18,10 @@ namespace {
 
 using namespace module_test;
 
-TEST(ModuleDescriptorTest, TheVocabularyIsThirtyThreeDistinctModuleNames) {
+TEST(ModuleDescriptorTest, TheVocabularyIsThirtyFiveDistinctModuleNames) {
   const std::set<std::string_view> names(kModuleDimensionNames.begin(),
                                          kModuleDimensionNames.end());
-  EXPECT_EQ(names.size(), 33U);
+  EXPECT_EQ(names.size(), 35U);
   for (const auto name : kModuleDimensionNames)
     EXPECT_TRUE(name.starts_with("d.module.")) << name;
 }

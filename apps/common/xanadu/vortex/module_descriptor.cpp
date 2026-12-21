@@ -16,6 +16,7 @@
 
 #include "common/xanadu/foreign_op_handle.hpp"
 #include "common/xanadu/vortex/module_builder.hpp"
+#include "common/xanadu/vortex/module_capability.hpp"
 #include "common/xanadu/vortex/module_identity.hpp"
 #include "common/xanadu/vortex/module_loader.hpp"
 #include "common/xanadu/vortex/module_target.hpp"
@@ -349,7 +350,10 @@ public:
     info.payloads = std::move(*payloads);
     auto targets  = readTargets(module, info.path);
     if (!targets) return std::unexpected(targets.error());
-    info.targets = std::move(*targets);
+    info.targets      = std::move(*targets);
+    auto capabilities = readCapabilities(module, info.path);
+    if (!capabilities) return std::unexpected(capabilities.error());
+    info.capabilityRequests = std::move(*capabilities);
     for (const CellRef symbol :
          zigzag::rankAfter(arena_, module, core_.dims().symbols)) {
       auto exported = readExport(symbol);
@@ -418,6 +422,29 @@ private:
                            path);
     }
     return std::vector<std::string>{};
+  }
+
+  /// The module's `ext.capabilities` request, empty when it has none. A
+  /// block of a version this runtime does not read is left to the
+  /// required-schema check; since the block is written `required false`,
+  /// nothing refuses it, and it is simply not read (§5.2).
+  Result<std::vector<CapabilityRequest>>
+  readCapabilities(const CellRef module, const std::string &path) {
+    for (const CellRef block : chain(module, ModuleDim::Payload)) {
+      if (arena_.textOf(block) != kCapabilitiesExtension) continue;
+      auto version = intField(block, ModuleDim::PayloadVersion);
+      if (!version) return std::unexpected(version.error());
+      if (*version > kCapabilitiesPayloadVersion)
+        return std::vector<CapabilityRequest>{};
+      const auto root = field(block, ModuleDim::PayloadRoot);
+      const auto head = root ? arena_.handleTarget(*root) : std::nullopt;
+      if (!head)
+        return std::unexpected(descriptorFault("the capability request of " +
+                                               path + " has no root"));
+      return readCapabilityRequests(arena_, dims_, core_.dims().step, *head,
+                                    static_cast<std::uint32_t>(*version), path);
+    }
+    return std::vector<CapabilityRequest>{};
   }
 
   /// The payload blocks chained on @p owner (a module or an export symbol);
