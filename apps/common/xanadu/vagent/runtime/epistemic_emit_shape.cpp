@@ -27,6 +27,19 @@ void Gen::mintShapeHeader() {
   zigzag::expectWritten(
       arena_.link(label, core_.dims().values, DimVector::POS,
                   arena_.makeScalarCell(kEpistemicShapeVersion)));
+
+  // Beside `EpistemicShape`, mint `EpistemicStateVersion { version: 0 }`
+  // (`Fate::Derived`, `i4-d2-design.md` §4.1).
+  const CellRef stateHeader = arena_.makeCell(kStateVersionHeaderName);
+  const CellRef stateLabel  = arena_.makeCell(kStateVersionField);
+  const CellRef stateVal    = arena_.makeScalarCell(std::int64_t{0});
+  zigzag::expectWritten(
+      arena_.link(header, dims_.epistemic, DimVector::POS, stateHeader));
+  zigzag::expectWritten(
+      arena_.link(stateHeader, core_.dims().vars, DimVector::POS, stateLabel));
+  zigzag::expectWritten(
+      arena_.link(stateLabel, core_.dims().values, DimVector::POS, stateVal));
+  stateVersionCell_ = stateVal;
 }
 
 } // namespace xanadu::vagent::runtime::codegen

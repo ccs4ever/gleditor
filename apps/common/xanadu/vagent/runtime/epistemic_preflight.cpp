@@ -82,12 +82,20 @@ std::size_t countOwnedCells(const zigzag::ArenaManifold &arena, CellRef agent,
   // ceiling and runs before any actor exists.
   for (const auto profile : ranked(arena, agent, dims.trust)) {
     admit(profile);
-    for (const auto record : ranked(arena, profile, dims.epistemic))
+    // Shape 2 (`X-6`): `CalibrationRecord`s sit on `profile + d.epistemic`
+    // and retired observation records hang under `calib + d.trust`.
+    for (const auto calib : ranked(arena, profile, dims.epistemic)) {
+      admit(calib);
+      for (const auto record : ranked(arena, calib, dims.trust)) admit(record);
+    }
+  }
+  // The agent's own records (audience, lineage, counters); the compile-time
+  // shape and state-version headers are derived and skipped.
+  for (const auto record : ranked(arena, agent, dims.epistemic)) {
+    const auto name = arena.textOf(record);
+    if (name != kShapeHeaderName && name != kStateVersionHeaderName)
       admit(record);
   }
-  // The agent's own records (the audience); the header is the program's.
-  for (const auto record : ranked(arena, agent, dims.epistemic))
-    if (arena.textOf(record) != kShapeHeaderName) admit(record);
   // Every support's history on an arbitrated predicate: the predicate heads
   // its policy master on `d.epistemic`, which only arbitration mints.
   for (const auto predicate : ranked(arena, agent, dims.belief)) {

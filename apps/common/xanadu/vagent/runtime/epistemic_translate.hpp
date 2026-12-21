@@ -135,17 +135,41 @@ struct TranslationPlan {
     zigzag::CellRef cell;
     std::vector<zigzag::CellRef> views;
   };
+  struct Calibration {
+    zigzag::CellRef cell;
+    zigzag::CellRef profile;
+    zigzag::CellRef policyView;
+    std::string predicate;
+    std::size_t viewOrder{0};
+  };
+  struct Ml7Epoch {
+    zigzag::CellRef profile;
+    std::string principal;
+    std::string predicate;
+    std::string domain;
+    std::int64_t calibrationEpoch{0};
+    std::int64_t modelEpoch{0};
+    std::int64_t featureSchema{0};
+    double priorAlpha{1.0};
+    double priorBeta{1.0};
+    std::string keyHash;
+  };
   struct Record {
     zigzag::CellRef cell;
-    /// The support or profile whose `d.epistemic` rank holds it.
+    /// The support (`d.epistemic`) or calibration record (`d.trust`) holding
+    /// it.
     zigzag::CellRef anchor;
+    bool underCalib{false};
   };
   std::vector<Profile> profiles;
+  std::vector<Calibration> calibrations;
+  std::vector<Ml7Epoch> ml7Epochs;
   std::vector<Record> records;
   /// Records on the agent's own `d.epistemic` rank besides the shape header,
   /// in rank order: the audience record (I3-3a2) and the clock lineage
   /// (I3-3b2).
   std::vector<zigzag::CellRef> agentRecords;
+  std::uint64_t copiedCells{0};
   std::uint64_t cells{0};
   std::uint64_t work{0};
 };

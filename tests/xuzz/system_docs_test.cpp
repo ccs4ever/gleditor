@@ -195,7 +195,7 @@ TEST(SystemDocsTest, VagentSettingsSeedWithDesignDefaults) {
       {"vagent.epistemic_control_per_wake", std::int64_t{32}},
       {"vagent.epistemic_health_reasons", std::int64_t{3}},
       {"vagent.epistemic_health_device_reasons", std::int64_t{1}},
-      {"vagent.epistemic_health_evidence_reasons", std::int64_t{1}},
+      {"vagent.epistemic_health_evidence_reasons", std::int64_t{3}},
       {"vagent.epistemic_health_actions", std::int64_t{4}},
       {"vagent.epistemic_report_interval_ms", std::int64_t{1000}},
       {"vagent.epistemic_freeze_min_readings", std::int64_t{4}},
@@ -270,7 +270,7 @@ TEST(SystemDocsTest, EpistemicReportLimitsValidateBoundaries) {
   using namespace xanadu::vagent::runtime;
   const EpistemicLimits defaults;
   EXPECT_EQ(defaults.healthDeviceReasons, 1);
-  EXPECT_EQ(defaults.healthEvidenceReasons, 1);
+  EXPECT_EQ(defaults.healthEvidenceReasons, 3);
   EXPECT_EQ(defaults.reportIntervalMs, 1000);
   EXPECT_TRUE(defaults.validate());
 

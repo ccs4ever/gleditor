@@ -39,6 +39,7 @@
 #include <string_view>
 #include <vector>
 
+#include "common/xanadu/vagent/runtime/epistemic_abi_calibration.hpp"
 #include "common/xanadu/vagent/runtime/epistemic_abi_health.hpp"
 #include "common/xanadu/zigzag/arena_manifold.hpp"
 
@@ -589,6 +590,12 @@ inline constexpr std::string_view kObsModelEpoch       = "model_epoch";
 inline constexpr std::string_view kObsCalibrationEpoch = "calibration_epoch";
 inline constexpr std::string_view kObsFeatureSchema    = "feature_schema";
 inline constexpr std::string_view kObsFeatures         = "features";
+/// Counted-refusal codes version in force when ingested (`m7`, `I4-D2` §8.3).
+inline constexpr std::string_view kObsCountedCodesVersion =
+    "counted_codes_version";
+/// Optional `Bool` stamp (`ML-5`): `true` when ingested under a device freeze
+/// reason or retroactively flagged by `freeze_check`; absent otherwise.
+inline constexpr std::string_view kObsFrozen = "frozen";
 /// Names the executor's steady clock, whose readings mean nothing to another.
 inline constexpr std::string_view kObsClockInstance = "clock_instance";
 /// The source's health when the record was ingested.

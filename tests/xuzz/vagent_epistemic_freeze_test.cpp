@@ -1381,10 +1381,13 @@ TEST_F(VagentEpistemicFreeze, FreezeCellDeltaPerStream) {
               afterUnfreeze,
               static_cast<std::ptrdiff_t>(afterUnfreeze) -
                   static_cast<std::ptrdiff_t>(beforeFreeze));
-  EXPECT_EQ(afterFreeze - beforeFreeze, 4U);
+  // `ML-5` retroactively stamps `obs.frozen = true` (+2 cells) on all 8
+  // retained observations in the freeze window, and keeps that stamp across
+  // unfreeze so frozen readings never train.
+  EXPECT_EQ(afterFreeze - beforeFreeze, 4U + 2U * 8U);
   // `callClearField` detaches `frozen_until`'s value cell while keeping its
   // field-name cell (1 cell) and `frozen = false` stays (2 cells).
-  EXPECT_EQ(afterUnfreeze - beforeFreeze, 3U);
+  EXPECT_EQ(afterUnfreeze - beforeFreeze, 3U + 2U * 8U);
 }
 
 TEST_F(VagentEpistemicFreeze,

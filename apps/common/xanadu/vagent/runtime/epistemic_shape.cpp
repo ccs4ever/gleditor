@@ -14,17 +14,39 @@ EpistemicStateProbe probeEpistemicState(const zigzag::ArenaManifold &arena,
   EpistemicStateProbe probe;
   if (dims.trust && arena.linked(agent, *dims.trust)) probe.populated = true;
   if (!dims.epistemic) return probe;
+  const auto vd = [&]() -> std::optional<ValueDims> {
+    if (!dims.vars || !dims.values) return std::nullopt;
+    return ValueDims{.vars   = *dims.vars,
+                     .values = *dims.values,
+                     .grab   = dims.grab.value_or(*dims.vars),
+                     .step   = dims.step.value_or(*dims.vars)};
+  }();
   for (const auto cell : zigzag::rankAfter(arena, agent, *dims.epistemic)) {
-    if (arena.textOf(cell) != kShapeHeaderName) {
+    const auto name = arena.textOf(cell);
+    if (name == kStateVersionHeaderName) continue;
+    if (name == kTurnCounterRecordName) {
+      if (vd) {
+        if (const auto turns = fieldValue(arena, *vd, cell, kTurnCounterField);
+            turns && arena.asInt64(*turns).value_or(0) > 0)
+          probe.populated = true;
+      }
+      continue;
+    }
+    if (name == kLedgerCounterRecordName) {
+      if (vd) {
+        if (const auto entries =
+                fieldValue(arena, *vd, cell, kLedgerCounterField);
+            entries && arena.asInt64(*entries).value_or(0) > 0)
+          probe.populated = true;
+      }
+      continue;
+    }
+    if (name != kShapeHeaderName) {
       probe.populated = true;
       continue;
     }
-    if (probe.shape || !dims.vars || !dims.values) continue;
-    const ValueDims vd{.vars   = *dims.vars,
-                       .values = *dims.values,
-                       .grab   = dims.grab.value_or(*dims.vars),
-                       .step   = dims.step.value_or(*dims.vars)};
-    if (const auto version = fieldValue(arena, vd, cell, kShapeVersionField))
+    if (probe.shape || !vd) continue;
+    if (const auto version = fieldValue(arena, *vd, cell, kShapeVersionField))
       probe.shape = arena.asInt64(*version);
   }
   return probe;
@@ -37,15 +59,17 @@ bool hasTranslatableEpistemicState(
 }
 
 std::optional<std::int64_t> programShape(const UpgradeSchema &schema) {
-  const bool arbitrated = std::ranges::any_of(
-      schema.predicates,
-      [](const auto &p) { return p.second.epistemicPolicy.has_value(); });
+  const bool arbitrated =
+      std::ranges::any_of(schema.predicates, [](const auto &p) {
+        return p.second.epistemicPolicy.has_value();
+      });
   return arbitrated ? std::optional{kEpistemicShapeVersion} : std::nullopt;
 }
 
-std::optional<TransferRefusal> checkShape(const EpistemicStateProbe &saved,
-                                          const std::optional<std::int64_t> current,
-                                          const TransferRoute route) {
+std::optional<TransferRefusal>
+checkShape(const EpistemicStateProbe &saved,
+           const std::optional<std::int64_t> current,
+           const TransferRoute route) {
   if (!saved.populated) return std::nullopt;
   if (saved.shape && (!current || *saved.shape == *current))
     return std::nullopt;

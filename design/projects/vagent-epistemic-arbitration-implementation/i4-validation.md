@@ -107,3 +107,132 @@ warnings; all 18 modified/added C++ files pass `clang-format-19 --style=file --d
 | `make test/translator-coverage`                                       | exit 0                                                                     |
 | `python3 tools/check-counted-sites.py`                                | exit 0                                                                     |
 | `clang-format-19 --style=file --dry-run --Werror`                     | exit 0 across all 18 modified/added C++ files                              |
+
+## I4-1b: Calibration schema, state version, and shape v2
+
+Source baseline: `a9818b3f` on `design/vagent-epistemic-arbitration`. Authority: `I4-D2` revision 2
+([i4-d2-design.md](i4-d2-design.md)) sections 3.2–3.3, 4.1, 5.3, 8.2–8.3, 9.3, and 9.5 (`I4-1b`
+row). Paths are relative to `apps/common/xanadu/` unless they start with `tests/`, `tools/`, or
+`design/`.
+
+### What changed
+
+- **Shape version 2, `EpistemicStateVersion`, and durable agent counters
+  (`vagent/runtime/epistemic_shape.{hpp,cpp}`, `epistemic_emit_shape.cpp`, `agent_executor.cpp`,
+  `epistemic_preflight.cpp`).**
+  - Bumped `kEpistemicShapeVersion` from `1` to `2` (`TranslatorRegistry::of` carries shape 2).
+  - Minted `EpistemicStateVersion { version: 0 }` (`Fate::Derived`) beside `EpistemicShape` on
+    `agent + d.epistemic` in `Gen::mintShapeHeader`; `probeEpistemicState`, `countOwnedCells`,
+    `epistemicStateDigest`, and `agentRankRecords` treat it as derived and skip it.
+  - Added lazy `Fate::Carried` agent-rank counters `EpistemicTurnCounter { turns }` (incremented on
+    committed non-init, non-read-only actor turns) and `EpistemicLedgerCounter { entries }` (kept
+    under `agent + d.epistemic`; `probeEpistemicState` treats `turns > 0` or `entries > 0` as
+    populated).
+  - Wired `Gen::emitRtBumpStateVersion` / `callBumpStateVersion()` across every semantic epistemic
+    mutation (`observeEntry` commit, `emitObserveRefusalHealth` state-class transitions,
+    `emitHealthEntry` actions, `emitDeviceReportEntry` commits, `emitSourceChange` retire/advance/
+    revive/tombstone, `emitRtLivenessTurn`, `emitRtLivenessRebase`, and `emitRtFreezeCheck` when
+    `didMutate` is true), while non-semantic ops (`Duplicate`, `NoChange`, unchanged health class,
+    replay refusals, and redundant clock ticks) leave `EpistemicStateVersion` unchanged.
+- **Per-source `CalibrationRecord` envelope, `X-6` retired re-homing, `A22`, `A24`, and `P2-4`
+  `O(1)` reset (`vagent/runtime/epistemic_abi_calibration.hpp`, `epistemic_emit_calibration.cpp`,
+  `epistemic_policy.cpp`, `epistemic_emit_freeze.cpp`, `epistemic_emit_health.cpp`, `compiler.cpp`,
+  `agent_executor.cpp`, `epistemic_abi_health.hpp`).**
+  - Added `kCalibRecordName` (`"CalibrationRecord"`, 31 base cells at creation) with six `A22` key
+    fields (`principal`, `predicate`, `domain`, `calibration_epoch`, `model_epoch`,
+    `feature_schema`, excluding `incarnation` so incarnation advance reuses calibration history),
+    canonical SHA-256 `key_hash` accelerator (`calibrationKeyHash`, checked alongside exact equality
+    of all 6 key fields), `policy_view` clone occurrence under `master + d.clone`, `(alpha, beta)`,
+    `label_count`, `next_ordinal`, `ledger_cells`, `counted_codes_version`, and empty `ledger`.
+  - Moved retired observation chains (`X-6`) from `profile + d.epistemic` to
+    `CalibrationRecord + d.trust` via `emitSourceDropRetiredToCalib` and `emitSourceDropTrimCalib`.
+  - Added `A24` pruning guard in `emitRtPruneProfile`: profiles with `gate_events_fast > 0`,
+    `gate_events_slow > 0`, `cal.label_count > 0`, `cal.gate_events > 0`,
+    `cal.alpha != prior_alpha`, or `cal.beta != prior_beta` are refused pruning.
+  - Added `P2-4` `O(1)` reset (`emitResetCalibrations`): on `Reset`, resets profile/calibration gate
+    counters, subtracts `label_count` from `EpistemicLedgerCounter.entries`, swaps `ledger` to a
+    fresh empty `[]` list cell, updates `calibration_epoch` and `key_hash` from host-supplied
+    `calib_hashes`, and restores `(alpha, beta)` from `policy_view`.
+  - Added optional `kProfileGateRejectedFast`/`EventsFast`/`RejectedSlow`/`EventsSlow` fields on
+    profiles and `ML-5` `kObsFrozen` (`"frozen"`) + `m7` `kObsCountedCodesVersion` stamps on
+    observations (`emitObsFrozenStamp`, `emitFreezeClearOnMovement`, `emitRtFreezeCheck`).
+- **`Re = 3` reserve bound (`vagent/runtime/epistemic_limits.hpp`, `epistemic_abi_health.hpp`,
+  `system_docs.cpp`).**
+  - Raised `kDefaultEpistemicHealthEvidenceReasons` from `1` to `3` (`Q8`), raising
+    `healthBound(3, 1, 3, 4)` from `158` to `190` cells per source.
+  - Updated `VagentEpistemicResume.AFullEpistemicBudgetStillCheckpoints` and
+    `Translate.AFullBudgetResumesWithinThePeakAndNotInPlace` to use the `ARCH-7` dynamic lower bound
+    `ep.cells - liveSources * bound - (bound + 512U)`.
+- **Translator, registry, and VM interning (`vagent/runtime/epistemic_translate.{hpp,cpp}`,
+  `epistemic_translate_ingress.cpp`, `epistemic_translate_registry.{hpp,cpp}`,
+  `vortex/vortex_vm.{hpp,cpp}`, `tools/check-translator-coverage.py`).**
+  - Updated `TranslatorRegistry` (`kOwned` 31 entries, `ownsCalibField`) and `epistemic_translate`
+    to carry `EpistemicTurnCounter`, `EpistemicLedgerCounter`, `CalibrationRecord`s with cloned
+    `policy_view`s, `X-6` retired chains under `CalibrationRecord + d.trust`, profile gate counters,
+    `counted_codes_version`, and `obs.frozen` across both `Resume` and `Upgrade`, and to open a
+    fresh `ML-7` `model_epoch` when a carried `CalibrationRecord` has
+    `counted_codes_version != kHealthRefusalCodesVersion` under an `online_sgd` + `health_fraction`
+    schema.
+  - Added `labelSpans_` scratch-span caching in `VortexVM::mintOpcode` so repeated opcode labels
+    intern once per label.
+- **Tests (`tests/xuzz/vagent_epistemic_calibration_test.cpp` and existing `vagent_epistemic_*`
+  suites).**
+  - Added `vagent_epistemic_calibration_test.cpp` (9 tests: 31-cell creation & `A22` incarnation
+    advance, forced hash-collision 6-field verification, `P2-4` `O(1)` reset,
+    `EpistemicStateVersion` semantic-only bumps across ingestion/health/device
+    reports/freeze/unfreeze/prune/resume, `A24` pruning guards across all 6 evidence signals,
+    `EpistemicLedgerCounter` population probe, `ML-5` device-reason freeze stamp, and `ML-7` epoch
+    opening on `Resume` and `Upgrade`).
+
+### C++ justification and file-growth audit
+
+- **Why C++ rather than Vortex:** Shape headers, `CalibrationRecord` field constants, `key_hash`
+  SHA-256 precomputation, `EpistemicTurnCounter` turn-wrapper accounting, host `Reset` hash hints,
+  and resume/upgrade translation execute in the compiler, host ingress, or translator; dynamic
+  calibration lookup/creation, `X-6` re-homing, `A24` pruning checks, `P2-4` `O(1)` ledger swap,
+  `ML-5` freeze stamping, and `EpistemicStateVersion` bumps run in emitted Vortex IR.
+- **File growth (source files):**
+  - `vagent/runtime/compiler.cpp`: `+41 / -44` (**-3 net**, within the `<= 100`-line ceiling).
+  - `vagent/runtime/agent_executor.cpp`: `+66 / -1` (**+65 net**, within the `<= 400`-line ceiling).
+  - Total across `apps/` and `tools/`: `+1,039 / -119` (`+920` net across modified files) plus `65`
+    lines in `vagent/runtime/epistemic_abi_calibration.hpp` and `428` lines in
+    `vagent/runtime/epistemic_emit_calibration.cpp` (**+1,413 net lines**).
+
+### Measurements
+
+- **Launch arena slots (`VagentEpistemicHealth.MeasureTheCostOfAnIngestionAndABookkeepingTurn`):**
+  **45,671** slots at launch (vs. `I4-1a`'s `40,931`); ingestion `7,912` cycles / `218` slots; one
+  refusal and bookkeeping turn `3,546` cycles / `69` slots.
+- **Cell footprint (`VagentEpistemicHealth.MeasureTheCellsOfAProfileAndARecord`):** empty `0`, first
+  commit `+186` (`96` profile + support + `CalibrationRecord`, `90` record), second `+90`, third
+  `+90`.
+- **Health structure bound (`Re = 3`, `VagentEpistemicHealthActions`):** **129 of 190**
+  (`healthBound(3, 1, 3, 4) = 190`, `HealthCellsFollowThePopulationWithinTheBound`).
+- **Freeze cell delta (`VagentEpistemicFreeze.FreezeCellDeltaPerStream`):** `before=816`,
+  `after=836` (`+20`, including `ML-5` `obs.frozen` stamps across 8 retained records),
+  `unfrozen=835` (`delta=+19`).
+- **Upgrade scratch, random agreement, & full-budget checkpoint (`Translate`,
+  `VagentEpistemicResume`):**
+  - `Translate.AnUpgradeWithinTheScratchBudgetCarriesAndIsMeasured`: `cells=1,252`, `charges=19,722`
+    (`15.75/cell`), within the 32 KiB upgrade scratch cap.
+  - `Translate.AFullBudgetResumesWithinThePeakAndNotInPlace`: `cells=21,689`,
+    `resume_charges=343,733` (`15.85/cell`, `preflight_ms=1,932.8`), above the dynamic lower bound
+    `ep.cells - liveSources * 190 - 702`.
+  - `Translate.ResumeAndUpgradeAgreeOverRandomIngestion`: all 24 seeds passed (`7,843 ms`).
+  - `VagentEpistemicResume.AFullEpistemicBudgetStillCheckpoints`: passed against the dynamic lower
+    bound at `healthBound(3, 1, 3, 4) = 190`.
+
+### Tests and suite results
+
+All suites ran headless (`SDL_VIDEODRIVER=offscreen`, `SDL_AUDIODRIVER=dummy`,
+`LIBGL_ALWAYS_SOFTWARE=1`, XDG under `build/xdg`) after `make -j$(nproc)` exited 0; all 39
+modified/new C++ files pass `clang-format-19 --style=file --dry-run --Werror`.
+
+| Suite / Check                                                                 | Result                                                |
+| ----------------------------------------------------------------------------- | ----------------------------------------------------- |
+| `make -j$(nproc) test/vagent-actor`                                           | **1,676 passed** (136 test suites, 0 failed)          |
+| `make -j$(nproc) test/vagent-syntax test/vagent-runtime test/vagent-compiler` | **72 + 240 + 65 passed** (3 + 9 + 1 suites, 0 failed) |
+| `SDL_VIDEODRIVER=offscreen ... build/xuzz_test` (`SystemDocsTest.*`)          | **32 passed** (1 test suite, 0 failed)                |
+| `make test/translator-coverage`                                               | exit 0                                                |
+| `python3 tools/check-counted-sites.py`                                        | exit 0                                                |
+| `clang-format-19 --style=file --dry-run --Werror`                             | exit 0 across all 39 modified/new C++ files           |

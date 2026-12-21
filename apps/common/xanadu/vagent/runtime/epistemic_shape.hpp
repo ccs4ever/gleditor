@@ -27,9 +27,23 @@ namespace xanadu::vagent::runtime {
 /// Any slice that renames a field, changes a field's kind, moves a rank or
 /// changes a meaning bumps this and deletes the old reader, so state saved
 /// under the old number refuses by number.
-inline constexpr std::int64_t kEpistemicShapeVersion = 1;
+inline constexpr std::int64_t kEpistemicShapeVersion = 2;
 inline constexpr std::string_view kShapeHeaderName   = "EpistemicShape";
 inline constexpr std::string_view kShapeVersionField = "version";
+/// Actor-global epistemic-state version header (`EpistemicStateVersion {
+/// version: Int64 }`, `i4-d2-design.md` §4.1): `Fate::Derived`, minted at 0
+/// beside `EpistemicShape` and skipped by `probeEpistemicState` and
+/// `epistemicStateDigest`.
+inline constexpr std::string_view kStateVersionHeaderName =
+    "EpistemicStateVersion";
+inline constexpr std::string_view kStateVersionField = "version";
+/// Durable agent-rank counters (`Fate::Carried`, lazily minted on first write).
+inline constexpr std::string_view kTurnCounterRecordName =
+    "EpistemicTurnCounter";
+inline constexpr std::string_view kTurnCounterField = "turns";
+inline constexpr std::string_view kLedgerCounterRecordName =
+    "EpistemicLedgerCounter";
+inline constexpr std::string_view kLedgerCounterField = "entries";
 
 struct EpistemicStateProbe {
   /// The header's version, absent when there is no header or it is unreadable.

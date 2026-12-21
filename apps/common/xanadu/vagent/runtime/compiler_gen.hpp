@@ -1291,6 +1291,8 @@ private:
   /// agents reach the sites that call them.
   std::optional<CellRef> rtLivenessCommit_, rtLivenessReset_, rtLivenessRebase_,
       rtLivenessTurn_, rtFreezeCheck_, rtPruneProfile_;
+  std::optional<CellRef> stateVersionCell_;
+  std::optional<CellRef> rtBumpStateVersion_, rtCalibFind_, rtCalibEnsure_;
 
   struct PruneContext {
     CellRef ingest{};
@@ -1457,6 +1459,24 @@ private:
                         const std::optional<std::string> &signature);
   /// The shape header of P19 T1b1, defined in epistemic_emit_shape.cpp.
   void mintShapeHeader();
+  /// Epistemic-state version & CalibrationRecord emitters (`I4-1b`,
+  /// `epistemic_emit_calibration.cpp`).
+  void emitRtBumpStateVersion();
+  void callBumpStateVersion();
+  void emitRtCalibFind();
+  void emitRtCalibEnsure();
+  void callCalibFind(CellRef prof, CellRef obsRec, CellRef keyHash,
+                     CellRef out);
+  void callCalibEnsure(CellRef prof, CellRef obsRec, CellRef keyHash,
+                       CellRef policyMaster, CellRef out);
+  void emitSourceDropRetiredToCalib(CellRef prof, CellRef chain);
+  void emitSourceDropTrimCalib(CellRef prof, CellRef retained);
+  void emitResetCalibrations(CellRef prof, CellRef nextEpoch,
+                             CellRef calibHashes);
+  void emitObserveRefusalHealth(CellRef prof, CellRef k, CellRef c, CellRef h,
+                                CellRef s, CellRef m);
+  /// `ML-5` ingestion `frozen: Bool` stamp (`epistemic_emit_freeze.cpp`).
+  void emitObsFrozenStamp(CellRef prof, CellRef stream, CellRef rec);
   Ty findallExpr(const EFindall &f, CellRef out, SourceLocation loc);
   Ty forBelieves(const EFor &f, CellRef out);
   Ty beliefChange(EBeliefChange::Kind kind, const Term &t,

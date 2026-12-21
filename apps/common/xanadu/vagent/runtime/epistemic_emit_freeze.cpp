@@ -15,6 +15,7 @@
 #include <vector>
 
 #include "common/xanadu/vagent/runtime/compiler_gen.hpp"
+#include "common/xanadu/vagent/runtime/epistemic_abi_calibration.hpp"
 #include "common/xanadu/vagent/runtime/epistemic_abi_health.hpp"
 #include "common/xanadu/vagent/runtime/epistemic_abi_liveness.hpp"
 
@@ -49,13 +50,15 @@ void Gen::emitRtFreezeCheck() {
   const CellRef rec = reg(), pred = reg(), winStart = reg(), winEnd = reg(),
                 minReadings = reg(), majority = reg(), inst = reg(),
                 streams = reg(), evaluated = reg(), candidates = reg(),
-                unconfirmed = reg(), predIdx = reg(), eq = reg();
-  const CellRef writeOut = newLabel();
+                unconfirmed = reg(), predIdx = reg(), eq = reg(),
+                didMutate = reg();
+  const CellRef writeOut  = newLabel();
 
   mov(S(rec), S(a0_));
   movC(evaluated, zero_);
   movC(candidates, zero_);
   movC(unconfirmed, false_);
+  movC(didMutate, false_);
 
   const auto find = [&](CellRef record, std::string_view name, CellRef out) {
     mov(S(a0_), S(record));
@@ -326,7 +329,15 @@ void Gen::emitRtFreezeCheck() {
     mov(S(stream), S(r0_));
     branchIfZero(stream, p2Next);
     // I4-1b: setting `frozen` changes liveness flags; bump the epistemic-state
-    // version here.
+    // version here when `stream.frozen` transitions false -> true.
+    {
+      const CellRef curFrz = reg(), wasFrz = newLabel();
+      find(stream, kStreamFrozen, curFrz);
+      holdsTrue(curFrz, flag);
+      branch(S(flag), wasFrz);
+      movC(didMutate, true_);
+      place(wasFrz);
+    }
     putScalar(stream, kStreamFrozen, S(true_));
     {
       const CellRef existing = reg(), setFresh = newLabel(),
@@ -343,6 +354,77 @@ void Gen::emitRtFreezeCheck() {
       place(setFresh);
       putScalar(stream, kStreamFrozenUntil, D(itemUntil));
       place(untilDone);
+    }
+    // `ML-5`: retroactively stamp `obs.frozen = true` on all retained
+    // observation records of this stream in `[window_start, window_end]`.
+    {
+      find(prof, kProfileIncarnation, profInc);
+      branchIfZero(profInc, p2Next);
+      find(prof, kProfileResetEpoch, profReset);
+      const auto stampObs = [&](CellRef obsCell) {
+        const CellRef fz = reg(), already = newLabel();
+        find(obsCell, kObsFrozen, fz);
+        holdsTrue(fz, flag);
+        branch(S(flag), already);
+        putScalar(obsCell, kObsFrozen, S(true_));
+        place(already);
+      };
+      const CellRef stampDone = newLabel();
+      const CellRef stampKeyed =
+          (hasKeyless && hasKeyed) ? newLabel() : CellRef{};
+      if (hasKeyless && hasKeyed) branch(S(predKeyed), stampKeyed);
+      if (hasKeyless) {
+        const CellRef sLoop = newLabel(), sDone = newLabel(),
+                      sSkip = newLabel();
+        mov(S(v), S(rd(D(prof), clone)));
+        place(sLoop);
+        branchIfZero(v, sDone);
+        callLabel(subMatchFromClone);
+        requireTrue(recOk, sSkip);
+        {
+          const CellRef nm = reg(), obsCell = reg();
+          mov(S(nm), S(rd(D(v), values, true)));
+          headOf(nm, vars, obsCell);
+          stampObs(obsCell);
+        }
+        place(sSkip);
+        mov(S(v), S(rd(D(v), clone)));
+        jump(sLoop);
+        place(sDone);
+        if (hasKeyed) jump(stampDone);
+      }
+      if (hasKeyed) {
+        if (hasKeyless) place(stampKeyed);
+        const CellRef clLoop = newLabel(), clNext = newLabel(),
+                      spLoop = newLabel(), spNext = newLabel(),
+                      kLoop = newLabel(), kDone = newLabel(),
+                      kSkip = newLabel();
+        mov(S(cl), S(rd(D(predCell), core_.dims().clause)));
+        place(clLoop);
+        branchIfZero(cl, stampDone);
+        mov(S(sp), S(rd(D(cl), dims_.source)));
+        place(spLoop);
+        branchIfZero(sp, clNext);
+        textEq(D(sp), D(prof), same);
+        requireTrue(same, spNext);
+        mov(S(r), S(rd(D(sp), dims_.epistemic)));
+        place(kLoop);
+        branchIfZero(r, kDone);
+        callLabel(subMatchFromRec);
+        requireTrue(recOk, kSkip);
+        stampObs(r);
+        place(kSkip);
+        mov(S(r), S(rd(D(r), dims_.epistemic)));
+        jump(kLoop);
+        place(kDone);
+        place(spNext);
+        mov(S(sp), S(rd(D(sp), dims_.source)));
+        jump(spLoop);
+        place(clNext);
+        mov(S(cl), S(rd(D(cl), core_.dims().clause)));
+        jump(clLoop);
+      }
+      place(stampDone);
     }
     place(p2Next);
     jump(p2Loop);
@@ -619,7 +701,54 @@ void Gen::emitRtFreezeCheck() {
   putScalar(rec, kFreezeEvaluated, S(evaluated));
   putScalar(rec, kFreezeCandidates, S(candidates));
   putScalar(rec, kFreezeUnconfirmed, S(unconfirmed));
+  mov(S(r0_), S(didMutate));
   ret();
+}
+
+void Gen::emitObsFrozenStamp(const CellRef prof, const CellRef stream,
+                             const CellRef rec) {
+  const auto find = [&](CellRef owner, std::string_view name, CellRef out) {
+    mov(S(a0_), S(owner));
+    movC(a1_, cStr(std::string(name)));
+    callLabel(rtFind_);
+    mov(S(out), S(r0_));
+  };
+  const CellRef stamp = newLabel(), done = newLabel(), eq = reg();
+  // 1. Active excitation freeze on the stream (`stream.frozen == true`).
+  {
+    const CellRef frz = reg(), notStream = newLabel();
+    branchIfZero(stream, notStream);
+    find(stream, kStreamFrozen, frz);
+    branchIfZero(frz, notStream);
+    emit(OpcodeKind::Eq, "sfrz?", {D(frz), S(true_)}, {eq});
+    branch(S(eq), stamp);
+    place(notStream);
+  }
+  // 2. Active telemetry `kReasonFreeze` reason on the profile (`ML-5`).
+  {
+    const CellRef reasons = reg(), e = reg(), orig = reg(), frz = reg();
+    const CellRef loop = newLabel(), next = newLabel();
+    find(prof, kProfileReasons, reasons);
+    branchIfZero(reasons, done);
+    mov(S(e), S(rd(D(reasons), core_.dims().grab)));
+    place(loop);
+    branchIfZero(e, done);
+    find(e, kReasonOrigin, orig);
+    branchIfZero(orig, next);
+    emit(OpcodeKind::Eq, "dev?",
+         {D(orig), S(cStr(std::string(kReasonOriginDevice)))}, {eq});
+    requireTrue(eq, next);
+    find(e, kReasonFreeze, frz);
+    branchIfZero(frz, next);
+    emit(OpcodeKind::Eq, "rfrz?", {D(frz), S(true_)}, {eq});
+    branch(S(eq), stamp);
+    place(next);
+    mov(S(e), S(rd(D(e), core_.dims().step)));
+    jump(loop);
+  }
+  place(stamp);
+  putScalar(rec, kObsFrozen, S(true_));
+  place(done);
 }
 
 /// Inline in `emitObserve` before retiring the previous current record @p prev:
@@ -784,6 +913,66 @@ void Gen::emitRtPruneProfile() {
     mov(S(v), S(rd(D(v), clone)));
     jump(cLoop);
     place(cDone);
+  }
+
+  // 5b. A24 pruning guard (`m12`, `i4-d2-design.md` §3.3): refuse any profile
+  //     with learned evidence (non-zero gate counters, `label_count > 0`, or
+  //     non-prior `alpha`/`beta`).
+  for (const auto gate : {kProfileGateEventsFast, kProfileGateEventsSlow}) {
+    const CellRef g = reg(), noGate = newLabel();
+    find(p, gate, g);
+    branchIfZero(g, noGate);
+    emit(OpcodeKind::Gt, "gev>0?", {D(g), S(cFloat(0.0))}, {flag});
+    branch(S(flag), nextProf);
+    place(noGate);
+  }
+  {
+    const CellRef cal = reg(), fv = reg(), pv = reg(), master = reg(),
+                  pa = reg(), pb = reg(), eq = reg();
+    const CellRef calLoop = newLabel(), calNext = newLabel(),
+                  calDone = newLabel(), chkGate = newLabel(),
+                  chkPrior = newLabel(), chkBeta = newLabel();
+    mov(S(cal), S(rd(D(p), dims_.epistemic)));
+    place(calLoop);
+    branchIfZero(cal, calDone);
+    emit(OpcodeKind::Eq, "cal?",
+         {D(cal), S(cStr(std::string(kCalibRecordName)))}, {eq});
+    requireTrue(eq, calNext);
+
+    find(cal, kCalibLabelCount, fv);
+    branchIfZero(fv, chkGate);
+    emit(OpcodeKind::Gt, "lc>0?", {D(fv), S(zero_)}, {flag});
+    branch(S(flag), nextProf);
+
+    place(chkGate);
+    find(cal, kCalibGateEvents, fv);
+    branchIfZero(fv, chkPrior);
+    emit(OpcodeKind::Gt, "cgev>0?", {D(fv), S(cFloat(0.0))}, {flag});
+    branch(S(flag), nextProf);
+
+    place(chkPrior);
+    find(cal, kCalibPolicyView, pv);
+    branchIfZero(pv, calNext);
+    headOf(pv, clone, master);
+    find(master, "prior_alpha", pa);
+    branchIfZero(pa, chkBeta);
+    find(cal, kCalibAlpha, fv);
+    branchIfZero(fv, chkBeta);
+    emit(OpcodeKind::Neq, "a!=pa?", {D(fv), D(pa)}, {flag});
+    branch(S(flag), nextProf);
+
+    place(chkBeta);
+    find(master, "prior_beta", pb);
+    branchIfZero(pb, calNext);
+    find(cal, kCalibBeta, fv);
+    branchIfZero(fv, calNext);
+    emit(OpcodeKind::Neq, "b!=pb?", {D(fv), D(pb)}, {flag});
+    branch(S(flag), nextProf);
+
+    place(calNext);
+    mov(S(cal), S(rd(D(cal), dims_.epistemic)));
+    jump(calLoop);
+    place(calDone);
   }
 
   // 6. Pick oldest `last_receive`; never-heard beats heard; ties broken by

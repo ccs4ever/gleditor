@@ -966,6 +966,9 @@ private:
 
   VortexCore &core_;
   std::unordered_map<CellRef, OpcodeKind> opcodeMap_;
+  /// One scratch span per distinct opcode label, so a label is interned once
+  /// however many opcodes carry it (revalidated against the arena's scratch).
+  std::unordered_map<std::string, xanadu::PrimediaSpan> labelSpans_;
   CellReferenceMap cellReferences_;
   StreamMap streams_;
   IteratorMap iterators_;

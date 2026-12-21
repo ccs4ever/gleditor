@@ -340,7 +340,7 @@ void Gen::emitHealthEntry(CellRef entryLabel) {
   const CellRef vcCode = reg(), vcWall = reg(), vcInc = reg(), vcExpect = reg(),
                 vcFloors = reg(), vcRemoved = reg(), vcDropC = reg(),
                 vcDropO = reg(), vcClearOrigin = reg(), vcReportFloor = reg(),
-                codeV = reg();
+                vcCalibHashes = reg(), codeV = reg();
   for (const auto &[name, out] :
        {std::pair{kHealthTurnCode, vcCode}, std::pair{kHealthTurnWall, vcWall},
         std::pair{kHealthTurnIncarnation, vcInc},
@@ -350,7 +350,8 @@ void Gen::emitHealthEntry(CellRef entryLabel) {
         std::pair{kHealthTurnDroppedContent, vcDropC},
         std::pair{kHealthTurnDroppedOther, vcDropO},
         std::pair{kHealthTurnClearOrigin, vcClearOrigin},
-        std::pair{kHealthTurnReportFloor, vcReportFloor}})
+        std::pair{kHealthTurnReportFloor, vcReportFloor},
+        std::pair{kHealthTurnCalibHashes, vcCalibHashes}})
     find(hr, name, out);
   {
     const CellRef has = newLabel(), done = newLabel();
@@ -713,6 +714,10 @@ void Gen::emitHealthEntry(CellRef entryLabel) {
     jump(loop);
     place(floorsDone);
     place(noFloors);
+    // `P2-4` `O(1)` calibration reset: after `rtSourceDrop_` retired prior
+    // observations under `epoch`, move every `CalibrationRecord` on `prof`
+    // to `next` with `O(1)` empty ledger head swap and reset `(alpha, beta)`.
+    emitResetCalibrations(prof, next, vcCalibHashes);
   }
 
   // -- the audit entry, common to the four kinds.
@@ -796,6 +801,7 @@ void Gen::emitHealthEntry(CellRef entryLabel) {
     // The reserve of design 6.6 is the bound less this, so it is written by
     // every committed action, after the lists have taken their final shape.
     emitHealthCellsRecompute(prof, reasons, actions);
+    callBumpStateVersion();
     endObservation(kTurnResultCommitted);
   }
   place(malformed);

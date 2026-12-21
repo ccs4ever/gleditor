@@ -22,9 +22,10 @@ RUNTIME = pathlib.Path("apps/common/xanadu/vagent/runtime")
 VALUE_CONSTANTS = re.compile(
     r"^k(ObsStatus(Current|Retired)|ObsVerdictUntested"
     r"|ObsHealth(Nominal|Faulted|Suspect|Degraded)"
-    r"|Reason(Kind|Origin)[A-Z]\w*|RetiredBy[A-Z]\w*)$"
+    r"|Reason(Kind|Origin)[A-Z]\w*|RetiredBy[A-Z]\w*"
+    r"|CalibRecordName)$"
 )
-FIELD_PREFIXES = ("kProfile", "kObs", "kReason", "kAction", "kPolicy")
+FIELD_PREFIXES = ("kProfile", "kObs", "kReason", "kAction", "kPolicy", "kCalib")
 CONSTANT = re.compile(r"inline\s+constexpr\s+std::string_view\s+(k\w+)\s*=")
 DIMENSION = re.compile(r'ensureDimension\("(d\.[\w.]+)"\)')
 LITERAL = re.compile(r'"(d\.[\w.]+)"')

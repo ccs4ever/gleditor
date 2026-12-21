@@ -130,6 +130,17 @@ inline constexpr std::string_view kProfileActions     = "actions";
 /// The sequence of the newest committed sensor health report (or operator
 /// device-reason clear floor, A20); absent until first written (allows 0).
 inline constexpr std::string_view kProfileReportFloor = "report_floor";
+/// Profile-level residual-gate counters (`I4-D1` §7.2, `I4-D2` §3.2), absent
+/// until first gated event.
+inline constexpr std::string_view kProfileGateRejectedFast =
+    "gate_rejected_fast";
+inline constexpr std::string_view kProfileGateEventsFast = "gate_events_fast";
+inline constexpr std::string_view kProfileGateRejectedSlow =
+    "gate_rejected_slow";
+inline constexpr std::string_view kProfileGateEventsSlow = "gate_events_slow";
+/// Precomputed updated `CalibrationRecord.key_hash` map passed on
+/// `$turn.health` for `Reset` (`P2-4` `O(1)` reset rule).
+inline constexpr std::string_view kHealthTurnCalibHashes = "calib_hashes";
 
 // Cells of the health structure (design 6.1): scalars and list headers, and a
 // worst-case reason and action entry. Pinned by a test that counts a full
@@ -147,7 +158,7 @@ healthCellsOf(std::int64_t reasons, std::int64_t actions) noexcept {
 
 /// The most cells a profile's health structure may reach under the three
 /// per-origin reason bounds (A21, design 6.1): `(R - 1) + Rd + Re` reasons
-/// plus `A` audit actions (`158` at defaults `3, 1, 1, 4`).
+/// plus `A` audit actions (`190` at defaults `3, 1, 3, 4`).
 [[nodiscard]] constexpr std::int64_t
 healthBound(std::int64_t operatorPlusOne, std::int64_t deviceReasons,
             std::int64_t evidenceReasons, std::int64_t actions) noexcept {

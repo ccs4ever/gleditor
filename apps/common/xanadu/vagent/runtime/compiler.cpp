@@ -3659,10 +3659,13 @@ void Gen::emitObserveRefusal(CellRef entryLabel) {
   field(kRefusalContact, contact);
   // The counted health refusals and pass credits, and the half-life they
   // update under, all written by the host with every note.
-  const CellRef health = reg(), passed = reg(), halfLife = reg();
+  const CellRef health = reg(), passed = reg(), halfLife = reg(),
+                suspect = reg(), minEvents = reg();
   for (const auto &[name, out] :
        {std::pair{kRefusalHealth, health}, std::pair{kRefusalPassed, passed},
-        std::pair{kRefusalHalfLife, halfLife}}) {
+        std::pair{kRefusalHalfLife, halfLife},
+        std::pair{kIngestSuspectFraction, suspect},
+        std::pair{kIngestMinEvents, minEvents}}) {
     field(name, out);
     branchIfZero(out, malformed);
   }
@@ -3712,15 +3715,17 @@ void Gen::emitObserveRefusal(CellRef entryLabel) {
   charge(kProfileContentRefusals, content);
   charge(kProfileRefusedCount, other);
   {
-    const CellRef k = reg(), c = reg(), h = reg(), n = reg(), any = reg(),
-                  none = newLabel();
+    const CellRef k = reg(), c = reg(), h = reg(), s = reg(), m = reg(),
+                  n = reg(), any = reg(), none = newLabel();
     mov(S(k), D(health));
     mov(S(c), D(passed));
     mov(S(h), D(halfLife));
+    mov(S(s), D(suspect));
+    mov(S(m), D(minEvents));
     emit(OpcodeKind::Add, "n", {S(k), S(c)}, {n});
     emit(OpcodeKind::Gt, "n>0?", {S(n), S(zero_)}, {any});
     requireTrue(any, none);
-    callHealthUpdate(prof, k, c, h);
+    emitObserveRefusalHealth(prof, k, c, h, s, m);
     place(none);
   }
   {
@@ -3843,7 +3848,7 @@ void Gen::emitRtSourceDrop() {
     branchIfZero(cl, next);
     mov(S(chain), S(rd(D(sup), dims_.epistemic)));
     breakOp(D(sup), dims_.epistemic);
-    emitAppendTail(D(prof), dims_.epistemic, dims_.epistemic, chain);
+    emitSourceDropRetiredToCalib(prof, chain);
     headOf(sup, dims_.source, cl);
     headOf(cl, core_.dims().clause, pred);
     mov(S(nm), D(sup));
@@ -3856,43 +3861,7 @@ void Gen::emitRtSourceDrop() {
     jump(walk);
     place(done);
   }
-  {
-    // The retired history keeps the newest `retained` records; the oldest
-    // unpinned go first, with their clone occurrences.
-    const CellRef n = reg(), r = reg(), over = reg(), pin = reg(), view = reg();
-    const CellRef tally = newLabel(), counted = newLabel(), trim = newLabel(),
-                  scan = newLabel(), nextRec = newLabel(), trimmed = newLabel(),
-                  noView = newLabel();
-    movC(n, zero_);
-    mov(S(r), S(rd(D(prof), dims_.epistemic)));
-    place(tally);
-    branchIfZero(r, counted);
-    emit(OpcodeKind::Add, "n+", {S(n), S(one_)}, {n});
-    mov(S(r), S(rd(D(r), dims_.epistemic)));
-    jump(tally);
-    place(counted);
-    place(trim);
-    emit(OpcodeKind::Gt, "over?", {S(n), D(retained)}, {over});
-    requireTrue(over, trimmed);
-    mov(S(r), S(rd(D(prof), dims_.epistemic)));
-    place(scan);
-    branchIfZero(r, trimmed);
-    find(r, kObsPinned, pin);
-    branchIfZero(pin, nextRec);
-    emit(OpcodeKind::Eq, "pinned?", {D(pin), S(true_)}, {t});
-    branch(S(t), nextRec);
-    find(r, kObsProfile, view);
-    branchIfZero(view, noView);
-    unlinkFromRank(view, core_.dims().clone);
-    place(noView);
-    unlinkFromRank(r, dims_.epistemic);
-    emit(OpcodeKind::Sub, "n-", {S(n), S(one_)}, {n});
-    jump(trim);
-    place(nextRec);
-    mov(S(r), S(rd(D(r), dims_.epistemic)));
-    jump(scan);
-    place(trimmed);
-  }
+  emitSourceDropTrimCalib(prof, retained);
   ret();
   place(bad);
   endObservation(kTurnResultIngestionFault);
@@ -4016,6 +3985,7 @@ void Gen::emitSourceChange(CellRef entryLabel) {
     setField(prof, kProfileIncarnation, D(inc));
     setField(prof, kProfileRetired, S(true_));
     emitAppendTail(S(agentCell_), dims_.trust, dims_.trust, prof);
+    callBumpStateVersion();
     place(skip);
     endObservation(kTurnResultCommitted);
   }
@@ -4074,6 +4044,7 @@ void Gen::emitSourceChange(CellRef entryLabel) {
     mov(D(profInc), D(inc));
     setField(prof, kProfileRetired, S(false_));
     freshWindows(prof);
+    callBumpStateVersion();
     endObservation(kTurnResultCommitted);
     place(advance);
     mov(D(profInc), D(inc));
@@ -4086,6 +4057,7 @@ void Gen::emitSourceChange(CellRef entryLabel) {
     // turn after this change commits (settleEntry), so a failing handler
     // cannot undo the advance.
     freshWindows(prof);
+    callBumpStateVersion();
     endObservation(kTurnResultCommitted);
   }
   place(doRetire);
@@ -4142,7 +4114,19 @@ void Gen::emitSourceChange(CellRef entryLabel) {
     }
     place(kept);
     unlinkFromRank(v, core_.dims().clone);
-    unlinkFromRank(rec, dims_.epistemic);
+    {
+      // Live observations sit on `support + d.epistemic`; records retired by an
+      // earlier incarnation advance sit on `CalibrationRecord + d.trust` (X-6).
+      const auto unlinkIfLinked = [&](zigzag::DimRef dim) {
+        const CellRef prev = reg(), skip = newLabel();
+        mov(S(prev), S(rd(D(rec), dim, true)));
+        branchIfZero(prev, skip);
+        unlinkFromRank(rec, dim);
+        place(skip);
+      };
+      unlinkIfLinked(dims_.epistemic);
+      unlinkIfLinked(dims_.trust);
+    }
     place(next);
     mov(S(v), S(nextV));
     jump(walk);
@@ -4156,6 +4140,7 @@ void Gen::emitSourceChange(CellRef entryLabel) {
     requireTrue(lower, keep);
     mov(D(profInc), D(inc));
     place(keep);
+    callBumpStateVersion();
     endObservation(kTurnResultCommitted);
   }
   place(stale);
@@ -4596,6 +4581,16 @@ void Gen::emitObserve(CellRef entryLabel) {
       mov(D(slot), D(epoch));
       place(none);
     }
+    {
+      const CellRef calibHash = reg(), calib = reg(), master = reg();
+      mov(S(a0_), S(ingest));
+      movC(a1_, cStr(std::string(kIngestCalibKeyHash)));
+      callLabel(rtFind_);
+      mov(S(calibHash), S(r0_));
+      loadRef(a0_, info.cell);
+      mov(S(master), S(rd(D(a0_), dims_.epistemic)));
+      callCalibEnsure(prof, rec, calibHash, master, calib);
+    }
     bookkeeping(rec);
     // Status, verdict and pinned arrive at their initial values. Health is
     // stamped from the estimator after this event's own update, so the
@@ -4658,6 +4653,7 @@ void Gen::emitObserve(CellRef entryLabel) {
       jump(loop);
       place(done);
     }
+    emitObsFrozenStamp(prof, stream, rec);
     emitAppendTail(D(support), dims_.epistemic, dims_.epistemic, rec);
     // One principal supports at most `keys_per_source` keys of a predicate.
     {
@@ -4756,6 +4752,7 @@ void Gen::emitObserve(CellRef entryLabel) {
     // The second detector of a jump in the wall-minus-steady offset (4.4).
     callClockNoteIfPresent(tp);
     callLabel(rtSettle_);
+    callBumpStateVersion();
     endObservation(kTurnResultCommitted);
     place(next);
   }

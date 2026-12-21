@@ -928,7 +928,8 @@ TEST_F(Translate, NoTranslatorRefusesPopulatedStateByNumber) {
   ASSERT_FALSE(done);
   EXPECT_EQ(done.error().code, TransferCode::NoTranslator);
   EXPECT_EQ(done.error().detail.subject, "d.trust");
-  EXPECT_EQ(done.error().detail.savedCount, 1U);
+  EXPECT_EQ(done.error().detail.savedCount,
+            static_cast<std::uint64_t>(kEpistemicShapeVersion));
   auto program = CompiledProgram::fromSource(kSource);
   ASSERT_TRUE(program);
   b.host.emplace(std::move(*program));
@@ -1409,9 +1410,11 @@ TEST_F(Translate, AFullBudgetResumesWithinThePeakAndNotInPlace) {
       for (int i = 0; i < 5 && !refused; ++i) {
         auto o = reading(principal, key, ++seq, 1.0 + i);
         // Keep each reading fresh under host load so the loop terminates on
-        // `EpistemicBudget` rather than wall-clock `MessageExpired`.
+        // `EpistemicBudget` rather than wall-clock `MessageExpired`, and give
+        // each event a distinct ID long enough to exceed the 32 KiB upgrade
+        // scratch cap on the full budget even at Re = 3 (`190` reserve/source).
         setTimes(o, wallSeconds() - 1.0 + 0.01 * i, 0.01);
-        o.eventId    = principal.substr(60) + key + std::to_string(i);
+        o.eventId    = principal.substr(24) + key + std::to_string(i);
         const auto r = a.observe(o);
         refused      = r && r->kind == IngestOutcome::Kind::Refused;
       }
@@ -1419,9 +1422,14 @@ TEST_F(Translate, AFullBudgetResumesWithinThePeakAndNotInPlace) {
   }
   const auto source = a.digest();
   const auto cells  = *a.executor().epistemicCells(a.pid);
-  // 16 live sources reserve 16 * healthBound(3,1,1,4) = 2,528 cells of the
-  // 24,576 ceiling (A21/Q8), so live cells cap at ~22,048 (~89.7%).
-  ASSERT_GE(cells, AgentSettings{}.epistemic.cells * 88 / 100);
+  // Dynamic lower bound (`ARCH-7`, `i4-d2-design.md` §8.2): each live source
+  // reserves `healthBound(3, 1, 3, 4) = 190` cells of the 24,576 ceiling.
+  const auto &ep         = AgentSettings{}.epistemic;
+  const auto liveSources = a.executor().sourceHealths(a.pid).size();
+  const auto bound       = static_cast<std::size_t>(
+      healthBound(ep.healthReasons, ep.healthDeviceReasons,
+                        ep.healthEvidenceReasons, ep.healthActions));
+  ASSERT_GE(cells, ep.cells - liveSources * bound - (bound + 512U));
 
   std::optional<TranslationReport> report;
   const auto measure = [&report](Side &s) {

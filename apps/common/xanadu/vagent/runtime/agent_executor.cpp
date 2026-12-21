@@ -16,7 +16,6 @@
 #include "common/xanadu/zigzag/arena_savepoint.hpp"
 #include "common/xanadu/zigzag/manifold.hpp"
 
-#include <cstdio>
 #include <gleditor/logging.hpp>
 #include <random>
 
@@ -1742,6 +1741,38 @@ AgentExecutor::TurnOutcome AgentExecutor::deliverHost(State &state,
                       WireValue::integer(closed ? closed->content : 0));
         healthRec.set(std::string(kHealthTurnDroppedOther),
                       WireValue::integer(closed ? closed->other : 0));
+        if (state.context) {
+          const auto &arena = state.context->arena;
+          const auto nextEpoch =
+              static_cast<std::int64_t>(
+                  std::get<Reset>(event.health->action).expectResetEpoch) +
+              1;
+          WireList hashes;
+          for (const auto profile : zigzag::rankAfter(
+                   arena, state.agent.agentCell, state.dims.trust)) {
+            if (arena.textOf(profile) != event.health->principal) continue;
+            for (const auto cal :
+                 zigzag::rankAfter(arena, profile, state.dims.epistemic)) {
+              if (arena.textOf(cal) != kCalibRecordName) continue;
+              const auto textOfField = [&](std::string_view name) {
+                const auto v = fieldValue(arena, state.vd, cal, name);
+                return v ? arena.textOf(*v) : std::string{};
+              };
+              const auto intOfField = [&](std::string_view name) {
+                const auto v = fieldValue(arena, state.vd, cal, name);
+                return v ? arena.asInt64(*v).value_or(0) : std::int64_t{0};
+              };
+              hashes.push_back(WireValue::text(calibrationKeyHash(
+                  textOfField(kCalibPrincipal), textOfField(kCalibPredicate),
+                  textOfField(kCalibDomain), nextEpoch,
+                  intOfField(kCalibModelEpoch),
+                  intOfField(kCalibFeatureSchema))));
+            }
+            break;
+          }
+          healthRec.set(std::string(kHealthTurnCalibHashes),
+                        WireValue::list(std::move(hashes)));
+        }
       }
       if (ingress_->wallSynchronised) {
         healthRec.set(std::string(kHealthTurnWall),
@@ -2401,6 +2432,34 @@ AgentExecutor::TurnOutcome AgentExecutor::runTurnOnce(State &state,
       zigzag::expectMarkOrder(arena.discard(m0));
     }
     if (!spec.deferDrain) liftLimits(context);
+    if (outcome.committed && !spec.readOnly && !spec.markInitialized &&
+        !spec.deferDrain && state.agent.observeEntry) {
+      // Lazy 3-cell `EpistemicTurnCounter` (`Fate::Carried`, `i4-d2-design.md`
+      // §4.1): skipped on init so a freshly launched agent stays unpopulated.
+      std::optional<CellRef> counterCell;
+      for (const auto cell :
+           zigzag::rankAfter(arena, agent.agentCell, state.dims.epistemic)) {
+        if (arena.textOf(cell) == kTurnCounterRecordName) {
+          counterCell = cell;
+          break;
+        }
+      }
+      if (counterCell) {
+        if (const auto val =
+                fieldValue(arena, state.vd, *counterCell, kTurnCounterField)) {
+          const auto nextTurn = arena.asInt64(*val).value_or(0) + 1;
+          zigzag::expectWritten(arena.setContent(*val, {}));
+          zigzag::expectWritten(
+              arena.setValueBits(*val, xanadu::ValueKind::Int64,
+                                 static_cast<std::uint64_t>(nextTurn)));
+        }
+      } else {
+        const auto rec = arena.makeCell(kTurnCounterRecordName);
+        appendToRank(arena, agent.agentCell, state.dims.epistemic, rec);
+        setField(arena, state.vd, rec, kTurnCounterField,
+                 arena.makeScalarCell(std::int64_t{1}));
+      }
+    }
     // 8. Scope: the activation frames of this turn only.
     zigzag::expectWritten(
         arena.unlink(cursor, context.core.dims().vars, DimVector::POS));
@@ -4198,6 +4257,8 @@ AgentExecutor::observe(const identity::ActorPid &target,
   r.set(std::string(kObsCalibrationEpoch), WireValue::integer(0));
   r.set(std::string(kObsFeatureSchema), WireValue::integer(0));
   r.set(std::string(kObsFeatures), WireValue::list({}));
+  r.set(std::string(kObsCountedCodesVersion),
+        WireValue::integer(kHealthRefusalCodesVersion));
   r.set(std::string(kObsClockInstance),
         WireValue::text(ingress_->clockInstance));
   // After the ordered fields and the stamps: absent reads as absent, so a
@@ -4443,6 +4504,10 @@ WireRecord AgentExecutor::refusalNote(const identity::ActorPid &pid,
   note.set(std::string(kRefusalPassed), WireValue::integer(charge.passed));
   note.set(std::string(kRefusalHalfLife),
            WireValue::integer(settings_.epistemic.healthHalfLife));
+  note.set(std::string(kIngestSuspectFraction),
+           WireValue::real(settings_.epistemic.suspectFraction));
+  note.set(std::string(kIngestMinEvents),
+           WireValue::integer(settings_.epistemic.suspectMinEvents));
   note.set(std::string(kIngestMaxSources),
            WireValue::integer(
                static_cast<std::int64_t>(settings_.epistemic.maxSources)));

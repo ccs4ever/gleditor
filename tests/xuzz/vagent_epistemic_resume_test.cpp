@@ -433,18 +433,28 @@ TEST_F(VagentEpistemicResume, AdvanceAndRetireWalkTheRestoredRanks) {
 
 TEST_F(VagentEpistemicResume, ARetiredHistoryCrossesAResume) {
   populate();
-  a.bind(kP1, 2); // moves kP1's records to its profile's retired history
-  const auto p1    = *a.profile(kP1);
-  const auto chain = zigzag::rankAfter(a.arena(), p1, a.dims().epistemic) |
-                     std::ranges::to<std::vector<CellRef>>();
-  ASSERT_FALSE(chain.empty());
+  a.bind(kP1, 2); // moves kP1's records to CalibrationRecord retired chains
+  const auto p1           = *a.profile(kP1);
+  const auto retiredCount = [&](Side &s, CellRef prof) {
+    std::size_t n = 0;
+    for (const auto cal :
+         zigzag::rankAfter(s.arena(), prof, s.dims().epistemic))
+      n += std::ranges::distance(
+          zigzag::rankAfter(s.arena(), cal, s.dims().trust));
+    return n;
+  };
+  const auto calibsBefore = std::ranges::distance(
+      zigzag::rankAfter(a.arena(), p1, a.dims().epistemic));
+  const auto retiredBefore = retiredCount(a, p1);
+  ASSERT_GT(calibsBefore, 0);
+  ASSERT_GT(retiredBefore, 0U);
   const auto views = a.views(p1);
   ASSERT_TRUE(resumeOnB());
   const auto q1 = *b.profile(kP1);
-  EXPECT_EQ((zigzag::rankAfter(b.arena(), q1, b.dims().epistemic) |
-             std::ranges::to<std::vector<CellRef>>())
-                .size(),
-            chain.size());
+  EXPECT_EQ(std::ranges::distance(
+                zigzag::rankAfter(b.arena(), q1, b.dims().epistemic)),
+            calibsBefore);
+  EXPECT_EQ(retiredCount(b, q1), retiredBefore);
   EXPECT_EQ(b.views(q1), views);
   const EpistemicView view(b.executor(), b.pid, kPredicates);
   const auto broken = view.violation();
@@ -546,10 +556,15 @@ TEST_F(VagentEpistemicResume, AFullEpistemicBudgetStillCheckpoints) {
       }
     if (refused) break;
   }
-  // 16 live sources reserve 16 * healthBound(3,1,1,4) = 2,528 cells of the
-  // 24,576 ceiling (A21/Q8), so live cells cap at ~22,048 (~89.7%).
+  // Dynamic lower bound (`ARCH-7`, `i4-d2-design.md` §8.2): each live source
+  // reserves `healthBound(3, 1, 3, 4) = 190` cells of the 24,576 ceiling.
+  const auto &ep         = AgentSettings{}.epistemic;
+  const auto liveSources = a.executor().sourceHealths(a.pid).size();
+  const auto bound       = static_cast<std::size_t>(
+      healthBound(ep.healthReasons, ep.healthDeviceReasons,
+                        ep.healthEvidenceReasons, ep.healthActions));
   EXPECT_GE(*a.executor().epistemicCells(a.pid),
-            AgentSettings{}.epistemic.cells * 88 / 100);
+            ep.cells - liveSources * bound - (bound + 512U));
   ASSERT_TRUE(resumeOnB());
   EXPECT_EQ(*b.executor().epistemicCells(b.pid),
             *a.executor().epistemicCells(a.pid));

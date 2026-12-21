@@ -838,19 +838,40 @@ bool AgentExecutor::prepareIngestTurn(const State &state,
   }
   if (!limits) return false;
 
-  const auto pid      = pidKey(state.pid);
-  bool attachedBound  = false;
-  std::size_t liveCnt = 0;
-  bool hasOwnProfile  = false;
+  const auto pid          = pidKey(state.pid);
+  bool attachedBound      = false;
+  std::size_t liveCnt     = 0;
+  bool hasOwnProfile      = false;
+  std::int64_t resetEpoch = 0;
   if (state.context) {
     const auto &arena = state.context->arena;
     for (const auto profile :
          zigzag::rankAfter(arena, state.agent.agentCell, state.dims.trust)) {
-      if (arena.textOf(profile) == ingest.principal) hasOwnProfile = true;
+      if (arena.textOf(profile) == ingest.principal) {
+        hasOwnProfile = true;
+        if (const auto ep =
+                fieldValue(arena, state.vd, profile, kProfileResetEpoch))
+          resetEpoch = arena.asInt64(*ep).value_or(0);
+      }
       const auto ret = fieldValue(arena, state.vd, profile, kProfileRetired);
       if (ret && arena.asBool(*ret).value_or(false)) continue;
       ++liveCnt;
     }
+  }
+  for (std::size_t i = 0; i < spec.turnFields.names.size(); ++i) {
+    if (spec.turnFields.names[i] != kTurnObservation) continue;
+    if (const auto *obs =
+            std::get_if<WireRecord>(&spec.turnFields.values[i].data)) {
+      if (const auto *domVal = obs->find(kObsDomain)) {
+        if (const auto *dom = std::get_if<std::string>(&domVal->data)) {
+          limits->set(std::string(kIngestCalibKeyHash),
+                      WireValue::text(calibrationKeyHash(ingest.principal,
+                                                         ingest.predicate, *dom,
+                                                         resetEpoch, 0, 0)));
+        }
+      }
+    }
+    break;
   }
   {
     const std::lock_guard lock(ingress_->mutex);

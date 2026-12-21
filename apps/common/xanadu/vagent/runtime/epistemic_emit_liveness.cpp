@@ -161,6 +161,8 @@ void Gen::emitRtLivenessRebase() {
                 sv = reg(), rv = reg();
   const CellRef done = newLabel(), loop = newLabel(), next = newLabel(),
                 decide = newLabel(), rebasing = newLabel();
+  const CellRef didMutate = reg();
+  movC(didMutate, false_);
   mov(S(clock), S(a0_));
   const auto find = [&](CellRef record, std::string_view field, CellRef out) {
     mov(S(a0_), S(record));
@@ -282,11 +284,34 @@ void Gen::emitRtLivenessRebase() {
   callClearField(prof, std::string(kProfileLastContact));
   forStreams([&](CellRef stream) {
     callClearField(stream, std::string(kStreamReceived));
+    {
+      const CellRef frz = reg(), notFrz = newLabel();
+      find(stream, kStreamFrozen, frz);
+      branchIfZero(frz, notFrz);
+      emit(OpcodeKind::Eq, "frz?", {D(frz), S(true_)}, {flag});
+      requireTrue(flag, notFrz);
+      movC(didMutate, true_);
+      place(notFrz);
+    }
     callClearField(stream, std::string(kStreamFrozen));
     callClearField(stream, std::string(kStreamFrozenUntil));
   });
   // I4-1b: a committed rebase failure changes `silent`; bump the
   // epistemic-state version here.
+  {
+    const CellRef sil = reg(), setSil = newLabel();
+    find(prof, kProfileSilent, sil);
+    branchIfZero(sil, setSil);
+    emit(OpcodeKind::Eq, "sil?", {D(sil), S(true_)}, {flag});
+    branch(S(flag), setSil);
+    movC(didMutate, true_);
+    jump(setSil);
+    place(setSil);
+    const CellRef wasZero = newLabel();
+    branch(S(sil), wasZero);
+    movC(didMutate, true_);
+    place(wasZero);
+  }
   putScalar(prof, kProfileSilent, S(true_));
   putScalar(prof, kProfileSilentSince, D(s));
   putScalar(prof, kProfileSilentCause,
@@ -296,6 +321,7 @@ void Gen::emitRtLivenessRebase() {
   mov(S(prof), S(rd(D(prof), dims_.trust)));
   jump(loop);
   place(done);
+  mov(S(r0_), S(didMutate));
   ret();
 }
 
@@ -317,6 +343,8 @@ void Gen::emitRtLivenessTurn() {
                 maxSources = reg();
   const CellRef done = newLabel(), loop = newLabel(), next = newLabel(),
                 found = newLabel(), scan = newLabel();
+  const CellRef didMutate = reg();
+  movC(didMutate, false_);
   mov(S(rec), S(a0_));
   const auto find = [&](CellRef record, std::string_view field, CellRef out) {
     mov(S(a0_), S(record));
@@ -394,6 +422,7 @@ void Gen::emitRtLivenessTurn() {
     // I4-1b: a committed clear changes `silent`; bump the epistemic-state
     // version here.
     mov(D(vc), S(false_));
+    movC(didMutate, true_);
     jump(next);
   }
   place(notClear);
@@ -413,6 +442,7 @@ void Gen::emitRtLivenessTurn() {
     // I4-1b: a committed silence changes `silent`; bump the epistemic-state
     // version here.
     putScalar(prof, kProfileSilent, S(true_));
+    movC(didMutate, true_);
     putScalar(prof, kProfileSilentSince, D(now));
     find(item, kLivenessCause, cause);
     const CellRef given = newLabel(), written = newLabel();
@@ -457,6 +487,7 @@ void Gen::emitRtLivenessTurn() {
     // I4-1b: clearing `frozen` changes liveness flags; bump the
     // epistemic-state version here.
     mov(D(vc), S(false_));
+    movC(didMutate, true_);
     callClearField(stream, std::string(kStreamFrozenUntil));
     jump(next);
   }
@@ -479,9 +510,11 @@ void Gen::emitRtLivenessTurn() {
   // I4-1b: a committed staleness changes `stale`; bump the epistemic-state
   // version here.
   putScalar(stream, kStreamStale, S(true_));
+  movC(didMutate, true_);
   place(next);
   jump(loop);
   place(done);
+  mov(S(r0_), S(didMutate));
   ret();
 }
 

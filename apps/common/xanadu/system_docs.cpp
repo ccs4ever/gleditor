@@ -1114,8 +1114,8 @@ std::vector<SettingSpec> defaultSettingSpecs(const SystemDocKind kind) {
         {.name = std::string(settings::kVagentEpistemicHealthEvidenceReasons),
          .notes =
              "vagent: live evidence-origin health reasons kept per source, 1 "
-             "to 8, separate from operator and device reasons (provisional "
-             "per Q8; I4-D2 sets the final default)",
+             "to 8 (default 3 per Q8), separate from operator and device "
+             "reasons",
          .schemas =
              {{.expectedTypes = {"integer"},
                .defaultValues =

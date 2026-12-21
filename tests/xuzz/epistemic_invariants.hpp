@@ -108,13 +108,19 @@ public:
             return "two current records for " + token + " on " + name;
         }
       }
-    // A profile's retired history holds only retired records.
+    // A profile's `d.epistemic` rank holds `CalibrationRecord`s (`X-6`), and
+    // each calibration record's `d.trust` rank holds only retired records.
     for (const auto profile : profiles())
-      for (const auto record :
-           zigzag::rankAfter(arena(), profile, dims_.epistemic))
-        if (text(record, kObsStatus) != kObsStatusRetired)
-          return "a live record in the retired history of " +
+      for (const auto calib :
+           zigzag::rankAfter(arena(), profile, dims_.epistemic)) {
+        if (arena().textOf(calib) != kCalibRecordName)
+          return "non-calibration cell on profile epistemic rank of " +
                  arena().textOf(profile);
+        for (const auto record : zigzag::rankAfter(arena(), calib, dims_.trust))
+          if (text(record, kObsStatus) != kObsStatusRetired)
+            return "a live record in the retired history of " +
+                   arena().textOf(profile);
+      }
     return std::nullopt;
   }
 

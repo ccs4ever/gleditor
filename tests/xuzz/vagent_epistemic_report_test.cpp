@@ -808,8 +808,9 @@ TEST_F(VagentEpistemicReport,
 // --- 4. Three per-origin bounds (R-1, Rd, Re; ML M2, A21) -------------------
 
 TEST_F(VagentEpistemicReport, ThreePerOriginBoundsSeparateAndEvidenceCoexists) {
-  // Defaults: R = 3 (op cap 2), Rd = 1, Re = 1, A = 4 -> healthBound = 158.
-  EXPECT_EQ(healthBound(3, 1, 1, 4), 158);
+  // Defaults: R = 3 (op cap 2), Rd = 1, Re = 3 (Q8), A = 4 -> healthBound =
+  // 190.
+  EXPECT_EQ(healthBound(3, 1, 3, 4), 190);
   bindDevice(a, *adapter, principal);
   const auto tok = grantAll(a, principal);
 
@@ -861,14 +862,14 @@ TEST_F(VagentEpistemicReport, ThreePerOriginBoundsSeparateAndEvidenceCoexists) {
               (HealthReason{"suspect", "gate_fraction", "evidence", false}));
   }
 
-  // Full-population census stays within `healthBound(3, 1, 1, 4) = 158`.
+  // Full-population census stays within `healthBound(3, 1, 3, 4) = 190`.
   const auto used = a.healthStructureCells(principal);
   std::fprintf(
       stderr,
       "MEASURE I3-3d health structure (2 op + 1 dev + 1 ev, report_floor): %zu "
       "of %lld\n",
-      used, static_cast<long long>(healthBound(3, 1, 1, 4)));
-  EXPECT_LE(static_cast<std::int64_t>(used), healthBound(3, 1, 1, 4));
+      used, static_cast<long long>(healthBound(3, 1, 3, 4)));
+  EXPECT_LE(static_cast<std::int64_t>(used), healthBound(3, 1, 3, 4));
 
   // Coexisting 3-origin reasons survive both checkpoint/resume AND upgrade.
   const auto saved = a.executor().checkpoint(a.pid);

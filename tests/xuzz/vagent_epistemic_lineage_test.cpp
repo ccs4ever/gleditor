@@ -560,8 +560,9 @@ TEST_F(VagentEpistemicLineage,
 
 TEST_F(VagentEpistemicLineage, TheLineageStaysWithinItsBoundAndItsCellCost) {
   bindBoth(a, *adapter);
-  // The audience (3 cells) and one anchored segment (3 + 11).
-  EXPECT_EQ(*a.executor().epistemicCells(a.pid), 3U + 3U + 11U);
+  // The turn counter (3 cells), audience (3 cells), and one anchored segment
+  // (3 + 11).
+  EXPECT_EQ(*a.executor().epistemicCells(a.pid), 3U + 3U + 3U + 11U);
   for (int jump = 0; jump < 12; ++jump) {
     a.sim.advance(kNanosPerSecond);
     a.sim.suspend(30 * kNanosPerSecond);
@@ -570,7 +571,7 @@ TEST_F(VagentEpistemicLineage, TheLineageStaysWithinItsBoundAndItsCellCost) {
   // Eight, the default: the oldest were evicted as the newest arrived.
   EXPECT_EQ(a.segments().size(), 8U);
   EXPECT_EQ(*a.executor().epistemicCells(a.pid),
-            3U + kLineageBaseCells + 8U * kLineageSegmentCells);
+            3U + 3U + kLineageBaseCells + 8U * kLineageSegmentCells);
   EXPECT_EQ(kLineageBaseCells + 8U * kLineageSegmentCells, 91U);
   // Newest last, and each segment starts where the one before it ended.
   const auto segments = a.segments();

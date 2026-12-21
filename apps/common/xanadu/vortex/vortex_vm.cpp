@@ -528,8 +528,12 @@ CellRef VortexVM::mintOpcode(OpcodeKind op, std::string_view label) {
   CellRef opCell = core_.arena().makeScalarCell(static_cast<std::int64_t>(op));
   opcodeMap_[opCell] = op;
   if (!label.empty()) {
-    auto span = core_.arena().intern(label);
-    zigzag::expectWritten(core_.arena().setContent(
+    auto &arena  = core_.arena();
+    auto &cached = labelSpans_[std::string(label)];
+    if (cached.length != label.size() || arena.scratchTextOf(cached) != label)
+      cached = arena.intern(label);
+    const auto span = cached;
+    zigzag::expectWritten(arena.setContent(
         opCell, std::span<const xanadu::PrimediaSpan>{&span, 1}));
   }
   return opCell;

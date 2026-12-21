@@ -72,10 +72,19 @@ agentRankRecords(const zigzag::ArenaManifold &arena, const CellRef agent,
         TransferRefusal::make(code, route, ActorError::ExecutionFailed,
                               {.subject = std::move(subject)}));
   };
-  bool haveAudience = false, haveLineage = false;
+  bool haveAudience = false, haveLineage = false, haveTurnCounter = false,
+       haveLedgerCounter  = false;
+  const auto checkCounter = [&](CellRef cell, std::string_view fieldName) {
+    const auto fields = fieldsOf(arena, vd, cell);
+    if (fields.size() != 1 || arena.textOf(fields.front().first) != fieldName ||
+        !fields.front().second)
+      return false;
+    const auto v = arena.asInt64(*fields.front().second);
+    return v && *v >= 0;
+  };
   for (const auto cell : zigzag::rankAfter(arena, agent, *dims.epistemic)) {
     const auto name = arena.textOf(cell);
-    if (name == kShapeHeaderName) continue;
+    if (name == kShapeHeaderName || name == kStateVersionHeaderName) continue;
     if (name == kAudienceRecordName) {
       // One identifier per agent: two would leave the devices' choice to
       // whichever a reader met first.
@@ -88,6 +97,16 @@ agentRankRecords(const zigzag::ArenaManifold &arena, const CellRef agent,
           !clockLineageWellFormed(arena, dims, cell))
         return refuse(TransferCode::StateInconsistent,
                       std::string(kLineageRecordName));
+    } else if (name == kTurnCounterRecordName) {
+      if (std::exchange(haveTurnCounter, true) ||
+          !checkCounter(cell, kTurnCounterField))
+        return refuse(TransferCode::StateInconsistent,
+                      std::string(kTurnCounterRecordName));
+    } else if (name == kLedgerCounterRecordName) {
+      if (std::exchange(haveLedgerCounter, true) ||
+          !checkCounter(cell, kLedgerCounterField))
+        return refuse(TransferCode::StateInconsistent,
+                      std::string(kLedgerCounterRecordName));
     } else {
       return refuse(TransferCode::UnregisteredOwnedStructure, "d.epistemic");
     }

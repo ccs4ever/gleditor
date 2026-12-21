@@ -9,6 +9,7 @@
 #include <set>
 
 #include "common/xanadu/provenance.hpp"
+#include "common/xanadu/vagent/runtime/epistemic_abi_calibration.hpp"
 
 namespace xanadu::vagent::runtime {
 namespace {
@@ -612,6 +613,16 @@ std::string canonicalPolicy(const ArbitrationPolicy &p) {
 
 std::string policyHash(const ArbitrationPolicy &policy) {
   return xanadu::sha256Hex(canonicalPolicy(policy));
+}
+
+std::string
+calibrationKeyHash(std::string_view principal, std::string_view predicate,
+                   std::string_view domain, std::int64_t calibrationEpoch,
+                   std::int64_t modelEpoch, std::int64_t featureSchema) {
+  return xanadu::sha256Hex(
+      std::format("calib-key-1:{}:{};{}:{};{}:{};{};{};{}", principal.size(),
+                  principal, predicate.size(), predicate, domain.size(), domain,
+                  calibrationEpoch, modelEpoch, featureSchema));
 }
 
 } // namespace xanadu::vagent::runtime

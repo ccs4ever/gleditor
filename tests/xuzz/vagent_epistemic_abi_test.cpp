@@ -141,6 +141,11 @@ TEST(VagentEpistemicAbi, HealthNamesAndOrdersArePinned) {
   EXPECT_EQ(kActionCells, 20);
   EXPECT_EQ(healthCellsOf(3, 4), 142);
   EXPECT_EQ(healthBound(3, 1, 1, 4), 158);
+  EXPECT_EQ(healthBound(3, 1, 3, 4), 190);
+  EXPECT_EQ(kObsCountedCodesVersion, "counted_codes_version");
+  EXPECT_EQ(kObsFrozen, "frozen");
+  EXPECT_EQ(kCalibRecordName, "CalibrationRecord");
+  EXPECT_EQ(kCalibBaseCells, 31);
   EXPECT_EQ(kHeadroomDivisor, 16U);
   EXPECT_EQ(kProfileActionSeq, "action_seq");
   EXPECT_EQ(kProfileFaultSeq, "fault_seq");

@@ -380,6 +380,7 @@ void Gen::emitDeviceReportEntry(CellRef entryLabel) {
     place(settled);
     place(committed);
     emitHealthCellsRecompute(prof, reasons, actions);
+    callBumpStateVersion();
     endObservation(kTurnResultCommitted);
   }
   place(malformed);

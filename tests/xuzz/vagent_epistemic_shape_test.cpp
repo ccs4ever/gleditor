@@ -198,14 +198,19 @@ CompiledProgram nextVersion(std::string_view source) {
 TEST(EpistemicShapeTest, TheHeaderIsMintedOnlyForAnArbitratingProgram) {
   Live arbitrating(kSource);
   const auto rank = arbitrating.epistemicRank();
-  ASSERT_EQ(rank.size(), 1U);
+  ASSERT_EQ(rank.size(), 2U);
   auto &arena = arbitrating.ctx().arena;
-  EXPECT_EQ(arena.textOf(rank.front()), kShapeHeaderName);
+  EXPECT_EQ(arena.textOf(rank[0]), kShapeHeaderName);
+  EXPECT_EQ(arena.textOf(rank[1]), kStateVersionHeaderName);
   const auto version = fieldValue(arena, valueDims(arbitrating.ctx().core),
-                                  rank.front(), kShapeVersionField);
+                                  rank[0], kShapeVersionField);
   ASSERT_TRUE(version);
   EXPECT_EQ(arena.asInt64(*version), kEpistemicShapeVersion);
-  EXPECT_EQ(kEpistemicShapeVersion, 1);
+  EXPECT_EQ(kEpistemicShapeVersion, 2);
+  const auto sv = fieldValue(arena, valueDims(arbitrating.ctx().core), rank[1],
+                             kStateVersionField);
+  ASSERT_TRUE(sv);
+  EXPECT_EQ(arena.asInt64(*sv), 0);
 
   Live plain(kPlain);
   EXPECT_TRUE(plain.epistemicRank().empty());
@@ -250,11 +255,12 @@ TEST(EpistemicShapeTest, TheGuardIgnoresTheHeaderAndReadsTheRest) {
   // No arbitrated predicate, and an arbitrating agent with no source yet:
   // translatable under any registry, since the header is not state.
   EXPECT_TRUE(row(std::nullopt, false, none));
-  EXPECT_TRUE(row(1, false, none));
+  EXPECT_TRUE(row(2, false, none));
   // Profiles: translatable only when the registry has the saved shape.
-  EXPECT_FALSE(row(1, true, none));
-  EXPECT_TRUE(row(1, true, one));
-  EXPECT_FALSE(row(2, true, one));
+  EXPECT_FALSE(row(2, true, none));
+  EXPECT_TRUE(row(2, true, one));
+  EXPECT_FALSE(row(1, true, one));
+  EXPECT_FALSE(row(3, true, one));
   EXPECT_FALSE(row(std::nullopt, true, one));
 
   Live plain(kPlain);
@@ -262,13 +268,13 @@ TEST(EpistemicShapeTest, TheGuardIgnoresTheHeaderAndReadsTheRest) {
                                             TranslatorRegistry::of(false)));
 
   Live empty(kSource);
-  EXPECT_EQ(empty.probe().shape, 1);
+  EXPECT_EQ(empty.probe().shape, 2);
   EXPECT_FALSE(empty.probe().populated);
   EXPECT_TRUE(hasTranslatableEpistemicState(empty.probe(),
                                             TranslatorRegistry::of(false)));
 
   Live populated(kSource, "ref-1", true);
-  EXPECT_EQ(populated.probe().shape, 1);
+  EXPECT_EQ(populated.probe().shape, 2);
   EXPECT_TRUE(populated.probe().populated);
   EXPECT_FALSE(hasTranslatableEpistemicState(populated.probe(),
                                              TranslatorRegistry::of(false)));
@@ -278,7 +284,7 @@ TEST(EpistemicShapeTest, TheGuardIgnoresTheHeaderAndReadsTheRest) {
   appendToRank(empty.ctx().arena, empty.agent(),
                registerDimensions(empty.ctx().arena).epistemic,
                empty.ctx().arena.makeCell("x"));
-  EXPECT_EQ(empty.probe().shape, 1);
+  EXPECT_EQ(empty.probe().shape, 2);
   EXPECT_TRUE(empty.probe().populated);
 }
 
@@ -288,9 +294,9 @@ TEST(EpistemicShapeTest,
   Live::registerTranslator(*live.host);
   live.host->executor().drainNotifications();
 
-  // Shape 2 against a program that mints shape 1.
-  live.setHeaderVersion(2);
-  EXPECT_EQ(live.probe().shape, 2);
+  // Shape 1 against a program that mints shape 2.
+  live.setHeaderVersion(1);
+  EXPECT_EQ(live.probe().shape, 1);
   auto held = live.host->retainProgram(nextVersion(kSource));
   auto r    = live.host->upgrade(live.pid, held);
   ASSERT_FALSE(r);
@@ -298,8 +304,8 @@ TEST(EpistemicShapeTest,
   EXPECT_EQ(r.error().route, TransferRoute::UpgradeSchema);
   EXPECT_EQ(r.error().actor, ActorError::ExecutionFailed);
   EXPECT_EQ(r.error().detail.subject, "d.epistemic");
-  EXPECT_EQ(r.error().detail.savedCount, 2U);
-  EXPECT_EQ(r.error().detail.currentCount, 1U);
+  EXPECT_EQ(r.error().detail.savedCount, 1U);
+  EXPECT_EQ(r.error().detail.currentCount, 2U);
 
   // The reconciler road reads the same number before it names its own road.
   r = live.host->upgrade(live.pid, nextVersion(kSource));
@@ -308,7 +314,7 @@ TEST(EpistemicShapeTest,
   EXPECT_EQ(r.error().route, TransferRoute::UpgradeReconciler);
 
   // A header that is not one reads as absent: state written before shape 1.
-  live.setHeaderVersion(1);
+  live.setHeaderVersion(2);
   live.setText(*live.header(), "NotAHeader");
   EXPECT_FALSE(live.probe().shape);
   EXPECT_TRUE(live.probe().populated);
@@ -317,12 +323,12 @@ TEST(EpistemicShapeTest,
   ASSERT_FALSE(r);
   EXPECT_EQ(r.error().code, TransferCode::UnknownShapeVersion);
   EXPECT_FALSE(r.error().detail.savedCount);
-  EXPECT_EQ(r.error().detail.currentCount, 1U);
+  EXPECT_EQ(r.error().detail.currentCount, 2U);
 }
 
 TEST(EpistemicShapeTest, ResumeRefusesAnUnknownShapeBeforeAPid) {
   Live a(kSource, "ref-1", true);
-  a.setHeaderVersion(7);
+  a.setHeaderVersion(1);
   const auto saved = a.checkpoint();
 
   LocalHost b(std::move(*unitProgram(kSource, "ref-1")));
@@ -330,8 +336,8 @@ TEST(EpistemicShapeTest, ResumeRefusesAnUnknownShapeBeforeAPid) {
   ASSERT_FALSE(resumed);
   EXPECT_EQ(resumed.error().code, TransferCode::UnknownShapeVersion);
   EXPECT_EQ(resumed.error().route, TransferRoute::Resume);
-  EXPECT_EQ(resumed.error().detail.savedCount, 7U);
-  EXPECT_EQ(resumed.error().detail.currentCount, 1U);
+  EXPECT_EQ(resumed.error().detail.savedCount, 1U);
+  EXPECT_EQ(resumed.error().detail.currentCount, 2U);
   EXPECT_EQ(b.runtime().actorCount(), 0U);
   EXPECT_EQ(b.pump(), 0U);
 
@@ -344,14 +350,14 @@ TEST(EpistemicShapeTest, ResumeRefusesAnUnknownShapeBeforeAPid) {
   ASSERT_FALSE(refused);
   EXPECT_EQ(refused.error().code, TransferCode::UnknownShapeVersion);
   EXPECT_FALSE(refused.error().detail.savedCount);
-  EXPECT_EQ(refused.error().detail.currentCount, 1U);
+  EXPECT_EQ(refused.error().detail.currentCount, 2U);
 }
 
 // -- no profile yet ---------------------------------------------------------
 
 TEST(EpistemicShapeTest, AnArbitratingAgentWithNoProfileUpgradesAndResumes) {
   Live live(kSource);
-  ASSERT_EQ(live.probe().shape, 1);
+  ASSERT_EQ(live.probe().shape, 2);
   const auto saved = live.checkpoint();
   // The header does not make the agent populated: no translator is needed on
   // either road, and a resume carries it.
@@ -396,15 +402,18 @@ TEST(EpistemicShapeTest, TheSavedHeaderIsComparedAndNotCopied) {
         zigzag::rankAfter(ctx.arena, agent,
                           registerDimensions(ctx.arena).epistemic) |
         std::ranges::to<std::vector<CellRef>>();
-    // The header, then the audience record and the clock lineage the saved
-    // agent's bind wrote, which are carried (I3-3a2, I3-3b2).
-    ASSERT_EQ(rank.size(), 3U);
+    // The headers (`EpistemicShape`, `EpistemicStateVersion`), then the
+    // carried audience, lazy turn counter (minted at bindSource), and clock
+    // lineage (minted at the first observation).
+    ASSERT_EQ(rank.size(), 5U);
     // The program's own instantiation made it: the same cell a fresh launch
     // gets, not a clone of the saved one.
     EXPECT_EQ(rank.front(), programsOwn);
-    EXPECT_EQ(ctx.arena.textOf(rank.front()), kShapeHeaderName);
-    EXPECT_EQ(ctx.arena.textOf(rank[1]), kAudienceRecordName);
-    EXPECT_EQ(ctx.arena.textOf(rank.back()), kLineageRecordName);
+    EXPECT_EQ(ctx.arena.textOf(rank[0]), kShapeHeaderName);
+    EXPECT_EQ(ctx.arena.textOf(rank[1]), kStateVersionHeaderName);
+    EXPECT_EQ(ctx.arena.textOf(rank[2]), kAudienceRecordName);
+    EXPECT_EQ(ctx.arena.textOf(rank[3]), kTurnCounterRecordName);
+    EXPECT_EQ(ctx.arena.textOf(rank[4]), kLineageRecordName);
   }
 
   // The in-place upgrade does the same.
@@ -414,11 +423,11 @@ TEST(EpistemicShapeTest, TheSavedHeaderIsComparedAndNotCopied) {
       a.host->upgrade(a.pid, a.host->retainProgram(nextVersion(kSource)));
   ASSERT_TRUE(upgraded) << toString(upgraded.error());
   a.host->pump();
-  // The new program's header, the carried audience and the carried clock
-  // lineage.
-  ASSERT_EQ(a.epistemicRank().size(), 3U);
+  // The new program's headers, plus the carried audience, clock lineage, and
+  // turn counter.
+  ASSERT_EQ(a.epistemicRank().size(), 5U);
   EXPECT_EQ(a.header(), programsOwn);
-  EXPECT_EQ(a.probe().shape, 1);
+  EXPECT_EQ(a.probe().shape, 2);
 }
 
 // -- resume reads what the master now holds ---------------------------------

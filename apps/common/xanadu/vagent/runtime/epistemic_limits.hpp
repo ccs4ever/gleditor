@@ -82,8 +82,9 @@ inline constexpr std::int64_t kMaxEpistemicHealthReasons           = 16;
 inline constexpr std::int64_t kDefaultEpistemicHealthDeviceReasons = 1;
 inline constexpr std::int64_t kMinEpistemicHealthDeviceReasons     = 1;
 inline constexpr std::int64_t kMaxEpistemicHealthDeviceReasons     = 8;
-// Provisional per Q8: the slot I3-2 reserved; I4-D2 sets the final default.
-inline constexpr std::int64_t kDefaultEpistemicHealthEvidenceReasons = 1;
+// Evidence-origin reason bound (`Q8`, `i4-d2-design.md` §8.2): preserves
+// `gate_fraction`, `reference_suspect`, and `gate_excluded` without eviction.
+inline constexpr std::int64_t kDefaultEpistemicHealthEvidenceReasons = 3;
 inline constexpr std::int64_t kMinEpistemicHealthEvidenceReasons     = 1;
 inline constexpr std::int64_t kMaxEpistemicHealthEvidenceReasons     = 8;
 inline constexpr std::int64_t kDefaultEpistemicHealthActions         = 4;
