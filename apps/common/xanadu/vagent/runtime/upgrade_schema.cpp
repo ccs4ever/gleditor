@@ -284,18 +284,40 @@ private:
     optionalExpr(n.cond);
     optionalExpr(n.body);
   }
+  void optionalQueryModifier(const std::optional<QueryModifier> &mod) {
+    if (!mod) {
+      tag("no-mod");
+      return;
+    }
+    switch (*mod) {
+    case QueryModifier::Truest:
+      tag("mod.truest");
+      return;
+    case QueryModifier::Ranked:
+      tag("mod.ranked");
+      return;
+    case QueryModifier::Consensus:
+      tag("mod.consensus");
+      return;
+    }
+    unreachable();
+  }
   void expressionNode(const EFor &n) {
     tag("EFor");
     string(n.binder);
     optionalExpr(n.iterable);
     tag(n.believesTerm ? "belief-loop" : "ordinary-loop");
+    optionalQueryModifier(n.believesModifier);
     if (n.believesTerm) term(*n.believesTerm);
+    optionalExpr(n.believesFrom);
     optionalExpr(n.body);
   }
   void expressionNode(const EBelieves &n) {
     tag("EBelieves");
+    optionalQueryModifier(n.modifier);
     term(n.term);
     optionalExpr(n.from);
+    optionalString(n.uncertaintyVar);
   }
   void expressionNode(const EFindall &n) {
     tag("EFindall");

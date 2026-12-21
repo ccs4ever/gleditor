@@ -82,8 +82,11 @@ enum class CheckErrorCode : std::uint8_t {
   // Epistemic arbitration (P19.4)
   InvalidEpistemicPolicy,
   MissingClusterTolerance,
+  UnsupportedRiskModel,
   EpistemicIngressOnly, ///< a program-level write or alias filter on an
                         ///< arbitrated predicate, which only ingestion writes
+  EpistemicInReadOnly,
+  ImpureRankedBody,
   // Warnings (CheckedUnit::warnings only)
   AlternationOfLiterals,
 };
@@ -107,6 +110,7 @@ struct Type {
     Never, ///< `fail` and `return` match any type
     Int,
     Float,
+    Variance, ///< isotropic variance from `with uncertainty: ?v` (P19.4)
     Bool,
     Str,
     Unit,

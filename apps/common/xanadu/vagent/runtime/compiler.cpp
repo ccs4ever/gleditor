@@ -117,7 +117,7 @@ Ty Gen::fromType(const TypeExpr &t, SourceLocation loc) {
       n == "Timer") {
     return tyOf(Ty::K::Int);
   }
-  if (n == "Float") return tyOf(Ty::K::Float);
+  if (n == "Float" || n == "Variance") return tyOf(Ty::K::Float);
   if (n == "Bool") return tyOf(Ty::K::Bool);
   if (n == "Str" || n == "Agent" || n == "Space") return tyOf(Ty::K::Str);
   if (n == "Opt") {
@@ -5024,6 +5024,9 @@ void Gen::pushTail(CellRef listReg, CellRef tailReg, CellRef cell) {
 
 Ty Gen::believesExpr(const EBelieves &b, CellRef out) {
   const TermPlan pl = planTerm(b.term, true);
+  if (pl.pred->arbitrated || b.modifier || b.uncertaintyVar) {
+    unsupported("arbitrated belief query", b.term.loc);
+  }
   std::optional<CellRef> fromReg;
   if (b.from) {
     fromReg = reg();
@@ -5119,6 +5122,10 @@ Ty Gen::findallExpr(const EFindall &f, CellRef out, SourceLocation loc) {
 }
 
 Ty Gen::forBelieves(const EFor &f, CellRef out) {
+  const TermPlan pl = planTerm(*f.believesTerm, true);
+  if (pl.pred->arbitrated || f.believesModifier) {
+    unsupported("arbitrated belief query", f.believesTerm->loc);
+  }
   pushScope();
   std::optional<CellRef> fromReg;
   if (f.believesFrom) {
@@ -5129,7 +5136,6 @@ Ty Gen::forBelieves(const EFor &f, CellRef out) {
            f.believesFrom->loc);
     }
   }
-  const TermPlan pl     = planTerm(*f.believesTerm, true);
   const CellRef snap    = snapshotClauses(*pl.pred);
   const CellRef bodyOut = reg();
   listWalk(snap, [&](CellRef e) {

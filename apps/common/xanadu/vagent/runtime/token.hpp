@@ -20,8 +20,9 @@ using SourceLocation = ::xanadu::SourceLocation;
 // the keyword lookup so they cannot drift apart. Contextual words (`as`,
 // `ensures`, `from`, `holds`, `inner`, `maintain`, `module`, `occurrence`,
 // `outer`, `parent`, `perform`, `preempts`, `priority`, `requires`, `succeed`,
-// `when`) are deliberately absent: they lex as identifiers and the parser
-// recognises them by position.
+// `when`, and P19.4 query modifiers/clauses (`truest`, `ranked`, `consensus`,
+// `with`, `uncertainty`) are deliberately absent: they lex as identifiers and
+// the parser recognises them by position.
 // clang-format off
 #define XANADU_VAGENT_KEYWORDS(X)                                              \
   X(Achieve, "achieve")       X(Adopt, "adopt")         X(Agent, "agent")      \

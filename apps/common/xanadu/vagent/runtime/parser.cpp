@@ -1344,16 +1344,8 @@ ExprPtr Parser::parsePrimary() {
     return parseWhile();
   case TokenKind::For:
     return parseFor();
-  case TokenKind::Believes: {
-    advance();
-    EBelieves b;
-    b.term = parseTerm();
-    if (atWord("from") && !breaksLine()) {
-      advance();
-      b.from = parsePostfix();
-    }
-    return mk(std::move(b), loc);
-  }
+  case TokenKind::Believes:
+    return parseBelieves();
   case TokenKind::Findall: {
     advance();
     expect(TokenKind::OpenParen, "'(' after findall");
@@ -1402,11 +1394,7 @@ ExprPtr Parser::parseFor() {
   const SourceLocation loc = expect(TokenKind::For, "'for'").loc;
   EFor f;
   if (accept(TokenKind::Believes)) {
-    f.believesTerm = parseTerm();
-    if (atWord("from") && !breaksLine()) {
-      advance();
-      f.believesFrom = parsePostfix();
-    }
+    parseForBelieves(f);
   } else {
     f.binder = expectName("a loop variable");
     expect(TokenKind::In, "'in' after the loop variable");

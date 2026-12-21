@@ -181,19 +181,25 @@ struct EWhile {
   ExprPtr cond;
   ExprPtr body;
 };
-/// `for x in e do body`, or `for believes term [from S] do body` (binder
-/// empty).
+/// Contextual epistemic query strategy override (P19.4).
+enum class QueryModifier : std::uint8_t { Truest, Ranked, Consensus };
+
+/// `for x in e do body`, or `for believes [Modifier] term [from S] do body`
+/// (binder empty).
 struct EFor {
   std::string binder;
   ExprPtr iterable;                 ///< null for the `believes` form
   std::optional<Term> believesTerm; ///< set for the `believes` form
   ExprPtr believesFrom; ///< may be null; `from Postfix` on `for believes`
   ExprPtr body;
+  std::optional<QueryModifier> believesModifier{}; ///< optional query modifier
 };
 
 struct EBelieves {
   Term term;
-  ExprPtr from; ///< may be null
+  ExprPtr from;                                ///< may be null
+  std::optional<QueryModifier> modifier{};     ///< optional query modifier
+  std::optional<std::string> uncertaintyVar{}; ///< `with uncertainty: ?v`
 };
 struct EFindall {
   TermArg templ;

@@ -693,3 +693,76 @@ All test suites pass successfully headless (`SDL_VIDEODRIVER=offscreen`, `SDL_AU
 - `python3 tools/check-counted-sites.py`: exit 0.
 - `python3 tools/check_vectors.py all`: **704/704 passed** (0 fails across `host`, `perturb`, 6
   mutants).
+
+## I4-5: Epistemic query syntax, `Variance` type, and static checks
+
+Source baseline: `a5694705` on `design/vagent-epistemic-arbitration`. Authority: `I4-D2` revision 2
+([i4-d2-design.md](i4-d2-design.md)) sections 9.1 and 9.5 (`I4-5`–`I4-7b` row). Paths are relative
+to `apps/common/xanadu/` unless they start with `tests/`, `tools/`, or `design/`.
+
+### What changed
+
+- **Contextual query modifiers and `with uncertainty: ?v` (`vagent/runtime/token.hpp`, `ast.hpp`,
+  `parser.{hpp,cpp}`, `parser_epistemic.cpp`, `reconciler.cpp`, `upgrade_schema.cpp`).**
+  - Kept `truest`, `ranked`, `consensus`, `with`, and `uncertainty` as contextual identifiers in
+    `token.hpp` so existing predicate and variable names remain valid.
+  - Added `QueryModifier` (`Truest`, `Ranked`, `Consensus`), `EBelieves::modifier`,
+    `EBelieves::uncertaintyVar`, and `EFor::believesModifier` in `ast.hpp`, implemented contextual
+    lookahead parsing in `parser_epistemic.cpp`, and wired equality and plan/upgrade hashing in
+    `reconciler.cpp` and `upgrade_schema.cpp`.
+- **`Type::Kind::Variance` and static epistemic checks (`vagent/runtime/checker.{hpp,cpp}`,
+  `checker_internal.hpp`, `checker_epistemic.cpp`, `epistemic_policy.{hpp,cpp}`).**
+  - Added `Type::Kind::Variance` (not interchangeable with `Float`, including `def` parameter/return
+    positions, arithmetic, and comparisons; lowered in `compiler.cpp` `Gen::fromType`).
+  - Added `CheckErrorCode::UnsupportedRiskModel` (wired from `PolicyIssueCode::UnsupportedRiskModel`
+    for `risk: "lcb"` paired with `"online_sgd"`), `CheckErrorCode::EpistemicInReadOnly` (direct and
+    transitive `def` arbitrated queries inside `answer` bodies while strict handler conditions and
+    plain predicates stay allowed), and `CheckErrorCode::ImpureRankedBody` (actions, suspensions,
+    effects, field/non-local writes, and transitive impure `def` calls inside `for believes ranked`
+    bodies while local `:=`/`<-` mutations and pure `def` calls stay allowed).
+  - Validated `consensus` overrides against continuous predicates, `cluster_tolerance`, and
+    `allow_untested`, and restricted `with uncertainty: ?v` to `consensus` queries.
+- **Compiler stub (`vagent/runtime/compiler.cpp`).**
+  - Refused arbitrated `believes` / `for believes` queries, explicit query modifiers, and
+    `with uncertainty` via `CompileError::Unsupported` (`Gen::believesExpr` and `Gen::forBelieves`)
+    until `I4-6`.
+- **Tests (`tests/xuzz/vagent_epistemic_syntax_test.cpp`, `tests/xuzz/vagent_cli_test.cpp`,
+  `tests/xuzz/vagent_epistemic_policy_test.cpp`).**
+  - Added `vagent_epistemic_syntax_test.cpp` (10 tests covering contextual modifiers,
+    `with uncertainty`, override validation, `UnsupportedRiskModel`, `Variance` type isolation
+    including `def` calls, `EpistemicInReadOnly`, `ImpureRankedBody` including local `:=`/`<-` vs
+    field/non-local mutations, and `CompileError::Unsupported`).
+  - Added `VagentCli.CheckRuntimeReportsEpistemicDiagnostics` in `vagent_cli_test.cpp` verifying
+    headless `build/vagent check-runtime` diagnostics and non-zero exit codes for
+    `UnsupportedRiskModel`, `EpistemicInReadOnly`, `ImpureRankedBody`, and `TypeMismatch`
+    (`Variance` vs `Float`).
+  - Updated `VagentEpistemicPolicy.ProgramWritesAndAliasFiltersAreIngressOnly` to allow source
+    selection on `believes ... from` while keeping `findall(..., ... from)` ingress-only.
+
+### C++ justification and file-growth audit
+
+- **Why C++ rather than Vortex:** Lexing, contextual AST parsing, static type/purity checking, and
+  compile-time `Unsupported` gating execute in the vagent frontend and compiler before Vortex code
+  generation; no runtime Vortex turn logic is added in `I4-5`.
+- **File growth (source files):**
+  - `vagent/runtime/compiler.cpp`: `+8 / -2` (**+6 net**, within the `<= 100`-line ceiling).
+  - `vagent/runtime/agent_executor.cpp`: `+0 / -0` (**+0 net**, within the `<= 400`-line ceiling).
+  - Total across modified files in `apps/`: `+267 / -100` (`+167` net), plus `42` lines in
+    `vagent/runtime/checker_internal.hpp`, `132` lines in `vagent/runtime/checker_epistemic.cpp`,
+    and `65` lines in `vagent/runtime/parser_epistemic.cpp` (**+406 net lines** across `apps/`),
+    plus `427` lines in `tests/xuzz/vagent_epistemic_syntax_test.cpp`, `+87 / -0` in
+    `tests/xuzz/vagent_cli_test.cpp`, and `+2 / -1` in
+    `tests/xuzz/vagent_epistemic_policy_test.cpp`.
+
+### Tests and suite results
+
+All suites ran headless (`SDL_VIDEODRIVER=offscreen`, `SDL_AUDIODRIVER=dummy`,
+`LIBGL_ALWAYS_SOFTWARE=1`, XDG under `build/xdg`); all 17 modified/new `I4-5` C++ files pass
+`clang-format-19 --style=file --dry-run --Werror`.
+
+| Suite / Check                                                                                          | Result                                                               |
+| ------------------------------------------------------------------------------------------------------ | -------------------------------------------------------------------- |
+| `make -j$(nproc) vagent test/vagent-syntax test/vagent-runtime test/vagent-compiler test/vagent-actor` | **72 + 252 + 65 + 1,707 passed** (3 + 11 + 1 + 139 suites, 0 failed) |
+| `make test/translator-coverage`                                                                        | exit 0                                                               |
+| `python3 tools/check-counted-sites.py`                                                                 | exit 0                                                               |
+| `clang-format-19 --style=file --dry-run --Werror`                                                      | exit 0 across all 17 modified/new `I4-5` C++ files                   |

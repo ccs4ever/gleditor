@@ -144,6 +144,9 @@ private:
   ExprPtr parseIf();
   ExprPtr parseWhile();
   ExprPtr parseFor();
+  std::optional<QueryModifier> parseQueryModifier();
+  ExprPtr parseBelieves();
+  void parseForBelieves(EFor &f);
   ExprPtr parseAction();
   ExprPtr parseAchieve();
   ExprPtr parseAsk();

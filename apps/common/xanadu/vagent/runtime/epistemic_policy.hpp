@@ -130,6 +130,7 @@ struct ArbitrationPolicy {
 enum class PolicyIssueCode : std::uint8_t {
   InvalidEpistemicPolicy,
   MissingClusterTolerance,
+  UnsupportedRiskModel,
 };
 
 struct PolicyIssue {

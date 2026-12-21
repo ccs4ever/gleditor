@@ -289,10 +289,11 @@ private:
     }
   }
 
-  void need(bool ok, std::string_view key, std::string_view rule) {
+  void need(bool ok, std::string_view key, std::string_view rule,
+            PolicyIssueCode code = PolicyIssueCode::InvalidEpistemicPolicy) {
     if (!ok)
       issue(std::format("policy key `{}` {}", key, rule),
-            arg(key) ? arg(key)->loc : clause_.loc);
+            arg(key) ? arg(key)->loc : clause_.loc, code);
   }
 
   void positive(std::string_view key, std::optional<double> v) {
@@ -439,7 +440,8 @@ private:
     }
     if (policy_.risk == RiskModel::Lcb) {
       if (policy_.model == kOnlineSgdModel)
-        need(false, "risk", "\"lcb\" cannot be paired with \"online_sgd\"");
+        need(false, "risk", "\"lcb\" cannot be paired with \"online_sgd\"",
+             PolicyIssueCode::UnsupportedRiskModel);
       if (policy_.c)
         need(std::isfinite(*policy_.c) && *policy_.c >= 0.0 &&
                  *policy_.c <= kMaxRiskC,

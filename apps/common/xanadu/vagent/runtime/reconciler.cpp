@@ -251,6 +251,7 @@ bool equalExpr(const ExprPtr &a, const ExprPtr &b) {
           return equalExpr(an.cond, bn.cond) && equalExpr(an.body, bn.body);
         } else if constexpr (std::is_same_v<T, EFor>) {
           if (an.binder != bn.binder || !equalExpr(an.iterable, bn.iterable) ||
+              an.believesModifier != bn.believesModifier ||
               an.believesTerm.has_value() != bn.believesTerm.has_value()) {
             return false;
           }
@@ -258,9 +259,12 @@ bool equalExpr(const ExprPtr &a, const ExprPtr &b) {
               !equalTerm(*an.believesTerm, *bn.believesTerm)) {
             return false;
           }
-          return equalExpr(an.body, bn.body);
+          return equalExpr(an.believesFrom, bn.believesFrom) &&
+                 equalExpr(an.body, bn.body);
         } else if constexpr (std::is_same_v<T, EBelieves>) {
-          return equalTerm(an.term, bn.term) && equalExpr(an.from, bn.from);
+          return an.modifier == bn.modifier && equalTerm(an.term, bn.term) &&
+                 equalExpr(an.from, bn.from) &&
+                 an.uncertaintyVar == bn.uncertaintyVar;
         } else if constexpr (std::is_same_v<T, EFindall>) {
           return equalTermArg(an.templ, bn.templ) &&
                  equalTerm(an.goal, bn.goal);

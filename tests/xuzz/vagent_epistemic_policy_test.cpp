@@ -197,7 +197,8 @@ TEST(VagentEpistemicPolicy, ProgramWritesAndAliasFiltersAreIngressOnly) {
       refuses(withAgent(decls, "on Initialize { believe door(\"a\", true) }"),
               ingress));
   EXPECT_TRUE(
-      refuses(on("if believes door(\"a\", ?o) from self then ()"), ingress));
+      refuses(on("let xs := findall(?o, door(\"a\", ?o) from self)"), ingress));
+  EXPECT_TRUE(checkSource(on("if believes door(\"a\", ?o) from self then ()")));
   // Reading and plain predicates are untouched.
   EXPECT_TRUE(checkSource(on("if believes door(\"a\", ?o) then ()")));
   EXPECT_TRUE(checkSource(on("believe plain(\"a\")")));
