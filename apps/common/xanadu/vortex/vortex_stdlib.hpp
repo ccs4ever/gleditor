@@ -45,6 +45,9 @@ class Store;
 
 namespace zigzag::vortex {
 
+class EpistemicOpEmitter;
+struct EpistemicSubgraph;
+
 /// VM cycles one logic solve may spend when no session supplies the
 /// `vortex.logic_max_cycles` setting. system_docs seeds the setting with the
 /// same number (vortex_host.cpp asserts they agree); the 100000 the VM runs
@@ -604,6 +607,14 @@ private:
   void buildXuzzModule(CellRef mod);
   void buildXuduModule(CellRef mod);
   void buildEpistemicScoreModule(CellRef mod);
+  void buildEpistemicPoolModule(CellRef mod);
+
+  using EpistemicBodyBuilder = std::function<EpistemicSubgraph(
+      EpistemicOpEmitter &, CellRef /*refuseInvalidOp*/,
+      CellRef /*refuseNumericOp*/,
+      std::vector<std::pair<CellRef, CellRef>> & /*defaults*/)>;
+  void registerEpistemicRoutine(CellRef mod, std::string_view name,
+                                const EpistemicBodyBuilder &buildBody);
 
   VortexCore &core_;
   VortexVM &vm_;

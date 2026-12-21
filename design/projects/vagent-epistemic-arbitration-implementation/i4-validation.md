@@ -451,3 +451,92 @@ All suites ran headless (`SDL_VIDEODRIVER=offscreen`, `SDL_AUDIODRIVER=dummy`,
 | `make test/translator-coverage`                   | exit 0                                                             |
 | `python3 tools/check-counted-sites.py`            | exit 0                                                             |
 | `clang-format-19 --style=file --dry-run --Werror` | exit 0 across all 16 modified/new C++ files                        |
+
+## I4-3: `std:epistemic` pooling, `sumC`, and TSV vector verification
+
+Source baseline: `9817ee80` on `design/vagent-epistemic-arbitration`. Authority: `I4-D2` revision 2
+([i4-d2-design.md](i4-d2-design.md)) sections 6.1 to 6.4 and 9.5 (`I4-3` row) and `I4-D1` revision 2
+([i4-d1-design.md](i4-d1-design.md)) sections 3.1, 3.5 to 3.6, and 5.3. Paths are relative to
+`apps/common/xanadu/` unless they start with `tests/`, `tools/`, `design/`, or `Makefile`.
+
+### What changed
+
+- **Shared `ScopedEvaluate` routine registration and `constBool` (`vortex/epistemic_op_emitter.hpp`,
+  `vortex/vortex_stdlib.{hpp,cpp}`, `vortex/vortex_stdlib_epistemic_score.cpp`).**
+  - Extracted `VortexStdLib::registerEpistemicRoutine` from `buildEpistemicScoreModule` so
+    `buildEpistemicScoreModule` and `buildEpistemicPoolModule` share descriptor, refusal, and
+    completion wiring.
+  - Added `EpistemicOpEmitter::constBool` and declared `emitJumpIfFalse`, `emitRequireCmp`, and the
+    `I4-3` pooling emitters (`emitGuardedAdd`, `emitNeumaierStep`, `emitSumC`, `emitNEff`,
+    `emitPool`, `emitAtLeast`, `emitPoolGuard`) in `epistemic_op_emitter.hpp`.
+  - Wired `buildEpistemicPoolModule(modEpistemic)` into on-demand
+    `VortexStdLib::bootstrapEpistemic()`.
+- **Pure-opcode `std:epistemic/{sum,n_eff,pool,at_least,pool_guard}`
+  (`vortex/vortex_stdlib_epistemic_pool.cpp`).**
+  - `std:epistemic/sum`: `emitSumC` walks a `first`/`next` list of `Float` cells with
+    `emitNeumaierStep` and `emitGuardedAdd` (overflow refuses `refuse_EpistemicNumericFault`;
+    non-finite elements refuse `refuse_InvalidEpistemicState`).
+  - `std:epistemic/n_eff`: `emitNEff` computes `g / (1 + (g - 1) * rho)` for finite `g >= 1` and
+    `rho in [0, 1]`.
+  - `std:epistemic/pool`: `emitPool` walks `PoolGroup` (`.rho`, `.members`) and `PoolMember` (`.w`,
+    `.one_minus_w`), computes `emitClampLogit`, Neumaier-sums logits per group and group terms
+    across groups, maps `s` via `emitSigmoid` to `(W, one_minus_W)`, and accumulates `(A, n_eff)`
+    for `pool_guard`.
+  - `std:epistemic/at_least`: `emitAtLeast` tests `W >= theta` for `theta <= 0.5` and
+    `one_minus_W <= 1 - theta` for `theta > 0.5` to preserve binary64 resolution near `1`.
+  - `std:epistemic/pool_guard`: `emitPoolGuard` computes `(b_s, guard, distance, marginal)` with
+    optional `2^-48 * n_eff` decay error term (`has_decay`) and boundary handling at `0` / `1`.
+- **IEEE binary64 strictness (`Makefile`, `vortex/vortex_stdlib_epistemic_pool.cpp`,
+  `tests/xuzz/vortex_stdlib_epistemic_pool_test.cpp`).**
+  - Added `-ffp-contract=off` per-object `CXXFLAGS` on `vortex_stdlib_epistemic_pool` and
+    `vortex_stdlib_epistemic_pool_test` (with `VAGENT_EPISTEMIC_VECTORS_PATH`), paired with
+    `static_assert(FLT_EVAL_METHOD == 0)`.
+- **Tests (`tests/xuzz/vortex_stdlib_epistemic_pool_test.cpp`, `Makefile`).**
+  - Added `vortex_stdlib_epistemic_pool_test.cpp` (6 tests) to `VAGENT_RUNTIME_TEST_OBJS`:
+    - `BootstrapRegistersPoolSymbols` (all 5 symbols registered on demand);
+    - `I4D1CommittedTsvSumAndPoolVectors` (**27 / 27** `sum` + **59 / 59** `pool` TSV vector rows
+      from `tests/samples/vagent/epistemic_vectors.tsv`, plus `at_least` and `pool_guard` checks
+      against `decision.*`);
+    - `PoolingBehavioralAndDecisionInvariants` (`n_eff` exact endpoints, `rho = 1` weaker
+      corroborator lowers `W`, `at_least` resolution at `1 - 1e-12`, `pool_guard` `has_decay` delta
+      and `{0, 1, 1e-320}` boundaries);
+    - `DomainAndNumericRefusalsAndCleanPins` (empty `sum` -> `0.0`, non-finite ->
+      `refuse_InvalidEpistemicState`, overflow -> `refuse_EpistemicNumericFault`, domain refusals,
+      empty `pinningCursors` cleanup);
+    - `I4D1MutantsAreKilledByCommittedTsvVectors` (**3 / 3** `I4-3` mutants killed against committed
+      TSV vectors: `sum_plain` killed by 16 `sum` cases, `logit_diff` by 10 `pool` cases, and
+      `eps_const` by 34 `pool` cases);
+    - `CanonicalOrderIsPermutationInvariant` (permuting arrival order across 4 groups / 10 sources
+      before canonical `(groupId, principal, eventId)` sort produces bit-identical
+      `std::bit_cast<std::uint64_t>` `(s, W, one_minus_W)`).
+
+### C++ justification and file-growth audit
+
+- **Why C++ rather than Vortex:** C++ builds the closed `effect_graph` IR subgraphs
+  (`EpistemicOpEmitter`) and hosts the `ScopedEvaluate` test harness; all `sum`, `n_eff`, `pool`,
+  `at_least`, and `pool_guard` arithmetic executes as pure Vortex VM opcodes inside
+  `ScopedEvaluate`.
+- **File growth (source files):**
+  - `vortex/epistemic_op_emitter.hpp`: `+71 / -0` (**+71 net**).
+  - `vortex/vortex_stdlib.hpp`: `+11 / -0` (**+11 net**).
+  - `vortex/vortex_stdlib.cpp`: `+1 / -0` (**+1 net**).
+  - `vortex/vortex_stdlib_epistemic_score.cpp`: `+225 / -207` (**+18 net**).
+  - `Makefile`: `+3 / -1` (**+2 net**).
+  - New engine file: `480` lines in `vortex/vortex_stdlib_epistemic_pool.cpp` (**+583 net lines**
+    across `apps/` and `Makefile`), plus `772` lines in
+    `tests/xuzz/vortex_stdlib_epistemic_pool_test.cpp`.
+
+### Tests and suite results
+
+All suites ran headless (`SDL_VIDEODRIVER=offscreen`, `SDL_AUDIODRIVER=dummy`,
+`LIBGL_ALWAYS_SOFTWARE=1`, XDG under `build/xdg`); all 6 modified/new `I4-3` C++ files pass
+`clang-format-19 --style=file --dry-run --Werror`.
+
+| Suite / Check                                                                                       | Result                                                              |
+| --------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------- |
+| `make -j$(nproc) test/vagent-runtime`                                                               | **251 passed** (11 test suites, 0 failed; 6/6 epistemic pool tests) |
+| `make -j$(nproc) test/vagent-actor`                                                                 | **1,684 passed** (137 test suites, 0 failed)                        |
+| `make test/translator-coverage`                                                                     | exit 0                                                              |
+| `python3 tools/check-counted-sites.py`                                                              | exit 0                                                              |
+| `python3 -I tools/vagent-epistemic/check_vectors.py tests/samples/vagent/epistemic_vectors.tsv all` | exit 0 (704 vectors: `host`, `perturb`, and all 6 mutants killed)   |
+| `clang-format-19 --style=file --dry-run --Werror`                                                   | exit 0 across all 6 modified/new `I4-3` C++ files                   |

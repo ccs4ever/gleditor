@@ -747,7 +747,7 @@ VAGENT_FRONTEND_TEST_SRCS := $(addprefix tests/xuzz/,vagent_lexer_test.cpp vagen
 VAGENT_FRONTEND_TEST_OBJS := $(call obj,$(VAGENT_FRONTEND_TEST_SRCS))
 VAGENT_SYNTAX_TEST_OBJS := $(call obj,tests/xuzz/vagent_lexer_test.cpp tests/xuzz/vagent_parser_test.cpp)
 VAGENT_SYNTAX_OBJS := $(call obj,apps/common/xanadu/vagent/token.cpp apps/common/xanadu/vagent/lexer.cpp apps/common/xanadu/vagent/parser.cpp apps/common/xanadu/vagent/ast_clone.cpp)
-VAGENT_RUNTIME_TEST_OBJS := $(call obj,tests/xuzz/vortex_scoped_evaluation_test.cpp tests/xuzz/vagent_epistemic_math_test.cpp tests/xuzz/vortex_stdlib_epistemic_score_test.cpp tests/xuzz/vortex_logic_test.cpp tests/xuzz/vortex_core_test.cpp tests/xuzz/arena_manifold_test.cpp tests/xuzz/transport_and_or_parallel_test.cpp tests/xuzz/mesh_vortex_artifact_test.cpp)
+VAGENT_RUNTIME_TEST_OBJS := $(call obj,tests/xuzz/vortex_scoped_evaluation_test.cpp tests/xuzz/vagent_epistemic_math_test.cpp tests/xuzz/vortex_stdlib_epistemic_score_test.cpp tests/xuzz/vortex_stdlib_epistemic_pool_test.cpp tests/xuzz/vortex_logic_test.cpp tests/xuzz/vortex_core_test.cpp tests/xuzz/arena_manifold_test.cpp tests/xuzz/transport_and_or_parallel_test.cpp tests/xuzz/mesh_vortex_artifact_test.cpp)
 # This suite isolates shared VM prerequisites while frontend/lowering evolves.
 VAGENT_RUNTIME_CORE_OBJS := $(filter-out $(call obj,$(shell find apps/common/xanadu/vagent -name '*.cpp' 2>/dev/null)),$(XUDU_CORE_OBJS))
 SPIKE_SRCS      := $(shell find tools/spikes -name '*.cpp' 2>/dev/null)
@@ -872,7 +872,9 @@ endif
 # epistemic scoring translation units; pass committed vector file path to tests.
 $(addprefix $(OBJDIR)/apps/common/xanadu/vortex/vortex_vm,.o .j .dep): private CXXFLAGS += -ffp-contract=off
 $(addprefix $(OBJDIR)/apps/common/xanadu/vortex/vortex_stdlib_epistemic_score,.o .j .dep): private CXXFLAGS += -ffp-contract=off
+$(addprefix $(OBJDIR)/apps/common/xanadu/vortex/vortex_stdlib_epistemic_pool,.o .j .dep): private CXXFLAGS += -ffp-contract=off
 $(addprefix $(OBJDIR)/tests/xuzz/vortex_stdlib_epistemic_score_test,.o .j .dep): private CXXFLAGS += -ffp-contract=off -DVAGENT_EPISTEMIC_VECTORS_PATH='"$(CURDIR)/tests/samples/vagent/epistemic_vectors.tsv"'
+$(addprefix $(OBJDIR)/tests/xuzz/vortex_stdlib_epistemic_pool_test,.o .j .dep): private CXXFLAGS += -ffp-contract=off -DVAGENT_EPISTEMIC_VECTORS_PATH='"$(CURDIR)/tests/samples/vagent/epistemic_vectors.tsv"'
 
 # cannot unveil a nonexistant directory, have to remove the sandbox for
 # just the directory creation

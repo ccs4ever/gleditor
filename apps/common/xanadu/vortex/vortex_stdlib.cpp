@@ -144,6 +144,7 @@ void VortexStdLib::bootstrapEpistemic() {
   epistemicBootstrapped_ = true;
   CellRef modEpistemic   = getOrCreateModule("std:epistemic");
   buildEpistemicScoreModule(modEpistemic);
+  buildEpistemicPoolModule(modEpistemic);
 }
 
 void VortexStdLib::buildMathModule(CellRef mod) {

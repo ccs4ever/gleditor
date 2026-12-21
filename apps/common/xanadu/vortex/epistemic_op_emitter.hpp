@@ -267,6 +267,23 @@ public:
     return reg;
   }
 
+  /// Register a shared Bool constant in `args` once and return its register.
+  CellRef constBool(std::string_view key, bool value) {
+    const std::string k(key);
+    if (const auto it = constRegs_.find(k); it != constRegs_.end()) {
+      return it->second;
+    }
+    const CellRef reg = allocReg("arg." + k, "Bool");
+    argSpecs_.push_back(ArgFieldSpec{
+        .name         = k,
+        .kind         = "Bool",
+        .initialValue = value,
+        .isUserArg    = false,
+    });
+    constRegs_.emplace(k, reg);
+    return reg;
+  }
+
   /// Register a shared Str constant in `args` once and return its register.
   CellRef constStr(std::string_view key, std::string_view value,
                    std::int64_t minMaxBytes = 64) {
@@ -461,6 +478,14 @@ private:
 // -- I4-2 Pure-Opcode Epistemic Scoring Emitters ------------------------------
 // Implemented in apps/common/xanadu/vortex/vortex_stdlib_epistemic_score.cpp.
 
+/// Emit `if (!condReg) goto targetOp;` onto @p seq.
+void emitJumpIfFalse(EpistemicOpEmitter &e, EpistemicSeq &seq, CellRef condReg,
+                     CellRef targetOp);
+
+/// Emit `if (!(lhs <cmp> rhs)) goto refuseOp;` onto @p seq.
+void emitRequireCmp(EpistemicOpEmitter &e, EpistemicSeq &seq, OpcodeKind cmp,
+                    CellRef lhs, CellRef rhs, CellRef refuseOp);
+
 /// Sets @p outBoolReg = true iff @p valReg is finite (`-DBL_MAX <= x <=
 /// DBL_MAX`), never producing a non-finite Double output.
 EpistemicSubgraph emitFiniteCheck(EpistemicOpEmitter &e, CellRef valReg,
@@ -506,6 +531,52 @@ EpistemicSubgraph emitClampLogit(EpistemicOpEmitter &e, CellRef pReg,
 EpistemicSubgraph emitSigmoid(EpistemicOpEmitter &e, CellRef sReg,
                               CellRef outWReg, CellRef outWcReg,
                               CellRef refuseInvalidOp);
+
+// -- I4-3 Pure-Opcode Epistemic Pooling & Decision Emitters -----------------
+// Implemented in apps/common/xanadu/vortex/vortex_stdlib_epistemic_pool.cpp.
+
+/// Guarded addition `outReg = lhsReg + rhsReg`, branching to @p refuseNumericOp
+/// if the IEEE binary64 sum would overflow.
+EpistemicSubgraph emitGuardedAdd(EpistemicOpEmitter &e, CellRef lhsReg,
+                                 CellRef rhsReg, CellRef outReg,
+                                 CellRef refuseNumericOp);
+
+/// Guarded Neumaier compensated-sum step `(sReg, cReg) += termReg`
+/// (`I4-D1` §3.5), branching to @p refuseNumericOp on overflow.
+EpistemicSubgraph emitNeumaierStep(EpistemicOpEmitter &e, CellRef sReg,
+                                   CellRef cReg, CellRef termReg,
+                                   CellRef refuseNumericOp);
+
+/// `sumC(list)` -> `outSumReg` (T0, I4-D1 §3.5). Walks `listPinReg` (`first`/
+/// `next`) of Float cells in supplied order.
+EpistemicSubgraph emitSumC(EpistemicOpEmitter &e, CellRef listPinReg,
+                           CellRef outSumReg, CellRef refuseNumericOp);
+
+/// `nEff(g, rho)` -> `g / (1 + (g - 1) * rho)` (T0, I4-D1 §3.1).
+EpistemicSubgraph emitNEff(EpistemicOpEmitter &e, CellRef gReg, CellRef rhoReg,
+                           CellRef outNEffReg, CellRef refuseInvalidOp);
+
+/// `pool(groups, eps)` -> `(s, W, 1-W)` and optionally `(A, n_eff)` when
+/// @p computeGuard is true (`I4-D1` §3.5, §5.3).
+EpistemicSubgraph emitPool(EpistemicOpEmitter &e, CellRef groupsPinReg,
+                           CellRef epsReg, bool computeGuard, CellRef outSReg,
+                           CellRef outWReg, CellRef outWcReg, CellRef outAReg,
+                           CellRef outNeffReg, CellRef refuseInvalidOp,
+                           CellRef refuseNumericOp);
+
+/// `at_least(W, one_minus_W, theta)` -> Bool (`I4-D1` §3.6).
+EpistemicSubgraph emitAtLeast(EpistemicOpEmitter &e, CellRef wReg,
+                              CellRef wcReg, CellRef thetaReg, CellRef outOkReg,
+                              CellRef refuseInvalidOp);
+
+/// `pool_guard(W, one_minus_W, theta, A, n_eff, has_decay)` ->
+/// `(b_s, guard, distance, marginal)` (`I4-D1` §5.3).
+EpistemicSubgraph emitPoolGuard(EpistemicOpEmitter &e, CellRef wReg,
+                                CellRef wcReg, CellRef thetaReg, CellRef aReg,
+                                CellRef nEffReg, CellRef hasDecayReg,
+                                CellRef outBsReg, CellRef outGuardReg,
+                                CellRef outDistReg, CellRef outMarginalReg,
+                                CellRef refuseInvalidOp);
 
 } // namespace zigzag::vortex
 
