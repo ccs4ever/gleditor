@@ -762,9 +762,10 @@ AgentTui::executeCommand(std::string_view cmdLine) {
     long long ms = 1000;
     if (tokens.size() > 1) {
       std::string s = tokens[1];
-      if (s.ends_with("ms"))
+      if (s.ends_with("ms")) {
         s.resize(s.size() - 2);
-      else if (s.ends_with("s")) {
+        ms = std::stoll(s);
+      } else if (s.ends_with("s")) {
         s.resize(s.size() - 1);
         ms = std::stoll(s) * 1000;
       } else {

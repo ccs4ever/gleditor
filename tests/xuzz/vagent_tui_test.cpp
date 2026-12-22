@@ -5,9 +5,11 @@
  */
 #include <gtest/gtest.h>
 
+#include <algorithm>
 #include <chrono>
 #include <memory>
 #include <string>
+#include <string_view>
 #include <vector>
 
 #include "common/ui/tui/vagent/agent_tui.hpp"
@@ -365,6 +367,44 @@ TEST(AgentTuiTest, OrchestratingPaneCommandsAndLifecycle) {
   tui.render();
   EXPECT_TRUE(actor->screen().contains("Orchestration Action Log"));
   EXPECT_TRUE(actor->screen().contains("Command Input"));
+}
+
+TEST(AgentTuiTest, AdvanceCommandAppliesMillisecondSuffix) {
+  auto compiled = CompiledProgram::fromSource(kTestAgentSrc, "tracker.va");
+  ASSERT_TRUE(compiled.has_value()) << compiled.error();
+
+  LocalHost::Options hostOpts;
+  hostOpts.manualClock = true;
+  LocalHost host(std::move(*compiled), std::move(hostOpts));
+
+  NCursesActor::Options actorOpts;
+  actorOpts.forceHeadless = true;
+  auto actor              = std::make_shared<NCursesActor>(actorOpts);
+
+  AgentTui tui(host.runtime(), host.executor(), actor);
+  tui.setPane(Pane::Orchestrating);
+
+  const auto logMentions = [&](std::string_view needle) {
+    return std::ranges::any_of(tui.actionLog(), [&](const auto &entry) {
+      return entry.find(needle) != std::string::npos;
+    });
+  };
+
+  // An ms suffix must be parsed, not silently replaced by the 1000ms default.
+  auto msRes = tui.executeCommand("advance 250ms");
+  ASSERT_TRUE(msRes.has_value()) << msRes.error();
+  EXPECT_EQ(*msRes, "Advanced 250ms");
+  EXPECT_TRUE(logMentions("Advanced clock by 250ms"));
+  EXPECT_FALSE(logMentions("Advanced clock by 1000ms"));
+
+  // The s suffix and bare numbers keep their existing meaning.
+  auto sRes = tui.executeCommand("advance 2s");
+  ASSERT_TRUE(sRes.has_value()) << sRes.error();
+  EXPECT_EQ(*sRes, "Advanced 2000ms");
+
+  auto bareRes = tui.executeCommand("advance 75");
+  ASSERT_TRUE(bareRes.has_value()) << bareRes.error();
+  EXPECT_EQ(*bareRes, "Advanced 75ms");
 }
 
 // -- 5. Keyboard Navigation & Pane Switching Tests ---------------------------
