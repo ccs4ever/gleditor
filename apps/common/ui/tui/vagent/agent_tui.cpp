@@ -350,12 +350,19 @@ std::vector<std::string> AgentTui::queryVlog(std::string_view query) {
   queryPagination_.windowOffset = 0;
 
   if (!selectedPid_) {
-    return {"Error: No actor selected for query"};
+    std::vector<std::string> error{"Error: No actor selected for query"};
+    queryResults_ = error;
+    markDirty();
+    return error;
   }
   auto *ctx = executor_.context(*selectedPid_);
   if (!ctx) ctx = runtime_.context(*selectedPid_);
   if (!ctx) {
-    return {"Error: Selected actor has no execution context"};
+    std::vector<std::string> error{
+        "Error: Selected actor has no execution context"};
+    queryResults_ = error;
+    markDirty();
+    return error;
   }
 
   // Scoped evaluation frame: preserve arena marks and choice depth across turns

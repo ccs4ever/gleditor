@@ -258,6 +258,47 @@ TEST(AgentTuiTest, QueryingPaneBeliefsAndVlogDeduction) {
   EXPECT_TRUE(actor->screen().contains("Vlog Deductive Query REPL"));
 }
 
+TEST(AgentTuiTest, QueryErrorReplacesStaleResultsAndMarksDirty) {
+  auto compiled = CompiledProgram::fromSource(kTestAgentSrc, "tracker.va");
+  ASSERT_TRUE(compiled.has_value()) << compiled.error();
+
+  LocalHost::Options hostOpts;
+  hostOpts.manualClock = true;
+  LocalHost host(std::move(*compiled), std::move(hostOpts));
+
+  auto spawnResult = host.launch("Tracker", "tracker-1");
+  ASSERT_TRUE(spawnResult.has_value());
+  const auto pid = *spawnResult;
+  host.pump();
+
+  NCursesActor::Options actorOpts;
+  actorOpts.forceHeadless = true;
+  auto actor              = std::make_shared<NCursesActor>(actorOpts);
+
+  AgentTui tui(host.runtime(), host.executor(), actor);
+  tui.setPane(Pane::Querying);
+
+  // A successful query against the agent populates the results pane.
+  tui.selectActor(pid);
+  auto ok = tui.queryVlog("true.");
+  ASSERT_FALSE(ok.empty());
+  EXPECT_EQ(tui.queryResults(), ok);
+
+  // The host TUI actor is native and has no execution context: the error must
+  // replace the previous results and schedule a redraw.
+  tui.selectActor(actor->pid());
+  ASSERT_EQ(tui.selectedActor(), actor->pid());
+  tui.clearDirty();
+
+  auto err = tui.queryVlog("true.");
+  ASSERT_EQ(err.size(), 1U);
+  EXPECT_EQ(err[0], "Error: Selected actor has no execution context");
+  EXPECT_EQ(tui.queryResults(), err);
+  EXPECT_TRUE(tui.isDirty());
+  EXPECT_TRUE(tui.queryPagination().solutionBuffer.empty());
+}
+
+
 // -- 4. AgentTui Orchestrating Pane & Commands Tests -------------------------
 
 TEST(AgentTuiTest, OrchestratingPaneCommandsAndLifecycle) {
