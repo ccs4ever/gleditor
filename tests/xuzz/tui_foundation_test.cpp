@@ -46,6 +46,54 @@ TEST(TuiFoundationScreenBuffer, PutStringDecodesUtf8AndLineRoundTrips) {
   EXPECT_EQ(buf.at(1, 1).width, 1);
 }
 
+TEST(TuiFoundationScreenBuffer, PutStringBadContinuationKeepsAscii) {
+  VirtualScreenBuffer buf(20, 2);
+  // A 2-byte lead followed by ASCII must not swallow the ASCII byte.
+  buf.putString(0, 0, "\xC3" "A");
+  EXPECT_EQ(buf.line(0), "?A");
+  // A 3-byte sequence cut short by ASCII yields a single replacement.
+  buf.putString(0, 1, "\xE2\x96" "B");
+  EXPECT_EQ(buf.line(1), "?B");
+}
+
+TEST(TuiFoundationScreenBuffer, PutStringStrayContinuationAndInvalidLeads) {
+  VirtualScreenBuffer buf(20, 3);
+  buf.putString(0, 0, "\x80" "z");
+  EXPECT_EQ(buf.line(0), "?z");
+  // 0xF5..0xFF can never start a scalar value.
+  buf.putString(0, 1, "\xF5" "x" "\xFF" "y");
+  EXPECT_EQ(buf.line(1), "?x?y");
+  // Truncated at end of input.
+  buf.putString(0, 2, "ab\xF0\x9F\x98");
+  EXPECT_EQ(buf.line(2), "ab?");
+}
+
+TEST(TuiFoundationScreenBuffer, PutStringRejectsNonScalarEncodings) {
+  VirtualScreenBuffer buf(20, 4);
+  // Overlong encodings of '/' (U+002F).
+  buf.putString(0, 0, "\xC0\xAF" "a");
+  EXPECT_EQ(buf.line(0), "??a");
+  buf.putString(0, 1, "\xE0\x80\xAF" "b");
+  EXPECT_EQ(buf.line(1), "???b");
+  // UTF-16 surrogate U+D800.
+  buf.putString(0, 2, "\xED\xA0\x80" "c");
+  EXPECT_EQ(buf.line(2), "???c");
+  // Above U+10FFFF.
+  buf.putString(0, 3, "\xF4\x90\x80\x80" "d");
+  EXPECT_EQ(buf.line(3), "????d");
+}
+
+TEST(TuiFoundationScreenBuffer, PutStringDecodesBoundaryScalarValues) {
+  VirtualScreenBuffer buf(20, 1);
+  // U+00A9, U+D7FF, U+E000 and U+10FFFF sit at the edges of the lead-byte
+  // ranges that need restricted second bytes.
+  buf.putString(0, 0, "\xC2\xA9\xED\x9F\xBF\xEE\x80\x80\xF4\x8F\xBF\xBF");
+  EXPECT_EQ(buf.at(0, 0).codepoint, U'\xA9');
+  EXPECT_EQ(buf.at(1, 0).codepoint, U'\xD7FF');
+  EXPECT_EQ(buf.at(2, 0).codepoint, U'\xE000');
+  EXPECT_EQ(buf.at(3, 0).codepoint, U'\x10FFFF');
+}
+
 TEST(TuiFoundationScreenBuffer, WideCodepointReservesContinuationCell) {
   VirtualScreenBuffer buf(10, 2);
   // U+4E00 (CJK) is East Asian Wide: width 2 with a width-0 continuation.
