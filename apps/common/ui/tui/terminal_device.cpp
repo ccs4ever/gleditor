@@ -73,6 +73,17 @@ int toCursesAttrs(Style style) {
 
 } // namespace
 
+std::optional<RowSpan> clipRowSpan(std::string_view line, int x,
+                                   int w) noexcept {
+  const long long start = std::max<long long>(x, 0);
+  const long long end   = std::min<long long>(static_cast<long long>(x) + w,
+                                            static_cast<long long>(line.size()));
+  if (start >= end) return std::nullopt;
+  return RowSpan{static_cast<int>(start),
+                 line.substr(static_cast<std::size_t>(start),
+                             static_cast<std::size_t>(end - start))};
+}
+
 struct TerminalDevice::CursesState {
   WINDOW *win{nullptr};
   bool initialized{false};
@@ -162,10 +173,9 @@ void TerminalDevice::drawBox(int x, int y, int w, int h, BorderStyle border,
     for (int row = y; row < y + h; ++row) {
       if (row < 0 || row >= screen_.height()) continue;
       const std::string lineStr = screen_.line(row);
-      if (x < static_cast<int>(lineStr.size())) {
-        const std::string sub = lineStr.substr(static_cast<std::size_t>(x),
-                                               static_cast<std::size_t>(w));
-        mvwaddnstr(stdscr, row, x, sub.data(), static_cast<int>(sub.size()));
+      if (const auto span = clipRowSpan(lineStr, x, w)) {
+        mvwaddnstr(stdscr, row, span->column, span->text.data(),
+                   static_cast<int>(span->text.size()));
       }
     }
   }

@@ -17,6 +17,20 @@
 
 namespace xanadu::ui::tui {
 
+/// A horizontal span of a rendered row, clipped to the row's extent.
+struct RowSpan {
+  int column{0};         ///< First column of the span; never negative.
+  std::string_view text; ///< Slice of the row covered by the span.
+};
+
+/// Clips the span [@p x, @p x + @p w) of @p line to [0, line.size()), as the
+/// curses sync in TerminalDevice::drawBox does when copying a rendered box
+/// row from VirtualScreenBuffer::line. A box that starts left of the screen
+/// (negative @p x) keeps only its visible part, starting at column 0. Returns
+/// std::nullopt when nothing of the span lies within the row.
+[[nodiscard]] std::optional<RowSpan> clipRowSpan(std::string_view line, int x,
+                                                 int w) noexcept;
+
 class TerminalDevice {
 public:
   struct Options {

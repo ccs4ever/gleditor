@@ -7,6 +7,7 @@
  */
 #include <gtest/gtest.h>
 
+#include <limits>
 #include <string>
 
 #include "common/ui/tui/screen_buffer.hpp"
@@ -302,6 +303,63 @@ TEST(TuiFoundationTerminalDevice, ResizeChangesBufferDimensions) {
   device.resize(120, 40);
   EXPECT_EQ(device.dimensions().width, 120);
   EXPECT_EQ(device.dimensions().height, 40);
+}
+
+TEST(TuiFoundationTerminalDevice, ClipRowSpanKeepsInRangeSpans) {
+  const std::string line = "+--------+";
+  const auto interior    = clipRowSpan(line, 2, 4);
+  ASSERT_TRUE(interior.has_value());
+  EXPECT_EQ(interior->column, 2);
+  EXPECT_EQ(interior->text, "----");
+
+  // A span running past the end of the row stops at the row's last byte.
+  const auto overhang = clipRowSpan(line, 7, 10);
+  ASSERT_TRUE(overhang.has_value());
+  EXPECT_EQ(overhang->column, 7);
+  EXPECT_EQ(overhang->text, "--+");
+}
+
+TEST(TuiFoundationTerminalDevice, ClipRowSpanNegativeXStartsAtColumnZero) {
+  // A box starting left of the screen syncs only its visible part, written
+  // at column 0, instead of indexing the row at a negative offset.
+  const auto span = clipRowSpan("+--------+", -3, 6);
+  ASSERT_TRUE(span.has_value());
+  EXPECT_EQ(span->column, 0);
+  EXPECT_EQ(span->text, "+--");
+}
+
+TEST(TuiFoundationTerminalDevice, ClipRowSpanRejectsEmptySpans) {
+  const std::string line = "+--------+";
+  EXPECT_FALSE(clipRowSpan(line, -10, 5).has_value()); // wholly left
+  EXPECT_FALSE(clipRowSpan(line, -3, 3).has_value());  // ends at column 0
+  EXPECT_FALSE(clipRowSpan(line, 10, 3).has_value());  // wholly right
+  EXPECT_FALSE(clipRowSpan(line, 0, 0).has_value());   // zero width
+  EXPECT_FALSE(clipRowSpan(line, 2, -1).has_value());  // negative width
+  EXPECT_FALSE(clipRowSpan("", 0, 5).has_value());     // trimmed blank row
+  EXPECT_FALSE(clipRowSpan(line, std::numeric_limits<int>::max(),
+                           std::numeric_limits<int>::max())
+                   .has_value());
+}
+
+TEST(TuiFoundationTerminalDevice, DrawBoxWithNegativeXSyncsVisiblePart) {
+  TerminalDevice::Options opts;
+  opts.forceHeadless = true;
+  opts.defaultWidth  = 20;
+  opts.defaultHeight = 5;
+  TerminalDevice device(opts);
+
+  // The box spans columns -3..6; only columns 0..6 are on screen.
+  device.drawBox(-3, 0, 10, 3, BorderStyle::Ascii);
+  const std::string top = device.screen().line(0);
+  EXPECT_EQ(top, "------+");
+  EXPECT_EQ(device.screen().line(1), "      |");
+  EXPECT_EQ(device.screen().line(2), "------+");
+
+  // The span the curses sync copies for that row is the visible part.
+  const auto span = clipRowSpan(top, -3, 10);
+  ASSERT_TRUE(span.has_value());
+  EXPECT_EQ(span->column, 0);
+  EXPECT_EQ(span->text, "------+");
 }
 
 } // namespace
