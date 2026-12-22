@@ -8,6 +8,7 @@
 #include <gtest/gtest.h>
 
 #include <limits>
+#include <set>
 #include <string>
 
 #include "common/ui/tui/screen_buffer.hpp"
@@ -458,6 +459,70 @@ TEST(TuiFoundationTerminalDevice, DrawBoxKeepsStyledCellsInSyncedRegion) {
   EXPECT_EQ(span->cells[3].style, label);
   EXPECT_EQ(span->cells[5].codepoint, U'\x2502');
   EXPECT_EQ(span->cells[5].style, border);
+}
+
+constexpr Color kAllColors[] = {Color::Default, Color::Black,  Color::Red,
+                                Color::Green,   Color::Yellow, Color::Blue,
+                                Color::Magenta, Color::Cyan,   Color::White};
+
+TEST(TuiFoundationTerminalDevice, ColorPairZeroIsTerminalDefaults) {
+  EXPECT_EQ(colorPairFor(Color::Default, Color::Default), 0);
+  EXPECT_EQ(colorPairColors(0), ColorPairColors{});
+}
+
+TEST(TuiFoundationTerminalDevice, ColorPairSelectsBackground) {
+  // The background picks the pair, not just the foreground.
+  const int onDefault = colorPairFor(Color::Red, Color::Default);
+  const int onBlue    = colorPairFor(Color::Red, Color::Blue);
+  EXPECT_NE(onDefault, onBlue);
+  EXPECT_EQ(colorPairColors(onBlue),
+            (ColorPairColors{.fg = Color::Red, .bg = Color::Blue}));
+  // A background on the terminal's own foreground has its own pair too.
+  const int bgOnly = colorPairFor(Color::Default, Color::Yellow);
+  EXPECT_NE(bgOnly, 0);
+  EXPECT_EQ(colorPairColors(bgOnly),
+            (ColorPairColors{.fg = Color::Default, .bg = Color::Yellow}));
+}
+
+TEST(TuiFoundationTerminalDevice, ColorPairsAreDistinctAndRoundTrip) {
+  std::set<int> seen;
+  for (Color fg : kAllColors) {
+    for (Color bg : kAllColors) {
+      const int pair = colorPairFor(fg, bg);
+      EXPECT_GE(pair, 0);
+      EXPECT_LT(pair, kColorPairCount);
+      EXPECT_TRUE(seen.insert(pair).second);
+      EXPECT_EQ(colorPairColors(pair), (ColorPairColors{.fg = fg, .bg = bg}));
+    }
+  }
+  EXPECT_EQ(seen.size(), static_cast<std::size_t>(kColorPairCount));
+}
+
+TEST(TuiFoundationTerminalDevice, ColorPairsOnDefaultBackgroundComeFirst) {
+  // Every foreground on the terminal's own background fits in the pairs of
+  // an eight-colour terminal.
+  for (Color fg : kAllColors) {
+    EXPECT_LT(colorPairFor(fg, Color::Default), 9);
+  }
+}
+
+TEST(TuiFoundationTerminalDevice, ColorPairDropsBackgroundWhenPairsRunOut) {
+  // An eight-colour terminal commonly has 64 pairs, too few for all 81.
+  constexpr int kEightColorPairs = 64;
+  const int fits = colorPairFor(Color::Red, Color::Blue, kEightColorPairs);
+  EXPECT_EQ(fits, colorPairFor(Color::Red, Color::Blue));
+  const int overflow = colorPairFor(Color::Red, Color::White);
+  ASSERT_GE(overflow, kEightColorPairs);
+  EXPECT_EQ(colorPairFor(Color::Red, Color::White, kEightColorPairs),
+            colorPairFor(Color::Red, Color::Default));
+  // A terminal without colours draws everything in its own colours.
+  EXPECT_EQ(colorPairFor(Color::Red, Color::Blue, 0), 0);
+  EXPECT_EQ(colorPairFor(Color::Red, Color::Default, 0), 0);
+}
+
+TEST(TuiFoundationTerminalDevice, ColorPairColorsOutOfRangeIsDefault) {
+  EXPECT_EQ(colorPairColors(-1), ColorPairColors{});
+  EXPECT_EQ(colorPairColors(kColorPairCount), ColorPairColors{});
 }
 
 } // namespace

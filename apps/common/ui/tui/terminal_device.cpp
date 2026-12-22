@@ -41,27 +41,45 @@ bool probeHeadless(bool forceHeadless) {
   return false;
 }
 
-int colorPairId(Color fg) {
-  switch (fg) {
-  case Color::Red:
-    return 1;
-  case Color::Green:
-    return 2;
-  case Color::Yellow:
-    return 3;
-  case Color::Blue:
-    return 4;
-  case Color::Magenta:
-    return 5;
-  case Color::Cyan:
-    return 6;
-  case Color::White:
-    return 7;
+/// The colours a pair can name, Color::Default through Color::White.
+constexpr int kPaletteSize = static_cast<int>(Color::White) + 1;
+static_assert(kPaletteSize * kPaletteSize == kColorPairCount,
+              "one colour pair per foreground/background combination");
+
+/// @p color's place in the palette; an out-of-range value is Default.
+int paletteIndex(Color color) noexcept {
+  const int index = static_cast<int>(color);
+  return index < kPaletteSize ? index : 0;
+}
+
+/// The curses colour of @p color; -1 is the terminal's own colour
+/// (use_default_colors).
+short cursesColor(Color color) noexcept {
+  switch (color) {
   case Color::Black:
-    return 8;
+    return COLOR_BLACK;
+  case Color::Red:
+    return COLOR_RED;
+  case Color::Green:
+    return COLOR_GREEN;
+  case Color::Yellow:
+    return COLOR_YELLOW;
+  case Color::Blue:
+    return COLOR_BLUE;
+  case Color::Magenta:
+    return COLOR_MAGENTA;
+  case Color::Cyan:
+    return COLOR_CYAN;
+  case Color::White:
+    return COLOR_WHITE;
   default:
-    return 0;
+    return -1;
   }
+}
+
+/// The colour pair @p style is drawn with, out of those curses has.
+int cursesPair(Style style) noexcept {
+  return colorPairFor(style.fg, style.bg, COLOR_PAIRS);
 }
 
 int toCursesAttrs(Style style) {
@@ -70,7 +88,7 @@ int toCursesAttrs(Style style) {
   if (style.dim) attrs |= A_DIM;
   if (style.underline) attrs |= A_UNDERLINE;
   if (style.reverse) attrs |= A_REVERSE;
-  int pair = colorPairId(style.fg);
+  int pair = cursesPair(style);
   if (pair > 0) {
     attrs |= COLOR_PAIR(pair);
   }
@@ -92,7 +110,7 @@ void putCursesCell(int x, int y, const ScreenCell &cell) {
   // setcchar takes the colour pair separately from the video attributes.
   const attr_t attrs = static_cast<attr_t>(toCursesAttrs(cell.style)) &
                        ~static_cast<attr_t>(A_COLOR);
-  const auto pair    = static_cast<short>(colorPairId(cell.style.fg));
+  const auto pair    = static_cast<short>(cursesPair(cell.style));
   cchar_t wcval{};
   if (setcchar(&wcval, text, attrs, pair, nullptr) == OK) {
     mvwadd_wch(stdscr, y, x, &wcval);
@@ -111,6 +129,21 @@ std::optional<CellSpan> clipRowCells(const VirtualScreenBuffer &screen, int y,
   return CellSpan{static_cast<int>(start),
                   cells.subspan(static_cast<std::size_t>(start),
                                 static_cast<std::size_t>(end - start))};
+}
+
+int colorPairFor(Color fg, Color bg, int availablePairs) noexcept {
+  const int fgIndex = paletteIndex(fg);
+  const int pair    = paletteIndex(bg) * kPaletteSize + fgIndex;
+  if (pair < availablePairs) return pair;
+  // Too few pairs for this background: keep the foreground on the
+  // terminal's own background, whose pairs come first.
+  return fgIndex < availablePairs ? fgIndex : 0;
+}
+
+ColorPairColors colorPairColors(int pair) noexcept {
+  if (pair < 0 || pair >= kColorPairCount) return {};
+  return {static_cast<Color>(pair % kPaletteSize),
+          static_cast<Color>(pair / kPaletteSize)};
 }
 
 struct TerminalDevice::CursesState {
@@ -142,14 +175,14 @@ TerminalDevice::TerminalDevice(Options options)
       if (has_colors()) {
         start_color();
         use_default_colors();
-        init_pair(1, COLOR_RED, -1);
-        init_pair(2, COLOR_GREEN, -1);
-        init_pair(3, COLOR_YELLOW, -1);
-        init_pair(4, COLOR_BLUE, -1);
-        init_pair(5, COLOR_MAGENTA, -1);
-        init_pair(6, COLOR_CYAN, -1);
-        init_pair(7, COLOR_WHITE, -1);
-        init_pair(8, COLOR_BLACK, -1);
+        // One pair per foreground/background combination, as many as the
+        // terminal has; colorPairFor falls back for the pairs it lacks.
+        const int pairs = std::min(kColorPairCount, COLOR_PAIRS);
+        for (int pair = 1; pair < pairs; ++pair) {
+          const ColorPairColors colors = colorPairColors(pair);
+          init_pair(static_cast<short>(pair), cursesColor(colors.fg),
+                    cursesColor(colors.bg));
+        }
       }
 
       int rows = 0;
