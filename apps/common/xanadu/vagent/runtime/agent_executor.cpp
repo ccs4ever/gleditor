@@ -2513,7 +2513,8 @@ AgentExecutor::TurnOutcome AgentExecutor::runTurnOnce(State &state,
   flushStats(state);
   // 11. Derive the ready list and the deadline heap from the cells (§5.6).
   deriveSchedule(state);
-  if (++state.sinceCompact >= settings_.compactEvery &&
+  if (settings_.compactEvery != 0 &&
+      ++state.sinceCompact >= settings_.compactEvery &&
       arena.outstandingMarks() == 0) {
     state.sinceCompact = 0;
     zigzag::expectWritten(arena.compact());
@@ -6992,7 +6993,7 @@ AgentSettings AgentSettings::fromModel(const xanadu::SystemStoreModel &model) {
   const auto compact =
       model.getInt64(xanadu::settings::kVagentCompactEvery,
                      static_cast<std::int64_t>(settings.compactEvery));
-  if (compact > 0) {
+  if (compact >= 0) {
     settings.compactEvery = static_cast<std::size_t>(compact);
   }
 

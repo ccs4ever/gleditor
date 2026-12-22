@@ -11,8 +11,8 @@ distinctions matter.
 
 The unified `vagent` command provides both `check` and `check-runtime`; `run` defaults to the actor
 runtime and accepts `--engine=lineage` for the single-node lineage runner. `vagent check` uses the
-bounded frontend, so successful checking there does not establish runtime compatibility. Examples
-in this guide retain their stated validation level. See the
+bounded frontend, so successful checking there does not establish runtime compatibility. Examples in
+this guide retain their stated validation level. See the
 [implementation progress](../design/vagent-implementation.md) for this integration boundary.
 
 ## Contents
@@ -2184,7 +2184,7 @@ imported, the following are available — the reads are `pure`, the rest impure:
 | `code_named(label)`                   | `Code<Cell>` | a fragment head by its `#label`                                       |
 | `test_of(clause)` / `body_of(clause)` | `Code<Cell>` | the clause's `where` test / `spin` body wrapped as a `Code` handle    |
 | `label_of(cell)`                      | `Str`        | a head's `#label` or a learned clause's minted `patch:<n>`            |
-| `patch_heads(patch)`                   | `[Cell]`     | registered heads recorded by a patch, in chain order                  |
+| `patch_heads(patch)`                  | `[Cell]`     | registered heads recorded by a patch, in chain order                  |
 | `validate(cell)`                      | `()`         | succeeds when a fragment head's graph is well formed, fails otherwise |
 | `weight_of(cell)`                     | `Float`      | the `d.weight`/`d.vars` scalar of a junction or named clause          |
 | `value_of(cell)`                      | `any`        | a `Cell`'s bits — the companion to `run` on a `Code<Cell>`            |
@@ -2530,8 +2530,7 @@ build/vagent package app.vagent \
   -o app.vnpkg
 ```
 
-Inspect a package's contents, dependencies, and cryptographic digests with
-`vagent package inspect`:
+Inspect a package's contents, dependencies, and cryptographic digests with `vagent package inspect`:
 
 ```sh
 build/vagent package inspect app.vnpkg
@@ -2693,9 +2692,8 @@ Trace across the cluster:
 
 ## Interactive terminal dashboard
 
-`vagent tui` provides an interactive, terminal-based NCurses dashboard for monitoring live
-agents, inspecting epistemic facts and uncertainty scores, and issuing orchestration commands in
-real time.
+`vagent tui` provides an interactive, terminal-based NCurses dashboard for monitoring live agents,
+inspecting epistemic facts and uncertainty scores, and issuing orchestration commands in real time.
 
 ```sh
 # Launch interactive dashboard with an agent program
@@ -2796,7 +2794,7 @@ an executing vagent binary.
 | `vagent.send_retry_interval` | 1s             | Spacing of redelivery attempts.                                                         |
 | `vagent.renew_fraction`      | 0.8            | Fraction of lease elapsed when renewal starts.                                          |
 | `vagent.ready_per_message`   | 4              | Wake ceiling between messages; P4 must also provide finite service.                     |
-| `vagent.compact_every`       | 64 turns       | Dead-link-run compaction, not whole-arena garbage collection.                           |
+| `vagent.compact_every`       | 0 (off)        | Dead-link-run compaction, not whole-arena garbage collection; 64 turns if unset.        |
 
 Inline messages and answers have a 32 KiB limit; per-turn constructed string budget is also capped
 by the actor grant at at most 32 KiB. Lists and maps are copied when stored, and queries/rank
@@ -2921,20 +2919,20 @@ guide's operational scenarios as runnable deployment instructions.
 
 `vagent check` validates standalone source; `vagent check-runtime` checks the runtime dialect.
 `vagent run` supports the runtime and lineage engines, with the latter exercising the self-hosted
-metaprogramming path. Runtime commands also include cluster nodes, packaging, native-host management,
-and the TUI; examples below distinguish syntax checking from runtime execution.
+metaprogramming path. Runtime commands also include cluster nodes, packaging, native-host
+management, and the TUI; examples below distinguish syntax checking from runtime execution.
 
-| Area                                  | Status and what it means for this guide                                                                                                                         |
-| ------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Syntax, types and static restrictions | `build/vagent check FILE...` runs parse, resolve, expand, and check; `check-runtime` validates the runtime compiler dialect.                                     |
-| Metaprogramming                       | `code"…"`, `Code<T>`, `cells"…"`, `splice`/`static`, and `std:meta` check and expand; use the lineage engine to execute supported meta operations.                 |
-| Internal Vortex compiler              | Programs compile to Vortex opcode graphs and run through `LocalHost`/`AgentExecutor` or the single-node `MeshActorRuntime`/`VagentAdapter` lineage runner.      |
-| Running an agent                      | `vagent run FILE [--engine runtime|lineage] [--agent NAME] [--arg K=V] [--send ...] [--advance DUR]` runs a local agent; the default engine is `runtime`.        |
-| Cluster nodes and routing             | `vagent node` runs concurrent nodes with non-blocking TCP peer routing.                                                                                         |
-| Cluster packaging                     | `vagent package` builds or inspects multi-target `.vnpkg` packages with bundled libraries and author provenance.                                                  |
-| Native host sandbox                   | `vagent native seal`, `approve`, and `withdraw` manage sandboxed `.vnprog` modules.                                                                               |
-| Terminal user interface (TUI)         | `vagent tui` launches the interactive NCurses dashboard for monitoring, querying, and orchestrating agents.                                                      |
-| Deferred extensions                   | StoreWriter, cross-owner spaces, large-value handles, arbitrary suspension, protocol declarations, and shared programs remain deferred.                          |
+| Area                                  | Status and what it means for this guide                                                                                                                    |
+| ------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Syntax, types and static restrictions | `build/vagent check FILE...` runs parse, resolve, expand, and check; `check-runtime` validates the runtime compiler dialect.                               |
+| Metaprogramming                       | `code"…"`, `Code<T>`, `cells"…"`, `splice`/`static`, and `std:meta` check and expand; use the lineage engine to execute supported meta operations.         |
+| Internal Vortex compiler              | Programs compile to Vortex opcode graphs and run through `LocalHost`/`AgentExecutor` or the single-node `MeshActorRuntime`/`VagentAdapter` lineage runner. |
+| Running an agent                      | `vagent run FILE [--engine runtime\|lineage] [--agent NAME] [--arg K=V] [--send ...] [--advance DUR]` runs a local agent; the default engine is `runtime`. |
+| Cluster nodes and routing             | `vagent node` runs concurrent nodes with non-blocking TCP peer routing.                                                                                    |
+| Cluster packaging                     | `vagent package` builds or inspects multi-target `.vnpkg` packages with bundled libraries and author provenance.                                           |
+| Native host sandbox                   | `vagent native seal`, `approve`, and `withdraw` manage sandboxed `.vnprog` modules.                                                                        |
+| Terminal user interface (TUI)         | `vagent tui` launches the interactive NCurses dashboard for monitoring, querying, and orchestrating agents.                                                |
+| Deferred extensions                   | StoreWriter, cross-owner spaces, large-value handles, arbitrary suspension, protocol declarations, and shared programs remain deferred.                    |
 
 ### Command line reference
 

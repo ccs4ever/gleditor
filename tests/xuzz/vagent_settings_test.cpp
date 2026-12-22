@@ -60,16 +60,18 @@ TEST(VagentSettingsTest, DefaultFallbacksFromInitializedStore) {
   Store store;
   store.setSystem(true);
   initializeSystemStore(store, SystemDocKind::Settings);
+  AgentSettings expected;
+  expected.compactEvery = 0;
 
   const auto settings = AgentSettings::fromStore(store);
-  EXPECT_EQ(settings, AgentSettings{});
+  EXPECT_EQ(settings, expected);
 
   const auto hostOptions = LocalHost::Options::fromStore(store);
-  EXPECT_EQ(hostOptions.settings, AgentSettings{});
+  EXPECT_EQ(hostOptions.settings, expected);
   EXPECT_EQ(hostOptions.maxInstructions, 10'000'000U);
 
   const auto clusterOptions = cluster::ClusterNode::Options::fromStore(store);
-  EXPECT_EQ(clusterOptions.hostOptions.settings, AgentSettings{});
+  EXPECT_EQ(clusterOptions.hostOptions.settings, expected);
   EXPECT_EQ(clusterOptions.hostOptions.maxInstructions, 10'000'000U);
 }
 
@@ -77,20 +79,22 @@ TEST(VagentSettingsTest, DefaultFallbacksFromManifold) {
   Store store;
   store.setSystem(true);
   initializeSystemStore(store, SystemDocKind::Settings);
+  AgentSettings expected;
+  expected.compactEvery = 0;
 
   const auto manifold = store.rebuildManifold(store.primaryCurrentVersion());
   const auto settings =
       AgentSettings::fromManifold(manifold, store.homeCell(), &store);
-  EXPECT_EQ(settings, AgentSettings{});
+  EXPECT_EQ(settings, expected);
 
   const auto hostOptions =
       LocalHost::Options::fromManifold(manifold, store.homeCell(), &store);
-  EXPECT_EQ(hostOptions.settings, AgentSettings{});
+  EXPECT_EQ(hostOptions.settings, expected);
   EXPECT_EQ(hostOptions.maxInstructions, 10'000'000U);
 
   const auto clusterOptions = cluster::ClusterNode::Options::fromManifold(
       manifold, store.homeCell(), &store);
-  EXPECT_EQ(clusterOptions.hostOptions.settings, AgentSettings{});
+  EXPECT_EQ(clusterOptions.hostOptions.settings, expected);
   EXPECT_EQ(clusterOptions.hostOptions.maxInstructions, 10'000'000U);
 }
 

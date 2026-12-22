@@ -491,6 +491,32 @@ TEST_F(VagentExecutor, InitTurnRunsOnceAndSetsInitialized) {
   EXPECT_EQ(intField(*pid, std::string(kFieldTurnCount)), 3);
 }
 
+TEST_F(VagentExecutor, ZeroCompactIntervalLeavesDeadLinksIntact) {
+  AgentSettings settings;
+  settings.compactEvery = 0;
+  build(settings);
+  const auto pid = exec->launch("Counter", "c");
+  ASSERT_TRUE(pid);
+  exec->pumpUntilIdle();
+
+  auto *ctx = exec->context(*pid);
+  ASSERT_NE(ctx, nullptr);
+  auto &arena    = ctx->arena;
+  const auto dim = ctx->core.findOrMintDimension("d.test_compaction");
+  const auto otherDim =
+      ctx->core.findOrMintDimension("d.test_compaction_other");
+  const auto a = arena.makeCell();
+  const auto b = arena.makeCell();
+  const auto c = arena.makeCell();
+  ASSERT_TRUE(arena.compact());
+  ASSERT_TRUE(arena.link(a, dim, zigzag::DimVector::POS, b));
+  ASSERT_TRUE(arena.link(a, otherDim, zigzag::DimVector::POS, c));
+  ASSERT_GT(arena.deadLinks(), 0U);
+
+  ASSERT_TRUE(runtime->wake(*pid, now));
+  EXPECT_GT(arena.deadLinks(), 0U);
+}
+
 TEST_F(VagentExecutor, MessageTurnInitialisesFirstThenWritesAField) {
   build();
   const auto pid = exec->launch("Counter", "c");
