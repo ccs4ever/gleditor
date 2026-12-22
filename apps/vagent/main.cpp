@@ -47,6 +47,8 @@
 #include <variant>
 #include <vector>
 
+#include "common/ui/tui/vagent/agent_tui.hpp"
+#include "common/ui/tui/vagent/ncurses_actor.hpp"
 #include "common/xanadu/merkle_ledger.hpp"
 #include "common/xanadu/program_limits.hpp"
 #include "common/xanadu/store.hpp"
@@ -62,8 +64,6 @@
 #include "common/xanadu/vagent/runtime/program.hpp"
 #include "common/xanadu/vagent/runtime/upgrade_schema.hpp"
 #include "common/xanadu/vagent/token.hpp"
-#include "common/xanadu/vagent/tui/agent_tui.hpp"
-#include "common/xanadu/vagent/tui/ncurses_actor.hpp"
 #include "common/xanadu/vortex/mesh_actor.hpp"
 #include "common/xanadu/vql/contract_executor.hpp"
 #include "common/xanadu/zigzag/cell_views.hpp"
@@ -204,7 +204,8 @@ bool runLineageFile(std::string_view path, const std::vector<SendSpec> &sends,
     return xanadu::vql::installContractExecutor(vm);
   };
   MeshActorRuntime runtime{node, 1, std::move(runtimeOptions)};
-  VagentAdapter adapter;
+  VagentAdapter adapter{xanadu::vagent::VagentExecutor{
+      [&limits](const std::string_view key) { return limits.value(key); }}};
   const Fingerprint identity{};
   const ActorPid client{node, "runner", 1, 1};
 

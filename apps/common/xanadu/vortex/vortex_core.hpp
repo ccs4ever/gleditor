@@ -658,9 +658,6 @@ public:
   [[nodiscard]] zigzag::RankView<ArenaManifold>
   wingSlots(CellRef opcode, DimVector side) const noexcept;
   [[nodiscard]] std::vector<CellRef> inputsOf(CellRef opcode) const;
-  /// Input operands without P16 handle dereferencing, for slot-level opcodes
-  /// that inspect or refuse structural handles directly.
-  [[nodiscard]] std::vector<CellRef> directInputsOf(CellRef opcode) const;
   [[nodiscard]] std::vector<CellRef> outputsOf(CellRef opcode) const;
   [[nodiscard]] std::vector<CellRef>
   rawWingSlotsOf(CellRef opcode, bool rightWing = false) const;
@@ -717,8 +714,8 @@ private:
   [[nodiscard]] std::optional<DimRef>
   baseDimensionNamed(std::string_view name) const;
   /// The operands on @p opcode's input (POS) or output (NEG) wing.
-  [[nodiscard]] std::vector<CellRef> wingOf(CellRef opcode, DimVector side,
-                                            bool followHandles = true) const;
+  [[nodiscard]] std::vector<CellRef> wingOf(CellRef opcode,
+                                            DimVector side) const;
   /// The conditions on @p opcode's pre (NEG) or post (POS) contract rank.
   [[nodiscard]] std::vector<CellRef> contractOf(CellRef opcode,
                                                 DimVector side) const;
