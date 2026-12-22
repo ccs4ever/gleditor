@@ -134,6 +134,47 @@ TEST(TuiFoundationScreenBuffer, DrawBoxRendersBordersAndTitle) {
   EXPECT_EQ(buf.at(19, 4).codepoint, U'+');
 }
 
+TEST(TuiFoundationScreenBuffer, DrawBoxClipsAsciiTitleToInterior) {
+  VirtualScreenBuffer buf(10, 3);
+  // A width-10 box leaves 6 title cells between the padding spaces.
+  buf.drawBox(0, 0, 10, 3, BorderStyle::Ascii, {}, "ABCDEFGHIJ");
+  EXPECT_EQ(buf.line(0), "+ ABCDEF +");
+}
+
+TEST(TuiFoundationScreenBuffer, DrawBoxClipsMultibyteTitleAtCharBoundary) {
+  VirtualScreenBuffer buf(9, 3);
+  // Seven U+00E9 (two bytes, one cell each) clip to five cells, not five
+  // bytes, and never split a sequence into a '?' replacement.
+  buf.drawBox(0, 0, 9, 3, BorderStyle::Ascii, {},
+              "\xC3\xA9\xC3\xA9\xC3\xA9\xC3\xA9\xC3\xA9\xC3\xA9\xC3\xA9");
+  EXPECT_EQ(buf.line(0),
+            "+ \xC3\xA9\xC3\xA9\xC3\xA9\xC3\xA9\xC3\xA9 +");
+}
+
+TEST(TuiFoundationScreenBuffer, DrawBoxClipsWideTitleByRenderedWidth) {
+  VirtualScreenBuffer buf(9, 3);
+  // U+4E00 U+4E8C U+4E09 U+56DB are two cells each; five title cells fit
+  // only the first two, and the trailing space follows the fourth cell.
+  buf.drawBox(0, 0, 9, 3, BorderStyle::Ascii, {},
+              "\xE4\xB8\x80\xE4\xBA\x8C\xE4\xB8\x89\xE5\x9B\x9B");
+  EXPECT_EQ(buf.line(0), "+ \xE4\xB8\x80\xE4\xBA\x8C -+");
+  EXPECT_EQ(buf.at(2, 0).codepoint, U'\x4E00');
+  EXPECT_EQ(buf.at(4, 0).codepoint, U'\x4E8C');
+  EXPECT_EQ(buf.at(5, 0).width, 0);
+  EXPECT_EQ(buf.at(6, 0).codepoint, U' ');
+  EXPECT_EQ(buf.at(7, 0).codepoint, U'-');
+}
+
+TEST(TuiFoundationScreenBuffer, DrawBoxTrailingSpaceFollowsRenderedTitle) {
+  VirtualScreenBuffer buf(10, 3);
+  // U+4E00 is three bytes but two cells: the trailing space sits right
+  // after it rather than three cells (one per byte) past the title start.
+  buf.drawBox(0, 0, 10, 3, BorderStyle::Ascii, {}, "\xE4\xB8\x80");
+  EXPECT_EQ(buf.line(0), "+ \xE4\xB8\x80 ----+");
+  EXPECT_EQ(buf.at(4, 0).codepoint, U' ');
+  EXPECT_EQ(buf.at(5, 0).codepoint, U'-');
+}
+
 // -- Viewport (P22.4) --------------------------------------------------------
 
 TEST(TuiFoundationViewport, ScrollToPastWindowAdvancesTop) {

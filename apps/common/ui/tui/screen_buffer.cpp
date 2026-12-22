@@ -104,6 +104,29 @@ std::string encodeUtf8(char32_t cp) {
   return out;
 }
 
+struct ClippedText {
+  std::string_view text;
+  int cells;
+};
+
+/// Returns the longest prefix of @p text that putString would render in at
+/// most @p maxCells cells, cut only at decoded character boundaries, together
+/// with the number of cells it occupies. Stops at the first line break, as
+/// putString does.
+ClippedText clipToCells(std::string_view text, int maxCells) noexcept {
+  int cells     = 0;
+  std::size_t i = 0;
+  while (i < text.size()) {
+    const Utf8Decoded decoded = decodeUtf8(text, i);
+    if (decoded.codepoint == U'\n' || decoded.codepoint == U'\r') break;
+    const int advance = std::max(1, codepointWidth(decoded.codepoint));
+    if (cells + advance > maxCells) break;
+    cells += advance;
+    i += decoded.length;
+  }
+  return {text.substr(0, i), cells};
+}
+
 struct BoxGlyphs {
   char32_t topLeft;
   char32_t topRight;
@@ -241,14 +264,10 @@ void VirtualScreenBuffer::drawBox(int x, int y, int w, int h,
 
   // Title centered or left with 1 space offset
   if (!title.empty() && w > 4) {
-    const int maxTitleLen = w - 4;
-    const std::string_view displayTitle =
-        title.size() > static_cast<std::size_t>(maxTitleLen)
-            ? title.substr(0, static_cast<std::size_t>(maxTitleLen))
-            : title;
+    const ClippedText displayTitle = clipToCells(title, w - 4);
     put(x + 1, y, U' ', style);
-    putString(x + 2, y, displayTitle, style);
-    put(x + 2 + static_cast<int>(displayTitle.size()), y, U' ', style);
+    putString(x + 2, y, displayTitle.text, style);
+    put(x + 2 + displayTitle.cells, y, U' ', style);
   }
 }
 
