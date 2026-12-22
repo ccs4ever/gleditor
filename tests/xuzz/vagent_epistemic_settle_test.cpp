@@ -390,13 +390,14 @@ TEST_F(VagentEpistemicSettle, TheDiscardSucceedsWithTheSlotGateClosed) {
   on -at(?w, ?x) [x < 100.0] { drops := drops + 1 }
   on +boom(?n) { believe boom(n + 1) }
 )vagent";
+  constexpr int kKeys  = 24;
   const auto run       = [&](std::size_t slots,
                        double x) -> std::pair<std::size_t, std::size_t> {
     AgentSettings settings;
-    settings.epistemic.keysPerSource = 16;
+    settings.epistemic.keysPerSource = kKeys;
     if (slots != 0) settings.epistemic.arenaSlots = slots;
     start(kBody, {"at"}, settings, {}, kBoom);
-    for (int i = 0; i < 16; ++i)
+    for (int i = 0; i < kKeys; ++i)
       observe(reading(kP1, "k" + std::to_string(i), x + i));
     const auto before = ctx().arena.cellCount();
     retire(kP1);
@@ -410,13 +411,14 @@ TEST_F(VagentEpistemicSettle, TheDiscardSucceedsWithTheSlotGateClosed) {
   // Control: with room, the same shape of change settles.
   run(0, 1.0);
   ASSERT_TRUE(changeOutcome(kP1).settle);
-  EXPECT_EQ(changeOutcome(kP1).settle->settled, 16U);
-  EXPECT_EQ(intField("drops"), 16);
+  EXPECT_EQ(changeOutcome(kP1).settle->settled,
+            static_cast<std::size_t>(kKeys));
+  EXPECT_EQ(intField("drops"), kKeys);
   run(slots, 1.0);
   const auto out = changeOutcome(kP1);
   EXPECT_EQ(out.kind, IngestOutcome::Kind::Committed);
   ASSERT_TRUE(out.settle);
-  EXPECT_EQ(out.settle->discarded, 16U);
+  EXPECT_EQ(out.settle->discarded, static_cast<std::size_t>(kKeys));
   EXPECT_EQ(out.settle->settled, 0U);
   EXPECT_EQ(intField("drops"), 0);
   EXPECT_TRUE(queueEmpty());

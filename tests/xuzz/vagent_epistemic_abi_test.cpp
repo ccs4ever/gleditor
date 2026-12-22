@@ -6,7 +6,9 @@
 #include <stdexcept>
 
 #include "common/xanadu/vagent/runtime/agent_executor.hpp"
+#include "common/xanadu/vagent/runtime/epistemic_abi_policy.hpp"
 #include "common/xanadu/vagent/runtime/epistemic_limits.hpp"
+#include "common/xanadu/vagent/runtime/epistemic_policy.hpp"
 #include "common/xanadu/vagent/runtime/program.hpp"
 #include "common/xanadu/vagent/runtime/runtime_abi.hpp"
 
@@ -140,7 +142,13 @@ TEST(VagentEpistemicAbi, HealthNamesAndOrdersArePinned) {
   EXPECT_EQ(kHealthFixedCells, 14);
   EXPECT_EQ(kReasonCells, 16);
   EXPECT_EQ(kActionCells, 20);
-  EXPECT_EQ(healthBound(3, 4), 142);
+  EXPECT_EQ(healthCellsOf(3, 4), 142);
+  EXPECT_EQ(healthBound(3, 1, 1, 4), 158);
+  EXPECT_EQ(healthBound(3, 1, 3, 4), 190);
+  EXPECT_EQ(kObsCountedCodesVersion, "counted_codes_version");
+  EXPECT_EQ(kObsFrozen, "frozen");
+  EXPECT_EQ(kCalibRecordName, "CalibrationRecord");
+  EXPECT_EQ(kCalibBaseCells, 31);
   EXPECT_EQ(kHeadroomDivisor, 16U);
   EXPECT_EQ(kProfileActionSeq, "action_seq");
   EXPECT_EQ(kProfileFaultSeq, "fault_seq");
@@ -160,6 +168,18 @@ TEST(VagentEpistemicAbi, HealthNamesAndOrdersArePinned) {
   EXPECT_EQ(kReasonKindSuspect, "suspect");
   EXPECT_EQ(kReasonOriginOperator, "operator");
   EXPECT_EQ(kReasonOriginDevice, "device");
+  EXPECT_EQ(kReasonOriginEvidence, "evidence");
+  EXPECT_EQ(kReasonFreeze, "freeze");
+  EXPECT_EQ(kProfileReportFloor, "report_floor");
+  EXPECT_EQ(kHealthKindDeviceRaise, "device_raise");
+  EXPECT_EQ(kHealthKindDeviceClear, "device_clear");
+  EXPECT_EQ(kHealthKindDeviceIsolate, "device_isolate");
+  EXPECT_EQ(kHealthTurnClearOrigin, "clear_origin");
+  EXPECT_EQ(kHealthTurnReportFloor, "report_floor");
+  EXPECT_EQ(kTurnReport, "report");
+  EXPECT_EQ(kReportActionRaise, "raise");
+  EXPECT_EQ(kReportActionClear, "clear");
+  EXPECT_EQ(kReportActionFail, "fail");
   EXPECT_EQ(kObsRetiredBy, "retired_by");
   EXPECT_EQ(kRetiredByAdvance, "advance");
   EXPECT_EQ(kRetiredByRetire, "retire");
@@ -180,10 +200,13 @@ TEST(VagentEpistemicAbi, HealthNamesAndOrdersArePinned) {
             "InvalidValue");
   EXPECT_EQ(epistemicRefusalName(EpistemicRefusal::InvalidAcquisition),
             "InvalidAcquisition");
+  EXPECT_EQ(epistemicRefusalName(EpistemicRefusal::ReportRateLimited),
+            "ReportRateLimited");
   EXPECT_EQ(outcomeClassOf("InvalidValue"), OutcomeClass::Terminal);
   EXPECT_EQ(outcomeClassOf("InvalidAcquisition"), OutcomeClass::Terminal);
   EXPECT_EQ(outcomeClassOf("ClockEpochRegression"), OutcomeClass::Terminal);
   EXPECT_EQ(outcomeClassOf("ClockMappingRegression"), OutcomeClass::Terminal);
+  EXPECT_EQ(outcomeClassOf("ReportRateLimited"), OutcomeClass::Retryable);
 }
 
 TEST(VagentEpistemicAbi, ScopeNestingSettingsRejectInvalidSignedValues) {
@@ -266,5 +289,21 @@ agent A {
   const auto *context = host.executor().context(*pid);
   ASSERT_NE(context, nullptr);
   EXPECT_FALSE(context->vm.scopedEvaluationLimits());
+}
+
+TEST(VagentEpistemicAbi, PolicyRecordAndEncodingArePinned) {
+  EXPECT_EQ(kPolicyEncoding, "vagent-policy-3");
+  EXPECT_EQ(kEpistemicPolicyRecordName, "EpistemicPolicy");
+  EXPECT_EQ(kPolicyEncodingField, "encoding");
+  EXPECT_EQ(kPolicySignature, "signature");
+  EXPECT_EQ(kPolicyHash, "hash");
+  EXPECT_EQ(kPolicyDomain, "domain");
+  EXPECT_EQ(kPolicyGroupEpoch, "group_epoch");
+  EXPECT_EQ(kPolicyGroups, "groups");
+  EXPECT_DOUBLE_EQ(kDefaultScoreTolerance, 1e-9);
+  EXPECT_DOUBLE_EQ(kDefaultEpsilonW, 1e-6);
+  EXPECT_DOUBLE_EQ(kDefaultEpsilonFloor, 1e-3);
+  EXPECT_DOUBLE_EQ(kDefaultRiskC, 1.0);
+  EXPECT_DOUBLE_EQ(kDefaultSgdFeatureClip, 10.0);
 }
 } // namespace

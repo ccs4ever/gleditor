@@ -39,6 +39,9 @@
 #include <string_view>
 #include <vector>
 
+#include "common/xanadu/vagent/runtime/epistemic_abi_ledger.hpp"
+
+#include "common/xanadu/vagent/runtime/epistemic_abi_calibration.hpp"
 #include "common/xanadu/vagent/runtime/epistemic_abi_health.hpp"
 #include "common/xanadu/zigzag/arena_manifold.hpp"
 
@@ -589,6 +592,12 @@ inline constexpr std::string_view kObsModelEpoch       = "model_epoch";
 inline constexpr std::string_view kObsCalibrationEpoch = "calibration_epoch";
 inline constexpr std::string_view kObsFeatureSchema    = "feature_schema";
 inline constexpr std::string_view kObsFeatures         = "features";
+/// Counted-refusal codes version in force when ingested (`m7`, `I4-D2` §8.3).
+inline constexpr std::string_view kObsCountedCodesVersion =
+    "counted_codes_version";
+/// Optional `Bool` stamp (`ML-5`): `true` when ingested under a device freeze
+/// reason or retroactively flagged by `freeze_check`; absent otherwise.
+inline constexpr std::string_view kObsFrozen = "frozen";
 /// Names the executor's steady clock, whose readings mean nothing to another.
 inline constexpr std::string_view kObsClockInstance = "clock_instance";
 /// The source's health when the record was ingested.
@@ -896,10 +905,20 @@ struct CompiledAgent {
   /// Runs one operator health action per `$turn.health` (P19 I3-2c1);
   /// present exactly when `observeEntry` is.
   std::optional<zigzag::CellRef> healthEntry{};
+  /// Runs one authenticated sensor health report per `$turn.report` (P19
+  /// I3-3d); present exactly when `observeEntry` is.
+  std::optional<zigzag::CellRef> deviceReportEntry{};
   /// Notes the segment rule of the clock lineage per `$turn.clock` and, for a
   /// test, answers `$turn.clock_rebase` (P19 I3-3b2); present exactly when
   /// `observeEntry` is.
   std::optional<zigzag::CellRef> clockEntry{};
+  /// Applies one label adjudication per `$turn.ledger` (`P19 I5-1a`); present
+  /// exactly when `observeEntry` is.
+  std::optional<zigzag::CellRef> ledgerEntry{};
+  /// Admits a dependence-group partition per `$turn.groups` (and answers
+  /// diagnostic `$turn.group_resolve`, `P19 I4-4`); present exactly when
+  /// `observeEntry` is.
+  std::optional<zigzag::CellRef> groupEntry{};
   std::map<std::string, zigzag::CellRef, std::less<>> fieldDefaults;
   std::map<std::string, CompiledContainer, std::less<>> skills;
   std::map<std::string, CompiledContainer, std::less<>> behaviors;

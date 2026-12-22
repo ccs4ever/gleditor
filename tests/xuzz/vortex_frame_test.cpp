@@ -498,10 +498,8 @@ TEST(VortexFrameTest, InPlaceIdentityPreservesScalarPayload) {
                                                    .resultPorts = {argument}});
   ASSERT_TRUE(descriptor);
   h.core.bindInput(ret, *descriptor);
-  // Any payload beyond the opcode ceiling: a scalar below it reads as an
-  // opcode kind, which a result destination may not be.
-  constexpr std::int64_t payload{1000};
-  const auto scalar    = h.arena.makeScalarCell(payload);
+  constexpr auto payload = static_cast<std::int64_t>(opcodeCount);
+  const auto scalar      = h.arena.makeScalarCell(payload);
   const auto call      = h.invoke(*descriptor, scalar, scalar);
   const auto cursor    = h.entry(call);
   const auto execution = h.vm.run(cursor, 20);

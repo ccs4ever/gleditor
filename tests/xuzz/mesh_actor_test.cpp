@@ -28,16 +28,16 @@ ActorMessage spawnRequest(std::string requestId = "spawn-1") {
 }
 
 ActorGrant grantFor(const ActorMessage &request) {
-  return {request.programRef,
-          "sha256:immutable-base",
-          100000,
-          10000,
-          0,
-          32768,
-          100,
-          65536,
-          wall + 100s,
-          true};
+  return {.programRef      = request.programRef,
+          .baseRef         = "sha256:immutable-base",
+          .maxInstructions = 100000,
+          .maxCells        = 10000,
+          .maxOutputBytes  = 32768,
+          .maxSolutions    = 100,
+          .maxMailboxBytes = 65536,
+          .expiresAt       = wall + 100s,
+          .immutable       = true,
+          .maxLiveCells    = 0};
 }
 
 void authorize(MeshActorRuntime &runtime, const Fingerprint &identity) {

@@ -13,9 +13,9 @@
 #include "common/xanadu/vagent/runtime/reconciler.hpp"
 #include "common/xanadu/vagent/runtime/settle_discard.hpp"
 #include "common/xanadu/vagent/runtime/upgrade_schema.hpp"
+#include "common/xanadu/zigzag/arena_savepoint.hpp"
 #include "common/xanadu/zigzag/manifold.hpp"
 
-#include <cstdio>
 #include <gleditor/logging.hpp>
 #include <random>
 
@@ -37,6 +37,7 @@
 
 #if defined(__linux__)
 #include <sys/eventfd.h>
+#include <time.h>
 #endif
 #include <unistd.h>
 
@@ -112,6 +113,12 @@ constexpr std::string_view kFailStatement  = "fail";
 constexpr std::string_view kFailUnfinished = "unfinished";
 
 constexpr std::string_view kVmMaxCycles = "Exceeded max cycles";
+
+bool isVmFuelFailure(std::string_view message) noexcept {
+  return message == "Vortex evaluation work budget exhausted" ||
+         message == "Vortex evaluation byte budget exhausted" ||
+         message.starts_with("ArenaManifold exhausted:");
+}
 
 /// Intentions are cells; the adapter reads and marks them between turns.
 /// A top-level intention is on the agent's `d.intention` rank and its subgoal
@@ -197,11 +204,17 @@ std::string composeRemoved(const HealthAction &action,
     return item;
   };
   if (const auto *clear = std::get_if<Clear>(&action)) {
-    for (const auto &reason : snapshot.reasons)
-      if (reason.kind == kReasonKindDegraded &&
-          reason.origin == kReasonOriginOperator &&
-          (!clear->code || reason.code == *clear->code))
+    for (const auto &reason : snapshot.reasons) {
+      if (clear->origin == ClearOrigin::Device) {
+        if (reason.origin == kReasonOriginDevice && clear->code &&
+            reason.code == *clear->code)
+          items.push_back(capped(reason.kind + ":" + reason.code));
+      } else if (reason.kind == kReasonKindDegraded &&
+                 reason.origin == kReasonOriginOperator &&
+                 (!clear->code || reason.code == *clear->code)) {
         items.push_back(capped(reason.code));
+      }
+    }
   } else if (std::holds_alternative<Reset>(action)) {
     if (snapshot.faulted)
       items.push_back(capped("fault=" + snapshot.faultCode + "/" +
@@ -511,7 +524,23 @@ std::string_view toString(CheckpointRefusal refusal) noexcept {
 
 AgentClock AgentClock::system() {
   return AgentClock{.wall   = [] { return std::chrono::system_clock::now(); },
-                    .steady = [] { return std::chrono::steady_clock::now(); }};
+                    .steady = []() -> zigzag::vortex::mesh::ActorTime {
+#if defined(__linux__) && defined(CLOCK_BOOTTIME)
+                      // I3-3D Q10: CLOCK_BOOTTIME includes suspended time, so
+                      // grant lifetimes, deadlines, and steady-basis mappings
+                      // do not freeze across suspend. Segments still cover wall
+                      // steps and non-Linux hosts.
+                      timespec ts{};
+                      if (clock_gettime(CLOCK_BOOTTIME, &ts) == 0) {
+                        const auto ns = std::chrono::seconds(ts.tv_sec) +
+                                        std::chrono::nanoseconds(ts.tv_nsec);
+                        return zigzag::vortex::mesh::ActorTime{
+                            std::chrono::duration_cast<
+                                zigzag::vortex::mesh::ActorTime::duration>(ns)};
+                      }
+#endif
+                      return std::chrono::steady_clock::now();
+                    }};
 }
 
 AgentExecutor::AgentExecutor(zigzag::vortex::mesh::MeshActorRuntime &runtime,
@@ -541,22 +570,6 @@ AgentExecutor::AgentExecutor(zigzag::vortex::mesh::MeshActorRuntime &runtime,
                       settings_.epistemic.arenaSlots / kSlotReserveDivisor,
                       static_cast<std::size_t>(zigzag::ephemeralBit));
   }
-  // Not a `validate()` rule, because small legitimate settings break it: a
-  // full complement of sources at their health bound would not fit.
-  if (const auto &ep = settings_.epistemic;
-      ep.maxSources * (static_cast<std::size_t>(
-                           healthBound(ep.healthReasons, ep.healthActions)) +
-                       kProfileBaseCells) >
-      ep.cells)
-    GLEDITOR_LOG_WARN(
-        kLog,
-        "epistemic cells {} cannot hold {} sources at their health bound "
-        "({} cells each with the profile): ingestion refuses EpistemicBudget "
-        "once the reserve does not fit",
-        ep.cells, ep.maxSources,
-        static_cast<std::size_t>(
-            healthBound(ep.healthReasons, ep.healthActions)) +
-            kProfileBaseCells);
   // A note applies its counts in queue order, which can displace a refusal
   // decided in the arena by up to the per-source queue share; the error is
   // 2^(share / half-life). Legitimate to configure, so a warning (R3-2).
@@ -877,6 +890,7 @@ bool AgentExecutor::prepare(State &state, WorkerContext &context,
         (compiled->failStepEntry && !sound(*compiled->failStepEntry)) ||
         (compiled->settleEntry && !sound(*compiled->settleEntry)) ||
         (compiled->healthEntry && !sound(*compiled->healthEntry)) ||
+        (compiled->deviceReportEntry && !sound(*compiled->deviceReportEntry)) ||
         (compiled->clockEntry && !sound(*compiled->clockEntry))) {
       GLEDITOR_LOG_DEBUG(kLog, "instantiate returned a cell the arena lacks");
       return false;
@@ -884,6 +898,36 @@ bool AgentExecutor::prepare(State &state, WorkerContext &context,
     state.agent = *compiled;
     state.dims  = registerDimensions(arena);
     state.vd    = valueDims(context.core);
+    // Warn once per executor when an arbitrating agent runs under a cell
+    // ceiling smaller than `maxSources * (healthBound + kProfileBaseCells)`;
+    // plain non-arbitrating agents have no profiles and stay quiet (R3-2).
+    if (state.agent.healthEntry && !warnedHealthBound_) {
+      warnedHealthBound_ = true;
+      if (const auto &ep = settings_.epistemic;
+          ep.maxSources * (static_cast<std::size_t>(healthBound(
+                               ep.healthReasons, ep.healthDeviceReasons,
+                               ep.healthEvidenceReasons, ep.healthActions)) +
+                           kProfileBaseCells) >
+          ep.cells)
+        GLEDITOR_LOG_WARN(
+            kLog,
+            "epistemic cells {} cannot hold {} sources at their health bound "
+            "({} cells each with the profile): ingestion refuses "
+            "EpistemicBudget once the reserve does not fit",
+            ep.cells, ep.maxSources,
+            static_cast<std::size_t>(
+                healthBound(ep.healthReasons, ep.healthDeviceReasons,
+                            ep.healthEvidenceReasons, ep.healthActions)) +
+                kProfileBaseCells);
+      if (const auto &ep = settings_.epistemic;
+          ep.freezeMinReadings > static_cast<std::int64_t>(ep.history))
+        GLEDITOR_LOG_WARN(
+            kLog,
+            "epistemic freeze_min_readings ({}) exceeds epistemic_history "
+            "({}): single-key streams cannot accumulate enough retained "
+            "readings to be evaluated by freeze_check",
+            ep.freezeMinReadings, ep.history);
+    }
     // Neither the oracle nor a cut callback is ever set for an agent, so the
     // Dewey path would only be copied into every choice point (P12).
     context.vm.setDeweyTracking(false);
@@ -1482,6 +1526,11 @@ AgentExecutor::TurnOutcome AgentExecutor::deliverHost(State &state,
     TurnSpec spec;
     spec.entry      = event.entry;
     spec.turnFields = event.turnFields;
+    std::optional<WireValue> inspectedTurn;
+    const bool inspectPrune =
+        event.ingest
+            ? prepareIngestTurn(state, *event.ingest, spec, inspectedTurn)
+            : false;
     if (event.refusalsOf && event.charge) {
       // A reset that committed after this note's refusals were decided
       // repaired what they were about: their share of the estimator goes,
@@ -1625,6 +1674,15 @@ AgentExecutor::TurnOutcome AgentExecutor::deliverHost(State &state,
               if (a.code)
                 healthRec.set(std::string(kHealthTurnCode),
                               WireValue::text(*a.code));
+              if (a.origin == ClearOrigin::Device) {
+                healthRec.set(
+                    std::string(kHealthTurnClearOrigin),
+                    WireValue::text(std::string(kReasonOriginDevice)));
+                if (event.health->reportFloor)
+                  healthRec.set(std::string(kHealthTurnReportFloor),
+                                WireValue::integer(static_cast<std::int64_t>(
+                                    *event.health->reportFloor)));
+              }
             } else if constexpr (std::is_same_v<T, Reset>) {
               healthRec.set(std::string(kHealthTurnExpectResetEpoch),
                             WireValue::integer(
@@ -1684,6 +1742,38 @@ AgentExecutor::TurnOutcome AgentExecutor::deliverHost(State &state,
                       WireValue::integer(closed ? closed->content : 0));
         healthRec.set(std::string(kHealthTurnDroppedOther),
                       WireValue::integer(closed ? closed->other : 0));
+        if (state.context) {
+          const auto &arena = state.context->arena;
+          const auto nextEpoch =
+              static_cast<std::int64_t>(
+                  std::get<Reset>(event.health->action).expectResetEpoch) +
+              1;
+          WireList hashes;
+          for (const auto profile : zigzag::rankAfter(
+                   arena, state.agent.agentCell, state.dims.trust)) {
+            if (arena.textOf(profile) != event.health->principal) continue;
+            for (const auto cal :
+                 zigzag::rankAfter(arena, profile, state.dims.epistemic)) {
+              if (arena.textOf(cal) != kCalibRecordName) continue;
+              const auto textOfField = [&](std::string_view name) {
+                const auto v = fieldValue(arena, state.vd, cal, name);
+                return v ? arena.textOf(*v) : std::string{};
+              };
+              const auto intOfField = [&](std::string_view name) {
+                const auto v = fieldValue(arena, state.vd, cal, name);
+                return v ? arena.asInt64(*v).value_or(0) : std::int64_t{0};
+              };
+              hashes.push_back(WireValue::text(calibrationKeyHash(
+                  textOfField(kCalibPrincipal), textOfField(kCalibPredicate),
+                  textOfField(kCalibDomain), nextEpoch,
+                  intOfField(kCalibModelEpoch),
+                  intOfField(kCalibFeatureSchema))));
+            }
+            break;
+          }
+          healthRec.set(std::string(kHealthTurnCalibHashes),
+                        WireValue::list(std::move(hashes)));
+        }
       }
       if (ingress_->wallSynchronised) {
         healthRec.set(std::string(kHealthTurnWall),
@@ -1720,8 +1810,35 @@ AgentExecutor::TurnOutcome AgentExecutor::deliverHost(State &state,
       finishHealthItem(state.pid, *event.health, code);
       return outcome;
     }
+    if (event.deviceReport) {
+      return deliverDeviceReport(state, cursor, grant, context,
+                                 *event.deviceReport);
+    }
+    if (event.ledger) {
+      return deliverLedger(state, cursor, grant, context, *event.ledger);
+    }
+    if (event.groups) {
+      return deliverGroups(state, cursor, grant, context, *event.groups);
+    }
+    if (event.groupResolve) {
+      return deliverGroupResolve(state, cursor, grant, context,
+                                 *event.groupResolve);
+    }
     if (event.clockTurn && event.clockTurn->rebase)
       armRebase(spec, *event.clockTurn->rebase);
+    if (event.clockTurn && event.clockTurn->freezeCheck)
+      armFreezeCheck(spec, inspectedTurn);
+    const auto revertLivenessSilent = [&]() {
+      if (!event.clockTurn || event.clockTurn->livenessSilent.empty()) return;
+      const auto pid = pidKey(state.pid);
+      const std::lock_guard lock(ingress_->mutex);
+      for (const auto &principal : event.clockTurn->livenessSilent) {
+        if (const auto it = ingress_->live.find({pid, principal});
+            it != ingress_->live.end()) {
+          it->second.silent = false;
+        }
+      }
+    };
     // Slots are never reused, so past the allowance only a checkpoint and
     // resume helps; no epistemic turn runs, rather than fail mid-turn.
     if (context.arena.cellCount() >= settings_.epistemic.arenaSlots) {
@@ -1732,6 +1849,7 @@ AgentExecutor::TurnOutcome AgentExecutor::deliverHost(State &state,
         finishSourceChange(state, *event.sourceChange, *exhausted.result);
       if (event.health)
         finishHealthItem(state.pid, *event.health, *exhausted.result);
+      revertLivenessSilent();
       return exhausted;
     }
     auto outcome = runTurn(state, cursor, grant, context, spec);
@@ -1740,11 +1858,22 @@ AgentExecutor::TurnOutcome AgentExecutor::deliverHost(State &state,
         outcome.cause == kFailCycles || outcome.cause == kFailFuel
             ? std::string(kTurnResultTurnExhausted)
             : std::string(kTurnResultIngestionFault));
-    if (event.ingest) finishIngest(state, *event.ingest, code);
+    if (event.ingest) {
+      if (inspectPrune && outcome.committed && code == kTurnResultCommitted &&
+          inspectedTurn)
+        finishIngestPrune(state, *inspectedTurn);
+      finishIngest(state, *event.ingest, code);
+    }
     if (event.health) finishHealthItem(state.pid, *event.health, code);
+    if (!outcome.committed || code != kTurnResultCommitted)
+      revertLivenessSilent();
     if (event.clockTurn && event.clockTurn->first &&
         code == kTurnResultCommitted && state.context)
       rearmFromArena(state);
+    if (event.clockTurn && event.clockTurn->freezeCheck && outcome.committed &&
+        code == kTurnResultCommitted && inspectedTurn)
+      finishFreezeCheck(state.pid, *event.clockTurn->freezeCheck,
+                        *inspectedTurn);
     if (event.sourceChange) {
       // The change has committed with its belief events still queued; they
       // settle here, before any other item or turn for this actor, and the
@@ -1817,7 +1946,7 @@ void AgentExecutor::finishIngest(State &state, const IngestKey &ingest,
     // working: the streak of refusals the estimator could not see ends.
     ingress_->raiseMark(stream, ingest.sequence);
     ingress_->uncounted.erase(source);
-    livenessCommittedLocked(pid, ingest);
+    livenessCommittedLocked(state, pid, ingest);
   }
   if (logged.kind == IngestOutcome::Kind::Refused) {
     if (*logged.code == kTurnResultSourceFaulted) {
@@ -1975,6 +2104,17 @@ void AgentExecutor::finishSourceChange(State &state, const SourceChange &change,
       revoked.push_back(std::get<2>(key));
   for (const auto &predicate : revoked)
     ingress_->unbind(pid, change.principal, predicate);
+  if (ingress_->bound(pid, change.principal)) {
+    const auto &src = ingress_->live[{pid, change.principal}];
+    if (!src.silent) {
+      const auto from = src.lastFresh.value_or(
+          src.arenaStamp
+              ? LivenessTime(std::chrono::duration_cast<LivenessTime::duration>(
+                    std::chrono::duration<double>(*src.arenaStamp)))
+              : steadyNow());
+      armProfileLocked(pid, change.principal, from, false);
+    }
+  }
 }
 
 void AgentExecutor::dropHostEvents(State &state) {
@@ -2000,6 +2140,20 @@ void AgentExecutor::dropHostEvents(State &state) {
     }
     if (event.health) {
       finishHealthItem(state.pid, *event.health, kTurnResultUndelivered);
+    }
+    if (event.deviceReport) {
+      finishDeviceReport(state.pid, *event.deviceReport,
+                         kTurnResultUndelivered);
+    }
+    if (event.ledger) {
+      finishLedger(state.pid, event.ledger->id, kTurnResultUndelivered);
+    }
+    if (event.groups) {
+      finishGroups(state.pid, *event.groups, kTurnResultUndelivered);
+    }
+    if (event.groupResolve) {
+      finishGroupResolve(state.pid, event.groupResolve->id,
+                         std::unexpected(std::string(kTurnResultUndelivered)));
     }
   }
 }
@@ -2217,9 +2371,13 @@ AgentExecutor::TurnOutcome AgentExecutor::runTurnOnce(State &state,
           // base choice point guarantees there is somewhere to land.
           if (vm.backtrack(cursor)) continue;
         }
-        failure = result.errorMessage == kVmMaxCycles
-                      ? std::string(kFailCycles)
-                      : std::string(kFailStatement);
+        if (result.errorMessage == kVmMaxCycles) {
+          failure = std::string(kFailCycles);
+        } else if (isVmFuelFailure(result.errorMessage)) {
+          failure = std::string(kFailFuel);
+        } else {
+          failure = std::string(kFailStatement);
+        }
         break;
       }
       GLEDITOR_LOG_TRACE(kLog, "{} turn ran {} cycles", state.name,
@@ -2295,6 +2453,34 @@ AgentExecutor::TurnOutcome AgentExecutor::runTurnOnce(State &state,
       zigzag::expectMarkOrder(arena.discard(m0));
     }
     if (!spec.deferDrain) liftLimits(context);
+    if (outcome.committed && !spec.readOnly && !spec.markInitialized &&
+        !spec.deferDrain && state.agent.observeEntry) {
+      // Lazy 3-cell `EpistemicTurnCounter` (`Fate::Carried`, `i4-d2-design.md`
+      // §4.1): skipped on init so a freshly launched agent stays unpopulated.
+      std::optional<CellRef> counterCell;
+      for (const auto cell :
+           zigzag::rankAfter(arena, agent.agentCell, state.dims.epistemic)) {
+        if (arena.textOf(cell) == kTurnCounterRecordName) {
+          counterCell = cell;
+          break;
+        }
+      }
+      if (counterCell) {
+        if (const auto val =
+                fieldValue(arena, state.vd, *counterCell, kTurnCounterField)) {
+          const auto nextTurn = arena.asInt64(*val).value_or(0) + 1;
+          zigzag::expectWritten(arena.setContent(*val, {}));
+          zigzag::expectWritten(
+              arena.setValueBits(*val, xanadu::ValueKind::Int64,
+                                 static_cast<std::uint64_t>(nextTurn)));
+        }
+      } else {
+        const auto rec = arena.makeCell(kTurnCounterRecordName);
+        appendToRank(arena, agent.agentCell, state.dims.epistemic, rec);
+        setField(arena, state.vd, rec, kTurnCounterField,
+                 arena.makeScalarCell(std::int64_t{1}));
+      }
+    }
     // 8. Scope: the activation frames of this turn only.
     zigzag::expectWritten(
         arena.unlink(cursor, context.core.dims().vars, DimVector::POS));
@@ -3382,6 +3568,8 @@ OwnedGraphDims AgentExecutor::ownedDimsOf(const State &state) {
 std::size_t AgentExecutor::epistemicReserve(const State &state) const {
   const auto &arena   = state.context->arena;
   const auto bound    = healthBound(settings_.epistemic.healthReasons,
+                                    settings_.epistemic.healthDeviceReasons,
+                                    settings_.epistemic.healthEvidenceReasons,
                                     settings_.epistemic.healthActions);
   std::size_t reserve = 0;
   for (const auto profile :
@@ -3401,14 +3589,15 @@ std::size_t AgentExecutor::epistemicReserve(const State &state) const {
   return reserve;
 }
 
-std::optional<std::string> AgentExecutor::admitCells(const State &state,
-                                                     bool exempt) const {
+std::optional<std::string>
+AgentExecutor::admitCells(const State &state, bool exempt,
+                          std::size_t netDelta) const {
   const auto ceiling = settings_.epistemic.cells;
   // Past the ceiling by a sixteenth, so an isolate or a reset on a full
   // arena can still land.
   const auto limit = exempt ? ceiling + ceiling / kHeadroomDivisor : ceiling;
   const auto used  = epistemicCellsWithin(state, limit);
-  if (used + (exempt ? 0 : epistemicReserve(state)) > limit)
+  if (used + (exempt ? 0 : epistemicReserve(state)) + netDelta > limit)
     return std::string(kTurnResultEpistemicBudget);
   return std::nullopt;
 }
@@ -3473,6 +3662,9 @@ SourceHealth AgentExecutor::readSourceHealth(const State &state,
   out.refusalFraction = weight > 0.0 ? refused / weight : 0.0;
   out.resetEpoch      = static_cast<std::uint64_t>(integer(kProfileResetEpoch));
   out.faultSeq        = static_cast<std::uint64_t>(integer(kProfileFaultSeq));
+  if (const auto floor = intFieldOf(arena, vd, profile, kProfileReportFloor);
+      floor && *floor >= 0)
+    out.reportFloor = static_cast<std::uint64_t>(*floor);
   out.livenessPresent =
       fieldValue(arena, vd, profile, kProfileLastReceive).has_value() ||
       fieldValue(arena, vd, profile, kProfileLastContact).has_value();
@@ -3483,10 +3675,14 @@ SourceHealth AgentExecutor::readSourceHealth(const State &state,
   };
   if (const auto list = fieldValue(arena, vd, profile, kProfileReasons)) {
     for (auto entry = zigzag::step(arena, *list, vd.grab); entry;
-         entry      = zigzag::step(arena, *entry, vd.step))
+         entry      = zigzag::step(arena, *entry, vd.step)) {
+      const auto frz      = fieldValue(arena, vd, *entry, kReasonFreeze);
+      const bool isFreeze = frz && arena.asBool(*frz).value_or(false);
+      const auto origin   = textOf(*entry, kReasonOrigin);
+      if (origin == kReasonOriginDevice && isFreeze) out.frozen = true;
       out.reasons.push_back({textOf(*entry, kReasonKind),
-                                  textOf(*entry, kReasonCode),
-                                  textOf(*entry, kReasonOrigin)});
+                             textOf(*entry, kReasonCode), origin, isFreeze});
+    }
   }
   if (out.faultSeq != 0) {
     if (const auto list = fieldValue(arena, vd, profile, kProfileActions)) {
@@ -3610,7 +3806,7 @@ OutcomeClass outcomeClassOf(std::string_view code) noexcept {
       code == "AdmissionClosed" || code == "RevocationUnavailable" ||
       code == "AudienceUnavailable" || code == "UnknownClockMapping" ||
       code == "UncertainClockMapping" || code == "ClockMappingMismatch" ||
-      code == kTurnResultUndelivered)
+      code == "ReportRateLimited" || code == kTurnResultUndelivered)
     return OutcomeClass::Retryable;
   // A budget, an allowance or a binding the host must change first. An
   // exhausted turn is here, not retryable: the same bytes on the same state
@@ -3622,7 +3818,8 @@ OutcomeClass outcomeClassOf(std::string_view code) noexcept {
       code == "NoProfile" || code == "HealthReasonsFull" ||
       code == "HealthUnavailable" || code == "DelegationExpired" ||
       code == "KeyRevoked" || code == "PolicyMismatch" ||
-      code == "IncarnationStep" || code == "InvalidClockMapping")
+      code == "IncarnationStep" || code == "InvalidClockMapping" ||
+      code == "UnauthorizedDependenceAdmission")
     return OutcomeClass::NeedsHostAction;
   return OutcomeClass::Terminal;
 }
@@ -3657,15 +3854,20 @@ AgentExecutor::bindSource(const identity::ActorPid &target,
     return d && *d < floor;
   };
   if (grant.lifetime < floor || belowFloor(grant.heartbeat) ||
-      belowFloor(grant.data))
+      belowFloor(grant.data) || belowFloor(grant.freezeWindow) ||
+      grant.freezeWindow.has_value() != grant.freezeMinChange.has_value() ||
+      (grant.freezeMinChange && (!std::isfinite(*grant.freezeMinChange) ||
+                                 !(*grant.freezeMinChange > 0.0))))
     return std::unexpected(EpistemicRefusal::InvalidBinding);
   Ingress::Binding binding;
-  binding.heartbeat   = grant.heartbeat;
-  binding.data        = grant.data;
-  binding.alias       = grant.alias;
-  binding.incarnation = grant.incarnation;
-  binding.expiresAt   = saturatingAdd(steadyNow(), grant.lifetime);
-  binding.policy      = *predicate->second.policy;
+  binding.heartbeat       = grant.heartbeat;
+  binding.data            = grant.data;
+  binding.freezeWindow    = grant.freezeWindow;
+  binding.freezeMinChange = grant.freezeMinChange;
+  binding.alias           = grant.alias;
+  binding.incarnation     = grant.incarnation;
+  binding.expiresAt       = saturatingAdd(steadyNow(), grant.lifetime);
+  binding.policy          = *predicate->second.policy;
   for (const auto &param : predicate->second.params)
     binding.params.push_back(param.type.kind);
   binding.policyHash = policyHash(binding.policy);
@@ -3684,6 +3886,11 @@ AgentExecutor::bindSource(const identity::ActorPid &target,
   // naming this principal as issuer could land between the check and the
   // bind (design 5.1, S-5).
   for (const auto &[_, grants] : ingress_->healthGrants)
+    for (const auto &g : grants)
+      if (!g.revoked && steadyNow() <= g.expiresAt && g.issuer &&
+          g.issuer->asString() == grant.principal)
+        return std::unexpected(EpistemicRefusal::SelfCertification);
+  for (const auto &[_, grants] : ingress_->dependenceGrants)
     for (const auto &g : grants)
       if (!g.revoked && steadyNow() <= g.expiresAt && g.issuer &&
           g.issuer->asString() == grant.principal)
@@ -3784,11 +3991,23 @@ AgentExecutor *AgentExecutor::unbindSource(const identity::ActorPid &target,
                                            std::string_view predicate) {
   // Deliberately not gated: revocation must always succeed. It takes the
   // ingress mutex, so it is ordered against the gate and posts nothing.
+  const auto pid = pidKey(target);
+  const std::string who(principal);
   const std::lock_guard lock(ingress_->mutex);
-  ingress_->unbind(pidKey(target), std::string(principal),
-                   std::string(predicate));
-  if (!ingress_->bound(pidKey(target), std::string(principal)))
-    ingress_->live.erase({pidKey(target), std::string(principal)});
+  ingress_->unbind(pid, who, std::string(predicate));
+  if (!ingress_->bound(pid, who)) {
+    ingress_->live.erase({pid, who});
+  } else {
+    const auto &src = ingress_->live[{pid, who}];
+    if (!src.silent) {
+      const auto from = src.lastFresh.value_or(
+          src.arenaStamp
+              ? LivenessTime(std::chrono::duration_cast<LivenessTime::duration>(
+                    std::chrono::duration<double>(*src.arenaStamp)))
+              : steadyNow());
+      armProfileLocked(pid, who, from, false);
+    }
+  }
   return this;
 }
 
@@ -3860,11 +4079,11 @@ AgentExecutor::observe(const identity::ActorPid &target,
   };
   // Before anything is mapped or queued: a jump found here invalidates the
   // adapter's mappings before this reading uses one (design 4.5).
-  const auto reading = [&] {
+  const auto [reading, readingGen] = [&] {
     const std::lock_guard lock(ingress_->mutex);
     const auto taken = readClockLocked();
-    checkClockLocked(taken);
-    return taken;
+    const auto gen   = checkClockLocked(taken);
+    return std::pair{taken, gen};
   }();
   // Nothing is stored for a malformed identity or an unbound source: the
   // caller has its answer in the return value, and the log keeps only what
@@ -4066,6 +4285,8 @@ AgentExecutor::observe(const identity::ActorPid &target,
   r.set(std::string(kObsCalibrationEpoch), WireValue::integer(0));
   r.set(std::string(kObsFeatureSchema), WireValue::integer(0));
   r.set(std::string(kObsFeatures), WireValue::list({}));
+  r.set(std::string(kObsCountedCodesVersion),
+        WireValue::integer(kHealthRefusalCodesVersion));
   r.set(std::string(kObsClockInstance),
         WireValue::text(ingress_->clockInstance));
   // After the ordered fields and the stamps: absent reads as absent, so a
@@ -4083,9 +4304,10 @@ AgentExecutor::observe(const identity::ActorPid &target,
       return std::unexpected(EpistemicRefusal::InvalidObservation);
     }
   PostBox::Item item;
-  item.pid         = target;
-  item.reading     = clockRecord(reading);
-  item.observation = std::move(r);
+  item.pid               = target;
+  item.reading           = clockRecord(reading);
+  item.readingGeneration = readingGen;
+  item.observation       = std::move(r);
   item.ingest = IngestKey{o.principal, o.incarnation,  o.eventId, o.predicate,
                           o.relayedBy, receivedSteady, o.sequence};
   swapPoint(SwapPoint::BetweenObserveSections, target);
@@ -4212,6 +4434,12 @@ std::string_view epistemicRefusalName(EpistemicRefusal refusal) noexcept {
     return "SelfCertification";
   case EpistemicRefusal::EntropyUnavailable:
     return "EntropyUnavailable";
+  case EpistemicRefusal::InvalidDependencePartition:
+    return "InvalidDependencePartition";
+  case EpistemicRefusal::UnauthorizedDependenceAdmission:
+    return "UnauthorizedDependenceAdmission";
+  case EpistemicRefusal::DependentMeasurements:
+    return "DependentMeasurements";
   case EpistemicRefusal::SourceFaulted:
     return "SourceFaulted";
   case EpistemicRefusal::AdmissionClosed:
@@ -4270,6 +4498,8 @@ std::string_view epistemicRefusalName(EpistemicRefusal refusal) noexcept {
     return "MessageExpired";
   case EpistemicRefusal::ClockPairUnsolicited:
     return "ClockPairUnsolicited";
+  case EpistemicRefusal::ReportRateLimited:
+    return "ReportRateLimited";
   }
   return "Unknown";
 }
@@ -4308,6 +4538,10 @@ WireRecord AgentExecutor::refusalNote(const identity::ActorPid &pid,
   note.set(std::string(kRefusalPassed), WireValue::integer(charge.passed));
   note.set(std::string(kRefusalHalfLife),
            WireValue::integer(settings_.epistemic.healthHalfLife));
+  note.set(std::string(kIngestSuspectFraction),
+           WireValue::real(settings_.epistemic.suspectFraction));
+  note.set(std::string(kIngestMinEvents),
+           WireValue::integer(settings_.epistemic.suspectMinEvents));
   note.set(std::string(kIngestMaxSources),
            WireValue::integer(
                static_cast<std::int64_t>(settings_.epistemic.maxSources)));
@@ -4397,10 +4631,24 @@ void AgentExecutor::drainPosted() {
         finishHealthItem(item.pid, qh, kTurnResultUndelivered);
       }
     }
+    if (item.deviceReport) {
+      finishDeviceReport(item.pid, *item.deviceReport, kTurnResultUndelivered);
+    }
+    if (item.ledger) {
+      finishLedger(item.pid, item.ledger->id, kTurnResultUndelivered);
+    }
+    if (item.groups) {
+      finishGroups(item.pid, *item.groups, kTurnResultUndelivered);
+    }
+    if (item.groupResolve) {
+      finishGroupResolve(item.pid, item.groupResolve->id,
+                         std::unexpected(std::string(kTurnResultUndelivered)));
+    }
   };
   const auto epistemic = [](const PostBox::Item &item) {
     return item.ingest || item.refusalsOf || item.sourceChange || item.health ||
-           item.healthBatch || item.clockTurn;
+           item.healthBatch || item.deviceReport || item.clockTurn ||
+           item.ledger || item.groups || item.groupResolve;
   };
   for (auto &item : items) {
     // A pid the runtime has never heard of gets nothing; one posted between a
@@ -4509,6 +4757,51 @@ void AgentExecutor::drainPosted() {
             [](const HostEvent &event) { return isControl(event); });
         state.hostEvents.insert(after, std::move(turn));
       }
+    } else if (item.deviceReport) {
+      if (!state.agent.deviceReportEntry) {
+        abandon(item);
+        continue;
+      }
+      HostEvent turn;
+      turn.entry        = state.agent.deviceReportEntry;
+      turn.deviceReport = std::move(item.deviceReport);
+      const auto after  = std::ranges::find_if_not(
+          state.hostEvents,
+          [](const HostEvent &event) { return isControl(event); });
+      state.hostEvents.insert(after, std::move(turn));
+    } else if (item.ledger) {
+      if (!state.agent.ledgerEntry) {
+        abandon(item);
+        continue;
+      }
+      HostEvent turn;
+      turn.entry  = state.agent.ledgerEntry;
+      turn.ledger = std::move(item.ledger);
+      state.hostEvents.push_back(std::move(turn));
+    } else if (item.groups) {
+      if (!state.agent.groupEntry) {
+        abandon(item);
+        continue;
+      }
+      HostEvent turn;
+      turn.entry       = state.agent.groupEntry;
+      turn.groups      = std::move(item.groups);
+      const auto after = std::ranges::find_if_not(
+          state.hostEvents,
+          [](const HostEvent &event) { return isControl(event); });
+      state.hostEvents.insert(after, std::move(turn));
+    } else if (item.groupResolve) {
+      if (!state.agent.groupEntry) {
+        abandon(item);
+        continue;
+      }
+      HostEvent turn;
+      turn.entry        = state.agent.groupEntry;
+      turn.groupResolve = std::move(item.groupResolve);
+      const auto after  = std::ranges::find_if_not(
+          state.hostEvents,
+          [](const HostEvent &event) { return isControl(event); });
+      state.hostEvents.insert(after, std::move(turn));
     } else if (item.refusalsOf) {
       Ingress::Charge charge;
       if (item.charge) {
@@ -4557,8 +4850,10 @@ void AgentExecutor::drainPosted() {
         // Revoked, expired or superseded while queued: the binding no longer
         // authorizes it. These are the host's doing, never charged.
         std::optional<std::string> refused;
+        bool staleReading = false;
         {
           const std::lock_guard lock(ingress_->mutex);
+          staleReading = item.readingGeneration < ingress_->clockGeneration;
           const auto binding =
               ingress_->bindings.find({pidKey(item.pid), item.ingest->principal,
                                        item.ingest->predicate});
@@ -4571,6 +4866,7 @@ void AgentExecutor::drainPosted() {
                     ? EpistemicRefusal::StaleIncarnation
                     : EpistemicRefusal::UnboundIncarnation));
         }
+        if (staleReading) item.reading.reset();
         if (refused) {
           GLEDITOR_LOG_DEBUG(kIngressLog, "queued ingestion refused: {}",
                              *refused);
@@ -5303,8 +5599,10 @@ void AgentExecutor::translateEpistemic(
                                        settings_.epistemic.cells),
                                    .grant = ResumeLimits{grant.maxInstructions,
                                                          grant.maxCells}},
-      .healthReasons = settings_.epistemic.healthReasons,
-      .healthActions = settings_.epistemic.healthActions};
+      .healthReasons         = settings_.epistemic.healthReasons,
+      .healthDeviceReasons   = settings_.epistemic.healthDeviceReasons,
+      .healthEvidenceReasons = settings_.epistemic.healthEvidenceReasons,
+      .healthActions         = settings_.epistemic.healthActions};
   const auto plan = planTranslation(request);
   if (!plan) throw TransferRefusalError(plan.error());
   if (!ownedStateTranslator_) return;
@@ -5684,6 +5982,10 @@ std::optional<TransferRefusal> AgentExecutor::resumeRefusal(
                        .registry      = registry,
                        .allowance     = allowance,
                        .healthReasons = settings_.epistemic.healthReasons,
+                       .healthDeviceReasons =
+                           settings_.epistemic.healthDeviceReasons,
+                       .healthEvidenceReasons =
+                           settings_.epistemic.healthEvidenceReasons,
                        .healthActions = settings_.epistemic.healthActions});
   if (!plan) return plan.error();
   return std::nullopt;
@@ -5991,7 +6293,9 @@ std::optional<TransferRefusal> AgentExecutor::preflightUpgrade(
          .allowance     = allowance,
          .fixedWork     = upgradeSchemaCost(before) + upgradeSchemaCost(after),
          .healthReasons = settings_.epistemic.healthReasons,
-         .healthActions = settings_.epistemic.healthActions});
+         .healthDeviceReasons   = settings_.epistemic.healthDeviceReasons,
+         .healthEvidenceReasons = settings_.epistemic.healthEvidenceReasons,
+         .healthActions         = settings_.epistemic.healthActions});
     if (!plan) return plan.error();
   }
   return std::nullopt;
@@ -6334,6 +6638,10 @@ AgentExecutor::upgrade(const identity::ActorPid &pid,
                     .registry      = TranslatorRegistry::of(true),
                     .allowance     = std::nullopt,
                     .healthReasons = settings_.epistemic.healthReasons,
+                    .healthDeviceReasons =
+                        settings_.epistemic.healthDeviceReasons,
+                    .healthEvidenceReasons =
+                        settings_.epistemic.healthEvidenceReasons,
                     .healthActions = settings_.epistemic.healthActions};
                 // Under the swap the generic copier has already interned its
                 // texts, so the translator's must fit in what the arena's
@@ -6760,7 +7068,14 @@ AgentSettings AgentSettings::fromModel(const xanadu::SystemStoreModel &model) {
   loadSigned(xanadu::settings::kVagentEpistemicControlPerWake,
              ep.controlPerWake);
   loadSigned(xanadu::settings::kVagentEpistemicHealthReasons, ep.healthReasons);
+  loadSigned(xanadu::settings::kVagentEpistemicHealthDeviceReasons,
+             ep.healthDeviceReasons);
+  loadSigned(xanadu::settings::kVagentEpistemicHealthEvidenceReasons,
+             ep.healthEvidenceReasons);
   loadSigned(xanadu::settings::kVagentEpistemicHealthActions, ep.healthActions);
+  // Zero disables report rate limiting, so read directly without clamping.
+  ep.reportIntervalMs = model.getInt64(
+      xanadu::settings::kVagentEpistemicReportIntervalMs, ep.reportIntervalMs);
   loadSigned(xanadu::settings::kVagentEpistemicTimeClassHalfLife,
              ep.timeClassHalfLife);
   ep.timeSuspectFraction =
@@ -6779,6 +7094,37 @@ AgentSettings AgentSettings::fromModel(const xanadu::SystemStoreModel &model) {
                      ep.wallSyncUncertaintyMs);
   loadSigned(xanadu::settings::kVagentEpistemicHeartbeatFloorMs,
              ep.heartbeatFloorMs);
+  loadSigned(xanadu::settings::kVagentEpistemicFreezeMinReadings,
+             ep.freezeMinReadings);
+  ep.freezeMajority = model.getDouble(
+      xanadu::settings::kVagentEpistemicFreezeMajority, ep.freezeMajority);
+  loadSigned(xanadu::settings::kVagentEpistemicGateHalfLife, ep.gateHalfLife);
+  ep.gateSuspectFraction =
+      model.getDouble(xanadu::settings::kVagentEpistemicGateSuspectFraction,
+                      ep.gateSuspectFraction);
+  loadSigned(xanadu::settings::kVagentEpistemicGateSuspectMinEvents,
+             ep.gateSuspectMinEvents);
+  ep.gateFaultFraction =
+      model.getDouble(xanadu::settings::kVagentEpistemicGateFaultFraction,
+                      ep.gateFaultFraction);
+  loadSigned(xanadu::settings::kVagentEpistemicGateFaultMinEvents,
+             ep.gateFaultMinEvents);
+  loadSigned(xanadu::settings::kVagentEpistemicGateSlowHalfLife,
+             ep.gateSlowHalfLife);
+  ep.gateSlowFraction = model.getDouble(
+      xanadu::settings::kVagentEpistemicGateSlowFraction, ep.gateSlowFraction);
+  loadSigned(xanadu::settings::kVagentEpistemicGateSlowMinEvents,
+             ep.gateSlowMinEvents);
+  loadSigned(xanadu::settings::kVagentEpistemicLedgerCap, ep.ledgerCap);
+  loadSigned(xanadu::settings::kVagentEpistemicLedgerGlobalCap,
+             ep.ledgerGlobalCap);
+  loadSigned(xanadu::settings::kVagentEpistemicTokenCap, ep.tokenCap);
+  loadSigned(xanadu::settings::kVagentEpistemicTokenRetentionTurns,
+             ep.tokenRetentionTurns);
+  loadSigned(xanadu::settings::kVagentEpistemicVerifyPendingLifeTurns,
+             ep.verifyPendingLifeTurns);
+  loadSigned(xanadu::settings::kVagentEpistemicVerifyRetransmitBoundTurns,
+             ep.verifyRetransmitBoundTurns);
 
   if (const auto checked = ep.validate(); checked.has_value()) {
     settings.epistemic = ep;

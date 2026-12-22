@@ -7,6 +7,7 @@
 #include <unordered_set>
 #include <vector>
 
+#include "common/xanadu/vagent/runtime/epistemic_abi_policy.hpp"
 #include "common/xanadu/vagent/runtime/epistemic_limits.hpp"
 #include "common/xanadu/vagent/runtime/epistemic_policy.hpp"
 #include "common/xanadu/vagent/runtime/epistemic_shape.hpp"
@@ -82,16 +83,42 @@ std::size_t countOwnedCells(const zigzag::ArenaManifold &arena, CellRef agent,
   // ceiling and runs before any actor exists.
   for (const auto profile : ranked(arena, agent, dims.trust)) {
     admit(profile);
-    for (const auto record : ranked(arena, profile, dims.epistemic))
+    // Shape 2 (`X-6`): `CalibrationRecord`s sit on `profile + d.epistemic`
+    // and retired observation records hang under `calib + d.trust`.
+    for (const auto calib : ranked(arena, profile, dims.epistemic)) {
+      admit(calib);
+      for (const auto record : ranked(arena, calib, dims.trust)) admit(record);
+    }
+  }
+  // The agent's own records (audience, lineage, counters); the compile-time
+  // shape and state-version headers are derived and skipped.
+  for (const auto record : ranked(arena, agent, dims.epistemic)) {
+    const auto name = arena.textOf(record);
+    if (name != kShapeHeaderName && name != kStateVersionHeaderName)
       admit(record);
   }
-  // The agent's own records (the audience); the header is the program's.
-  for (const auto record : ranked(arena, agent, dims.epistemic))
-    if (arena.textOf(record) != kShapeHeaderName) admit(record);
-  // Every support's history on an arbitrated predicate: the predicate heads
-  // its policy master on `d.epistemic`, which only arbitration mints.
+  // Every support's history and dependence groups on an arbitrated predicate:
+  // the predicate heads its policy master on `d.epistemic`, which only
+  // arbitration mints.
   for (const auto predicate : ranked(arena, agent, dims.belief)) {
-    if (!dims.epistemic || !arena.linked(predicate, *dims.epistemic)) continue;
+    if (!dims.epistemic) continue;
+    const auto master = arena.linked(predicate, *dims.epistemic);
+    if (!master) continue;
+    if (dims.vars && dims.values) {
+      const ValueDims vd{.vars   = *dims.vars,
+                         .values = *dims.values,
+                         .grab   = dims.grab.value_or(*dims.vars),
+                         .step   = dims.step.value_or(*dims.vars)};
+      if (const auto groups = fieldValue(arena, vd, *master, kPolicyGroups)) {
+        if (const auto first =
+                dims.grab ? arena.linked(*groups, *dims.grab) : std::nullopt) {
+          admit(*first);
+          if (dims.step)
+            for (const auto g : zigzag::rankAfter(arena, *first, *dims.step))
+              admit(g);
+        }
+      }
+    }
     for (const auto clause : ranked(arena, predicate, dims.clause))
       for (const auto support : ranked(arena, clause, dims.source))
         for (const auto record : ranked(arena, support, dims.epistemic))

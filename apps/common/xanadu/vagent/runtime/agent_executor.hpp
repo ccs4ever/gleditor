@@ -148,7 +148,10 @@ public:
 };
 
 /// The two clocks the adapter reads. Injected so tests control delivery
-/// upkeep and the turn time (`$turn.time`).
+/// upkeep and the turn time (`$turn.time`). `system()` uses `CLOCK_BOOTTIME`
+/// on Linux (I3-3D Q10) so grant lifetimes, deadlines, and steady-basis
+/// mappings include suspended time, falling back to `std::chrono::steady_clock`
+/// where `CLOCK_BOOTTIME` is unavailable.
 struct AgentClock {
   std::function<std::chrono::system_clock::time_point()> wall;
   std::function<zigzag::vortex::mesh::ActorTime()> steady;
@@ -248,6 +251,9 @@ struct TimeVerdict;
 struct SourceChange;
 struct ClockReading;
 struct ClockTurn;
+struct QueuedLedger;
+struct QueuedGroups;
+struct QueuedGroupResolve;
 
 class AgentExecutor {
 public:
@@ -598,6 +604,21 @@ public:
   /// test can deliver a stale entry after the commit that outdated it.
   AgentExecutor *postLivenessItem(const identity::ActorPid &target,
                                   std::vector<LivenessDue> due);
+  // -- Freeze by declaration (I3-3c2, agent_executor_liveness.cpp, design 5.5)
+  /// Declare that @p predicate on @p target is being driven from @p from until
+  /// @p until. Excited streams (bindings with `freezeWindow` and
+  /// `freezeMinChange`) are evaluated once per window; a majority of at least
+  /// two evaluated streams remaining unmoved marks the declaration
+  /// `unconfirmed` and flags none. Never splits a declaration across items.
+  [[nodiscard]] std::expected<std::uint64_t, EpistemicRefusal>
+  declareExcitation(const identity::ActorPid &target,
+                    std::string_view predicate,
+                    zigzag::vortex::mesh::ActorTime from,
+                    zigzag::vortex::mesh::ActorTime until);
+  /// Host-memory status of declaration @p id on @p target, or nullopt if
+  /// unknown or evicted.
+  [[nodiscard]] std::optional<ExcitationStatus>
+  excitationStatus(const identity::ActorPid &target, std::uint64_t id) const;
   /// The newest advance or retire turn's outcome for @p principal: how a
   /// host learns that the arena refused a binding it had accepted.
   [[nodiscard]] std::optional<IngestOutcome>
@@ -657,6 +678,81 @@ public:
   /// Install a host callback for committed health actions and turn-time
   /// refusals (R3-10). Chaining.
   AgentExecutor *setHealthAuditSink(HealthAuditSink sink);
+
+  // -- Sensor health reports (P19 I3-3d, design 6.1,
+  // agent_executor_reports.cpp)
+  /// Configure the actor-wide vocabulary of codes a sensor's `health_report`
+  /// may name (A19). Kept across upgrade; lost on stop or resume.
+  [[nodiscard]] std::expected<AgentExecutor *, EpistemicRefusal>
+  setReportVocabulary(const identity::ActorPid &target,
+                      ReportVocabulary vocabulary);
+
+  /// Record a verified sequence number for @p principal on @p target at
+  /// @p incarnation (monotonically per incarnation). Operator
+  /// `Clear {code, origin: device}` snapshots this to raise `report_floor`
+  /// (A20, S-2). Callable from any thread.
+  AgentExecutor *noteVerifiedSequence(const identity::ActorPid &target,
+                                      std::string_view principal,
+                                      std::uint64_t incarnation,
+                                      std::uint64_t sequence);
+
+  /// Log a step-6 refusal of a verified sensor health report into the outcome
+  /// log without charging or counting it. Callable from any thread.
+  void logReportRefusal(const identity::ActorPid &target,
+                        std::string_view principal, std::uint64_t incarnation,
+                        std::uint64_t sequence, EpistemicRefusal refusal);
+
+  /// Queue one verified, timely sensor health report as a control item.
+  /// Never charges or moves `R`/`N`. Callable from any thread.
+  [[nodiscard]] std::expected<TransportReceipt, EpistemicRefusal>
+  submitDeviceReport(const identity::ActorPid &target,
+                     const DeviceHealthReport &report);
+
+  /// The newest outcome the bounded log holds for one sensor health report.
+  [[nodiscard]] std::optional<IngestOutcome>
+  reportOutcome(const identity::ActorPid &target, std::string_view principal,
+                std::uint64_t incarnation, std::uint64_t sequence) const;
+
+  /// Queue one label adjudication turn (`P19 I5-1a`, `ledgerApply`).
+  /// Enforces `admitCells` (`ARCH-4`) before dispatching the turn.
+  [[nodiscard]] std::expected<std::uint64_t, EpistemicRefusal>
+  applyLedger(const identity::ActorPid &target,
+              const LedgerApplyRequest &request);
+
+  /// Outcome of a queued `applyLedger` request by its receipt.
+  [[nodiscard]] std::optional<IngestOutcome>
+  ledgerOutcome(const identity::ActorPid &target, std::uint64_t receipt) const;
+
+  /// Grant authority to admit dependence-group partitions on @p target
+  /// (`I4-4`).
+  [[nodiscard]] std::expected<HealthGrantToken, EpistemicRefusal>
+  grantDependence(const identity::ActorPid &target,
+                  const EpistemicDependenceGrant &grant);
+
+  /// Revoke a dependence grant by its audit id.
+  [[nodiscard]] std::expected<std::size_t, EpistemicRefusal>
+  revokeDependenceGrant(const identity::ActorPid &target, std::string_view id);
+
+  /// Queue one audited dependence-group partition admission (`I4-4`).
+  [[nodiscard]] std::expected<HealthReceipt, EpistemicRefusal>
+  admitDependenceGroups(const identity::ActorPid &target,
+                        const DependenceAdmissionRequest &request);
+
+  /// Outcome of a queued `admitDependenceGroups` request by its receipt.
+  [[nodiscard]] std::optional<IngestOutcome>
+  dependenceOutcome(const identity::ActorPid &target,
+                    const HealthReceipt &receipt) const;
+
+  /// TEST AND DIAGNOSTIC SURFACE (`I4-4`). Queue a read-only turn running
+  /// `rtResolveCandidateGroups_` on @p predicate for @p sources (`ML-2`).
+  [[nodiscard]] std::optional<std::uint64_t>
+  requestGroupResolve(const identity::ActorPid &target,
+                      std::string_view predicate,
+                      std::vector<std::string> sources);
+
+  /// Result of a diagnostic `requestGroupResolve`, or nullopt while pending.
+  [[nodiscard]] std::optional<std::expected<DependenceResolution, std::string>>
+  groupResolveResult(std::uint64_t request) const;
 
   /// Post an event of type @p type to @p target as a percept (§7.5): a host
   /// delivery with no source, run in a wake turn of its own, in arrival order
@@ -875,10 +971,14 @@ private:
   void armStreamLocked(const std::string &pid, const std::string &principal,
                        const std::string &predicate, LivenessTime from,
                        double stamp);
+  void armUnfreezeLocked(const std::string &pid, const std::string &principal,
+                         const std::string &predicate, double frozenUntil);
   [[nodiscard]] std::optional<std::chrono::milliseconds>
   heartbeatOfLocked(const std::string &pid, const std::string &principal) const;
-  /// A commit is fresh: re-arm its source and stream from its receipt.
-  void livenessCommittedLocked(const std::string &pid, const IngestKey &ingest);
+  /// A commit is fresh: re-arm its source and stream from its receipt and drop
+  /// any unfreeze timer if movement cleared the stream's freeze flag.
+  void livenessCommittedLocked(const State &state, const std::string &pid,
+                               const IngestKey &ingest);
   /// A latch takes the source's deadlines away; a reset restarts them.
   void livenessLatchedLocked(const std::string &pid,
                              const std::string &principal);
@@ -892,6 +992,20 @@ private:
   void rearmFromArena(State &state);
   void readLivenessHealth(const State &state, zigzag::CellRef profile,
                           SourceHealth &out) const;
+  /// Attach optional trailing `$turn.ingest` fields (`freeze_min_change`, and
+  /// `bound` only when live profiles >= `maxSources`) and inspect for pruning.
+  [[nodiscard]] bool prepareIngestTurn(const State &state,
+                                       const IngestKey &ingest, TurnSpec &spec,
+                                       std::optional<WireValue> &inspected);
+  /// Apply host bookkeeping (incarnation floor + live mirror cleanup) when a
+  /// committed ingestion turn pruned an inactive profile.
+  void finishIngestPrune(const State &state, const WireValue &inspected);
+  /// Capture `$turn` from a `freeze_check` turn; `finishFreezeCheck` acts only
+  /// after the turn commits.
+  void armFreezeCheck(TurnSpec &spec, std::optional<WireValue> &inspected);
+  void finishFreezeCheck(const identity::ActorPid &target,
+                         std::uint64_t declarationId,
+                         const WireValue &inspected);
   // -- The clock lineage (agent_executor_clock.cpp)
   [[nodiscard]] ClockReading readClockLocked() const;
   /// The `$turn.clock` record of @p reading.
@@ -1110,12 +1224,13 @@ private:
   /// (design 6.6): `healthBound - health_cells` summed over every profile
   /// that is not a tombstone.
   [[nodiscard]] std::size_t epistemicReserve(const State &state) const;
-  /// The admission test run between a turn's halt and its commit. Ordinary
+  /// The admission test run between a turn's halt and its commit (and before
+  /// dispatching ledger/verification turns with `netDelta`, `ARCH-4`). Ordinary
   /// entries (ingestion, bookkeeping, a degrade) must fit the ceiling with the
   /// live profiles' reserve; exempt entries (isolate, clear, reset, settle,
   /// any action on a tombstone) only the headroom above it (design 6.6).
-  [[nodiscard]] std::optional<std::string> admitCells(const State &state,
-                                                      bool exempt) const;
+  [[nodiscard]] std::optional<std::string>
+  admitCells(const State &state, bool exempt, std::size_t netDelta = 0) const;
   [[nodiscard]] SourceHealth readSourceHealth(const State &state,
                                               zigzag::CellRef profile) const;
   /// The state the actor can be read in, or null (`sourceHealth`).
@@ -1169,6 +1284,32 @@ private:
 
   void finishHealthItem(const identity::ActorPid &target,
                         const QueuedHealth &qh, std::string_view code);
+  TurnOutcome deliverDeviceReport(State &state, zigzag::CellRef cursor,
+                                  const zigzag::vortex::mesh::ActorGrant &grant,
+                                  zigzag::vortex::WorkerContext &context,
+                                  const QueuedDeviceReport &report);
+  void finishDeviceReport(const identity::ActorPid &target,
+                          const QueuedDeviceReport &report,
+                          std::string_view code);
+  TurnOutcome deliverLedger(State &state, zigzag::CellRef cursor,
+                            const zigzag::vortex::mesh::ActorGrant &grant,
+                            zigzag::vortex::WorkerContext &context,
+                            const QueuedLedger &ledger);
+  void finishLedger(const identity::ActorPid &target, std::uint64_t id,
+                    std::string_view code);
+  TurnOutcome deliverGroups(State &state, zigzag::CellRef cursor,
+                            const zigzag::vortex::mesh::ActorGrant &grant,
+                            zigzag::vortex::WorkerContext &context,
+                            const QueuedGroups &groups);
+  void finishGroups(const identity::ActorPid &target,
+                    const QueuedGroups &groups, std::string_view code);
+  TurnOutcome deliverGroupResolve(State &state, zigzag::CellRef cursor,
+                                  const zigzag::vortex::mesh::ActorGrant &grant,
+                                  zigzag::vortex::WorkerContext &context,
+                                  const QueuedGroupResolve &resolve);
+  void
+  finishGroupResolve(const identity::ActorPid &target, std::uint64_t id,
+                     std::expected<DependenceResolution, std::string> result);
   [[nodiscard]] bool wouldChangeHealth(const HealthAction &action,
                                        const SourceHealth &snapshot,
                                        const identity::ActorPid &target,
@@ -1190,6 +1331,7 @@ private:
   mutable std::mutex auditSinkMutex_;
   HealthAuditSink healthAuditSink_;
   AudienceMint audienceMint_;
+  bool warnedHealthBound_{false};
 };
 
 } // namespace xanadu::vagent::runtime

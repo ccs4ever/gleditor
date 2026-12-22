@@ -834,3 +834,439 @@ is clang-format 19.1.7 clean; `make lint` (with `tools/check-counted-sites.py`) 
 | `gleditor_test`          | 830 passed                                                               |
 | `zigzag_test`            | 256 passed                                                               |
 | `fuzz_epistemic_ingress` | 193 runs in 154 s, seed 1, no crash, with `alloc_dealloc_mismatch=0` set |
+
+## I3-3c2: freeze by declaration, and pruning
+
+Source baseline: `b85396bc`. Authority: I3-3D revision 2.1, sections 5.5, 5.6, 7, 8 (the
+`stream.freeze` row and host-state table), 9.1 (the c2 rows), 11, 12 and 13.6. Paths are relative to
+`apps/common/xanadu/vagent/runtime/` unless they start with `tests/`, `tools/` or `design/`.
+
+### What changed
+
+- **Freeze expectations and validation.**
+  - `SourceBinding` gains `freeze` (`std::map<std::string, FreezeExpectation>` with `window` and
+    `minChange`), and `EpistemicSourceGrant` gains paired optional `freezeWindow` and
+    `freezeMinChange`.
+  - Both `EpistemicAdapter::bind` and `AgentExecutor::bindSource` refuse `InvalidBinding` when
+    `freezeWindow < heartbeat_floor_ms` (S-13b), when `freezeMinChange` is non-positive or
+    non-finite, when only one of the pair is set, or when the adapter's `freeze` map names an
+    unknown predicate.
+- **Excitation declarations and timer wake** (`agent_executor_liveness.{hpp,cpp}`,
+  `epistemic_abi_liveness.hpp`).
+  - `AgentExecutor::declareExcitation(pid, predicate, from, until)` records the declaration in host
+    memory (`ExcitationStatus`, queried via `excitationStatus`), refuses `until <= from` with
+    `InvalidHealthRequest` and non-arbitrated predicates with `NotArbitrated`, and refuses an
+    oversized excited group (`kFreezeGroupBytes + N * kFreezeEntryBytes > kLivenessItemBudgetBytes`)
+    with `IngressBackpressure` without splitting.
+  - `LivenessKey` gains `Unfreeze` and `FreezeCheck` kinds. At `from + window` and every window
+    through `until`, `collectLiveness` posts one `$turn.freeze_check` control item per declaration;
+    if additional bindings push a declaration over budget before its wake, it marks `oversized` and
+    skips without splitting.
+  - `finishFreezeCheck` reads the committed turn's inspected `$turn.freeze_check`, updates
+    `ExcitationStatus`, logs a WARN when `unconfirmed`, and arms `Unfreeze` timers on flagged
+    streams at their committed `frozen_until`.
+- **Arena freeze routines** (new `epistemic_emit_freeze.cpp`, `epistemic_emit_clock.cpp`,
+  `epistemic_emit_liveness.cpp`, `compiler.cpp`).
+  - `emitRtFreezeCheck` runs in one pass per excited stream over `profile + d.clone`, stepping
+    positionally from `kObsProfile` along `kObservationOrder` and walking the short unordered tail
+    once. It tracks `(first, min, max)` per non-key Float slot (using the exact identity
+    $\max_i |v_i - v_0| = \max(\max_i v_i - v_0, v_0 - \min_i v_i)$), evaluates streams with at
+    least `freeze_min_readings` readings in `[window_start, window_end]`, applies the majority guard
+    (`evaluated >= 2 && candidates >= evaluated * freeze_majority`), and either marks `unconfirmed`
+    with zero flags or sets `stream.frozen = true` and `stream.frozen_until = max(existing, until)`.
+  - `emitFreezeClearOnMovement` runs inline in `emitObserve` before retiring the previous current
+    record: movement $\ge$ `freeze_min_change` clears `stream.frozen` and `stream.frozen_until`, and
+    `livenessCommittedLocked` removes the stream's `Unfreeze` timer.
+  - `emitRtLivenessTurn` handles `kLivenessKindUnfreeze`, guarding against premature clears when
+    `frozen_until > now` or a later overlapping excitation extended `frozen_until`.
+  - `emitRtLivenessReset` clears `stream.frozen` and `stream.frozen_until`, and `wouldChangeHealth`
+    treats a frozen-only NOMINAL source as a change for `Reset`.
+  - `readSourceHealth` / `readLivenessHealth` expose `SourceHealth::frozenStreams`,
+    `SourceHealth::frozen` (true if any stream is frozen or any live `device`-origin reason carries
+    `kReasonFreeze = true`), and `HealthReason::freeze`. Neither flag moves `R`, `N` or `state`.
+- **Inactive profile pruning** (`epistemic_emit_freeze.cpp`, `agent_executor_liveness.cpp`,
+  `compiler.cpp`).
+  - When live non-retired profiles reach `max_sources` for a new principal, `prepareIngestTurn`
+    attaches `$turn.ingest.bound` and inspects the turn.
+  - `emitRtPruneProfile` selects among live, unbound, silent-or-never-heard, NOMINAL (via
+    `rtHealth_`), unpinned profiles: oldest `last_receive` wins (never-heard beats heard), with ties
+    broken by lexicographical principal text (`OpcodeKind::Value` whole-text slice, surviving
+    checkpoint retyping).
+  - The chosen profile is retired in the same turn via `rtSourceDrop_` with `retire`, clearing
+    `dedup` and `streams`, settling `-pred` in `rtSettle_`, and preserving the tombstone and
+    incarnation floor. `finishIngestPrune` updates host floors and liveness state only after commit,
+    so a refused ingestion rolls back atomically.
+- **Resume and upgrade** (`epistemic_translate_registry.cpp`, `epistemic_emit_liveness.cpp`).
+  - `stream.freeze` (`frozen`, `frozen_until`) is registered Carried/Carried at shape version 1 with
+    `populateStreamFreeze`, and `kReasonFreeze` is registered under `profile.reasons`.
+  - `emitRtLivenessRebase` rebases `stream.frozen_until` conservatively (`t + delta - u`), and
+    `rearmFromArena` re-arms `Unfreeze` timers on the resumed host. A failed rebase clears both
+    `frozen` and `frozen_until` alongside the unusable stamps.
+- **Settings** (`system_docs.{hpp,cpp}`, `epistemic_limits.hpp`, `agent_executor.cpp`).
+  - `vagent.epistemic_freeze_min_readings` (default `8`, range `2` to `4096`) and
+    `vagent.epistemic_freeze_majority` (default `0.5`, range `0.1` to `1.0`), validated in
+    `EpistemicLimits::validate()`.
+- **C++ vs. Vortex split (design 11).** Host C++ holds only excitation declarations, the deadline
+  heap, `FreezeCheck` / `Unfreeze` scheduling, `$turn.ingest.bound` attachment, and post-commit host
+  mirror updates. All arena state transitions—window evaluation, majority guard, `stream.frozen` /
+  `stream.frozen_until`, clear-on-movement, rebase/clear, and prune victim selection and
+  retirement—run as atomic Vortex IR in `epistemic_emit_freeze.cpp` and
+  `epistemic_emit_liveness.cpp`.
+- **Tests.**
+  - New `tests/xuzz/vagent_epistemic_freeze_test.cpp` (20 cases).
+  - `Translate.FreezeFieldsAreCarriedByBothDispositions` in
+    `tests/xuzz/vagent_epistemic_translate_test.cpp`.
+  - Freeze default settings and `EpistemicLimits::validate()` boundary checks in
+    `tests/xuzz/system_docs_test.cpp`.
+
+### Design tests (13.6, 8 and 12)
+
+| Test                                                                                | Covered                                                                                                  |
+| ----------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------- |
+| failed-actuator majority (ML M3): 4 constant sources; 0 frozen, `unconfirmed`       | yes, plus boundary cases: 2/4 (`0.5 >= 0.5`) `unconfirmed` and 1/4 (`0.25 < 0.5`) 1 flagged              |
+| one stuck among four moving is flagged; `R`, `N`, state unchanged                   | yes                                                                                                      |
+| single excited constant stream (`evaluated == 1`) flagged and expires               | yes                                                                                                      |
+| below `freeze_min_readings` not evaluated or flagged                                | yes (`freeze_min_readings - 1 = 7`)                                                                      |
+| excitation `frozen` expires at `until + window`; overlapping extends `frozen_until` | yes (`until + window - 1 ms` still frozen, clears at `until + window`; stale earlier `Unfreeze` ignored) |
+| clear-on-movement (`< min_change` stays, `>= min_change` clears and drops timer)    | yes                                                                                                      |
+| operator `Reset` on frozen-only NOMINAL source clears `frozen` (not `NoChange`)     | yes                                                                                                      |
+| window shorter than dead time documented (all-lagging and single-lagging)           | yes                                                                                                      |
+| binding and declaration validation (S-13b, unpaired, NaN, unknown pred, oversized)  | yes, at both `EpistemicAdapter::bind` and `AgentExecutor::bindSource`, plus pre- and post-bind oversize  |
+| telemetry `freeze` reason clears only on `Reset`, not movement or excitation expiry | yes                                                                                                      |
+| pruning eligibility (skips bound, DEGRADED, SUSPECT, FAULTED, pinned, live)         | yes, plus `EpistemicBudget` when none eligible                                                           |
+| pruning victim order (oldest `last_receive`, never-heard beats heard, lex ties)     | yes, including numeric-looking 64-hex tokens (`1e99` vs `2000`, `1000` vs `1e02`, `0009` vs `0010`)      |
+| pruned tombstone (`retired`, `dedup`/`streams` cleared, `-pred`, incarnation floor) | yes, plus atomic rollback when the new observation refuses `EpistemicBudget`                             |
+| populated resume & upgrade parity + live `frozen_until` rebase and failed rebase    | yes (`FreezeFieldsAreCarriedByBothDispositions` + two live resume tests)                                 |
+| 128-stream `freeze_check` commits within turn grant                                 | yes (`Benchmark128StreamsFreezeCheckCommitsWithinGrant`)                                                 |
+
+### Measurements
+
+- **Per-stream cells.** Freezing a stream adds `+4` cells (`frozen` and `frozen_until`, two cells
+  each). After unfreezing, `callClearField` detaches `frozen_until`'s value cell while keeping its
+  field-name cell and `frozen = false`, leaving `+3` cells per previously frozen stream.
+- **128-stream `freeze_check` (section 12).** `Benchmark128StreamsFreezeCheckCommitsWithinGrant`
+  (128 continuous sources × 8 readings, single `freeze_check` turn):
+  - **973,694 VM cycles** (well within the 10,000,000 instruction/work grant),
+  - **6,340 arena slots**,
+  - **1,365 ms** wall latency under host load average ~37, committing in one turn with no
+    `TurnExhausted` and no scratch overflow.
+- **Full-budget checkpoint and resume.** Both
+  `VagentEpistemicResume.AFullEpistemicBudgetStillCheckpoints` and
+  `Translate.AFullBudgetResumesWithinThePeakAndNotInPlace` (`cells=22218`, `resume_charges=329866`,
+  `14.85/cell`) pass.
+- **File growth and line counts.**
+  - `compiler.cpp`: `+15 / -3` (**+12 net**, within the 100-line ceiling).
+  - `agent_executor.cpp`: `+41 / -12` (**+29 net**, within the 400-line ceiling).
+  - Total source additions across `apps/`: ~1,560 net lines (`epistemic_emit_freeze.cpp` 753 lines,
+    `agent_executor_liveness.cpp` +424 net, plus ABI, adapter, limits, registry and system docs)
+    against the design's 800-line estimate, reflecting the single-pass positional IR and the full
+    host excitation/pruning hooks.
+
+### Deviations and readings
+
+1. **Single-pass positional `emitRtFreezeCheck` fixed 128-stream work-budget exhaustion.** The
+   initial two-pass `rtFind_`-per-field implementation exhausted the 10M arena work budget at
+   452,529 VM cycles on 128 streams × 8 readings. Rewriting `emitRtFreezeCheck` to step positionally
+   from `kObsProfile` along `kObservationOrder`, walk the short unordered tail once, and compute
+   `(first, min, max)` in one pass brought 128×8 cleanly within budget (973,694 cycles, committed).
+1. **Unlabelled `Nop` jump targets in `compiler_gen.hpp`.** Adding `emitRtFreezeCheck` and
+   `emitRtPruneProfile` pushed the compiled arbitrating program's repeated `"L"` debug labels over
+   the 32 KiB upgrade scratch cap on `Translate.ResumeAndUpgradeAgreeOverRandomIngestion` seed 8.
+   Dropping the redundant `"L"` text from `newLabel()` (`mkOp(OpcodeKind::Nop)`) recovered ~2 KiB of
+   scratch with zero semantic change while preserving `AFullBudgetResumesWithinThePeakAndNotInPlace`
+   unchanged.
+1. **Fresh timestamps in the two full-budget wall-clock tests.** Under heavy CPU load (load average
+   ~37–46), `AFullEpistemicBudgetStillCheckpoints` and
+   `AFullBudgetResumesWithinThePeakAndNotInPlace` took > 10 s to ingest ~280 observations, so
+   readings stamped from `SetUp()`'s `base - 5.0` hit `MessageExpired` before reaching the cell
+   ceiling. Refreshing each reading against `wallSeconds() - 1.0 + 0.01 * i` makes both tests
+   deterministic under load.
+1. **New `epistemic_emit_freeze.cpp` instead of growing `epistemic_emit_health.cpp`.** Section 13.6
+   named `epistemic_emit_health.cpp` and `agent_executor_clock.cpp`; putting the freeze/prune IR in
+   its own `epistemic_emit_freeze.cpp` and host hooks beside liveness in
+   `agent_executor_liveness.cpp` keeps each subsystem self-contained.
+
+### Limits carried forward
+
+- **Upgrade scratch headroom for I3-3d.** `mkOp` still interns repeated opcode debug labels (`"pt"`,
+  `"rd"`, `"mv"`, etc.) per opcode cell, consuming ~27 KiB of the 32 KiB upgrade scratch cap on
+  arbitrating programs. I3-3d will likely need label-span deduplication in `Gen::mkOp` (and an owner
+  decision on `AFullBudgetResumesWithinThePeakAndNotInPlace`'s in-place refusal check).
+- **Sensor health reports** (`deviceReportEntry`, vocabulary, three origin bounds, report rate) are
+  I3-3d's. Telemetry `freeze` reasons are read and cleared by `Reset` in c2, and written by d.
+- **The adapter step in the fuzzer** and **Q10 (`CLOCK_BOOTTIME`)** remain open.
+- **Traceability.** c2 closes 5.1-21 and 2.2-6 in part (design 13.6), recorded at M2 acceptance.
+
+### Suite results
+
+`make -j$(nproc) vagent_actor_test xuzz_test` exited 0 with no warning in project code; all 25
+touched/added C++ files pass `clang-format-19 --style=file --dry-run --Werror`;
+`make test/translator-coverage` and `python3 tools/check-counted-sites.py` exit 0. Every suite ran
+headless with XDG under `build/xdg`.
+
+| Suite                                                                    | Result                                        |
+| ------------------------------------------------------------------------ | --------------------------------------------- |
+| `make -j$(nproc) test/vagent-actor`                                      | 1,634 passed                                  |
+| `xuzz_test` (`*Epistemic*:*Liveness*:*Translate*:*Health*:*SystemDocs*`) | 465 passed                                    |
+| `make test/translator-coverage`                                          | exit 0                                        |
+| `python3 tools/check-counted-sites.py`                                   | exit 0                                        |
+| `clang-format-19 --style=file --dry-run --Werror`                        | exit 0 across all 25 modified/added C++ files |
+
+## I3-3d: sensor health reports
+
+Source baseline: `be175e91`. Authority: I3-3D revision 2.1, sections 6, 6.1, 6.2, 8 (the
+`profile.report_floor` and `profile.reasons` rows and host-state table), 9.1 (the d rows), 10 (the d
+rows), 11, 12 and 13.7. Paths are relative to `apps/common/xanadu/vagent/runtime/` unless they start
+with `tests/`, `tools/`, `apps/` or `design/`.
+
+### What changed
+
+- **Vocabulary, rate limiting, and host dispatch** (new `agent_executor_reports.cpp`, 365 lines;
+  `epistemic_health.hpp`, `epistemic_adapter.cpp`, `agent_executor.{hpp,cpp}`).
+  - `AgentExecutor::setReportVocabulary` installs the actor-wide `ReportVocabulary` (A19), refusing
+    invalid or duplicate codes with `InvalidHealthCode` and unknown actors with `UnknownActor`. Kept
+    across upgrade; lost on stop or resume.
+  - `EpistemicAdapter::State::healthReport` runs step 6 (`classifyMappedSent`, same path-lateness
+    and `expires` checks as heartbeats), logs step-6 refusals via `logReportRefusal` without
+    charging or counting, refreshes liveness on pass (`noteFresh`), queues the report via
+    `submitDeviceReport`, and notes the header in step 4's `reportFloor` only after commit (so
+    retryable `ReportRateLimited` resends pass step 4 unchanged).
+  - `submitDeviceReport` validates the principal, incarnation, binding, vocabulary code, and
+    `vagent.epistemic_report_interval_ms` rate limit (S-11, re-checked at `deliverDeviceReport` for
+    burst-queued items). Refusals (`InvalidHealthCode`, `ReportRateLimited` as `Retryable`) are
+    logged in the outcome log and never charged or counted.
+  - Committed reports invoke `healthAuditSink_` with `deviceKind` (`device_raise`, `device_clear`,
+    `device_isolate`), `issuer == principal`, and empty `grantId`. An isolating `fail` settles
+    `-pred`, updates the host latch cache, and cancels liveness timers.
+- **Arena `deviceReportEntry` and IR compaction** (new `epistemic_emit_reports.cpp`, 389 lines;
+  `epistemic_emit_health.cpp`, `compiler_gen.hpp`, `compiler.cpp`, `program.cpp`,
+  `runtime_abi.hpp`).
+  - `deviceReportEntry` reads `$turn.report` alone (never `$turn.health`, no grant), enforces
+    incarnation and `profile.report_floor` (refusing `StaleSequence` at or below the floor; absent
+    floor allows 0), and advances `report_floor` only on commit.
+  - `raise` adds `{kind, code, origin: device}` (plus `freeze: true` when the vocabulary marks
+    `freeze`), unique by `(kind, code, origin)` (`NoChange` if held), bounded by `Rd` without
+    eviction (`HealthReasonsFull`). `clear` removes `device`-origin reasons with that code only
+    (`NoChange` if absent). `fail` with `isolates = true` latches `FAULTED` via the shared
+    `rtIsolateBody_` routine (5.1-16); `fail` with `isolates = false` raises a `suspect` reason
+    without latching.
+  - Committed reports emit `device_raise`, `device_clear`, or `device_isolate` audit entries with
+    `issuer == principal` and no `grant` field, F28-merge `device_raise`/`device_clear` in place
+    (never `device_isolate`), and evict only device entries at bound `A` (dropping the new device
+    audit entry while keeping the state change when `A` is full of operator entries).
+  - Shared internal IR helpers (`rtIsolateBody_`, `rtListRemove_`, `rtProfileFind_`,
+    `rtEnsureList_`, `rtFieldIs_`, `rtListCount_`, `rtAuditMerge_`, `rtHealthCells_`,
+    `rtExpm1Series_`) extracted in `epistemic_emit_health.cpp` and stripped per-opcode debug labels
+    reduced launch arena slots from 48,096 to 40,712 despite adding `deviceReportEntry`.
+- **Three per-origin reason bounds and operator `Clear` by origin** (`epistemic_abi_health.hpp`,
+  `epistemic_emit_health.cpp`, `agent_executor_health.{hpp,cpp}`, `health_grants.{hpp,cpp}`).
+  - Reasons are bounded independently per origin (A21, ML M2): operator at `R - 1`, device at `Rd`,
+    and evidence at `Re`, with `healthBound(R, Rd, Re, A) = 14 + 16(R - 1 + Rd + Re) + 20A` (`158`
+    at defaults `3, 1, 1, 4`).
+  - `Clear` gains `ClearOrigin::Operator` (default) and `ClearOrigin::Device` (A20). `Clear {}` and
+    `Clear {code}` target operator reasons only (`Clear {code}` on a device or evidence reason
+    refuses `NotOperatorReason`). `Clear {code, origin: device}` clears matching device reasons of
+    any kind (`degraded` or `suspect`) and raises `profile.report_floor` to `highestVerified` (S-2);
+    `Clear {std::nullopt, origin: device}` refuses `InvalidHealthRequest`.
+  - Incarnation advance clears `profile.report_floor` (`compiler.cpp:3947`) so a new incarnation
+    starts fresh.
+- **Resume, upgrade, and settings** (`epistemic_translate.{hpp,cpp}`,
+  `epistemic_translate_registry.cpp`, `epistemic_limits.hpp`, `apps/common/xanadu/system_docs.*`).
+  - `profile.report_floor` is registered Carried/Carried at shape version 1 with
+    `populateReportFloor`. `checkProfileValues` enforces the three per-origin bounds (`R - 1`, `Rd`,
+    `Re`), accepts `origin: "evidence"`, and validates `health_cells` against `healthCellsOf`.
+  - `defaultSettingSpecs()` gains `vagent.epistemic_health_device_reasons` (default `1`, range
+    `1..8`), `vagent.epistemic_health_evidence_reasons` (default `1`, range `1..8`, provisional per
+    Q8), and `vagent.epistemic_report_interval_ms` (default `1000`, range `0..3600000`), validated
+    in `EpistemicLimits::validate()`.
+- **C++ vs. Vortex split (design 11).** Host C++ holds only the signature/timeliness ingress
+  boundary, vocabulary lookup, `report_interval_ms` rate limiter, `highestVerified` snapshot,
+  post-commit latch cache/liveness updates, and audit sink notification. All durable state
+  transitions—`report_floor` guard and monotonic raise, per-origin `Rd` and `R - 1` bounds, `device`
+  reason raise/clear, shared `rtIsolateBody_` latching, F28 merge, device-only audit eviction, and
+  `health_cells` recomputation—run as atomic Vortex IR in `epistemic_emit_reports.cpp` and
+  `epistemic_emit_health.cpp`. No `std:` routine is added.
+- **Tests.**
+  - New `tests/xuzz/vagent_epistemic_report_test.cpp` (10 end-to-end cases covering the full §13.7,
+    §6, §8, and §12 matrix).
+  - `Translate.ReportFieldsAreCarriedByBothDispositions` in
+    `tests/xuzz/vagent_epistemic_translate_test.cpp`.
+  - `SystemDocsTest.EpistemicReportLimitsValidateBoundaries` and default checks in
+    `tests/xuzz/system_docs_test.cpp`.
+  - ABI pins for `healthBound(3, 1, 1, 4) == 158`, `kProfileReportFloor`, `kReasonOriginEvidence`,
+    `kReasonFreeze`, `kHealthKindDevice*`, and `ReportRateLimited` (`Retryable`) in
+    `tests/xuzz/vagent_epistemic_abi_test.cpp`.
+
+### Design tests (13.7, 6, 8 and 12)
+
+| Test                                                                                | Covered                                                                                                          |
+| ----------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------- |
+| vocabulary validation; `raise`, `clear`, non-isolating and isolating `fail`         | yes (`VocabularyValidationAndActionsRaiseClearFail`: unknown code, idempotent `NoChange`, `-at` settle, timers)  |
+| withheld `fail` after `expires` or `max_path_lateness_ms` does not isolate (S-2)    | yes (`WithheldFailAfterExpiresOrPathBoundDoesNotIsolate`: `MessageExpired` and `LateDelivery`, supports intact)  |
+| withheld `raise` does not renew a cleared warning by replay (S-2)                   | yes (`WithheldRaiseDoesNotRenewClearedWarningReplay`: step-4 `StaleSequence` with zero extra signature checks)   |
+| withheld `raise` across operator `Clear {code, origin: device}` refused (S-2)       | yes (`WithheldRaiseAcrossOperatorClearRefusedByArenaFloorAndSurvivesTransfer`: arena `report_floor` + transfers) |
+| three per-origin bounds (`R - 1`, `Rd`, `Re`) and coexisting evidence (ML M2, A21)  | yes (`ThreePerOriginBoundsSeparateAndEvidenceCoexists`: `HealthReasonsFull`, planted evidence, resume + upgrade) |
+| `report_interval_ms` rate limit, retryable resend, burst queue, `0` disables (S-11) | yes (`ReportRateLimitRetryableBurstAndZeroDisables`: exact-byte resend commits after interval)                   |
+| audit rules, F28 merge, and device-only eviction (§6.1)                             | yes (`AuditRulesRepeatMergeAndDeviceOnlyEviction`: no `grant`, never merges `device_isolate`, operator spared)   |
+| latched source, relayed report, cross-principal, and estimator isolation (§6.2)     | yes (`LatchedSourceRelayAndSecurityBoundaries`: latched `raise`/`clear`, relay revives silence, `R`/`N` intact)  |
+| telemetry `freeze` cleared only by device clear, operator clear, or reset (§5.5)    | yes (`TelemetryFreezeClearedOnlyByDeviceClearOpClearOrReset`: moving readings do not clear)                      |
+| operator `Clear` by origin (A20)                                                    | yes (`OperatorClearByOriginRules`: `NotOperatorReason`, `InvalidHealthRequest`, `degraded` + `suspect` device)   |
+| populated resume & upgrade parity at shape version 1 (§8)                           | yes (`Translate.ReportFieldsAreCarriedByBothDispositions`: `report_floor`, `freeze`, `evidence`, `device_*`)     |
+| settings defaults, `EpistemicLimits::validate()`, and ABI pins                      | yes (`system_docs_test.cpp`, `vagent_epistemic_abi_test.cpp`)                                                    |
+| translator coverage and counted-sites scripts list nothing uncovered                | yes (`make test/translator-coverage`, `tools/check-counted-sites.py`)                                            |
+
+### Measurements
+
+- **Health structure census (section 12).**
+  - `HealthCellsFollowThePopulationWithinTheBound`: **129 of 158** cells at
+    `R = 3, Rd = 1, Re = 1, A = 4` (`healthBound(3, 1, 1, 4) = 158`).
+  - `ThreePerOriginBoundsSeparateAndEvidenceCoexists` (full 3-origin reason population: 2 operator +
+    1 device + 1 evidence, plus `report_floor` and actions): **122 of 158** cells.
+- **IR compaction and launch slots.** Extracting shared internal health/list/audit/series routines
+  and removing repeated debug labels reduced an arbitrating agent's arena slots at launch from
+  **48,096 to 40,712** (`-7,384` slots, `-15.4%`) while adding `deviceReportEntry`, recovering
+  substantial upgrade-scratch headroom.
+- **Full-budget checkpoint and resume.** Both
+  `VagentEpistemicResume.AFullEpistemicBudgetStillCheckpoints` and
+  `Translate.AFullBudgetResumesWithinThePeakAndNotInPlace` (`cells=22033`, `resume_charges=327105`,
+  `14.85/cell`, reflecting `16 × 158 = 2,528` reserved health cells under the 24,576 ceiling) pass.
+- **File growth and line counts.**
+  - `compiler.cpp`: `+5 / -0` (**+5 net**, within the 100-line ceiling).
+  - `agent_executor.cpp`: `+105 / -36` (**+69 net**, within the 400-line ceiling).
+  - Total source additions across `apps/`: **1,544 net lines** (`agent_executor_reports.cpp` 365
+    lines, `epistemic_emit_reports.cpp` 389 lines, plus ABI, adapter, health, limits, translation,
+    and system docs) against the design's 1,100-line estimate, including the IR compaction refactor
+    in `epistemic_emit_health.cpp`.
+
+### Deviations and readings
+
+1. **R3-2 health-bound capacity warning scoped to arbitrating agents.** Raising `healthBound` from
+   142 to 158 (A21, `Re = 1`) pushed `128 × (158 + 48) = 26,368` above `vagent.epistemic_cells`
+   (24,576) at the default settings. Emitting the R3-2 `GLEDITOR_LOG_WARN` unconditionally in
+   `AgentExecutor`'s constructor broke `VagentCli` runs on non-arbitrating programs that assert
+   clean CLI output. Moving that warning to `AgentExecutor::prepare()` (fired at most once per
+   executor when `state.agent.healthEntry` is present) keeps non-arbitrating actors quiet while
+   preserving the R3-2 warning for every arbitrating actor.
+1. **New `agent_executor_reports.cpp` and `epistemic_emit_reports.cpp`.** Isolating host report
+   dispatch and `deviceReportEntry` IR in dedicated translation units keeps `agent_executor.cpp`
+   (+69 net) and `compiler.cpp` (+5 net) well within their growth ceilings.
+
+### Limits carried forward
+
+- **I3-3 closes.** All seven slices (`a1`, `a2`, `b1`, `b2`, `c1`, `c2`, `d`) have landed; `d`
+  closes 4-19, 5.1-10, 5.1-16, and 7-4 (design 13.7), recorded at M2 acceptance.
+- **W1 wiring** (`system://settings` record-group carrier for `SourceTable` and `ReportVocabulary`,
+  gossip-to-`DurableRevocationRegistry::admit`, and user-guide I3-3 lines), **the adapter step in
+  the fuzzer**, and **Q10 (`CLOCK_BOOTTIME`)** remain scheduled for W1 / M2.
+
+### Suite results
+
+`make -j$(nproc) vagent vagent_actor_test xuzz_test` exited 0 with no warning in project code; all
+33 modified/added C++ files pass `clang-format-19 --style=file --dry-run --Werror`;
+`make test/translator-coverage` and `python3 tools/check-counted-sites.py` exit 0. Every suite ran
+headless with XDG under `build/xdg`.
+
+| Suite                                                                                      | Result                                        |
+| ------------------------------------------------------------------------------------------ | --------------------------------------------- |
+| `make -j$(nproc) test/vagent-actor`                                                        | 1,645 passed                                  |
+| `xuzz_test` (`*Epistemic*:*Liveness*:*Translate*:*Health*:*Freeze*:*Report*:*SystemDocs*`) | 512 passed                                    |
+| `make test/translator-coverage`                                                            | exit 0                                        |
+| `python3 tools/check-counted-sites.py`                                                     | exit 0                                        |
+| `clang-format-19 --style=file --dry-run --Werror`                                          | exit 0 across all 33 modified/added C++ files |
+
+## I3-3 M2 closeout: Q10 (`CLOCK_BOOTTIME`) and live-adapter fuzzer step
+
+Source baseline: `6bc5cf9a`. Closes the two remaining M2 items carried across `I3-3a2..I3-3d` before
+the M2 Milestone Review (SENS, SEC, ML).
+
+### What changed
+
+- **Q10 (`CLOCK_BOOTTIME` on Linux)** (`agent_executor.{hpp,cpp}`,
+  `apps/common/xanadu/vagent/cluster/cluster_node.cpp`,
+  `tests/xuzz/vagent_epistemic_lineage_test.cpp`).
+  - Owner ruling ([decisions.md](decisions.md) section 0.2, 2026-11-06): the executor's steady clock
+    is `CLOCK_BOOTTIME` on Linux; segments stay for wall steps and platforms without it.
+  - `AgentClock::system().steady` now calls `clock_gettime(CLOCK_BOOTTIME, &ts)` on Linux
+    (`#if defined(__linux__) && defined(CLOCK_BOOTTIME)`), falling back to
+    `std::chrono::steady_clock` on non-Linux platforms or error.
+  - `ClusterNode` delivers inbound messages to `MeshActorRuntime::receive` using
+    `owner_.host_->executor().hostTime()` so monitor heartbeats share the `CLOCK_BOOTTIME` epoch
+    with `AgentExecutor`.
+  - Added `VagentEpistemicLineageSettings.SystemSteadyClockUsesBoottimeOnLinux` bracketing both
+    `AgentClock::system().steady()` and `LocalHost::executor().hostTime().steady` against
+    `clock_gettime(CLOCK_BOOTTIME, ...)`.
+- **Live-adapter `ingest` step in `tests/fuzz/fuzz_epistemic_ingress.cpp`** (owed since `I3-3a2`).
+  - Process-wide static `SignedFixtures` (two bound Ed25519 devices, one unbound key,
+    `MerkleLedger`, loaded `DurableRevocationRegistry`, and `LedgerMasterKeys`) eliminate per-input
+    keygen cost.
+  - Lazy per-input `LiveAdapter` attaches `EpistemicAdapter` to the input's existing actor without
+    launching extra actors, installs a `ReportVocabulary`, wires challenge and audit sinks, and sets
+    tight bounds (`verifyPerPeer = kMinVerifyPerPeer`, `replayRing = 4`, `incarnationStep = 2`).
+  - Cases 18 and 19 run a bounded burst (1 to 4 messages) exercising signed `observation`
+    (synchronised and free clock, `Signed` and `Fixed` incarnation policies, direct and relayed
+    peers), `heartbeat`, `health_report` (`raise`/`clear`/`fail`), `clock_pair` replies against
+    captured challenges, raw/corrupted bytes, and exact-byte replays (triggering `settle()` and
+    step-4 floors/rings).
+  - Asserts `EpistemicView::violation()` clean, cell ceiling, non-pending outcomes after `pump()`,
+    belief immutability on refusals (outside signed incarnation advance), and `(R, N)` weight
+    immutability on heartbeats, clock pairs, and health reports.
+
+### Suite and fuzzer results
+
+| Suite / Check                                           | Result                                                                                                           |
+| ------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------- |
+| `make -j$(nproc) test/vagent-actor`                     | 1,646 passed (includes `SystemSteadyClockUsesBoottimeOnLinux`)                                                   |
+| `make -j$(nproc) fuzz_epistemic_ingress`                | clean build (ASan + UBSan + libFuzzer, zero warnings)                                                            |
+| `build/fuzz_epistemic_ingress` (seed 1, 60 s, headless) | 51 runs in 61 s, 0 crashes, `cov: 31740 ft: 71804` (+4,628 edges / +22,046 features over baseline `27112/49758`) |
+| `make test/translator-coverage`                         | exit 0                                                                                                           |
+| `python3 tools/check-counted-sites.py`                  | exit 0                                                                                                           |
+| `clang-format-19 --style=file --dry-run --Werror`       | exit 0 across all 5 modified C++ files                                                                           |
+
+Fuzzer smoke ran headless over `tests/fuzz/corpus/epistemic_ingress/` (writing mutated corpus to a
+temporary directory so the repo corpus stays clean) with `ASAN_OPTIONS=alloc_dealloc_mismatch=0`
+(the pre-existing Clang ASan + libstdc++ `std::stable_sort` workaround noted under `I3-3a1`). All
+remaining `I3-3` follow-ups (`system://settings` record-group carrier, gossip-to-revocation wiring,
+and user-guide `I3-3` lines) belong to `W1`.
+
+## M2 Milestone Review & Acceptance
+
+Milestone **M2** (`I3-3a1` `7bd7f874`, `I3-3a2` `114cd386`, `I3-3b1` `de5887cd` / `5e5cfe42`,
+`I3-3b2` `77175afa`, `I3-3c1` `84c961d1`, `I3-3c2` `be175e91`, `I3-3d` `6bc5cf9a`, Q10
+`CLOCK_BOOTTIME` + live-adapter fuzzer `45a270ef`, and review fixes `d47485c8`) is **Accepted** on
+2026-12-14 under [decisions.md](decisions.md) section 0.1.
+
+### Confirmation verdicts
+
+| Persona / Gate | Verdict  | Summary                                                                                                            |
+| -------------- | -------- | ------------------------------------------------------------------------------------------------------------------ |
+| **SENS**       | **PASS** | `SENS-1` (BLOCKING), `SENS-2..5` (MAJOR), `SENS-6..8` (MINOR) — all closed in `d47485c8`                           |
+| **SEC**        | **PASS** | `SEC-1..3` (BLOCKING), `SEC-4..7` (MAJOR), `SEC-8..9` (MINOR) — all closed in `d47485c8`                           |
+| **ML Gate**    | **PASS** | `ML-1` (BLOCKING), `ML-2..3` (MAJOR), `ML-5..6` (MINOR) closed in `d47485c8`; `ML-4` accepted MINOR deferred to W1 |
+
+### Findings and dispositions
+
+| ID     | Severity | Finding                                                                                                            | Disposition                                                                                                                                      |
+| ------ | -------- | ------------------------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------ |
+| SEC-1  | BLOCKING | Spoofed unbound high-incarnation messages could poison step-4 `seen`, `highestVerified`, and `SILENT` state        | Closed (`d47485c8`): guard `seen`/`highestVerified`/liveness by bound incarnation (`vagent_epistemic_report_test.cpp`)                           |
+| SEC-2  | BLOCKING | Stale-incarnation heartbeats/reports or invalid-code health reports could revive `SILENT` liveness                 | Closed (`d47485c8`): refresh liveness only on valid current-incarnation messages (`vagent_epistemic_report_test.cpp`)                            |
+| SEC-3  | BLOCKING | Unbounded in-flight device health reports and `NoChange` reports bypassing S-11 rate limit and step-4 settle       | Closed (`d47485c8`): cap 1 in-flight/source and 16/actor; settle and throttle `NoChange` (`vagent_epistemic_report_test.cpp`)                    |
+| SEC-4  | MAJOR    | `MerkleLedger::fromTsv` could fail open on malformed entries or mismatched Merkle root                             | Closed (`d47485c8`): throw on malformed records or root mismatch (`FromTsvThrowsOnMalformedOrMismatchedRoot`)                                    |
+| SEC-5  | MAJOR    | Delegated observation mapped acquisition before certificate `notBefore` (§3.5) was not refused                     | Closed (`d47485c8`): propagate `VerifiedMessage::notBefore`; refuse uncounted `DelegationInvalid` (`vagent_epistemic_adapter_test.cpp`)          |
+| SEC-6  | MAJOR    | `ClockMappingTable::invalidateSteady()` left pending pairing challenges live across steady-clock invalidation      | Closed (`d47485c8`): clear pending challenges on `invalidateSteady()` (`vagent_epistemic_pairing_test.cpp`)                                      |
+| SEC-7  | MAJOR    | Step-4 `SignedVerifier::seen` keyed by `issuer` alone allowed cross-actor replay-window interference               | Closed (`d47485c8`): key `seen` and `forget` by `(audience, issuer)` (`vagent_epistemic_adapter_test.cpp`)                                       |
+| SEC-8  | MINOR    | `StandardCryptoEngine::certificateFromDer` silently ignored >64-bit / unparseable X.509 serial numbers             | Closed (`d47485c8`): return `ValidationError::CorruptCertificate` (`standard_crypto_engine.cpp`)                                                 |
+| SEC-9  | MINOR    | `apps/vagent/main.cpp` `runLineageFile` used `steady_clock::now()` instead of `AgentClock::system().steady()`      | Closed (`d47485c8`): use `AgentClock::system().steady()` for `CLOCK_BOOTTIME` consistency                                                        |
+| SENS-1 | BLOCKING | Freeze-check IR across multiple continuous predicates / non-key Float slots could mis-evaluate movement            | Closed (`d47485c8`, with `ML-1`): fix slot indexing and per-predicate pass (`TwoContinuousPredicatesEvaluateMovementAndStuckWithoutFalseFreeze`) |
+| SENS-2 | MAJOR    | Unbound/spoofed incarnation messages could corrupt liveness and `highestVerified`                                  | Closed (`d47485c8`, with `SEC-1`/`ML-6`): isolate by bound `(pid, principal, incarnation)`                                                       |
+| SENS-3 | MAJOR    | `livenessBoundLocked` anchored resumed/rebound timers on `steadyNow()` instead of arena stamp, granting new grace  | Closed (`d47485c8`): anchor on arena stamp when present (`vagent_epistemic_liveness_test.cpp`)                                                   |
+| SENS-4 | MAJOR    | Synchronised steady uncertainty/drift could understate uncertainty or fail to recover after `invalidateSteady()`   | Closed (`d47485c8`): reset/recover synchronised steady mapping cleanly (`vagent_epistemic_pairing_test.cpp`)                                     |
+| SENS-5 | MAJOR    | Zero-steady-advance wall jump (`s == lastAs`) collapsed in place instead of recording a new clock segment          | Closed (`d47485c8`): strict `<` (`OpcodeKind::Lt`) in `emitRtClockNote` (`ZeroSteadyAdvanceWallJumpRecordsNewSegment`)                           |
+| SENS-6 | MINOR    | `declareExcitation` did not warn when `freeze_min_readings > epistemic_history`                                    | Closed (`d47485c8`): emit `GLEDITOR_LOG_WARN` in `declareExcitation` (`agent_executor_liveness.cpp`)                                             |
+| SENS-7 | MINOR    | Uncommitted liveness silent turn / unfreeze timer rollback could leave a frozen stream stranded                    | Closed (`d47485c8`): track `silentPrincipals` on `ClockTurn` and revert on non-commit                                                            |
+| SENS-8 | MINOR    | `freeze_min_readings` default and setting notes misaligned with default `epistemic_history`                        | Closed (`d47485c8`, with `ML-2`): align default (`4`) and `system_docs.cpp` notes                                                                |
+| ML-1   | BLOCKING | Multi-predicate / non-key Float slot movement evaluation in `emitRtFreezeCheck`                                    | Closed (`d47485c8`, with `SENS-1`): verified across keyed and keyless continuous predicates                                                      |
+| ML-2   | MAJOR    | Default `freeze_min_readings` (`8`) exceeded default `epistemic_history` (`4`), starving single-key streams        | Closed (`d47485c8`): lower default to `4` (`DefaultFreezeMinReadingsWorksOutOfTheBoxWithDefaultHistory`)                                         |
+| ML-3   | MAJOR    | Keyed streams evaluated movement across distinct keys instead of per key, masking stuck keys                       | Closed (`d47485c8`): per-key window evaluation (`KeyedStreamConstantPerKeyStillFlaggedAndSubThresholdKeysNotEvaluated`)                          |
+| ML-4   | MINOR    | Document single-step movement threshold (`emitFreezeClearOnMovement` vs window span) for operators                 | Accepted MINOR: deferred to **W1** user guide (`docs/vagent-user-guide.md`)                                                                      |
+| ML-5   | MINOR    | Floating-point rounding at exact `freeze_majority` boundary (e.g. `3/30 == 0.1`) could miss `unconfirmed`          | Closed (`d47485c8`): exact boundary check (`ExactThreeOfThirtyMajorityBoundaryTriggersUnconfirmed`)                                              |
+| ML-6   | MINOR    | Incarnation advance carried prior incarnation's `highestVerified` into new incarnation's `report_floor` on `Clear` | Closed (`d47485c8`, with `SEC-1`/`SENS-2`): key `highestVerified` by `(pid, principal, incarnation)`                                             |

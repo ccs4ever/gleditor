@@ -3,9 +3,14 @@
 #include <algorithm>
 #include <array>
 
+#include "common/xanadu/vagent/runtime/epistemic_abi_calibration.hpp"
 #include "common/xanadu/vagent/runtime/epistemic_abi_clock.hpp"
+#include "common/xanadu/vagent/runtime/epistemic_abi_groups.hpp"
 #include "common/xanadu/vagent/runtime/epistemic_abi_health.hpp"
+#include "common/xanadu/vagent/runtime/epistemic_abi_ledger.hpp"
 #include "common/xanadu/vagent/runtime/epistemic_abi_liveness.hpp"
+#include "common/xanadu/vagent/runtime/epistemic_abi_policy.hpp"
+#include "common/xanadu/vagent/runtime/epistemic_health.hpp"
 #include "common/xanadu/vagent/runtime/epistemic_shape.hpp"
 #include "common/xanadu/vagent/runtime/runtime_abi.hpp"
 #include "common/xanadu/zigzag/cell_views.hpp"
@@ -86,6 +91,8 @@ WireRecord sampleObservation(const std::string &token, std::string_view status,
     r.set(std::string(kObsCalibrationEpoch), WireValue::integer(0));
     r.set(std::string(kObsFeatureSchema), WireValue::integer(0));
     r.set(std::string(kObsFeatures), WireValue::list({}));
+    r.set(std::string(kObsCountedCodesVersion),
+          WireValue::integer(kHealthRefusalCodesVersion));
     r.set(std::string(kObsClockInstance), text("instance"));
     r.set(std::string(kObsAcquiredDevice),
           WireValue::integer(1'700'000'000'000'000'000));
@@ -100,7 +107,7 @@ WireRecord sampleObservation(const std::string &token, std::string_view status,
 /// A record and its clone occurrence: the value cell of the `profile` field
 /// is spliced in after the profile's master, as ingestion does.
 void addRecord(const PopulateContext &c, CellRef anchor,
-               std::string_view status,
+               std::optional<zigzag::DimRef> rankDim, std::string_view status,
                std::optional<std::string_view> retiredBy, std::int64_t seq,
                bool optionalFields) {
   const auto token = c.arena.textOf(c.profile);
@@ -115,7 +122,7 @@ void addRecord(const PopulateContext &c, CellRef anchor,
       c.arena.link(c.profile, c.clone, DimVector::POS, *view));
   if (old)
     zigzag::expectWritten(c.arena.link(*view, c.clone, DimVector::POS, old));
-  appendToRank(c.arena, anchor, c.epistemic, record);
+  appendToRank(c.arena, anchor, rankDim.value_or(c.epistemic), record);
 }
 
 // -- I3-1: profiles, histories and the policy master -----------------------
@@ -166,7 +173,8 @@ void populateDedup(const PopulateContext &c) {
 
 void populateViews(const PopulateContext &c) {
   if (c.support)
-    addRecord(c, *c.support, kObsStatusCurrent, std::nullopt, 101, false);
+    addRecord(c, *c.support, std::nullopt, kObsStatusCurrent, std::nullopt, 101,
+              false);
 }
 
 void populateHealthScalars(const PopulateContext &c) {
@@ -175,9 +183,13 @@ void populateHealthScalars(const PopulateContext &c) {
   put(c, kProfileFaultSeq, WireValue::integer(1));
   // What the estimator writes for the one reason and one action the samples
   // below add; the plan refuses any other figure.
-  put(c, kProfileHealthCells, WireValue::integer(healthBound(1, 1)));
+  put(c, kProfileHealthCells, WireValue::integer(healthCellsOf(1, 1)));
   put(c, kProfileHealthRefusedWeight, WireValue::real(0.75));
   put(c, kProfileHealthWeight, WireValue::real(1.5));
+}
+
+void populateReportFloor(const PopulateContext &c) {
+  put(c, kProfileReportFloor, WireValue::integer(42));
 }
 
 void populateReasons(const PopulateContext &c) {
@@ -209,17 +221,20 @@ void populateActions(const PopulateContext &c) {
 
 void populateHistory(const PopulateContext &c) {
   if (c.support)
-    addRecord(c, *c.support, kObsStatusRetired, kRetiredByAdvance, 102, false);
+    addRecord(c, *c.support, std::nullopt, kObsStatusRetired, kRetiredByAdvance,
+              102, false);
 }
 
 void populateRecordFields(const PopulateContext &c) {
   if (c.support)
-    addRecord(c, *c.support, kObsStatusCurrent, std::nullopt, 103, true);
+    addRecord(c, *c.support, std::nullopt, kObsStatusCurrent, std::nullopt, 103,
+              true);
 }
 
 void populateSignedTime(const PopulateContext &c) {
   if (c.support)
-    addRecord(c, *c.support, kObsStatusCurrent, std::nullopt, 105, true);
+    addRecord(c, *c.support, std::nullopt, kObsStatusCurrent, std::nullopt, 105,
+              true);
 }
 
 void populateStreamClock(const PopulateContext &c) {
@@ -256,8 +271,226 @@ void populateStreamLiveness(const PopulateContext &c) {
            writeValue(c.arena, c.vd, WireValue::record(std::move(stream))));
 }
 
+void populateStreamFreeze(const PopulateContext &c) {
+  auto streams = fieldValue(c.arena, c.vd, c.profile, kProfileStreams);
+  if (!streams) {
+    put(c, kProfileStreams, WireValue::record({}));
+    streams = fieldValue(c.arena, c.vd, c.profile, kProfileStreams);
+  }
+  if (!streams) return;
+  WireRecord stream;
+  stream.set(std::string(kObsSequence), WireValue::integer(6));
+  stream.set(std::string(kObsClockEpoch), WireValue::integer(1));
+  stream.set(std::string(kObsClockMappingVersion), WireValue::integer(1));
+  stream.set(std::string(kStreamFrozen), WireValue::boolean(true));
+  stream.set(std::string(kStreamFrozenUntil), WireValue::real(130.5));
+  setField(c.arena, c.vd, *streams, "frozen_stream",
+           writeValue(c.arena, c.vd, WireValue::record(std::move(stream))));
+}
+
+void populateCalibration(const PopulateContext &c) {
+  for (const auto cell : zigzag::rankAfter(c.arena, c.profile, c.epistemic)) {
+    if (c.arena.textOf(cell) != kCalibRecordName) continue;
+    setField(c.arena, c.vd, cell, kCalibAlpha, c.arena.makeScalarCell(3.5));
+    setField(c.arena, c.vd, cell, kCalibBeta, c.arena.makeScalarCell(2.25));
+    setField(c.arena, c.vd, cell, kCalibGateRejected,
+             c.arena.makeScalarCell(1.5));
+    setField(c.arena, c.vd, cell, kCalibGateEvents,
+             c.arena.makeScalarCell(4.0));
+    setField(c.arena, c.vd, cell, kCalibLedgerCells,
+             c.arena.makeScalarCell(std::int64_t{0}));
+    return;
+  }
+}
+
+void populateProfileGateCounters(const PopulateContext &c) {
+  put(c, kProfileGateRejectedFast, WireValue::real(1.25));
+  put(c, kProfileGateEventsFast, WireValue::real(8.0));
+  put(c, kProfileGateRejectedSlow, WireValue::real(2.5));
+  put(c, kProfileGateEventsSlow, WireValue::real(16.0));
+}
+
+void populateFrozenStamp(const PopulateContext &c) {
+  if (!c.support) return;
+  for (const auto rec : zigzag::rankAfter(c.arena, *c.support, c.epistemic)) {
+    setField(c.arena, c.vd, rec, kObsFrozen, c.arena.makeScalarCell(true));
+    return;
+  }
+}
+
 void populateRetiredChain(const PopulateContext &c) {
-  addRecord(c, c.profile, kObsStatusRetired, kRetiredByRetire, 104, true);
+  const auto trust = registerDimensions(c.arena).trust;
+  for (const auto cell : zigzag::rankAfter(c.arena, c.profile, c.epistemic)) {
+    if (c.arena.textOf(cell) == kCalibRecordName) {
+      addRecord(c, cell, trust, kObsStatusRetired, kRetiredByRetire, 104, true);
+      return;
+    }
+  }
+}
+
+CellRef agentOfProfile(const PopulateContext &c) {
+  const auto trust = registerDimensions(c.arena).trust;
+  CellRef cur      = c.profile;
+  while (const auto prev = c.arena.linked(cur, trust, DimVector::NEG))
+    cur = *prev;
+  return cur;
+}
+
+void populateLabelLedger(const PopulateContext &c) {
+  for (const auto calib : zigzag::rankAfter(c.arena, c.profile, c.epistemic)) {
+    if (c.arena.textOf(calib) != kCalibRecordName) continue;
+    const auto calEp = fieldValue(c.arena, c.vd, calib, kCalibCalibrationEpoch);
+    const auto modEp = fieldValue(c.arena, c.vd, calib, kCalibModelEpoch);
+    const auto featSch = fieldValue(c.arena, c.vd, calib, kCalibFeatureSchema);
+    const auto ledger  = fieldValue(c.arena, c.vd, calib, kCalibLedger);
+    if (!calEp || !modEp || !featSch || !ledger) return;
+
+    const auto entry = c.arena.makeCell(kLedgerEntryRecordName);
+    setField(c.arena, c.vd, entry, kLedgerTargetObsId,
+             c.arena.makeCell(std::string_view("sample-obs-1")));
+    setField(c.arena, c.vd, entry, kLedgerTargetVersion,
+             c.arena.makeScalarCell(std::int64_t{kObservationVersion}));
+    setField(c.arena, c.vd, entry, kLedgerCalibrationEpoch,
+             c.arena.makeScalarCell(c.arena.asInt64(*calEp).value_or(0)));
+    setField(c.arena, c.vd, entry, kLedgerModelEpoch,
+             c.arena.makeScalarCell(c.arena.asInt64(*modEp).value_or(0)));
+    setField(c.arena, c.vd, entry, kLedgerFeatureSchema,
+             c.arena.makeScalarCell(c.arena.asInt64(*featSch).value_or(0)));
+    setField(c.arena, c.vd, entry, kLedgerEffectiveId,
+             c.arena.makeCell(std::string_view("sample-eff-1")));
+    setField(c.arena, c.vd, entry, kLedgerY,
+             c.arena.makeScalarCell(std::int64_t{1}));
+    setField(c.arena, c.vd, entry, kLedgerQ, c.arena.makeScalarCell(0.75));
+    setField(c.arena, c.vd, entry, kLedgerOrdinal,
+             c.arena.makeScalarCell(std::int64_t{0}));
+    setField(c.arena, c.vd, entry, kLedgerEvidenceRef,
+             c.arena.makeCell(std::string_view("ev-sample-1")));
+    setField(c.arena, c.vd, entry, kLedgerPredecessor,
+             c.arena.makeCell(std::string_view("sample-eff-0")));
+    const auto featList = writeValue(
+        c.arena, c.vd,
+        WireValue::list({WireValue::real(0.1), WireValue::real(0.2),
+                         WireValue::real(0.3), WireValue::real(0.4)}));
+    setField(c.arena, c.vd, entry, kLedgerFeatures, featList);
+
+    if (const auto first = c.arena.linked(*ledger, c.vd.grab)) {
+      zigzag::expectWritten(
+          c.arena.link(zigzag::rankTail(c.arena, *first, c.vd.step), c.vd.step,
+                       DimVector::POS, entry));
+    } else {
+      zigzag::expectWritten(
+          c.arena.link(*ledger, c.vd.grab, DimVector::POS, entry));
+    }
+    setField(c.arena, c.vd, calib, kCalibLabelCount,
+             c.arena.makeScalarCell(std::int64_t{1}));
+    setField(c.arena, c.vd, calib, kCalibNextOrdinal,
+             c.arena.makeScalarCell(std::int64_t{1}));
+    setField(c.arena, c.vd, calib, kCalibLedgerCells,
+             c.arena.makeScalarCell(std::int64_t{kLedgerMaxCellsPerEntry}));
+    setField(c.arena, c.vd, calib, kCalibAlpha, c.arena.makeScalarCell(4.25));
+
+    const auto agent = agentOfProfile(c);
+    CellRef counter  = zigzag::noCell;
+    for (const auto rec : zigzag::rankAfter(c.arena, agent, c.epistemic)) {
+      if (c.arena.textOf(rec) == kLedgerCounterRecordName) {
+        counter = rec;
+        break;
+      }
+    }
+    if (counter == zigzag::noCell) {
+      counter = c.arena.makeCell(kLedgerCounterRecordName);
+      setField(c.arena, c.vd, counter, kLedgerCounterField,
+               c.arena.makeScalarCell(std::int64_t{1}));
+      zigzag::expectWritten(
+          c.arena.link(zigzag::rankTail(c.arena, agent, c.epistemic),
+                       c.epistemic, DimVector::POS, counter));
+    } else {
+      const auto cur = fieldValue(c.arena, c.vd, counter, kLedgerCounterField);
+      const auto val = cur ? c.arena.asInt64(*cur).value_or(0) : 0;
+      setField(c.arena, c.vd, counter, kLedgerCounterField,
+               c.arena.makeScalarCell(val + 1));
+    }
+    return;
+  }
+}
+
+void populateVerificationVersions(const PopulateContext &c) {
+  const auto agent = agentOfProfile(c);
+  const auto vv    = c.arena.makeCell(kVerVerRecordName);
+  setField(c.arena, c.vd, vv, kVerVerEvidenceRef,
+           c.arena.makeCell(std::string_view("ev-sample-1")));
+  setField(c.arena, c.vd, vv, kVerVerIssuer,
+           c.arena.makeCell(std::string_view(std::string(64, 'e'))));
+  setField(c.arena, c.vd, vv, kVerVerIncarnation,
+           c.arena.makeScalarCell(std::int64_t{1}));
+  setField(c.arena, c.vd, vv, kVerVerSequence,
+           c.arena.makeScalarCell(std::int64_t{1}));
+  setField(c.arena, c.vd, vv, kVerVerAction,
+           c.arena.makeCell(std::string_view("confirm")));
+  setField(c.arena, c.vd, vv, kVerVerWall, c.arena.makeScalarCell(100.5));
+  setField(c.arena, c.vd, vv, kVerVerGrantId,
+           c.arena.makeCell(std::string_view("grant-sample-1")));
+  zigzag::expectWritten(
+      c.arena.link(zigzag::rankTail(c.arena, agent, c.epistemic), c.epistemic,
+                   DimVector::POS, vv));
+}
+
+void populateDependenceGroups(const PopulateContext &c) {
+  const auto agent  = agentOfProfile(c);
+  const auto belief = registerDimensions(c.arena).belief;
+  const auto token  = c.arena.textOf(c.profile);
+  for (const auto pred : zigzag::rankAfter(c.arena, agent, belief)) {
+    const auto master = c.arena.linked(pred, c.epistemic);
+    if (!master) continue;
+    const auto predName = c.arena.textOf(pred);
+    setField(c.arena, c.vd, *master, kPolicyGroupEpoch,
+             c.arena.makeScalarCell(std::int64_t{1}));
+    auto groups = fieldValue(c.arena, c.vd, *master, kPolicyGroups);
+    if (!groups) {
+      setField(c.arena, c.vd, *master, kPolicyGroups,
+               c.arena.makeCell(kListContent));
+      groups = fieldValue(c.arena, c.vd, *master, kPolicyGroups);
+    }
+    if (!groups) return;
+
+    const auto mClone = c.arena.makeCell(std::string_view(token));
+    const auto old    = c.arena.linked(c.profile, c.clone);
+    zigzag::expectWritten(
+        c.arena.link(c.profile, c.clone, DimVector::POS, mClone));
+    if (old)
+      zigzag::expectWritten(c.arena.link(mClone, c.clone, DimVector::POS, old));
+
+    const auto memList = c.arena.makeCell(kListContent);
+    zigzag::expectWritten(
+        c.arena.link(memList, c.vd.grab, DimVector::POS, mClone));
+
+    const auto g = c.arena.makeCell(kGroupRecordName);
+    setField(c.arena, c.vd, g, kGroupId,
+             c.arena.makeCell(std::string_view("sample-g0")));
+    setField(c.arena, c.vd, g, kGroupDomain,
+             c.arena.makeCell(std::string_view(predName)));
+    setField(c.arena, c.vd, g, kGroupEpoch,
+             c.arena.makeScalarCell(std::int64_t{1}));
+    setField(c.arena, c.vd, g, kGroupRho, c.arena.makeScalarCell(0.25));
+    setField(c.arena, c.vd, g, kGroupAuditIssuer,
+             c.arena.makeCell(std::string_view(std::string(64, 'e'))));
+    setField(c.arena, c.vd, g, kGroupAuditGrant,
+             c.arena.makeCell(std::string_view("grant-g0")));
+    setField(c.arena, c.vd, g, kGroupAuditSeq,
+             c.arena.makeScalarCell(std::int64_t{1}));
+    setField(c.arena, c.vd, g, kGroupAuditWall, c.arena.makeScalarCell(100.25));
+    setField(c.arena, c.vd, g, kGroupMembers, memList);
+
+    if (const auto first = c.arena.linked(*groups, c.vd.grab)) {
+      zigzag::expectWritten(
+          c.arena.link(zigzag::rankTail(c.arena, *first, c.vd.step), c.vd.step,
+                       DimVector::POS, g));
+    } else {
+      zigzag::expectWritten(
+          c.arena.link(*groups, c.vd.grab, DimVector::POS, g));
+    }
+    return;
+  }
 }
 
 // -- Constants each entry covers, by C++ name --------------------------------
@@ -272,6 +505,7 @@ constexpr std::array kLivenessFields{kProfileLastReceive, kProfileLastContact,
 constexpr std::array kSilenceFields{kProfileSilent, kProfileSilentSince,
                                     kProfileSilentCause};
 constexpr std::array kStreamLivenessFields{kStreamReceived, kStreamStale};
+constexpr std::array kStreamFreezeFields{kStreamFrozen, kStreamFrozenUntil};
 constexpr std::array kStreamFields{kProfileStreams};
 // The stream record's own field, not a profile's: a distinct `where` below
 // keeps it out of `ownsProfileField`.
@@ -282,9 +516,11 @@ constexpr std::array kDedupFields{kProfileDedup};
 constexpr std::array kHealthScalarFields{
     kProfileResetEpoch,  kProfileActionSeq,           kProfileFaultSeq,
     kProfileHealthCells, kProfileHealthRefusedWeight, kProfileHealthWeight};
+constexpr std::array kReportFloorFields{kProfileReportFloor};
 constexpr std::array kReasonFields{
-    kProfileReasons, kReasonKind,   kReasonCode,        kReasonOrigin,
-    kReasonGrant,    kReasonIssuer, kReasonIncarnation, kReasonWall};
+    kProfileReasons,    kReasonKind,  kReasonCode,
+    kReasonOrigin,      kReasonGrant, kReasonIssuer,
+    kReasonIncarnation, kReasonWall,  kReasonFreeze};
 constexpr std::array kActionFields{kProfileActions, kActionSeq, kActionCount,
                                    kActionRemoved};
 constexpr std::array kRecordFields{kObsStatus,
@@ -323,9 +559,52 @@ constexpr std::array kRecordFields{kObsStatus,
                                    kObsClockInstance,
                                    kObsRetiredBy};
 
-// The shipped names above are the only ones pinned at compile time; the
-// header and the master are the program's own cells, not profile fields.
-constexpr std::array kShapeFields{kShapeHeaderName, kShapeVersionField};
+// The extended predicate policy master (I4-1a, i4-d2-design.md §3.1 & §9.3).
+constexpr std::array kDomainPolicyFields{kPolicyEncodingField, kPolicySignature,
+                                         kPolicyHash, kPolicyDomain};
+constexpr std::array kGroupEpochFields{kPolicyGroupEpoch};
+constexpr std::array kGroupListFields{
+    kPolicyGroups,   kGroupId,          kGroupDomain,     kGroupEpoch,
+    kGroupRho,       kGroupAuditIssuer, kGroupAuditGrant, kGroupAuditSeq,
+    kGroupAuditWall, kGroupMembers};
+// Shape 2 headers, counters, calibration and stamps (I4-1b, §9.3).
+constexpr std::array kStateVersionFields{kStateVersionHeaderName,
+                                         kStateVersionField};
+constexpr std::array kTurnCounterFields{kTurnCounterRecordName,
+                                        kTurnCounterField};
+constexpr std::array kLedgerCounterFields{kLedgerCounterRecordName,
+                                          kLedgerCounterField};
+constexpr std::array kCalibFields{kCalibPrincipal,   kCalibPredicate,
+                                  kCalibDomain,      kCalibCalibrationEpoch,
+                                  kCalibModelEpoch,  kCalibFeatureSchema,
+                                  kCalibKeyHash,     kCalibPolicyView,
+                                  kCalibAlpha,       kCalibBeta,
+                                  kCalibLabelCount,  kCalibNextOrdinal,
+                                  kCalibLedgerCells, kCalibCountedCodesVersion,
+                                  kCalibLedger,      kCalibGateRejected,
+                                  kCalibGateEvents,  kCalibWeights,
+                                  kCalibBias,        kCalibNormalizer};
+constexpr std::array kProfileGateFields{
+    kProfileGateRejectedFast, kProfileGateEventsFast, kProfileGateRejectedSlow,
+    kProfileGateEventsSlow};
+constexpr std::array kObsCountedVerFields{kObsCountedCodesVersion};
+constexpr std::array kObsFrozenFields{kObsFrozen};
+// Label ledger & verification versions (`I5-1a`, `i4-d2-design.md` §5.1).
+constexpr std::array kLabelLedgerFields{kLedgerTargetObsId,
+                                        kLedgerTargetVersion,
+                                        kLedgerCalibrationEpoch,
+                                        kLedgerModelEpoch,
+                                        kLedgerFeatureSchema,
+                                        kLedgerEffectiveId,
+                                        kLedgerY,
+                                        kLedgerQ,
+                                        kLedgerOrdinal,
+                                        kLedgerEvidenceRef,
+                                        kLedgerPredecessor,
+                                        kLedgerFeatures};
+constexpr std::array kVerVerFields{
+    kVerVerEvidenceRef, kVerVerIssuer, kVerVerIncarnation, kVerVerSequence,
+    kVerVerAction,      kVerVerWall,   kVerVerGrantId};
 // The audience record (I3-3a2): its name and its one field.
 constexpr std::array kAudienceFields{kAudienceRecordName, kAudienceTokenField};
 // The clock lineage (I3-3b2): the record, its list and a segment's fields.
@@ -333,7 +612,7 @@ constexpr std::array kLineageFields{
     kLineageRecordName, kLineageSegments, kLineageSegmentName, kSegInstance,
     kSegStartSteady,    kSegAnchorSteady, kSegAnchorWall,      kSegAnchorSync};
 
-constexpr std::array<OwnedStructure, 20> kOwned{{
+constexpr std::array<OwnedStructure, 33> kOwned{{
     {"agent.shape_header",
      "d.epistemic",
      "agent header",
@@ -433,6 +712,15 @@ constexpr std::array<OwnedStructure, 20> kOwned{{
      {},
      1,
      populateStreamLiveness},
+    {"stream.freeze",
+     "d.vars",
+     "stream field",
+     kStreamFreezeFields,
+     Fate::Carried,
+     Fate::Carried,
+     {},
+     1,
+     populateStreamFreeze},
     {"profile.dedup",
      "d.vars",
      "profile list",
@@ -460,6 +748,15 @@ constexpr std::array<OwnedStructure, 20> kOwned{{
      {},
      1,
      populateHealthScalars},
+    {"profile.report_floor",
+     "d.vars",
+     "profile field",
+     kReportFloorFields,
+     Fate::Carried,
+     Fate::Carried,
+     {},
+     1,
+     populateReportFloor},
     {"profile.reasons",
      "d.vars",
      "profile list",
@@ -505,24 +802,123 @@ constexpr std::array<OwnedStructure, 20> kOwned{{
      {},
      1,
      populateSignedTime},
-    {"profile.retired_chain",
+    {"epistemic_state_version",
+     "d.epistemic",
+     "agent header",
+     kStateVersionFields,
+     Fate::Derived,
+     Fate::Derived,
+     {},
+     2,
+     populateNothing},
+    {"actor_turn_counter",
+     "d.epistemic",
+     "agent rank",
+     kTurnCounterFields,
+     Fate::Carried,
+     Fate::Carried,
+     {},
+     2,
+     populateNothing},
+    {"actor_ledger_entries",
+     "d.epistemic",
+     "agent rank",
+     kLedgerCounterFields,
+     Fate::Carried,
+     Fate::Carried,
+     {},
+     2,
+     populateNothing},
+    {"calibration_record",
      "d.epistemic",
      "profile rank",
+     kCalibFields,
+     Fate::Carried,
+     Fate::Carried,
+     {},
+     2,
+     populateCalibration},
+    {"profile.retired_chain",
+     "d.trust",
+     "calibration rank",
      kNoFields,
      Fate::Carried,
      Fate::Carried,
      {},
-     1,
+     2,
      populateRetiredChain},
-    {"predicate.policy_master",
+    {"profile_gate_counters",
+     "d.vars",
+     "profile field",
+     kProfileGateFields,
+     Fate::Carried,
+     Fate::Carried,
+     {},
+     2,
+     populateProfileGateCounters},
+    {"observation_counted_ver",
+     "d.vars",
+     "record field",
+     kObsCountedVerFields,
+     Fate::Carried,
+     Fate::Carried,
+     {},
+     2,
+     populateNothing},
+    {"observation_frozen_stamp",
+     "d.vars",
+     "record field",
+     kObsFrozenFields,
+     Fate::Carried,
+     Fate::Carried,
+     {},
+     2,
+     populateFrozenStamp},
+    {"domain_policy_record",
      "d.epistemic",
      "predicate master",
-     kShapeFields,
+     kDomainPolicyFields,
      Fate::Derived,
      Fate::Derived,
      {},
-     1,
+     2,
      populateNothing},
+    {"dependence_group_epoch",
+     "d.epistemic",
+     "predicate master",
+     kGroupEpochFields,
+     Fate::Carried,
+     Fate::Carried,
+     {},
+     2,
+     populateNothing},
+    {"dependence_groups",
+     "d.epistemic",
+     "predicate master",
+     kGroupListFields,
+     Fate::Carried,
+     Fate::Carried,
+     {},
+     2,
+     populateDependenceGroups},
+    {"label_ledger",
+     "d.epistemic",
+     "calibration rank",
+     kLabelLedgerFields,
+     Fate::Carried,
+     Fate::Carried,
+     {},
+     2,
+     populateLabelLedger},
+    {"verification_versions",
+     "d.epistemic",
+     "agent rank",
+     kVerVerFields,
+     Fate::Carried,
+     Fate::Carried,
+     {},
+     2,
+     populateVerificationVersions},
 }};
 
 constexpr std::array kNotOwned{
@@ -564,6 +960,17 @@ constexpr std::array kHost{
                  "lost; one replay can count again"},
     HostStateRow{"healthGrants", "kept; they name the pid and principal",
                  "lost; operators re-grant"},
+    HostStateRow{"dependenceGrants", "kept; they name the pid and predicate",
+                 "lost; operators re-grant"},
+    HostStateRow{"dependenceOutcomes",
+                 "kept; dependenceOutcome(receipt) still answers",
+                 "lost with the executor"},
+    HostStateRow{"ledgerOutcomes", "kept; ledgerOutcome(receipt) still answers",
+                 "lost with the executor"},
+    HostStateRow{"report vocabulary (executor)", "kept",
+                 "lost; the host reloads its configuration"},
+    HostStateRow{"lastReportCommit, highestVerified (executor)", "kept",
+                 "lost; the arena's report_floor carries"},
     HostStateRow{"resetMarks", "kept; they order readings across the swap",
                  "lost; the arena's reset_epoch is authoritative"},
     HostStateRow{"pendingHealth_", "zero for the pid at quiescence",
@@ -582,6 +989,8 @@ constexpr std::array kHost{
                  "kept",
                  "lost; the first deadline is the rebased arena stamp plus the "
                  "expectation, read once the rebase turn commits"},
+    HostStateRow{"excitation declarations (executor)", "kept",
+                 "lost; freeze detection pauses until declared again"},
     HostStateRow{"clockInstance, wallSynchronised", "the executor's own",
                  "the new executor's own"},
     HostStateRow{"audit sink, nextHealthCounter_", "the executor's, kept",
@@ -646,6 +1055,32 @@ bool ownsRecordField(const std::string_view name) noexcept {
   return std::ranges::any_of(kOwned, [&](const OwnedStructure &entry) {
     return entry.where == "record field" && contains(entry.fields, name);
   });
+}
+
+bool ownsCalibField(const std::string_view name) noexcept {
+  return std::ranges::any_of(kOwned, [&](const OwnedStructure &entry) {
+    return entry.where == "profile rank" && contains(entry.fields, name);
+  });
+}
+
+bool ownsLedgerField(const std::string_view name) noexcept {
+  return std::ranges::any_of(kOwned, [&](const OwnedStructure &entry) {
+    return entry.id == "label_ledger" && contains(entry.fields, name);
+  });
+}
+
+bool ownsVerVerField(const std::string_view name) noexcept {
+  return std::ranges::any_of(kOwned, [&](const OwnedStructure &entry) {
+    return entry.id == "verification_versions" && contains(entry.fields, name);
+  });
+}
+
+bool ownsGroupField(const std::string_view name) noexcept {
+  return name != kPolicyGroups &&
+         std::ranges::any_of(kOwned, [&](const OwnedStructure &entry) {
+           return entry.id == "dependence_groups" &&
+                  contains(entry.fields, name);
+         });
 }
 
 bool ownsDimension(const std::string_view name) noexcept {

@@ -77,7 +77,24 @@ struct QueuedHealth {
   /// outcome reopens it, so a failed reset loses no refusal.
   std::optional<IngressCharge> closed;
   std::map<std::string, std::int64_t> inFlightSnapshot;
+  /// For operator `Clear {code, origin: device}` (A20): snapshot of the
+  /// issuer's highest verified sequence at the call, passed to `healthEntry`
+  /// so `report_floor` is raised to at least it.
+  std::optional<std::uint64_t> reportFloor;
   std::shared_ptr<PendingHealthRecord> record;
+};
+
+/// One verified, timely sensor health report queued as a control item
+/// (P19 I3-3d, design 6.1).
+struct QueuedDeviceReport {
+  std::string principal;
+  std::uint64_t incarnation{};
+  std::uint64_t sequence{};
+  ReportAction action{ReportAction::Raise};
+  std::string code;
+  ReportReasonKind reasonKind{ReportReasonKind::Degraded};
+  bool freeze{false};
+  bool isolates{false};
 };
 
 struct QueuedHealthBatch {
@@ -93,6 +110,37 @@ struct QueuedHealthBatch {
 struct ResetMark {
   std::uint64_t requested{0};
   std::uint64_t committed{0};
+};
+
+struct StoredDependenceGrant {
+  std::string id;
+  std::optional<HealthIssuer> issuer;
+  std::vector<std::string> predicates;
+  std::chrono::steady_clock::time_point expiresAt{};
+  std::uint32_t maxActions{};
+  std::uint32_t remainingActions{};
+  std::array<std::byte, 32> tokenDigest{};
+  bool revoked{false};
+};
+
+struct QueuedGroups {
+  HealthReceipt receipt;
+  std::array<std::byte, 32> tokenDigest{};
+  std::string grantId;
+  std::string auditGrant;
+  std::optional<HealthIssuer> issuer;
+  std::uint64_t auditSeq{};
+  std::optional<double> auditWall;
+  std::string predicate;
+  std::string domain;
+  std::vector<DependenceGroupSpec> groups;
+  std::optional<std::uint64_t> expectGroupEpoch;
+};
+
+struct QueuedGroupResolve {
+  std::uint64_t id{};
+  std::string predicate;
+  std::vector<std::string> sources;
 };
 
 } // namespace xanadu::vagent::runtime

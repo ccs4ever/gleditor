@@ -206,6 +206,8 @@ AgentExecutor::healthAction(const identity::ActorPid &target,
       return std::unexpected(EpistemicRefusal::InvalidHealthCode);
   } else if (actionKind == HealthActionKind::Clear) {
     const auto &clr = std::get<Clear>(request.action);
+    if (clr.origin == ClearOrigin::Device && !clr.code)
+      return std::unexpected(EpistemicRefusal::InvalidHealthRequest);
     if (clr.code && !isValidHealthCode(*clr.code))
       return std::unexpected(EpistemicRefusal::InvalidHealthCode);
   }
@@ -278,6 +280,29 @@ AgentExecutor::healthAction(const identity::ActorPid &target,
   qh.grantId     = grantId + "@" + ingress_->clockInstance.substr(0, 8);
   qh.issuer      = issuer;
   qh.record      = record;
+
+  if (const auto *clr = std::get_if<Clear>(&request.action);
+      clr && clr->origin == ClearOrigin::Device) {
+    const auto now = steadyNow();
+    std::optional<std::uint64_t> boundIncarnation;
+    for (auto it = ingress_->bindings.lower_bound(
+             {pid, request.principal, std::string{}});
+         it != ingress_->bindings.end() && std::get<0>(it->first) == pid &&
+         std::get<1>(it->first) == request.principal;
+         ++it) {
+      if (now <= it->second.expiresAt) {
+        boundIncarnation =
+            std::max(boundIncarnation.value_or(0), it->second.incarnation);
+      }
+    }
+    if (boundIncarnation) {
+      if (const auto hv = ingress_->highestVerified.find(
+              {pid, request.principal, *boundIncarnation});
+          hv != ingress_->highestVerified.end()) {
+        qh.reportFloor = hv->second;
+      }
+    }
+  }
 
   if (actionKind == HealthActionKind::Reset && snapshot &&
       wouldChangeHealth(request.action, *snapshot, target, request.principal)) {
@@ -478,19 +503,29 @@ bool AgentExecutor::wouldChangeHealth(const HealthAction &action,
         } else if constexpr (std::is_same_v<T, Degrade>) {
           return !operatorDegraded(act.code);
         } else if constexpr (std::is_same_v<T, Clear>) {
+          if (act.origin == ClearOrigin::Device) {
+            return act.code &&
+                   std::ranges::any_of(
+                       snapshot.reasons, [&](const HealthReason &reason) {
+                         return reason.origin == kReasonOriginDevice &&
+                                reason.code == *act.code;
+                       });
+          }
           // A reason of another origin under the code is a refusal the arena
-          // names, so it is not a no-op.
+          // names (`NotOperatorReason`), so it is not a no-op.
           if (!act.code) return operatorDegraded(std::nullopt);
           return std::ranges::any_of(
               snapshot.reasons, [&](const HealthReason &reason) {
-                return reason.kind == kReasonKindDegraded &&
-                       reason.code == *act.code;
+                return reason.code == *act.code &&
+                       (reason.origin != kReasonOriginOperator ||
+                        reason.kind == kReasonKindDegraded);
               });
         } else if constexpr (std::is_same_v<T, Reset>) {
           if (act.expectResetEpoch != snapshot.resetEpoch) return true;
           if (snapshot.faulted || !snapshot.reasons.empty() ||
               snapshot.livenessPresent || snapshot.silent ||
-              snapshot.staleStreams != 0)
+              snapshot.staleStreams != 0 || snapshot.frozenStreams != 0 ||
+              snapshot.frozen)
             return true;
           // Weighted, or a streak: a SUSPECT-by-fraction profile with no
           // current record still changes, so a reset meant to cut the queue

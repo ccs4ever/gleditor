@@ -23,7 +23,9 @@ Acceptances under this rule: the I3-2 design, revision 4, proceeds to implementa
 from architect, distributed and codebase; ML, epistemology, hardware and security confirm their
 round-3 findings in the I3-2 implementation review). Remaining-plan draft 3 is the working plan
 (round-2 MAJOR findings resolved by P2-1 to P2-6; open MINOR points are fixed in later updates). E1
-is accepted (codebase and architect PASS); its MINOR m1 (`inline constexpr`) goes to 2a.
+is accepted (codebase and architect PASS); its MINOR m1 (`inline constexpr`) goes to 2a. `I5-D` Rev
+3 is accepted (2026-12-20, ML Gate PASS & ARCH/VM+NUM PASS; authorizes Milestone M7). `I6-D` Rev 3
+is accepted (2026-12-20, ML Gate PASS & DIST/SEC PASS; authorizes Milestone M8).
 
 ### 0.1 Milestone reviews (owner steering, 2026-11-04)
 
@@ -132,6 +134,19 @@ the section 5 table implied more than 200.
   fallback, and `checkpoint()` carries it. (3) `exportToStore` is lowered into shared engine code so
   VQL and VPL share it, which also fixes VPL's dead `1..cellCount()` loop and unguarded scalar mint.
 
+- 2026-12-14: I4-D2 (the structural half of Iteration 4, anchored by the `S0` spike evidence in
+  [s0-spike.patch](i4-d2-evidence/s0-spike.patch) and [s0-spike.log](i4-d2-evidence/s0-spike.log))
+  round 1 returned FAIL (ARCH/VM 4 BLOCKING, 3 MAJOR; ML Gate 6 MAJOR, 1 MINOR). Revision 2 resolves
+  all 14 findings; both ARCH/VM and ML Gate returned confirmation PASS with 0 open findings.
+  [I4-D2 revision 2](i4-d2-design.md) is accepted, proposing amendments A22, A23 and A24; Milestone
+  M3 (`I4-1a`..`I4-4`) may start.
+
+- 2026-12-20: V-D (verification loop design for Milestone M5, [v-design.md](v-design.md)) round 1
+  two-persona review (ML Gate: 6 findings; DIST/SEC: 11 findings). Revision 2 resolves all 17
+  findings; both ML Gate and DIST/SEC returned confirmation PASS with 0 open findings.
+  [V-D revision 2](v-design.md) is accepted; Milestone M5 (`I3-4a`..`I3-4c`, `I5-1b`, `W2`) may
+  start.
+
 ## 1. I3-2 round-2 decisions
 
 The items marked `DECISION` in [findings-r2.md](i3-2-review/findings-r2.md):
@@ -234,5 +249,8 @@ For [remaining-plan.md](remaining-plan.md) section 7 and the plan reviews in
 | A19 | 5.1          | The codes a sensor's report may raise, and those whose `fail` isolates at once, are actor-wide configuration, not policy fields (extends A2). Ratified 2026-11-06.                                                                                                                                                                                                                                                    | I3-3D, owner                       |
 | A20 | 5.1          | `Clear {code, origin: device}` lets an operator remove a device-origin reason, and raises that source's report floor; `Clear {}` and `Clear {code}` remove operator reasons only (refines A6). Ratified 2026-11-06.                                                                                                                                                                                                   | I3-3D, owner                       |
 | A21 | 5.1          | Reasons are bounded per origin: operator `R - 1`, device `Rd`, evidence `Re`. No origin may consume another's slots (refines A6's reserved slot). (new in revision 2) Ratified 2026-11-06.                                                                                                                                                                                                                            | I3-3D, owner                       |
+| A22 | 2.1          | Remove `incarnation` from the per-source calibration record key (`(principal, predicate, domain, calibration_epoch, model_epoch, feature_schema)`) so `incarnation: signed` auto-advance (`I3-3D` Q4) cannot whitewash calibration back to prior.                                                                                                                                                                     | I4-D2 rev 2, section 3.3           |
+| A23 | 2.1          | Commit-point verification tokens live in a bounded, turn-retained `VerificationTokens` rank under `agent + d.epistemic` rather than under an intention, until P17 intentions exist (`O3`).                                                                                                                                                                                                                            | I4-D2 rev 2, section 7.3           |
+| A24 | 5.1          | Inactive profile pruning refuses any profile with learned evidence (`label_count > 0`, non-prior `alpha`/`beta`, or non-zero gate counters), closing the prune-and-rebind whitewash (`m12`).                                                                                                                                                                                                                          | I4-D2 rev 2, section 3.3           |
 
 Later decisions append rows here.

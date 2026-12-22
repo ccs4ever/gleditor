@@ -24,6 +24,10 @@
 #include <string>
 #include <vector>
 
+#if defined(__linux__)
+#include <time.h>
+#endif
+
 #include <gleditor/logging.hpp>
 
 #include "common/xanadu/identity/standard_crypto_engine.hpp"
@@ -556,8 +560,9 @@ TEST_F(VagentEpistemicLineage,
 
 TEST_F(VagentEpistemicLineage, TheLineageStaysWithinItsBoundAndItsCellCost) {
   bindBoth(a, *adapter);
-  // The audience (3 cells) and one anchored segment (3 + 11).
-  EXPECT_EQ(*a.executor().epistemicCells(a.pid), 3U + 3U + 11U);
+  // The turn counter (3 cells), audience (3 cells), and one anchored segment
+  // (3 + 11).
+  EXPECT_EQ(*a.executor().epistemicCells(a.pid), 3U + 3U + 3U + 11U);
   for (int jump = 0; jump < 12; ++jump) {
     a.sim.advance(kNanosPerSecond);
     a.sim.suspend(30 * kNanosPerSecond);
@@ -566,7 +571,7 @@ TEST_F(VagentEpistemicLineage, TheLineageStaysWithinItsBoundAndItsCellCost) {
   // Eight, the default: the oldest were evicted as the newest arrived.
   EXPECT_EQ(a.segments().size(), 8U);
   EXPECT_EQ(*a.executor().epistemicCells(a.pid),
-            3U + kLineageBaseCells + 8U * kLineageSegmentCells);
+            3U + 3U + kLineageBaseCells + 8U * kLineageSegmentCells);
   EXPECT_EQ(kLineageBaseCells + 8U * kLineageSegmentCells, 91U);
   // Newest last, and each segment starts where the one before it ended.
   const auto segments = a.segments();
@@ -1031,6 +1036,55 @@ TEST(VagentEpistemicLineageSettings, TheTwoSettingsShipWithTheirDefaults) {
   EXPECT_EQ(AgentSettings::fromModel(xanadu::SystemStoreModel::fromStore(store))
                 .epistemic,
             EpistemicLimits{});
+}
+
+TEST(VagentEpistemicLineageSettings, SystemSteadyClockUsesBoottimeOnLinux) {
+  const auto clock = AgentClock::system();
+  const auto t0    = clock.steady();
+  const auto t1    = clock.steady();
+  EXPECT_GE(t1, t0);
+
+#if defined(__linux__) && defined(CLOCK_BOOTTIME)
+  const auto boottime = [] {
+    timespec ts{};
+    EXPECT_EQ(clock_gettime(CLOCK_BOOTTIME, &ts), 0);
+    const auto ns =
+        std::chrono::seconds(ts.tv_sec) + std::chrono::nanoseconds(ts.tv_nsec);
+    return zigzag::vortex::mesh::ActorTime{
+        std::chrono::duration_cast<zigzag::vortex::mesh::ActorTime::duration>(
+            ns)};
+  };
+  const auto before = boottime();
+  const auto sample = clock.steady();
+  const auto after  = boottime();
+  EXPECT_GE(sample, before);
+  EXPECT_LE(sample, after);
+
+  auto program = CompiledProgram::fromSource(kProgram);
+  ASSERT_TRUE(program) << program.error();
+  LocalHost host(std::move(*program));
+  const auto hostBefore = boottime();
+  const auto hostNow    = host.executor().hostTime().steady;
+  const auto hostAfter  = boottime();
+  EXPECT_GE(hostNow, hostBefore);
+  EXPECT_LE(hostNow, hostAfter);
+#endif
+}
+
+// --- M2 Review Regression: SENS-5 ------------------------------------------
+
+TEST_F(VagentEpistemicLineage, ZeroSteadyAdvanceWallJumpRecordsNewSegment) {
+  bindBoth(a, *adapter);
+  const auto before = a.segments();
+  ASSERT_EQ(before.size(), 1U);
+  // Step wall by 30 s with ZERO steady advance (`s == lastAs`) (SENS-5).
+  a.sim.suspend(30 * kNanosPerSecond);
+  a.host->pump();
+  const auto after = a.segments();
+  ASSERT_EQ(after.size(), 2U);
+  EXPECT_DOUBLE_EQ(after[1].anchorSteady, before[0].anchorSteady);
+  ASSERT_TRUE(after[1].wall.has_value());
+  EXPECT_NEAR(*after[1].wall - after[1].anchorSteady, a.sim.offset(), 1e-6);
 }
 
 } // namespace

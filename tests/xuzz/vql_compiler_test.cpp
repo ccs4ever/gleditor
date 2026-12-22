@@ -386,7 +386,10 @@ TEST_F(VQLCompilerTest, ExportToStorePersistence) {
 }
 
 TEST_F(VQLCompilerTest, ExportToStoreKeepsATypedCellsOwnSpelling) {
-  // R6: the user's spelling survives export while it reads as the value.
+  // R6 + exportProgram verbatim contract: content and scalar bits are
+  // independent halves, so both survive exportToStore() verbatim — user
+  // spellings stay uncanonicalized, computed scalars keep empty text, and
+  // label-bearing typed cells (like opcode mnemonics) keep both label and bits.
   constexpr std::string_view spellings[] = {"1e3",  "007", "on",   "yes",
                                             "-0.0", "+5",  "1.50", "NaN"};
   for (const auto text : spellings) {
@@ -400,6 +403,8 @@ TEST_F(VQLCompilerTest, ExportToStoreKeepsATypedCellsOwnSpelling) {
   arena.makeScalarCell(1000.0);
   const auto moved = arena.makeCell("12e2");
   ASSERT_TRUE(arena.setValueBits(moved, ValueKind::Int64, 7U));
+  const auto label = arena.makeCell("#ADD");
+  ASSERT_TRUE(arena.setValueBits(label, ValueKind::Int64, 42U));
 
   VQLCompiler compiler(*core, *vm);
   auto permascroll = std::make_shared<UserPermascroll>();
@@ -420,20 +425,28 @@ TEST_F(VQLCompilerTest, ExportToStoreKeepsATypedCellsOwnSpelling) {
     EXPECT_EQ(manifold.valueKindOf(*cell), inferred.kind) << text;
     EXPECT_EQ(manifold.slot(*cell)->valueBits, inferred.bits) << text;
   }
-  const auto computed = [&]() -> std::optional<CellRef> {
-    for (CellRef c = 1; c < store.segmentedOps().size(); ++c) {
-      if (manifold.contains(c) && manifold.textOf(c, store).empty() &&
-          manifold.asDouble(c) == 1000.0)
-        return c;
+  // Computed scalar preserves empty text and Double(1000.0) bits verbatim.
+  std::optional<CellRef> computed;
+  for (CellRef c = 1; c < store.segmentedOps().size(); ++c) {
+    if (manifold.contains(c) && manifold.textOf(c, store).empty() &&
+        manifold.asDouble(c) == 1000.0) {
+      computed = c;
+      break;
     }
-    return std::nullopt;
-  }();
+  }
   ASSERT_TRUE(computed);
   EXPECT_EQ(manifold.valueKindOf(*computed), ValueKind::Double);
-  const auto kept = find("12e2");
-  ASSERT_TRUE(kept);
-  EXPECT_EQ(manifold.valueKindOf(*kept), ValueKind::Int64);
-  EXPECT_EQ(manifold.asInt64(*kept), 7);
+  EXPECT_FALSE(find("1000"));
+  // Mismatched text + bits (e.g. mutated scalar or opcode label) survive
+  // verbatim rather than rewriting display text from bits.
+  const auto preservedMoved = find("12e2");
+  ASSERT_TRUE(preservedMoved);
+  EXPECT_EQ(manifold.valueKindOf(*preservedMoved), ValueKind::Int64);
+  EXPECT_EQ(manifold.asInt64(*preservedMoved), 7);
+  const auto preservedLabel = find("#ADD");
+  ASSERT_TRUE(preservedLabel);
+  EXPECT_EQ(manifold.valueKindOf(*preservedLabel), ValueKind::Int64);
+  EXPECT_EQ(manifold.asInt64(*preservedLabel), 42);
 }
 
 TEST_F(VQLCompilerTest, VortexVMExecutionEquivalence) {

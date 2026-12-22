@@ -4131,7 +4131,7 @@ promote(xanadu::Store &store, const xanadu::MicroversionId &parent,
 }
 
 namespace {
-constexpr std::array<std::string_view, 33> kCanonicalVortexDimensions{
+constexpr std::array<std::string_view, 34> kCanonicalVortexDimensions{
     "d.grab",
     "d.step",
     "d.spin",
@@ -4149,6 +4149,7 @@ constexpr std::array<std::string_view, 33> kCanonicalVortexDimensions{
     "d.scan",
     "d.stores",
     "d.role",
+    "d.runtime-object",
     "d.mesh.items",
     "d.mesh.value",
     "d.mesh.arguments",
@@ -4488,9 +4489,12 @@ std::optional<Promoted> promoteOverlay(const ArenaManifold &from,
     }
   }
   out.cells.clear();
+  out.arena.clear();
   for (const auto cell : order) {
-    if (isEphemeral(cell) || from.holdsOwn(cell))
+    if (isEphemeral(cell) || from.holdsOwn(cell)) {
+      out.arena.push_back(cell);
       out.cells.push_back(real.at(cell));
+    }
   }
 
   auto known = store.rebuildManifold(out.version);

@@ -22,6 +22,7 @@
 #include <vector>
 
 #include "common/xanadu/vagent/runtime/epistemic_abi_liveness.hpp"
+#include "common/xanadu/vagent/runtime/epistemic_abi_policy.hpp"
 #include "common/xanadu/vagent/runtime/epistemic_translate.hpp"
 #include "common/xanadu/vagent/runtime/epistemic_translate_registry.hpp"
 #include "common/xanadu/vagent/runtime/health_grants.hpp"
@@ -257,6 +258,29 @@ TEST(TranslateRegistry, RegistryIsConsistent) {
   for (const auto name : kAgentDimensionNames)
     EXPECT_TRUE(covered.contains(name)) << name;
   EXPECT_FALSE(hostState().empty());
+
+  const auto findEntry = [](std::string_view id) -> const OwnedStructure * {
+    const auto &all = allOwnedStructures();
+    const auto it   = std::ranges::find(all, id, &OwnedStructure::id);
+    return it == all.end() ? nullptr : &*it;
+  };
+  const auto *domainPolicy = findEntry("domain_policy_record");
+  ASSERT_NE(domainPolicy, nullptr);
+  EXPECT_EQ(domainPolicy->resume, Fate::Derived);
+  EXPECT_EQ(domainPolicy->upgrade, Fate::Derived);
+  EXPECT_EQ(domainPolicy->since, 2);
+
+  const auto *groupEpoch = findEntry("dependence_group_epoch");
+  ASSERT_NE(groupEpoch, nullptr);
+  EXPECT_EQ(groupEpoch->resume, Fate::Carried);
+  EXPECT_EQ(groupEpoch->upgrade, Fate::Carried);
+  EXPECT_EQ(groupEpoch->since, 2);
+
+  const auto *groups = findEntry("dependence_groups");
+  ASSERT_NE(groups, nullptr);
+  EXPECT_EQ(groups->resume, Fate::Carried);
+  EXPECT_EQ(groups->upgrade, Fate::Carried);
+  EXPECT_EQ(groups->since, 2);
 }
 
 TEST(TranslateKeys, PredicateKeysDecodeAndRoundTrip) {
@@ -298,6 +322,63 @@ agent A { var n: Int := 0 }
     EXPECT_EQ(*decoded, expected.policy);
     EXPECT_EQ(policyHash(*decoded), expected.hash);
   }
+}
+
+TEST(TranslateKeys, DomainPolicyMasterRoundTripsAllNewFields) {
+  constexpr std::string_view v3Full = R"vagent(
+predicate at(key who: Str, x: Float)
+  arbitrated by truest(model: "beta_reputation", min_confidence: 0.65,
+    prior_alpha: 1.5, prior_beta: 2.5, clock: "actor_mapped", max_age: 12s,
+    clock_skew: 50ms, max_uncertainty: 5s, decay: 2s, alignment: 250ms,
+    score_tolerance: 1e-7, allow_untested: true, risk: "lcb", c: 2.25,
+    epsilon_w: 1e-5, epsilon_floor: 0.02, feedback_horizon: 4s,
+    alternative_set: "functional_exhaustive", cluster_tolerance: 0.5,
+    frame: "enu", units: "m", min_variance: 0.0001, max_variance: 100.0,
+    max_cluster_diameter: 1.5, max_slew: 12.5, innovation: 7.81)
+agent A { var n: Int := 0 }
+)vagent";
+  auto program                      = CompiledProgram::fromSource(v3Full);
+  ASSERT_TRUE(program) << program.error();
+  const auto expected =
+      *program->upgradeSchema().predicates.at("at").epistemicPolicy;
+  LocalHost host(std::move(*program));
+  const auto pid = host.launch("A", "a");
+  ASSERT_TRUE(pid);
+  host.pump();
+  const auto &ctx = *host.executor().context(*pid);
+  auto &arena     = const_cast<zigzag::ArenaManifold &>(ctx.arena);
+  const auto d    = registerDimensions(arena);
+  const auto predicate =
+      *zigzag::rankAfter(arena, *host.executor().agentCell(*pid), d.belief)
+           .begin();
+  const auto master = arena.linked(predicate, d.epistemic);
+  ASSERT_TRUE(master);
+  const auto vd      = valueDims(ctx.core);
+  const auto decoded = decodePolicy(arena, vd, *master);
+  ASSERT_TRUE(decoded);
+  EXPECT_EQ(*decoded, expected.policy);
+  EXPECT_EQ(policyHash(*decoded), expected.hash);
+  EXPECT_EQ(decoded->risk, RiskModel::Lcb);
+  EXPECT_EQ(decoded->c, 2.25);
+  EXPECT_DOUBLE_EQ(decoded->epsilonW, 1e-5);
+  EXPECT_DOUBLE_EQ(decoded->epsilonFloor, 0.02);
+  EXPECT_EQ(decoded->feedbackHorizonMs, 4000);
+  EXPECT_EQ(decoded->alternativeSet, AlternativeSet::FunctionalExhaustive);
+  EXPECT_EQ(decoded->alignmentMs, 250);
+  EXPECT_DOUBLE_EQ(decoded->scoreTolerance, 1e-7);
+
+  const auto enc = fieldValue(arena, vd, *master, kPolicyEncodingField);
+  ASSERT_TRUE(enc);
+  EXPECT_EQ(arena.textOf(*enc), "vagent-policy-3");
+  const auto dom = fieldValue(arena, vd, *master, kPolicyDomain);
+  ASSERT_TRUE(dom);
+  EXPECT_EQ(arena.textOf(*dom), "at");
+  const auto epoch = fieldValue(arena, vd, *master, kPolicyGroupEpoch);
+  ASSERT_TRUE(epoch);
+  EXPECT_EQ(arena.asInt64(*epoch), 0);
+  const auto groups = fieldValue(arena, vd, *master, kPolicyGroups);
+  ASSERT_TRUE(groups);
+  EXPECT_EQ(arena.textOf(*groups), kListContent);
 }
 
 TEST(TranslateKeys, AForcedFullKeyHashCollisionDoesNotMatch) {
@@ -429,6 +510,185 @@ TEST_F(Translate, LivenessFieldsAreCarriedByBothDispositions) {
     ASSERT_TRUE(stale);
     EXPECT_TRUE(s.arena().asBool(*stale).value_or(false));
   };
+  ASSERT_TRUE(resumeOnB());
+  carried(b);
+  ASSERT_TRUE(upgradeA());
+  a.settle();
+  carried(a);
+}
+
+// I3-3c2 carries `stream.freeze` (`frozen` and `frozen_until`) bit-equally
+// across both resume and schema upgrade, keeping shape version 1 (design 8).
+TEST_F(Translate, FreezeFieldsAreCarriedByBothDispositions) {
+  populateEveryStructure();
+  constexpr double kExpectedUntil = 130.5;
+  const auto expectedBits = std::bit_cast<std::uint64_t>(kExpectedUntil);
+  const auto carried      = [&](Side &s) {
+    const auto header = s.arena().linked(s.agent(), s.dims().epistemic);
+    ASSERT_TRUE(header);
+    const auto version = s.field(*header, kShapeVersionField);
+    ASSERT_TRUE(version);
+    EXPECT_EQ(s.arena().asInt64(*version), kEpistemicShapeVersion);
+    const auto streams = s.field(*s.profile(kP1), kProfileStreams);
+    ASSERT_TRUE(streams);
+    const auto stream = s.field(*streams, "frozen_stream");
+    ASSERT_TRUE(stream);
+    const auto frozen = s.field(*stream, kStreamFrozen);
+    ASSERT_TRUE(frozen);
+    EXPECT_TRUE(s.arena().asBool(*frozen).value_or(false));
+    const auto until = s.field(*stream, kStreamFrozenUntil);
+    ASSERT_TRUE(until);
+    EXPECT_EQ(s.arena().asDouble(*until), kExpectedUntil);
+    EXPECT_EQ(s.arena().slot(*until)->valueBits, expectedBits);
+  };
+  carried(a);
+  ASSERT_TRUE(resumeOnB());
+  carried(b);
+  ASSERT_TRUE(upgradeA());
+  a.settle();
+  carried(a);
+}
+
+// I3-3d carries `profile.report_floor`, `device` / `evidence` reasons (with
+// `kReasonFreeze`) and `device_*` audits bit-equally across both resume and
+// schema upgrade, keeping shape version 1 (design 8).
+TEST_F(Translate, ReportFieldsAreCarriedByBothDispositions) {
+  populateEveryStructure();
+  constexpr std::int64_t kExpectedFloor = 42;
+  constexpr double kDeviceWall          = 1700000123.375;
+  const auto expectedWallBits = std::bit_cast<std::uint64_t>(kDeviceWall);
+
+  // Append a `device` reason with `freeze = true`, an `evidence` reason, and
+  // the three `device_*` audit entries (alongside the sample operator reason
+  // and action -> 3 reasons across the 3 origins and 4 actions, within the
+  // defaults `(3, 1, 1, 4)`).
+  {
+    auto &arena        = a.arena();
+    const auto vd      = a.vd();
+    const auto prof    = *a.profile(kP1);
+    const auto reasons = a.field(prof, kProfileReasons);
+    const auto actions = a.field(prof, kProfileActions);
+    ASSERT_TRUE(reasons);
+    ASSERT_TRUE(actions);
+
+    auto append = [&](CellRef list, WireRecord rec) {
+      const auto cell =
+          writeValue(arena, vd, WireValue::record(std::move(rec)));
+      if (const auto head = arena.linked(list, vd.grab)) {
+        auto tail = *head;
+        while (const auto next = arena.linked(tail, vd.step)) tail = *next;
+        zigzag::expectWritten(
+            arena.link(tail, vd.step, zigzag::DimVector::POS, cell));
+      } else {
+        zigzag::expectWritten(
+            arena.link(list, vd.grab, zigzag::DimVector::POS, cell));
+      }
+    };
+
+    WireRecord devReason;
+    devReason.set(std::string(kReasonKind),
+                  WireValue::text(std::string(kReasonKindSuspect)));
+    devReason.set(std::string(kReasonCode), WireValue::text("stuck_adc"));
+    devReason.set(std::string(kReasonOrigin),
+                  WireValue::text(std::string(kReasonOriginDevice)));
+    devReason.set(std::string(kReasonIssuer), WireValue::text(kP1));
+    devReason.set(std::string(kReasonIncarnation), WireValue::integer(1));
+    devReason.set(std::string(kReasonWall), WireValue::real(kDeviceWall));
+    devReason.set(std::string(kReasonFreeze), WireValue::boolean(true));
+    append(*reasons, std::move(devReason));
+
+    WireRecord evReason;
+    evReason.set(std::string(kReasonKind),
+                 WireValue::text(std::string(kReasonKindDegraded)));
+    evReason.set(std::string(kReasonCode), WireValue::text("gate_fraction"));
+    evReason.set(std::string(kReasonOrigin),
+                 WireValue::text(std::string(kReasonOriginEvidence)));
+    append(*reasons, std::move(evReason));
+
+    std::int64_t nextSeq = 2;
+    for (const auto &[kindName, code] :
+         {std::pair{kHealthKindDeviceRaise, "stuck_adc"},
+          std::pair{kHealthKindDeviceClear, "old_warn"},
+          std::pair{kHealthKindDeviceIsolate, "hw_fault"}}) {
+      WireRecord act;
+      act.set(std::string(kActionSeq), WireValue::integer(nextSeq++));
+      act.set(std::string(kReasonKind), WireValue::text(std::string(kindName)));
+      act.set(std::string(kReasonCode), WireValue::text(code));
+      act.set(std::string(kReasonIssuer), WireValue::text(kP1));
+      act.set(std::string(kReasonIncarnation), WireValue::integer(1));
+      act.set(std::string(kActionCount), WireValue::integer(1));
+      act.set(std::string(kReasonWall), WireValue::real(kDeviceWall));
+      append(*actions, std::move(act));
+    }
+
+    setField(arena, vd, prof, kProfileHealthCells,
+             writeValue(arena, vd, WireValue::integer(healthCellsOf(3, 4))));
+  }
+
+  const auto carried = [&](Side &s) {
+    const auto header = s.arena().linked(s.agent(), s.dims().epistemic);
+    ASSERT_TRUE(header);
+    const auto version = s.field(*header, kShapeVersionField);
+    ASSERT_TRUE(version);
+    EXPECT_EQ(s.arena().asInt64(*version), kEpistemicShapeVersion);
+
+    const auto prof  = *s.profile(kP1);
+    const auto floor = s.field(prof, kProfileReportFloor);
+    ASSERT_TRUE(floor);
+    EXPECT_EQ(s.arena().asInt64(*floor), kExpectedFloor);
+
+    const auto health = s.executor().sourceHealth(s.pid, kP1);
+    ASSERT_TRUE(health);
+    EXPECT_EQ(health->reportFloor, static_cast<std::uint64_t>(kExpectedFloor));
+    EXPECT_TRUE(health->frozen);
+    ASSERT_EQ(health->reasons.size(), 3U);
+    EXPECT_EQ(health->reasons[0].origin, kReasonOriginOperator);
+    EXPECT_EQ(health->reasons[1].origin, kReasonOriginDevice);
+    EXPECT_EQ(health->reasons[1].code, "stuck_adc");
+    EXPECT_TRUE(health->reasons[1].freeze);
+    EXPECT_EQ(health->reasons[2].origin, kReasonOriginEvidence);
+    EXPECT_EQ(health->reasons[2].code, "gate_fraction");
+
+    const auto reasons = s.field(prof, kProfileReasons);
+    ASSERT_TRUE(reasons);
+    auto r = s.arena().linked(*reasons, s.vd().grab);
+    ASSERT_TRUE(r);
+    r = s.arena().linked(*r, s.vd().step); // device reason
+    ASSERT_TRUE(r);
+    const auto rWall = s.field(*r, kReasonWall);
+    ASSERT_TRUE(rWall);
+    EXPECT_EQ(s.arena().slot(*rWall)->valueBits, expectedWallBits);
+    const auto rFrz = s.field(*r, kReasonFreeze);
+    ASSERT_TRUE(rFrz);
+    EXPECT_TRUE(s.arena().asBool(*rFrz).value_or(false));
+
+    const auto actions = s.field(prof, kProfileActions);
+    ASSERT_TRUE(actions);
+    std::vector<std::string> kinds;
+    for (auto act = s.arena().linked(*actions, s.vd().grab); act;
+         act      = s.arena().linked(*act, s.vd().step)) {
+      const auto k = s.field(*act, kReasonKind);
+      ASSERT_TRUE(k);
+      const auto kindText = s.arena().textOf(*k);
+      kinds.push_back(kindText);
+      if (kindText.starts_with("device_")) {
+        const auto issuer = s.field(*act, kReasonIssuer);
+        ASSERT_TRUE(issuer);
+        EXPECT_EQ(s.arena().textOf(*issuer), kP1);
+        EXPECT_FALSE(s.field(*act, kReasonGrant));
+        const auto w = s.field(*act, kReasonWall);
+        ASSERT_TRUE(w);
+        EXPECT_EQ(s.arena().slot(*w)->valueBits, expectedWallBits);
+      }
+    }
+    EXPECT_EQ(kinds, (std::vector<std::string>{
+                         std::string(kHealthKindClear),
+                         std::string(kHealthKindDeviceRaise),
+                         std::string(kHealthKindDeviceClear),
+                         std::string(kHealthKindDeviceIsolate)}));
+  };
+
+  carried(a);
   ASSERT_TRUE(resumeOnB());
   carried(b);
   ASSERT_TRUE(upgradeA());
@@ -669,7 +929,8 @@ TEST_F(Translate, NoTranslatorRefusesPopulatedStateByNumber) {
   ASSERT_FALSE(done);
   EXPECT_EQ(done.error().code, TransferCode::NoTranslator);
   EXPECT_EQ(done.error().detail.subject, "d.trust");
-  EXPECT_EQ(done.error().detail.savedCount, 1U);
+  EXPECT_EQ(done.error().detail.savedCount,
+            static_cast<std::uint64_t>(kEpistemicShapeVersion));
   auto program = CompiledProgram::fromSource(kSource);
   ASSERT_TRUE(program);
   b.host.emplace(std::move(*program));
@@ -1006,6 +1267,136 @@ TEST_F(Translate, BindingsSurviveAnUnchangedPolicyAndAChangedOneIsRefused) {
   EXPECT_EQ(after->kind, IngestOutcome::Kind::Committed) << kind(after);
 }
 
+TEST_F(Translate, DomainPolicyMasterSurvivesResumeAndUpgradeAndRejectsCorrupt) {
+  constexpr std::string_view kRichSource = R"vagent(
+predicate at(key who: Str, x: Float)
+  arbitrated by truest(model: "beta_reputation", min_confidence: 0.5,
+    prior_alpha: 1, prior_beta: 1, clock: "wall", max_age: 10s,
+    risk: "lcb", c: 2.5, epsilon_w: 1e-5, epsilon_floor: 0.01,
+    feedback_horizon: 5s, alternative_set: "functional_exhaustive",
+    cluster_tolerance: 0.5, frame: "enu", units: "m",
+    min_variance: 0.0001, max_variance: 100.0)
+agent A {
+  var adds: Int := 0
+  on +at(?w, ?x) { adds := adds + 1 }
+}
+)vagent";
+  Side s1, s2;
+  {
+    auto prog = CompiledProgram::fromSource(kRichSource);
+    ASSERT_TRUE(prog) << prog.error();
+    s1.host.emplace(std::move(*prog));
+    const auto launched = s1.host->launch("A", "a");
+    ASSERT_TRUE(launched);
+    s1.pid = *launched;
+    s1.host->pump();
+    s1.executor().setWallClockSynchronised(true);
+    s1.bind(kP1);
+    ASSERT_TRUE(s1.observe(reading(kP1, "left", 1, 1.0)));
+  }
+
+  const auto checkMaster = [&](Side &side, const std::string &expectedHash) {
+    const auto pred =
+        *zigzag::rankAfter(side.arena(), side.agent(), side.dims().belief)
+             .begin();
+    const auto master = side.arena().linked(pred, side.dims().epistemic);
+    ASSERT_TRUE(master);
+    const auto enc = side.field(*master, kPolicyEncodingField);
+    ASSERT_TRUE(enc);
+    EXPECT_EQ(side.arena().textOf(*enc), "vagent-policy-3");
+    const auto dom = side.field(*master, kPolicyDomain);
+    ASSERT_TRUE(dom);
+    EXPECT_EQ(side.arena().textOf(*dom), "at");
+    const auto epoch = side.field(*master, kPolicyGroupEpoch);
+    ASSERT_TRUE(epoch);
+    EXPECT_EQ(side.arena().asInt64(*epoch), 0);
+    const auto groups = side.field(*master, kPolicyGroups);
+    ASSERT_TRUE(groups);
+    EXPECT_EQ(side.arena().textOf(*groups), kListContent);
+    const auto decoded = decodePolicy(side.arena(), side.vd(), *master);
+    ASSERT_TRUE(decoded);
+    EXPECT_EQ(policyHash(*decoded), expectedHash);
+    EXPECT_EQ(decoded->risk, RiskModel::Lcb);
+    EXPECT_EQ(decoded->c, 2.5);
+    EXPECT_EQ(decoded->alternativeSet, AlternativeSet::FunctionalExhaustive);
+  };
+
+  const auto expectedHash = s1.host->program()
+                                .upgradeSchema()
+                                .predicates.at("at")
+                                .epistemicPolicy->hash;
+  checkMaster(s1, expectedHash);
+  ASSERT_TRUE(resumeOn(s1, s2, kRichSource));
+  checkMaster(s2, expectedHash);
+
+  {
+    auto next = CompiledProgram::fromSource(std::string(kRichSource) + "\n");
+    ASSERT_TRUE(next) << next.error();
+    auto held = s1.host->retainProgram(std::move(*next));
+    ASSERT_TRUE(held);
+    s1.settle();
+    const auto upgraded = s1.host->upgrade(s1.pid, held);
+    ASSERT_TRUE(upgraded) << toString(upgraded.error());
+    checkMaster(s1, expectedHash);
+  }
+
+  // Corrupting `domain`, `group_epoch`, `groups`, or injecting `c` under `mean`
+  // must refuse `StateInconsistent` on both resume preflight and upgrade.
+  const auto expectInconsistent = [&](auto mutate) {
+    Side bad;
+    auto prog = CompiledProgram::fromSource(kSource);
+    ASSERT_TRUE(prog) << prog.error();
+    bad.host.emplace(std::move(*prog));
+    const auto launched = bad.host->launch("A", "a");
+    ASSERT_TRUE(launched);
+    bad.pid = *launched;
+    bad.host->pump();
+    bad.bind(kP1);
+    const auto pred =
+        *zigzag::rankAfter(bad.arena(), bad.agent(), bad.dims().belief).begin();
+    const auto master = bad.arena().linked(pred, bad.dims().epistemic);
+    ASSERT_TRUE(master);
+    mutate(bad, *master);
+    bad.settle();
+
+    const auto saved = bad.executor().checkpoint(bad.pid);
+    ASSERT_TRUE(saved);
+    const auto preflight = bad.executor().preflightResume(*saved);
+    ASSERT_TRUE(preflight);
+    EXPECT_EQ(preflight->code, TransferCode::StateInconsistent);
+
+    auto next = CompiledProgram::fromSource(std::string(kSource) + "\n");
+    ASSERT_TRUE(next);
+    const auto up =
+        bad.host->upgrade(bad.pid, bad.host->retainProgram(std::move(*next)));
+    ASSERT_FALSE(up);
+    EXPECT_EQ(up.error().code, TransferCode::StateInconsistent);
+  };
+
+  expectInconsistent([](Side &s, CellRef master) {
+    const auto dom = s.field(master, kPolicyDomain);
+    ASSERT_TRUE(dom);
+    zigzag::expectWritten(s.arena().setContent(*dom, {}));
+  });
+  expectInconsistent([](Side &s, CellRef master) {
+    const auto epoch = s.field(master, kPolicyGroupEpoch);
+    ASSERT_TRUE(epoch);
+    zigzag::expectWritten(
+        s.arena().setValueBits(*epoch, xanadu::ValueKind::Int64,
+                               std::bit_cast<std::uint64_t>(std::int64_t{-1})));
+  });
+  expectInconsistent([](Side &s, CellRef master) {
+    const auto groups = s.field(master, kPolicyGroups);
+    ASSERT_TRUE(groups);
+    zigzag::expectWritten(
+        s.arena().setContent(*groups, std::array{s.arena().intern("{}")}));
+  });
+  expectInconsistent([](Side &s, CellRef master) {
+    setField(s.arena(), s.vd(), master, "c",
+             writeValue(s.arena(), s.vd(), WireValue::real(1.0)));
+  });
+}
+
 /// A full graph: the largest the executor admits, resumed within the budgets,
 /// with the work the routine charged recorded per cell.
 TEST_F(Translate, AFullBudgetResumesWithinThePeakAndNotInPlace) {
@@ -1021,8 +1412,13 @@ TEST_F(Translate, AFullBudgetResumesWithinThePeakAndNotInPlace) {
     bool refused = false;
     for (const auto *key : {"k1", "k2", "k3", "k4"})
       for (int i = 0; i < 5 && !refused; ++i) {
-        auto o       = reading(principal, key, ++seq, 1.0 + i);
-        o.eventId    = principal.substr(60) + key + std::to_string(i);
+        auto o = reading(principal, key, ++seq, 1.0 + i);
+        // Keep each reading fresh under host load so the loop terminates on
+        // `EpistemicBudget` rather than wall-clock `MessageExpired`, and give
+        // each event a distinct ID long enough to exceed the 32 KiB upgrade
+        // scratch cap on the full budget even at Re = 3 (`190` reserve/source).
+        setTimes(o, wallSeconds() - 1.0 + 0.01 * i, 0.01);
+        o.eventId    = principal.substr(24) + key + std::to_string(i);
         const auto r = a.observe(o);
         refused      = r && r->kind == IngestOutcome::Kind::Refused;
       }
@@ -1030,7 +1426,14 @@ TEST_F(Translate, AFullBudgetResumesWithinThePeakAndNotInPlace) {
   }
   const auto source = a.digest();
   const auto cells  = *a.executor().epistemicCells(a.pid);
-  ASSERT_GE(cells, AgentSettings{}.epistemic.cells * 9 / 10);
+  // Dynamic lower bound (`ARCH-7`, `i4-d2-design.md` §8.2): each live source
+  // reserves `healthBound(3, 1, 3, 4) = 190` cells of the 24,576 ceiling.
+  const auto &ep         = AgentSettings{}.epistemic;
+  const auto liveSources = a.executor().sourceHealths(a.pid).size();
+  const auto bound       = static_cast<std::size_t>(
+      healthBound(ep.healthReasons, ep.healthDeviceReasons,
+                        ep.healthEvidenceReasons, ep.healthActions));
+  ASSERT_GE(cells, ep.cells - liveSources * bound - (bound + 512U));
 
   std::optional<TranslationReport> report;
   const auto measure = [&report](Side &s) {

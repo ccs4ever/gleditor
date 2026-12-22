@@ -1370,16 +1370,44 @@ std::vector<SettingSpec> defaultSettingSpecs(const SystemDocKind kind) {
                       .defaultValues =
                           {vagent::runtime::kDefaultEpistemicControlPerWake}}}},
         {.name    = std::string(settings::kVagentEpistemicHealthReasons),
-         .notes   = "vagent: live health reasons kept per source, 2 to 16; one "
-                    "slot is kept for evidence-driven reasons",
+         .notes   = "vagent: operator health reason bound parameter R, 2 to "
+                    "16; operators hold at most R - 1 reasons, separate from "
+                    "device (vagent.epistemic_health_device_reasons) and "
+                    "evidence (vagent.epistemic_health_evidence_reasons) "
+                    "reasons (A21)",
          .schemas = {{.expectedTypes = {"integer"},
                       .defaultValues =
                           {vagent::runtime::kDefaultEpistemicHealthReasons}}}},
+        {.name = std::string(settings::kVagentEpistemicHealthDeviceReasons),
+         .notes =
+             "vagent: live device-origin health reasons kept per source, 1 to "
+             "8, separate from operator and evidence reasons (A21)",
+         .schemas =
+             {{.expectedTypes = {"integer"},
+               .defaultValues =
+                   {vagent::runtime::kDefaultEpistemicHealthDeviceReasons}}}},
+        {.name = std::string(settings::kVagentEpistemicHealthEvidenceReasons),
+         .notes =
+             "vagent: live evidence-origin health reasons kept per source, 1 "
+             "to 8 (default 3 per Q8), separate from operator and device "
+             "reasons",
+         .schemas =
+             {{.expectedTypes = {"integer"},
+               .defaultValues =
+                   {vagent::runtime::kDefaultEpistemicHealthEvidenceReasons}}}},
         {.name    = std::string(settings::kVagentEpistemicHealthActions),
          .notes   = "vagent: health audit entries kept per source, 2 to 64",
          .schemas = {{.expectedTypes = {"integer"},
                       .defaultValues =
                           {vagent::runtime::kDefaultEpistemicHealthActions}}}},
+        {.name = std::string(settings::kVagentEpistemicReportIntervalMs),
+         .notes =
+             "vagent: milliseconds, 0 to 3600000, between committed sensor "
+             "health reports per source; 0 disables rate limiting (S-11)",
+         .schemas =
+             {{.expectedTypes = {"integer"},
+               .defaultValues =
+                   {vagent::runtime::kDefaultEpistemicReportIntervalMs}}}},
         {.name    = std::string(settings::kVagentEpistemicSignedMessageBytes),
          .notes   = "vagent: largest signed ingress message, in bytes, 1024 to "
                     "65536; an "
@@ -1517,6 +1545,23 @@ std::vector<SettingSpec> defaultSettingSpecs(const SystemDocKind kind) {
          .schemas =
              {{.expectedTypes = {"integer"},
                .defaultValues = {vagent::runtime::kDefaultHeartbeatFloorMs}}}},
+        {.name  = std::string(settings::kVagentEpistemicFreezeMinReadings),
+         .notes = "vagent: readings, 2 to 4096, a stream must hold inside its "
+                  "freeze window for a declared excitation to judge it, so a "
+                  "window with one reading decides nothing. The readings come "
+                  "from the retained history, so this should be <= "
+                  "vagent.epistemic_history for single-key streams (default 4)",
+         .schemas =
+             {{.expectedTypes = {"integer"},
+               .defaultValues = {vagent::runtime::kDefaultFreezeMinReadings}}}},
+        {.name  = std::string(settings::kVagentEpistemicFreezeMajority),
+         .notes = "vagent: share in [0.1, 1] of the judged streams of a "
+                  "declared excitation that, all unmoved, leaves the "
+                  "declaration unconfirmed and flags none: the likelier "
+                  "cause is an actuator that did not act",
+         .schemas =
+             {{.expectedTypes = {"float"},
+               .defaultValues = {vagent::runtime::kDefaultFreezeMajority}}}},
         {.name = std::string(settings::kVagentEpistemicSequenceGapNote),
          .notes =
              "vagent: sequences, 1 to 2147483648, a gap above which between "
@@ -1526,6 +1571,111 @@ std::vector<SettingSpec> defaultSettingSpecs(const SystemDocKind kind) {
          .schemas =
              {{.expectedTypes = {"integer"},
                .defaultValues = {vagent::runtime::kDefaultSequenceGapNote}}}},
+        {.name    = std::string(settings::kVagentEpistemicGateHalfLife),
+         .notes   = "vagent: counted tested events over which a source's fast "
+                    "residual-gate rejection fraction halves its memory, 1 to "
+                    "1000000 (I4-D1 section 7.2)",
+         .schemas = {{.expectedTypes = {"integer"},
+                      .defaultValues =
+                          {vagent::runtime::kDefaultEpistemicGateHalfLife}}}},
+        {.name  = std::string(settings::kVagentEpistemicGateSuspectFraction),
+         .notes = "vagent: fast gate rejection fraction in (0, 1] at or above "
+                  "which a record reads SUSPECT",
+         .schemas =
+             {{.expectedTypes = {"float"},
+               .defaultValues =
+                   {vagent::runtime::kDefaultEpistemicGateSuspectFraction}}}},
+        {.name  = std::string(settings::kVagentEpistemicGateSuspectMinEvents),
+         .notes = "vagent: fast gate estimator weight below which the suspect "
+                  "fraction does not decide, 1 to floor(0.9 * weight_cap)",
+         .schemas =
+             {{.expectedTypes = {"integer"},
+               .defaultValues =
+                   {vagent::runtime::kDefaultEpistemicGateSuspectMinEvents}}}},
+        {.name  = std::string(settings::kVagentEpistemicGateFaultFraction),
+         .notes = "vagent: fast gate rejection fraction in "
+                  "(gate_suspect_fraction, 1] required with the slow pair to "
+                  "latch FAULTED",
+         .schemas =
+             {{.expectedTypes = {"float"},
+               .defaultValues =
+                   {vagent::runtime::kDefaultEpistemicGateFaultFraction}}}},
+        {.name  = std::string(settings::kVagentEpistemicGateFaultMinEvents),
+         .notes = "vagent: fast gate estimator weight required for FAULTED, "
+                  "gate_suspect_min_events to floor(0.9 * weight_cap)",
+         .schemas =
+             {{.expectedTypes = {"integer"},
+               .defaultValues =
+                   {vagent::runtime::kDefaultEpistemicGateFaultMinEvents}}}},
+        {.name  = std::string(settings::kVagentEpistemicGateSlowHalfLife),
+         .notes = "vagent: counted tested events over which a source's slow "
+                  "residual-gate rejection fraction halves its memory, 8 * "
+                  "gate_half_life to 1000000",
+         .schemas =
+             {{.expectedTypes = {"integer"},
+               .defaultValues =
+                   {vagent::runtime::kDefaultEpistemicGateSlowHalfLife}}}},
+        {.name  = std::string(settings::kVagentEpistemicGateSlowFraction),
+         .notes = "vagent: slow gate rejection fraction in "
+                  "(gate_suspect_fraction, 1] required with the fast pair to "
+                  "latch FAULTED",
+         .schemas =
+             {{.expectedTypes = {"float"},
+               .defaultValues =
+                   {vagent::runtime::kDefaultEpistemicGateSlowFraction}}}},
+        {.name  = std::string(settings::kVagentEpistemicGateSlowMinEvents),
+         .notes = "vagent: slow gate estimator weight required for FAULTED, "
+                  "1 to floor(0.9 * slow_weight_cap)",
+         .schemas =
+             {{.expectedTypes = {"integer"},
+               .defaultValues =
+                   {vagent::runtime::kDefaultEpistemicGateSlowMinEvents}}}},
+        {.name    = std::string(settings::kVagentEpistemicLedgerCap),
+         .notes   = "vagent: active label ledger entries per (source, domain, "
+                    "calibration_epoch), 1 to 1024",
+         .schemas = {{.expectedTypes = {"integer"},
+                      .defaultValues =
+                          {vagent::runtime::kDefaultEpistemicLedgerCap}}}},
+        {.name  = std::string(settings::kVagentEpistemicLedgerGlobalCap),
+         .notes = "vagent: active label ledger entries actor-wide, ledger_cap "
+                  "to 4096",
+         .schemas =
+             {{.expectedTypes = {"integer"},
+               .defaultValues =
+                   {vagent::runtime::kDefaultEpistemicLedgerGlobalCap}}}},
+        {.name  = std::string(settings::kVagentEpistemicTokenCap),
+         .notes = "vagent: live commit-point verification tokens held "
+                  "actor-wide, 1 to 512",
+         .schemas =
+             {{.expectedTypes = {"integer"},
+               .defaultValues = {vagent::runtime::kDefaultEpistemicTokenCap}}}},
+        {.name = std::string(settings::kVagentEpistemicTokenRetentionTurns),
+         .notes =
+             "vagent: committed actor turns a commit-point verification token "
+             "is retained, 2 to 1000000 and >= verify_pending_life_turns + "
+             "verify_retransmit_bound_turns",
+         .schemas =
+             {{.expectedTypes = {"integer"},
+               .defaultValues =
+                   {vagent::runtime::kDefaultEpistemicTokenRetentionTurns}}}},
+        {.name = std::string(settings::kVagentEpistemicVerifyPendingLifeTurns),
+         .notes =
+             "vagent: committed actor turns a pending verification request may "
+             "remain active, 1 to 500000",
+         .schemas = {{.expectedTypes = {"integer"},
+                      .defaultValues =
+                          {
+                              vagent::runtime::
+                                  kDefaultEpistemicVerifyPendingLifeTurns}}}},
+        {.name =
+             std::string(settings::kVagentEpistemicVerifyRetransmitBoundTurns),
+         .notes = "vagent: committed actor turns reserved for verification "
+                  "retransmission, 1 to 500000",
+         .schemas =
+             {{.expectedTypes = {"integer"},
+               .defaultValues =
+                   {vagent::runtime::
+                        kDefaultEpistemicVerifyRetransmitBoundTurns}}}},
         {.name  = std::string(settings::kVagentAdmissionPauseMs),
          .notes = "vagent: milliseconds `pauseAdmission` closes an actor's "
                   "door for when it is not given a ttl, 1000 to 600000. The "

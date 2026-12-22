@@ -1,7 +1,7 @@
 # vagent implementation and user-guide progress
 
 The objective is a working initial-release vagent language as specified by
-[vagent v3.9](vagent-agent-language.md), with a complete introductory
+[vagent v4.1](vagent-agent-language.md), with a complete introductory
 [user guide](../docs/vagent-user-guide.md). A frontend-only executable is an iteration, not the
 finished language. Deferred U-A extensions stay deferred; they are not substitutes for initial
 features or prerequisites for declaring the initial release complete.
@@ -14,17 +14,22 @@ belief and BDI execution, messaging, effects, timers, shared program bases, upgr
 checkpoint/resume. Shared VM, arena, mesh and system-settings changes are reconciled with the
 current optional-reference APIs and numeric validation.
 
-The existing bounded source frontend and scalar compiler remain in `vagent/`; `vagent check`
-continues to use them, including stdin and multiple files. `vagent check-runtime` and `vagent run`
-use the imported actor frontend. These ASTs are incompatible and have not been unified. The
+The staged frontend (`parse → resolve → expand → check`) and scalar/metaprogramming compiler remain
+in `vagent/`; `vagent check` continues to use them, including stdin, multiple files, and
+metaprogramming constructs (`cells"..."`, `code"..."`, `splice`, `static`). `vagent check-runtime`
+and `vagent run` (default `--engine=runtime`) use the imported actor frontend, while
+`vagent run --engine=lineage` drives the single-node lineage/metaprogramming runner over
+`MeshActorRuntime` and `VagentAdapter`. These ASTs remain separate. The
 historical iteration table below records the earlier frontend work, rather than a new conformance
 claim about every imported runtime feature. P18/P19, the REPL, and complete initial-release
 conformance remain open; companion proposals specify [native agents](vagent-native-agent.md)
 (P20.1–P20.8, owner-approved) and [cluster packaging](vagent-cluster-packaging.md) (P21.1–P21.8) for
 sandboxed native modules, bundled shared library dependencies, and content-addressed swarm
-distribution. The CLI currently uses built-in `AgentSettings` defaults; it does not read edits to
-the user's system settings store. Run `make -j$(nproc) test/vagent-actor` for the combined
-engine-side vagent tests, alongside the original frontend, syntax and scalar compiler targets.
+distribution. The unified CLI reads `EngineLimits` from the settings store and maps the matching
+scheduling and compaction values into runtime `AgentSettings`; runtime-only settings still use their
+built-in defaults. Run `make -j$(nproc) test/vagent-actor` for the combined
+engine-side vagent tests, alongside the frontend, syntax, scalar compiler, fragment, mutation,
+lineage, and genesis targets.
 
 ### Integration validation (2026-10-27)
 
@@ -118,8 +123,11 @@ checkpoint was written, the `std:*` import surface, declaration lowering, fragme
 single-node `run` have landed and are verified; the REPL and general cross-file module loading
 remain tracked work until verified.
 
-`ChoiceDepth` is appended after `Cut` and `Linked` after it; the pure-job artifact allowlist gained
-`Linked` alongside them, and the serialized-kind range check follows the new last member. Existing
+`ChoiceDepth` is appended after `Cut`, followed by the VQL/metaprogramming opcodes
+(`MatchContract`..`CheckClosureCall`, including `Linked`, `Find`, `FieldSet`, `RunCall`, and
+`RunResume`), and finally the actor-runtime handle/math/scoped-evaluation opcodes (`Point`, `Exp`,
+`Ln`, `Sqrt`, `ScopedEvaluate`). The pure-job artifact allowlist covers the allowed subset alongside
+them, and the serialized-kind range check follows the new last member (`ScopedEvaluate`). Existing
 opcode numbers, `CompactOpNode`, the on-disk store and fixtures retain their layout. New VM
 functionality needs runtime tests, not merely successful frontend parsing.
 
@@ -140,11 +148,14 @@ The Makefile exposes:
 
 ```sh
 make -j$(nproc) vagent vagent_frontend_test
-make -j$(nproc) test/vagent-frontend
+make -j$(nproc) test/vagent-frontend test/vagent-actor
 make -j$(nproc) test/vagent-compiler test/vagent-runtime
+make -j$(nproc) test/vagent-fragment test/vagent-mutation test/vagent-lineage test/vagent-genesis
 build/vagent check tests/samples/vagent/mini_01.vagent
 build/vagent check tests/samples/vagent/*.vagent
 build/vagent run tests/samples/vagent/mini_01.vagent \
+  --send 'Add{amount: 3}' --send 'Add{amount: 2}'
+build/vagent run --engine=lineage tests/samples/vagent/mini_01.vagent \
   --send 'Add{amount: 3}' --send 'Add{amount: 2}'
 ```
 

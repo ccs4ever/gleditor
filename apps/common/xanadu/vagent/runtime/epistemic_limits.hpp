@@ -72,13 +72,27 @@ inline constexpr std::int64_t kMaxEpistemicHealthPending             = 4096;
 inline constexpr std::int64_t kDefaultEpistemicHealthPendingPerGrant = 2;
 inline constexpr std::int64_t kDefaultEpistemicControlPerWake        = 32;
 inline constexpr std::int64_t kMaxEpistemicControlPerWake = 1'000'000;
-// Reasons and audit entries a profile keeps (2c2). One reason slot is always
-// left for evidence-driven reasons, so the floor is 2: an operator then holds
-// at least one.
-inline constexpr std::int64_t kDefaultEpistemicHealthReasons = 3;
-inline constexpr std::int64_t kMinEpistemicHealthReasons     = 2;
-inline constexpr std::int64_t kMaxEpistemicHealthReasons     = 16;
-inline constexpr std::int64_t kDefaultEpistemicHealthActions = 4;
+// Reasons and audit entries a profile keeps (2c2, I3-3d A21). Operator reasons
+// are bounded by `R - 1`, separate from device (`Rd`) and evidence (`Re`)
+// reasons so no origin can consume another's slots; the floor of `R` is 2 so
+// an operator always holds at least one.
+inline constexpr std::int64_t kDefaultEpistemicHealthReasons       = 3;
+inline constexpr std::int64_t kMinEpistemicHealthReasons           = 2;
+inline constexpr std::int64_t kMaxEpistemicHealthReasons           = 16;
+inline constexpr std::int64_t kDefaultEpistemicHealthDeviceReasons = 1;
+inline constexpr std::int64_t kMinEpistemicHealthDeviceReasons     = 1;
+inline constexpr std::int64_t kMaxEpistemicHealthDeviceReasons     = 8;
+// Evidence-origin reason bound (`Q8`, `i4-d2-design.md` §8.2): preserves
+// `gate_fraction`, `reference_suspect`, and `gate_excluded` without eviction.
+inline constexpr std::int64_t kDefaultEpistemicHealthEvidenceReasons = 3;
+inline constexpr std::int64_t kMinEpistemicHealthEvidenceReasons     = 1;
+inline constexpr std::int64_t kMaxEpistemicHealthEvidenceReasons     = 8;
+inline constexpr std::int64_t kDefaultEpistemicHealthActions         = 4;
+// Sensor health report commit interval (I3-3d, design 6.1 S-11): 0 disables
+// rate limiting.
+inline constexpr std::int64_t kDefaultEpistemicReportIntervalMs = 1000;
+inline constexpr std::int64_t kMinEpistemicReportIntervalMs     = 0;
+inline constexpr std::int64_t kMaxEpistemicReportIntervalMs     = 3'600'000;
 
 /// The default pause (P19 T1b2) outlasts an ordinary drain, and a pause that
 /// is forgotten lapses by itself: 1 s to 10 min bounds both mistakes.
@@ -227,6 +241,30 @@ inline constexpr std::size_t kLivenessItemBudgetBytes = 24 * 1024;
 inline constexpr std::size_t kLivenessEntryBytes      = 336;
 inline constexpr std::size_t kLivenessCreateBytes     = 3072;
 
+// Freeze by declaration (I3-3c2, `i3-3-design.md` 5.5).
+/// `vagent.epistemic_freeze_min_readings`: the readings a stream must hold in
+/// its window to be evaluated, so a window with one reading decides nothing.
+/// Four matches `kDefaultEpistemicHistory` out of the box (single-key streams
+/// need `freeze_min_readings <= history`) while keeping enough readings that
+/// one repeated value is not mistaken for a stuck sensor.
+inline constexpr std::int64_t kDefaultFreezeMinReadings = 4;
+inline constexpr std::int64_t kMinFreezeMinReadings     = 2;
+inline constexpr std::int64_t kMaxFreezeMinReadings     = 4096;
+/// `vagent.epistemic_freeze_majority`: the share of the evaluated streams
+/// that, all unmoved, says the actuator did not act rather than that the
+/// sensors are stuck (the common-cause guard of I4-D1 7.5).
+inline constexpr double kDefaultFreezeMajority = 0.5;
+inline constexpr double kMinFreezeMajority     = 0.1;
+inline constexpr double kMaxFreezeMajority     = 1.0;
+/// What the host prices one excited stream at in a `freeze_check` item (its
+/// principal as a field of the group's source record, and the flag the turn
+/// writes back), and a group's own record. The majority is decided over
+/// every excited stream of a declaration at once, so a check is never split:
+/// one that would not fit `kLivenessItemBudgetBytes` is not posted and the
+/// declaration is reported `Oversized`.
+inline constexpr std::size_t kFreezeEntryBytes = 160;
+inline constexpr std::size_t kFreezeGroupBytes = 512;
+
 // The time-class diagnostic and the shared-time-source watch (I3-3b1, design
 // 4.3 and 9.1). Host memory only: none of these reaches a decision.
 /// `vagent.epistemic_time_class_half_life`: readings over which a source's
@@ -250,6 +288,39 @@ inline constexpr std::int64_t kDefaultCommonCauseWindowMs = 10'000;
 inline constexpr std::int64_t kMinCommonCauseWindowMs     = 100;
 inline constexpr std::int64_t kMaxCommonCauseWindowMs     = 3'600'000;
 
+// Residual-gate health bounds (I4-D1 section 7.2, I4-D2 section 2.3).
+inline constexpr std::int64_t kDefaultEpistemicGateHalfLife         = 64;
+inline constexpr std::int64_t kMinEpistemicGateHalfLife             = 1;
+inline constexpr std::int64_t kMaxEpistemicGateHalfLife             = 1'000'000;
+inline constexpr double kDefaultEpistemicGateSuspectFraction        = 0.30;
+inline constexpr std::int64_t kDefaultEpistemicGateSuspectMinEvents = 16;
+inline constexpr double kDefaultEpistemicGateFaultFraction          = 0.70;
+inline constexpr std::int64_t kDefaultEpistemicGateFaultMinEvents   = 48;
+inline constexpr std::int64_t kDefaultEpistemicGateSlowHalfLife     = 4096;
+inline constexpr std::int64_t kMaxEpistemicGateSlowHalfLife         = 1'000'000;
+inline constexpr std::int64_t kGateSlowHalfLifeMultiplier           = 8;
+inline constexpr double kDefaultEpistemicGateSlowFraction           = 0.70;
+inline constexpr std::int64_t kDefaultEpistemicGateSlowMinEvents    = 2048;
+
+// Calibration ledger and commit-point verification token bounds (I4-D2 2.3).
+inline constexpr std::int64_t kDefaultEpistemicLedgerCap           = 64;
+inline constexpr std::int64_t kMinEpistemicLedgerCap               = 1;
+inline constexpr std::int64_t kMaxEpistemicLedgerCap               = 1024;
+inline constexpr std::int64_t kDefaultEpistemicLedgerGlobalCap     = 256;
+inline constexpr std::int64_t kMaxEpistemicLedgerGlobalCap         = 4096;
+inline constexpr std::int64_t kDefaultEpistemicTokenCap            = 32;
+inline constexpr std::int64_t kMinEpistemicTokenCap                = 1;
+inline constexpr std::int64_t kMaxEpistemicTokenCap                = 512;
+inline constexpr std::int64_t kDefaultEpistemicTokenRetentionTurns = 256;
+inline constexpr std::int64_t kMinEpistemicTokenRetentionTurns     = 2;
+inline constexpr std::int64_t kMaxEpistemicTokenRetentionTurns     = 1'000'000;
+inline constexpr std::int64_t kDefaultEpistemicVerifyPendingLifeTurns = 128;
+inline constexpr std::int64_t kMinEpistemicVerifyPendingLifeTurns     = 1;
+inline constexpr std::int64_t kMaxEpistemicVerifyPendingLifeTurns     = 500'000;
+inline constexpr std::int64_t kDefaultEpistemicVerifyRetransmitBoundTurns = 64;
+inline constexpr std::int64_t kMinEpistemicVerifyRetransmitBoundTurns     = 1;
+inline constexpr std::int64_t kMaxEpistemicVerifyRetransmitBoundTurns = 500'000;
+
 enum class EpistemicLimitError : std::uint8_t {
   InvalidSources,
   InvalidCandidates,
@@ -265,7 +336,10 @@ enum class EpistemicLimitError : std::uint8_t {
   InvalidHealthPendingPerGrant,
   InvalidControlPerWake,
   InvalidHealthReasons,
+  InvalidHealthDeviceReasons,
+  InvalidHealthEvidenceReasons,
   InvalidHealthActions,
+  InvalidReportInterval,
   InvalidTimeClassHalfLife,
   InvalidTimeSuspectFraction,
   InvalidCommonCauseSources,
@@ -274,6 +348,22 @@ enum class EpistemicLimitError : std::uint8_t {
   InvalidSteadyDrift,
   InvalidWallSyncUncertainty,
   InvalidHeartbeatFloor,
+  InvalidFreezeMinReadings,
+  InvalidFreezeMajority,
+  InvalidGateHalfLife,
+  InvalidGateSuspectFraction,
+  InvalidGateSuspectMinEvents,
+  InvalidGateFaultFraction,
+  InvalidGateFaultMinEvents,
+  InvalidGateSlowHalfLife,
+  InvalidGateSlowFraction,
+  InvalidGateSlowMinEvents,
+  InvalidLedgerCap,
+  InvalidLedgerGlobalCap,
+  InvalidTokenCap,
+  InvalidTokenRetentionTurns,
+  InvalidVerifyPendingLifeTurns,
+  InvalidVerifyRetransmitBoundTurns,
 };
 
 [[nodiscard]] constexpr std::string_view
@@ -307,8 +397,14 @@ epistemicLimitErrorName(EpistemicLimitError error) noexcept {
     return "InvalidControlPerWake";
   case EpistemicLimitError::InvalidHealthReasons:
     return "InvalidHealthReasons";
+  case EpistemicLimitError::InvalidHealthDeviceReasons:
+    return "InvalidHealthDeviceReasons";
+  case EpistemicLimitError::InvalidHealthEvidenceReasons:
+    return "InvalidHealthEvidenceReasons";
   case EpistemicLimitError::InvalidHealthActions:
     return "InvalidHealthActions";
+  case EpistemicLimitError::InvalidReportInterval:
+    return "InvalidReportInterval";
   case EpistemicLimitError::InvalidTimeClassHalfLife:
     return "InvalidTimeClassHalfLife";
   case EpistemicLimitError::InvalidTimeSuspectFraction:
@@ -325,6 +421,38 @@ epistemicLimitErrorName(EpistemicLimitError error) noexcept {
     return "InvalidWallSyncUncertainty";
   case EpistemicLimitError::InvalidHeartbeatFloor:
     return "InvalidHeartbeatFloor";
+  case EpistemicLimitError::InvalidFreezeMinReadings:
+    return "InvalidFreezeMinReadings";
+  case EpistemicLimitError::InvalidFreezeMajority:
+    return "InvalidFreezeMajority";
+  case EpistemicLimitError::InvalidGateHalfLife:
+    return "InvalidGateHalfLife";
+  case EpistemicLimitError::InvalidGateSuspectFraction:
+    return "InvalidGateSuspectFraction";
+  case EpistemicLimitError::InvalidGateSuspectMinEvents:
+    return "InvalidGateSuspectMinEvents";
+  case EpistemicLimitError::InvalidGateFaultFraction:
+    return "InvalidGateFaultFraction";
+  case EpistemicLimitError::InvalidGateFaultMinEvents:
+    return "InvalidGateFaultMinEvents";
+  case EpistemicLimitError::InvalidGateSlowHalfLife:
+    return "InvalidGateSlowHalfLife";
+  case EpistemicLimitError::InvalidGateSlowFraction:
+    return "InvalidGateSlowFraction";
+  case EpistemicLimitError::InvalidGateSlowMinEvents:
+    return "InvalidGateSlowMinEvents";
+  case EpistemicLimitError::InvalidLedgerCap:
+    return "InvalidLedgerCap";
+  case EpistemicLimitError::InvalidLedgerGlobalCap:
+    return "InvalidLedgerGlobalCap";
+  case EpistemicLimitError::InvalidTokenCap:
+    return "InvalidTokenCap";
+  case EpistemicLimitError::InvalidTokenRetentionTurns:
+    return "InvalidTokenRetentionTurns";
+  case EpistemicLimitError::InvalidVerifyPendingLifeTurns:
+    return "InvalidVerifyPendingLifeTurns";
+  case EpistemicLimitError::InvalidVerifyRetransmitBoundTurns:
+    return "InvalidVerifyRetransmitBoundTurns";
   }
   return "Unknown";
 }
@@ -495,6 +623,36 @@ struct EpistemicLimits {
   /// the executor refuses a grant whose durations are below it, so a direct
   /// `bindSource` cannot bypass the adapter's check.
   std::int64_t heartbeatFloorMs{kDefaultHeartbeatFloorMs};
+  /// `vagent.epistemic_freeze_min_readings` and
+  /// `vagent.epistemic_freeze_majority` (design 5.5): what a `freeze_check`
+  /// needs of a stream to evaluate it, and the share of unmoved streams that
+  /// leaves the declaration unconfirmed instead of flagging them.
+  std::int64_t freezeMinReadings{kDefaultFreezeMinReadings};
+  double freezeMajority{kDefaultFreezeMajority};
+  /// `vagent.epistemic_health_device_reasons` and `_evidence_reasons` (A21):
+  /// per-origin reason caps separate from the operator cap (`healthReasons -
+  /// 1`). `vagent.epistemic_report_interval_ms` (S-11): minimum interval
+  /// between committed sensor health reports per source (0 disables).
+  std::int64_t healthDeviceReasons{kDefaultEpistemicHealthDeviceReasons};
+  std::int64_t healthEvidenceReasons{kDefaultEpistemicHealthEvidenceReasons};
+  std::int64_t reportIntervalMs{kDefaultEpistemicReportIntervalMs};
+  /// Residual-gate health estimator settings (I4-D1 section 7.2).
+  std::int64_t gateHalfLife{kDefaultEpistemicGateHalfLife};
+  double gateSuspectFraction{kDefaultEpistemicGateSuspectFraction};
+  std::int64_t gateSuspectMinEvents{kDefaultEpistemicGateSuspectMinEvents};
+  double gateFaultFraction{kDefaultEpistemicGateFaultFraction};
+  std::int64_t gateFaultMinEvents{kDefaultEpistemicGateFaultMinEvents};
+  std::int64_t gateSlowHalfLife{kDefaultEpistemicGateSlowHalfLife};
+  double gateSlowFraction{kDefaultEpistemicGateSlowFraction};
+  std::int64_t gateSlowMinEvents{kDefaultEpistemicGateSlowMinEvents};
+  /// Calibration ledger and verification token bounds (I4-D2 section 2.3).
+  std::int64_t ledgerCap{kDefaultEpistemicLedgerCap};
+  std::int64_t ledgerGlobalCap{kDefaultEpistemicLedgerGlobalCap};
+  std::int64_t tokenCap{kDefaultEpistemicTokenCap};
+  std::int64_t tokenRetentionTurns{kDefaultEpistemicTokenRetentionTurns};
+  std::int64_t verifyPendingLifeTurns{kDefaultEpistemicVerifyPendingLifeTurns};
+  std::int64_t verifyRetransmitBoundTurns{
+      kDefaultEpistemicVerifyRetransmitBoundTurns};
 
   /// Slots past `arenaSlots` that only settle turns may use, so a batch of
   /// belief events still settles when the allowance is spent. Zero for a tiny
@@ -583,6 +741,71 @@ struct EpistemicLimits {
     if (heartbeatFloorMs < kMinHeartbeatFloorMs ||
         heartbeatFloorMs > kMaxHeartbeatFloorMs)
       return std::unexpected(EpistemicLimitError::InvalidHeartbeatFloor);
+    if (freezeMinReadings < kMinFreezeMinReadings ||
+        freezeMinReadings > kMaxFreezeMinReadings)
+      return std::unexpected(EpistemicLimitError::InvalidFreezeMinReadings);
+    if (!std::isfinite(freezeMajority) || freezeMajority < kMinFreezeMajority ||
+        freezeMajority > kMaxFreezeMajority)
+      return std::unexpected(EpistemicLimitError::InvalidFreezeMajority);
+    if (healthDeviceReasons < kMinEpistemicHealthDeviceReasons ||
+        healthDeviceReasons > kMaxEpistemicHealthDeviceReasons)
+      return std::unexpected(EpistemicLimitError::InvalidHealthDeviceReasons);
+    if (healthEvidenceReasons < kMinEpistemicHealthEvidenceReasons ||
+        healthEvidenceReasons > kMaxEpistemicHealthEvidenceReasons)
+      return std::unexpected(EpistemicLimitError::InvalidHealthEvidenceReasons);
+    if (reportIntervalMs < kMinEpistemicReportIntervalMs ||
+        reportIntervalMs > kMaxEpistemicReportIntervalMs)
+      return std::unexpected(EpistemicLimitError::InvalidReportInterval);
+    if (gateHalfLife < kMinEpistemicGateHalfLife ||
+        gateHalfLife > kMaxEpistemicGateHalfLife)
+      return std::unexpected(EpistemicLimitError::InvalidGateHalfLife);
+    if (!std::isfinite(gateSuspectFraction) || gateSuspectFraction <= 0.0 ||
+        gateSuspectFraction > 1.0)
+      return std::unexpected(EpistemicLimitError::InvalidGateSuspectFraction);
+    const double gateFastWeightBound = std::floor(
+        kSuspectMinEventsWeightShare * healthWeightCap(gateHalfLife));
+    if (gateSuspectMinEvents < 1 ||
+        static_cast<double>(gateSuspectMinEvents) > gateFastWeightBound)
+      return std::unexpected(EpistemicLimitError::InvalidGateSuspectMinEvents);
+    if (!std::isfinite(gateFaultFraction) ||
+        gateFaultFraction <= gateSuspectFraction || gateFaultFraction > 1.0)
+      return std::unexpected(EpistemicLimitError::InvalidGateFaultFraction);
+    if (gateFaultMinEvents < gateSuspectMinEvents ||
+        static_cast<double>(gateFaultMinEvents) > gateFastWeightBound)
+      return std::unexpected(EpistemicLimitError::InvalidGateFaultMinEvents);
+    if (gateSlowHalfLife < kGateSlowHalfLifeMultiplier * gateHalfLife ||
+        gateSlowHalfLife > kMaxEpistemicGateSlowHalfLife)
+      return std::unexpected(EpistemicLimitError::InvalidGateSlowHalfLife);
+    if (!std::isfinite(gateSlowFraction) ||
+        gateSlowFraction <= gateSuspectFraction || gateSlowFraction > 1.0)
+      return std::unexpected(EpistemicLimitError::InvalidGateSlowFraction);
+    if (gateSlowMinEvents < 1 ||
+        static_cast<double>(gateSlowMinEvents) >
+            std::floor(kSuspectMinEventsWeightShare *
+                       healthWeightCap(gateSlowHalfLife)))
+      return std::unexpected(EpistemicLimitError::InvalidGateSlowMinEvents);
+    if (ledgerCap < kMinEpistemicLedgerCap ||
+        ledgerCap > kMaxEpistemicLedgerCap)
+      return std::unexpected(EpistemicLimitError::InvalidLedgerCap);
+    if (ledgerGlobalCap < ledgerCap ||
+        ledgerGlobalCap > kMaxEpistemicLedgerGlobalCap)
+      return std::unexpected(EpistemicLimitError::InvalidLedgerGlobalCap);
+    if (tokenCap < kMinEpistemicTokenCap || tokenCap > kMaxEpistemicTokenCap)
+      return std::unexpected(EpistemicLimitError::InvalidTokenCap);
+    if (tokenRetentionTurns < kMinEpistemicTokenRetentionTurns ||
+        tokenRetentionTurns > kMaxEpistemicTokenRetentionTurns)
+      return std::unexpected(EpistemicLimitError::InvalidTokenRetentionTurns);
+    if (verifyPendingLifeTurns < kMinEpistemicVerifyPendingLifeTurns ||
+        verifyPendingLifeTurns > kMaxEpistemicVerifyPendingLifeTurns)
+      return std::unexpected(
+          EpistemicLimitError::InvalidVerifyPendingLifeTurns);
+    if (verifyRetransmitBoundTurns < kMinEpistemicVerifyRetransmitBoundTurns ||
+        verifyRetransmitBoundTurns > kMaxEpistemicVerifyRetransmitBoundTurns)
+      return std::unexpected(
+          EpistemicLimitError::InvalidVerifyRetransmitBoundTurns);
+    if (tokenRetentionTurns <
+        verifyPendingLifeTurns + verifyRetransmitBoundTurns)
+      return std::unexpected(EpistemicLimitError::InvalidTokenRetentionTurns);
     return {};
   }
 

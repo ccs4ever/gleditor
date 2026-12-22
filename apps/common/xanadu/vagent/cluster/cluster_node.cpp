@@ -533,9 +533,11 @@ public:
       }
     }
 
-    // Deliver to local MeshActorRuntime
-    const auto now                 = std::chrono::steady_clock::now();
-    const auto wallNow             = std::chrono::system_clock::now();
+    // Deliver to local MeshActorRuntime using the executor's clock domain so
+    // monitor heartbeats share CLOCK_BOOTTIME on Linux with AgentExecutor.
+    const auto hostNow             = owner_.host_->executor().hostTime();
+    const auto now                 = hostNow.steady;
+    const auto wallNow             = hostNow.wall;
     identity::Fingerprint senderFp = conn->fingerprint;
     if (!senderFp.isValid()) {
       senderFp = defaultFingerprint();

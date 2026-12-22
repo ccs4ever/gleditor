@@ -17259,7 +17259,6 @@ TEST(VagentExecutorTest, StdlibPassModulesLowerToImages) {
 }
 
 } // namespace
-
 TEST(VagentExecutorTest, StagedDriverParsesRealModuleThroughStages) {
   StagedDriver driver;
   const auto read = [](const char *name) {

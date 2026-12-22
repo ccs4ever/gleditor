@@ -60,6 +60,7 @@
 #include "common/xanadu/foreign_op_handle.hpp"
 #include "common/xanadu/vagent/runtime/compiler_gen.hpp"
 #include "common/xanadu/vagent/runtime/epistemic_abi_clock.hpp"
+#include "common/xanadu/vagent/runtime/epistemic_abi_policy.hpp"
 #include "common/xanadu/vagent/runtime/epistemic_policy.hpp"
 #include "common/xanadu/vagent/runtime/prelude.hpp"
 #include "common/xanadu/vortex/module_loader.hpp"
@@ -117,7 +118,7 @@ Ty Gen::fromType(const TypeExpr &t, SourceLocation loc) {
       n == "Timer") {
     return tyOf(Ty::K::Int);
   }
-  if (n == "Float") return tyOf(Ty::K::Float);
+  if (n == "Float" || n == "Variance") return tyOf(Ty::K::Float);
   if (n == "Bool") return tyOf(Ty::K::Bool);
   if (n == "Str" || n == "Agent" || n == "Space") return tyOf(Ty::K::Str);
   if (n == "Opt") {
@@ -637,7 +638,7 @@ void Gen::emitRtStrLen() {
   mov(S(s), S(a0_));
   movC(len, zero_);
   place(loop);
-  emit(OpcodeKind::Value, "ch", {S(s), S(len), S(one_)}, {ch});
+  emitRawRef(OpcodeKind::Value, "ch", {S(s), S(len), S(one_)}, ch);
   emit(OpcodeKind::Eq, "end?", {D(ch), S(cStr(""))}, {eq});
   branch(S(eq), done);
   emit(OpcodeKind::Add, "len+", {S(len), S(one_)}, {len});
@@ -1407,7 +1408,8 @@ Ty Gen::call(const ECall &c, CellRef out, SourceLocation loc) {
     branchIfZero(len, emptySub);
     emit(OpcodeKind::Sub, "lo0", {S(lo), S(one_)}, {loZero});
     const CellRef slice = reg();
-    emit(OpcodeKind::Value, "sub", {S(scanSubjG_), S(loZero), S(len)}, {slice});
+    emitRawRef(OpcodeKind::Value, "sub", {S(scanSubjG_), S(loZero), S(len)},
+               slice);
     mov(S(out), D(slice));
     jump(done);
     place(emptySub);
@@ -1433,7 +1435,8 @@ Ty Gen::call(const ECall &c, CellRef out, SourceLocation loc) {
     place(inBounds);
     branchIfZero(plen, emptyPref);
     emit(OpcodeKind::Sub, "pos0", {S(scanPosG_), S(one_)}, {posZero});
-    emit(OpcodeKind::Value, "sub", {S(scanSubjG_), S(posZero), S(plen)}, {sub});
+    emitRawRef(OpcodeKind::Value, "sub", {S(scanSubjG_), S(posZero), S(plen)},
+               sub);
     jump(checkSub);
     place(emptyPref);
     movC(sub, cStr(""));
@@ -1461,12 +1464,12 @@ Ty Gen::call(const ECall &c, CellRef out, SourceLocation loc) {
     emitCondTick();
     emit(OpcodeKind::Gte, "i>=len", {S(i), S(scanLenG_)}, {cmp});
     branch(S(cmp), done);
-    emit(OpcodeKind::Value, "ch", {S(scanSubjG_), S(i), S(one_)}, {ch});
+    emitRawRef(OpcodeKind::Value, "ch", {S(scanSubjG_), S(i), S(one_)}, ch);
     movC(j, zero_);
     place(iloop);
     emit(OpcodeKind::Gte, "j>=clen", {S(j), S(clen)}, {cmp});
     branch(S(cmp), onext);
-    emit(OpcodeKind::Value, "cch", {S(cset), S(j), S(one_)}, {cch});
+    emitRawRef(OpcodeKind::Value, "cch", {S(cset), S(j), S(one_)}, cch);
     emit(OpcodeKind::Eq, "hit?", {D(ch), D(cch)}, {cmp});
     branch(S(cmp), found);
     place(inext);
@@ -1502,7 +1505,7 @@ Ty Gen::call(const ECall &c, CellRef out, SourceLocation loc) {
     emit(OpcodeKind::Gt, "end>len", {S(endPos), S(scanLenG_)}, {cmp});
     branch(S(cmp), done);
     branchIfZero(slen, emptySub);
-    emit(OpcodeKind::Value, "cand", {S(scanSubjG_), S(i), S(slen)}, {cand});
+    emitRawRef(OpcodeKind::Value, "cand", {S(scanSubjG_), S(i), S(slen)}, cand);
     jump(checkCand);
     place(emptySub);
     alloc(cand);
@@ -1538,12 +1541,13 @@ Ty Gen::call(const ECall &c, CellRef out, SourceLocation loc) {
     branch(S(cmp), inBounds);
     failNow();
     place(inBounds);
-    emit(OpcodeKind::Value, "ch", {S(scanSubjG_), S(posZero), S(one_)}, {ch});
+    emitRawRef(OpcodeKind::Value, "ch", {S(scanSubjG_), S(posZero), S(one_)},
+               ch);
     movC(j, zero_);
     place(loop);
     emit(OpcodeKind::Gte, "j>=clen", {S(j), S(clen)}, {cmp});
     branch(S(cmp), done);
-    emit(OpcodeKind::Value, "cch", {S(cset), S(j), S(one_)}, {cch});
+    emitRawRef(OpcodeKind::Value, "cch", {S(cset), S(j), S(one_)}, cch);
     emit(OpcodeKind::Eq, "hit?", {D(ch), D(cch)}, {cmp});
     branch(S(cmp), hit);
     emit(OpcodeKind::Add, "j+", {S(j), S(one_)}, {j});
@@ -1570,12 +1574,12 @@ Ty Gen::call(const ECall &c, CellRef out, SourceLocation loc) {
     emitCondTick();
     emit(OpcodeKind::Gte, "i>=len", {S(i), S(scanLenG_)}, {cmp});
     branch(S(cmp), stopScan);
-    emit(OpcodeKind::Value, "ch", {S(scanSubjG_), S(i), S(one_)}, {ch});
+    emitRawRef(OpcodeKind::Value, "ch", {S(scanSubjG_), S(i), S(one_)}, ch);
     movC(j, zero_);
     place(iloop);
     emit(OpcodeKind::Gte, "j>=clen", {S(j), S(clen)}, {cmp});
     branch(S(cmp), stopScan);
-    emit(OpcodeKind::Value, "cch", {S(cset), S(j), S(one_)}, {cch});
+    emitRawRef(OpcodeKind::Value, "cch", {S(cset), S(j), S(one_)}, cch);
     emit(OpcodeKind::Eq, "hit?", {D(ch), D(cch)}, {cmp});
     branch(S(cmp), advance);
     emit(OpcodeKind::Add, "j+", {S(j), S(one_)}, {j});
@@ -1626,7 +1630,7 @@ Ty Gen::call(const ECall &c, CellRef out, SourceLocation loc) {
     emitCondTick();
     emit(OpcodeKind::Gte, "i>=len", {S(i), S(scanLenG_)}, {cmp});
     branch(S(cmp), done);
-    emit(OpcodeKind::Value, "ch", {S(scanSubjG_), S(i), S(one_)}, {ch});
+    emitRawRef(OpcodeKind::Value, "ch", {S(scanSubjG_), S(i), S(one_)}, ch);
 
     // If depth == 0, check if ch is in cset
     branchIfZero(depth, checkC1);
@@ -1638,7 +1642,7 @@ Ty Gen::call(const ECall &c, CellRef out, SourceLocation loc) {
     place(c1Loop);
     emit(OpcodeKind::Gte, "j>=clen", {S(j), S(clen)}, {cmp});
     branch(S(cmp), checkOpen);
-    emit(OpcodeKind::Value, "cch", {S(cset), S(j), S(one_)}, {cch});
+    emitRawRef(OpcodeKind::Value, "cch", {S(cset), S(j), S(one_)}, cch);
     emit(OpcodeKind::Eq, "c1?", {D(ch), D(cch)}, {cmp});
     branch(S(cmp), inC1);
     emit(OpcodeKind::Add, "j+", {S(j), S(one_)}, {j});
@@ -1659,7 +1663,7 @@ Ty Gen::call(const ECall &c, CellRef out, SourceLocation loc) {
     place(openLoop);
     emit(OpcodeKind::Gte, "j>=olen", {S(j), S(openLen)}, {cmp});
     branch(S(cmp), checkClose);
-    emit(OpcodeKind::Value, "cch", {S(copen), S(j), S(one_)}, {cch});
+    emitRawRef(OpcodeKind::Value, "cch", {S(copen), S(j), S(one_)}, cch);
     emit(OpcodeKind::Eq, "open?", {D(ch), D(cch)}, {cmp});
     branch(S(cmp), inOpen);
     emit(OpcodeKind::Add, "j+", {S(j), S(one_)}, {j});
@@ -1675,7 +1679,7 @@ Ty Gen::call(const ECall &c, CellRef out, SourceLocation loc) {
     place(closeLoop);
     emit(OpcodeKind::Gte, "j>=closeLen", {S(j), S(closeLen)}, {cmp});
     branch(S(cmp), stepI);
-    emit(OpcodeKind::Value, "cch", {S(cclose), S(j), S(one_)}, {cch});
+    emitRawRef(OpcodeKind::Value, "cch", {S(cclose), S(j), S(one_)}, cch);
     emit(OpcodeKind::Eq, "close?", {D(ch), D(cch)}, {cmp});
     branch(S(cmp), inClose);
     emit(OpcodeKind::Add, "j+", {S(j), S(one_)}, {j});
@@ -3189,7 +3193,7 @@ void Gen::mintPredicates() {
 /// have no field rather than a sentinel value.
 void Gen::mintPolicyMaster(CellRef predicate, const ArbitrationPolicy &p,
                            const std::optional<std::string> &signature) {
-  const CellRef master = arena_.makeCell(std::string_view("EpistemicPolicy"));
+  const CellRef master = arena_.makeCell(kEpistemicPolicyRecordName);
   zigzag::expectWritten(
       arena_.link(predicate, dims_.epistemic, DimVector::POS, master));
   CellRef tail     = master;
@@ -3211,10 +3215,11 @@ void Gen::mintPolicyMaster(CellRef predicate, const ArbitrationPolicy &p,
                         const std::optional<std::string> &v) {
     if (v) field(name, arena_.makeCell(std::string_view(*v)));
   };
-  // Shape 1 (epistemic_shape.hpp): the tag and the full signature are
-  // readable from a checkpoint, which the hash alone is not.
-  text("encoding", std::string(kPolicyEncoding));
-  text("signature", signature);
+  text(kPolicyEncodingField, std::string(kPolicyEncoding));
+  text(kPolicySignature, signature);
+  text(kPolicyDomain, arena_.textOf(predicate));
+  field(kPolicyGroupEpoch, arena_.makeScalarCell(std::int64_t{0}));
+  field(kPolicyGroups, arena_.makeCell(kListContent));
   text("strategy", std::string(strategyName(p.strategy)));
   text("model", p.model);
   real("min_confidence", p.minConfidence);
@@ -3228,6 +3233,12 @@ void Gen::mintPolicyMaster(CellRef predicate, const ArbitrationPolicy &p,
   ms("alignment", p.alignmentMs);
   real("score_tolerance", p.scoreTolerance);
   field("allow_untested", arena_.makeScalarCell(p.allowUntested));
+  text("risk", std::string(riskModelName(p.risk)));
+  real("c", p.c);
+  real("epsilon_w", p.epsilonW);
+  real("epsilon_floor", p.epsilonFloor);
+  ms("feedback_horizon", p.feedbackHorizonMs);
+  text("alternative_set", std::string(alternativeSetName(p.alternativeSet)));
   field("continuous", arena_.makeScalarCell(p.continuous));
   real("cluster_tolerance", p.clusterTolerance);
   text("frame", p.frame);
@@ -3237,7 +3248,31 @@ void Gen::mintPolicyMaster(CellRef predicate, const ArbitrationPolicy &p,
   real("max_cluster_diameter", p.maxClusterDiameter);
   real("max_slew", p.maxSlew);
   real("innovation", p.innovation);
-  text("hash", policyHash(p));
+  real("eta0", p.eta0);
+  real("lambda_reg", p.lambdaReg);
+  real("weight_clip", p.weightClip);
+  real("feature_clip", p.featureClip);
+  ms("warmup_labels", p.warmupLabels);
+  ms("abstain_min_labels", p.abstainMinLabels);
+  real("abstain_margin", p.abstainMargin);
+  if (p.features) {
+    const CellRef head = arena_.makeCell(kListContent);
+    std::optional<CellRef> prev;
+    for (const auto &feat : *p.features) {
+      const CellRef elem = arena_.makeCell(std::string_view(feat));
+      if (!prev) {
+        zigzag::expectWritten(
+            arena_.link(head, core_.dims().grab, DimVector::POS, elem));
+      } else {
+        zigzag::expectWritten(
+            arena_.link(*prev, core_.dims().step, DimVector::POS, elem));
+      }
+      prev = elem;
+    }
+    field("features", head);
+  }
+  real("feature_floor", p.featureFloor);
+  text(kPolicyHash, policyHash(p));
 }
 
 const Gen::PredInfo &Gen::predOf(const Term &t) {
@@ -3519,7 +3554,7 @@ void Gen::endObservation(std::string_view code) {
 /// source refused from its first event gets the same profile a commit would
 /// have made.
 void Gen::emitProfileFor(CellRef who, CellRef inc, CellRef maxSources,
-                         CellRef prof) {
+                         CellRef prof, std::optional<PruneContext> prune) {
   const CellRef count = reg(), full = reg();
   const CellRef same = reg(), loop = newLabel(), found = newLabel(),
                 absent = newLabel();
@@ -3549,6 +3584,14 @@ void Gen::emitProfileFor(CellRef who, CellRef inc, CellRef maxSources,
   const CellRef admit = newLabel();
   emit(OpcodeKind::Lt, "room?", {S(count), D(maxSources)}, {full});
   branch(S(full), admit);
+  if (prune) {
+    mov(S(a0_), S(prune->ingest));
+    mov(S(a1_), S(prune->halfLife));
+    mov(S(a2_), S(prune->suspect));
+    mov(S(a3_), S(prune->minEvents));
+    callLabel(routineLabel(rtPruneProfile_, &Gen::emitRtPruneProfile));
+    branch(S(r0_), admit);
+  }
   endObservation(kTurnResultEpistemicBudget);
   place(admit);
   alloc(prof);
@@ -3612,10 +3655,13 @@ void Gen::emitObserveRefusal(CellRef entryLabel) {
   field(kRefusalContact, contact);
   // The counted health refusals and pass credits, and the half-life they
   // update under, all written by the host with every note.
-  const CellRef health = reg(), passed = reg(), halfLife = reg();
+  const CellRef health = reg(), passed = reg(), halfLife = reg(),
+                suspect = reg(), minEvents = reg();
   for (const auto &[name, out] :
        {std::pair{kRefusalHealth, health}, std::pair{kRefusalPassed, passed},
-        std::pair{kRefusalHalfLife, halfLife}}) {
+        std::pair{kRefusalHalfLife, halfLife},
+        std::pair{kIngestSuspectFraction, suspect},
+        std::pair{kIngestMinEvents, minEvents}}) {
     field(name, out);
     branchIfZero(out, malformed);
   }
@@ -3665,15 +3711,17 @@ void Gen::emitObserveRefusal(CellRef entryLabel) {
   charge(kProfileContentRefusals, content);
   charge(kProfileRefusedCount, other);
   {
-    const CellRef k = reg(), c = reg(), h = reg(), n = reg(), any = reg(),
-                  none = newLabel();
+    const CellRef k = reg(), c = reg(), h = reg(), s = reg(), m = reg(),
+                  n = reg(), any = reg(), none = newLabel();
     mov(S(k), D(health));
     mov(S(c), D(passed));
     mov(S(h), D(halfLife));
+    mov(S(s), D(suspect));
+    mov(S(m), D(minEvents));
     emit(OpcodeKind::Add, "n", {S(k), S(c)}, {n});
     emit(OpcodeKind::Gt, "n>0?", {S(n), S(zero_)}, {any});
     requireTrue(any, none);
-    callHealthUpdate(prof, k, c, h);
+    emitObserveRefusalHealth(prof, k, c, h, s, m);
     place(none);
   }
   {
@@ -3744,12 +3792,12 @@ void Gen::emitRtSourceDrop() {
     callLabel(rtFind_);
     mov(S(out), S(r0_));
   };
-  // A clone occurrence is the value of its record's `profile` field.
-  const auto recordOf = [&](CellRef view, CellRef out) {
+  // A clone occurrence is the value of its record's `profile` field (or a
+  // `DependenceGroup` member link, which has no negward `d.values`).
+  const auto recordOf = [&](CellRef view, CellRef out, CellRef notObs) {
     const CellRef name = reg();
     mov(S(name), S(rd(D(view), core_.dims().values, true)));
-    // An occurrence no record names is a broken rank, not a record.
-    branchIfZero(name, bad);
+    branchIfZero(name, notObs);
     headOf(name, core_.dims().vars, out);
   };
   {
@@ -3757,7 +3805,7 @@ void Gen::emitRtSourceDrop() {
     mov(S(v), S(rd(D(prof), core_.dims().clone)));
     place(walk);
     branchIfZero(v, done);
-    recordOf(v, rec);
+    recordOf(v, rec, next);
     find(rec, kObsIncarnation, ri);
     branchIfZero(ri, next);
     emit(OpcodeKind::Lt, "older?", {D(ri), D(incBelow)}, {t});
@@ -3783,7 +3831,7 @@ void Gen::emitRtSourceDrop() {
     mov(S(v), S(rd(D(prof), core_.dims().clone)));
     place(walk);
     branchIfZero(v, done);
-    recordOf(v, rec);
+    recordOf(v, rec, next);
     // Only a record this call retired is dropped; a live one stays.
     find(rec, kObsStatus, st);
     branchIfZero(st, next);
@@ -3796,7 +3844,7 @@ void Gen::emitRtSourceDrop() {
     branchIfZero(cl, next);
     mov(S(chain), S(rd(D(sup), dims_.epistemic)));
     breakOp(D(sup), dims_.epistemic);
-    emitAppendTail(D(prof), dims_.epistemic, dims_.epistemic, chain);
+    emitSourceDropRetiredToCalib(prof, chain);
     headOf(sup, dims_.source, cl);
     headOf(cl, core_.dims().clause, pred);
     mov(S(nm), D(sup));
@@ -3809,43 +3857,7 @@ void Gen::emitRtSourceDrop() {
     jump(walk);
     place(done);
   }
-  {
-    // The retired history keeps the newest `retained` records; the oldest
-    // unpinned go first, with their clone occurrences.
-    const CellRef n = reg(), r = reg(), over = reg(), pin = reg(), view = reg();
-    const CellRef tally = newLabel(), counted = newLabel(), trim = newLabel(),
-                  scan = newLabel(), nextRec = newLabel(), trimmed = newLabel(),
-                  noView = newLabel();
-    movC(n, zero_);
-    mov(S(r), S(rd(D(prof), dims_.epistemic)));
-    place(tally);
-    branchIfZero(r, counted);
-    emit(OpcodeKind::Add, "n+", {S(n), S(one_)}, {n});
-    mov(S(r), S(rd(D(r), dims_.epistemic)));
-    jump(tally);
-    place(counted);
-    place(trim);
-    emit(OpcodeKind::Gt, "over?", {S(n), D(retained)}, {over});
-    requireTrue(over, trimmed);
-    mov(S(r), S(rd(D(prof), dims_.epistemic)));
-    place(scan);
-    branchIfZero(r, trimmed);
-    find(r, kObsPinned, pin);
-    branchIfZero(pin, nextRec);
-    emit(OpcodeKind::Eq, "pinned?", {D(pin), S(true_)}, {t});
-    branch(S(t), nextRec);
-    find(r, kObsProfile, view);
-    branchIfZero(view, noView);
-    unlinkFromRank(view, core_.dims().clone);
-    place(noView);
-    unlinkFromRank(r, dims_.epistemic);
-    emit(OpcodeKind::Sub, "n-", {S(n), S(one_)}, {n});
-    jump(trim);
-    place(nextRec);
-    mov(S(r), S(rd(D(r), dims_.epistemic)));
-    jump(scan);
-    place(trimmed);
-  }
+  emitSourceDropTrimCalib(prof, retained);
   ret();
   place(bad);
   endObservation(kTurnResultIngestionFault);
@@ -3927,6 +3939,9 @@ void Gen::emitSourceChange(CellRef entryLabel) {
     alloc(seen);
     mov(D(seen), S(cStr(std::string(kListContent))));
     callSetField(prof, std::string(kProfileDedup), seen, vc);
+    // Report sequences belong to one (issuer, incarnation); a higher
+    // incarnation starts a fresh report floor.
+    callClearField(prof, std::string(kProfileReportFloor));
   };
   const auto setField = [&](CellRef record, std::string_view name, Opd v) {
     putScalar(record, name, v);
@@ -3934,12 +3949,12 @@ void Gen::emitSourceChange(CellRef entryLabel) {
   const auto head = [&](CellRef from, DimRef dim, CellRef out) {
     headOf(from, dim, out);
   };
-  // A clone occurrence is the value of its record's `profile` field.
-  const auto recordOf = [&](CellRef view, CellRef out) {
+  // A clone occurrence is the value of its record's `profile` field (or a
+  // `DependenceGroup` member link, which has no negward `d.values`).
+  const auto recordOf = [&](CellRef view, CellRef out, CellRef notObs) {
     const CellRef name = reg();
     mov(S(name), S(rd(D(view), core_.dims().values, true)));
-    // An occurrence no record names is a broken rank, not a record.
-    branchIfZero(name, malformed);
+    branchIfZero(name, notObs);
     head(name, core_.dims().vars, out);
   };
 
@@ -3966,6 +3981,7 @@ void Gen::emitSourceChange(CellRef entryLabel) {
     setField(prof, kProfileIncarnation, D(inc));
     setField(prof, kProfileRetired, S(true_));
     emitAppendTail(S(agentCell_), dims_.trust, dims_.trust, prof);
+    callBumpStateVersion();
     place(skip);
     endObservation(kTurnResultCommitted);
   }
@@ -4024,6 +4040,7 @@ void Gen::emitSourceChange(CellRef entryLabel) {
     mov(D(profInc), D(inc));
     setField(prof, kProfileRetired, S(false_));
     freshWindows(prof);
+    callBumpStateVersion();
     endObservation(kTurnResultCommitted);
     place(advance);
     mov(D(profInc), D(inc));
@@ -4036,28 +4053,36 @@ void Gen::emitSourceChange(CellRef entryLabel) {
     // turn after this change commits (settleEntry), so a failing handler
     // cannot undo the advance.
     freshWindows(prof);
+    callBumpStateVersion();
     endObservation(kTurnResultCommitted);
   }
   place(doRetire);
   {
     const CellRef v = reg(), nextV = reg(), rec = reg(), sup = reg(),
                   cl = reg(), pred = reg(), nm = reg(), st = reg(), pin = reg(),
-                  wasCurrent = reg();
+                  wasCurrent = reg(), changed = reg();
     const CellRef walk = newLabel(), detached = newLabel(), kept = newLabel(),
                   next = newLabel(), done = newLabel();
+    movC(changed, false_);
     mov(S(v), S(rd(D(prof), core_.dims().clone)));
     place(walk);
     branchIfZero(v, done);
     mov(S(nextV), S(rd(D(v), core_.dims().clone)));
-    recordOf(v, rec);
+    recordOf(v, rec, next);
     find(rec, kObsStatus, st);
     {
-      const CellRef none = newLabel();
+      const CellRef none = newLabel(), alreadyRet = reg(),
+                    keepStatus = newLabel();
       movC(wasCurrent, false_);
       branchIfZero(st, none);
       emit(OpcodeKind::Eq, "current?",
            {D(st), S(cStr(std::string(kObsStatusCurrent)))}, {wasCurrent});
+      emit(OpcodeKind::Eq, "retired?",
+           {D(st), S(cStr(std::string(kObsStatusRetired)))}, {alreadyRet});
+      branch(S(alreadyRet), keepStatus);
       mov(D(st), S(cStr(std::string(kObsStatusRetired))));
+      movC(changed, true_);
+      place(keepStatus);
       place(none);
     }
     // I4-1b: a retire withdraws supports; bump the epistemic-state version.
@@ -4073,6 +4098,7 @@ void Gen::emitSourceChange(CellRef entryLabel) {
     mov(S(a1_), S(cl));
     mov(S(a2_), S(nm));
     callLabel(rtBDrop_);
+    movC(changed, true_);
     place(detached);
     // Pinned records stay until I3-4 can release the pin.
     find(rec, kObsPinned, pin);
@@ -4086,26 +4112,57 @@ void Gen::emitSourceChange(CellRef entryLabel) {
       requireTrue(t, excise);
       requireTrue(wasCurrent, stamped);
       putScalar(rec, kObsRetiredBy, S(cStr(std::string(kRetiredByRetire))));
+      movC(changed, true_);
       place(stamped);
       jump(next);
       place(excise);
     }
     place(kept);
+    movC(changed, true_);
     unlinkFromRank(v, core_.dims().clone);
-    unlinkFromRank(rec, dims_.epistemic);
+    {
+      // Live observations sit on `support + d.epistemic`; records retired by an
+      // earlier incarnation advance sit on `CalibrationRecord + d.trust` (X-6).
+      const auto unlinkIfLinked = [&](zigzag::DimRef dim) {
+        const CellRef prev = reg(), skip = newLabel();
+        mov(S(prev), S(rd(D(rec), dim, true)));
+        branchIfZero(prev, skip);
+        unlinkFromRank(rec, dim);
+        place(skip);
+      };
+      unlinkIfLinked(dims_.epistemic);
+      unlinkIfLinked(dims_.trust);
+    }
     place(next);
     mov(S(v), S(nextV));
     jump(walk);
     place(done);
-    callClearField(prof, std::string(kProfileDedup));
-    callClearField(prof, std::string(kProfileStreams));
-    setField(prof, kProfileRetired, S(true_));
+    for (const auto fname : {kProfileDedup, kProfileStreams}) {
+      const CellRef f = reg(), skip = newLabel();
+      find(prof, fname, f);
+      branchIfZero(f, skip);
+      callClearField(prof, std::string(fname));
+      movC(changed, true_);
+      place(skip);
+    }
+    {
+      const CellRef alreadyTomb = newLabel();
+      branch(S(tomb), alreadyTomb);
+      setField(prof, kProfileRetired, S(true_));
+      movC(changed, true_);
+      place(alreadyTomb);
+    }
     const CellRef keep = newLabel();
     branchIfZero(inc, keep);
     emit(OpcodeKind::Lt, "higher?", {D(profInc), D(inc)}, {lower});
     requireTrue(lower, keep);
     mov(D(profInc), D(inc));
+    movC(changed, true_);
     place(keep);
+    const CellRef skipBump = newLabel();
+    requireTrue(changed, skipBump);
+    callBumpStateVersion();
+    place(skipBump);
     endObservation(kTurnResultCommitted);
   }
   place(stale);
@@ -4251,9 +4308,12 @@ void Gen::emitObserve(CellRef entryLabel) {
   mov(S(suspectValue), D(suspectFraction));
   mov(S(minEventsValue), D(minEvents));
   // 1. The source's profile: found by its token on `$agent +d.trust`, or
-  //    created within the principal budget.
+  //    created within the principal budget (pruning an inactive profile first
+  //    when full, design 5.6).
   const CellRef prof = global();
-  emitProfileFor(who, inc, maxSources, prof);
+  emitProfileFor(
+      who, inc, maxSources, prof,
+      PruneContext{ingest, halfLifeValue, suspectValue, minEventsValue});
   const auto profileField = [&](std::string_view name, CellRef out) {
     mov(S(a0_), S(prof));
     movC(a1_, cStr(std::string(name)));
@@ -4543,6 +4603,16 @@ void Gen::emitObserve(CellRef entryLabel) {
       mov(D(slot), D(epoch));
       place(none);
     }
+    {
+      const CellRef calibHash = reg(), calib = reg(), master = reg();
+      mov(S(a0_), S(ingest));
+      movC(a1_, cStr(std::string(kIngestCalibKeyHash)));
+      callLabel(rtFind_);
+      mov(S(calibHash), S(r0_));
+      loadRef(a0_, info.cell);
+      mov(S(master), S(rd(D(a0_), dims_.epistemic)));
+      callCalibEnsure(prof, rec, calibHash, master, calib);
+    }
     bookkeeping(rec);
     // Status, verdict and pinned arrive at their initial values. Health is
     // stamped from the estimator after this event's own update, so the
@@ -4598,12 +4668,14 @@ void Gen::emitObserve(CellRef entryLabel) {
       requireTrue(early, retire);
       endObservation(kTurnResultAcquisitionOrderMismatch);
       place(retire);
+      emitFreezeClearOnMovement(info, stream, r, tuple, ingest);
       mov(D(st), S(cStr(std::string(kObsStatusRetired))));
       place(skip);
       mov(S(r), S(rd(D(r), dims_.epistemic)));
       jump(loop);
       place(done);
     }
+    emitObsFrozenStamp(prof, stream, rec);
     emitAppendTail(D(support), dims_.epistemic, dims_.epistemic, rec);
     // One principal supports at most `keys_per_source` keys of a predicate.
     {
@@ -4702,6 +4774,7 @@ void Gen::emitObserve(CellRef entryLabel) {
     // The second detector of a jump in the wall-minus-steady offset (4.4).
     callClockNoteIfPresent(tp);
     callLabel(rtSettle_);
+    callBumpStateVersion();
     endObservation(kTurnResultCommitted);
     place(next);
   }
@@ -4947,6 +5020,9 @@ void Gen::pushTail(CellRef listReg, CellRef tailReg, CellRef cell) {
 
 Ty Gen::believesExpr(const EBelieves &b, CellRef out) {
   const TermPlan pl = planTerm(b.term, true);
+  if (pl.pred->arbitrated || b.modifier || b.uncertaintyVar) {
+    unsupported("arbitrated belief query", b.term.loc);
+  }
   std::optional<CellRef> fromReg;
   if (b.from) {
     fromReg = reg();
@@ -5042,6 +5118,10 @@ Ty Gen::findallExpr(const EFindall &f, CellRef out, SourceLocation loc) {
 }
 
 Ty Gen::forBelieves(const EFor &f, CellRef out) {
+  const TermPlan pl = planTerm(*f.believesTerm, true);
+  if (pl.pred->arbitrated || f.believesModifier) {
+    unsupported("arbitrated belief query", f.believesTerm->loc);
+  }
   pushScope();
   std::optional<CellRef> fromReg;
   if (f.believesFrom) {
@@ -5052,7 +5132,6 @@ Ty Gen::forBelieves(const EFor &f, CellRef out) {
            f.believesFrom->loc);
     }
   }
-  const TermPlan pl     = planTerm(*f.believesTerm, true);
   const CellRef snap    = snapshotClauses(*pl.pred);
   const CellRef bodyOut = reg();
   listWalk(snap, [&](CellRef e) {
@@ -5542,7 +5621,7 @@ void Gen::emitFrameBody(MethodInfo &m) {
   for (std::size_t i = 0; i < m.paramHandles.size(); ++i) {
     mov(S(m.paramHandles[i]), S(m.argRegs[i]));
   }
-  emit(OpcodeKind::Deref, "fref", {S(frameH_)}, {refTmp_});
+  emitRawRef(OpcodeKind::Deref, "fref", {S(frameH_)}, refTmp_);
   pointOp(fb.frame, refTmp_);
   emitFramePop();
   ret();
@@ -5553,7 +5632,7 @@ void Gen::emitFrameBody(MethodInfo &m) {
   jump(haltOp_);
   tail_ = std::nullopt;
   place(enterBody);
-  emit(OpcodeKind::Deref, "fref", {S(fb.frame)}, {refTmp_});
+  emitRawRef(OpcodeKind::Deref, "fref", {S(fb.frame)}, refTmp_);
   emit(OpcodeKind::Link, "fadopt",
        {S(fb.frame), S(core_.dims().stack), S(one_), S(frameH_)});
   pointOp(frameH_, refTmp_);
@@ -6601,8 +6680,14 @@ CompiledAgent Gen::run() {
     emitSettleEntry(*out.settleEntry);
     out.healthEntry = newLabel();
     emitHealthEntry(*out.healthEntry);
+    out.deviceReportEntry = newLabel();
+    emitDeviceReportEntry(*out.deviceReportEntry);
     out.clockEntry = newLabel();
     emitClockEntry(*out.clockEntry);
+    out.ledgerEntry = newLabel();
+    emitLedgerEntry(*out.ledgerEntry);
+    out.groupEntry = newLabel();
+    emitGroupEntry(*out.groupEntry);
   }
   for (const auto &member : agent_->members) {
     if (const auto *field = std::get_if<VarDecl>(&member))

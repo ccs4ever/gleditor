@@ -118,11 +118,20 @@ void Gen::emitRtLivenessReset() {
   mov(S(f), S(rd(D(f), vars)));
   branchIfZero(f, sdone);
   mov(S(sv), S(rd(D(f), values)));
+  const CellRef checkFrozen = newLabel(), clearUntil = newLabel();
   find(sv, kStreamStale, vc);
-  branchIfZero(vc, next);
+  branchIfZero(vc, checkFrozen);
   emit(OpcodeKind::Eq, "stale?", {D(vc), S(true_)}, {stale});
-  requireTrue(stale, next);
+  requireTrue(stale, checkFrozen);
   mov(D(vc), S(false_));
+  place(checkFrozen);
+  find(sv, kStreamFrozen, vc);
+  branchIfZero(vc, clearUntil);
+  emit(OpcodeKind::Eq, "frozen?", {D(vc), S(true_)}, {stale});
+  requireTrue(stale, clearUntil);
+  mov(D(vc), S(false_));
+  place(clearUntil);
+  callClearField(sv, std::string(kStreamFrozenUntil));
   place(next);
   jump(sloop);
   place(sdone);
@@ -152,6 +161,8 @@ void Gen::emitRtLivenessRebase() {
                 sv = reg(), rv = reg();
   const CellRef done = newLabel(), loop = newLabel(), next = newLabel(),
                 decide = newLabel(), rebasing = newLabel();
+  const CellRef didMutate = reg();
+  movC(didMutate, false_);
   mov(S(clock), S(a0_));
   const auto find = [&](CellRef record, std::string_view field, CellRef out) {
     mov(S(a0_), S(record));
@@ -233,6 +244,8 @@ void Gen::emitRtLivenessRebase() {
   forStreams([&](CellRef stream) {
     find(stream, kStreamReceived, rv);
     rebaseOne(rv);
+    find(stream, kStreamFrozenUntil, rv);
+    rebaseOne(rv);
   });
   jump(decide);
 
@@ -249,6 +262,13 @@ void Gen::emitRtLivenessRebase() {
       movC(failed, true_);
       place(absent);
     }
+    forStreams([&](CellRef stream) {
+      const CellRef absent = newLabel();
+      find(stream, kStreamFrozenUntil, rv);
+      branchIfZero(rv, absent);
+      movC(failed, true_);
+      place(absent);
+    });
     place(settled);
   }
   {
@@ -264,9 +284,34 @@ void Gen::emitRtLivenessRebase() {
   callClearField(prof, std::string(kProfileLastContact));
   forStreams([&](CellRef stream) {
     callClearField(stream, std::string(kStreamReceived));
+    {
+      const CellRef frz = reg(), notFrz = newLabel();
+      find(stream, kStreamFrozen, frz);
+      branchIfZero(frz, notFrz);
+      emit(OpcodeKind::Eq, "frz?", {D(frz), S(true_)}, {flag});
+      requireTrue(flag, notFrz);
+      movC(didMutate, true_);
+      place(notFrz);
+    }
+    callClearField(stream, std::string(kStreamFrozen));
+    callClearField(stream, std::string(kStreamFrozenUntil));
   });
   // I4-1b: a committed rebase failure changes `silent`; bump the
   // epistemic-state version here.
+  {
+    const CellRef sil = reg(), setSil = newLabel();
+    find(prof, kProfileSilent, sil);
+    branchIfZero(sil, setSil);
+    emit(OpcodeKind::Eq, "sil?", {D(sil), S(true_)}, {flag});
+    branch(S(flag), setSil);
+    movC(didMutate, true_);
+    jump(setSil);
+    place(setSil);
+    const CellRef wasZero = newLabel();
+    branch(S(sil), wasZero);
+    movC(didMutate, true_);
+    place(wasZero);
+  }
   putScalar(prof, kProfileSilent, S(true_));
   putScalar(prof, kProfileSilentSince, D(s));
   putScalar(prof, kProfileSilentCause,
@@ -276,6 +321,7 @@ void Gen::emitRtLivenessRebase() {
   mov(S(prof), S(rd(D(prof), dims_.trust)));
   jump(loop);
   place(done);
+  mov(S(r0_), S(didMutate));
   ret();
 }
 
@@ -297,6 +343,8 @@ void Gen::emitRtLivenessTurn() {
                 maxSources = reg();
   const CellRef done = newLabel(), loop = newLabel(), next = newLabel(),
                 found = newLabel(), scan = newLabel();
+  const CellRef didMutate = reg();
+  movC(didMutate, false_);
   mov(S(rec), S(a0_));
   const auto find = [&](CellRef record, std::string_view field, CellRef out) {
     mov(S(a0_), S(record));
@@ -374,6 +422,7 @@ void Gen::emitRtLivenessTurn() {
     // I4-1b: a committed clear changes `silent`; bump the epistemic-state
     // version here.
     mov(D(vc), S(false_));
+    movC(didMutate, true_);
     jump(next);
   }
   place(notClear);
@@ -393,6 +442,7 @@ void Gen::emitRtLivenessTurn() {
     // I4-1b: a committed silence changes `silent`; bump the epistemic-state
     // version here.
     putScalar(prof, kProfileSilent, S(true_));
+    movC(didMutate, true_);
     putScalar(prof, kProfileSilentSince, D(now));
     find(item, kLivenessCause, cause);
     const CellRef given = newLabel(), written = newLabel();
@@ -406,6 +456,42 @@ void Gen::emitRtLivenessTurn() {
     jump(next);
   }
   place(notSilent);
+  const CellRef notUnfreeze = newLabel();
+  emit(OpcodeKind::Eq, "unfreeze?",
+       {D(kind), S(cStr(std::string(kLivenessKindUnfreeze)))}, {isKind});
+  requireTrue(isKind, notUnfreeze);
+  {
+    find(item, kLivenessPredicate, pred);
+    branchIfZero(pred, next);
+    find(prof, kProfileStreams, srec);
+    branchIfZero(srec, next);
+    mov(S(a0_), S(srec));
+    mov(S(a1_), D(pred));
+    callLabel(rtFindText_);
+    mov(S(stream), S(r0_));
+    branchIfZero(stream, next);
+    find(stream, kStreamFrozen, vc);
+    holdsTrue(vc, flag);
+    requireTrue(flag, next);
+    find(stream, kStreamFrozenUntil, arenaStamp);
+    branchIfZero(arenaStamp, next);
+    emit(OpcodeKind::Lte, "expired?", {D(arenaStamp), D(now)}, {flag});
+    requireTrue(flag, next);
+    {
+      const CellRef noStamp = newLabel();
+      branchIfZero(stamp, noStamp);
+      emit(OpcodeKind::Gt, "extended?", {D(arenaStamp), D(stamp)}, {later});
+      branch(S(later), next);
+      place(noStamp);
+    }
+    // I4-1b: clearing `frozen` changes liveness flags; bump the
+    // epistemic-state version here.
+    mov(D(vc), S(false_));
+    movC(didMutate, true_);
+    callClearField(stream, std::string(kStreamFrozenUntil));
+    jump(next);
+  }
+  place(notUnfreeze);
   // Staleness: the item names the predicate whose stream went without data.
   find(item, kLivenessPredicate, pred);
   branchIfZero(pred, next);
@@ -424,9 +510,11 @@ void Gen::emitRtLivenessTurn() {
   // I4-1b: a committed staleness changes `stale`; bump the epistemic-state
   // version here.
   putScalar(stream, kStreamStale, S(true_));
+  movC(didMutate, true_);
   place(next);
   jump(loop);
   place(done);
+  mov(S(r0_), S(didMutate));
   ret();
 }
 

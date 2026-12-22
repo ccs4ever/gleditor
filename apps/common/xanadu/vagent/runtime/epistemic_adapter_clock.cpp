@@ -24,12 +24,14 @@ double seconds(const std::int64_t nanoseconds) {
 ClockMapping pairedMapping(const std::int64_t t1, const std::int64_t t2,
                            const std::int64_t d, const double driftPpm,
                            const double extraUncertainty) {
-  const std::int64_t low  = t1 - d;
-  const std::int64_t span = t2 - t1;
-  return ClockMapping{.offset      = seconds(low + span / 2),
-                      .uncertainty = seconds(span) / 2.0 + extraUncertainty,
-                      .anchor      = seconds(d),
-                      .driftPpm    = driftPpm};
+  const __int128 low  = static_cast<__int128>(t1) - static_cast<__int128>(d);
+  const __int128 span = static_cast<__int128>(t2) - static_cast<__int128>(t1);
+  return ClockMapping{
+      .offset = static_cast<double>(low + span / 2) / kNanosPerSecond,
+      .uncertainty =
+          static_cast<double>(span) / kNanosPerSecond / 2.0 + extraUncertainty,
+      .anchor   = seconds(d),
+      .driftPpm = driftPpm};
 }
 
 } // namespace
@@ -85,7 +87,18 @@ MappingSet &ClockMappingTable::mint(const Key &key,
 
 const MappingSet *ClockMappingTable::synchronised(const Key &key,
                                                   const HostInstant &now) {
-  if (const auto *held = find(key)) return held;
+  if (const auto found = entries_.find(key); found != entries_.end()) {
+    auto &set = found->second.set;
+    if (!set.steady && now.wallSynchronised) {
+      ++set.version;
+      set.steady =
+          ClockMapping{.offset      = seconds(now.steady) - seconds(now.wall),
+                       .uncertainty = limits_.wallSyncUncertainty,
+                       .version     = set.version};
+      if (set.wall) set.wall->version = set.version;
+    }
+    return &set;
+  }
   if (!now.wallSynchronised) return nullptr;
   const double u = limits_.wallSyncUncertainty;
   return &mint(key, ClockMapping{.uncertainty = u},
@@ -124,7 +137,8 @@ ClockMappingTable::accept(const ClockPairReply &reply, const HostInstant &now) {
   const auto found = challenges_.find({reply.issuer, reply.incarnation});
   if (found == challenges_.end()) return unsolicited;
   const auto &c = found->second;
-  if (now.steady - c.at.steady > limits_.pairTimeout) {
+  if (now.steady < c.at.steady ||
+      now.steady - c.at.steady > limits_.pairTimeout) {
     challenges_.erase(found);
     return unsolicited;
   }
@@ -140,7 +154,7 @@ ClockMappingTable::accept(const ClockPairReply &reply, const HostInstant &now) {
       pairedMapping(at.steady, now.steady, reply.sent, reply.driftPpm, 0.0);
   // The host's wall readings are only as good as its own synchronisation.
   std::optional<ClockMapping> wall;
-  if (at.wallSynchronised && now.wallSynchronised)
+  if (at.wallSynchronised && now.wallSynchronised && now.wall >= at.wall)
     wall = pairedMapping(at.wall, now.wall, reply.sent, reply.driftPpm,
                          limits_.wallSyncUncertainty);
   return &mint(Key{reply.issuer, reply.incarnation, reply.epoch, reply.basis},
@@ -149,17 +163,20 @@ ClockMappingTable::accept(const ClockPairReply &reply, const HostInstant &now) {
 
 std::vector<std::string>
 ClockMappingTable::invalidateSteady(const HostInstant &now) {
+  challenges_.clear();
   std::vector<std::string> dropped;
   for (auto &[key, entry] : entries_) {
     auto &set = entry.set;
     if (!set.steady) continue;
     if (key.basis == SignedClockBasis::Synchronised && now.wallSynchronised) {
       // The composition samples steady-minus-wall when its version is minted;
-      // the new offset is the same sample taken now. Uncertainty is the
-      // wall's own and does not change.
+      // the new offset is the same sample taken now, with fresh wall-sync
+      // uncertainty and zero anchor/drift.
       ++set.version;
-      set.steady->offset  = seconds(now.steady) - seconds(now.wall);
-      set.steady->version = set.version;
+      set.steady =
+          ClockMapping{.offset      = seconds(now.steady) - seconds(now.wall),
+                       .uncertainty = limits_.wallSyncUncertainty,
+                       .version     = set.version};
       if (set.wall) set.wall->version = set.version;
       continue;
     }

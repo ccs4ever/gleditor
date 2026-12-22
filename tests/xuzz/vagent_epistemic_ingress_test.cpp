@@ -165,6 +165,15 @@ protected:
     return zigzag::rankAfter(arena(), support, dims.epistemic) |
            std::ranges::to<std::vector<CellRef>>();
   }
+  /// The profile's retired records, under its `CalibrationRecord`s (`X-6`).
+  std::vector<CellRef> retiredHistory(CellRef profile) {
+    const auto dims = registerDimensions(arena());
+    std::vector<CellRef> out;
+    for (const auto calib : zigzag::rankAfter(arena(), profile, dims.epistemic))
+      for (const auto rec : zigzag::rankAfter(arena(), calib, dims.trust))
+        out.push_back(rec);
+    return out;
+  }
   std::string text(CellRef record, std::string_view name) {
     const auto cell =
         fieldValue(ctx().arena, valueDims(ctx().core), record, name);
@@ -419,7 +428,7 @@ TEST_F(VagentEpistemicIngress, AHigherIncarnationRetiresEveryKeyAndRestarts) {
   // profile's retired history, where calibration still finds them.
   EXPECT_EQ(clauses().size(), 1U);
   EXPECT_EQ(intField("drops"), 2);
-  const auto kept = history(prof);
+  const auto kept = retiredHistory(prof);
   ASSERT_EQ(kept.size(), 2U);
   for (const auto record : kept) {
     EXPECT_EQ(text(record, kObsStatus), kObsStatusRetired);
@@ -653,11 +662,9 @@ TEST_F(VagentEpistemicIngress, TheCellCeilingRefusesWithoutWritingAnything) {
   EXPECT_EQ(refused(kTurnResultEpistemicBudget), 1U);
   EXPECT_TRUE(profiles().empty());
   EXPECT_TRUE(clauses().empty());
-  // Only what the bind wrote: the audience record, its field name and the
-  // token (3 cells, I3-3a2), and the clock lineage with its first segment
-  // (3 + 11 cells, I3-3b2: the record, `segments` and its list; a segment
-  // holds its record and five fields of two cells).
-  EXPECT_EQ(*host->executor().epistemicCells(pid), 3U + 3U + 11U);
+  // Only what the bind wrote: the turn counter (3 cells), audience record
+  // (3 cells, I3-3a2), and clock lineage with its first segment (3 + 11 cells).
+  EXPECT_EQ(*host->executor().epistemicCells(pid), 3U + 3U + 3U + 11U);
 }
 
 TEST_F(VagentEpistemicIngress, BindingRefusesAMalformedPrincipal) {

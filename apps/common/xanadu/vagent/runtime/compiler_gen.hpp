@@ -439,6 +439,14 @@ private:
   /// Source health (I3-2), minted only for a program with an arbitrated
   /// predicate, because only its ingestion and bookkeeping routines call them.
   std::optional<CellRef> rtHealthUpdate_, rtHealth_;
+  /// Shared health/report helpers (I3-3d): emitted lazily once per arbitrating
+  /// agent so `healthEntry` and `deviceReportEntry` share the isolate body,
+  /// list removal, profile lookup, list creation and `health_cells` recount.
+  std::optional<CellRef> rtIsolateBody_, rtHealthCells_, rtListRemove_,
+      rtProfileFind_, rtEnsureList_, rtFieldIs_, rtListCount_, rtAuditMerge_,
+      rtTypedTextEq_, rtExpm1Series_;
+  CellRef teqA_{}, teqB_{}, teqR_{}, teqValA_{}, teqValB_{}, teqValAH_{},
+      teqValBH_{};
   CellRef routineLabel(std::optional<CellRef> &label, Emitter emit) {
     if (!label) {
       label = newLabel();
@@ -600,7 +608,7 @@ private:
   }
   /// Put the ref of state cell @p cell in register @p dst.
   void loadRef(CellRef dst, CellRef cell) {
-    emit(OpcodeKind::Deref, "sref", {S(cell)}, {dst});
+    emitRawRef(OpcodeKind::Deref, "sref", {S(cell)}, dst);
   }
   [[nodiscard]] std::optional<Backing> backingOf(CellRef c) const {
     const auto it = backed_.find(c);
@@ -618,7 +626,7 @@ private:
     if (tail_) spin(*tail_, op);
     tail_ = op;
   }
-  CellRef newLabel() { return mkOp(OpcodeKind::Nop, "L"); }
+  CellRef newLabel() { return mkOp(OpcodeKind::Nop); }
   void place(CellRef label) { append(label); }
   void kill() { tail_.reset(); }
 
@@ -775,9 +783,9 @@ private:
     }
     if (!src.pointer && isRefLocal(src.cell)) {
       if (!dst.pointer) {
-        emit(OpcodeKind::Deref, "ref", {Hd(src.cell)}, {dst.cell});
+        emitRawRef(OpcodeKind::Deref, "ref", {Hd(src.cell)}, dst.cell);
       } else {
-        emit(OpcodeKind::Deref, "ref", {Hd(src.cell)}, {refTmp_});
+        emitRawRef(OpcodeKind::Deref, "ref", {Hd(src.cell)}, refTmp_);
         emit(OpcodeKind::Value, "mov", {dst, S(zero_), S(negOne_), S(refTmp_)});
       }
       return;
@@ -785,8 +793,23 @@ private:
     emit(OpcodeKind::Value, "mov", {dst, S(zero_), S(negOne_), src});
   }
   void movC(CellRef dst, CellRef constant) { mov(S(dst), S(constant)); }
+  /// Run a reference-returning opcode (3-arg Value or Deref) inside a
+  /// parameter pipeline so @p dst receives the raw Int64 CellRef instead of a
+  /// VM cellReferences_ indirection that later moves or writes would follow.
+  void emitRawRef(OpcodeKind k, std::string_view label,
+                  std::initializer_list<Opd> ins, CellRef dst) {
+    const CellRef p  = transient();
+    const CellRef op = mkOp(k, label);
+    std::vector<Poke> pk;
+    for (const Opd &o : ins) addSlot(op, o, true, &pk);
+    flushPokes(pk);
+    zigzag::expectWritten(
+        arena_.link(p, core_.dims().spin, DimVector::POS, op));
+    mov(S(dst), S(p));
+  }
   void alloc(CellRef dst) {
-    emit(OpcodeKind::Value, "alloc", {S(unit_c_), S(zero_), S(zero_)}, {dst});
+    emitRawRef(OpcodeKind::Value, "alloc", {S(unit_c_), S(zero_), S(zero_)},
+               dst);
   }
   void jump(CellRef target) {
     emit(OpcodeKind::Jump, "jmp", {S(opref(target))});
@@ -990,10 +1013,48 @@ private:
   /// has no text, and a slice of it would read as empty.
   void textEq(Opd a, Opd b, CellRef out) {
     const CellRef done = newLabel();
-    emit(OpcodeKind::Eq, "teq", {a, b}, {out});
+    emit(OpcodeKind::Eq, "", {a, b}, {out});
     branch(S(out), done);
-    typedTextEq(a, b, out);
+    callTypedTextEq(a, b, out);
     place(done);
+  }
+
+  void ensureTeqRegs() {
+    if (teqA_ != 0) return;
+    teqA_     = arena_.makeCell();
+    teqB_     = arena_.makeCell();
+    teqR_     = arena_.makeCell();
+    teqValA_  = arena_.makeCell();
+    teqValB_  = arena_.makeCell();
+    teqValAH_ = mintHandle(teqValA_);
+    teqValBH_ = mintHandle(teqValB_);
+  }
+
+  /// Outlined cold path of `textEq`: preserves pointer operands' cell refs so
+  /// checkpointed typed cells keep their span text, without clobbering
+  /// `a0_..a4_` or `r0_`/`r1_`.
+  void callTypedTextEq(Opd a, Opd b, CellRef out) {
+    ensureTeqRegs();
+    if (a.pointer) {
+      mov(S(teqA_), S(a.cell));
+    } else {
+      mov(S(teqValA_), a);
+      emitRawRef(OpcodeKind::Deref, "", {Hd(teqValAH_)}, teqA_);
+    }
+    if (b.pointer) {
+      mov(S(teqB_), S(b.cell));
+    } else {
+      mov(S(teqValB_), b);
+      emitRawRef(OpcodeKind::Deref, "", {Hd(teqValBH_)}, teqB_);
+    }
+    callLabel(routineLabel(rtTypedTextEq_, &Gen::emitRtTypedTextEq));
+    mov(S(out), S(teqR_));
+  }
+
+  void emitRtTypedTextEq() {
+    beginInternal(*rtTypedTextEq_);
+    typedTextEq(D(teqA_), D(teqB_), teqR_);
+    ret();
   }
 
   /// `out := one of a and b is a string and the other a typed cell holding the
@@ -1007,13 +1068,13 @@ private:
     branch(S(p), aText);
     isText(b, p);
     branchIfZero(p, done);
-    emit(OpcodeKind::Value, "txt", {a, S(zero_), S(negOne_)}, {t});
+    emitRawRef(OpcodeKind::Value, "txt", {a, S(zero_), S(negOne_)}, t);
     emit(OpcodeKind::Eq, "teq", {D(t), b}, {out});
     jump(done);
     place(aText);
     isText(b, p);
     branch(S(p), done);
-    emit(OpcodeKind::Value, "txt", {b, S(zero_), S(negOne_)}, {t});
+    emitRawRef(OpcodeKind::Value, "txt", {b, S(zero_), S(negOne_)}, t);
     emit(OpcodeKind::Eq, "teq", {a, D(t)}, {out});
     place(done);
   }
@@ -1285,11 +1346,23 @@ private:
   /// lineage's segment rule and the rebase of design 4.4, in
   /// epistemic_emit_clock.cpp.
   CellRef rtClockNote_{}, rtClockRebase_{};
-  /// Liveness (I3-3c1, epistemic_emit_liveness.cpp): what a commit writes, what
-  /// a reset clears, the rebase of the stamps on a resume, and the timer's
-  /// turn. Lazy: only arbitrating agents reach the sites that call them.
+  /// Liveness (I3-3c1/c2, epistemic_emit_liveness.cpp,
+  /// epistemic_emit_freeze.cpp): what a commit writes, what a reset clears,
+  /// the rebase of the stamps on a resume, the timer's turn, freeze-by-
+  /// declaration checks, and inactive-profile pruning. Lazy: only arbitrating
+  /// agents reach the sites that call them.
   std::optional<CellRef> rtLivenessCommit_, rtLivenessReset_, rtLivenessRebase_,
-      rtLivenessTurn_;
+      rtLivenessTurn_, rtFreezeCheck_, rtPruneProfile_;
+  std::optional<CellRef> stateVersionCell_;
+  std::optional<CellRef> rtBumpStateVersion_, rtCalibFind_, rtCalibEnsure_,
+      rtLedgerRecompute_, rtResolveCandidateGroups_;
+
+  struct PruneContext {
+    CellRef ingest{};
+    CellRef halfLife{};
+    CellRef suspect{};
+    CellRef minEvents{};
+  };
 
   void mintPredicates();
   const PredInfo &predOf(const Term &t);
@@ -1302,7 +1375,8 @@ private:
   void emitObserve(CellRef entryLabel);
   void emitObserveRefusal(CellRef entryLabel);
   void emitProfileFor(CellRef who, CellRef inc, CellRef maxSources,
-                      CellRef prof);
+                      CellRef prof,
+                      std::optional<PruneContext> prune = std::nullopt);
   void emitSourceChange(CellRef entryLabel);
   /// a0 = the `$turn.clock` record. Appends or re-anchors the current
   /// segment of the agent's clock lineage (design 4.4), minting the lineage
@@ -1316,12 +1390,26 @@ private:
   /// a0 = profile, a1 = its `streams` record, a2 = predicate name, a3 = the
   /// commit's steady receipt, a4 = the executor's instance.
   void emitRtLivenessCommit();
-  /// a0 = profile: clears silence, staleness and the profile's stamps.
+  /// a0 = profile: clears silence, staleness, freeze and the profile's stamps.
   void emitRtLivenessReset();
   /// a0 = the `$turn.clock` record: rebases carried stamps or marks `rebase`.
   void emitRtLivenessRebase();
   /// a0 = the `$turn.liveness` record: applies the host's due entries.
   void emitRtLivenessTurn();
+  /// a0 = the `$turn.freeze_check` record: evaluates one excitation window
+  /// across all excited streams, applies the majority guard, and flags
+  /// candidates (I3-3c2, design 5.5, epistemic_emit_freeze.cpp).
+  void emitRtFreezeCheck();
+  /// Inline in `emitObserve` before retiring previous current record @p prev:
+  /// if @p stream is frozen and any non-key Float arg moved >=
+  /// `freeze_min_change`, clears `frozen` and `frozen_until`.
+  void emitFreezeClearOnMovement(const PredInfo &info, CellRef stream,
+                                 CellRef prev, CellRef newTuple,
+                                 CellRef ingest);
+  /// a0 = `$turn.ingest`, a1 = halfLife, a2 = suspect, a3 = minEvents.
+  /// Retires the oldest eligible inactive NOMINAL profile via `rtSourceDrop_`
+  /// (design 5.6); r0 = true if pruned, false otherwise.
+  void emitRtPruneProfile();
   /// `clockEntry` (I3-3b2): note the segment rule per `$turn.clock`, and run
   /// the test-only `$turn.clock_rebase`.
   void emitClockEntry(CellRef entryLabel);
@@ -1341,6 +1429,31 @@ private:
   /// `healthEntry` (P19 I3-2c2), defined in epistemic_emit_health.cpp: one
   /// operator action (isolate, degrade, clear or reset) on one source.
   void emitHealthEntry(CellRef entryLabel);
+  /// `deviceReportEntry` (P19 I3-3d), defined in epistemic_emit_reports.cpp:
+  /// one authenticated sensor health report (`raise`, `clear` or `fail`).
+  void emitDeviceReportEntry(CellRef entryLabel);
+  /// Shared isolate body (design 6.1 / 5.1-16), defined in
+  /// epistemic_emit_health.cpp: latches @p prof with fault_seq @p seq and
+  /// retires all records via `rtSourceDrop_`. Used by both `healthEntry` and
+  /// `deviceReportEntry`.
+  void emitIsolateBody(CellRef prof, CellRef seq, CellRef vcRetained);
+  void emitRtIsolateBody();
+  void emitHealthCellsRecompute(CellRef prof, CellRef reasons, CellRef actions);
+  void emitRtHealthCells();
+  void emitListRemove(CellRef list, CellRef entry);
+  void emitRtListRemove();
+  void callProfileFind(CellRef who, CellRef out);
+  void emitRtProfileFind();
+  void callEnsureList(CellRef prof, std::string_view name, CellRef out);
+  void emitRtEnsureList();
+  void callFieldIs(CellRef rec, std::string_view name, Opd expected,
+                   CellRef out);
+  void emitRtFieldIs();
+  void callListCount(CellRef list, CellRef out);
+  void emitRtListCount();
+  void callAuditMerge(CellRef actions, Opd kind, Opd code, Opd issuer,
+                      CellRef merged);
+  void emitRtAuditMerge();
   /// `rtHealthUpdate_(profile, refusals, credits, half_life)`: apply one
   /// note's counted events to the profile's `R` and `N`
   /// (epistemic_emit_health).
@@ -1351,6 +1464,7 @@ private:
   void emitRtHealth();
   /// @p out = `expm1(@p y)` for `|y| <= 1/2` by the Horner series of I4-D1
   /// 3.3 (35 opcodes, no `Exp`), the sequence `expm1Series` mirrors.
+  void emitRtExpm1Series();
   void emitExpm1Series(CellRef y, CellRef out);
   /// @p x = `-ln2 / H`, @p b = `2^(-1/H)` and @p omb = `1 - b` from the
   /// half-life register @p halfLife, by the series (T0), `H = 1` exactly 1/2.
@@ -1408,6 +1522,34 @@ private:
                         const std::optional<std::string> &signature);
   /// The shape header of P19 T1b1, defined in epistemic_emit_shape.cpp.
   void mintShapeHeader();
+  /// Epistemic-state version & CalibrationRecord emitters (`I4-1b`,
+  /// `epistemic_emit_calibration.cpp`).
+  void emitRtBumpStateVersion();
+  void callBumpStateVersion();
+  void emitRtCalibFind();
+  void emitRtCalibEnsure();
+  void callCalibFind(CellRef prof, CellRef obsRec, CellRef keyHash,
+                     CellRef out);
+  void callCalibEnsure(CellRef prof, CellRef obsRec, CellRef keyHash,
+                       CellRef policyMaster, CellRef out);
+  void emitSourceDropRetiredToCalib(CellRef prof, CellRef chain);
+  void emitSourceDropTrimCalib(CellRef prof, CellRef retained);
+  void emitResetCalibrations(CellRef prof, CellRef nextEpoch,
+                             CellRef calibHashes);
+  /// Label ledger emitters (`I5-1a`, `epistemic_emit_ledger.cpp`).
+  void emitRtLedgerRecompute();
+  void callLedgerRecompute(CellRef calib, CellRef priorAlpha,
+                           CellRef priorBeta);
+  void emitLedgerEntry(CellRef entryLabel);
+  /// Dependence group emitters (`I4-4`, `epistemic_emit_groups.cpp`).
+  void emitRtResolveCandidateGroups();
+  void callResolveCandidateGroups(CellRef master, CellRef sources,
+                                  CellRef outCollapsed, CellRef outGroups);
+  void emitGroupEntry(CellRef entryLabel);
+  void emitObserveRefusalHealth(CellRef prof, CellRef k, CellRef c, CellRef h,
+                                CellRef s, CellRef m);
+  /// `ML-5` ingestion `frozen: Bool` stamp (`epistemic_emit_freeze.cpp`).
+  void emitObsFrozenStamp(CellRef prof, CellRef stream, CellRef rec);
   Ty findallExpr(const EFindall &f, CellRef out, SourceLocation loc);
   Ty forBelieves(const EFor &f, CellRef out);
   Ty beliefChange(EBeliefChange::Kind kind, const Term &t,

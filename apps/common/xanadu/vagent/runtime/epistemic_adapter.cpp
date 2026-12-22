@@ -3,6 +3,7 @@
 #include <gleditor/logging.hpp>
 
 #include <algorithm>
+#include <cmath>
 #include <cstdint>
 #include <deque>
 #include <map>
@@ -222,6 +223,15 @@ struct EpistemicAdapter::State {
     std::string eventId;
     SignedHeader header;
   };
+  /// A sensor health report queued with its header; step 4's `reportFloor`
+  /// advances only once its turn commits.
+  struct PendingReport {
+    identity::ActorPid pid;
+    std::string principal;
+    std::uint64_t incarnation{};
+    std::uint64_t sequence{};
+    SignedHeader header;
+  };
   /// A run of `UncertainClockMapping` refusals for one source, from its
   /// first until an observation of it is accepted.
   struct Streak {
@@ -240,6 +250,7 @@ struct EpistemicAdapter::State {
   std::map<std::string, std::string, std::less<>> audiences;
   std::set<std::string> mirrored;
   std::deque<Pending> pending;
+  std::deque<PendingReport> pendingReports;
   IngressAuditSink audit;
   ChallengeSink challengeSink;
   NonceSource nonces;
@@ -247,10 +258,10 @@ struct EpistemicAdapter::State {
   /// that calls back into the adapter cannot deadlock it.
   std::vector<IngressAudit> auditOutbox;
   std::vector<ClockChallenge> challengeOutbox;
-  /// An issuer's highest verified sequence, any kind, for its newest
-  /// incarnation (design 7.1): (incarnation, sequence).
-  std::map<std::string, std::pair<std::int64_t, std::int64_t>, std::less<>>
-      highest;
+  /// Per (pid text, issuer, incarnation): highest verified sequence, any kind
+  /// (design 7.1).
+  using HighestKey = std::tuple<std::string, std::string, std::int64_t>;
+  std::map<HighestKey, std::int64_t> highest;
   std::map<std::pair<std::string, std::string>, Streak> streaks;
   /// Per issuer, the gaps above `sequence_gap_note` between its consecutive
   /// verified sequences, any kind (design 5.2, m4). A diagnostic only.
@@ -290,6 +301,11 @@ struct EpistemicAdapter::State {
     grant.heartbeat = b.heartbeat;
     if (const auto data = b.data.find(predicate); data != b.data.end())
       grant.data = data->second;
+    if (const auto freeze = b.freeze.find(predicate);
+        freeze != b.freeze.end()) {
+      grant.freezeWindow    = freeze->second.window;
+      grant.freezeMinChange = freeze->second.minChange;
+    }
     return grant;
   }
 
@@ -297,33 +313,31 @@ struct EpistemicAdapter::State {
     if (audit) auditOutbox.push_back(event);
   }
 
-  void noteVerified(const SignedHeader &h) {
-    auto [it, fresh] =
-        highest.try_emplace(h.issuer, std::pair{h.incarnation, h.sequence});
+  void noteVerified(const Row &row, const SignedHeader &h) {
+    executor.noteVerifiedSequence(row.pid, h.issuer,
+                                  static_cast<std::uint64_t>(h.incarnation),
+                                  static_cast<std::uint64_t>(h.sequence));
+    const HighestKey key{pidToText(row.pid), h.issuer, h.incarnation};
+    auto [it, fresh] = highest.try_emplace(key, h.sequence);
     if (fresh) return;
-    auto &[incarnation, sequence] = it->second;
-    if (h.incarnation > incarnation) {
-      incarnation = h.incarnation;
-      sequence    = h.sequence;
-    } else if (h.incarnation == incarnation) {
-      // The device's one counter runs across every kind, so a gap is judged
-      // against the issuer's newest sequence and not a stream's.
-      if (h.sequence - sequence > limits.sequenceGapNote) {
-        ++gaps[h.issuer];
-        GLEDITOR_LOG_TRACE(kLog, "source {} skipped {} sequences", h.issuer,
-                           h.sequence - sequence);
-      }
-      sequence = std::max(sequence, h.sequence);
+    auto &sequence = it->second;
+    // The device's one counter runs across every kind, so a gap is judged
+    // against the issuer's newest sequence in this incarnation.
+    if (h.sequence - sequence > limits.sequenceGapNote) {
+      ++gaps[h.issuer];
+      GLEDITOR_LOG_TRACE(kLog, "source {} skipped {} sequences", h.issuer,
+                         h.sequence - sequence);
     }
+    sequence = std::max(sequence, h.sequence);
   }
 
   /// The bound for a message's pass credit: its issuer's highest verified
   /// sequence in the message's own incarnation.
-  [[nodiscard]] std::int64_t verifiedBound(const SignedHeader &h) const {
-    const auto it = highest.find(h.issuer);
-    return it != highest.end() && it->second.first == h.incarnation
-               ? it->second.second
-               : h.sequence;
+  [[nodiscard]] std::int64_t verifiedBound(const Row &row,
+                                           const SignedHeader &h) const {
+    const auto it =
+        highest.find(HighestKey{pidToText(row.pid), h.issuer, h.incarnation});
+    return it != highest.end() ? it->second : h.sequence;
   }
 
   /// The tightest skew allowance among the source's live predicates: a
@@ -404,8 +418,17 @@ struct EpistemicAdapter::State {
       if (!bound) continue;
       const auto &m = set.on(bound->policy.clock);
       if (!m) continue;
+      if (bound->policy.clock == ObservationClock::Wall && m->driftPpm == 0.0)
+        continue;
       const double limit = limits.clockRepairFraction *
                            milliseconds(bound->policy.maxUncertaintyMs);
+      if (h.basis == SignedClockBasis::Synchronised &&
+          bound->policy.clock == ObservationClock::Wall &&
+          milliseconds(limits.wallSyncUncertaintyMs) >= limit)
+        continue;
+      if (h.basis == SignedClockBasis::Synchronised && m->driftPpm == 0.0 &&
+          m->uncertainty >= limit)
+        continue;
       if (mappingUncertainty(*m, x) >= limit) {
         startPairing(row, h);
         return;
@@ -443,6 +466,8 @@ struct EpistemicAdapter::State {
             row.binding.driftPpm.value_or(limits.clockDriftPpm))};
     const auto paired = clocks.accept(reply, at);
     if (!paired) return std::unexpected(paired.error());
+    if (static_cast<std::uint64_t>(h.incarnation) == row.binding.incarnation)
+      noteVerified(row, h);
     std::erase_if(clockPending, [&](const auto &entry) {
       const auto bound = rows.find(entry.first);
       if (bound == rows.end() || bound->second.binding.principal != h.issuer)
@@ -465,9 +490,15 @@ struct EpistemicAdapter::State {
   std::expected<TransportReceipt, EpistemicRefusal>
   liveness(const Row &row, const SignedMessage &message,
            const HostInstant &at) {
-    const auto &h = message.header;
+    const auto &h          = message.header;
+    const auto incarnation = static_cast<std::uint64_t>(h.incarnation);
+    if (incarnation < row.binding.incarnation)
+      return std::unexpected(EpistemicRefusal::StaleIncarnation);
+    if (incarnation > row.binding.incarnation)
+      return std::unexpected(EpistemicRefusal::UnboundIncarnation);
     if (h.sent < 0 || h.clockUncertainty < 0)
       return std::unexpected(EpistemicRefusal::MalformedMessage);
+    noteVerified(row, h);
     const auto *set = mappingsFor(h, at);
     std::optional<ClockMapping> mapping;
     if (set) {
@@ -492,6 +523,63 @@ struct EpistemicAdapter::State {
             std::chrono::nanoseconds(at.steady))));
     verifier.noteSettled(h);
     return TransportReceipt{};
+  }
+
+  /// Step 6 and dispatch for a sensor health report (I3-3d, design 6.1):
+  /// runs the same timeliness checks as a heartbeat; on refusal logs via the
+  /// executor outcome log without charging/counting and refreshes nothing.
+  /// On pass queues `deviceReport`, refreshes liveness only if queued, and
+  /// advances step 4's `reportFloor` only once the turn commits or no-changes.
+  std::expected<TransportReceipt, EpistemicRefusal>
+  healthReport(const Row &row, const SignedMessage &message,
+               const HostInstant &at) {
+    const auto &h          = message.header;
+    const auto &r          = std::get<HealthReportPayload>(message.payload);
+    const auto incarnation = static_cast<std::uint64_t>(h.incarnation);
+    if (incarnation < row.binding.incarnation)
+      return std::unexpected(EpistemicRefusal::StaleIncarnation);
+    if (incarnation > row.binding.incarnation)
+      return std::unexpected(EpistemicRefusal::UnboundIncarnation);
+    if (h.sent < 0 || h.clockUncertainty < 0)
+      return std::unexpected(EpistemicRefusal::MalformedMessage);
+    noteVerified(row, h);
+    const auto *set = mappingsFor(h, at);
+    std::optional<ClockMapping> mapping;
+    if (set) {
+      mapping = set->steady;
+      maybeRepair(row, h, *set);
+    }
+    if (!mapping) startPairing(row, h);
+    const DeviceTimes device{.acquired         = h.sent,
+                             .sent             = h.sent,
+                             .clockUncertainty = h.clockUncertainty,
+                             .expires          = h.expires};
+    const auto sequence = static_cast<std::uint64_t>(h.sequence);
+    if (const auto refused = classifyMappedSent(
+            device, mapping, secondsOn(ObservationClock::ActorMapped, at),
+            milliseconds(smallestSkewMs(row)),
+            milliseconds(limits.maxPathLatenessMs))) {
+      executor.logReportRefusal(row.pid, row.binding.principal, incarnation,
+                                sequence, *refused);
+      return std::unexpected(*refused);
+    }
+    const DeviceHealthReport report{.principal   = row.binding.principal,
+                                    .incarnation = incarnation,
+                                    .sequence    = sequence,
+                                    .action      = r.action,
+                                    .code        = r.code};
+    auto receipt = executor.submitDeviceReport(row.pid, report);
+    if (receipt) {
+      executor.noteFresh(
+          row.pid, row.binding.principal,
+          SteadyTime(std::chrono::duration_cast<SteadyTime::duration>(
+              std::chrono::nanoseconds(at.steady))));
+      pendingReports.push_back(
+          {row.pid, report.principal, incarnation, sequence, h});
+      if (pendingReports.size() > kMaxPendingSettles)
+        pendingReports.pop_front();
+    }
+    return receipt;
   }
 
   /// Log once per streak that a source's mapping is too uncertain for its
@@ -553,7 +641,18 @@ struct EpistemicAdapter::State {
           executor.ingestOutcome(p.pid, p.principal, p.incarnation, p.eventId);
       if (!outcome) return true;
       if (outcome->kind == IngestOutcome::Kind::Pending) return false;
-      if (outcome->outcomeClass != OutcomeClass::Retryable)
+      if (outcome->outcomeClass != OutcomeClass::Retryable &&
+          outcome->outcomeClass != OutcomeClass::NeedsHostAction)
+        verifier.noteSettled(p.header);
+      return true;
+    });
+    std::erase_if(pendingReports, [&](const PendingReport &p) {
+      const auto outcome =
+          executor.reportOutcome(p.pid, p.principal, p.incarnation, p.sequence);
+      if (!outcome) return true;
+      if (outcome->kind == IngestOutcome::Kind::Pending) return false;
+      if (outcome->kind == IngestOutcome::Kind::Committed ||
+          outcome->kind == IngestOutcome::Kind::NoChange)
         verifier.noteSettled(p.header);
       return true;
     });
@@ -599,8 +698,8 @@ struct EpistemicAdapter::State {
   }
 
   std::expected<TransportReceipt, EpistemicRefusal>
-  observation(Row &row, const SignedMessage &message, const TransportPeer &peer,
-              const HostInstant &at) {
+  observation(Row &row, const VerifiedMessage &message,
+              const TransportPeer &peer, const HostInstant &at) {
     const auto &h = message.header;
     const auto &o = std::get<ObservationPayload>(message.payload);
     if (!std::ranges::contains(row.binding.predicates, o.predicate))
@@ -614,6 +713,21 @@ struct EpistemicAdapter::State {
         set ? set->on(bound->policy.clock) : std::nullopt;
     if (set) maybeRepair(row, h, *set);
     if (!mapping) startPairing(row, h);
+    // Design 3.5: a delegated observation acquired before the certificate's
+    // `notBefore` is refused uncounted before `observe()` or incarnation
+    // advance.
+    if (message.notBefore && o.acquired >= 0) {
+      std::optional<double> mappedWall;
+      if (set && set->wall && validMapping(*set->wall)) {
+        mappedWall = seconds(o.acquired) + set->wall->offset;
+      } else if (set && set->steady && validMapping(*set->steady) &&
+                 at.wallSynchronised) {
+        mappedWall = seconds(o.acquired) + set->steady->offset +
+                     (seconds(at.wall) - seconds(at.steady));
+      }
+      if (mappedWall && *mappedWall < static_cast<double>(*message.notBefore))
+        return std::unexpected(EpistemicRefusal::DelegationInvalid);
+    }
     std::optional<EpistemicRefusal> adapterRefusal;
     if (incarnation > bound->incarnation &&
         row.binding.incarnationPolicy == IncarnationPolicy::Signed) {
@@ -629,6 +743,7 @@ struct EpistemicAdapter::State {
       }
       // Otherwise not an advance: `observe` refuses the unbound incarnation.
     }
+    if (incarnation == row.binding.incarnation) noteVerified(row, h);
     CheckedObservation c;
     c.principal   = row.binding.principal;
     c.incarnation = incarnation;
@@ -653,7 +768,7 @@ struct EpistemicAdapter::State {
     }
     c.device                = deviceTimes(h, o);
     c.mapping               = mapping;
-    c.verifiedSequenceBound = static_cast<std::uint64_t>(verifiedBound(h));
+    c.verifiedSequenceBound = static_cast<std::uint64_t>(verifiedBound(row, h));
     c.clockBasis            = std::string(clockName(bound->policy.clock));
     c.clockEpoch            = static_cast<std::uint64_t>(h.epoch);
     c.frame                 = o.frame;
@@ -667,8 +782,9 @@ struct EpistemicAdapter::State {
     if (receipt) {
       pending.push_back({row.pid, c.principal, c.incarnation, c.eventId, h});
       if (pending.size() > kMaxPendingSettles) pending.pop_front();
-    } else if (outcomeClassOf(epistemicRefusalName(receipt.error())) !=
-               OutcomeClass::Retryable) {
+    } else if (incarnation == row.binding.incarnation &&
+               outcomeClassOf(epistemicRefusalName(receipt.error())) ==
+                   OutcomeClass::Terminal) {
       verifier.noteSettled(h);
     }
     return receipt;
@@ -705,14 +821,22 @@ EpistemicAdapter::bind(const identity::ActorPid &target,
       (b.driftPpm &&
        (*b.driftPpm < kMinClockDriftPpm || *b.driftPpm > kMaxClockDriftPpm)))
     return std::unexpected(EpistemicRefusal::InvalidBinding);
-  // Every duration is at least the floor (S-13b), and a data interval names a
-  // predicate of this binding.
+  // Every duration is at least the floor (S-13b), and data/freeze entries name
+  // a predicate of this binding with finite positive minChange.
   const std::chrono::milliseconds floor(state_->limits.heartbeatFloorMs);
   if (b.lifetime < floor || (b.heartbeat && *b.heartbeat < floor) ||
       std::ranges::any_of(
           b.data,
           [&](const auto &entry) {
             return entry.second < floor ||
+                   !std::ranges::contains(b.predicates, entry.first);
+          }) ||
+      std::ranges::any_of(
+          b.freeze,
+          [&](const auto &entry) {
+            return entry.second.window < floor ||
+                   !std::isfinite(entry.second.minChange) ||
+                   !(entry.second.minChange > 0.0) ||
                    !std::ranges::contains(b.predicates, entry.first);
           }))
     return std::unexpected(EpistemicRefusal::InvalidBinding);
@@ -751,22 +875,27 @@ EpistemicAdapter::bind(const identity::ActorPid &target,
 EpistemicAdapter *EpistemicAdapter::unbind(const identity::ActorPid &target,
                                            std::string_view principal) {
   const std::lock_guard lock(state_->mutex);
-  const auto found =
-      state_->rows.find({pidToText(target), std::string(principal)});
+  const auto pidText = pidToText(target);
+  const auto found   = state_->rows.find({pidText, std::string(principal)});
   if (found == state_->rows.end()) return this;
   for (const auto &predicate : found->second.binding.predicates)
     state_->executor.unbindSource(target, principal, predicate);
   state_->rows.erase(found);
-  state_->streaks.erase({pidToText(target), std::string(principal)});
-  state_->clockPending.erase({pidToText(target), std::string(principal)});
+  state_->streaks.erase({pidText, std::string(principal)});
+  state_->clockPending.erase({pidText, std::string(principal)});
+  std::erase_if(state_->highest, [&](const auto &entry) {
+    return std::get<0>(entry.first) == pidText &&
+           std::get<1>(entry.first) == principal;
+  });
+  if (const auto aud = state_->executor.audience(target))
+    state_->verifier.forget(*aud, principal);
+  for (const auto &[aud, mappedPid] : state_->audiences)
+    if (mappedPid == pidText) state_->verifier.forget(aud, principal);
   const bool stillBound = std::ranges::any_of(
       state_->rows, [&](const auto &r) { return r.first.second == principal; });
   if (!stillBound) {
     state_->verifier.forget(principal);
     state_->clocks.forget(principal);
-    if (const auto top = state_->highest.find(principal);
-        top != state_->highest.end())
-      state_->highest.erase(top);
     if (const auto gap = state_->gaps.find(principal);
         gap != state_->gaps.end())
       state_->gaps.erase(gap);
@@ -826,17 +955,16 @@ EpistemicAdapter::ingestLocked(std::string_view bytes,
       return std::unexpected(*audienceRefusal);
     return std::unexpected(message.error());
   }
-  s.noteVerified(message->header);
-  // Step 6 and dispatch by kind. A `clock_pair` reply skips step 6; a
-  // fresh heartbeat or report is still refused until I3-3c1 and d dispatch it.
+  // Step 6 and dispatch by kind. A `clock_pair` reply skips step 6.
   switch (message->header.kind) {
   case SignedKind::Observation:
     return s.observation(*row, *message, peer, at);
   case SignedKind::ClockPair:
     return s.pairReply(*row, *message, at);
   case SignedKind::Heartbeat:
-  case SignedKind::HealthReport:
     return s.liveness(*row, *message, at);
+  case SignedKind::HealthReport:
+    return s.healthReport(*row, *message, at);
   case SignedKind::Verification:
     break;
   }

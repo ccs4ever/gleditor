@@ -50,6 +50,243 @@ void Gen::emitSettleEntry(CellRef entryLabel) {
   endObservation(kTurnResultCommitted);
 }
 
+void Gen::emitRtIsolateBody() {
+  beginInternal(*rtIsolateBody_);
+  const CellRef prof = reg(), seq = reg(), vcRetained = reg();
+  mov(S(prof), S(a0_));
+  mov(S(seq), S(a1_));
+  mov(S(vcRetained), S(a2_));
+  // I4-1b: a committed isolate changes the latch; bump the epistemic-state
+  // version here.
+  putScalar(prof, kProfileFaulted, S(true_));
+  putScalar(prof, kProfileFaultSeq, S(seq));
+  mov(S(a0_), S(prof));
+  // A real maximum: the drop retires records whose incarnation is below
+  // this bound, and an isolate or a reset retires every boot's.
+  loadRef(a1_, cInt(std::numeric_limits<std::int64_t>::max()));
+  mov(S(a2_), S(vcRetained));
+  movC(a3_, cStr(std::string(kRetiredByIsolate)));
+  callLabel(rtSourceDrop_);
+  ret();
+}
+
+void Gen::emitIsolateBody(CellRef prof, CellRef seq, CellRef vcRetained) {
+  mov(S(a0_), S(prof));
+  mov(S(a1_), S(seq));
+  mov(S(a2_), S(vcRetained));
+  callLabel(routineLabel(rtIsolateBody_, &Gen::emitRtIsolateBody));
+}
+
+void Gen::emitRtListRemove() {
+  beginInternal(*rtListRemove_);
+  const auto &grab   = core_.dims().grab;
+  const auto &step   = core_.dims().step;
+  const CellRef list = reg(), e = reg(), prev = reg(), nxt = reg();
+  const CellRef first = newLabel(), tailEnd = newLabel(),
+                lastFirst = newLabel(), done = newLabel();
+  mov(S(list), S(a0_));
+  mov(S(e), S(a1_));
+  mov(S(prev), S(rd(D(e), step, true)));
+  mov(S(nxt), S(rd(D(e), step)));
+  branchIfZero(prev, first);
+  branchIfZero(nxt, tailEnd);
+  linkOp(D(prev), step, D(nxt));
+  jump(done);
+  place(tailEnd);
+  breakOp(D(prev), step);
+  jump(done);
+  place(first);
+  breakOp(D(list), grab);
+  branchIfZero(nxt, lastFirst);
+  breakOp(D(e), step);
+  linkOp(D(list), grab, D(nxt));
+  place(lastFirst);
+  place(done);
+  ret();
+}
+
+void Gen::emitListRemove(CellRef list, CellRef entry) {
+  mov(S(a0_), S(list));
+  mov(S(a1_), S(entry));
+  callLabel(routineLabel(rtListRemove_, &Gen::emitRtListRemove));
+}
+
+void Gen::emitRtProfileFind() {
+  beginInternal(*rtProfileFind_);
+  const CellRef who = reg(), p = reg(), same = reg();
+  const CellRef loop = newLabel(), done = newLabel();
+  mov(S(who), S(a0_));
+  mov(S(p), S(rd(S(agentCell_), dims_.trust)));
+  place(loop);
+  branchIfZero(p, done);
+  textEq(D(p), D(who), same);
+  branch(S(same), done);
+  mov(S(p), S(rd(D(p), dims_.trust)));
+  jump(loop);
+  place(done);
+  mov(S(r0_), S(p));
+  ret();
+}
+
+void Gen::callProfileFind(CellRef who, CellRef out) {
+  mov(S(a0_), S(who));
+  callLabel(routineLabel(rtProfileFind_, &Gen::emitRtProfileFind));
+  mov(S(out), S(r0_));
+}
+
+void Gen::emitRtEnsureList() {
+  beginInternal(*rtEnsureList_);
+  const CellRef prof = reg(), fname = reg(), list = reg();
+  const CellRef fresh = newLabel(), done = newLabel();
+  mov(S(prof), S(a0_));
+  mov(S(fname), S(a1_));
+  callLabel(rtFind_);
+  mov(S(list), S(r0_));
+  branchIfZero(list, fresh);
+  mov(S(r0_), S(list));
+  jump(done);
+  place(fresh);
+  alloc(list);
+  mov(D(list), S(cStr(std::string(kListContent))));
+  mov(S(a0_), S(prof));
+  mov(S(a1_), S(fname));
+  mov(S(a2_), S(list));
+  callLabel(routineLabel(rtSetField_, &Gen::emitRtSetField));
+  mov(S(r0_), S(list));
+  place(done);
+  ret();
+}
+
+void Gen::callEnsureList(CellRef prof, std::string_view name, CellRef out) {
+  mov(S(a0_), S(prof));
+  movC(a1_, cStr(std::string(name)));
+  callLabel(routineLabel(rtEnsureList_, &Gen::emitRtEnsureList));
+  mov(S(out), S(r0_));
+}
+
+void Gen::emitRtFieldIs() {
+  beginInternal(*rtFieldIs_);
+  const CellRef expected = reg(), vc = reg();
+  const CellRef absent = newLabel(), done = newLabel();
+  mov(S(expected), S(a2_));
+  callLabel(rtFind_);
+  mov(S(vc), S(r0_));
+  branchIfZero(vc, absent);
+  // Codes, issuers and kinds are text a checkpoint may have typed.
+  textEq(D(vc), S(expected), r0_);
+  jump(done);
+  place(absent);
+  movC(r0_, false_);
+  place(done);
+  ret();
+}
+
+void Gen::callFieldIs(CellRef rec, std::string_view name, Opd expected,
+                      CellRef out) {
+  mov(S(a0_), S(rec));
+  movC(a1_, cStr(std::string(name)));
+  mov(S(a2_), expected);
+  callLabel(routineLabel(rtFieldIs_, &Gen::emitRtFieldIs));
+  mov(S(out), S(r0_));
+}
+
+void Gen::emitRtListCount() {
+  beginInternal(*rtListCount_);
+  const auto &grab = core_.dims().grab;
+  const auto &step = core_.dims().step;
+  const CellRef e = reg(), n = reg(), loop = newLabel(), done = newLabel();
+  movC(n, zero_);
+  mov(S(e), S(rd(D(a0_), grab)));
+  place(loop);
+  branchIfZero(e, done);
+  emit(OpcodeKind::Add, "", {S(n), S(one_)}, {n});
+  mov(S(e), S(rd(D(e), step)));
+  jump(loop);
+  place(done);
+  mov(S(r0_), S(n));
+  ret();
+}
+
+void Gen::callListCount(CellRef list, CellRef out) {
+  mov(S(a0_), S(list));
+  callLabel(routineLabel(rtListCount_, &Gen::emitRtListCount));
+  mov(S(out), S(r0_));
+}
+
+void Gen::emitRtAuditMerge() {
+  beginInternal(*rtAuditMerge_);
+  const auto &grab   = core_.dims().grab;
+  const auto &step   = core_.dims().step;
+  const CellRef list = reg(), kind = reg(), code = reg(), issuer = reg();
+  const CellRef e = reg(), nxt = reg(), ok = reg(), vc = reg(), bumped = reg();
+  const CellRef loop = newLabel(), next = newLabel(), miss = newLabel(),
+                done = newLabel();
+  mov(S(list), S(a0_));
+  mov(S(kind), S(a1_));
+  mov(S(code), S(a2_));
+  mov(S(issuer), S(a3_));
+  mov(S(e), S(rd(D(list), grab)));
+  place(loop);
+  branchIfZero(e, miss);
+  mov(S(nxt), S(rd(D(e), step)));
+  callFieldIs(e, kReasonKind, S(kind), ok);
+  requireTrue(ok, next);
+  callFieldIs(e, kReasonCode, S(code), ok);
+  requireTrue(ok, next);
+  callFieldIs(e, kReasonIssuer, S(issuer), ok);
+  requireTrue(ok, next);
+  mov(S(a0_), S(e));
+  movC(a1_, cStr(std::string(kActionCount)));
+  callLabel(rtFind_);
+  mov(S(vc), S(r0_));
+  emit(OpcodeKind::Add, "", {D(vc), S(one_)}, {bumped});
+  mov(D(vc), S(bumped));
+  movC(r0_, true_);
+  jump(done);
+  place(next);
+  mov(S(e), S(nxt));
+  jump(loop);
+  place(miss);
+  movC(r0_, false_);
+  place(done);
+  ret();
+}
+
+void Gen::callAuditMerge(CellRef actions, Opd kind, Opd code, Opd issuer,
+                         CellRef merged) {
+  mov(S(a0_), S(actions));
+  mov(S(a1_), kind);
+  mov(S(a2_), code);
+  mov(S(a3_), issuer);
+  callLabel(routineLabel(rtAuditMerge_, &Gen::emitRtAuditMerge));
+  mov(S(merged), S(r0_));
+}
+
+void Gen::emitRtHealthCells() {
+  beginInternal(*rtHealthCells_);
+  const CellRef prof = reg(), reasons = reg(), actions = reg();
+  const CellRef nr = reg(), na = reg(), part = reg(), sum = reg();
+  mov(S(prof), S(a0_));
+  mov(S(reasons), S(a1_));
+  mov(S(actions), S(a2_));
+  callListCount(reasons, nr);
+  callListCount(actions, na);
+  emit(OpcodeKind::Mul, "", {S(nr), S(cInt(kReasonCells))}, {part});
+  emit(OpcodeKind::Add, "", {S(part), S(cInt(kHealthFixedCells))}, {sum});
+  emit(OpcodeKind::Mul, "", {S(na), S(cInt(kActionCells))}, {part});
+  emit(OpcodeKind::Add, "", {S(sum), S(part)}, {sum});
+  putScalar(prof, kProfileHealthCells, S(sum));
+  ret();
+}
+
+void Gen::emitHealthCellsRecompute(CellRef prof, CellRef reasons,
+                                   CellRef actions) {
+  mov(S(a0_), S(prof));
+  mov(S(a1_), S(reasons));
+  mov(S(a2_), S(actions));
+  callLabel(routineLabel(rtHealthCells_, &Gen::emitRtHealthCells));
+}
+
 /// `healthEntry` (P19 I3-2c2): one operator action on one source, from
 /// `$turn.health`. Every kind repeats the host's `wouldChange` test, so a
 /// divergence costs a wasted turn and never a wrong state. A turn that ends
@@ -58,8 +295,9 @@ void Gen::emitSettleEntry(CellRef entryLabel) {
 ///
 /// The profile carries `reset_epoch`, `action_seq` and `fault_seq` (Int,
 /// absent reading 0), the `reasons` list and the `actions` audit list. A
-/// safety entry (isolate, reset) can evict an ordinary one but never the
-/// reverse, and the entry that is the live fault is never evicted.
+/// safety entry (isolate, reset, device_isolate) can evict an ordinary one
+/// but never the reverse, and the entry that is the live fault is never
+/// evicted.
 void Gen::emitHealthEntry(CellRef entryLabel) {
   tail_  = std::nullopt;
   frame_ = nullptr;
@@ -77,7 +315,7 @@ void Gen::emitHealthEntry(CellRef entryLabel) {
     mov(S(out), S(r0_));
   };
   const auto isText = [&](CellRef vc, std::string_view text, CellRef out) {
-    emit(OpcodeKind::Eq, "is?", {D(vc), S(cStr(std::string(text)))}, {out});
+    emit(OpcodeKind::Eq, "", {D(vc), S(cStr(std::string(text)))}, {out});
   };
 
   const CellRef tp = reg(), hr = reg();
@@ -101,7 +339,8 @@ void Gen::emitHealthEntry(CellRef entryLabel) {
   }
   const CellRef vcCode = reg(), vcWall = reg(), vcInc = reg(), vcExpect = reg(),
                 vcFloors = reg(), vcRemoved = reg(), vcDropC = reg(),
-                vcDropO = reg(), codeV = reg();
+                vcDropO = reg(), vcClearOrigin = reg(), vcReportFloor = reg(),
+                vcCalibHashes = reg(), codeV = reg();
   for (const auto &[name, out] :
        {std::pair{kHealthTurnCode, vcCode}, std::pair{kHealthTurnWall, vcWall},
         std::pair{kHealthTurnIncarnation, vcInc},
@@ -109,7 +348,10 @@ void Gen::emitHealthEntry(CellRef entryLabel) {
         std::pair{kHealthTurnFloors, vcFloors},
         std::pair{kHealthTurnRemoved, vcRemoved},
         std::pair{kHealthTurnDroppedContent, vcDropC},
-        std::pair{kHealthTurnDroppedOther, vcDropO}})
+        std::pair{kHealthTurnDroppedOther, vcDropO},
+        std::pair{kHealthTurnClearOrigin, vcClearOrigin},
+        std::pair{kHealthTurnReportFloor, vcReportFloor},
+        std::pair{kHealthTurnCalibHashes, vcCalibHashes}})
     find(hr, name, out);
   {
     const CellRef has = newLabel(), done = newLabel();
@@ -132,7 +374,7 @@ void Gen::emitHealthEntry(CellRef entryLabel) {
   const CellRef prof = reg();
   {
     const CellRef lookup = newLabel(), create = newLabel(), found = newLabel(),
-                  absent = newLabel(), loop = newLabel();
+                  absent = newLabel();
     branchIfZero(vcInc, lookup);
     branch(S(isIso), create);
     branch(S(isDeg), create);
@@ -141,14 +383,9 @@ void Gen::emitHealthEntry(CellRef entryLabel) {
     emitProfileFor(who, vcInc, vcMax, prof);
     jump(found);
     place(lookup);
-    const CellRef same = reg();
-    mov(S(prof), S(rd(S(agentCell_), dims_.trust)));
-    place(loop);
+    callProfileFind(who, prof);
     branchIfZero(prof, absent);
-    textEq(D(prof), D(who), same);
-    branch(S(same), found);
-    mov(S(prof), S(rd(D(prof), dims_.trust)));
-    jump(loop);
+    jump(found);
     place(absent);
     endObservation(kTurnResultNoProfile);
     place(found);
@@ -162,19 +399,6 @@ void Gen::emitHealthEntry(CellRef entryLabel) {
     jump(done);
     place(none);
     movC(out, zero_);
-    place(done);
-  };
-  const auto ensureList = [&](std::string_view name, CellRef out) {
-    const CellRef vc = reg(), fresh = newLabel(), done = newLabel();
-    find(prof, name, vc);
-    branchIfZero(vc, fresh);
-    mov(S(out), S(vc));
-    jump(done);
-    place(fresh);
-    alloc(out);
-    mov(D(out), S(cStr(std::string(kListContent))));
-    CellRef field;
-    callSetField(prof, std::string(name), out, field);
     place(done);
   };
   // Walks @p list oldest first. The successor is read before the body runs,
@@ -193,33 +417,9 @@ void Gen::emitHealthEntry(CellRef entryLabel) {
     jump(loop);
     place(exit);
   };
-  const auto removeEntry = [&](CellRef list, CellRef e) {
-    const CellRef prev = reg(), nxt = reg(), first = newLabel(),
-                  tailEnd = newLabel(), done = newLabel(),
-                  lastFirst = newLabel();
-    mov(S(prev), S(rd(D(e), step, true)));
-    mov(S(nxt), S(rd(D(e), step)));
-    branchIfZero(prev, first);
-    branchIfZero(nxt, tailEnd);
-    linkOp(D(prev), step, D(nxt));
-    jump(done);
-    place(tailEnd);
-    breakOp(D(prev), step);
-    jump(done);
-    place(first);
-    breakOp(D(list), grab);
-    branchIfZero(nxt, lastFirst);
-    breakOp(D(e), step);
-    linkOp(D(list), grab, D(nxt));
-    place(lastFirst);
-    place(done);
-  };
   const auto fieldIs = [&](CellRef e, std::string_view name, Opd expected,
                            CellRef out) {
-    const CellRef vc = reg();
-    find(e, name, vc);
-    // Codes, issuers and kinds are text a checkpoint may have typed.
-    textEq(D(vc), expected, out);
+    callFieldIs(e, name, expected, out);
   };
   const auto setTo = [&](CellRef rec, std::string_view name, Opd value) {
     CellRef vc;
@@ -236,10 +436,10 @@ void Gen::emitHealthEntry(CellRef entryLabel) {
 
   const CellRef reasons = reg(), actions = reg(), actionSeq = reg(),
                 seq = reg(), epoch = reg();
-  ensureList(kProfileReasons, reasons);
-  ensureList(kProfileActions, actions);
+  callEnsureList(prof, kProfileReasons, reasons);
+  callEnsureList(prof, kProfileActions, actions);
   intField(kProfileActionSeq, actionSeq);
-  emit(OpcodeKind::Add, "seq", {S(actionSeq), S(one_)}, {seq});
+  emit(OpcodeKind::Add, "", {S(actionSeq), S(one_)}, {seq});
   intField(kProfileResetEpoch, epoch);
 
   const CellRef doDegrade = newLabel(), doClear = newLabel(),
@@ -255,21 +455,11 @@ void Gen::emitHealthEntry(CellRef entryLabel) {
     const CellRef vcFaulted = reg(), flag = reg(), open = newLabel();
     find(prof, kProfileFaulted, vcFaulted);
     branchIfZero(vcFaulted, open);
-    emit(OpcodeKind::Eq, "latched?", {D(vcFaulted), S(true_)}, {flag});
+    emit(OpcodeKind::Eq, "", {D(vcFaulted), S(true_)}, {flag});
     requireTrue(flag, open);
     endObservation(kTurnResultNoChange);
     place(open);
-    // I4-1b: a committed isolate changes the latch; bump the epistemic-state
-    // version here.
-    putScalar(prof, kProfileFaulted, S(true_));
-    putScalar(prof, kProfileFaultSeq, S(seq));
-    mov(S(a0_), S(prof));
-    // A real maximum: the drop retires records whose incarnation is below
-    // this bound, and an isolate or a reset retires every boot's.
-    loadRef(a1_, cInt(std::numeric_limits<std::int64_t>::max()));
-    mov(S(a2_), S(vcRetained));
-    movC(a3_, cStr(std::string(kRetiredByIsolate)));
-    callLabel(rtSourceDrop_);
+    emitIsolateBody(prof, seq, vcRetained);
     jump(record);
   }
 
@@ -293,11 +483,12 @@ void Gen::emitHealthEntry(CellRef entryLabel) {
       const CellRef a = reg();
       fieldIs(e, kReasonOrigin, S(cStr(std::string(kReasonOriginOperator))), a);
       requireTrue(a, next);
-      emit(OpcodeKind::Add, "ops+", {S(opCount), S(one_)}, {opCount});
+      emit(OpcodeKind::Add, "", {S(opCount), S(one_)}, {opCount});
     });
-    // One slot stays free for the evidence-driven reasons I3-3 adds.
-    emit(OpcodeKind::Sub, "R-1", {D(vcReasons), S(one_)}, {limit});
-    emit(OpcodeKind::Gte, "full?", {S(opCount), S(limit)}, {full});
+    // Operator reasons stay at most `R - 1`, separate from device (`Rd`) and
+    // evidence (`Re`) reasons (A21).
+    emit(OpcodeKind::Sub, "", {D(vcReasons), S(one_)}, {limit});
+    emit(OpcodeKind::Gte, "", {S(opCount), S(limit)}, {full});
     const CellRef room = newLabel();
     requireTrue(full, room);
     endObservation(kTurnResultHealthReasonsFull);
@@ -319,15 +510,58 @@ void Gen::emitHealthEntry(CellRef entryLabel) {
     jump(record);
   }
 
-  // -- clear: operator `degraded` reasons only; the latch, `suspect` and
-  //    `device` reasons, readings and calibration are untouched.
+  // -- clear (A20): operator origin removes operator `degraded` reasons only
+  //    (refusing `NotOperatorReason` when a matching `device` or `evidence`
+  //    reason of any kind exists); `device` origin requires a code, removes
+  //    all `device` reasons with that code of any kind (`degraded` or
+  //    `suspect`), and raises `report_floor` to `max(existing, report_floor)`
+  //    so a report signed earlier cannot re-raise it.
   place(doClear);
   {
-    const CellRef other = reg(), removedAny = reg();
-    const CellRef some = newLabel(), byCode = newLabel(), allDone = newLabel(),
-                  codeDone = newLabel();
+    const CellRef other = reg(), removedAny = reg(), origMatch = reg();
+    const CellRef clearOp = newLabel(), clearDev = newLabel(),
+                  some = newLabel(), byCode = newLabel(), allDone = newLabel(),
+                  codeDone = newLabel(), devDone = newLabel();
     movC(removedAny, zero_);
     movC(other, zero_);
+    branchIfZero(vcClearOrigin, clearOp);
+    isText(vcClearOrigin, kReasonOriginOperator, origMatch);
+    branch(S(origMatch), clearOp);
+    isText(vcClearOrigin, kReasonOriginDevice, origMatch);
+    branch(S(origMatch), clearDev);
+    jump(malformed);
+
+    place(clearDev);
+    branchIfZero(vcCode, malformed);
+    forEach(reasons, devDone, [&](CellRef e, CellRef next) {
+      const CellRef a = reg(), b = reg();
+      fieldIs(e, kReasonOrigin, S(cStr(std::string(kReasonOriginDevice))), a);
+      requireTrue(a, next);
+      fieldIs(e, kReasonCode, S(codeV), b);
+      requireTrue(b, next);
+      emitListRemove(reasons, e);
+      movC(removedAny, one_);
+    });
+    const CellRef devNone = newLabel();
+    branchIfZero(removedAny, devNone);
+    {
+      const CellRef curFloor = reg(), raised = reg(), noFloor = newLabel(),
+                    freshFloor = newLabel();
+      branchIfZero(vcReportFloor, noFloor);
+      find(prof, kProfileReportFloor, curFloor);
+      branchIfZero(curFloor, freshFloor);
+      emit(OpcodeKind::Max, "", {D(curFloor), D(vcReportFloor)}, {raised});
+      mov(D(curFloor), S(raised));
+      jump(noFloor);
+      place(freshFloor);
+      putScalar(prof, kProfileReportFloor, D(vcReportFloor));
+      place(noFloor);
+    }
+    jump(stateful);
+    place(devNone);
+    endObservation(kTurnResultNoChange);
+
+    place(clearOp);
     branchIfZero(vcCode, some);
     jump(byCode);
     place(some);
@@ -337,7 +571,7 @@ void Gen::emitHealthEntry(CellRef entryLabel) {
       requireTrue(a, next);
       fieldIs(e, kReasonKind, S(cStr(std::string(kReasonKindDegraded))), b);
       requireTrue(b, next);
-      removeEntry(reasons, e);
+      emitListRemove(reasons, e);
       movC(removedAny, one_);
     });
     const CellRef nothing = newLabel();
@@ -348,8 +582,6 @@ void Gen::emitHealthEntry(CellRef entryLabel) {
     place(byCode);
     forEach(reasons, codeDone, [&](CellRef e, CellRef next) {
       const CellRef a = reg(), b = reg(), c = reg();
-      fieldIs(e, kReasonKind, S(cStr(std::string(kReasonKindDegraded))), a);
-      requireTrue(a, next);
       fieldIs(e, kReasonCode, S(codeV), b);
       requireTrue(b, next);
       fieldIs(e, kReasonOrigin, S(cStr(std::string(kReasonOriginOperator))), c);
@@ -358,7 +590,9 @@ void Gen::emitHealthEntry(CellRef entryLabel) {
       movC(other, one_);
       jump(next);
       place(mine);
-      removeEntry(reasons, e);
+      fieldIs(e, kReasonKind, S(cStr(std::string(kReasonKindDegraded))), a);
+      requireTrue(a, next);
+      emitListRemove(reasons, e);
       jump(stateful);
     });
     const CellRef plain = newLabel();
@@ -480,50 +714,46 @@ void Gen::emitHealthEntry(CellRef entryLabel) {
     jump(loop);
     place(floorsDone);
     place(noFloors);
+    // `P2-4` `O(1)` calibration reset: after `rtSourceDrop_` retired prior
+    // observations under `epoch`, move every `CalibrationRecord` on `prof`
+    // to `next` with `O(1)` empty ledger head swap and reset `(alpha, beta)`.
+    emitResetCalibrations(prof, next, vcCalibHashes);
   }
 
   // -- the audit entry, common to the four kinds.
   place(record);
   {
     putScalar(prof, kProfileActionSeq, S(seq));
-    const CellRef safety = newLabel(), scanned = newLabel(),
-                  committed = newLabel(), victimDone = newLabel(),
-                  settled = newLabel();
+    const CellRef safety = newLabel(), committed = newLabel(),
+                  victimDone = newLabel(), settled = newLabel();
     branch(S(isIso), safety);
     branch(S(isRst), safety);
     // An ordinary entry equal to a stored one in (kind, code, issuer) merges
     // into it, so a repeated degrade cannot push an isolate out.
-    forEach(actions, scanned, [&](CellRef e, CellRef next) {
-      const CellRef a = reg(), b = reg(), c = reg();
-      fieldIs(e, kReasonKind, D(vcKind), a);
-      requireTrue(a, next);
-      fieldIs(e, kReasonCode, S(codeV), b);
-      requireTrue(b, next);
-      fieldIs(e, kReasonIssuer, D(vcIssuer), c);
-      requireTrue(c, next);
-      const CellRef vc = reg(), bumped = reg();
-      find(e, kActionCount, vc);
-      emit(OpcodeKind::Add, "count+", {D(vc), S(one_)}, {bumped});
-      mov(D(vc), S(bumped));
-      jump(committed);
-    });
+    {
+      const CellRef merged = reg();
+      callAuditMerge(actions, D(vcKind), S(codeV), D(vcIssuer), merged);
+      branch(S(merged), committed);
+    }
     place(safety);
     const CellRef n = reg(), over = reg(), victim = reg();
-    const CellRef counted = newLabel(), append = newLabel();
-    movC(n, zero_);
-    forEach(actions, counted, [&](CellRef, CellRef) {
-      emit(OpcodeKind::Add, "n+", {S(n), S(one_)}, {n});
-    });
-    emit(OpcodeKind::Gte, "full?", {S(n), D(vcActions)}, {over});
+    const CellRef append = newLabel();
+    callListCount(actions, n);
+    emit(OpcodeKind::Gte, "", {S(n), D(vcActions)}, {over});
     requireTrue(over, append);
-    // At the bound: the oldest ordinary entry goes first.
+    // At the bound: the oldest ordinary entry goes first; `isolate`, `reset`,
+    // and `device_isolate` are safety entries and are never evicted as
+    // ordinary.
     movC(victim, zero_);
     forEach(actions, victimDone, [&](CellRef e, CellRef next) {
-      const CellRef a = reg(), b = reg();
+      const CellRef a = reg(), b = reg(), c = reg();
       fieldIs(e, kReasonKind, S(cStr(std::string(kHealthKindIsolate))), a);
       branch(S(a), next);
       fieldIs(e, kReasonKind, S(cStr(std::string(kHealthKindReset))), b);
       branch(S(b), next);
+      fieldIs(e, kReasonKind, S(cStr(std::string(kHealthKindDeviceIsolate))),
+              c);
+      branch(S(c), next);
       mov(S(victim), S(e));
       jump(victimDone);
     });
@@ -542,7 +772,7 @@ void Gen::emitHealthEntry(CellRef entryLabel) {
       forEach(actions, found, [&](CellRef e, CellRef next) {
         const CellRef vc = reg(), live = reg();
         find(e, kActionSeq, vc);
-        emit(OpcodeKind::Eq, "live?", {D(vc), S(faultSeq)}, {live});
+        emit(OpcodeKind::Eq, "", {D(vc), S(faultSeq)}, {live});
         branch(S(live), next);
         mov(S(victim), S(e));
         jump(found);
@@ -550,7 +780,7 @@ void Gen::emitHealthEntry(CellRef entryLabel) {
       branchIfZero(victim, settled);
     }
     place(haveVictim);
-    removeEntry(actions, victim);
+    emitListRemove(actions, victim);
     place(append);
     const CellRef entry = reg();
     alloc(entry);
@@ -570,45 +800,36 @@ void Gen::emitHealthEntry(CellRef entryLabel) {
     place(committed);
     // The reserve of design 6.6 is the bound less this, so it is written by
     // every committed action, after the lists have taken their final shape.
-    {
-      const CellRef nr = reg(), na = reg(), sum = reg(), part = reg(),
-                    reasonsDone = newLabel(), actionsDone = newLabel();
-      movC(nr, zero_);
-      forEach(reasons, reasonsDone, [&](CellRef, CellRef) {
-        emit(OpcodeKind::Add, "nr+", {S(nr), S(one_)}, {nr});
-      });
-      movC(na, zero_);
-      forEach(actions, actionsDone, [&](CellRef, CellRef) {
-        emit(OpcodeKind::Add, "na+", {S(na), S(one_)}, {na});
-      });
-      emit(OpcodeKind::Mul, "reason cells", {S(nr), S(cInt(kReasonCells))},
-           {part});
-      emit(OpcodeKind::Add, "fixed+", {S(part), S(cInt(kHealthFixedCells))},
-           {sum});
-      emit(OpcodeKind::Mul, "action cells", {S(na), S(cInt(kActionCells))},
-           {part});
-      emit(OpcodeKind::Add, "cells", {S(sum), S(part)}, {sum});
-      putScalar(prof, kProfileHealthCells, S(sum));
-    }
+    emitHealthCellsRecompute(prof, reasons, actions);
+    callBumpStateVersion();
     endObservation(kTurnResultCommitted);
   }
   place(malformed);
   endObservation(kTurnResultIngestionFault);
 }
 
-void Gen::emitExpm1Series(CellRef y, CellRef out) {
+void Gen::emitRtExpm1Series() {
+  beginInternal(*rtExpm1Series_);
   // The Horner form of I4-D1 3.3, one opcode per operation and no `Exp`, so
   // every host computes the same bits (T0); `expm1Series` in
   // epistemic_limits.hpp is the same sequence in C++, which the host's view
   // and the tests rely on.
-  const CellRef product = reg();
-  movC(out, cFloat(kExpm1SeriesCoefficients[kExpm1SeriesOrder]));
+  const CellRef y = reg(), acc = reg(), product = reg();
+  mov(S(y), S(a0_));
+  movC(acc, cFloat(kExpm1SeriesCoefficients[kExpm1SeriesOrder]));
   for (std::size_t k = kExpm1SeriesOrder - 1; k >= 1; --k) {
-    emit(OpcodeKind::Mul, "y*acc", {S(y), S(out)}, {product});
-    emit(OpcodeKind::Add, "c_k+y*acc",
-         {S(cFloat(kExpm1SeriesCoefficients.at(k))), S(product)}, {out});
+    emit(OpcodeKind::Mul, "", {S(y), S(acc)}, {product});
+    emit(OpcodeKind::Add, "",
+         {S(cFloat(kExpm1SeriesCoefficients.at(k))), S(product)}, {acc});
   }
-  emit(OpcodeKind::Mul, "expm1", {S(y), S(out)}, {out});
+  emit(OpcodeKind::Mul, "", {S(y), S(acc)}, {r0_});
+  ret();
+}
+
+void Gen::emitExpm1Series(CellRef y, CellRef out) {
+  mov(S(a0_), S(y));
+  callLabel(routineLabel(rtExpm1Series_, &Gen::emitRtExpm1Series));
+  mov(S(out), S(r0_));
 }
 
 void Gen::emitFractionDecay(CellRef halfLife, CellRef x, CellRef b,

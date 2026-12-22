@@ -39,8 +39,17 @@ void checkDomains(const ArbitrationPolicy &p, bool continuous) {
   require(p.maxAgeMs > 0 && p.clockSkewMs >= 0);
   require(p.maxUncertaintyMs > 0 && p.maxUncertaintyMs <= p.maxAgeMs);
   require(!p.decayMs || *p.decayMs > 0);
-  require(!p.alignmentMs || *p.alignmentMs >= 0);
+  require(p.alignmentMs >= 0 && p.alignmentMs <= kMaxPolicyDurationMs);
   require(std::isfinite(p.scoreTolerance) && p.scoreTolerance >= 0);
+  require(std::isfinite(p.epsilonW) && p.epsilonW >= kMinEpsilonW &&
+          p.epsilonW < kMaxEpsilonWExclusive);
+  require(std::isfinite(p.epsilonFloor) && p.epsilonFloor > 0.0 &&
+          p.epsilonFloor <= 1.0);
+  require(p.feedbackHorizonMs > 0 &&
+          p.feedbackHorizonMs <= kMaxPolicyDurationMs);
+  require(p.risk == RiskModel::Mean ? !p.c.has_value()
+                                    : (p.c.has_value() && std::isfinite(*p.c) &&
+                                       *p.c >= 0.0 && *p.c <= kMaxRiskC));
   require(p.priorAlpha <= kMaxPriorCount && p.priorBeta <= kMaxPriorCount);
   require(p.maxAgeMs <= kMaxPolicyDurationMs &&
           p.clockSkewMs <= kMaxPolicyDurationMs);

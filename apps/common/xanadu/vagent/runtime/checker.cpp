@@ -23,6 +23,7 @@
 #include <utility>
 #include <variant>
 
+#include "common/xanadu/vagent/runtime/checker_internal.hpp"
 #include "common/xanadu/vagent/runtime/prelude.hpp"
 
 namespace xanadu::vagent::runtime {
@@ -126,8 +127,14 @@ std::string_view checkErrorName(CheckErrorCode code) noexcept {
     return "InvalidEpistemicPolicy";
   case C::MissingClusterTolerance:
     return "MissingClusterTolerance";
+  case C::UnsupportedRiskModel:
+    return "UnsupportedRiskModel";
   case C::EpistemicIngressOnly:
     return "EpistemicIngressOnly";
+  case C::EpistemicInReadOnly:
+    return "EpistemicInReadOnly";
+  case C::ImpureRankedBody:
+    return "ImpureRankedBody";
   case C::AlternationOfLiterals:
     return "AlternationOfLiterals";
   }
@@ -150,6 +157,8 @@ std::string typeName(const Type &t) {
     return "Int";
   case K::Float:
     return "Float";
+  case K::Variance:
+    return "Variance";
   case K::Bool:
     return "Bool";
   case K::Str:
@@ -275,7 +284,7 @@ struct Symbol {
 };
 using Scope = std::unordered_map<std::string, Symbol>;
 
-enum class Purity : std::uint8_t { None, Strict, ReadOnly };
+enum class Purity : std::uint8_t { None, Strict, ReadOnly, Ranked };
 enum class Body : std::uint8_t {
   None,
   Handler,
@@ -299,12 +308,14 @@ struct DefFacts {
   bool fieldWrite{false};
   bool effect{false};
   bool unknownCall{false};
+  bool epistemicQuery{false};
   std::vector<std::string> callees;
 };
 
 struct PurityRequirement {
   std::string key;
   Purity mode{Purity::Strict};
+  bool inReadOnly{false};
   SourceLocation loc{};
 };
 
@@ -331,7 +342,7 @@ bool isComparison(const Expr &e) {
 const std::vector<std::string> builtinCapacityNames = {"Schedules", "Clock",
                                                        "Accepts", "Logging"};
 
-class Checker {
+class Checker final : private detail::EpistemicCheckContext {
 public:
   explicit Checker(const Unit &unit) : unit_(unit) { out_.unit = &unit; }
 
@@ -373,13 +384,16 @@ private:
   std::optional<Type> returnType_;
   DefFacts *curFacts_{nullptr};
   bool inBelievesLoop_{false};
+  bool inRankedBody_{false};
+  std::size_t rankedScopeFloor_{0};
   bool inNegatedBelief_{false};
   bool lenient_{false}; ///< top-level goals and plans: the agent is not known
   const ContainerInfo *cur_{nullptr};
 
   // -- errors ---------------------------------------------------------------
 
-  void err(CheckErrorCode code, SourceLocation loc, std::string message) {
+  void err(CheckErrorCode code, SourceLocation loc,
+           std::string message) override {
     errors_.push_back({code, std::move(message), loc});
   }
   void warn(CheckErrorCode code, SourceLocation loc, std::string message) {
@@ -398,14 +412,20 @@ private:
     ~ScopeGuard() { c.scopes_.pop_back(); }
   };
 
-  const Symbol *lookup(const std::string &name) const {
-    for (const auto &scope : std::views::reverse(scopes_)) {
-      const auto it = scope.find(name);
+  std::pair<const Symbol *, std::size_t>
+  lookupWithDepth(const std::string &name) const {
+    for (std::size_t i = scopes_.size(); i > 0; --i) {
+      const auto &scope = scopes_[i - 1];
+      const auto it     = scope.find(name);
       if (it != scope.end()) {
-        return &it->second;
+        return {&it->second, i - 1};
       }
     }
-    return nullptr;
+    return {nullptr, 0};
+  }
+
+  const Symbol *lookup(const std::string &name) const {
+    return lookupWithDepth(name).first;
   }
 
   /// `$` names are reserved, a value name is snake_case, and nothing is
@@ -559,17 +579,12 @@ private:
       break;
     }
     static const std::unordered_map<std::string, K> scalars = {
-        {"Int", K::Int},
-        {"Float", K::Float},
-        {"Bool", K::Bool},
-        {"Str", K::Str},
-        {"Duration", K::Duration},
-        {"Time", K::Time},
-        {"Agent", K::Agent},
-        {"Space", K::Space},
-        {"Intention", K::Intention},
-        {"Timer", K::Timer},
-        {"Event", K::Event}};
+        {"Int", K::Int},           {"Float", K::Float},
+        {"Variance", K::Variance}, {"Bool", K::Bool},
+        {"Str", K::Str},           {"Duration", K::Duration},
+        {"Time", K::Time},         {"Agent", K::Agent},
+        {"Space", K::Space},       {"Intention", K::Intention},
+        {"Timer", K::Timer},       {"Event", K::Event}};
     if (const auto it = scalars.find(te.name); it != scalars.end()) {
       if (!te.args.empty()) {
         err(CheckErrorCode::TypeMismatch, te.loc,
@@ -1187,10 +1202,16 @@ private:
                     info.policy = std::move(*policy);
                   } else {
                     for (const auto &issue : policy.error()) {
-                      err(issue.code == PolicyIssueCode::MissingClusterTolerance
-                              ? CheckErrorCode::MissingClusterTolerance
-                              : CheckErrorCode::InvalidEpistemicPolicy,
-                          issue.loc, issue.message);
+                      CheckErrorCode code =
+                          CheckErrorCode::InvalidEpistemicPolicy;
+                      if (issue.code ==
+                          PolicyIssueCode::MissingClusterTolerance) {
+                        code = CheckErrorCode::MissingClusterTolerance;
+                      } else if (issue.code ==
+                                 PolicyIssueCode::UnsupportedRiskModel) {
+                        code = CheckErrorCode::UnsupportedRiskModel;
+                      }
+                      err(code, issue.loc, issue.message);
                     }
                   }
                 }
@@ -1554,7 +1575,35 @@ private:
     return it != out_.predicates.end() && it->second.policy.has_value();
   }
 
-  void checkTerm(const Term &t) {
+  const PredicateInfo *findPredicate(const std::string &name) const override {
+    const auto it = out_.predicates.find(name);
+    return it == out_.predicates.end() ? nullptr : &it->second;
+  }
+
+  void bindLogicVarOrFlounder(const std::string &name, const Type &type,
+                              SourceLocation loc) override {
+    if (inNegatedBelief_) {
+      if (lookup(name) == nullptr) {
+        err(CheckErrorCode::FlounderedNegation, loc,
+            std::format("unbound variable `?{}` in negated belief query",
+                        name));
+      }
+      return;
+    }
+    bindLogicVar(name, type, loc);
+  }
+
+  void noteEpistemicQuery() override {
+    if (curFacts_ != nullptr) {
+      curFacts_->epistemicQuery = true;
+    }
+  }
+
+  bool inReadOnly() const override {
+    return body_ == Body::Answer || purity_ == Purity::ReadOnly;
+  }
+
+  void checkTerm(const Term &t) override {
     const auto it = out_.predicates.find(t.name);
     if (it == out_.predicates.end()) {
       if (!opaqueValues_.contains(t.name)) {
@@ -1634,7 +1683,12 @@ private:
   // -- the effect / action / suspension rules --------------------------------
 
   void noteAction(SourceLocation loc, std::string_view what) {
-    if (purity_ == Purity::Strict) {
+    if (inRankedBody_) {
+      err(CheckErrorCode::ImpureRankedBody, loc,
+          std::format("`{}` is an action and is forbidden inside a `for "
+                      "believes ranked` body",
+                      what));
+    } else if (purity_ == Purity::Strict) {
       err(CheckErrorCode::ImpureCondition, loc,
           std::format("`{}` is an action; conditions are pure (§8.2)", what));
     } else if (purity_ == Purity::ReadOnly) {
@@ -1646,8 +1700,12 @@ private:
     }
   }
 
-  void noteAssign(SourceLocation loc, bool isField) {
-    if (purity_ == Purity::Strict) {
+  void noteAssign(SourceLocation loc, bool isField, bool isNonLocal) {
+    if (inRankedBody_ && (isField || isNonLocal)) {
+      err(CheckErrorCode::ImpureRankedBody, loc,
+          "a `for believes ranked` body cannot write to fields or non-local "
+          "variables");
+    } else if (purity_ == Purity::Strict) {
       err(CheckErrorCode::ImpureCondition, loc,
           "an assignment in a condition; conditions are pure (§8.2)");
     } else if (purity_ == Purity::ReadOnly && isField) {
@@ -1672,6 +1730,16 @@ private:
   }
 
   void requireSuspension(SourceLocation loc, Pos pos, std::string_view what) {
+    if (inRankedBody_) {
+      err(CheckErrorCode::ImpureRankedBody, loc,
+          std::format("`{}` suspends and is forbidden inside a `for believes "
+                      "ranked` body",
+                      what));
+      if (curFacts_ != nullptr) {
+        curFacts_->action = true;
+      }
+      return;
+    }
     if (purity_ != Purity::None) {
       noteAction(loc, what);
       return;
@@ -1701,6 +1769,16 @@ private:
 
   void requireEffectPosition(SourceLocation loc, Pos pos,
                              std::string_view name) {
+    if (inRankedBody_) {
+      err(CheckErrorCode::ImpureRankedBody, loc,
+          std::format("effect `{}` is forbidden inside a `for believes "
+                      "ranked` body",
+                      name));
+      if (curFacts_ != nullptr) {
+        curFacts_->effect = true;
+      }
+      return;
+    }
     if (purity_ != Purity::None) {
       noteAction(loc, name);
       return;
@@ -1999,6 +2077,7 @@ private:
   struct Place {
     Type type; ///< as declared, `Opt` included
     bool isField{false};
+    bool isNonLocal{false};
   };
 
   std::optional<Place> place(const Expr &e) {
@@ -2008,7 +2087,7 @@ private:
             std::format("`{}`: `$` fields cannot be assigned", n->name));
         return std::nullopt;
       }
-      const Symbol *s = lookup(n->name);
+      const auto [s, scopeIdx] = lookupWithDepth(n->name);
       if (s == nullptr) {
         if (!lenient_ && !opaqueValues_.contains(n->name)) {
           err(CheckErrorCode::UnknownName, e.loc,
@@ -2021,8 +2100,11 @@ private:
             std::format("`{}` is an event and cannot be assigned", n->name));
         return std::nullopt;
       }
-      return Place{s->type,
-                   s->kind == SymKind::Field || s->kind == SymKind::Param};
+      const bool isField =
+          s->kind == SymKind::Field || s->kind == SymKind::Param;
+      const bool isNonLocal =
+          isField || (inRankedBody_ && scopeIdx < rankedScopeFloor_);
+      return Place{s->type, isField, isNonLocal};
     }
     if (const auto *f = std::get_if<EField>(&e.node)) {
       const auto root = place(*f->base);
@@ -2031,7 +2113,7 @@ private:
       }
       const Type base = unwrap(root->type);
       if (const auto field = fieldOf(base, f->name, e.loc, true)) {
-        return Place{*field, root->isField};
+        return Place{*field, root->isField, root->isNonLocal};
       }
       return std::nullopt;
     }
@@ -2043,13 +2125,13 @@ private:
       }
       const Type base = unwrap(root->type);
       if (base.kind == K::List) {
-        return Place{base.args[0], root->isField};
+        return Place{base.args[0], root->isField, root->isNonLocal};
       }
       if (base.kind == K::Map) {
-        return Place{base.args[1], root->isField};
+        return Place{base.args[1], root->isField, root->isNonLocal};
       }
       if (base.kind == K::Any) {
-        return Place{base, root->isField};
+        return Place{base, root->isField, root->isNonLocal};
       }
       err(CheckErrorCode::NotAPlace, e.loc,
           std::format("cannot assign into an element of {}", typeName(base)));
@@ -2118,7 +2200,7 @@ private:
     const Type rhs    = infer(*n.right, Pos{pos.bounded, pos.susp, true});
     if (target) {
       expectType(target->type, rhs, n.right->loc, "assigned value");
-      noteAssign(e.loc, target->isField);
+      noteAssign(e.loc, target->isField, target->isNonLocal);
     } else if (curFacts_ != nullptr) {
       curFacts_->assign = true;
     }
@@ -2169,7 +2251,10 @@ private:
         curFacts_->callees.push_back(key);
       }
       if (purity_ != Purity::None) {
-        requirements_.push_back({key, purity_, e.loc});
+        requirements_.push_back({key, purity_, inReadOnly(), e.loc});
+      }
+      if (inRankedBody_) {
+        requirements_.push_back({key, Purity::Ranked, false, e.loc});
       }
     }
     return m.result;
@@ -2183,7 +2268,10 @@ private:
       curFacts_->unknownCall = true;
     }
     if (purity_ != Purity::None) {
-      requirements_.push_back({"?unknown", purity_, e.loc});
+      requirements_.push_back({"?unknown", purity_, inReadOnly(), e.loc});
+    }
+    if (inRankedBody_) {
+      requirements_.push_back({"?unknown", Purity::Ranked, false, e.loc});
     }
     return basic(K::Any);
   }
@@ -2492,7 +2580,7 @@ private:
     return basic(K::Unit);
   }
 
-  void checkFrom(const ExprPtr &from) {
+  void checkFrom(const ExprPtr &from) override {
     if (!from) return;
     const Type t = infer(*from, operandPos);
     if (!assignable(basic(K::Agent), t) && !assignable(basic(K::Str), t)) {
@@ -2501,29 +2589,32 @@ private:
     }
   }
 
+  void checkForBelievesHeader(const EFor &n) override {
+    const Restore loop(inBelievesLoop_, true);
+    const Restore purity(purity_, Purity::Strict);
+    if (n.believesTerm) {
+      checkTerm(*n.believesTerm);
+    }
+    if (n.believesFrom) {
+      checkFrom(n.believesFrom);
+    }
+  }
+
+  void checkRankedBody(const Expr &body, bool bounded, bool ranked) override {
+    const bool wasRanked = inRankedBody_;
+    const Restore loop(inBelievesLoop_, true);
+    const Restore rankedGuard(inRankedBody_, wasRanked || ranked);
+    const Restore floorGuard(
+        rankedScopeFloor_, wasRanked
+                               ? rankedScopeFloor_
+                               : (ranked ? scopes_.size() : rankedScopeFloor_));
+    (void)infer(body, Pos{bounded, false, false});
+  }
+
   Type node(const EFor &n, const Expr &e, Pos pos) {
     ScopeGuard scope(*this);
     if (!n.iterable) {
-      // `for believes term [from S] do body`
-      const Restore loop(inBelievesLoop_, true);
-      {
-        const Restore purity(purity_, Purity::Strict);
-        if (n.believesTerm) {
-          checkTerm(*n.believesTerm);
-        }
-        if (n.believesFrom && n.believesTerm &&
-            arbitrated(n.believesTerm->name)) {
-          err(CheckErrorCode::EpistemicIngressOnly, n.believesFrom->loc,
-              std::format("`for believes ... from` cannot filter the "
-                          "arbitrated predicate `{}` by a source name",
-                          n.believesTerm->name));
-        }
-        if (n.believesFrom) {
-          checkFrom(n.believesFrom);
-        }
-      }
-      (void)infer(*n.body, Pos{pos.bounded, false, false});
-      return basic(K::Unit);
+      return detail::checkForBelievesExpr(*this, n, e, pos.bounded);
     }
     const Type it = infer(*n.iterable, operandPos);
     Type elem     = basic(K::Any);
@@ -2549,20 +2640,8 @@ private:
     return basic(K::Unit);
   }
 
-  Type node(const EBelieves &n, const Expr &, Pos) {
-    checkTerm(n.term);
-    if (n.from && arbitrated(n.term.name)) {
-      // Supports are named by authenticated principal, so an alias would
-      // match nothing; source selection returns with authenticated bindings.
-      err(CheckErrorCode::EpistemicIngressOnly, n.from->loc,
-          std::format("`believes ... from` cannot filter the arbitrated "
-                      "predicate `{}` by a source name",
-                      n.term.name));
-    }
-    if (n.from) {
-      checkFrom(n.from);
-    }
-    return basic(K::Unit);
+  Type node(const EBelieves &n, const Expr &e, Pos) {
+    return detail::checkBelievesExpr(*this, n, e);
   }
 
   Type node(const EFindall &n, const Expr &, Pos) {
@@ -2918,8 +2997,55 @@ private:
     return ok;
   }
 
+  bool hasEpistemicQuery(const std::string &key,
+                         std::unordered_set<std::string> &visiting) {
+    if (key == "?unknown") {
+      return false;
+    }
+    if (!visiting.insert(key).second) {
+      return false;
+    }
+    bool found = false;
+    if (key.starts_with("cap:")) {
+      const auto dot  = key.rfind('.');
+      const auto cap  = key.substr(4, dot - 4);
+      const auto meth = key.substr(dot + 1);
+      for (const auto &[sname, skill] : out_.skills) {
+        if (!implementsCapacity(skill, cap)) {
+          continue;
+        }
+        if (!skill.native && hasEpistemicQuery(sname + "::" + meth, visiting)) {
+          found = true;
+          break;
+        }
+      }
+    } else if (const auto it = facts_.find(key); it != facts_.end()) {
+      if (it->second.epistemicQuery) {
+        found = true;
+      } else {
+        for (const auto &c : it->second.callees) {
+          if (hasEpistemicQuery(c, visiting)) {
+            found = true;
+            break;
+          }
+        }
+      }
+    }
+    visiting.erase(key);
+    return found;
+  }
+
   void verifyPurity() {
     for (const auto &r : requirements_) {
+      if (r.inReadOnly) {
+        std::unordered_set<std::string> epVisiting;
+        if (hasEpistemicQuery(r.key, epVisiting)) {
+          err(CheckErrorCode::EpistemicInReadOnly, r.loc,
+              "an answer may not call a `def` that runs an arbitrated "
+              "epistemic query, transitively");
+          continue;
+        }
+      }
       std::unordered_set<std::string> visiting;
       if (pureKey(r.key, r.mode, visiting)) {
         continue;
@@ -2928,6 +3054,10 @@ private:
         err(CheckErrorCode::ImpureCondition, r.loc,
             "a condition may call only `def`s that contain no action, "
             "assignment or effect, directly or through what they call (§8.2)");
+      } else if (r.mode == Purity::Ranked) {
+        err(CheckErrorCode::ImpureRankedBody, r.loc,
+            "a `for believes ranked` body may call only pure, non-suspending "
+            "`def`s without field writes, transitively");
       } else {
         err(CheckErrorCode::ImpureAnswer, r.loc,
             "an answer may call only read-only `def`s, transitively (§7.1)");

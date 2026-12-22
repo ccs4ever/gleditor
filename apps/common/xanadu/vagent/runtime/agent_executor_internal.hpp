@@ -94,6 +94,16 @@ struct ClockTurn {
   /// An instance's first note: once it commits, the executor reads the rebased
   /// stamps back and arms its first deadlines from them (design 5.4).
   bool first{false};
+  /// Declaration id when this control turn carries `$turn.freeze_check`.
+  std::optional<std::uint64_t> freezeCheck;
+  /// Principals optimistically marked `silent = true` when this liveness turn
+  /// was posted; reverted if the turn does not commit (SENS-7).
+  std::vector<std::string> livenessSilent;
+};
+
+struct QueuedLedger {
+  std::uint64_t id{};
+  LedgerApplyRequest req;
 };
 
 struct AgentExecutor::Flight {
@@ -144,7 +154,11 @@ struct AgentExecutor::HostEvent {
   std::optional<IngressCharge> charge;
   std::optional<SourceChange> sourceChange;
   std::optional<QueuedHealth> health;
+  std::optional<QueuedDeviceReport> deviceReport;
   std::optional<ClockTurn> clockTurn;
+  std::optional<QueuedLedger> ledger;
+  std::optional<QueuedGroups> groups;
+  std::optional<QueuedGroupResolve> groupResolve;
   std::optional<zigzag::CellRef> entry;
   WireRecord turnFields;
 };
@@ -152,13 +166,15 @@ struct AgentExecutor::HostEvent {
 [[nodiscard]] inline bool
 isControl(const AgentExecutor::HostEvent &event) noexcept {
   return event.sourceChange.has_value() || event.health.has_value() ||
-         event.clockTurn.has_value();
+         event.deviceReport.has_value() || event.clockTurn.has_value() ||
+         event.groups.has_value() || event.groupResolve.has_value();
 }
 
 [[nodiscard]] inline bool
 owesAccounting(const AgentExecutor::HostEvent &event) noexcept {
   return event.ingest.has_value() || event.refusalsOf.has_value() ||
-         event.sourceChange.has_value() || event.health.has_value();
+         event.sourceChange.has_value() || event.health.has_value() ||
+         event.deviceReport.has_value();
 }
 
 struct AgentExecutor::State {
@@ -224,10 +240,17 @@ struct AgentExecutor::PostBox {
     std::optional<SourceChange> sourceChange;
     std::optional<QueuedHealth> health;
     std::optional<QueuedHealthBatch> healthBatch;
+    std::optional<QueuedDeviceReport> deviceReport;
     std::optional<ClockTurn> clockTurn;
+    std::optional<QueuedLedger> ledger;
+    std::optional<QueuedGroups> groups;
+    std::optional<QueuedGroupResolve> groupResolve;
     /// The host's clocks when an observation was queued: its turn's second
-    /// detector of a jump (design 4.4).
+    /// detector of a jump (design 4.4), tagged with the host clock generation
+    /// at submission so a reading queued before a jump never overwrites the
+    /// newer segment when steady did not advance between them.
     std::optional<WireRecord> reading;
+    std::uint64_t readingGeneration{0};
     std::int64_t effect{};
     EffectResult result;
   };
@@ -302,14 +325,23 @@ struct AgentExecutor::PostBox {
 [[nodiscard]] inline bool
 isControl(const AgentExecutor::PostBox::Item &item) noexcept {
   return item.sourceChange.has_value() || item.health.has_value() ||
-         item.healthBatch.has_value() || item.clockTurn.has_value();
+         item.healthBatch.has_value() || item.deviceReport.has_value() ||
+         item.clockTurn.has_value() || item.groups.has_value() ||
+         item.groupResolve.has_value();
 }
 
 [[nodiscard]] inline bool
 owesAccounting(const AgentExecutor::PostBox::Item &item) noexcept {
   return item.ingest.has_value() || item.refusalsOf.has_value() ||
          item.sourceChange.has_value() || item.health.has_value() ||
-         item.healthBatch.has_value();
+         item.healthBatch.has_value() || item.deviceReport.has_value();
+}
+
+/// Outcome-log key for a device health report at @p sequence. The embedded
+/// space keeps it disjoint from every signed observation `event_id`
+/// (printable ASCII 0x21..0x7E).
+[[nodiscard]] inline std::string reportOutcomeKey(std::uint64_t sequence) {
+  return "report " + std::to_string(sequence);
 }
 
 inline void AgentExecutor::PostBox::pushControl(Item item) {
@@ -342,10 +374,13 @@ struct AgentExecutor::Ingress {
     std::string domain;
     /// The policy hash alone, which a signed observation must name.
     std::string policyHash;
-    /// The device's declared intervals (design 5.1), already checked against
-    /// the floor: the source's heartbeat and this predicate's data.
+    /// The device's declared intervals (design 5.1, 5.5), already checked
+    /// against the floor: the source's heartbeat and this predicate's data and
+    /// optional freeze-detection parameters.
     std::optional<std::chrono::milliseconds> heartbeat;
     std::optional<std::chrono::milliseconds> data;
+    std::optional<std::chrono::milliseconds> freezeWindow;
+    std::optional<double> freezeMinChange;
   };
   /// One event's entry in its source's outcome log.
   struct Logged {
@@ -387,6 +422,31 @@ struct AgentExecutor::Ingress {
   std::map<SourceKey, IngestOutcome> changes;
   /// Health grants by pid (P19 I3-2c1), host memory lost with the host.
   std::map<std::string, std::vector<StoredHealthGrant>> healthGrants;
+  /// Sensor health report vocabulary by pid (P19 I3-3d, A19), kept on upgrade.
+  std::map<std::string, ReportVocabulary> reportVocabularies;
+  /// Steady time of the last committed sensor health report per source
+  /// (S-11 rate limit), kept on upgrade.
+  std::map<SourceKey, zigzag::vortex::mesh::ActorTime> lastReportCommit;
+  /// Pending device health reports per actor and per source (SEC-3): at most
+  /// 1 in-flight per (pid, principal) and at most `kMaxPendingDeviceReports`
+  /// per actor, separate from operator `healthPending`.
+  static constexpr std::size_t kMaxPendingDeviceReports = 16;
+  std::map<std::string, std::size_t> pendingReports;
+  std::map<SourceKey, std::size_t> pendingReportsBy;
+  std::uint64_t nextLedgerId{1};
+  std::unordered_map<std::uint64_t, IngestOutcome> ledgerOutcomes;
+  std::map<std::string, std::vector<StoredDependenceGrant>> dependenceGrants;
+  std::map<std::string, std::uint64_t> dependenceAuditSeq;
+  std::map<std::uint64_t, IngestOutcome> dependenceOutcomes;
+  std::uint64_t nextGroupResolveId{1};
+  std::map<std::uint64_t, std::expected<DependenceResolution, std::string>>
+      groupResolves;
+  using IncarnationKey = std::tuple<std::string, std::string, std::uint64_t>;
+  /// Monotonic highest verified sequence per `(pid, principal, incarnation)`
+  /// (SEC-1/ML-6), snapshotted by operator `Clear {code, origin: device}`
+  /// (A20, S-2) only for the source's current live bound incarnation to raise
+  /// `report_floor`.
+  std::map<IncarnationKey, std::uint64_t> highestVerified;
   /// The reset floor per source: the in-flight snapshot a reset decides on.
   std::map<SourceKey, ResetMark> resetMarks;
   /// Readings in flight per (pid, principal) and predicate, a bounded
@@ -534,10 +594,19 @@ struct AgentExecutor::Ingress {
     return std::string(out);
   }();
 
-  /// Liveness (I3-3c1, agent_executor_liveness.cpp): the deadline heap, what
-  /// the host remembers of each source, and the control items posted.
+  /// Liveness (I3-3c1/c2, agent_executor_liveness.cpp): the deadline heap,
+  /// what the host remembers of each source, declared excitations, and the
+  /// control items posted.
+  struct Excitation {
+    ExcitationStatus status;
+    std::chrono::milliseconds window{0};
+    LivenessTime nextCheck{};
+    bool armed{false};
+  };
   LivenessHeap liveHeap;
   std::map<SourceKey, LivenessSource> live;
+  std::map<std::string, std::map<std::uint64_t, Excitation>> excitations;
+  std::uint64_t nextExcitation{1};
   std::uint64_t livenessItems{0};
   [[nodiscard]] bool bound(const std::string &pid,
                            const std::string &principal) const {
@@ -636,6 +705,15 @@ struct AgentExecutor::Ingress {
     down(queuedBy, SourceKey{pid, principal});
     if (relay) down(queuedVia, SourceKey{pid, *relay});
   }
+  /// Release one queued device health report's pending slots (SEC-3).
+  void releaseReport(const std::string &pid, const std::string &principal) {
+    const auto down = [](auto &map, const auto &key) {
+      if (const auto it = map.find(key); it != map.end() && --it->second == 0)
+        map.erase(it);
+    };
+    down(pendingReports, pid);
+    down(pendingReportsBy, SourceKey{pid, principal});
+  }
   /// Unbind one (principal, predicate), keeping its alias while another
   /// binding of the same principal still routes by it.
   void unbind(const std::string &pid, const std::string &principal,
@@ -644,12 +722,13 @@ struct AgentExecutor::Ingress {
     if (found == bindings.end()) return;
     const auto alias = found->second.alias;
     bindings.erase(found);
-    // The last binding takes the source's deadlines with it; a predicate's
-    // stream deadline goes with its predicate.
+    // A predicate's stream data deadline goes with its predicate, and the
+    // heartbeat deadline goes with the last binding; active unfreeze timers
+    // stay until expiry so a frozen stream is never stranded (SENS-7).
+    liveHeap.remove({pid, principal, LivenessKey::Kind::Data, predicate, 0});
     if (!bound(pid, principal))
-      liveHeap.removeSource(pid, principal);
-    else
-      liveHeap.remove({pid, principal, predicate});
+      liveHeap.remove(
+          {pid, principal, LivenessKey::Kind::Heartbeat, std::nullopt, 0});
     const bool stillUsed = std::ranges::any_of(bindings, [&](const auto &b) {
       return std::get<0>(b.first) == pid && std::get<1>(b.first) == principal &&
              b.second.alias == alias;
@@ -680,6 +759,15 @@ struct AgentExecutor::Ingress {
     std::erase_if(changes, mine);
     std::erase_if(charges, mine);
     healthGrants.erase(pid);
+    dependenceGrants.erase(pid);
+    dependenceAuditSeq.erase(pid);
+    reportVocabularies.erase(pid);
+    std::erase_if(lastReportCommit, mine);
+    pendingReports.erase(pid);
+    std::erase_if(pendingReportsBy, mine);
+    std::erase_if(highestVerified, [&](const auto &entry) {
+      return std::get<0>(entry.first) == pid;
+    });
     std::erase_if(resetMarks, mine);
     std::erase_if(refusedWhileFaulted, mine);
     std::erase_if(latched,
@@ -700,6 +788,7 @@ struct AgentExecutor::Ingress {
     });
     liveHeap.removePid(pid);
     std::erase_if(live, mine);
+    excitations.erase(pid);
   }
   /// Record one refusal against @p principal; true when it is the first
   /// since the last bookkeeping turn, so the caller posts a note for it.
@@ -755,7 +844,8 @@ struct AgentExecutor::Ingress {
            code != kTurnResultUnboundIncarnation &&
            code != kTurnResultUndelivered && code != kSettleFailedLabel &&
            code != "SourceFaulted" && code != "SupersededByReset" &&
-           code != "HealthUnavailable" && code != "UnauthorizedHealthAction";
+           code != "HealthUnavailable" && code != "UnauthorizedHealthAction" &&
+           code != "ReportRateLimited";
   }
 };
 

@@ -12,7 +12,12 @@
 
 #include "common/xanadu/provenance.hpp"
 #include "common/xanadu/scalar.hpp"
+#include "common/xanadu/vagent/runtime/epistemic_abi_calibration.hpp"
+#include "common/xanadu/vagent/runtime/epistemic_abi_groups.hpp"
 #include "common/xanadu/vagent/runtime/epistemic_abi_health.hpp"
+#include "common/xanadu/vagent/runtime/epistemic_abi_ledger.hpp"
+#include "common/xanadu/vagent/runtime/epistemic_abi_policy.hpp"
+#include "common/xanadu/vagent/runtime/epistemic_health.hpp"
 #include "common/xanadu/vagent/runtime/epistemic_limits.hpp"
 #include "common/xanadu/vagent/runtime/epistemic_translate_registry.hpp"
 #include "common/xanadu/vagent/runtime/runtime_abi.hpp"
@@ -110,31 +115,60 @@ decodePolicy(const zigzag::ArenaManifold &arena, const ValueDims &vd,
   const auto c      = std::ranges::find_if(
       clocks, [&](auto v) { return clockName(v) == *clock; });
   if (c == clocks.end()) return std::nullopt;
-  p.clock                  = *c;
-  p.model                  = *model;
-  const auto minConfidence = real("min_confidence");
-  const auto alpha         = real("prior_alpha");
-  const auto beta          = real("prior_beta");
-  const auto maxAge        = integer("max_age");
-  const auto skew          = integer("clock_skew");
-  const auto uncertainty   = integer("max_uncertainty");
-  const auto tolerance     = real("score_tolerance");
-  const auto untested      = flag("allow_untested");
-  const auto continuous    = flag("continuous");
+  p.clock                    = *c;
+  p.model                    = *model;
+  const auto minConfidence   = real("min_confidence");
+  const auto alpha           = real("prior_alpha");
+  const auto beta            = real("prior_beta");
+  const auto maxAge          = integer("max_age");
+  const auto skew            = integer("clock_skew");
+  const auto uncertainty     = integer("max_uncertainty");
+  const auto alignment       = integer("alignment");
+  const auto tolerance       = real("score_tolerance");
+  const auto untested        = flag("allow_untested");
+  const auto risk            = text("risk");
+  const auto riskC           = real("c");
+  const auto epsilonW        = real("epsilon_w");
+  const auto epsilonFloor    = real("epsilon_floor");
+  const auto feedbackHorizon = integer("feedback_horizon");
+  const auto altSet          = text("alternative_set");
+  const auto continuous      = flag("continuous");
   if (!minConfidence || !alpha || !beta || !maxAge || !skew || !uncertainty ||
-      !tolerance || !untested || !continuous)
+      !alignment || !tolerance || !untested || !risk || !epsilonW ||
+      !epsilonFloor || !feedbackHorizon || !altSet || !continuous)
     return std::nullopt;
+  if (*risk == riskModelName(RiskModel::Mean)) {
+    if (riskC) return std::nullopt;
+    p.risk = RiskModel::Mean;
+  } else if (*risk == riskModelName(RiskModel::Lcb)) {
+    if (!riskC) return std::nullopt;
+    p.risk = RiskModel::Lcb;
+    p.c    = riskC;
+  } else {
+    return std::nullopt;
+  }
+  if (*altSet == alternativeSetName(AlternativeSet::Open)) {
+    p.alternativeSet = AlternativeSet::Open;
+  } else if (*altSet ==
+             alternativeSetName(AlternativeSet::FunctionalExhaustive)) {
+    p.alternativeSet = AlternativeSet::FunctionalExhaustive;
+  } else {
+    return std::nullopt;
+  }
   p.minConfidence      = *minConfidence;
   p.priorAlpha         = *alpha;
   p.priorBeta          = *beta;
   p.maxAgeMs           = *maxAge;
   p.clockSkewMs        = *skew;
   p.maxUncertaintyMs   = *uncertainty;
+  p.decayMs            = integer("decay");
+  p.alignmentMs        = *alignment;
   p.scoreTolerance     = *tolerance;
   p.allowUntested      = *untested;
+  p.epsilonW           = *epsilonW;
+  p.epsilonFloor       = *epsilonFloor;
+  p.feedbackHorizonMs  = *feedbackHorizon;
   p.continuous         = *continuous;
-  p.decayMs            = integer("decay");
-  p.alignmentMs        = integer("alignment");
   p.clusterTolerance   = real("cluster_tolerance");
   p.frame              = text("frame");
   p.units              = text("units");
@@ -143,6 +177,25 @@ decodePolicy(const zigzag::ArenaManifold &arena, const ValueDims &vd,
   p.maxClusterDiameter = real("max_cluster_diameter");
   p.maxSlew            = real("max_slew");
   p.innovation         = real("innovation");
+  if (p.model == kOnlineSgdModel) {
+    p.eta0             = real("eta0");
+    p.lambdaReg        = real("lambda_reg");
+    p.weightClip       = real("weight_clip");
+    p.featureClip      = real("feature_clip");
+    p.warmupLabels     = integer("warmup_labels");
+    p.abstainMinLabels = integer("abstain_min_labels");
+    p.abstainMargin    = real("abstain_margin");
+    p.featureFloor     = real("feature_floor");
+    if (const auto feats = cell("features")) {
+      std::vector<std::string> names;
+      if (const auto first = arena.linked(*feats, vd.grab)) {
+        names.push_back(arena.textOf(*first));
+        for (const auto e : zigzag::rankAfter(arena, *first, vd.step))
+          names.push_back(arena.textOf(e));
+      }
+      p.features = std::move(names);
+    }
+  }
   return p;
 }
 
@@ -182,7 +235,7 @@ checkPredicateKeys(const zigzag::ArenaManifold &arena, const CellRef agent,
     const auto name   = arena.textOf(predicate);
     const auto master = arena.linked(predicate, *dims.epistemic);
     const auto was =
-        master ? textField(arena, *vd, *master, "hash") : std::nullopt;
+        master ? textField(arena, *vd, *master, kPolicyHash) : std::nullopt;
     const auto next = into.predicates.find(name);
     if (next == into.predicates.end()) {
       // A plain predicate is dropped as it always was; one with a policy
@@ -198,7 +251,7 @@ checkPredicateKeys(const zigzag::ArenaManifold &arena, const CellRef agent,
     // A tag change changes the hash too, so the tag is read first: it names
     // the cause where the hash only says that something differs.
     if (was) {
-      const auto tag = textField(arena, *vd, *master, "encoding");
+      const auto tag = textField(arena, *vd, *master, kPolicyEncodingField);
       if (tag != std::optional<std::string>{kPolicyEncoding})
         return refuse(TransferCode::PolicyEncodingChanged,
                       {.subject = name,
@@ -215,9 +268,17 @@ checkPredicateKeys(const zigzag::ArenaManifold &arena, const CellRef agent,
     auto decoded = decodePolicy(arena, *vd, *master);
     if (!decoded || policyHash(*decoded) != *was)
       return refuse(TransferCode::StateInconsistent, {.subject = name});
+    const auto domain    = textField(arena, *vd, *master, kPolicyDomain);
+    const auto epochCell = fieldValue(arena, *vd, *master, kPolicyGroupEpoch);
+    const auto epoch     = epochCell ? arena.asInt64(*epochCell) : std::nullopt;
+    const auto groupsCell = fieldValue(arena, *vd, *master, kPolicyGroups);
+    if (!domain || domain->empty() || !epoch || *epoch < 0 || !groupsCell ||
+        arena.textOf(*groupsCell) != kListContent)
+      return refuse(TransferCode::StateInconsistent, {.subject = name});
     const PredicateKey saved{
-        .signature = textField(arena, *vd, *master, "signature").value_or(""),
-        .policy    = std::move(decoded)};
+        .signature =
+            textField(arena, *vd, *master, kPolicySignature).value_or(""),
+        .policy = std::move(decoded)};
     const auto expected = keyOf(name, next->second);
     if (matcher.find(saved)) continue;
     if (saved.policy != expected.policy)
@@ -252,6 +313,11 @@ std::uint64_t distinctTextBytes(const zigzag::ArenaManifold &arena,
     admit(profile.cell);
     for (const auto view : profile.views) admit(view);
   }
+  for (const auto &calib : plan.calibrations) admit(calib.cell);
+  for (const auto &pg : plan.predicateGroups) {
+    if (pg.groupEpoch != 0) texts.insert(std::to_string(pg.groupEpoch));
+    for (const auto &g : pg.groups) admit(g.cell);
+  }
   for (const auto &record : plan.records) admit(record.cell);
   for (const auto record : plan.agentRecords) admit(record);
   const std::array<std::optional<DimRef>, 4> reach{vd.vars, vd.values,
@@ -265,6 +331,17 @@ std::uint64_t distinctTextBytes(const zigzag::ArenaManifold &arena,
     for (const auto &dim : reach)
       if (dim)
         if (const auto next = arena.linked(cell, *dim)) admit(*next);
+  }
+  if (!plan.ml7Epochs.empty()) {
+    for (const std::string_view lit :
+         {kCalibRecordName, kEpistemicPolicyRecordName, kListContent,
+          kCalibPrincipal, kCalibPredicate, kCalibDomain,
+          kCalibCalibrationEpoch, kCalibModelEpoch, kCalibFeatureSchema,
+          kCalibKeyHash, kCalibPolicyView, kCalibAlpha, kCalibBeta,
+          kCalibLabelCount, kCalibNextOrdinal, kCalibLedgerCells,
+          kCalibCountedCodesVersion, kCalibLedger})
+      texts.emplace(lit);
+    for (const auto &ml7 : plan.ml7Epochs) texts.insert(ml7.keyHash);
   }
   std::uint64_t bytes = 0;
   for (const auto &text : texts) bytes += text.size();
@@ -310,49 +387,43 @@ checkProfileValues(const zigzag::ArenaManifold &arena, const ValueDims &vd,
   const auto value = [&](std::string_view field) {
     return fieldValue(arena, vd, profile, field);
   };
-  for (const auto field : {kProfileIncarnation, kProfileResetEpoch,
-                           kProfileActionSeq, kProfileFaultSeq}) {
+  for (const auto field :
+       {kProfileIncarnation, kProfileResetEpoch, kProfileActionSeq,
+        kProfileFaultSeq, kProfileReportFloor}) {
     const auto cell = value(field);
     if (!cell) continue;
     const auto n = arena.asInt64(*cell);
     if (!n || *n < 0) return bad(field);
   }
-  for (const auto field : {kProfileHealthWeight, kProfileHealthRefusedWeight}) {
+  for (const auto field : {kProfileHealthWeight, kProfileHealthRefusedWeight,
+                           kProfileGateRejectedFast, kProfileGateEventsFast,
+                           kProfileGateRejectedSlow, kProfileGateEventsSlow}) {
     const auto cell = value(field);
     if (!cell) continue;
-    // A weight starts at +0.0 and every update adds non-negative terms.
+    // A weight or gate counter starts at +0.0 and only adds non-negative terms.
     const auto w = arena.asDouble(*cell);
     if (!w || !std::isfinite(*w) || *w < 0.0) return bad(field);
   }
   const auto reasons = listEntries(arena, vd, dims, profile, kProfileReasons);
   const auto actions = listEntries(arena, vd, dims, profile, kProfileActions);
-  if (std::cmp_greater(reasons.size(), q.healthReasons))
-    return bad(kProfileReasons, reasons.size(),
-               static_cast<std::uint64_t>(q.healthReasons));
   if (std::cmp_greater(actions.size(), q.healthActions))
     return bad(kProfileActions, actions.size(),
                static_cast<std::uint64_t>(q.healthActions));
-  if (const auto cell = value(kProfileHealthCells)) {
-    // The estimator writes exactly this after every committed action, and
-    // the reserve is `healthBound - health_cells`: anything else either
-    // hides the bound or overflows the subtraction.
-    const auto expected =
-        healthBound(static_cast<std::int64_t>(reasons.size()),
-                    static_cast<std::int64_t>(actions.size()));
-    const auto held = arena.asInt64(*cell);
-    if (!held || *held != expected)
-      return bad(kProfileHealthCells, std::nullopt,
-                 static_cast<std::uint64_t>(expected));
-  }
   const auto text = [&](CellRef entry, std::string_view field) {
     const auto cell = fieldValue(arena, vd, entry, field);
     return cell ? std::optional{arena.textOf(*cell)} : std::nullopt;
   };
+  std::int64_t opCount  = 0;
+  std::int64_t devCount = 0;
+  std::int64_t evCount  = 0;
   for (const auto entry : reasons) {
     const auto origin = text(entry, kReasonOrigin);
     const auto kind   = text(entry, kReasonKind);
     if (!kind || (*kind != kReasonKindDegraded && *kind != kReasonKindSuspect))
       return bad(kReasonKind);
+    if (const auto frz = fieldValue(arena, vd, entry, kReasonFreeze)) {
+      if (!arena.asBool(*frz)) return bad(kReasonFreeze);
+    }
     if (origin == kReasonOriginOperator) {
       // Only a degrade mints an operator reason, and it records the grant
       // and the issuer's token that authorised it.
@@ -361,9 +432,36 @@ checkProfileValues(const zigzag::ArenaManifold &arena, const ValueDims &vd,
       if (*kind != kReasonKindDegraded || !issuer || !isToken(*issuer) ||
           !grant || grant->empty())
         return bad(kReasonOrigin);
-    } else if (origin != kReasonOriginDevice) {
+      ++opCount;
+    } else if (origin == kReasonOriginDevice) {
+      ++devCount;
+    } else if (origin == kReasonOriginEvidence) {
+      ++evCount;
+    } else {
       return bad(kReasonOrigin);
     }
+  }
+  const auto opLimit = std::max<std::int64_t>(0, q.healthReasons - 1);
+  if (opCount > opLimit)
+    return bad(kProfileReasons, static_cast<std::uint64_t>(opCount),
+               static_cast<std::uint64_t>(opLimit));
+  if (devCount > q.healthDeviceReasons)
+    return bad(kProfileReasons, static_cast<std::uint64_t>(devCount),
+               static_cast<std::uint64_t>(q.healthDeviceReasons));
+  if (evCount > q.healthEvidenceReasons)
+    return bad(kProfileReasons, static_cast<std::uint64_t>(evCount),
+               static_cast<std::uint64_t>(q.healthEvidenceReasons));
+  if (const auto cell = value(kProfileHealthCells)) {
+    // The estimator writes exactly this after every committed action, and
+    // the reserve is `healthBound - health_cells`: anything else either
+    // hides the bound or overflows the subtraction.
+    const auto expected =
+        healthCellsOf(static_cast<std::int64_t>(reasons.size()),
+                      static_cast<std::int64_t>(actions.size()));
+    const auto held = arena.asInt64(*cell);
+    if (!held || *held != expected)
+      return bad(kProfileHealthCells, std::nullopt,
+                 static_cast<std::uint64_t>(expected));
   }
   return std::nullopt;
 }
@@ -402,7 +500,45 @@ planTranslation(const PlanRequest &q) {
     }
     return std::nullopt;
   };
+  struct PolicyViewInfo {
+    std::string predicate;
+    std::size_t order{0};
+  };
+  std::unordered_map<CellRef, PolicyViewInfo> oldPolicyViews;
+  for (const auto predicate : ranked(arena, q.fromAgent, dims.belief)) {
+    if (!dims.epistemic) continue;
+    const auto master = arena.linked(predicate, *dims.epistemic);
+    if (!master) continue;
+    const auto predName = arena.textOf(predicate);
+    std::size_t order   = 0;
+    for (auto pv = dims.clone ? arena.linked(*master, *dims.clone)
+                              : std::nullopt;
+         pv; pv  = arena.linked(*pv, *dims.clone)) {
+      if (!oldPolicyViews.emplace(*pv, PolicyViewInfo{predName, order++})
+               .second)
+        return refuse(TransferCode::StateInconsistent,
+                      {.subject = std::string(kCalibPolicyView)});
+    }
+  }
+
+  struct CalibGroupKey {
+    std::string principal;
+    std::string predicate;
+    std::string domain;
+    std::int64_t calibrationEpoch;
+    std::int64_t featureSchema;
+    auto operator<=>(const CalibGroupKey &) const = default;
+  };
+  struct CalibHead {
+    CellRef profile{};
+    std::int64_t modelEpoch{-1};
+    std::int64_t countedCodesVersion{0};
+  };
+  std::map<CalibGroupKey, CalibHead> calibHeads;
+  std::int64_t totalLedgerEntries = 0;
+
   std::unordered_set<CellRef> views;
+  std::unordered_map<CellRef, std::string> viewProfile;
   for (const auto profile : ranked(arena, q.fromAgent, dims.trust)) {
     const auto token = arena.textOf(profile);
     if (!isToken(token))
@@ -452,14 +588,202 @@ planTranslation(const PlanRequest &q) {
          v; v   = arena.linked(*v, *dims.clone)) {
       if (!views.insert(*v).second)
         return refuse(TransferCode::StateInconsistent, {.subject = token});
+      viewProfile.emplace(*v, token);
       entry.views.push_back(*v);
     }
     plan.profiles.push_back(std::move(entry));
+
+    for (const auto calib : ranked(arena, profile, dims.epistemic)) {
+      if (arena.textOf(calib) != kCalibRecordName)
+        return refuse(TransferCode::StateInconsistent,
+                      {.subject = std::string(kCalibRecordName)});
+      if (const auto stray = checkDims(calib))
+        return refuse(TransferCode::UnregisteredOwnedStructure,
+                      {.subject = *stray});
+      for (const auto &[name, value] : fieldsOf(arena, *vd, calib)) {
+        const auto field = arena.textOf(name);
+        if (!ownsCalibField(field))
+          return refuse(TransferCode::UnregisteredOwnedStructure,
+                        {.subject = field});
+      }
+      const auto badCalib = [&](std::string_view subject) {
+        return refuse(TransferCode::StateInconsistent,
+                      {.subject = std::string(subject)});
+      };
+      const auto calPrincipal = textField(arena, *vd, calib, kCalibPrincipal);
+      const auto calPred      = textField(arena, *vd, calib, kCalibPredicate);
+      const auto calDom       = textField(arena, *vd, calib, kCalibDomain);
+      const auto calHash      = textField(arena, *vd, calib, kCalibKeyHash);
+      if (!calPrincipal || *calPrincipal != token || !calPred ||
+          calPred->empty() || !calDom || calDom->empty() || !calHash)
+        return badCalib(kCalibRecordName);
+      const auto reqInt =
+          [&](std::string_view f) -> std::optional<std::int64_t> {
+        const auto c = fieldValue(arena, *vd, calib, f);
+        if (!c) return std::nullopt;
+        const auto v = arena.asInt64(*c);
+        return (v && *v >= 0) ? v : std::nullopt;
+      };
+      const auto calEp   = reqInt(kCalibCalibrationEpoch);
+      const auto modEp   = reqInt(kCalibModelEpoch);
+      const auto featSch = reqInt(kCalibFeatureSchema);
+      const auto lblCnt  = reqInt(kCalibLabelCount);
+      const auto nxtOrd  = reqInt(kCalibNextOrdinal);
+      const auto ledCls  = reqInt(kCalibLedgerCells);
+      const auto codVer  = reqInt(kCalibCountedCodesVersion);
+      if (!calEp || !modEp || !featSch || !lblCnt || !nxtOrd || !ledCls ||
+          !codVer)
+        return badCalib(kCalibRecordName);
+      for (const auto f : {kCalibAlpha, kCalibBeta}) {
+        const auto c = fieldValue(arena, *vd, calib, f);
+        const auto d = c ? arena.asDouble(*c) : std::nullopt;
+        if (!d || !std::isfinite(*d) || !(*d > 0.0)) return badCalib(f);
+      }
+      for (const auto f : {kCalibGateRejected, kCalibGateEvents}) {
+        const auto c = fieldValue(arena, *vd, calib, f);
+        if (!c) continue;
+        const auto d = arena.asDouble(*c);
+        if (!d || !std::isfinite(*d) || *d < 0.0) return badCalib(f);
+      }
+      const auto led = fieldValue(arena, *vd, calib, kCalibLedger);
+      if (!led || arena.textOf(*led) != kListContent)
+        return badCalib(kCalibLedger);
+      {
+        const auto ledgerItems =
+            listEntries(arena, *vd, dims, calib, kCalibLedger);
+        if (std::cmp_not_equal(ledgerItems.size(), *lblCnt))
+          return badCalib(kCalibLabelCount);
+        std::int64_t prevOrd       = -1;
+        std::int64_t computedCells = 0;
+        std::unordered_set<std::string> seenObs, seenEff;
+        for (const auto entry : ledgerItems) {
+          if (arena.textOf(entry) != kLedgerEntryRecordName)
+            return badCalib(kCalibLedger);
+          if (const auto stray = checkDims(entry))
+            return refuse(TransferCode::UnregisteredOwnedStructure,
+                          {.subject = *stray});
+          const auto eFields = fieldsOf(arena, *vd, entry);
+          for (const auto &[fn, fv] : eFields) {
+            const auto field = arena.textOf(fn);
+            if (!ownsLedgerField(field))
+              return refuse(TransferCode::UnregisteredOwnedStructure,
+                            {.subject = field});
+            if (!fv) return badCalib(field);
+          }
+          const auto eObsId  = textField(arena, *vd, entry, kLedgerTargetObsId);
+          const auto eEffId  = textField(arena, *vd, entry, kLedgerEffectiveId);
+          const auto eEvRef  = textField(arena, *vd, entry, kLedgerEvidenceRef);
+          const auto ePredId = textField(arena, *vd, entry, kLedgerPredecessor);
+          if (!eObsId || eObsId->empty() || !seenObs.insert(*eObsId).second ||
+              !eEffId || eEffId->empty() || !seenEff.insert(*eEffId).second ||
+              !eEvRef || eEvRef->empty())
+            return badCalib(kCalibLedger);
+          if (ePredId && ePredId->empty()) return badCalib(kLedgerPredecessor);
+          const auto eInt =
+              [&](std::string_view fn) -> std::optional<std::int64_t> {
+            const auto c = fieldValue(arena, *vd, entry, fn);
+            return c ? arena.asInt64(*c) : std::nullopt;
+          };
+          const auto eVer = eInt(kLedgerTargetVersion);
+          const auto eCal = eInt(kLedgerCalibrationEpoch);
+          const auto eMod = eInt(kLedgerModelEpoch);
+          const auto eSch = eInt(kLedgerFeatureSchema);
+          const auto eY   = eInt(kLedgerY);
+          const auto eOrd = eInt(kLedgerOrdinal);
+          if (!eVer || *eVer < 1 || !eCal || *eCal != *calEp || !eMod ||
+              *eMod != *modEp || !eSch || *eSch != *featSch || !eY ||
+              (*eY != 0 && *eY != 1) || !eOrd || *eOrd <= prevOrd ||
+              *eOrd >= *nxtOrd)
+            return badCalib(kCalibLedger);
+          prevOrd       = *eOrd;
+          const auto qC = fieldValue(arena, *vd, entry, kLedgerQ);
+          const auto qD = qC ? arena.asDouble(*qC) : std::nullopt;
+          if (!qD || !std::isfinite(*qD) || !(*qD > 0.0) || *qD > 1.0)
+            return badCalib(kLedgerQ);
+          std::int64_t featCells = 0;
+          if (const auto feats =
+                  fieldValue(arena, *vd, entry, kLedgerFeatures)) {
+            if (arena.textOf(*feats) != kListContent)
+              return badCalib(kLedgerFeatures);
+            for (const auto fe :
+                 listEntries(arena, *vd, dims, entry, kLedgerFeatures)) {
+              const auto fd = arena.asDouble(fe);
+              if (!fd || !std::isfinite(*fd)) return badCalib(kLedgerFeatures);
+              ++featCells;
+            }
+          }
+          computedCells +=
+              1 + static_cast<std::int64_t>(eFields.size()) * 2 + featCells;
+        }
+        if (computedCells != *ledCls) return badCalib(kCalibLedgerCells);
+        totalLedgerEntries += *lblCnt;
+      }
+      const auto pv   = fieldValue(arena, *vd, calib, kCalibPolicyView);
+      const auto pvIt = pv ? oldPolicyViews.find(*pv) : oldPolicyViews.end();
+      if (pvIt == oldPolicyViews.end() || pvIt->second.predicate != *calPred)
+        return badCalib(kCalibPolicyView);
+
+      plan.calibrations.push_back({.cell       = calib,
+                                   .profile    = profile,
+                                   .policyView = *pv,
+                                   .predicate  = *calPred,
+                                   .viewOrder  = pvIt->second.order});
+      const CalibGroupKey gk{.principal        = *calPrincipal,
+                             .predicate        = *calPred,
+                             .domain           = *calDom,
+                             .calibrationEpoch = *calEp,
+                             .featureSchema    = *featSch};
+      auto &head = calibHeads[gk];
+      if (*modEp > head.modelEpoch) {
+        head = {.profile             = profile,
+                .modelEpoch          = *modEp,
+                .countedCodesVersion = *codVer};
+      }
+    }
+  }
+  {
+    std::int64_t recordedGlobalEntries = 0;
+    for (const auto rec : plan.agentRecords) {
+      if (arena.textOf(rec) == kLedgerCounterRecordName) {
+        if (const auto c = fieldValue(arena, *vd, rec, kLedgerCounterField))
+          recordedGlobalEntries = arena.asInt64(*c).value_or(0);
+      }
+    }
+    if (recordedGlobalEntries != totalLedgerEntries)
+      return refuse(TransferCode::StateInconsistent,
+                    {.subject = std::string(kLedgerCounterRecordName)});
+  }
+
+  for (const auto &[gk, head] : calibHeads) {
+    const auto predIt = q.intoSchema.predicates.find(gk.predicate);
+    if (predIt == q.intoSchema.predicates.end() ||
+        !predIt->second.epistemicPolicy)
+      continue;
+    const auto &policy = predIt->second.epistemicPolicy->policy;
+    if (!policy.features ||
+        !std::ranges::contains(*policy.features, "health_fraction"))
+      continue;
+    if (head.countedCodesVersion == kHealthRefusalCodesVersion) continue;
+    const auto nextEpoch = head.modelEpoch + 1;
+    plan.ml7Epochs.push_back(
+        {.profile          = head.profile,
+         .principal        = gk.principal,
+         .predicate        = gk.predicate,
+         .domain           = gk.domain,
+         .calibrationEpoch = gk.calibrationEpoch,
+         .modelEpoch       = nextEpoch,
+         .featureSchema    = gk.featureSchema,
+         .priorAlpha       = policy.priorAlpha,
+         .priorBeta        = policy.priorBeta,
+         .keyHash = calibrationKeyHash(gk.principal, gk.predicate, gk.domain,
+                                       gk.calibrationEpoch, nextEpoch,
+                                       gk.featureSchema)});
   }
 
   const auto addRecords =
-      [&](CellRef anchor) -> std::optional<TransferRefusal> {
-    for (const auto record : ranked(arena, anchor, dims.epistemic)) {
+      [&](CellRef anchor, std::optional<DimRef> rankDim,
+          bool underCalib) -> std::optional<TransferRefusal> {
+    for (const auto record : ranked(arena, anchor, rankDim)) {
       if (const auto stray = checkDims(record))
         return TransferRefusal::make(TransferCode::UnregisteredOwnedStructure,
                                      q.route, kFailed, {.subject = *stray});
@@ -469,6 +793,20 @@ planTranslation(const PlanRequest &q) {
           return TransferRefusal::make(TransferCode::UnregisteredOwnedStructure,
                                        q.route, kFailed, {.subject = field});
       }
+      if (const auto ver =
+              fieldValue(arena, *vd, record, kObsCountedCodesVersion)) {
+        const auto n = arena.asInt64(*ver);
+        if (!n || *n < 0)
+          return TransferRefusal::make(
+              TransferCode::StateInconsistent, q.route, kFailed,
+              {.subject = std::string(kObsCountedCodesVersion)});
+      }
+      if (const auto frz = fieldValue(arena, *vd, record, kObsFrozen)) {
+        if (!arena.asBool(*frz))
+          return TransferRefusal::make(TransferCode::StateInconsistent, q.route,
+                                       kFailed,
+                                       {.subject = std::string(kObsFrozen)});
+      }
       // A record cannot exist without its profile: its `profile` field's value
       // is the clone occurrence on that profile's chain.
       const auto view = fieldValue(arena, *vd, record, kObsProfile);
@@ -476,26 +814,106 @@ planTranslation(const PlanRequest &q) {
         return TransferRefusal::make(
             TransferCode::StateInconsistent, q.route, kFailed,
             {.subject = subjectFor("anchor", arena.textOf(anchor))});
-      plan.records.push_back({.cell = record, .anchor = anchor});
+      plan.records.push_back(
+          {.cell = record, .anchor = anchor, .underCalib = underCalib});
     }
     return std::nullopt;
   };
-  for (const auto &profile : plan.profiles)
-    if (auto refused = addRecords(profile.cell))
+  for (const auto &calib : plan.calibrations)
+    if (auto refused = addRecords(calib.cell, dims.trust, true))
       return std::unexpected(std::move(*refused));
-  // Every support's history on an arbitrated predicate: the predicate heads
-  // its policy master on `d.epistemic`, which only arbitration mints.
+  // Every support's history and dependence groups on an arbitrated predicate:
+  // the predicate heads its policy master on `d.epistemic`, which only
+  // arbitration mints.
   for (const auto predicate : ranked(arena, q.fromAgent, dims.belief)) {
-    if (!dims.epistemic || !arena.linked(predicate, *dims.epistemic)) continue;
+    if (!dims.epistemic) continue;
+    const auto master = arena.linked(predicate, *dims.epistemic);
+    if (!master) continue;
+    const auto predName  = arena.textOf(predicate);
+    const auto masterDom = textField(arena, *vd, *master, kPolicyDomain);
+    const auto epCell    = fieldValue(arena, *vd, *master, kPolicyGroupEpoch);
+    const auto masterEp  = epCell ? arena.asInt64(*epCell) : std::nullopt;
+    const auto groupCells =
+        listEntries(arena, *vd, dims, *master, kPolicyGroups);
+    if (!masterDom || masterDom->empty() || !masterEp || *masterEp < 0 ||
+        (*masterEp == 0 && !groupCells.empty()))
+      return refuse(TransferCode::StateInconsistent,
+                    {.subject = std::string(kPolicyGroups)});
+    if (*masterEp != 0 || !groupCells.empty()) {
+      TranslationPlan::PredicateGroups pg{
+          .predicate = predName, .groupEpoch = *masterEp, .groups = {}};
+      std::unordered_set<std::string> seenIds;
+      std::unordered_set<std::string> seenMembers;
+      std::optional<std::string> prevId;
+      const auto badGroup = [&](std::string_view subject) {
+        return refuse(TransferCode::StateInconsistent,
+                      {.subject = std::string(subject)});
+      };
+      for (const auto g : groupCells) {
+        if (arena.textOf(g) != kGroupRecordName)
+          return badGroup(kGroupRecordName);
+        if (const auto stray = checkDims(g))
+          return refuse(TransferCode::UnregisteredOwnedStructure,
+                        {.subject = *stray});
+        for (const auto &[fn, fv] : fieldsOf(arena, *vd, g)) {
+          const auto field = arena.textOf(fn);
+          if (!ownsGroupField(field))
+            return refuse(TransferCode::UnregisteredOwnedStructure,
+                          {.subject = field});
+          if (!fv) return badGroup(field);
+        }
+        const auto gId     = textField(arena, *vd, g, kGroupId);
+        const auto gDom    = textField(arena, *vd, g, kGroupDomain);
+        const auto gEpC    = fieldValue(arena, *vd, g, kGroupEpoch);
+        const auto gEp     = gEpC ? arena.asInt64(*gEpC) : std::nullopt;
+        const auto gRhoC   = fieldValue(arena, *vd, g, kGroupRho);
+        const auto gRho    = gRhoC ? arena.asDouble(*gRhoC) : std::nullopt;
+        const auto gIssuer = textField(arena, *vd, g, kGroupAuditIssuer);
+        const auto gGrant  = textField(arena, *vd, g, kGroupAuditGrant);
+        const auto gSeqC   = fieldValue(arena, *vd, g, kGroupAuditSeq);
+        const auto gSeq    = gSeqC ? arena.asInt64(*gSeqC) : std::nullopt;
+        if (!gId || gId->empty() || !seenIds.insert(*gId).second ||
+            (prevId && !(*prevId < *gId)))
+          return badGroup(kGroupId);
+        prevId = *gId;
+        if (!gDom || *gDom != *masterDom) return badGroup(kGroupDomain);
+        if (!gEp || *gEp != *masterEp) return badGroup(kGroupEpoch);
+        if (!gRho || !std::isfinite(*gRho) || *gRho < 0.0 || *gRho > 1.0)
+          return badGroup(kGroupRho);
+        if (!gIssuer || !isToken(*gIssuer)) return badGroup(kGroupAuditIssuer);
+        if (!gGrant || gGrant->empty()) return badGroup(kGroupAuditGrant);
+        if (!gSeq || *gSeq < 0) return badGroup(kGroupAuditSeq);
+        if (const auto wC = fieldValue(arena, *vd, g, kGroupAuditWall)) {
+          const auto w = arena.asDouble(*wC);
+          if (!w || !std::isfinite(*w)) return badGroup(kGroupAuditWall);
+        }
+        const auto memHead = fieldValue(arena, *vd, g, kGroupMembers);
+        if (!memHead || arena.textOf(*memHead) != kListContent)
+          return badGroup(kGroupMembers);
+        auto members = listEntries(arena, *vd, dims, g, kGroupMembers);
+        if (members.empty()) return badGroup(kGroupMembers);
+        for (const auto m : members) {
+          const auto vpIt = viewProfile.find(m);
+          if (vpIt == viewProfile.end() || arena.textOf(m) != vpIt->second ||
+              !seenMembers.insert(vpIt->second).second)
+            return badGroup(kGroupMembers);
+        }
+        pg.groups.push_back({.cell = g, .members = std::move(members)});
+      }
+      plan.predicateGroups.push_back(std::move(pg));
+    }
     for (const auto clause : ranked(arena, predicate, dims.clause))
       for (const auto support : ranked(arena, clause, dims.source))
-        if (auto refused = addRecords(support))
+        if (auto refused = addRecords(support, dims.epistemic, false))
           return std::unexpected(std::move(*refused));
   }
 
-  plan.cells = countOwnedCells(arena, q.fromAgent, dims,
-                               std::numeric_limits<std::size_t>::max() - 1);
-  plan.work  = plan.cells * kTransferWorkPerCell;
+  plan.copiedCells = countOwnedCells(
+      arena, q.fromAgent, dims, std::numeric_limits<std::size_t>::max() - 1);
+  plan.cells =
+      plan.copiedCells +
+      plan.ml7Epochs.size() * static_cast<std::uint64_t>(kCalibBaseCells);
+  plan.work = plan.cells * kTransferWorkPerCell;
   if (q.allowance) {
     const auto &allow  = *q.allowance;
     const auto ceiling = allow.epistemicCells;
@@ -690,23 +1108,107 @@ public:
       }
       appendToRank(into_, intoAgent(), to_.trust, fresh);
     }
+    // Pass 1b: policy views in exact `master + d.clone` order, then
+    // `CalibrationRecord`s on `profile + d.epistemic`.
+    std::unordered_map<std::string, CellRef> newMasterByPred;
+    std::unordered_map<CellRef, CellRef> masterCloneTail;
+    for (const auto pred : ranked(into_, intoAgent(), to_.belief)) {
+      if (const auto m = into_.linked(pred, to_.epistemic)) {
+        newMasterByPred.emplace(into_.textOf(pred), *m);
+        CellRef tail = *m;
+        while (const auto next = into_.linked(tail, to_.clone)) tail = *next;
+        masterCloneTail.emplace(*m, tail);
+      }
+    }
+    std::vector<const TranslationPlan::Calibration *> orderedViews;
+    orderedViews.reserve(plan.calibrations.size());
+    for (const auto &calib : plan.calibrations) orderedViews.push_back(&calib);
+    std::ranges::sort(orderedViews, [](const auto *a, const auto *b) {
+      return std::tie(a->predicate, a->viewOrder) <
+             std::tie(b->predicate, b->viewOrder);
+    });
+    for (const auto *calib : orderedViews) {
+      const auto masterIt = newMasterByPred.find(calib->predicate);
+      if (masterIt == newMasterByPred.end()) inconsistent(kCalibPolicyView);
+      const auto copy = copyCell(calib->policyView);
+      auto &tail      = masterCloneTail.at(masterIt->second);
+      zigzag::expectWritten(into_.link(tail, to_.clone, DimVector::POS, copy));
+      tail = copy;
+    }
+    for (const auto &calib : plan.calibrations) {
+      charge();
+      const auto profIt = map_.find(calib.profile);
+      if (profIt == map_.end()) inconsistent("calibration profile");
+      appendToRank(into_, profIt->second, to_.epistemic, copyGraph(calib.cell));
+    }
+    // Pass 1c: carried `group_epoch` and `DependenceGroup`s on each predicate
+    // policy master, rebuilding `members` `+d.step` links between Pass-1
+    // mapped `d.clone` member occurrences.
+    for (const auto &pg : plan.predicateGroups) {
+      const auto masterIt = newMasterByPred.find(pg.predicate);
+      if (masterIt == newMasterByPred.end()) inconsistent(kPolicyGroups);
+      const CellRef newMaster = masterIt->second;
+      if (pg.groupEpoch != 0) {
+        const auto epCell =
+            fieldValue(into_, ivd_, newMaster, kPolicyGroupEpoch);
+        if (!epCell) inconsistent(kPolicyGroupEpoch);
+        charge();
+        zigzag::expectWritten(
+            into_.setValueBits(*epCell, xanadu::ValueKind::Int64,
+                               static_cast<std::uint64_t>(pg.groupEpoch)));
+        auto text = std::to_string(pg.groupEpoch);
+        auto span = spans_.find(text);
+        if (span == spans_.end()) {
+          if (const auto left = into_.remainingScratchBytes();
+              left && text.size() > *left)
+            throw Refused{TransferRefusal::make(
+                TransferCode::PeakCopyBudget, route_, ActorError::ResourceLimit,
+                {.subject    = "scratch bytes",
+                 .savedCount = text.size(),
+                 .limit      = *left})};
+          auto interned = into_.intern(text);
+          span          = spans_.emplace(std::move(text), interned).first;
+        }
+        const std::array one{span->second};
+        zigzag::expectWritten(into_.setContent(*epCell, one));
+      }
+      if (!pg.groups.empty()) {
+        const auto newGroupsList =
+            fieldValue(into_, ivd_, newMaster, kPolicyGroups);
+        if (!newGroupsList) inconsistent(kPolicyGroups);
+        const auto freshHead = copyGraph(pg.groups.front().cell);
+        zigzag::expectWritten(
+            into_.link(*newGroupsList, to_.grab, DimVector::POS, freshHead));
+        for (const auto &g : pg.groups) {
+          (void)copyGraph(g.cell);
+          for (std::size_t j = 0; j + 1 < g.members.size(); ++j) {
+            charge();
+            zigzag::expectWritten(into_.link(map_.at(g.members[j]), to_.step,
+                                             DimVector::POS,
+                                             map_.at(g.members[j + 1])));
+          }
+        }
+      }
+    }
     // Pass 2: each record, re-linked in its old order to the mapped support or
-    // profile, its `profile` field pointing at the mapped view.
+    // calibration record, its `profile` field pointing at the mapped view.
     for (const auto &record : plan.records) {
       charge();
       const auto anchor = map_.find(record.anchor);
       if (anchor == map_.end()) inconsistent("record anchor");
-      appendToRank(into_, anchor->second, to_.epistemic,
+      appendToRank(into_, anchor->second,
+                   record.underCalib ? to_.trust : to_.epistemic,
                    copyGraph(record.cell));
     }
     // Pass 3: every edge of every cell this routine made has both ends mapped
     // and the new cell holds the same edge.
-    const std::array<std::pair<std::optional<DimRef>, DimRef>, 6> edges{
+    const std::array<std::pair<std::optional<DimRef>, DimRef>, 7> edges{
         {{dims_.vars, to_.vars},
          {dims_.values, to_.values},
          {dims_.grab, to_.grab},
          {dims_.step, to_.step},
          {dims_.clone, to_.clone},
+         {dims_.trust, to_.trust},
          {dims_.epistemic, to_.epistemic}}};
     for (std::size_t i = start; i < made_.size(); ++i) {
       const auto [old, fresh] = made_[i];
@@ -720,12 +1222,96 @@ public:
           inconsistent(from_.textOf(*was));
       }
     }
-    if (made_.size() - start != plan.cells)
-      inconsistent("copied", made_.size() - start, plan.cells);
+    if (made_.size() - start != plan.copiedCells)
+      inconsistent("copied", made_.size() - start, plan.copiedCells);
+    // Pass 4 (`ML-7`): when `health_fraction` is in `policy.features` and a
+    // carried calibration record has a stale `counted_codes_version`, open a
+    // fresh `CalibrationRecord` at `model_epoch + 1` stamped with
+    // `kHealthRefusalCodesVersion`.
+    const auto mintCell = [&](std::string_view text) -> CellRef {
+      charge();
+      if (into_.remainingCellAllowance() == 0)
+        throw Refused{TransferRefusal::make(TransferCode::PeakCopyBudget,
+                                            route_, ActorError::ResourceLimit,
+                                            {.subject = "cells"})};
+      const auto cell = into_.makeCell();
+      std::string key(text);
+      auto span = spans_.find(key);
+      if (span == spans_.end()) {
+        if (const auto left = into_.remainingScratchBytes();
+            left && key.size() > *left)
+          throw Refused{TransferRefusal::make(TransferCode::PeakCopyBudget,
+                                              route_, ActorError::ResourceLimit,
+                                              {.subject    = "scratch bytes",
+                                               .savedCount = key.size(),
+                                               .limit      = *left})};
+        auto interned = into_.intern(key);
+        span          = spans_.emplace(std::move(key), interned).first;
+      }
+      const std::array one{span->second};
+      zigzag::expectWritten(into_.setContent(cell, one));
+      ++minted_;
+      return cell;
+    };
+    const auto mintScalar = [&](auto v) -> CellRef {
+      const auto cell = mintCell("");
+      if constexpr (std::is_same_v<decltype(v), double>) {
+        zigzag::expectWritten(into_.setValueBits(
+            cell, xanadu::ValueKind::Double, std::bit_cast<std::uint64_t>(v)));
+      } else {
+        zigzag::expectWritten(into_.setValueBits(
+            cell, xanadu::ValueKind::Int64, static_cast<std::uint64_t>(v)));
+      }
+      return cell;
+    };
+    for (const auto &ml7 : plan.ml7Epochs) {
+      const auto profIt   = map_.find(ml7.profile);
+      const auto masterIt = newMasterByPred.find(ml7.predicate);
+      if (profIt == map_.end() || masterIt == newMasterByPred.end())
+        inconsistent("ml7");
+      const auto rec = mintCell(kCalibRecordName);
+      std::optional<CellRef> tail;
+      const auto addField = [&](std::string_view fname, CellRef valCell) {
+        const auto nameCell = mintCell(fname);
+        if (!tail) {
+          zigzag::expectWritten(
+              into_.link(rec, ivd_.vars, DimVector::POS, nameCell));
+        } else {
+          zigzag::expectWritten(
+              into_.link(*tail, ivd_.vars, DimVector::POS, nameCell));
+        }
+        zigzag::expectWritten(
+            into_.link(nameCell, ivd_.values, DimVector::POS, valCell));
+        tail = nameCell;
+      };
+      const auto pv = mintCell(kEpistemicPolicyRecordName);
+      auto &mTail   = masterCloneTail.at(masterIt->second);
+      zigzag::expectWritten(into_.link(mTail, to_.clone, DimVector::POS, pv));
+      mTail = pv;
+      addField(kCalibPrincipal, mintCell(ml7.principal));
+      addField(kCalibPredicate, mintCell(ml7.predicate));
+      addField(kCalibDomain, mintCell(ml7.domain));
+      addField(kCalibCalibrationEpoch, mintScalar(ml7.calibrationEpoch));
+      addField(kCalibModelEpoch, mintScalar(ml7.modelEpoch));
+      addField(kCalibFeatureSchema, mintScalar(ml7.featureSchema));
+      addField(kCalibKeyHash, mintCell(ml7.keyHash));
+      addField(kCalibPolicyView, pv);
+      addField(kCalibAlpha, mintScalar(ml7.priorAlpha));
+      addField(kCalibBeta, mintScalar(ml7.priorBeta));
+      addField(kCalibLabelCount, mintScalar(std::int64_t{0}));
+      addField(kCalibNextOrdinal, mintScalar(std::int64_t{0}));
+      addField(kCalibLedgerCells, mintScalar(std::int64_t{0}));
+      addField(kCalibCountedCodesVersion, mintScalar(static_cast<std::int64_t>(
+                                              kHealthRefusalCodesVersion)));
+      addField(kCalibLedger, mintCell(kListContent));
+      appendToRank(into_, profIt->second, to_.epistemic, rec);
+    }
   }
 
   [[nodiscard]] std::uint64_t charges() const noexcept { return charges_; }
-  [[nodiscard]] std::uint64_t cells() const noexcept { return made_.size(); }
+  [[nodiscard]] std::uint64_t cells() const noexcept {
+    return made_.size() + minted_;
+  }
   void bindAgent(CellRef agent) { agent_ = agent; }
 
 private:
@@ -743,6 +1329,7 @@ private:
   std::unordered_map<std::string, xanadu::PrimediaSpan> spans_;
   CellRef agent_{};
   std::uint64_t charges_{0};
+  std::uint64_t minted_{0};
   std::vector<std::pair<CellRef, CellRef>> made_;
 };
 
@@ -901,18 +1488,20 @@ std::string epistemicStateDigest(const zigzag::ArenaManifold &arena,
   Hasher h(arena, dims, views);
   constexpr std::array<std::string_view, 2> clock{kProfileLastReceive,
                                                   kProfileLastContact};
-  const auto records = [&](CellRef anchor) {
-    for (const auto record : ranked(arena, anchor, dims.epistemic)) {
+  const auto records = [&](CellRef anchor, std::optional<DimRef> dim) {
+    for (const auto record : ranked(arena, anchor, dim)) {
       h.out().tag('R');
       h.cell(record, true);
     }
   };
   if (dims.epistemic)
-    for (const auto cell : ranked(arena, agent, dims.epistemic))
-      if (arena.textOf(cell) != kShapeHeaderName) {
+    for (const auto cell : ranked(arena, agent, dims.epistemic)) {
+      const auto name = arena.textOf(cell);
+      if (name != kShapeHeaderName && name != kStateVersionHeaderName) {
         h.out().tag('A');
         h.cell(cell, true);
       }
+    }
   for (const auto profile : profiles) {
     h.out().tag('P');
     h.cell(profile, true,
@@ -926,17 +1515,31 @@ std::string epistemicStateDigest(const zigzag::ArenaManifold &arena,
       h.out().tag('Z');
       h.out().bytes(arena.textOf(*v));
     }
-    records(profile);
+    for (const auto calib : ranked(arena, profile, dims.epistemic)) {
+      h.out().tag('K');
+      h.cell(calib, true);
+      records(calib, dims.trust);
+    }
   }
   for (const auto predicate : ranked(arena, agent, dims.belief)) {
     if (!dims.epistemic || !arena.linked(predicate, *dims.epistemic)) continue;
     h.out().tag('B');
     h.out().bytes(arena.textOf(predicate));
+    if (const auto master = arena.linked(predicate, *dims.epistemic)) {
+      if (const auto ep = fieldValue(arena, *vd, *master, kPolicyGroupEpoch)) {
+        h.out().tag('E');
+        h.cell(*ep, false);
+      }
+      if (const auto groups = fieldValue(arena, *vd, *master, kPolicyGroups)) {
+        h.out().tag('G');
+        h.cell(*groups, true);
+      }
+    }
     for (const auto clause : ranked(arena, predicate, dims.clause))
       for (const auto support : ranked(arena, clause, dims.source)) {
         h.out().tag('S');
         h.out().bytes(arena.textOf(support));
-        records(support);
+        records(support, dims.epistemic);
       }
   }
   if (mode == DigestMode::Full) {

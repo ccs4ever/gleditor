@@ -153,6 +153,10 @@ CompiledProgram::fromUnit(Unit unit, std::string_view name,
     if (stagingAgent.healthEntry) {
       persistentAgent.healthEntry = remap(*stagingAgent.healthEntry);
     }
+    if (stagingAgent.deviceReportEntry) {
+      persistentAgent.deviceReportEntry =
+          remap(*stagingAgent.deviceReportEntry);
+    }
     if (stagingAgent.clockEntry) {
       persistentAgent.clockEntry = remap(*stagingAgent.clockEntry);
     }

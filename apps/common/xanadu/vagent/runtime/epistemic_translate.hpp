@@ -120,10 +120,13 @@ struct PlanRequest {
   /// grant: the generic copier runs first on the schema road, so the
   /// translator's texts must fit in what it left (S-3).
   std::uint64_t fixedBytes{0};
-  /// The destination's `vagent.epistemic_health_reasons` and `_actions`. A
-  /// profile's lists must fit them and its `health_cells` must be what they
-  /// hold, or the admission reserve is computed from a forged number (S-2).
+  /// The destination's per-origin health reason bounds (A21) and audit action
+  /// bound. A profile's lists must fit them and its `health_cells` must match
+  /// `healthCellsOf(reasons, actions)`, or the admission reserve is computed
+  /// from a forged number (S-2).
   std::int64_t healthReasons{kDefaultEpistemicHealthReasons};
+  std::int64_t healthDeviceReasons{kDefaultEpistemicHealthDeviceReasons};
+  std::int64_t healthEvidenceReasons{kDefaultEpistemicHealthEvidenceReasons};
   std::int64_t healthActions{kDefaultEpistemicHealthActions};
 };
 
@@ -132,17 +135,51 @@ struct TranslationPlan {
     zigzag::CellRef cell;
     std::vector<zigzag::CellRef> views;
   };
+  struct Calibration {
+    zigzag::CellRef cell;
+    zigzag::CellRef profile;
+    zigzag::CellRef policyView;
+    std::string predicate;
+    std::size_t viewOrder{0};
+  };
+  struct Ml7Epoch {
+    zigzag::CellRef profile;
+    std::string principal;
+    std::string predicate;
+    std::string domain;
+    std::int64_t calibrationEpoch{0};
+    std::int64_t modelEpoch{0};
+    std::int64_t featureSchema{0};
+    double priorAlpha{1.0};
+    double priorBeta{1.0};
+    std::string keyHash;
+  };
+  struct DependenceGroup {
+    zigzag::CellRef cell;
+    std::vector<zigzag::CellRef> members;
+  };
+  struct PredicateGroups {
+    std::string predicate;
+    std::int64_t groupEpoch{0};
+    std::vector<DependenceGroup> groups;
+  };
   struct Record {
     zigzag::CellRef cell;
-    /// The support or profile whose `d.epistemic` rank holds it.
+    /// The support (`d.epistemic`) or calibration record (`d.trust`) holding
+    /// it.
     zigzag::CellRef anchor;
+    bool underCalib{false};
   };
   std::vector<Profile> profiles;
+  std::vector<Calibration> calibrations;
+  std::vector<Ml7Epoch> ml7Epochs;
+  std::vector<PredicateGroups> predicateGroups;
   std::vector<Record> records;
   /// Records on the agent's own `d.epistemic` rank besides the shape header,
   /// in rank order: the audience record (I3-3a2) and the clock lineage
   /// (I3-3b2).
   std::vector<zigzag::CellRef> agentRecords;
+  std::uint64_t copiedCells{0};
   std::uint64_t cells{0};
   std::uint64_t work{0};
 };
@@ -203,7 +240,7 @@ using EpistemicTranslator =
     std::function<std::expected<TranslationReport, TransferRefusal>(
         const TranslationPlan &, const ApplyRequest &)>;
 
-/// The translator for shape 1, registered at construction.
+/// The translator for shape 2, registered at construction.
 [[nodiscard]] EpistemicTranslator defaultEpistemicTranslator();
 
 enum class DigestMode : std::uint8_t {

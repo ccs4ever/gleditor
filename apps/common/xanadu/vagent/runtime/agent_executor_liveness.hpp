@@ -25,28 +25,59 @@ namespace xanadu::vagent::runtime {
 
 using LivenessTime = std::chrono::steady_clock::time_point;
 
-/// One thing the liveness turn is to do for the arena. A `Silent` or `Stale`
-/// entry carries the stamp its deadline was armed from, so the turn can see a
-/// commit that raced the timer and leave the flag alone.
+/// One thing the liveness turn is to do for the arena. A `Silent`, `Stale` or
+/// `Unfreeze` entry carries the stamp its deadline was armed from, so the turn
+/// can see a commit or later extension that raced the timer and leave the flag
+/// alone.
 struct LivenessDue {
-  enum class Kind : std::uint8_t { Silent, Stale, Clear };
+  enum class Kind : std::uint8_t { Silent, Stale, Clear, Unfreeze };
   Kind kind{Kind::Silent};
   std::string principal;
-  /// The stream, for `Stale`.
+  /// The stream, for `Stale` and `Unfreeze`.
   std::optional<std::string> predicate;
-  /// The arena stamp (`last_receive` or the stream's `received`) the deadline
-  /// was armed from; absent when it was armed from none.
+  /// The arena stamp (`last_receive`, stream `received`, or `frozen_until`)
+  /// the deadline was armed from; absent when it was armed from none.
   std::optional<double> stamp;
   /// `heartbeat` or `clock`, for `Silent`.
   std::string cause{"heartbeat"};
 };
 
-/// One entry per (agent, source) for its heartbeat deadline and one per
-/// (agent, source, predicate) for its data deadline.
+/// Host-memory status of one declared excitation (P19 I3-3c2, design 5.5).
+struct ExcitationStatus {
+  std::uint64_t id{0};
+  std::string predicate;
+  LivenessTime from{};
+  LivenessTime until{};
+  /// True when any committed `freeze_check` window saw at least two evaluated
+  /// streams and at least `freeze_majority` of them unmoved (actuator did not
+  /// act): no stream was flagged in that window.
+  bool unconfirmed{false};
+  /// True when a check could not fit `kLivenessItemBudgetBytes` without
+  /// splitting the declaration across turns (never split; nothing posted).
+  bool oversized{false};
+  /// Committed `freeze_check` turns completed for this declaration.
+  std::uint64_t checks{0};
+  /// Counts from the most recent committed `freeze_check` turn.
+  std::uint64_t lastEvaluated{0};
+  std::uint64_t lastCandidates{0};
+  /// Total stream freeze flags set across all checks of this declaration.
+  std::uint64_t flagged{0};
+  bool operator==(const ExcitationStatus &) const = default;
+};
+
+/// One entry per (agent, source) for its heartbeat deadline, one per
+/// (agent, source, predicate) for its data or unfreeze deadline, and one per
+/// (agent, declaration) for a freeze check. `pid` and `principal` come first so
+/// `removeSource(pid, principal)` erases `Heartbeat`/`Data`/`Unfreeze` in one
+/// contiguous range without touching `FreezeCheck` (whose `principal` is
+/// empty), while `removePid(pid)` erases every entry for the agent.
 struct LivenessKey {
+  enum class Kind : std::uint8_t { Heartbeat, Data, Unfreeze, FreezeCheck };
   std::string pid;
   std::string principal;
+  Kind kind{Kind::Heartbeat};
   std::optional<std::string> predicate;
+  std::uint64_t declarationId{0};
   auto operator<=>(const LivenessKey &) const = default;
 };
 
@@ -132,9 +163,11 @@ inline void LivenessHeap::remove(const LivenessKey &key) {
 
 inline void LivenessHeap::removeSource(const std::string &pid,
                                        const std::string &principal) {
-  // `nullopt` orders before any predicate, so the source's entries are one
-  // contiguous run starting at its heartbeat entry.
-  for (auto it = entries_.lower_bound({pid, principal, std::nullopt});
+  // `Heartbeat` + `nullopt` + 0 orders before every other entry of this
+  // source, so `Heartbeat`/`Data`/`Unfreeze` form one contiguous run without
+  // touching `FreezeCheck` entries (whose `principal` is empty).
+  for (auto it = entries_.lower_bound(
+           {pid, principal, LivenessKey::Kind::Heartbeat, std::nullopt, 0});
        it != entries_.end() && it->first.pid == pid &&
        it->first.principal == principal;) {
     order_.erase({it->second.deadline, it->first});
@@ -143,7 +176,8 @@ inline void LivenessHeap::removeSource(const std::string &pid,
 }
 
 inline void LivenessHeap::removePid(const std::string &pid) {
-  for (auto it = entries_.lower_bound({pid, std::string{}, std::nullopt});
+  for (auto it = entries_.lower_bound(
+           {pid, std::string{}, LivenessKey::Kind::Heartbeat, std::nullopt, 0});
        it != entries_.end() && it->first.pid == pid;) {
     order_.erase({it->second.deadline, it->first});
     it = entries_.erase(it);

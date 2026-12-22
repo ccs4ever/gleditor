@@ -100,8 +100,16 @@ enum class IncarnationPolicy : std::uint8_t {
   Signed,
 };
 
+/// Per-predicate freeze detection parameters (design 5.5): window duration
+/// (at least `heartbeat_floor_ms`) and minimum movement (finite, > 0).
+struct FreezeExpectation {
+  std::chrono::milliseconds window{};
+  double minChange{};
+  bool operator==(const FreezeExpectation &) const = default;
+};
+
 /// One row of the binding table (9.2); W1 builds it from the approved carrier.
-/// The liveness expectations (c1) are optional device facts, and every
+/// The liveness expectations (c1, c2) are optional device facts, and every
 /// duration, the lifetime included, is at least `heartbeat_floor_ms`.
 struct SourceBinding {
   std::string alias;
@@ -121,6 +129,9 @@ struct SourceBinding {
   /// How often a predicate commits a reading, per predicate; a key must name
   /// one of `predicates`.
   std::map<std::string, std::chrono::milliseconds> data;
+  /// Per-predicate freeze window and minimum change; each key must name one
+  /// of `predicates`.
+  std::map<std::string, FreezeExpectation> freeze;
 };
 
 /// What the adapter tells the host's audit sink, outside the outcome log.

@@ -117,7 +117,7 @@ void Gen::emitRtClockNote() {
     requireTrue(same, appendFirst);
     find(last, kSegAnchorSteady, lastAs);
     branchIfZero(lastAs, append);
-    emit(OpcodeKind::Lte, "notnewer?", {D(s), D(lastAs)}, {t});
+    emit(OpcodeKind::Lt, "older?", {D(s), D(lastAs)}, {t});
     requireTrue(t, inPlace);
     jump(done);
     place(inPlace);
@@ -306,10 +306,12 @@ void Gen::emitClockEntry(CellRef entryLabel) {
   place(entryLabel);
   const FieldInfo &turn = fields_.at(std::string(kFieldTurn));
   const CellRef tp = reg(), clock = reg(), rb = reg(), status = reg(),
-                delta = reg(), u = reg(), ok = reg(), lv = reg();
+                delta = reg(), u = reg(), ok = reg(), lv = reg(), fc = reg(),
+                anyMutated = reg();
+  movC(anyMutated, false_);
   const CellRef malformed = newLabel(), noRebase = newLabel(),
                 finished = newLabel(), noClock = newLabel(),
-                liveness = newLabel();
+                liveness = newLabel(), freeze = newLabel();
   mov(S(tp), S(rd(S(turn.nameCell), core_.dims().values)));
   const auto find = [&](CellRef record, std::string_view name, CellRef out) {
     mov(S(a0_), S(record));
@@ -320,15 +322,20 @@ void Gen::emitClockEntry(CellRef entryLabel) {
   find(tp, kTurnClock, clock);
   find(tp, kTurnClockRebase, rb);
   find(tp, kTurnLiveness, lv);
+  find(tp, kTurnFreezeCheck, fc);
   {
-    const CellRef second = newLabel(), third = newLabel(), proceed = newLabel();
+    const CellRef second = newLabel(), third = newLabel(), fourth = newLabel(),
+                  proceed = newLabel();
     branchIfZero(clock, second);
     jump(proceed);
     place(second);
     branchIfZero(rb, third);
     jump(proceed);
     place(third);
-    branchIfZero(lv, malformed);
+    branchIfZero(lv, fourth);
+    jump(proceed);
+    place(fourth);
+    branchIfZero(fc, malformed);
     place(proceed);
   }
   branchIfZero(clock, noClock);
@@ -344,6 +351,7 @@ void Gen::emitClockEntry(CellRef entryLabel) {
   // its clock (design 5.4); later ones find nothing to do.
   mov(S(a0_), S(clock));
   callLabel(routineLabel(rtLivenessRebase_, &Gen::emitRtLivenessRebase));
+  emit(OpcodeKind::Or, "mut?", {S(anyMutated), S(r0_)}, {anyMutated});
   place(noClock);
   branchIfZero(rb, liveness);
   {
@@ -370,10 +378,22 @@ void Gen::emitClockEntry(CellRef entryLabel) {
     place(noRebase);
   }
   place(liveness);
-  branchIfZero(lv, finished);
+  branchIfZero(lv, freeze);
   mov(S(a0_), S(lv));
   callLabel(routineLabel(rtLivenessTurn_, &Gen::emitRtLivenessTurn));
+  emit(OpcodeKind::Or, "mut?", {S(anyMutated), S(r0_)}, {anyMutated});
+  place(freeze);
+  branchIfZero(fc, finished);
+  mov(S(a0_), S(fc));
+  callLabel(routineLabel(rtFreezeCheck_, &Gen::emitRtFreezeCheck));
+  emit(OpcodeKind::Or, "mut?", {S(anyMutated), S(r0_)}, {anyMutated});
   place(finished);
+  {
+    const CellRef noBump = newLabel();
+    requireTrue(anyMutated, noBump);
+    callBumpStateVersion();
+    place(noBump);
+  }
   endObservation(kTurnResultCommitted);
   place(malformed);
   endObservation(kTurnResultIngestionFault);

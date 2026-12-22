@@ -24,14 +24,13 @@ The siblings are [Vortex](vortex-hyperstructural-runtime.md) (the runtime),
 [§13](#13-refused-alternatives) records why this document does not take that route.
 
 The document separates what is built, what is a prerequisite specified elsewhere, and what this
-document owes. Version 4.0 incorporates the approved language harmonization (Proposals P31–P35) and
-metacircular extensions (Proposals P26–P30, P36–P38), establishing universal 1-based indexing,
-canonical nominal Option types, delimiter orthogonality, the Four-Tier Evaluation Hierarchy,
-epistemic ingestion under the Nelsonian persistence invariant, first-class ZigZag primitives,
-algebraic pattern matching, multi-arm plan guards with intra-turn speculation isolation, tree-backed
-maps over orthogonal dimensions `d.left` and `d.right`, dynamic image spawning, and first-class
-`MicroVersion` literals with hypertime substrate methods. All twenty-seven core and language
-proposals (P1–P14, P26–P38) are approved.
+document owes. Version 4.1 incorporates goal-directed conditions and empty places: there is no
+surface `Bool` or `Opt<T>` type, and failed lookups or conversions fail as goals. It retains the
+approved language harmonization (Proposals P31–P35) and metacircular extensions (Proposals P26–P30,
+P36–P38), including universal 1-based indexing, delimiter orthogonality, epistemic ingestion,
+first-class ZigZag primitives, algebraic pattern matching, multi-arm plan guards, tree-backed maps,
+dynamic image spawning, and `MicroVersion` literals with hypertime substrate methods. All
+twenty-seven core and language proposals (P1–P14, P26–P38) are approved.
 
 ______________________________________________________________________
 
@@ -92,9 +91,9 @@ handlers today — the other eleven modules are scaffold. What remains unbuilt i
 and adapter that would run the lowered programs, plus the checker-admitted but compiler-refused
 surfaces this document marks "phantom" and the deferred §10 modules. P1's opcode and P12/P13's core
 behaviors have focused runtime tests. "Built" in the table refers to the named mechanism in the
-tree. A second actor compiler and executor, from the epistemic-arbitration work, lives in
-`vagent/runtime/` with its own command line (`vagent-runtime`); it is merged alongside and not yet
-unified with this pipeline.
+tree. The epistemic-arbitration compiler remains a separate AST/runtime under `vagent/runtime/`,
+but its `check-runtime` and `run --engine=runtime` commands share the unified `vagent` executable
+with the lineage runner.
 
 | Concept                      | Mechanism                                                                                                  | State                                                                |
 | ---------------------------- | ---------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------- |
@@ -1816,7 +1815,7 @@ Pattern       ::= LiteralPattern
                 | ListPattern
                 | RecordPattern ;
 
-LiteralPattern ::= IntLit | FloatLit | StrLit | BoolLit | 'none' | MicroVersionLiteral ;
+LiteralPattern ::= IntLit | FloatLit | StrLit | MicroVersionLiteral ;
 WildcardPattern ::= '_' ;
 VariablePattern ::= '?' Ident ;
 CtorPattern   ::= Ident [ '(' [ Pattern { ',' Pattern } ] ')' ] ;
@@ -2107,7 +2106,7 @@ imported explicitly.
 | relay        | the host's fan-out into hosted spaces                                                                                                                                                                                                                                                                                                                                                                                                        |
 | capacities   | `Schedules` (`after(d: Duration, e: Event): Timer`, `periodic(d: Duration, e: Event): Timer`, `cancel(t: Timer)`); `Clock` (`now(): Time`); `Accepts` (`accepts(sender: Agent, goal_name: Str)`); `Logging` (`info(m: Str)`, `debug(m: Str)`) — **pseudo-capacities: checker-registered, lowering deferred** (§10 note)                                                                                                                      |
 | functions    | `intentions(): [Intention]` (top-level only; a drop covers their subgoals), `is_maintain(i: Intention)` (succeeds or fails), `restorers(i: Intention): [Intention]`, `members(s: Space): [Agent]`, `children(): [Agent]`, `text(x): Str` (built into the checker for every type) — **helper functions: checker-registered, several lack lowering** (§10 note)                                                                                |
-| scalar funcs | `abs(i: Int): Int`, `min(a: Int, b: Int): Int`, `max(a: Int, b: Int): Int`, `clamp(v: Int, lo: Int, hi: Int): Int`, `trim(s: Str): Str`, `to_lower(s: Str): Str`, `to_upper(s: Str): Str`, `str_len(s: Str): Int`, `byte_at(s: Str, i: Int): Int` (fails out of range; the deliberate 0-based exception, §8.3), `str_slice(s: Str, from: Int, to: Int): Str`, `int_to_str(i: Int): Str`, `str_to_int(s: Str): Opt<Int>` (`none` on no parse) |
+| scalar funcs | `abs(i: Int): Int`, `min(a: Int, b: Int): Int`, `max(a: Int, b: Int): Int`, `clamp(v: Int, lo: Int, hi: Int): Int`, `trim(s: Str): Str`, `to_lower(s: Str): Str`, `to_upper(s: Str): Str`, `str_len(s: Str): Int`, `byte_at(s: Str, i: Int): Int` (fails out of range; the deliberate 0-based exception, §8.3), `str_slice(s: Str, from: Int, to: Int): Str`, `int_to_str(i: Int): Str`, `str_to_int(s: Str): Int` (fails when the input is not an integer) |
 | events       | `Initialize`, `Destroy`, `GoalAchieved{intention, goal}`, `GoalFailed{intention, goal, cause}`, `GoalDropped{intention, goal}`, `PlanFailed{intention, plan, cause}`, `EffectFailed{capacity, method, cause}`, `ConditionFault{intention, cause}`, `ChildDown{child}`, `ChildStopping{child, cause}`, `SpawnFailed{child}`, `DeliveryFailed{to, kind, cause}`, `Moved{name}`                                                                 |
 
 A timer is an entry in `$timers`: id, due time, period, and a copied event. When it falls due, the
@@ -2353,6 +2352,11 @@ were found while building the adapter and the compiler and **approved** then. Pr
 P36–P38 were approved in the Metacircular Extensions specification, and P31–P35 were approved in the
 Language Harmonization specification. The design depends on all twenty-nine proposals. For every
 row, the "Without it" column records what the change buys.
+
+*Numbering note:* [design/vagent-metaprogramming.md](vagent-metaprogramming.md) defines separate
+metaprogramming proposals numbered **P15** (runtime opcode-kind immutability) and **P16**
+(adapter-side fragment reference relocation across checkpoint/resume); those are distinct from this
+document's language **P15** (`ActorExecution::spawnRequest`) and **P16** (`#Point` handle operands).
 
 | No. | Change                                                                                                                                                                                                                                                                                                                         | Where                                                                                                                                                                                                                                                 | Why it cannot live in `std:agent` or the adapter                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  | Without it                                                                                                                                                                                                                                                                                                | Used by                              |
 | --- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------ |

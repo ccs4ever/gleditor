@@ -153,6 +153,93 @@ TEST(VagentCli, MissingFileExitsTwo) {
   EXPECT_EQ(res.exitCode, 2) << res.output;
 }
 
+TEST(VagentCli, CheckRuntimeReportsEpistemicDiagnostics) {
+  REQUIRE_VAGENT(bin);
+  struct Case {
+    const char *name;
+    const char *source;
+    const char *expectedCode;
+    const char *extraNeedle;
+  };
+  const Case cases[] = {
+      {
+          "vagent_cli_epistemic_risk.vagent",
+          R"vagent(
+predicate p(key k: Str, v: Bool)
+  arbitrated by truest(model: "online_sgd", risk: "lcb", min_confidence: 0.5,
+    prior_alpha: 1, prior_beta: 1, clock: "wall", max_age: 5s)
+agent A { var n: Int := 0 }
+)vagent",
+          "UnsupportedRiskModel",
+          "lcb",
+      },
+      {
+          "vagent_cli_epistemic_readonly.vagent",
+          R"vagent(
+predicate door(key id: Str, open: Bool)
+  arbitrated by truest(model: "beta_reputation", min_confidence: 0.5,
+    prior_alpha: 1, prior_beta: 1, clock: "wall", max_age: 5s)
+question q(): Bool
+agent A {
+  answer q(): Bool { if believes door("a", ?o) then true else false }
+}
+)vagent",
+          "EpistemicInReadOnly",
+          "door",
+      },
+      {
+          "vagent_cli_epistemic_impure_ranked.vagent",
+          R"vagent(
+predicate alerts(key id: Str, level: Int)
+  arbitrated by ranked(model: "beta_reputation", min_confidence: 0.5,
+    prior_alpha: 1, prior_beta: 1, clock: "wall", max_age: 5s)
+event Go { }
+agent A {
+  var count: Int := 0
+  on Go {
+    for believes ranked alerts("a", ?l) do { count := count + l }
+  }
+}
+)vagent",
+          "ImpureRankedBody",
+          "ranked",
+      },
+      {
+          "vagent_cli_epistemic_variance_mismatch.vagent",
+          R"vagent(
+predicate at(key who: Str, x: Float)
+  arbitrated by truest(model: "beta_reputation", min_confidence: 0.7,
+    prior_alpha: 1, prior_beta: 1, clock: "wall", max_age: 5s,
+    cluster_tolerance: 0.25, frame: "map_enu", units: "metres",
+    min_variance: 0.001, max_variance: 100.0)
+event Go { }
+agent A {
+  on Go {
+    if believes consensus at("a", ?x) with uncertainty: ?v then {
+      let f: Float := v
+    }
+  }
+}
+)vagent",
+          "TypeMismatch",
+          "Variance",
+      },
+  };
+
+  for (const auto &c : cases) {
+    const auto path = writeSource(c.name, c.source);
+    const auto res  = runProcess(bin + " check-runtime " + path.string());
+    EXPECT_NE(res.exitCode, 0) << c.name << ": " << res.output;
+    EXPECT_NE(res.output.find(path.string() + ":"), std::string::npos)
+        << c.name << ": " << res.output;
+    EXPECT_NE(res.output.find(c.expectedCode), std::string::npos)
+        << c.name << ": " << res.output;
+    EXPECT_NE(res.output.find(c.extraNeedle), std::string::npos)
+        << c.name << ": " << res.output;
+    fs::remove(path);
+  }
+}
+
 // Section 12.1's scatter and gather with fields where it has beliefs.
 constexpr const char *scatterGatherFields = R"vagent(
 event SearchQuery { query_id: Str, pattern: Str }

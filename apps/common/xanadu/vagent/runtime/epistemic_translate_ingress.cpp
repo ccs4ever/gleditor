@@ -10,11 +10,14 @@
  * after that header.
  */
 #include <algorithm>
+#include <cmath>
 #include <ranges>
 #include <utility>
 
 #include "common/xanadu/vagent/runtime/epistemic_abi_clock.hpp"
+#include "common/xanadu/vagent/runtime/epistemic_abi_ledger.hpp"
 #include "common/xanadu/vagent/runtime/epistemic_translate.hpp"
+#include "common/xanadu/vagent/runtime/epistemic_translate_registry.hpp"
 #include "common/xanadu/vagent/runtime/runtime_abi.hpp"
 #include "common/xanadu/zigzag/cell_views.hpp"
 
@@ -72,10 +75,19 @@ agentRankRecords(const zigzag::ArenaManifold &arena, const CellRef agent,
         TransferRefusal::make(code, route, ActorError::ExecutionFailed,
                               {.subject = std::move(subject)}));
   };
-  bool haveAudience = false, haveLineage = false;
+  bool haveAudience = false, haveLineage = false, haveTurnCounter = false,
+       haveLedgerCounter  = false;
+  const auto checkCounter = [&](CellRef cell, std::string_view fieldName) {
+    const auto fields = fieldsOf(arena, vd, cell);
+    if (fields.size() != 1 || arena.textOf(fields.front().first) != fieldName ||
+        !fields.front().second)
+      return false;
+    const auto v = arena.asInt64(*fields.front().second);
+    return v && *v >= 0;
+  };
   for (const auto cell : zigzag::rankAfter(arena, agent, *dims.epistemic)) {
     const auto name = arena.textOf(cell);
-    if (name == kShapeHeaderName) continue;
+    if (name == kShapeHeaderName || name == kStateVersionHeaderName) continue;
     if (name == kAudienceRecordName) {
       // One identifier per agent: two would leave the devices' choice to
       // whichever a reader met first.
@@ -88,6 +100,52 @@ agentRankRecords(const zigzag::ArenaManifold &arena, const CellRef agent,
           !clockLineageWellFormed(arena, dims, cell))
         return refuse(TransferCode::StateInconsistent,
                       std::string(kLineageRecordName));
+    } else if (name == kTurnCounterRecordName) {
+      if (std::exchange(haveTurnCounter, true) ||
+          !checkCounter(cell, kTurnCounterField))
+        return refuse(TransferCode::StateInconsistent,
+                      std::string(kTurnCounterRecordName));
+    } else if (name == kLedgerCounterRecordName) {
+      if (std::exchange(haveLedgerCounter, true) ||
+          !checkCounter(cell, kLedgerCounterField))
+        return refuse(TransferCode::StateInconsistent,
+                      std::string(kLedgerCounterRecordName));
+    } else if (name == kVerVerRecordName) {
+      const auto fields = fieldsOf(arena, vd, cell);
+      if (fields.size() != 7)
+        return refuse(TransferCode::StateInconsistent,
+                      std::string(kVerVerRecordName));
+      for (const auto &[fname, fval] : fields) {
+        const auto fn = arena.textOf(fname);
+        if (!ownsVerVerField(fn))
+          return refuse(TransferCode::UnregisteredOwnedStructure, fn);
+        if (!fval)
+          return refuse(TransferCode::StateInconsistent,
+                        std::string(kVerVerRecordName));
+      }
+      const auto textOf =
+          [&](std::string_view fn) -> std::optional<std::string> {
+        const auto c = fieldValue(arena, vd, cell, fn);
+        return c ? std::optional{arena.textOf(*c)} : std::nullopt;
+      };
+      const auto intOf =
+          [&](std::string_view fn) -> std::optional<std::int64_t> {
+        const auto c = fieldValue(arena, vd, cell, fn);
+        return c ? arena.asInt64(*c) : std::nullopt;
+      };
+      const auto evRef  = textOf(kVerVerEvidenceRef);
+      const auto issuer = textOf(kVerVerIssuer);
+      const auto inc    = intOf(kVerVerIncarnation);
+      const auto seq    = intOf(kVerVerSequence);
+      const auto action = textOf(kVerVerAction);
+      const auto wallC  = fieldValue(arena, vd, cell, kVerVerWall);
+      const auto wall   = wallC ? arena.asDouble(*wallC) : std::nullopt;
+      const auto grant  = textOf(kVerVerGrantId);
+      if (!evRef || evRef->empty() || !issuer || !isAudienceToken(*issuer) ||
+          !inc || *inc < 0 || !seq || *seq < 0 || !action || action->empty() ||
+          !wall || !std::isfinite(*wall) || !grant || grant->empty())
+        return refuse(TransferCode::StateInconsistent,
+                      std::string(kVerVerRecordName));
     } else {
       return refuse(TransferCode::UnregisteredOwnedStructure, "d.epistemic");
     }

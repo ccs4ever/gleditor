@@ -167,6 +167,9 @@ DurableRevocationRegistry::admit(
   const std::lock_guard lock(mutex_);
   if (const auto verified = verifyRecord(record); !verified)
     return std::unexpected(verified.error());
+  if (devices_.contains(record.devicePublicKey) &&
+      (record.serialNumber == 0 || serials_.contains(record.serialNumber)))
+    return this;
   ledger_.appendDeviceRevocation(record);
   take(record);
   if (persist_ && !persist_(ledger_)) {
@@ -237,6 +240,9 @@ struct SignedVerifier::State {
     std::optional<std::int64_t> reportFloor;
     std::deque<std::int64_t> ring;
   };
+  /// Replay domain key: (audience, issuer), isolating actors that share one
+  /// device principal (design 3.6).
+  using SeenKey = std::pair<std::string, std::string>;
   /// A validated chain: the master, the device key and the certificate's
   /// digest together, so a hit under one master never stands for another
   /// (S-5).
@@ -256,7 +262,7 @@ struct SignedVerifier::State {
   const MasterKeys &masters;
   identity::StandardCryptoEngine engine;
   std::map<std::string, Budget, std::less<>> budgets;
-  std::map<std::string, Seen, std::less<>> seen;
+  std::map<SeenKey, Seen> seen;
   std::map<CacheKey, CacheEntry> cache;
   std::deque<CacheKey> cacheOrder;
   std::optional<std::chrono::system_clock::time_point> wallMark;
@@ -277,7 +283,7 @@ struct SignedVerifier::State {
     }
   }
 
-  std::expected<void, EpistemicRefusal>
+  std::expected<std::uint64_t, EpistemicRefusal>
   checkDelegation(const SignedMessage &message, const DelegatedTrust &trust,
                   const WallReading &wall) {
     const auto now = wallSecondsOf(wall);
@@ -306,7 +312,8 @@ struct SignedVerifier::State {
                  std::string(message.envelope.key.bytes.begin(),
                              message.envelope.key.bytes.end()),
                  toHex32(sha256Digest(derText))};
-    std::uint64_t serial = 0;
+    std::uint64_t serial    = 0;
+    std::uint64_t notBefore = 0;
     if (const auto hit = cache.find(key); hit != cache.end()) {
       // A hit skips path validation only; the window is still judged now.
       if (now < hit->second.notBefore || now > hit->second.notAfter) {
@@ -315,10 +322,13 @@ struct SignedVerifier::State {
         return Refusal(EpistemicRefusal::DelegationExpired);
       }
       ++stats.cacheHits;
-      serial = hit->second.serial;
+      serial    = hit->second.serial;
+      notBefore = hit->second.notBefore;
     } else {
       const auto cert = identity::StandardCryptoEngine::certificateFromDer(der);
       if (!cert) return Refusal(EpistemicRefusal::DelegationInvalid);
+      if (cert->serialNumber == 0)
+        return Refusal(EpistemicRefusal::DelegationInvalid);
       ++stats.pathValidations;
       // Called directly with the host wall clock, never 0: through
       // `DeviceDelegation::verify` a zero issue time skips the window (S-7).
@@ -333,7 +343,8 @@ struct SignedVerifier::State {
       }
       if (!(cert->subjectPublicKey == message.envelope.key))
         return Refusal(EpistemicRefusal::DelegationInvalid);
-      serial = cert->serialNumber;
+      serial    = cert->serialNumber;
+      notBefore = cert->notBefore;
       cacheInsert(std::move(key), {cert->notBefore, cert->notAfter, serial});
     }
     if (serial != 0 && revocations.isSerialRevoked(serial, now))
@@ -342,7 +353,7 @@ struct SignedVerifier::State {
         identity::StandardCryptoEngine::computeFingerprint(*master));
     if (!fingerprint || revocations.isIdentityRevoked(*fingerprint))
       return revoked(issuer);
-    return {};
+    return notBefore;
   }
 };
 
@@ -422,7 +433,8 @@ SignedVerifier::checkSigner(const SignedMessage &message,
 
 std::expected<void, EpistemicRefusal>
 SignedVerifier::checkUnseen(const SignedHeader &header) const {
-  const auto found = state_->seen.find(header.issuer);
+  const auto found =
+      state_->seen.find(State::SeenKey{header.audience, header.issuer});
   // Another incarnation is not this one's replay: a lower one is the
   // arena's `StaleIncarnation`, a higher one is new.
   if (found == state_->seen.end() ||
@@ -454,8 +466,9 @@ SignedVerifier::checkUnseen(const SignedHeader &header) const {
 
 std::expected<void, EpistemicRefusal>
 SignedVerifier::checkSignature(const SignedMessage &message,
-                               const SignerTrust &trust,
-                               const WallReading wall) {
+                               const SignerTrust &trust, const WallReading wall,
+                               std::optional<std::uint64_t> *notBefore) {
+  if (notBefore) notBefore->reset();
   auto &s = *state_;
   // For every binding, pinned too: a restart must never reopen a revoked key
   // while the durable list is still loading.
@@ -466,15 +479,17 @@ SignedVerifier::checkSignature(const SignedMessage &message,
           message.envelope.key, identity::kDomainVagentSigned,
           bytesOf(message.envelope.body), message.envelope.signature))
     return Refusal(EpistemicRefusal::BadSignature);
-  if (const auto *delegated = std::get_if<DelegatedTrust>(&trust.mode))
-    if (auto chain = s.checkDelegation(message, *delegated, wall); !chain)
-      return chain;
+  if (const auto *delegated = std::get_if<DelegatedTrust>(&trust.mode)) {
+    const auto chain = s.checkDelegation(message, *delegated, wall);
+    if (!chain) return Refusal(chain.error());
+    if (notBefore) *notBefore = *chain;
+  }
   if (s.revocations.isDeviceRevoked(message.envelope.key, wallSecondsOf(wall)))
     return s.revoked(message.header.issuer);
   return {};
 }
 
-std::expected<SignedMessage, EpistemicRefusal>
+std::expected<VerifiedMessage, EpistemicRefusal>
 SignedVerifier::verify(const std::string_view bytes, const TransportPeer &peer,
                        const BindingLookup binding, const WallReading wall,
                        const SteadyTime now) {
@@ -498,14 +513,16 @@ SignedVerifier::verify(const std::string_view bytes, const TransportPeer &peer,
     return refuse(shape.error(), issuer);
   if (auto unseen = checkUnseen(message->header); !unseen)
     return refuse(unseen.error(), issuer);
-  if (auto sig = checkSignature(*message, *trust, wall); !sig)
+  std::optional<std::uint64_t> notBefore;
+  if (auto sig = checkSignature(*message, *trust, wall, &notBefore); !sig)
     return refuse(sig.error(), issuer);
-  return message;
+  return VerifiedMessage{std::move(*message), notBefore};
 }
 
 SignedVerifier *SignedVerifier::noteSettled(const SignedHeader &header) {
-  auto [found, fresh] = state_->seen.try_emplace(header.issuer);
-  auto &seen          = found->second;
+  auto [found, fresh] =
+      state_->seen.try_emplace(State::SeenKey{header.audience, header.issuer});
+  auto &seen = found->second;
   if (fresh || header.incarnation > seen.incarnation)
     seen = State::Seen{.incarnation = header.incarnation};
   else if (header.incarnation < seen.incarnation)
@@ -535,9 +552,19 @@ SignedVerifier *SignedVerifier::noteSettled(const SignedHeader &header) {
   return this;
 }
 
-SignedVerifier *SignedVerifier::forget(const std::string_view issuer) {
-  if (const auto found = state_->seen.find(issuer); found != state_->seen.end())
+SignedVerifier *SignedVerifier::forget(const std::string_view audience,
+                                       const std::string_view issuer) {
+  if (const auto found = state_->seen.find(
+          State::SeenKey{std::string(audience), std::string(issuer)});
+      found != state_->seen.end())
     state_->seen.erase(found);
+  return this;
+}
+
+SignedVerifier *SignedVerifier::forget(const std::string_view issuer) {
+  std::erase_if(state_->seen, [&](const auto &entry) {
+    return entry.first.second == issuer;
+  });
   return this;
 }
 

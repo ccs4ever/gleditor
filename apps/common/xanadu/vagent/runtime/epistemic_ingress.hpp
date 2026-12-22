@@ -99,15 +99,40 @@ struct EpistemicSourceGrant {
   /// neither expire nor extend it.
   std::chrono::steady_clock::duration lifetime{};
   /// The device's declared heartbeat interval for the principal (design 5.1),
-  /// and for this predicate its data interval. Each is at least
-  /// `heartbeat_floor_ms` or `bindSource` refuses `InvalidBinding`.
+  /// and for this predicate its data interval and optional freeze-detection
+  /// parameters (`freezeWindow` and `freezeMinChange`, which must be paired).
+  /// Every duration is at least `heartbeat_floor_ms` and `freezeMinChange` is
+  /// finite and > 0, or `bindSource` refuses `InvalidBinding`.
   std::optional<std::chrono::milliseconds> heartbeat;
   std::optional<std::chrono::milliseconds> data;
+  std::optional<std::chrono::milliseconds> freezeWindow;
+  std::optional<double> freezeMinChange;
 };
 
 /// Queued, never committed: the ingestion turn decides that later.
 struct TransportReceipt {
   std::string eventId;
+};
+
+/// One label adjudication request handed to `AgentExecutor::applyLedger`
+/// (`I5-1a` harness & `M5` processing turns).
+struct LedgerApplyRequest {
+  std::string source;
+  std::string predicate;
+  std::string domain;
+  std::string targetObsId;
+  std::string effectiveId;
+  std::optional<std::string> predecessor;
+  std::int64_t y{1};
+  double q{1.0};
+  std::string evidenceRef{"ev-1"};
+  std::string issuer;
+  std::uint64_t incarnation{1};
+  std::uint64_t sequence{1};
+  std::string action{"confirm"};
+  double wall{0.0};
+  std::string grantId{"verify-grant"};
+  std::optional<std::vector<double>> features;
 };
 
 /// Refusals the executor gives before queueing (binding and observation
@@ -154,6 +179,10 @@ enum class EpistemicRefusal : std::uint8_t {
   UnknownGrant,
   SelfCertification,
   EntropyUnavailable,
+  /// Dependence groups (P19 I4-4).
+  InvalidDependencePartition,
+  UnauthorizedDependenceAdmission,
+  DependentMeasurements,
   /// The host's negative cache says the source is isolated; the arena would
   /// refuse the reading the same way, so no turn is spent on it.
   SourceFaulted,
@@ -231,6 +260,9 @@ enum class EpistemicRefusal : std::uint8_t {
   /// A `clock_pair` reply with no live challenge for its issuer, a nonce or
   /// audience that is not the challenge's, or one that came too late.
   ClockPairUnsolicited,
+  // Sensor health reports (P19 I3-3d, design 6.1 S-11). Logged, not counted,
+  // not chargeable; Retryable so the device may resend after the interval.
+  ReportRateLimited,
 };
 
 /// What the host may do with a refused event.

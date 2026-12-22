@@ -1278,13 +1278,18 @@ protected:
                      text(e, "removed")});
     return out;
   }
-  /// Every record of the profile's retired chain.
+  /// Every record of the profile's retired chain (`X-6`: under each
+  /// `CalibrationRecord`'s `d.trust` rank).
   std::vector<CellRef> retiredRecords() {
     const auto dims = registerDimensions(arena());
     const auto p    = profile();
     if (!p) return {};
-    return zigzag::rankAfter(arena(), *p, dims.epistemic) |
-           std::ranges::to<std::vector<CellRef>>();
+    std::vector<CellRef> out;
+    for (const auto calib : zigzag::rankAfter(arena(), *p, dims.epistemic)) {
+      for (const auto rec : zigzag::rankAfter(arena(), calib, dims.trust))
+        out.push_back(rec);
+    }
+    return out;
   }
   /// A reason the device would add (I3-3), written straight into the arena.
   void addDeviceReason(std::string_view kind, std::string_view code) {
@@ -1910,9 +1915,10 @@ TEST_F(VagentEpistemicHealthActions,
     for (const auto dim : walk)
       if (const auto next = arena().linked(cell, dim)) stack.push_back(*next);
   }
-  std::fprintf(stderr, "MEASURE health structure at R=3 A=4: %zu of %lld\n",
-               used, static_cast<long long>(healthBound(3, 4)));
-  EXPECT_LE(static_cast<std::int64_t>(used), healthBound(3, 4));
+  std::fprintf(stderr,
+               "MEASURE health structure at R=3 Rd=1 Re=3 A=4: %zu of %lld\n",
+               used, static_cast<long long>(healthBound(3, 1, 3, 4)));
+  EXPECT_LE(static_cast<std::int64_t>(used), healthBound(3, 1, 3, 4));
 }
 
 TEST_F(VagentEpistemicHealthActions, OrdinaryAdmissionReservesTheHealthBound) {
@@ -1920,17 +1926,17 @@ TEST_F(VagentEpistemicHealthActions, OrdinaryAdmissionReservesTheHealthBound) {
   start();
   EXPECT_EQ(send(reading("a")), "Committed");
   const auto census = *ex().epistemicCells(pid);
-  const auto bound  = static_cast<std::size_t>(healthBound(3, 4));
-  EXPECT_EQ(bound, 142U);
+  const auto bound  = static_cast<std::size_t>(healthBound(3, 1, 3, 4));
+  EXPECT_EQ(bound, 190U);
 
   LocalHost::Options tight;
   tight.settings.epistemic.cells = census + bound - 1;
   start(kActionProgram, tight);
   // One cell short of the census plus the reserve: refused, writing nothing
-  // but the bind's audience record (3 cells, I3-3a2) and clock lineage (3 + 11
-  // cells with one synchronised segment, I3-3b2).
+  // but the bind's turn counter (3 cells), audience record (3 cells, I3-3a2),
+  // and clock lineage (3 + 11 cells with one synchronised segment, I3-3b2).
   EXPECT_EQ(send(reading("a")), "EpistemicBudget");
-  EXPECT_EQ(*ex().epistemicCells(pid), 3U + 3U + 11U);
+  EXPECT_EQ(*ex().epistemicCells(pid), 3U + 3U + 3U + 11U);
 
   LocalHost::Options exact;
   exact.settings.epistemic.cells = census + bound;
@@ -1949,7 +1955,7 @@ TEST_F(VagentEpistemicHealthActions,
   const auto census = *ex().epistemicCells(pid);
   LocalHost::Options exact;
   exact.settings.epistemic.cells =
-      census + static_cast<std::size_t>(healthBound(3, 4));
+      census + static_cast<std::size_t>(healthBound(3, 1, 3, 4));
   start(kActionProgram, exact);
   EXPECT_EQ(send(reading("a")), "Committed");
   EXPECT_EQ(send(reading("b")), "EpistemicBudget");
@@ -1965,7 +1971,7 @@ TEST_F(VagentEpistemicHealthActions, ADegradeOnATombstoneGetsNoHeadroom) {
   // the same tombstone still lands. Measured first: one reading's census, the
   // tombstone it leaves, and what a degrade on that tombstone writes.
   start();
-  // The agent's own cells (the audience record of I3-3a2) are in every
+  // The agent's own cells (turn counter + audience + lineage) are in every
   // census below once, so the reading's share is measured without them.
   host->pump();
   const auto agent = *ex().epistemicCells(pid);
@@ -1980,7 +1986,7 @@ TEST_F(VagentEpistemicHealthActions, ADegradeOnATombstoneGetsNoHeadroom) {
 
   // One cell short of the tombstone, a live source's reading and its reserve,
   // and the degrade: inside the headroom, outside the ordinary ceiling.
-  const auto bound = static_cast<std::size_t>(healthBound(3, 4));
+  const auto bound = static_cast<std::size_t>(healthBound(3, 1, 3, 4));
   LocalHost::Options tight;
   tight.settings.epistemic.cells = tombstone + reading1 + bound + degrade - 1;
   start(kActionProgram, tight);
