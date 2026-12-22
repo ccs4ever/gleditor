@@ -96,7 +96,7 @@ predicate level(v: Float)
     prior_alpha: 1, prior_beta: 1, clock: "wall", max_age: 10s,
     cluster_tolerance: 0.5, frame: "enu", units: "m",
     min_variance: 0.0001, max_variance: 100.0)
-predicate door(key id: Str, open: Bool)
+predicate door(key id: Str, state: Int)
   arbitrated by ranked(model: "beta_reputation", min_confidence: 0.5,
     prior_alpha: 2, prior_beta: 2, clock: "wall", max_age: 10s)
 event Quit { }
@@ -307,7 +307,7 @@ CheckedObservation pickObservation(FuzzedDataProvider &in, double now,
     o.tuple = {WireValue::text(
         keys[in.ConsumeIntegralInRange<std::size_t>(0, keys.size() - 1)])};
     if (o.predicate == "door")
-      o.tuple.push_back(WireValue::boolean(in.ConsumeBool()));
+      o.tuple.push_back(WireValue::integer(in.ConsumeBool() ? 1 : 0));
     else
       o.tuple.push_back(WireValue::real(pickDouble(in)));
   } else {

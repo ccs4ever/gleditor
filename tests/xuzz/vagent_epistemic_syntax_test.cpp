@@ -24,16 +24,16 @@ namespace xanadu::vagent::runtime {
 namespace {
 
 constexpr std::string_view kDiscreteDecls = R"vagent(
-predicate door(key id: Str, open: Bool)
+predicate door(key id: Str, open: Str)
   arbitrated by truest(model: "beta_reputation", min_confidence: 0.5,
     prior_alpha: 1, prior_beta: 1, clock: "wall", max_age: 5s)
 predicate alerts(key id: Str, level: Int)
   arbitrated by ranked(model: "beta_reputation", min_confidence: 0.5,
     prior_alpha: 1, prior_beta: 1, clock: "wall", max_age: 5s)
-predicate door_untested(key id: Str, open: Bool)
+predicate door_untested(key id: Str, open: Str)
   arbitrated by truest(model: "beta_reputation", min_confidence: 0.5,
     prior_alpha: 1, prior_beta: 1, clock: "wall", max_age: 5s,
-    allow_untested: true)
+    allow_untested)
 )vagent";
 
 constexpr std::string_view kContinuousDecls = R"vagent(
@@ -45,7 +45,7 @@ predicate at(key who: Str, x: Float)
 predicate at_untested(key who: Str, x: Float)
   arbitrated by truest(model: "beta_reputation", min_confidence: 0.7,
     prior_alpha: 1, prior_beta: 1, clock: "wall", max_age: 5s,
-    allow_untested: true, cluster_tolerance: 0.25, frame: "map_enu",
+    allow_untested, cluster_tolerance: 0.25, frame: "map_enu",
     units: "metres", min_variance: 0.001, max_variance: 100.0)
 )vagent";
 
@@ -178,7 +178,7 @@ TEST(VagentEpistemicSyntax, UnarbitratedModifierOrUncertaintyIsInvalidPolicy) {
 
 TEST(VagentEpistemicSyntax, UnsupportedRiskModelOnLcbWithOnlineSgd) {
   constexpr std::string_view source = R"vagent(
-predicate p(key k: Str, v: Bool)
+predicate p(key k: Str, v: Str)
   arbitrated by truest(model: "online_sgd", risk: "lcb", min_confidence: 0.5,
     prior_alpha: 1, prior_beta: 1, clock: "wall", max_age: 5s)
 agent A { var n: Int := 0 }
@@ -202,7 +202,7 @@ TEST(VagentEpistemicSyntax, OverrideAndUncertaintyValidation) {
                               "if believes consensus door(\"a\", ?o) then ()")),
       CheckErrorCode::InvalidEpistemicPolicy));
 
-  // `consensus` override when `allow_untested: true` is refused.
+  // `consensus` override when `allow_untested` is enabled is refused.
   EXPECT_TRUE(
       hasError(checkSource(withHandler(
                    kContinuousDecls,
@@ -274,7 +274,7 @@ agent A {
 TEST(VagentEpistemicSyntax, EpistemicInReadOnlyButAllowedInStrictCondition) {
   const std::string base = std::string(kDiscreteDecls) + R"vagent(
 predicate plain(id: Str)
-question q(): Bool
+question q(): Int
 event Go { }
 )vagent";
   // Allowed in handler strict `if` condition.
@@ -284,24 +284,24 @@ event Go { }
   // Allowed for plain predicate in `answer`.
   EXPECT_TRUE(checkSource(
       base +
-      "\nagent A {\n  answer q(): Bool { believes plain(\"a\")\n true }\n}\n"));
+      "\nagent A {\n  answer q(): Int { believes plain(\"a\")\n 1 }\n}\n"));
   // Direct arbitrated query in `answer` -> EpistemicInReadOnly.
   EXPECT_TRUE(hasError(
-      checkSource(base + "\nagent A {\n  answer q(): Bool { if believes "
-                         "door(\"a\", ?o) then true else false }\n}\n"),
+      checkSource(base + "\nagent A {\n  answer q(): Int { if believes "
+                         "door(\"a\", ?o) then 1 else 0 }\n}\n"),
       CheckErrorCode::EpistemicInReadOnly));
   EXPECT_TRUE(hasError(
-      checkSource(base + "\nagent A {\n  answer q(): Bool { for believes "
-                         "ranked alerts(\"a\", ?l) do ()\n true }\n}\n"),
+      checkSource(base + "\nagent A {\n  answer q(): Int { for believes "
+                         "ranked alerts(\"a\", ?l) do ()\n 1 }\n}\n"),
       CheckErrorCode::EpistemicInReadOnly));
   // Transitive `def` calling arbitrated query from `answer` ->
   // EpistemicInReadOnly.
   EXPECT_TRUE(hasError(checkSource(base + R"vagent(
 agent A {
-  def read_door(): Bool {
-    if believes truest door("a", ?o) then o else false
+  def read_door(): Int {
+    if believes truest door("a", ?o) then 1 else 0
   }
-  answer q(): Bool { read_door() }
+  answer q(): Int { read_door() }
 }
 )vagent"),
                        CheckErrorCode::EpistemicInReadOnly));

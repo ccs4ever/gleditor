@@ -33,7 +33,7 @@ ProcessResult runProcess(const std::string &cmd) {
 }
 
 std::string vagentBin() {
-  return fs::exists("build/vagent-runtime") ? "build/vagent-runtime" : "";
+  return fs::exists("build/vagent") ? "build/vagent" : "";
 }
 
 fs::path writeSource(const std::string &name, const std::string &text) {
@@ -104,8 +104,7 @@ agent A {
 #define REQUIRE_VAGENT(bin)                                                    \
   const std::string bin = vagentBin();                                         \
   if ((bin).empty()) {                                                         \
-    GTEST_SKIP() << "build/vagent-runtime not found; run "                     \
-                    "`make vagent-runtime`";                                   \
+    GTEST_SKIP() << "build/vagent not found; run `make vagent`";               \
   }
 
 TEST(VagentCli, ExistingFrontendStillChecksStandardInput) {
@@ -165,7 +164,7 @@ TEST(VagentCli, CheckRuntimeReportsEpistemicDiagnostics) {
       {
           "vagent_cli_epistemic_risk.vagent",
           R"vagent(
-predicate p(key k: Str, v: Bool)
+predicate p(key k: Str, v: Str)
   arbitrated by truest(model: "online_sgd", risk: "lcb", min_confidence: 0.5,
     prior_alpha: 1, prior_beta: 1, clock: "wall", max_age: 5s)
 agent A { var n: Int := 0 }
@@ -176,12 +175,12 @@ agent A { var n: Int := 0 }
       {
           "vagent_cli_epistemic_readonly.vagent",
           R"vagent(
-predicate door(key id: Str, open: Bool)
+predicate door(key id: Str, open: Str)
   arbitrated by truest(model: "beta_reputation", min_confidence: 0.5,
     prior_alpha: 1, prior_beta: 1, clock: "wall", max_age: 5s)
-question q(): Bool
+question q(): Int
 agent A {
-  answer q(): Bool { if believes door("a", ?o) then true else false }
+  answer q(): Int { if believes door("a", ?o) then 1 else 0 }
 }
 )vagent",
           "EpistemicInReadOnly",

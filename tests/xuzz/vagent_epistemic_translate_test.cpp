@@ -330,7 +330,7 @@ predicate at(key who: Str, x: Float)
   arbitrated by truest(model: "beta_reputation", min_confidence: 0.65,
     prior_alpha: 1.5, prior_beta: 2.5, clock: "actor_mapped", max_age: 12s,
     clock_skew: 50ms, max_uncertainty: 5s, decay: 2s, alignment: 250ms,
-    score_tolerance: 1e-7, allow_untested: true, risk: "lcb", c: 2.25,
+    score_tolerance: 1e-7, allow_untested, risk: "lcb", c: 2.25,
     epsilon_w: 1e-5, epsilon_floor: 0.02, feedback_horizon: 4s,
     alternative_set: "functional_exhaustive", cluster_tolerance: 0.5,
     frame: "enu", units: "m", min_variance: 0.0001, max_variance: 100.0,

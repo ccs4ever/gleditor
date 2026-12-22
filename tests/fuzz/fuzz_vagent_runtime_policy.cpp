@@ -104,7 +104,7 @@ extern "C" int LLVMFuzzerTestOneInput(const std::uint8_t *data,
                                 size - 1);
   const std::string source =
       std::string(continuous ? "predicate p(key k: Str, x: Float)\n"
-                             : "predicate p(key k: Str, open: Bool)\n") +
+                             : "predicate p(key k: Str, open: Str)\n") +
       "  arbitrated by " + std::string(clause) + "\nagent A {}\n";
   const auto policy = accepted(source);
   if (!policy) return 0;

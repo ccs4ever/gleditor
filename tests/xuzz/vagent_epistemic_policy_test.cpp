@@ -621,7 +621,7 @@ TEST(VagentEpistemicPolicy, V3DefaultsAndCanonicalEncodingAreComplete) {
   EXPECT_EQ(kPolicyEncoding, "vagent-policy-3");
   auto discrete = checkSource(withAgent(kDiscrete));
   ASSERT_TRUE(discrete);
-  const auto &d = policyOf(*discrete, "door");
+  const auto d = policyOf(*discrete, "door");
   EXPECT_EQ(d.clockSkewMs, 0);
   EXPECT_EQ(d.maxUncertaintyMs, d.maxAgeMs);
   EXPECT_FALSE(d.decayMs.has_value());
@@ -642,12 +642,12 @@ TEST(VagentEpistemicPolicy, V3DefaultsAndCanonicalEncodingAreComplete) {
 
   // `risk: "lcb"` defaults `c` to 1.0, and omitted defaults match explicit.
   auto lcbDefault  = checkSource(withAgent(
-      R"(predicate door(key id: Str, open: Bool)
+      R"(predicate door(key id: Str, open: Str)
   arbitrated by ranked(model: "beta_reputation", min_confidence: 0.5,
     prior_alpha: 2, prior_beta: 2, clock: "wall", max_age: 10s,
     risk: "lcb"))"));
   auto lcbExplicit = checkSource(withAgent(
-      R"(predicate door(key id: Str, open: Bool)
+      R"(predicate door(key id: Str, open: Str)
   arbitrated by ranked(model: "beta_reputation", min_confidence: 0.5,
     prior_alpha: 2, prior_beta: 2, clock: "wall", max_age: 10s,
     risk: "lcb", c: 1.0, alignment: 0ms, score_tolerance: 1e-9,
