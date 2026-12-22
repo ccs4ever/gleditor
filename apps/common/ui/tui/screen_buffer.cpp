@@ -205,7 +205,12 @@ void VirtualScreenBuffer::put(int x, int y, char32_t cp, Style style) {
 
   if (w == 2) {
     if (x + 1 < width_) {
-      grid_[idx]     = ScreenCell{cp, asciiCh, 2, style};
+      grid_[idx] = ScreenCell{cp, asciiCh, 2, style};
+      // If the new continuation cell overwrites the primary cell of another
+      // double-width glyph, reset that glyph's now-orphaned continuation cell
+      if (grid_[idx + 1].width == 2 && x + 2 < width_) {
+        grid_[idx + 2] = ScreenCell{U' ', ' ', 1, style};
+      }
       grid_[idx + 1] = ScreenCell{U' ', ' ', 0, style};
     } else {
       grid_[idx] = ScreenCell{U' ', ' ', 1, style};

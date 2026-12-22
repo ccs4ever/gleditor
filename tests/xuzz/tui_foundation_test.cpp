@@ -102,6 +102,20 @@ TEST(TuiFoundationScreenBuffer, WideCodepointReservesContinuationCell) {
   EXPECT_EQ(buf.at(1, 0).width, 0);
 }
 
+TEST(TuiFoundationScreenBuffer, WideGlyphOverlappingWideGlyphClearsOrphan) {
+  VirtualScreenBuffer buf(10, 1);
+  // U+4E00 occupies cells 1-2; U+4E8C at cell 0 claims cell 1 as its
+  // continuation, so cell 2 must no longer be a width-0 continuation.
+  buf.put(1, 0, U'\x4E00');
+  buf.put(0, 0, U'\x4E8C');
+  EXPECT_EQ(buf.at(0, 0).codepoint, U'\x4E8C');
+  EXPECT_EQ(buf.at(0, 0).width, 2);
+  EXPECT_EQ(buf.at(1, 0).width, 0);
+  EXPECT_EQ(buf.at(2, 0).codepoint, U' ');
+  EXPECT_EQ(buf.at(2, 0).width, 1);
+  EXPECT_EQ(buf.line(0), "\xe4\xba\x8c"); // 二 U+4E8C
+}
+
 TEST(TuiFoundationScreenBuffer, DirtyFlagTransitionsAndFrameCount) {
   VirtualScreenBuffer buf(10, 2);
   buf.clearDirty();
