@@ -25,31 +25,39 @@ namespace xanadu::vagent::tui {
 
 namespace {
 
-std::vector<std::string> tokenize(std::string_view line) {
-  std::vector<std::string> tokens;
-  std::string cur;
+/// One word of a command line. The quote characters are stripped from `text`,
+/// so `valueQuoted` remembers whether the part after the first '=' was quoted:
+/// `key="123"` is the text "123", not the integer 123.
+struct CommandToken {
+  std::string text;
+  bool valueQuoted = false;
+};
+
+std::vector<CommandToken> tokenize(std::string_view line) {
+  std::vector<CommandToken> tokens;
+  CommandToken cur;
   bool inQuote = false;
+  bool seenEq  = false;
   for (char c : line) {
     if (c == '"') {
       inQuote = !inQuote;
+      if (seenEq) cur.valueQuoted = true;
     } else if (c == ' ' && !inQuote) {
-      if (!cur.empty()) {
-        tokens.push_back(std::move(cur));
-        cur.clear();
-      }
+      if (!cur.text.empty()) tokens.push_back(std::move(cur));
+      cur    = CommandToken{};
+      seenEq = false;
     } else {
-      cur.push_back(c);
+      if (seenEq && inQuote) cur.valueQuoted = true;
+      if (c == '=') seenEq = true;
+      cur.text.push_back(c);
     }
   }
-  if (!cur.empty()) tokens.push_back(std::move(cur));
+  if (!cur.text.empty()) tokens.push_back(std::move(cur));
   return tokens;
 }
 
-runtime::WireValue parseWireValue(std::string_view s) {
-  if (s.empty()) return runtime::WireValue::text("");
-  if (s.front() == '"' && s.back() == '"' && s.size() >= 2) {
-    return runtime::WireValue::text(std::string(s.substr(1, s.size() - 2)));
-  }
+runtime::WireValue parseWireValue(std::string_view s, bool quoted) {
+  if (quoted || s.empty()) return runtime::WireValue::text(std::string(s));
   if (s == "true") return runtime::WireValue::boolean(true);
   if (s == "false") return runtime::WireValue::boolean(false);
 
@@ -74,16 +82,16 @@ runtime::WireValue parseWireValue(std::string_view s) {
   return runtime::WireValue::text(std::string(s));
 }
 
-runtime::WireRecord parseFields(const std::vector<std::string> &args,
+runtime::WireRecord parseFields(const std::vector<CommandToken> &args,
                                 std::size_t startIdx) {
   runtime::WireRecord record;
   for (std::size_t i = startIdx; i < args.size(); ++i) {
-    const auto &arg = args[i];
+    const auto &arg = args[i].text;
     auto eqPos      = arg.find('=');
     if (eqPos != std::string::npos && eqPos > 0) {
       std::string key = arg.substr(0, eqPos);
       std::string val = arg.substr(eqPos + 1);
-      record.set(key, parseWireValue(val));
+      record.set(key, parseWireValue(val, args[i].valueQuoted));
     }
   }
   return record;
@@ -714,15 +722,18 @@ AgentTui::resolveTarget(std::string_view targetStr) const {
 
 std::expected<std::string, std::string>
 AgentTui::executeCommand(std::string_view cmdLine) {
-  auto tokens = tokenize(cmdLine);
-  if (tokens.empty()) return "";
+  const auto words = tokenize(cmdLine);
+  if (words.empty()) return "";
+  std::vector<std::string> tokens;
+  tokens.reserve(words.size());
+  for (const auto &word : words) tokens.push_back(word.text);
 
   const auto &cmd = tokens[0];
   if (cmd == "spawn") {
     if (tokens.size() < 3) {
       return std::unexpected("Usage: spawn <type> <name> [arg=val ...]");
     }
-    auto args = parseFields(tokens, 3);
+    auto args = parseFields(words, 3);
     auto res  = spawn(tokens[1], tokens[2], std::move(args));
     if (!res) return std::unexpected(res.error());
     return std::format("Spawned {} (pid: {})", tokens[2], res->cursor);
@@ -733,7 +744,7 @@ AgentTui::executeCommand(std::string_view cmdLine) {
     }
     auto target = resolveTarget(tokens[1]);
     if (!target) return std::unexpected("Target actor not found");
-    auto fields = parseFields(tokens, 3);
+    auto fields = parseFields(words, 3);
     auto res    = injectPercept(*target, tokens[2], std::move(fields));
     if (!res) return std::unexpected(res.error());
     return std::format("Percept {} sent", tokens[2]);
@@ -744,7 +755,7 @@ AgentTui::executeCommand(std::string_view cmdLine) {
     }
     auto target = resolveTarget(tokens[1]);
     if (!target) return std::unexpected("Target actor not found");
-    auto fields = parseFields(tokens, 3);
+    auto fields = parseFields(words, 3);
     auto res    = injectEvent(*target, tokens[2], std::move(fields));
     if (!res) return std::unexpected(res.error());
     return std::format("Event {} sent", tokens[2]);

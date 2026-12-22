@@ -10,6 +10,7 @@
 #include <memory>
 #include <string>
 #include <string_view>
+#include <variant>
 #include <vector>
 
 #include "common/ui/tui/vagent/agent_tui.hpp"
@@ -21,6 +22,7 @@
 #include "common/xanadu/vagent/runtime/parser.hpp"
 #include "common/xanadu/vagent/runtime/program.hpp"
 #include "common/xanadu/vagent/runtime/runtime_abi.hpp"
+#include "common/xanadu/vagent/runtime/wire.hpp"
 #include "common/xanadu/vortex/mesh_actor.hpp"
 #include "common/xanadu/vprolog/compiler.hpp"
 #include "common/xanadu/vprolog/parser.hpp"
@@ -405,6 +407,73 @@ TEST(AgentTuiTest, AdvanceCommandAppliesMillisecondSuffix) {
   auto bareRes = tui.executeCommand("advance 75");
   ASSERT_TRUE(bareRes.has_value()) << bareRes.error();
   EXPECT_EQ(*bareRes, "Advanced 75ms");
+}
+
+TEST(AgentTuiTest, QuotedCommandFieldValuesStayText) {
+  auto compiled = CompiledProgram::fromSource(kTestAgentSrc, "tracker.va");
+  ASSERT_TRUE(compiled.has_value()) << compiled.error();
+
+  LocalHost::Options hostOpts;
+  hostOpts.manualClock = true;
+  LocalHost host(std::move(*compiled), std::move(hostOpts));
+
+  // Record the fields of every Ping the agents are told.
+  std::vector<WireRecord> heard;
+  host.executor().setTurnObserver(
+      [&](const auto &, const auto &ctx, auto event) {
+        const auto value = readValue(ctx.arena, valueDims(ctx.core), event);
+        if (!value) return;
+        if (const auto *record = std::get_if<WireRecord>(&value->data)) {
+          if (record->type == "Ping") heard.push_back(*record);
+        }
+      });
+
+  NCursesActor::Options actorOpts;
+  actorOpts.forceHeadless = true;
+  auto actor              = std::make_shared<NCursesActor>(actorOpts);
+
+  AgentTui tui(host.runtime(), host.executor(), actor);
+  tui.setPane(Pane::Orchestrating);
+
+  // A quoted positional argument keeps its spaces and loses its quotes.
+  auto spawnRes = tui.executeCommand(R"(spawn Tracker "scout two")");
+  ASSERT_TRUE(spawnRes.has_value()) << spawnRes.error();
+  auto rows    = tui.refreshActorTable();
+  auto scoutIt = std::ranges::find_if(
+      rows, [](const auto &r) { return r.name == "scout two"; });
+  ASSERT_NE(scoutIt, rows.end());
+  host.pump();
+  heard.clear();
+
+  auto sendRes = tui.executeCommand(
+      R"(send "scout two" Ping num="123" flag="true" real="1.5" )"
+      R"(whole="key=7" greeting="hello world" empty="" )"
+      R"(bareNum=123 bareFlag=true bareReal=1.5 bareText=abc)");
+  ASSERT_TRUE(sendRes.has_value()) << sendRes.error();
+  host.pump();
+
+  ASSERT_EQ(heard.size(), 1U);
+  const auto &fields = heard.front();
+  const auto fieldOf = [&](std::string_view name) {
+    const auto *value = fields.find(name);
+    EXPECT_NE(value, nullptr) << name;
+    return value ? *value : WireValue::unit();
+  };
+
+  // Quoted values are text even when they look like numbers or booleans.
+  EXPECT_EQ(fieldOf("num"), WireValue::text("123"));
+  EXPECT_EQ(fieldOf("flag"), WireValue::text("true"));
+  EXPECT_EQ(fieldOf("real"), WireValue::text("1.5"));
+  EXPECT_EQ(fieldOf("whole"), WireValue::text("key=7"));
+  EXPECT_EQ(fieldOf("greeting"), WireValue::text("hello world"));
+  // An empty Str reads back from its cell as `()` (see `readValue`).
+  EXPECT_EQ(fieldOf("empty"), WireValue::unit());
+
+  // Unquoted values keep their inferred types.
+  EXPECT_EQ(fieldOf("bareNum"), WireValue::integer(123));
+  EXPECT_EQ(fieldOf("bareFlag"), WireValue::boolean(true));
+  EXPECT_EQ(fieldOf("bareReal"), WireValue::real(1.5));
+  EXPECT_EQ(fieldOf("bareText"), WireValue::text("abc"));
 }
 
 // -- 5. Keyboard Navigation & Pane Switching Tests ---------------------------
