@@ -118,7 +118,8 @@ void storeField(Author &a, CellRef &varsTail, std::string_view key,
 
 /// A `mintPatch`-shaped durable patch record (meta.cpp:1614-1660): the
 /// patch's own fields on its `d.vars`, the verb/target/parent on the
-/// `+d.values` descriptor's, the head names on `+d.patch-head`.
+/// `+d.values` descriptor's, the registered heads, by `+d.ref`, on
+/// `+d.patch-head`.
 struct PatchSpec {
   std::string label;
   std::int64_t ordinal;
@@ -274,8 +275,11 @@ CellRef mintPatchRecord(DurableProgram &f, Author &a, const PatchSpec &spec,
                f.dim);
   std::optional<CellRef> chainTail;
   for (const auto &name : spec.heads) {
+    // A chain record references the registered head by cell, the way
+    // `mintPatch` writes it.
     const auto record = a.cell("", f.at);
-    a.link(record, dimAt(f, "d.values"), a.cell(name, f.at), f.at);
+    a.link(record, dimAt(f, "d.ref"), a.opHandle(f.regHead.at(name), f.at),
+           f.at);
     if (!chainTail)
       a.link(patch, dimAt(f, "d.patch-head"), record, f.at);
     else

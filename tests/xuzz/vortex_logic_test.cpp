@@ -581,7 +581,7 @@ TEST(VortexLogicTest, CutBarrierMustBeAReadDepthOrAConstantOffsetOfOne) {
   const std::vector<CellRef> literal{
       cutTo(h.arena.makeScalarCell(std::int64_t{0}))};
   try {
-    (void)collectProgramRelocations(h.core, h.vm, literal);
+    (void)walkProgram(h.core, h.vm, literal);
     ADD_FAILURE() << "a literal barrier exported";
   } catch (const std::runtime_error &error) {
     EXPECT_NE(std::string_view{error.what()}.find("cannot export: Cut"),
@@ -589,7 +589,7 @@ TEST(VortexLogicTest, CutBarrierMustBeAReadDepthOrAConstantOffsetOfOne) {
         << error.what();
   }
   const std::vector<CellRef> read{depthOp, cutTo(depth)};
-  EXPECT_NO_THROW((void)collectProgramRelocations(h.core, h.vm, read));
+  EXPECT_NO_THROW((void)walkProgram(h.core, h.vm, read));
 }
 
 TEST(VortexLogicTest, StdLogicModuleRegistrationAndDiscovery) {

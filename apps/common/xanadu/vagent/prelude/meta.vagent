@@ -30,7 +30,7 @@
 // are the same installs with a durable tail: a fresh head reified onto
 // the agent's d.code rank, a fresh installed copy at the attachment,
 // and a d.patch record carrying the minted patch:<n> label, the
-// recorded target/alias, and the patch-head chain of head names —
+// recorded target/alias, and the patch-head chain of registered-head references —
 // §6.1's "conditional on P16" flag means the *transport* of those
 // records is phase 6's seam, not that the machinery waits on it.
 module std:meta
@@ -54,6 +54,9 @@ capacity Meta {
   def plan_named(qualified: Str): Cell
   def code_named(label: Str): Code<Cell>
   def label_of(cell: Cell): Str
+  // The registered heads a `d.patch` record installed, in chain order, as
+  // cells — what `learn_*` recorded, so user code never spells a head label.
+  def patch_heads(patch: Cell): List<Cell>
 
   // The reads. `validate` walks the op graph under the bound constants
   // (Linked ceiling, per-op arity table, impure-kind set) that arrive

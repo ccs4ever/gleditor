@@ -686,19 +686,19 @@ TEST(VQLShapeSettings, TheCeilingsAreSettingsSeededWithTheDefaults) {
           return *value;
     return std::nullopt;
   };
-  EXPECT_EQ(defaultOf(xanadu::settings::kVqlShapeMaxRules),
+  EXPECT_EQ(defaultOf("vql.shape.max_rules"),
             static_cast<std::int64_t>(zigzag::vortex::defaultShapeMaxRules));
-  EXPECT_EQ(defaultOf(xanadu::settings::kVqlShapeMaxDepth),
+  EXPECT_EQ(defaultOf("vql.shape.max_depth"),
             static_cast<std::int64_t>(zigzag::vortex::defaultShapeMaxDepth));
 }
 
 TEST(VQLShapeSettings, AHostHandsItsConfiguredLimitsToItsEngine) {
   zigzag::vortex::VortexHostConfig config;
-  config.shapeLimits = {.maxRules = 7, .maxDepth = 3};
+  config.limits.shape = {.maxRules = 7, .maxDepth = 3};
   zigzag::Manifold base;
   zigzag::vortex::VortexHost host(&base);
   host.setConfig(config);
-  EXPECT_EQ(host.vqlEngine().shapeLimits(), config.shapeLimits);
+  EXPECT_EQ(host.vqlEngine().shapeLimits(), config.limits.shape);
 }
 
 // The static path is unchanged by the cells. Each hash is FNV-1a over the

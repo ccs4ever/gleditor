@@ -68,6 +68,9 @@ struct ContractLimits {
   std::size_t maxNesting{128};
 };
 
+/// Whether a default anywhere in the type is computed rather than a literal.
+[[nodiscard]] bool hasComputedDefault(const TypeExpr &type);
+
 /// Names every contract dimension, minting those not yet there. The engine
 /// does it when it is made, so the first contract does not mint a dimension
 /// under a program's mark and keep the whole program (see VQLEngine).

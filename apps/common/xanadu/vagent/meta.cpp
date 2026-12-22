@@ -2478,12 +2478,13 @@ bool MetaRuntime::apparatusLabelled(CellRef cell) const {
   return label && arena().linked(*label, binds_.dims.apparatus, Posward);
 }
 
-std::vector<std::string> MetaRuntime::patchHeadNames(CellRef patch) const {
-  return vagent::patchHeadNames(arena(), core_, patch, binds_.dims.patchHead);
+std::vector<CellRef> MetaRuntime::patchHeads(CellRef patch) const {
+  return vagent::patchHeads(arena(), core_, patch, binds_.dims.patchHead,
+                            binds_.dims.ref);
 }
 
-std::optional<std::string>
-MetaRuntime::priorAttachName(CellRef clause, DimRef attachDim) const {
+std::optional<CellRef> MetaRuntime::priorAttachHead(CellRef clause,
+                                                    DimRef attachDim) const {
   // Latest patch recording this clause walks back: a learn_plan /
   // learn_handler chain is [test, body], a replace chain [installed,
   // prior?] — so the prior for a grab attach is always index 0 of the
@@ -2495,16 +2496,16 @@ MetaRuntime::priorAttachName(CellRef clause, DimRef attachDim) const {
   for (const auto patch : rank | std::views::reverse) {
     if (!patchConcerns(patch, clause)) continue;
     const auto verb  = patchVerb(patch);
-    const auto names = patchHeadNames(patch);
+    const auto heads = patchHeads(patch);
     if (!verb) continue;
     const bool clauseArm =
         *verb == PatchVerb::LearnPlan || *verb == PatchVerb::LearnHandler;
     if (attachDim == core_.dims().grab) {
-      if ((clauseArm || *verb == PatchVerb::LearnWhere) && !names.empty())
-        return names.front();
+      if ((clauseArm || *verb == PatchVerb::LearnWhere) && !heads.empty())
+        return heads.front();
     } else {
-      if (clauseArm && names.size() > 1) return names[1];
-      if (*verb == PatchVerb::LearnBody && !names.empty()) return names[0];
+      if (clauseArm && heads.size() > 1) return heads[1];
+      if (*verb == PatchVerb::LearnBody && !heads.empty()) return heads[0];
     }
   }
   return std::nullopt;
@@ -2514,7 +2515,7 @@ std::expected<CellRef, std::string> MetaRuntime::mintPatch(
     std::int64_t ordinal, PatchVerb verb, std::string_view target,
     std::optional<std::string_view> parent, std::optional<CellRef> module,
     std::optional<std::string_view> alias, std::optional<std::int64_t> priority,
-    const std::vector<std::string> &headNames) {
+    std::span<const CellRef> heads) {
   auto &arena      = core_.arena();
   const auto patch = arena.makeCell();
   zigzag::expectWritten(arena.link(patch, core_.dims().name, Posward,
@@ -2543,22 +2544,14 @@ std::expected<CellRef, std::string> MetaRuntime::mintPatch(
   if (alias) field(patch, "alias", arena.makeCell(*alias));
   if (priority) field(patch, "priority", arena.makeScalarCell(*priority));
 
-  // The patch-head chain: one name record per registered head this
-  // patch installed, +d.values → a fresh text cell (the re-resolution
-  // key at genesis — durable identities are names, never CellRefs).
+  // The patch-head chain: one record per registered head this patch
+  // installed, `+d.ref` to the head's own cell — the identity genesis and
+  // undo compare, so a renamed head or a same-labelled image head cannot
+  // stand in for it.
   std::optional<CellRef> chainTail;
-  for (const auto &headName : headNames) {
-    const auto record = arena.makeCell();
-    zigzag::expectWritten(arena.link(record, core_.dims().values, Posward,
-                                     arena.makeCell(headName)));
-    if (!chainTail)
-      zigzag::expectWritten(
-          arena.link(patch, binds_.dims.patchHead, Posward, record));
-    else
-      zigzag::expectWritten(
-          arena.link(*chainTail, core_.dims().step, Posward, record));
-    chainTail = record;
-  }
+  for (const auto head : heads)
+    chainTail = appendPatchHead(arena, core_, binds_.dims.patchHead,
+                                binds_.dims.ref, patch, chainTail, head);
   zigzag::expectWritten(
       arena.link(zigzag::rankTail(arena, binds_.agentCell, binds_.dims.patch),
                  binds_.dims.patch, Posward, patch));
@@ -2615,10 +2608,9 @@ MetaRuntime::learnPlan(const SymbolTarget &goal, std::string_view alias,
       arena.link(zigzag::rankTail(arena, *host, core_.dims().clause),
                  core_.dims().clause, Posward, clause));
 
-  const auto patch = mintPatch(*serial, PatchVerb::LearnPlan, label, goal.name,
-                               *module, alias, std::nullopt,
-                               {labelOf(testCopies->registered).value_or(""),
-                                labelOf(bodyCopies->registered).value_or("")});
+  const auto patch = mintPatch(
+      *serial, PatchVerb::LearnPlan, label, goal.name, *module, alias,
+      std::nullopt, std::array{testCopies->registered, bodyCopies->registered});
   if (!patch) return std::unexpected(patch.error());
   linkPatchClause(arena, core_, binds_.dims.patchClause, *patch, clause);
   return clause;
@@ -2669,10 +2661,9 @@ MetaRuntime::learnHandler(const SymbolTarget &event, std::string_view alias,
       arena.link(zigzag::rankTail(arena, *host, core_.dims().clause),
                  core_.dims().clause, Posward, clause));
 
-  const auto patch = mintPatch(*serial, PatchVerb::LearnHandler, label,
-                               event.name, *module, alias, priority,
-                               {labelOf(guardCopies->registered).value_or(""),
-                                labelOf(bodyCopies->registered).value_or("")});
+  const auto patch = mintPatch(
+      *serial, PatchVerb::LearnHandler, label, event.name, *module, alias,
+      priority, std::array{guardCopies->registered, bodyCopies->registered});
   if (!patch) return std::unexpected(patch.error());
   linkPatchClause(arena, core_, binds_.dims.patchClause, *patch, clause);
   return clause;
@@ -2691,10 +2682,10 @@ MetaRuntime::MetaMutation MetaRuntime::learnWhere(CellRef clause,
 
   const auto serial = nextSerial();
   if (!serial) return std::unexpected(serial.error());
-  const auto prior = priorAttachName(clause, core_.dims().grab);
+  const auto prior = priorAttachHead(clause, core_.dims().grab);
   zigzag::expectWritten(
       arena.link(clause, core_.dims().grab, Posward, copies->installed));
-  std::vector<std::string> heads{labelOf(copies->registered).value_or("")};
+  std::vector<CellRef> heads{copies->registered};
   if (prior) heads.push_back(*prior);
   const auto patch =
       mintPatch(*serial, PatchVerb::LearnWhere, labelOf(clause).value_or(""),
@@ -2716,10 +2707,10 @@ MetaRuntime::MetaMutation MetaRuntime::learnBody(CellRef clause, CellRef body) {
 
   const auto serial = nextSerial();
   if (!serial) return std::unexpected(serial.error());
-  const auto prior = priorAttachName(clause, core_.dims().spin);
+  const auto prior = priorAttachHead(clause, core_.dims().spin);
   zigzag::expectWritten(
       arena.link(clause, core_.dims().spin, Posward, copies->installed));
-  std::vector<std::string> heads{labelOf(copies->registered).value_or("")};
+  std::vector<CellRef> heads{copies->registered};
   if (prior) heads.push_back(*prior);
   const auto patch =
       mintPatch(*serial, PatchVerb::LearnBody, labelOf(clause).value_or(""),
@@ -2765,7 +2756,7 @@ MetaRuntime::learnMethod(const SymbolTarget &owner, std::string_view name,
   if (!serial) return std::unexpected(serial.error());
   const auto patch = mintPatch(*serial, PatchVerb::LearnMethod, qualified,
                                std::nullopt, module, std::nullopt, std::nullopt,
-                               {labelOf(copies->registered).value_or("")});
+                               std::array{copies->registered});
   if (!patch) return std::unexpected(patch.error());
   linkReference(arena, core_, binds_.dims.patchSymbol, *patch, symbol);
   return symbol;
@@ -2774,7 +2765,7 @@ MetaRuntime::learnMethod(const SymbolTarget &owner, std::string_view name,
 MetaRuntime::MetaMutation MetaRuntime::undoPatch(CellRef patch) {
   auto &arena      = core_.arena();
   const auto verb  = patchVerb(patch);
-  const auto heads = patchHeadNames(patch);
+  const auto heads = patchHeads(patch);
 
   const auto dropDead = [&](std::string_view why) -> MetaMutation {
     // A patch whose install can no longer be resolved is dead — drop
@@ -2812,10 +2803,11 @@ MetaRuntime::MetaMutation MetaRuntime::undoPatch(CellRef patch) {
     if (heads.size() > 1) {
       // A recorded prior: re-point through a fresh reify of the named
       // registered head — a closed copy is safe to link state-side.
-      const auto prior = codeNamed(heads[1]);
-      if (!prior)
-        return dropDead("the recorded prior head no longer resolves on d.code");
-      auto copy = reify(*prior);
+      // The prior is a cell: a head that left d.code is a fault, never a
+      // same-labelled stand-in from the program image.
+      if (!codeRegistered(heads[1]))
+        return dropDead("the recorded prior head is no longer on d.code");
+      auto copy = reify(heads[1]);
       if (!copy) return std::unexpected(copy.error());
       zigzag::expectWritten(arena.link(*clause, dim, Posward, *copy));
     } else {
@@ -2828,25 +2820,21 @@ MetaRuntime::MetaMutation MetaRuntime::undoPatch(CellRef patch) {
     return dropDead("patch carries no replayable verb");
   }
 
-  // The patch drops; every head name it recorded — installs and prior
-  // names alike — loses one namer, and a registration no surviving
-  // patch still names drops with it (a where/body chain's prior name
-  // rides exactly for this undo, so it counts as a namer too).
+  // The patch drops; every head it recorded — installs and prior heads
+  // alike — loses one namer, and a registration no surviving patch still
+  // names drops with it (a where/body chain's prior head rides exactly for
+  // this undo, so it counts as a namer too). Heads compare by cell.
   const auto survivors =
       collect(zigzag::rankAfter(arena, binds_.agentCell, binds_.dims.patch));
-  const auto stillNamed = [&](std::string_view headName) {
-    for (const auto other : survivors)
-      if (other != patch)
-        for (const auto &named : patchHeadNames(other))
-          if (named == headName) return true;
-    return false;
+  const auto stillNamed = [&](CellRef head) {
+    return std::ranges::any_of(survivors, [&](CellRef other) {
+      return other != patch && std::ranges::contains(patchHeads(other), head);
+    });
   };
   unlinkRank(patch, binds_.dims.patch);
-  for (const auto &headName : heads)
-    if (!stillNamed(headName))
-      if (const auto registered = codeNamed(headName);
-          registered && codeRegistered(*registered))
-        unlinkRank(*registered, binds_.dims.code);
+  for (const auto head : heads)
+    if (!stillNamed(head) && codeRegistered(head))
+      unlinkRank(head, binds_.dims.code);
 
   // regenesisCycle's commitShadowed policy (Clears on state-side shadows)
   // now commits the unlinks above durably; the tombstone still retires the

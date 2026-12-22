@@ -63,6 +63,12 @@ inline constexpr std::string_view viewKindNone     = "none";
 inline constexpr std::string_view viewKindMask     = "mask";
 inline constexpr std::string_view viewKindPivot    = "pivot";
 inline constexpr std::string_view viewKindComputed = "computed";
+/// A default rule (`+d.x ?: v`): a virtual edge the step yields only where the
+/// source has no edge on that signed dimension. The rule's scalar hangs on its
+/// d.vql.to edge as a cell, captured where the view was made; the step copies
+/// it and mints nothing into the source. The same text as a shape's default
+/// rule kind, as a view's other kinds are.
+inline constexpr std::string_view viewKindDefault = "default";
 
 /// Stands in for a rule's dimension name when it names none (all and none):
 /// DimByName refuses an empty name, so the rule cell's text is never empty.

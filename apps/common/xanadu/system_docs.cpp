@@ -3,15 +3,14 @@
  * @brief Sovereign system xanadocs managing runtime parameters.
  */
 #include "common/xanadu/system_docs.hpp"
-#include "common/xanadu/vortex/actor_scheduler.hpp"
-#include "common/xanadu/vortex/runtime_limits.hpp"
-#include "common/xanadu/vortex/shape_limits.hpp"
+#include "common/xanadu/limits.hpp"
 
 #include <algorithm>
 #include <array>
 #include <charconv>
 #include <cmath>
 #include <filesystem>
+#include <format>
 #include <functional>
 #include <limits>
 #include <stdexcept>
@@ -25,6 +24,7 @@
 #include "common/xanadu/store.hpp"
 #include "common/xanadu/vagent/runtime/epistemic_limits.hpp"
 #include "common/xanadu/version.hpp"
+#include <gleditor/logging.hpp>
 #include <gleditor/ranges.hpp>
 
 #include "common/xanadu/zigzag/arena_manifold.hpp"
@@ -489,9 +489,46 @@ MicroversionId makeValueCell(Store &store, MicroversionId cur,
   return cur;
 }
 
+/// The integer @p val reads as under the "integer" type: a stored integer, a
+/// whole double, or text that parses as one. Nothing for any other value.
+std::optional<std::int64_t> integerOf(const CellValue &val) {
+  if (const auto *const n = std::get_if<std::int64_t>(&val)) return *n;
+  if (const auto *const d = std::get_if<double>(&val)) {
+    constexpr auto lowest =
+        static_cast<double>(std::numeric_limits<std::int64_t>::min());
+    // -lowest is 2^63, the first double above every int64.
+    if (std::floor(*d) != *d || !(*d >= lowest && *d < -lowest)) {
+      return std::nullopt;
+    }
+    return static_cast<std::int64_t>(*d);
+  }
+  if (const auto *const text = std::get_if<std::string>(&val)) {
+    try {
+      return std::stoll(*text);
+    } catch (...) {
+      return std::nullopt;
+    }
+  }
+  return std::nullopt;
+}
+
+/// Why @p value is outside @p bounds, or nothing when it is inside.
+std::optional<std::string> rangeRefusal(const IntegerBounds &bounds,
+                                        const std::int64_t value) {
+  if (bounds.min && value < *bounds.min) {
+    return std::format("(value {}) is below the minimum {}", value,
+                       *bounds.min);
+  }
+  if (bounds.max && value > *bounds.max) {
+    return std::format("(value {}) is above the maximum {}", value,
+                       *bounds.max);
+  }
+  return std::nullopt;
+}
+
 bool matchShape(const SettingSchemaShape &shape,
                 const std::span<const CellValue> values,
-                std::string *const errOut) {
+                std::string *const errOut, const bool enforceRange) {
   if (values.size() != shape.expectedTypes.size()) {
     if (errOut != nullptr) {
       *errOut = "Element count mismatch: expected " +
@@ -549,6 +586,18 @@ bool matchShape(const SettingSchemaShape &shape,
           return false;
         }
       }
+      if (enforceRange && i < shape.bounds.size()) {
+        // A value that is not an integer, or one a double cannot say exactly,
+        // was refused above or is outside every int64 range.
+        if (const auto value = integerOf(val)) {
+          if (const auto why = rangeRefusal(shape.bounds[i], *value)) {
+            if (errOut != nullptr) {
+              *errOut = "Element " + std::to_string(i) + " " + *why;
+            }
+            return false;
+          }
+        }
+      }
     } else if (expected == "bool" || expected == "boolean") {
       if (!std::holds_alternative<bool>(val)) {
         if (std::holds_alternative<std::string>(val)) {
@@ -577,6 +626,26 @@ bool matchShape(const SettingSchemaShape &shape,
     }
   }
   return true;
+}
+
+/// The first alternative of @p schema that @p values satisfies; the integer
+/// bounds are checked only when @p enforceRange.
+bool validateWith(const SettingSchema &schema,
+                  const std::span<const CellValue> values,
+                  std::string *const errOut, const bool enforceRange) {
+  if (schema.alternatives.empty()) {
+    return true;
+  }
+  std::string lastErr;
+  for (const auto &alt : schema.alternatives) {
+    if (matchShape(alt, values, &lastErr, enforceRange)) {
+      return true;
+    }
+  }
+  if (errOut != nullptr) {
+    *errOut = "No schema alternative matched (" + lastErr + ")";
+  }
+  return false;
 }
 
 } // namespace
@@ -885,13 +954,6 @@ std::vector<SettingSpec> defaultSettingSpecs(const SystemDocKind kind) {
                     "do not re-source the library",
          .schemas = {{.expectedTypes = {"string"},
                       .defaultValues = {std::string{"imagethencpp"}}}}},
-        {.name  = std::string(settings::kVortexLogicMaxCycles),
-         .notes = "VM cycles one vprolog or Vlog solve may spend before it "
-                  "stops with a budget error rather than returning a partial "
-                  "answer set",
-         .schemas =
-             {{.expectedTypes = {"integer"},
-               .defaultValues = {settings::kVortexLogicMaxCyclesDefault}}}},
         {.name = std::string(settings::kVortexModuleMaxClosureCells),
          .notes =
              "Role: the most cells one module's closure walk and promotion "
@@ -1503,6 +1565,19 @@ std::vector<SettingSpec> defaultSettingSpecs(const SystemDocKind kind) {
          .schemas = {{.expectedTypes = {"integer"},
                       .defaultValues = {std::int64_t{32}}}}},
     };
+    // Every bound with a row in limits.hpp: the registry is the one place a
+    // key, its notes and its default are written.
+    for (auto &limit : seedLimitSpecs()) {
+      const auto existing =
+          std::find_if(specs.begin(), specs.end(), [&limit](const auto &spec) {
+            return spec.name == limit.name;
+          });
+      if (existing == specs.end()) {
+        specs.push_back(std::move(limit));
+      } else {
+        *existing = std::move(limit);
+      }
+    }
     break;
 
   case SystemDocKind::UI: {
@@ -2669,6 +2744,8 @@ initializeSystemStoreGenesis(Store &store, const SystemDocKind kind,
   const auto schemasDim = getOrMakeDim(store, cur, manifold, kDimSchemas);
   getOrMakeDim(store, cur, manifold, kDimAlternates);
   getOrMakeDim(store, cur, manifold, kDimDefault);
+  getOrMakeDim(store, cur, manifold, kDimMin);
+  getOrMakeDim(store, cur, manifold, kDimMax);
   getOrMakeDim(store, cur, manifold, kDimArgs);
 
   // Set home cell description of dimensions in use
@@ -2690,6 +2767,8 @@ initializeSystemStoreGenesis(Store &store, const SystemDocKind kind,
       "- d.alternates: alternative schema shape choices (posward between blank "
       "cells)\n"
       "- d.default: default value cell (posward from each schema type clone)\n"
+      "- d.min, d.max: an integer type's inclusive bounds, one cell each "
+      "(posward from the schema type clone)\n"
       "- d.args: cell arguments, one cell each (posward from the setting)";
   cur      = store.setCellText(cur, home, kHomeDesc);
   manifold = store.rebuildManifold(cur);
@@ -2741,6 +2820,109 @@ initializeSystemStoreGenesis(Store &store, const SystemDocKind kind,
   return cur;
 }
 
+namespace {
+/// A cell's value as settings read it: its typed bits when it carries them
+/// (R6), its text otherwise. Never parses the text.
+template <typename ManifoldT>
+CellValue cellValueOf(const ManifoldT &manifold, const zigzag::CellRef cell,
+                      const SpanReader &reader) {
+  const auto asValue = [](const auto bits) { return CellValue{bits}; };
+  const auto typed =
+      manifold.asDouble(cell)
+          .transform(asValue)
+          .or_else([&] { return manifold.asInt64(cell).transform(asValue); })
+          .or_else([&] { return manifold.asBool(cell).transform(asValue); });
+  return typed ? *typed : CellValue{manifold.textOf(cell, reader)};
+}
+
+} // namespace
+
+namespace {
+
+/// How a setting's notes end for a bounded integer row: `; range: <min> to
+/// <max>`. The part before it is the row's role and is left alone.
+constexpr std::string_view kRangeNotesMarker = "; range: ";
+
+std::string_view withoutRangeNotes(const std::string_view notes) {
+  const auto at = notes.rfind(kRangeNotesMarker);
+  return at == std::string_view::npos ? notes : notes.substr(0, at);
+}
+
+std::string_view rangeNotesOf(const std::string_view notes) {
+  const auto at = notes.rfind(kRangeNotesMarker);
+  return at == std::string_view::npos ? std::string_view{} : notes.substr(at);
+}
+
+struct BoundDims {
+  zigzag::DimRef schemas, min, max, values, notes;
+};
+
+/// Writes @p spec's integer bounds, and the range text of its notes, onto the
+/// existing setting @p master, and leaves its value alone. A stored value the
+/// new range refuses is kept and named in a warning: the reader refuses it and
+/// uses the default.
+MicroversionId refreshBounds(Store &store, MicroversionId cur,
+                             const zigzag::CellRef master,
+                             const SettingSpec &spec, const BoundDims dims) {
+  if (spec.schemas.empty() || spec.schemas.front().bounds.empty()) return cur;
+  const auto &want   = spec.schemas.front().bounds;
+  const auto &reader = static_cast<const SpanReader &>(store);
+  const auto fold    = [&] { return store.rebuildManifold(cur); };
+  auto folded        = fold();
+
+  const auto blank = zigzag::step(folded, master, dims.schemas);
+  if (!blank) return cur;
+  const auto types = zigzag::rankAfter(folded, *blank, dims.schemas) |
+                     std::ranges::to<std::vector>();
+  for (std::size_t i = 0; i < types.size() && i < want.size(); ++i) {
+    const auto put = [&](const std::optional<std::int64_t> bound,
+                         const zigzag::DimRef dim) {
+      if (!bound) return;
+      folded = fold();
+      if (const auto cell = zigzag::step(folded, types[i], dim)) {
+        const auto have     = cellValueOf(folded, *cell, reader);
+        const auto *const n = std::get_if<std::int64_t>(&have);
+        if (n != nullptr && *n == *bound) return;
+        cur = store.setScalar(cur, *cell, *bound);
+        return;
+      }
+      zigzag::CellRef ref{zigzag::noCell};
+      cur    = makeValueCell(store, cur, CellValue{*bound}, ref);
+      folded = fold();
+      cur    = store.setLink(cur, types[i], dim, zigzag::DimVector::POS, ref);
+    };
+    put(want[i].min, dims.min);
+    put(want[i].max, dims.max);
+  }
+
+  folded = fold();
+  if (const auto notesCell = zigzag::step(folded, master, dims.notes)) {
+    const auto have   = folded.textOf(*notesCell, reader);
+    const auto suffix = rangeNotesOf(spec.notes);
+    if (!suffix.empty() && rangeNotesOf(have) != suffix) {
+      cur = store.setCellText(cur, *notesCell,
+                              std::string{withoutRangeNotes(have)} +
+                                  std::string{suffix});
+    }
+  }
+
+  folded = fold();
+  if (const auto valueCell = zigzag::step(folded, master, dims.values)) {
+    const auto stored   = cellValueOf(folded, *valueCell, reader);
+    const auto *const n = std::get_if<std::int64_t>(&stored);
+    if (n != nullptr && !want.empty() &&
+        ((want.front().min && *n < *want.front().min) ||
+         (want.front().max && *n > *want.front().max))) {
+      GLEDITOR_LOG_WARN("xuzz.settings",
+                        "{} is {}, outside its range; the value is kept and "
+                        "the default applies until it is edited",
+                        spec.name, *n);
+    }
+  }
+  return cur;
+}
+} // namespace
+
 MicroversionId ensureSetting(Store &store,
                              const std::optional<MicroversionId> parent,
                              const SettingSpec &spec) {
@@ -2771,6 +2953,8 @@ MicroversionId ensureSetting(Store &store,
   const auto schemasDim     = getOrMakeDim(store, cur, localM, kDimSchemas);
   const auto altsDim        = getOrMakeDim(store, cur, localM, kDimAlternates);
   const auto defaultDim     = getOrMakeDim(store, cur, localM, kDimDefault);
+  const auto minDim         = getOrMakeDim(store, cur, localM, kDimMin);
+  const auto maxDim         = getOrMakeDim(store, cur, localM, kDimMax);
   const auto argsDim        = getOrMakeDim(store, cur, localM, kDimArgs);
   folded                    = localM;
   const zigzag::Manifold *m = &folded.value();
@@ -2783,9 +2967,16 @@ MicroversionId ensureSetting(Store &store,
   // A dotted name is its own identity: its master cell is on d.vars already.
   // An explicit path is checked in its group below, because the same leaf may
   // legitimately exist in another group.
-  if (!spec.groupPath &&
-      cellNamed(zigzag::rankAfter(*m, *home, varsDim), *m, spec.name, reader)) {
-    return cur;
+  if (!spec.groupPath) {
+    if (const auto master = cellNamed(zigzag::rankAfter(*m, *home, varsDim), *m,
+                                      spec.name, reader)) {
+      // The row exists and its value is the user's. Its bounds and their text
+      // are the registry's, so they are written again from the spec: a store
+      // from before ranges gets them, and a changed registry reaches a row
+      // seeded earlier (design/projects/limits-as-settings.md §7.3).
+      return refreshBounds(store, cur, *master, spec,
+                           {schemasDim, minDim, maxDim, valuesDim, notesDim});
+    }
   }
   const auto lastMasterVar = zigzag::rankTail(*m, *home, varsDim);
 
@@ -2981,6 +3172,24 @@ MicroversionId ensureSetting(Store &store,
         folded = store.rebuildManifold(cur);
         m      = &folded.value();
       }
+
+      // Integer bounds, each a scalar cell on its own dimension.
+      if (i < shape.bounds.size()) {
+        const auto putBound = [&](const std::optional<std::int64_t> bound,
+                                  const zigzag::DimRef dim) {
+          if (!bound) return;
+          zigzag::CellRef boundRef{zigzag::noCell};
+          cur    = makeValueCell(store, cur, CellValue{*bound}, boundRef);
+          folded = store.rebuildManifold(cur);
+          m      = &folded.value();
+          cur    = store.setLink(cur, typeRef, dim, zigzag::DimVector::POS,
+                                 boundRef);
+          folded = store.rebuildManifold(cur);
+          m      = &folded.value();
+        };
+        putBound(shape.bounds[i].min, minDim);
+        putBound(shape.bounds[i].max, maxDim);
+      }
     }
   }
 
@@ -3127,20 +3336,6 @@ SystemStoreModel::fromStore(const Store &store,
 }
 
 namespace {
-/// A cell's value as settings read it: its typed bits when it carries them
-/// (R6), its text otherwise. Never parses the text.
-template <typename ManifoldT>
-CellValue cellValueOf(const ManifoldT &manifold, const zigzag::CellRef cell,
-                      const SpanReader &reader) {
-  const auto asValue = [](const auto bits) { return CellValue{bits}; };
-  const auto typed =
-      manifold.asDouble(cell)
-          .transform(asValue)
-          .or_else([&] { return manifold.asInt64(cell).transform(asValue); })
-          .or_else([&] { return manifold.asBool(cell).transform(asValue); });
-  return typed ? *typed : CellValue{manifold.textOf(cell, reader)};
-}
-
 struct NullSpanReader final : public SpanReader {
   [[nodiscard]] std::string read(const PrimediaSpan & /*span*/) const override {
     return {};
@@ -3180,6 +3375,8 @@ SystemStoreModel::fromManifold(const ManifoldT &manifold,
   const auto schemasDim   = dim(kDimSchemas);
   const auto altsDim      = dim(kDimAlternates);
   const auto defaultDim   = dim(kDimDefault);
+  const auto minDim       = dim(kDimMin);
+  const auto maxDim       = dim(kDimMax);
   const auto cloneDim     = dim(kDimClone);
   const auto argsDim      = dim(kDimArgs);
 
@@ -3264,6 +3461,15 @@ SystemStoreModel::fromManifold(const ManifoldT &manifold,
       if (const auto def = zigzag::step(manifold, typeClone, defaultDim)) {
         shape.defaultValues.push_back(valueOf(*def));
       }
+      const auto boundOf = [&](const std::optional<zigzag::DimRef> dimension) {
+        return zigzag::step(manifold, typeClone, dimension)
+            .transform(valueOf)
+            .and_then([](const CellValue &value) {
+              const auto *const n = std::get_if<std::int64_t>(&value);
+              return n != nullptr ? std::optional{*n} : std::nullopt;
+            });
+      };
+      shape.bounds.push_back({.min = boundOf(minDim), .max = boundOf(maxDim)});
     }
     return shape;
   };
@@ -3313,7 +3519,8 @@ SystemStoreModel::fromManifold(const ManifoldT &manifold,
 
     // Validate
     std::string err;
-    if (!validate(entry.schema, entry.value, &err)) {
+    // Types only: a bound is a write-time rule (see validate).
+    if (!validateWith(entry.schema, entry.value.elements, &err, false)) {
       entry.isValid         = false;
       entry.validationError = err;
       model.isValid_        = false;
@@ -3535,19 +3742,7 @@ SystemStoreModel::getStringList(const std::string_view name) const {
 bool SystemStoreModel::validate(const SettingSchema &schema,
                                 const std::span<const CellValue> values,
                                 std::string *const errOut) {
-  if (schema.alternatives.empty()) {
-    return true;
-  }
-  std::string lastErr;
-  for (const auto &alt : schema.alternatives) {
-    if (matchShape(alt, values, &lastErr)) {
-      return true;
-    }
-  }
-  if (errOut != nullptr) {
-    *errOut = "No schema alternative matched (" + lastErr + ")";
-  }
-  return false;
+  return validateWith(schema, values, errOut, true);
 }
 
 bool SystemStoreModel::validate(const SettingSchema &schema,

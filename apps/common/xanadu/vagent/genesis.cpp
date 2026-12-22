@@ -245,21 +245,24 @@ replayPatch(MetaRuntime &meta, zigzag::ArenaManifold &arena,
                     meta.labelOf(patch).value_or("")));
   const auto module = meta.patchModule(patch);
   const auto parent = meta.patchField(patch, "parent", true);
-  const auto heads =
-      patchHeadNames(arena, meta.core(), patch, binds.dims.patchHead);
-  const auto label = meta.labelOf(patch).value_or("");
+  const auto heads  = meta.patchHeads(patch);
+  const auto label  = meta.labelOf(patch).value_or("");
 
   const auto reifyNamed =
       [&](std::size_t index) -> std::expected<CellRef, std::string> {
     if (index >= heads.size())
-      return std::unexpected(std::format(
-          "patch {}: no recorded head name at index {}", label, index));
-    const auto head = meta.codeNamed(heads[index]);
-    if (!head)
-      return std::unexpected(std::format(
-          "patch {}: recorded head '{}' no longer resolves on d.code", label,
-          heads[index]));
-    auto copy = meta.reify(*head);
+      return std::unexpected(
+          std::format("patch {}: no recorded head at index {}", label, index));
+    // The recorded head is a cell and must still be a d.code registration.
+    // A lost one is a fault: no re-registration from its recipe and no
+    // fall-through to a same-labelled head of the program image, which would
+    // replay the patch against a different fragment without a word.
+    const auto head = heads[index];
+    if (!meta.codeRegistered(head))
+      return std::unexpected(
+          std::format("patch {}: recorded head '{}' is no longer on d.code",
+                      label, meta.labelOf(head).value_or("")));
+    auto copy = meta.reify(head);
     if (!copy)
       return std::unexpected(std::format("patch {}: {}", label, copy.error()));
     installed.push_back(*copy);

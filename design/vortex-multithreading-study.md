@@ -242,8 +242,8 @@ the thing the model exists to avoid. `stepScheduler()` becomes: partition `activ
 owning worker, hand each worker its sublist, join; the inner per-worker loop is the unchanged serial
 `for`. Worker count is configuration, read from `system://settings` as `vortex.worker_threads`
 (unset or 0 ⇒ probe `std::thread::hardware_concurrency()`; 1 ⇒ caller-only, no threads started),
-joining the existing `vortex.cycle_budget` and `vortex.gc_interval_frames` knobs that
-`VortexHostConfig::fromStore` already reads.
+joining the existing `vortex.scheduler.cycle_budget` and `vortex.scheduler.gc_interval_frames` knobs
+that `VortexHostConfig::fromStore` already reads.
 
 ### 3.3 Arena lifecycle across threads
 

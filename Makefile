@@ -860,7 +860,6 @@ PERF_PROBE_OBJS := $(call obj,tools/performance-probe.cpp)
 PERF_PROBE_COUNT_OBJ := $(OBJDIR)/tools/performance-probe-counts.o
 PERF_PROBE_COUNT_CXXFLAGS := $(filter-out -fprofile-instr-generate -fprofile-instr-use=% -fprofile-generate% -fprofile-use%,$(CXXFLAGS))
 VQL_SHAPE_PROBE_OBJS := $(call obj,tools/vql-shape-probe.cpp)
-NESTED_CLOSURE_PROBE_OBJS := $(call obj,tools/nested-closure-probe.cpp)
 LINK_STRESS_OBJS := $(call obj,tools/render-link-stress.cpp)
 VQUERYC_SRCS    := $(shell find apps/vqueryc -name '*.cpp' 2>/dev/null)
 VQUERYC_OBJS    := $(call obj,$(VQUERYC_SRCS))
@@ -1224,13 +1223,21 @@ xanadu_test: $(OBJDIR)/xanadu_test
 $(OBJDIR)/xanadu_test: $(OBJDIR)/xuzz_test
 	ln -sf xuzz_test $@
 
+# Programs the suites run as child processes (the E2E tests look for them
+# under build/), so a fresh checkout's `make test` builds them rather than
+# failing with "binary not found". xuzz_test also lists them as order-only
+# prerequisites, so running it directly after making it never hits a missing
+# program, and a rebuilt program does not relink the test.
+TEST_PROGRAMS := $(addprefix $(OBJDIR)/,gleditor xudu xuzz zigzag xudu-dump \
+	xudu-swarm-peer vql-rank-benchmark vquery vqueryc vpl vplc vprolog vlace vlacec vicon viconc vagent)
+
 xuzz_test: $(OBJDIR)/xuzz_test
 # lens_file_picker.o, vortex_host.o, vortex_stdlib_ui.o and xuzz_stdlib.o sit
 # with the UI and application sources (a FocusScope, the composition root over
 # the front ends, and the module catalogs the host and xuzz install), but all
 # are deliberately engine-only at link time -- no renderer, no Canvas -- so the
 # headless xuzz_test can drive them.
-$(OBJDIR)/xuzz_test: $(XUZZ_TEST_OBJS) $(XUDU_CORE_OBJS) $(OBJDIR)/src/mimetype.o $(OBJDIR)/src/source_grounder.o $(OBJDIR)/src/ui/focus_manager.o $(OBJDIR)/src/enfilade/layoutfilade.o $(OBJDIR)/apps/common/ui/lens_file_picker.o $(OBJDIR)/apps/common/ui/vortex_host.o $(OBJDIR)/apps/common/ui/vortex_stdlib_ui.o $(OBJDIR)/apps/xuzz/xuzz_stdlib.o $(COMMON_UI_TUI_OBJS) $(VAGENT_NATIVE_HOST_LIB_OBJS)
+$(OBJDIR)/xuzz_test: $(XUZZ_TEST_OBJS) $(XUDU_CORE_OBJS) $(OBJDIR)/src/mimetype.o $(OBJDIR)/src/source_grounder.o $(OBJDIR)/src/ui/focus_manager.o $(OBJDIR)/src/enfilade/layoutfilade.o $(OBJDIR)/apps/common/ui/lens_file_picker.o $(OBJDIR)/apps/common/ui/vortex_host.o $(OBJDIR)/apps/common/ui/vortex_stdlib_ui.o $(OBJDIR)/apps/xuzz/xuzz_stdlib.o $(COMMON_UI_TUI_OBJS) $(VAGENT_NATIVE_HOST_LIB_OBJS) | $(TEST_PROGRAMS)
 	$(CXX) $(LDFLAGS) -o $@ $^ $(XUDU_LIBS) $(TEST_LIBS) -lseccomp -ldl
 
 xudu_test: $(OBJDIR)/xudu_test
@@ -1351,11 +1358,6 @@ swarm-image:
 .PHONY: vql-rank-benchmark
 vql-rank-benchmark: $(OBJDIR)/vql-rank-benchmark
 $(OBJDIR)/vql-rank-benchmark: $(VQL_RANK_BENCH_OBJS) $(XUDU_CORE_OBJS) $(OBJDIR)/src/mimetype.o $(OBJDIR)/src/source_grounder.o $(OBJDIR)/src/ui/focus_manager.o $(OBJDIR)/src/enfilade/layoutfilade.o
-	$(CXX) $(LDFLAGS) -o $@ $^ $(XUDU_LIBS)
-
-.PHONY: nested-closure-probe
-nested-closure-probe: $(OBJDIR)/nested-closure-probe
-$(OBJDIR)/nested-closure-probe: $(NESTED_CLOSURE_PROBE_OBJS) $(XUDU_CORE_OBJS) $(OBJDIR)/src/mimetype.o $(OBJDIR)/src/source_grounder.o $(OBJDIR)/src/ui/focus_manager.o $(OBJDIR)/src/enfilade/layoutfilade.o
 	$(CXX) $(LDFLAGS) -o $@ $^ $(XUDU_LIBS)
 
 .PHONY: vql-shape-probe

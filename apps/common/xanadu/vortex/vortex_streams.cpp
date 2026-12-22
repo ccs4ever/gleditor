@@ -1,3 +1,4 @@
+#include "common/xanadu/vortex/closure_witness.hpp"
 #include "common/xanadu/vortex/vortex_vm.hpp"
 
 #include <algorithm>
@@ -247,9 +248,10 @@ ExecutionResult VortexVM::projectStream(const CellRef in,
     spent = true;
     return false;
   };
+  std::vector<CellRef> minted;
   auto copied =
       copyTopology(core_.arena(), subjects, selection, core_.dims().clone,
-                   core_.dims().runtimeObjectClaim, charge);
+                   core_.dims().runtimeObjectClaim, charge, &minted);
   if (!copied) {
     if (spent)
       return ExecutionResult::budgetFailure(std::string{maxCyclesMessage},
@@ -257,6 +259,9 @@ ExecutionResult VortexVM::projectStream(const CellRef in,
     return invalidStreamOperation(std::string{name} +
                                   " refused: " + toString(copied.error()));
   }
+  // A copied closure is a new identity: the box the copy carried records the
+  // epoch of the cell it was copied from.
+  refreshClosureWitnesses(core_, minted);
   streamSlots_.insert(slot);
   iteratorSlots_.erase(slot);
   cellReferences_.erase(slot);

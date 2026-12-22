@@ -54,7 +54,6 @@ namespace xanadu::vql {
 // reading them unqualified, without a second copy of any table.
 using zigzag::vortex::carriesShapeMarker;
 using zigzag::vortex::carriesViewMarker;
-using zigzag::vortex::defaultHeldClosureNodes;
 using zigzag::vortex::defaultPathMaxSteps;
 using zigzag::vortex::defaultReclaimTriggerCells;
 using zigzag::vortex::defaultShapeMaxDepth;
@@ -88,6 +87,7 @@ using zigzag::vortex::recordShapeWitness;
 using zigzag::vortex::refreshPathWitnesses;
 using zigzag::vortex::refreshShapeWitnesses;
 using zigzag::vortex::ShapeDimensions;
+using zigzag::vortex::shapeKindDefault;
 using zigzag::vortex::shapeKindDim;
 using zigzag::vortex::shapeKindNested;
 using zigzag::vortex::shapeKindWildcard;
@@ -111,6 +111,7 @@ using zigzag::vortex::ViewEnds;
 using zigzag::vortex::viewEpochDimension;
 using zigzag::vortex::viewKindAll;
 using zigzag::vortex::viewKindComputed;
+using zigzag::vortex::viewKindDefault;
 using zigzag::vortex::viewKindDimension;
 using zigzag::vortex::viewKindMask;
 using zigzag::vortex::viewKindNone;
@@ -634,6 +635,10 @@ private:
                         std::string_view use) const;
   /// True for `$name` alone, as a value or as a path with nothing after it.
   static bool namesBareVariable(const ValueExpr &expression);
+  /// `$self` is bound only inside a lambda body (as the closure being
+  /// applied); read anywhere else it would be an empty stream like any
+  /// unbound name, and is refused by name instead.
+  void refuseUnboundSelf(std::string_view name) const;
   static bool namesBareVariable(const PathExpression &path);
   /// Refuses a bare shape variable among the factors of @p condition, where no
   /// candidate exists for it to be tested against.
@@ -739,7 +744,8 @@ private:
         resolveView{};
     zigzag::CellRef wrapEntry{}, wrapSource{}, wrapView{}, wrapHandle{};
     zigzag::CellRef foldEntry{}, foldView{}, foldName{}, foldDirection{},
-        foldMint{}, foldAllowed{}, foldPhysical{}, foldComputed{};
+        foldMint{}, foldAllowed{}, foldPhysical{}, foldComputed{},
+        foldDefaulted{}, foldDefaultValue{};
   };
   std::optional<ViewRoutines> viewRoutines_;
   const ViewRoutines &viewRoutines(const ViewDimensions &dims);
@@ -766,7 +772,7 @@ private:
                          zigzag::CellRef source, bool hasContext);
   /// V6 item 3. A lens that is a value at run time, not syntax: its callbacks
   /// are closures (captures taken at creation), the get closure's root carries
-  /// a lens record that reaches the put closure's root (held_closure.hpp), and
+  /// a lens record that reaches the put closure's root, and
   /// applying it emits ApplyLens. Chosen when a callback captures a variable or
   /// the lens is made inside a def or closure; any other lens stays static.
   zigzag::CellRef compileRuntimeLens(const LensPair &pair,
@@ -877,7 +883,8 @@ private:
                      const std::string &name);
   /// How emitShapeTargetCapture treats a target that yields nothing: a plain
   /// rule's is the void rule (it never matches); a computed rule's is refused.
-  enum class TargetCapture : std::uint8_t { Plain, Computed };
+  /// A default's is refused too, and names itself as one.
+  enum class TargetCapture : std::uint8_t { Plain, Computed, Default };
   void emitShapeTargetCapture(zigzag::CellRef rule,
                               const DimensionShapeRule &spec,
                               const ShapeDimensions &dims,
@@ -887,6 +894,16 @@ private:
   /// no candidate and is not made where one handle serves many turns. Refuses
   /// by name a value that is a shape, a closure, a handle or an unbound name.
   bool capturesByValue(const VirtualDimensionDefRule &rule, ShapeMint mint);
+  /// Refuses by name a default (`+d.x ?: v`) whose value is not closed: a
+  /// shape, a closure, a path, a name that holds one or none, or anything read
+  /// from the subject. @p mint decides whether names are looked up (a scratch
+  /// binding evaluates nothing). Returns true when the value is a scalar
+  /// literal, which needs no evaluation.
+  bool requireClosedDefault(const DimensionDefaultRule &rule, ShapeMint mint);
+  /// Writes a default's rule cell: the dimension edge and one captured scalar.
+  void captureDefaultRule(zigzag::CellRef rule,
+                          const DimensionDefaultRule &spec,
+                          const ShapeDimensions &dims, ShapeMint mint);
   /// True when the table records @p handle with a computed rule, at any depth.
   bool holdsComputedRule(zigzag::CellRef handle) const;
   void appendShapeRules(ShapeLiteral &result, const ShapeLiteral &from);
@@ -951,18 +968,33 @@ private:
   compileCall(const DefDeclaration &definition,
               const std::vector<ValueExpr> &arguments,
               std::optional<zigzag::CellRef> context, bool ufcs,
-              bool entersActiveCallStack = true);
+              bool entersActiveCallStack = true, bool tailPosition = false);
   std::vector<zigzag::CellRef>
   compileClosureInvocation(const RuntimeClosureInvocation &invocation,
                            std::optional<zigzag::CellRef> context,
-                           zigzag::vortex::ClosureCallMode mode);
+                           zigzag::vortex::ClosureCallMode mode,
+                           bool tailPosition = false);
   std::vector<zigzag::CellRef> compileReusableFrameCall(
       const DefDeclaration &definition, const std::vector<ValueExpr> &arguments,
       std::optional<zigzag::CellRef> context, bool ufcs,
       std::vector<ClosedFunctorFormalKey> functorTemplates,
       std::vector<StaticFunctorProgram> staticFunctorPrograms,
       std::vector<std::string> extraCaptureNames,
-      std::vector<std::string> requiredProgramCaptureNames);
+      std::vector<std::string> requiredProgramCaptureNames,
+      bool tailPosition = false);
+  /// Compiles @p value as the whole of a frame's result, where a call may
+  /// replace the frame (DEPTHTAIL, vortex-closure-recursion.md section 8.3).
+  /// Returns true when the call was lowered to a tail row, which has no
+  /// output and ends the path: @p results is then empty and the path is
+  /// closed with abandonTail.
+  [[nodiscard]] bool compileTailValue(const ValueExpr &value,
+                                      std::optional<zigzag::CellRef> context,
+                                      std::vector<zigzag::CellRef> &results);
+  /// Ends the current instruction path after a tail row, which may have no
+  /// `+d.spin` successor: the next opcode is linked from a fresh cell that
+  /// nothing reaches (as vlace's LowerContext::abandonTail does), so a label
+  /// placed next keeps the predecessor VortexCore::hasPipeline expects.
+  void abandonTail();
   void compilePendingFrameDefinitions();
   void compileFrameDefinition(const DefDeclaration &definition,
                               const FrameDefinitionKey &key);
@@ -1031,6 +1063,10 @@ private:
   std::unordered_map<std::string,
                      std::vector<std::pair<std::string, zigzag::CellRef>>>
       frameStaticHandles_;
+  /// The closure lambdas whose bodies name `$self`, by frame name: their frame
+  /// takes the closure's own cell as one more argument port after the captures
+  /// (ClosureInputSource::Self).
+  std::unordered_set<std::string> frameSelfLambdas_;
   /// Whether @p name, as the body being compiled sees it, is the handle
   /// @p cell its enclosing lambda was bound to (and not a name rebound since).
   [[nodiscard]] bool boundAsLambdaHandle(const std::string &name,
@@ -1112,6 +1148,13 @@ private:
                                                  zigzag::CellRef inStreamCell);
   zigzag::CellRef emitFirstCell(zigzag::CellRef input);
   zigzag::CellRef emitCellPresence(zigzag::CellRef candidate);
+  /// Probes @p anchor's neighbour on @p dimension and @p direction and branches
+  /// past whatever the caller emits next when there is one. Returns the label
+  /// the caller appends after that code (appendOpcode). An edge to a cell that
+  /// holds Absent is a neighbour, so it is not replaced.
+  zigzag::CellRef emitSkipUnlessAbsent(zigzag::CellRef anchor,
+                                       zigzag::DimRef dimension,
+                                       zigzag::DimVector direction);
   /// Fails the program, naming @p what, when @p extreme still has a neighbour
   /// on @p dimension in @p direction. A rank walk stops at the first repeated
   /// cell, so the "last" cell of a cycle still links onwards; attaching there
@@ -1188,6 +1231,31 @@ private:
 
   std::optional<zigzag::CellRef> entryOp_;
   std::optional<zigzag::CellRef> currentOp_;
+  /// The one value expression a call may be lowered as a tail call for, set
+  /// by compileTailValue only while it compiles that node; compared by
+  /// identity so no argument or operand of it ever matches.
+  const ValueExpr *tailCandidate_{nullptr};
+  /// The execution block that is the last statement of a frame body, whose
+  /// return and if arms are tail positions (consumed on entry).
+  const ExecutionBlock *tailBlock_{nullptr};
+  /// A call lowering set this when it emitted a tail row for the candidate.
+  bool tailRowEmitted_{false};
+  /// This compile emitted a tail application of a closure other than the
+  /// frame's own `$self`, whose callee may return a Cell: a module holding it
+  /// requires ext.tail-call.cell-result.
+  bool cellResultTailEmitted_{false};
+  /// Whether the frame being compiled may be replaced by a call. A guard it
+  /// owes would be skipped (the VM refuses it by name), so a typed or
+  /// destructuring formal qualifies only in a definition whose call graph is
+  /// read-only, which omits the guard. A return type is a postcondition: the
+  /// frame may be replaced only by a call whose callee declares that same type
+  /// (`frameReturnType_`), whose own check then discharges it.
+  bool frameTailEligible_{false};
+  /// The return type the frame being compiled declares, if any.
+  const TypeExpr *frameReturnType_{nullptr};
+  /// The frame's own `$self` slot, so a call of `$self` is known to apply
+  /// this frame's lambda and not a name that shadows it.
+  std::optional<zigzag::CellRef> frameSelfSlot_;
   std::vector<zigzag::CellRef> allOps_;
   std::vector<zigzag::CellRef> lastResultCells_;
 

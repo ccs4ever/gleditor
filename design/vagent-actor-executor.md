@@ -173,7 +173,7 @@ Two adopted additions:
   (`vagent-metaprogramming.md` §6.6 states the invariant the naive form violated). The directory
   cell carries only `+d.dirs`-reached membership ranks, so its expansion commits nothing else;
   `home`'s edge to it is one add under Additive. Membership remains durable-append-only; delisting
-  is a tombstone `d.vars` record *on the agent cell* (state-side `Clears`), the `unlearn:`
+  is a tombstone `d.vars` record *on the agent cell* (state-side `Clears`), the §23.2 tombstone-cell
   convention. Payoff unchanged: `cells"##/+d.dirs/+d.agents"` reaches the whole mind.
 - **`d.seen`** (owner-ratified): bounded ringrank — append posward, evict the head at capacity K
   (`vagent.journal_size` tunable; K is a rolling window, not per-turn). Written in-graph —

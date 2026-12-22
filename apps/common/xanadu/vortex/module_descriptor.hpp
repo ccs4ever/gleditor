@@ -68,11 +68,15 @@ enum class ModuleDim : std::uint8_t {
   Presence,
   Default,
   ResultArity,
+  // ext.capabilities (extensions §5, OAF-36): the request records.
+  Capability,
+  ScopeField,
 };
 
-/// The thirty-three names PR-12 files in the lineage vocabulary. The one
-/// table: the lineage sweep and the minting both read it.
-inline constexpr std::array<std::string_view, 33> kModuleDimensionNames{
+/// The thirty-three names PR-12 files in the lineage vocabulary, plus the two
+/// ext.capabilities appended (OAF-36). The one table: the lineage sweep and
+/// the minting both read it.
+inline constexpr std::array<std::string_view, 35> kModuleDimensionNames{
     "d.module.id",
     "d.module.format",
     "d.module.abi-min",
@@ -106,6 +110,8 @@ inline constexpr std::array<std::string_view, 33> kModuleDimensionNames{
     "d.module.presence",
     "d.module.default",
     "d.module.result-arity",
+    "d.module.capability",
+    "d.module.scope-field",
 };
 
 /// The module dimensions of one core, found or minted once.

@@ -20,7 +20,7 @@
 #include <utility>
 
 #include "common/xanadu/multi_store.hpp"
-#include "common/xanadu/vortex/held_closure.hpp"
+#include "common/xanadu/vortex/closure_witness.hpp"
 #include "common/xanadu/vortex/shape_cells.hpp"
 #include "common/xanadu/vortex/view_cells.hpp"
 #include "common/xanadu/vql/compiler.hpp"
@@ -52,10 +52,8 @@ public:
 
   /// @p retained is told why whenever the program is kept, by any path.
   ProgramArea(zigzag::vortex::VortexVM &vm,
-              std::optional<std::string> &retained,
-              const std::size_t heldClosureNodes)
-      : vm_(vm), retainedSink_(retained), heldClosureNodes_(heldClosureNodes),
-        mark_(vm.core().arena().mark()),
+              std::optional<std::string> &retained)
+      : vm_(vm), retainedSink_(retained), mark_(vm.core().arena().mark()),
         dimensionsBefore_(vm.core().arena().dimensions().size()),
         coreDimensionsBefore_(coreDimensionCount()) {}
 
@@ -112,71 +110,11 @@ public:
       const auto dense = vm_.core().arena().denseOf(cell);
       return dense && *dense < mark_.cellCount;
     };
-    // A closure the program minted is a result or binding that would pin the
-    // whole program, since its integers name program cells. It is carried as
-    // a held closure instead: read into a by-value image now, while its cells
-    // exist, and assembled again after the release (V6 item 2). The roots
-    // leave the set CopyOut re-mints, which would refuse them, and come back
-    // through `replacements` so every holder is rewritten the same way.
-    // A closure an earlier query held, below this program's mark, stays where
-    // it is through the release: a closure captured from it names it (N3, a
-    // reference in the image) instead of copying it, so it stays one closure.
-    // All the roots go into one image through one memo (joint capture, N2),
-    // so a closure a result or binding shares with another (a bound $f and
-    // the $g that captured it) is one held closure after the release, as it
-    // was before.
-    std::vector<zigzag::CellRef> closures;
-    zigzag::vortex::HeldClosureImage closureImage;
-    {
-      const auto &arena = vm_.core().arena();
-      const auto claim  = vm_.core().dims().runtimeObjectClaim;
-      for (const auto cell : live) {
-        if (!arena.contains(cell) || olderThanProgram(cell) ||
-            std::ranges::find(closures, cell) != closures.end() ||
-            zigzag::runtimeObjectOf(arena, cell, claim) != cell ||
-            !vm_.closureReferences(cell))
-          continue;
-        closures.push_back(cell);
-      }
-      if (!closures.empty()) {
-        // Uncharged: this is the engine's bookkeeping after the run, and the
-        // fuel it spent would be taken from whoever reads the results next.
-        auto joint = zigzag::vortex::captureClosures(
-            vm_, closures, heldClosureNodes_,
-            zigzag::vortex::WorkCharge::Uncharged, mark_.cellCount);
-        // By position: a range-for compares the vector's iterators, which
-        // libc++ cannot compile for a vector of std::expected (the same
-        // operator== recursion held_closure.cpp avoids).
-        for (std::size_t at = 0; at < joint.perRoot.size(); ++at) {
-          const auto &outcome = joint.perRoot[at];
-          if (outcome) continue;
-          retain();
-          return RetainedProgram{
-              std::format("a closure the program minted cannot be held: {}",
-                          outcome.error().message)};
-        }
-        closureImage = std::move(joint.image);
-        // assembleClosure refuses under a mark, and refusing after the release
-        // would lose the closure: the mark of an enclosing program is asked
-        // for now, while the whole program can still be kept.
-        // This area's mark, and the run mark it discards with the release.
-        const std::uint32_t own = 1U + (runMark_ ? 1U : 0U);
-        if (arena.outstandingMarks() > own) {
-          retain();
-          return RetainedProgram{
-              "a closure result cannot be held while an enclosing program "
-              "area is outstanding"};
-        }
-        std::erase_if(live, [&](const zigzag::CellRef cell) {
-          return std::ranges::find(closures, cell) != closures.end();
-        });
-      }
-    }
-    // A closure value holds its descriptor and captured cells as integers,
-    // which re-minting a cell would leave dangling. CopyOut refuses any
-    // closure the program minted that is not carried above; one that merely
-    // names an older closure is shared as long as the VM reports every cell it
-    // names as older too.
+    // A closure the program minted is cells and reference cells, so it is
+    // carried out like any result: CopyOut describes it, the release takes the
+    // program, and the copy's records name the copies of what they named. One
+    // that merely names an older closure through an integer is shared as long
+    // as the VM reports every cell it names as older too.
     // closureReferences() charges no work, so this check cannot push a run
     // that fits its budget over it.
     const auto mayShareClosure = [&](const zigzag::CellRef object) {
@@ -189,8 +127,7 @@ public:
     if (!captured) {
       retain();
       const auto &refused = captured.error();
-      if (refused.reason == zigzag::CopyOutRefusal::RuntimeObject &&
-          vm_.closureReferences(refused.cell)) {
+      if (refused.reason == zigzag::CopyOutRefusal::RuntimeObject) {
         const auto holds = [&](const auto &values) {
           return std::ranges::find(values, refused.cell) != values.end();
         };
@@ -201,25 +138,17 @@ public:
                              : bound      ? "a session binding"
                                      : "a value a result or binding links to";
         return RetainedProgram{std::format(
-            "{} holds a closure into the program (runtime object cell {})",
+            "{} holds an integer naming a closure of the program (cell {})",
             holder, refused.cell)};
       }
       return RetainedProgram{zigzag::toString(refused)};
     }
+    // A body's instruction kinds are keyed by cell number in the VM, which the
+    // release re-mints: read before it, written back at the copies.
+    const auto registrations = vm_.registrationsOf(captured->sources());
     release();
     auto replacements = captured->materialize(vm_.core().arena());
-    if (!closures.empty()) {
-      const auto made = zigzag::vortex::assembleClosures(
-          vm_, closureImage, zigzag::vortex::WorkCharge::Uncharged);
-      // Not a retained program: the cells it would be kept in are released.
-      if (!made)
-        throw std::runtime_error(
-            std::format("a closure result could not be held after its program "
-                        "was released: {}",
-                        made.error().message));
-      for (std::size_t at = 0; at < closures.size(); ++at)
-        replacements.emplace(closures[at], (*made)[at]);
-    }
+    vm_.adoptRegistrations(registrations, replacements);
     replaced = replacements;
     zigzag::applyCopyOut(replacements, cells);
     for (auto *extra : alsoLive) zigzag::applyCopyOut(replacements, *extra);
@@ -281,7 +210,6 @@ private:
 
   zigzag::vortex::VortexVM &vm_;
   std::optional<std::string> &retainedSink_;
-  std::size_t heldClosureNodes_;
   zigzag::Mark mark_;
   std::optional<zigzag::Mark> runMark_;
   std::size_t dimensionsBefore_;
@@ -476,8 +404,7 @@ QueryExecutor::executeVortex(const QueryExpression &query,
     programRetained_.reset();
     // The closure-creation caps bound one program, and this is one.
     vm_.beginProgram();
-    ProgramArea area(vm_, programRetained_,
-                     compilation.limits.shape.heldClosureNodes);
+    ProgramArea area(vm_, programRetained_);
     const auto result = compiler.compile(query, compilation);
     disassembly_      = result.disassembly;
     if (!result.success) {
@@ -584,6 +511,9 @@ QueryExecutor::executeVortex(const QueryExpression &query,
       for (const auto &[from, to] : replaced) remade.push_back(to);
       if (const auto viewDims = findViewDimensions(vm_.core()))
         refreshViewWitnesses(vm_.core().arena(), *viewDims, remade);
+      // A closure the program minted is carried like any cell, and its root
+      // records the epoch of the cell it replaced.
+      zigzag::vortex::refreshClosureWitnesses(vm_.core(), remade);
       // A shape's witness names the epoch of the cell it sits on, and the copy
       // is a cell of the epoch the release began.
       if (const auto shapeDims = findShapeDimensions(vm_.core()))

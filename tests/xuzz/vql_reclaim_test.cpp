@@ -694,8 +694,8 @@ TEST(VQLReclaimSettingTest, TheTriggerIsASettingSeededWithItsDefault) {
       xanadu::defaultSettingSpecs(xanadu::SystemDocKind::Settings);
   std::optional<std::int64_t> seeded;
   for (const auto &spec : specs)
-    if (spec.name == xanadu::settings::kVqlReclaimTriggerCells &&
-        !spec.schemas.empty() && !spec.schemas.front().defaultValues.empty()) {
+    if (spec.name == "vql.reclaim.trigger_cells" && !spec.schemas.empty() &&
+        !spec.schemas.front().defaultValues.empty()) {
       EXPECT_FALSE(spec.notes.empty());
       EXPECT_EQ(spec.schemas.front().expectedTypes,
                 std::vector<std::string>{"integer"});
@@ -704,35 +704,34 @@ TEST(VQLReclaimSettingTest, TheTriggerIsASettingSeededWithItsDefault) {
         seeded = *value;
     }
   EXPECT_EQ(seeded, static_cast<std::int64_t>(defaultReclaimTriggerCells));
-  EXPECT_EQ(xanadu::settings::kVqlReclaimTriggerCells,
-            "vql.reclaim.trigger_cells");
 }
 
 TEST(VQLReclaimSettingTest, AHostReadsTheTriggerFromTheStore) {
   xanadu::Store store;
   xanadu::initializeSystemStore(store, xanadu::SystemDocKind::Settings);
   EXPECT_EQ(zigzag::vortex::VortexHostConfig::fromStore(store)
-                .shapeLimits.reclaimTriggerCells,
+                .limits.shape.reclaimTriggerCells,
             defaultReclaimTriggerCells);
   auto head = store.primaryCurrentVersion();
-  head      = xanadu::setSetting(
-      store, head, xanadu::settings::kVqlReclaimTriggerCells, std::int64_t{99});
+  head      = xanadu::setSetting(store, head, "vql.reclaim.trigger_cells",
+                                 std::int64_t{99});
   store.repointCurrentVersion(head);
   const auto config = zigzag::vortex::VortexHostConfig::fromStore(store);
-  ASSERT_EQ(config.shapeLimits.reclaimTriggerCells, 99u);
+  ASSERT_EQ(config.limits.shape.reclaimTriggerCells, 99u);
 
   zigzag::Manifold base;
   zigzag::vortex::VortexHost host(&base);
   host.setConfig(config);
   EXPECT_EQ(host.vqlEngine().shapeLimits().reclaimTriggerCells, 99u);
 
-  // A trigger of zero is not a ceiling, so it is not taken.
-  head = xanadu::setSetting(
-      store, head, xanadu::settings::kVqlReclaimTriggerCells, std::int64_t{0});
-  store.repointCurrentVersion(head);
+  // A trigger of zero is not a ceiling, so the editor refuses it (the
+  // reader's refusal of a hand-edited zero is in limits_registry_test).
+  EXPECT_THROW(xanadu::setSetting(store, head, "vql.reclaim.trigger_cells",
+                                  std::int64_t{0}),
+               std::invalid_argument);
   EXPECT_EQ(zigzag::vortex::VortexHostConfig::fromStore(store)
-                .shapeLimits.reclaimTriggerCells,
-            defaultReclaimTriggerCells);
+                .limits.shape.reclaimTriggerCells,
+            99u);
 }
 
 } // namespace

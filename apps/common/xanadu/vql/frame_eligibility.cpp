@@ -324,6 +324,7 @@ public:
     pathLambda(lambda, Scope{}, 1, true);
     FrameClosureScope result;
     result.refusalReason                  = refusal_;
+    result.usesSelf                       = outermostLambdaUsesSelf_;
     result.freeCaptureNames               = freeCaptureNames_;
     result.requiredDefaultCaptureBindings = requiredDefaultCaptureBindings_;
     result.conditionalRequiredDefaultCaptureBindings =
@@ -449,6 +450,14 @@ private:
       if (staticFunctorProgramMode_)
         throw ScanFailure("static functor has an empty lexical alias");
       refuse("frame eligibility found an empty lexical variable");
+      return;
+    }
+    // `$self` in a value lambda's body is the closure being applied, unless a
+    // binding made inside that lambda shadows it; it is no free alias of the
+    // lambda or of the ones around it (they must not capture a name that is
+    // each inner closure's own).
+    if (name == "self" && !lambdaSelfUses_.empty() && !scope.contains(name)) {
+      lambdaSelfUses_.back() = true;
       return;
     }
     if (scope.contains(name) && !shadowedFunctorFormalNames_.contains(name)) {
@@ -805,6 +814,9 @@ private:
 
   void projectionShape(const ShapeLiteral &shape, const Scope &scope,
                        const std::size_t depth) {
+    // A projection writes: it links its rules' targets into the projected
+    // cell, so a definition that applies one is not read-only.
+    readOnlyCandidate_ = false;
     shapeLiteral(shape, scope, depth, true);
     if (!isStaticShapeProjectionSyntax(shape))
       refuse("shape projection is outside the native frame subset");
@@ -1260,6 +1272,16 @@ private:
                               value(expr, scope, nestedDepth);
                             });
                   refuse("shape rules are not frame eligible");
+                } else if constexpr (std::same_as<Part, DimensionDefaultRule>) {
+                  // Captured where the shape is made, which a frame body that
+                  // runs many times cannot do for an expression.
+                  if (part.expr)
+                    pointer(part.expr, childDepth,
+                            [&](const ValueExpr &expr,
+                                const std::size_t nestedDepth) {
+                              value(expr, scope, nestedDepth);
+                            });
+                  refuse("shape rules are not frame eligible");
                 } else if constexpr (std::same_as<Part, DimensionPivotRule>) {
                   refuse("shape rules are not frame eligible");
                 } else if constexpr (std::same_as<
@@ -1393,6 +1415,12 @@ private:
     std::vector<std::string> shadowedByLambda;
     Scope scope = outer;
     scope.insert(".");
+    // The lambda's own `$self` is nearer than any outer binding of the name,
+    // so an enclosing formal or `let` called self is not visible in here.
+    if (valueLambdaBody) {
+      scope.erase("self");
+      lambdaSelfUses_.push_back(false);
+    }
     for (std::size_t index = 0; index < lambda.params.size(); ++index) {
       tick(depth);
       const auto &param            = lambda.params[index];
@@ -1459,6 +1487,11 @@ private:
               });
     }
     inValueLambdaBody_ = priorValueLambdaBody;
+    if (valueLambdaBody) {
+      const bool used = lambdaSelfUses_.back();
+      lambdaSelfUses_.pop_back();
+      if (lambdaSelfUses_.empty()) outermostLambdaUsesSelf_ = used;
+    }
     for (const auto &name : shadowedByLambda)
       shadowedFunctorFormalNames_.erase(name);
   }
@@ -1663,6 +1696,9 @@ private:
   std::unordered_map<std::size_t, std::vector<Scope>> functorApplicationScopes_;
   std::unordered_set<std::string> shadowedFunctorFormalNames_;
   bool inValueLambdaBody_{false};
+  /// One entry per value lambda being scanned: whether its body named `$self`.
+  std::vector<bool> lambdaSelfUses_;
+  bool outermostLambdaUsesSelf_{false};
   std::unordered_set<std::string> freeCaptureNames_;
   std::vector<StaticFunctorAliasUse> aliasUses_;
   std::unordered_set<std::size_t> functorFormalIndices_;

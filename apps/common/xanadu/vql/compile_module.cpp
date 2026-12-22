@@ -250,12 +250,24 @@ VQLCompiler::recordModule(const CompilationOptions &options,
   }
 
   bool contracts = false;
+  bool tailCalls = false;
   for (const CellRef op : allOps_) {
     checked(builder.addOp(op));
     const auto kind = vm_.getOpcodeKind(op);
     contracts       = contracts || kind == OpcodeKind::MatchContract ||
                 kind == OpcodeKind::RequireContract;
+    tailCalls = tailCalls || (kind && zigzag::vortex::isTailCall(*kind));
   }
+  // A module that holds a tail row requires ext.tail-call (OAF-34); one that
+  // holds none is unchanged in id and cost.
+  if (tailCalls)
+    checked(builder.addExtension(
+        std::string{zigzag::vortex::kTailCallExtension}, true));
+  // A tail application of a closure that may return a Cell relies on the VM
+  // returning it as a stream (TAILGEN-b); a `$self`-only module does not.
+  if (cellResultTailEmitted_)
+    checked(builder.addExtension(
+        std::string{zigzag::vortex::kTailCallCellResultExtension}, true));
   // The contract opcodes run through the executor VQL installs (§7.9).
   if (contracts)
     checked(builder.addService({.service    = "vql.contract-executor",

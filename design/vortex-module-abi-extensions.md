@@ -11,10 +11,15 @@ design text was executed: the round had no build slot. A claim about the code wa
 it, with the file and line given; a claim about behavior that only a run can settle is marked
 "argued, not run" and has a test in the card that settles it. On 2026-12-14 the owner approved every
 register entry below (`PR-25` to `PR-30`, PR-30 being the optional wire change) and accepted E-Q1,
-the foundation card. **OAF-34, OAF-35, OAF-19, OAF-37, and step 1 of OAF-25 have landed** (§3.7,
-§4.8, §6.7, §8.8, §11), and §3, §4, §6, §8, and §11 now describe the code and not the design; the
-other cards stay "designed" until each lands, in the order of §12.1, one opcode-row card at a time.
-Revision 2 (the consumer card OAF-40) adds `PR-31` and `PR-32`, which are pending the owner.
+the foundation card. **OAF-34, OAF-35, OAF-19, OAF-37, OAF-36, and both steps of OAF-25 have landed**
+(§3.7, §4.8, §5.7, §6.7, §8.8, §11), and §3, §4, §5, §6, §8, and §11 now describe the code and not
+the design; the other cards stay "designed" until each lands, in the order of §12.1, one opcode-row
+card at a time.
+
+Revision 2 (the consumer card OAF-40) adds `PR-31` and `PR-32`, which are pending the owner. OAF-25
+step 2 (the VLACE lowering, §8.7's "VLACE (step 2)" row and §8.8) landed after revision 2 was
+written; it needed no register entry and no VM change, as the design said, but found and fixed one
+gap the design did not foresee, recorded in §8.8.
 
 A section number written `§n` names this document. A section of the core document is written
 `core §n`, and of the extraction document `extraction §n`. Register entries (`PR-n`), cards
@@ -731,6 +736,10 @@ change (it stays 1), no ops format change, no `ModuleId` change for a module wit
 
 ### 5.6 Tests
 
+As landed: `tests/xuzz/module_capability_test.cpp` (new, 12 cases in five suites). The attenuation
+vectors are a pure-function test over `isContained` (no runtime); enforcement covers only
+`ScopeKind::Service`, the one kind this card registers (§5.2).
+
 | Area          | Required case                                                                                                                                              |
 | ------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | Round trip    | A module with one request of each kind builds, packages, imports, and `inspect` returns the same six records; its `ModuleId` differs from the one without. |
@@ -743,10 +752,20 @@ change (it stays 1), no ops format change, no `ModuleId` change for a module wit
 
 ### 5.7 Card
 
-**OAF-36 — `ext.capabilities` (M).** Depends on OAF-34 and OAF-35. Files: new
-`V/module_capability.{hpp,cpp}`, `V/module_abi.hpp`, `V/module_descriptor.{hpp,cpp}` (two dimension
-names, the request records), `V/module_runtime.cpp`; `tests/xuzz/module_capability_test.cpp`. It
-touches no existing core file, so it has no register entry.
+**OAF-36 — `ext.capabilities` (M). Status: landed 12444e82.** Depends on OAF-34 and OAF-35. Files,
+as landed: new `V/module_capability.{hpp,cpp}`; `V/module_abi.hpp` (`ScopeKind`, `Access`, `Scheme`,
+the six `Scope` variants, `CapabilityRequest`, `ScopeGrant`, `GrantSpec`,
+`ModuleInfo::capabilityRequests`, `InstanceOptions::grants`, `RefusalReason::ScopeNotEnforced` and
+`NotAttenuated`, `Context::revokeGrant` and `grants`, `Runtime::enableScope` and `hasScope`);
+`V/module_descriptor.{hpp,cpp}` (the two dimension names, the request records);
+`V/module_runtime.cpp` (the scope registry in `Runtime::Shared`, the grant table on `Context::Impl`,
+the reduction to a service list and the containment check in `instantiate`, `revokeGrant` and
+`grants`); `tests/xuzz/module_capability_test.cpp`. It touches no existing core file, so it has no
+register entry. Two existing tests changed for the two new module dimension names
+(`module_descriptor_test.cpp`'s vocabulary count, 33 to 35) and for the one bare word this card adds
+to `module_abi.hpp` legitimately (`module_abi_surface_test.cpp`'s banned-word list drops `"Store"`:
+`ScopeKind::Store` and `StoreScope` are distinct from the engine's `xanadu::Store`, which the header
+still never names).
 
 ## 6. `ext.targets` (OAF-37)
 
@@ -1063,9 +1082,10 @@ in `executeFrameOpcode`, and `applyClosureValue` with `ClosureApplication::tail`
    active it is refused ("requires an active frame").
 1. Read the actuals from the active frame's locals, as `InvokeFrame` reads its inputs, all before
    anything is written, and refuse a callee whose argument count differs from the actuals, or whose
-   result ports differ from the replaced frame's in count or in kind. A `Stream` result forwards
-   because the kinds match. For a closure the actuals are built by `applyClosureValue`, exactly as
-   for `ApplyClosure`, and the closure's own arity checks apply.
+   result ports differ from the replaced frame's in count or in kind, except for the one pair
+   `ext.tail-call.cell-result` adapts (§8.9). A `Stream` result forwards because the kinds match.
+   For a closure the actuals are built by `applyClosureValue`, exactly as for `ApplyClosure`, and
+   the closure's own arity checks apply.
 1. Pop the active frame on the journal that `ReturnFrame` uses (`VortexVM::FrameJournal`, the new
    `V/vortex_frame_journal.hpp`), then push the callee with the ordinary `invokeFramePrepared`,
    passing the popped frame's `parentResultSlots` as the result destinations and its `returnOpcode`
@@ -1154,40 +1174,127 @@ row in `opcode_roundtrip_test.cpp` (the row runs live, exported and promoted, an
 pinned counts of `opcode_tables_agree_test.cpp` and `module_sandbox_test.cpp`. The VM suites build
 frames by hand; the module suites go through the Context.
 
-| Area           | Case (suite `.` name), and where it differs from the first design                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             |
-| -------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Depth          | `TailCallVmTest`: a self tail loop of 1,000,000 iterations with `maxDepth` 1; the stack is sampled at every step of a 50-iteration loop and never exceeds 1; the same recursion by `InvokeFrame` fails "activation frame depth limit exceeded" naming `Depth` while the tail form of 10,000 iterations passes under the default 128. Mutual tail calls (`isEven` and `isOdd`, 100,000 and 100,001) alternate at depth 1.                                                                                                                                                                                                      |
-| Results        | The result reaches the original caller's slot and its continuation (the next op runs); a `Stream` result forwards through a tail call (`x`, `y` come out in order); a result-port count or kind mismatch is refused naming it.                                                                                                                                                                                                                                                                                                                                                                                                |
-| Refusals       | `TailCallVmRefusalTest`: no active frame, wrong arity, a result-port count and a kind mismatch, a successor, an output, an owned mutation group, an owned active guard, an owned guard scope, and a `TailApplyClosure` outside a frame or out of the closure's arity. Each refusal names the row; all but the group case leave every table and the arena as they were (a failed step aborts the cursor's open groups, which is the existing unwind). The participating-guard and pending-validation refusals are code (`tailTarget`) with no test of their own: the arrangement needs a mutation under a guard under a group. |
-| Backtracking   | `BacktrackingRestoresTheFrameTheTailCallReplaced`: a choice point taken inside F, F tail-calls G, G fails: F's frame is back and its alternative returns to the caller. `TheTailCallRollsBackAtEveryStatement` arms the frame failpoint at every statement of the step (the pop and the push) and requires the tables and the arena to match each time.                                                                                                                                                                                                                                                                       |
-| Cells          | `AnUnboundedTailLoopEndsAtCyclesAndStaysResumable` (`Budget` naming `Cycles`, depth still 1), `TheCellCeilingEndsALoopAndLeavesTheFrameInPlace` (`Budget` naming `Cells`), and the module-level `TheCellsBudgetEndsALoopNamingCellsAndTheScopeRecovers` for both dimensions; the cells minted are checked to be at least the locals per iteration (§8.3).                                                                                                                                                                                                                                                                     |
-| Closures       | `ATailAppliedClosureSeesItsCapturesAfterThePop` (a local computed in the replaced frame is the capture, and the sum is right after the pop); `ADeepLoopThroughTailApplyClosureRunsAtConstantDepth` (20,000 applications of a closure to itself at `maxDepth` 1).                                                                                                                                                                                                                                                                                                                                                              |
-| Stops          | `AStopMidLoopLeavesTheLoopResumableAtConstantDepth` (a cycles budget, then a requested stop, then the loop resumes and finishes); the module-level `AStopTokenCancelsALoopAndLeavesNothingBehind` (a token already requested, and one requested by another thread while the loop runs) restores the tables and the cell count.                                                                                                                                                                                                                                                                                                |
-| Gate           | `TailCallModuleTest`: a module with a tail row and no `ext.tail-call` listed is `Malformed` naming the id; on a runtime that has not enabled it, `Unsupported` with `ExtensionDetail{"ext.tail-call"}`; a tail row with a successor, and one outside every frame body, are `Malformed` at `finish`; the loop runs through the ABI at the default depth, and under an `Isolated` instance with strict opcode decoding.                                                                                                                                                                                                         |
-| Sandbox        | `TailCallSandboxTest`: `Sealed` refuses both rows as not `meshRunnable`; `Isolated` and `Full` admit them only with the extension on; the golden file and `isolatedDecision` agree (`SandboxGoldenTest`, 94 allowed and 19 denied); neither row is legal in an inline template. `OpcodeTablesAgreeTest` runs the mesh, the export and the operand-count checks over the two rows with the rest.                                                                                                                                                                                                                               |
-| VLACE (step 2) | **Not landed.** A tail-recursive `loop n acc` over 100,000 evaluates; the non-tail `count 100000` is still `BudgetExhausted` (`vlace_lower_kernel_test.cpp:269`); VLACE's end-to-end suites are unchanged.                                                                                                                                                                                                                                                                                                                                                                                                                    |
+| Area           | Case (suite `.` name), and where it differs from the first design                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     |
+| -------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Depth          | `TailCallVmTest`: a self tail loop of 1,000,000 iterations with `maxDepth` 1; the stack is sampled at every step of a 50-iteration loop and never exceeds 1; the same recursion by `InvokeFrame` fails "activation frame depth limit exceeded" naming `Depth` while the tail form of 10,000 iterations passes under the default 128. Mutual tail calls (`isEven` and `isOdd`, 100,000 and 100,001) alternate at depth 1.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                              |
+| Results        | The result reaches the original caller's slot and its continuation (the next op runs); a `Stream` result forwards through a tail call (`x`, `y` come out in order); a result-port count or kind mismatch is refused naming it.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        |
+| Refusals       | `TailCallVmRefusalTest`: no active frame, wrong arity, a result-port count and a kind mismatch, a successor, an output, an owned mutation group, an owned active guard, an owned guard scope, and a `TailApplyClosure` outside a frame or out of the closure's arity. Each refusal names the row; all but the group case leave every table and the arena as they were (a failed step aborts the cursor's open groups, which is the existing unwind). The participating-guard and pending-validation refusals are code (`tailTarget`) with no test of their own: the arrangement needs a mutation under a guard under a group.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         |
+| Backtracking   | `BacktrackingRestoresTheFrameTheTailCallReplaced`: a choice point taken inside F, F tail-calls G, G fails: F's frame is back and its alternative returns to the caller. `TheTailCallRollsBackAtEveryStatement` arms the frame failpoint at every statement of the step (the pop and the push) and requires the tables and the arena to match each time.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               |
+| Cells          | `AnUnboundedTailLoopEndsAtCyclesAndStaysResumable` (`Budget` naming `Cycles`, depth still 1), `TheCellCeilingEndsALoopAndLeavesTheFrameInPlace` (`Budget` naming `Cells`), and the module-level `TheCellsBudgetEndsALoopNamingCellsAndTheScopeRecovers` for both dimensions; the cells minted are checked to be at least the locals per iteration (§8.3).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             |
+| Closures       | `ATailAppliedClosureSeesItsCapturesAfterThePop` (a local computed in the replaced frame is the capture, and the sum is right after the pop); `ADeepLoopThroughTailApplyClosureRunsAtConstantDepth` (20,000 applications of a closure to itself at `maxDepth` 1).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      |
+| Stops          | `AStopMidLoopLeavesTheLoopResumableAtConstantDepth` (a cycles budget, then a requested stop, then the loop resumes and finishes); the module-level `AStopTokenCancelsALoopAndLeavesNothingBehind` (a token already requested, and one requested by another thread while the loop runs) restores the tables and the cell count.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        |
+| Gate           | `TailCallModuleTest`: a module with a tail row and no `ext.tail-call` listed is `Malformed` naming the id; on a runtime that has not enabled it, `Unsupported` with `ExtensionDetail{"ext.tail-call"}`; a tail row with a successor, and one outside every frame body, are `Malformed` at `finish`; the loop runs through the ABI at the default depth, and under an `Isolated` instance with strict opcode decoding.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 |
+| Sandbox        | `TailCallSandboxTest`: `Sealed` refuses both rows as not `meshRunnable`; `Isolated` and `Full` admit them only with the extension on; the golden file and `isolatedDecision` agree (`SandboxGoldenTest`, 94 allowed and 19 denied); neither row is legal in an inline template. `OpcodeTablesAgreeTest` runs the mesh, the export and the operand-count checks over the two rows with the rest.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       |
+| VLACE (step 2) | **Landed.** `VlaceLowerKernelTest`: a tail-recursive `loop n = if n == 0 then 0 else loop (n - 1)` over 100,000 evaluates (`ATailRecursiveLoopRunsFarBeyondTheFrameBudget`); the tail position of a `case` arm, a `let` body, and a closure's own capture after many tail-replaced iterations are each pinned at a smaller count past the frame-depth budget; an unbounded tail loop still ends at the cycle budget, not a hang (`AnUnboundedTailLoopStillEndsAtTheCycleBudget`); the non-tail `count 100000` is still `BudgetExhausted` (`vlace_lower_kernel_test.cpp`, `RecursionDeeperThanTheFrameBudgetIsRefusedCleanly`), and so is a non-tail divergence reshaped from `loop x = loop x` to `loop x = 1 + loop x` once the first became a tail call itself (`DivergentRecursionIsABudgetErrorNotACrash`, `RunsRestoreTheVmLimitsTheyRaised`; the same reshape in `tests/xuzz/mesh_evaluator_test.cpp` was not needed there, since that test already bounds a self-tail loop by a 50,000-cycle budget, not by depth). `VlaceModuleTest.ThePreludeModuleFinishesIntoAContext` enables `ext.tail-call` on its runtime before `finish`, because the prelude's `foldl`, `drop`, and `find` are tail-recursive once lowered this way. |
 
 ### 8.8 Card
 
-**OAF-25 — `ext.tail-call` (L). Status: step 1 landed c8fab85e; step 2 (the VLACE lowering) is not
-started.** Depends on OAF-12 (landed) and OAF-34. Files of step 1, as landed: `V/opcode_kind.hpp`,
-`V/opcode_table.hpp`, `V/vortex_frames.cpp`, `V/vortex_closures.cpp`, `V/vortex_vm.{hpp,cpp}`
-(PR-27); new `V/vortex_frame_journal.hpp` and `V/vortex_tail_call.cpp`; `V/module_verify.{hpp,cpp}`
-and one call in `V/module_runtime.cpp`; `V/module_sandbox.cpp`;
-`tests/samples/vortex/sandbox_isolated.txt` and `template_legal.txt`; the two one-line additions of
-§8.4 (`V/program_export.cpp`, `V/held_closure.cpp`); and `tests/xuzz/vortex_tail_call_test.cpp`.
-Edge behavior: a module that does not use a tail row is unchanged in id and cost, and nothing
-persisted changed (§8.6). No composition root enables `ext.tail-call` yet, as none enables
-`ext.sandbox`: the host that wants it calls `runtime.enableExtension("ext.tail-call")`.
+**OAF-25 — `ext.tail-call` (L). Status: both steps landed.** Depends on OAF-12 (landed) and OAF-34.
+Files of step 1, as landed: `V/opcode_kind.hpp`, `V/opcode_table.hpp`, `V/vortex_frames.cpp`,
+`V/vortex_closures.cpp`, `V/vortex_vm.{hpp,cpp}` (PR-27); new `V/vortex_frame_journal.hpp` and
+`V/vortex_tail_call.cpp`; `V/module_verify.{hpp,cpp}` and one call in `V/module_runtime.cpp`;
+`V/module_sandbox.cpp`; `tests/samples/vortex/sandbox_isolated.txt` and `template_legal.txt`; the
+two one-line additions of §8.4 (`V/program_export.cpp`, `V/held_closure.cpp`); and
+`tests/xuzz/vortex_tail_call_test.cpp`. Edge behavior: a module that does not use a tail row is
+unchanged in id and cost, and nothing persisted changed (§8.6). No composition root enables
+`ext.tail-call` by default, as none enables `ext.sandbox`: a host (or a test) that wants it calls
+`runtime.enableExtension("ext.tail-call")` before the module that needs it is linked through a
+`Context` (`finish` or `verifyAndLink`); VLACE's own direct evaluation (`evaluateExpressionOnVm`,
+`evaluateProgramOnVm`) runs the VM straight, with no `Context` in the way, so a tail row there runs
+unconditionally, the same as the VM-level `TailCallVmTest` suite's hand-built frames.
 
-Step 2 is split off, as the card allowed. It is `X/vlace/lower_kernel.cpp` (tail position: a
-function body, the arms of a tail `if` and `case`, the body of a `let`, as the VLACE design lists
-them) emitting `TailApplyClosure`, a module that requires the extension, a runtime that enables it,
-and the VLACE rows of §8.7. It needs no register entry and no VM change. What it must know from step
-1: a tail row ends its frame, so nothing follows it in a body; a tail position that follows a `let`
-building a thunk is still a tail call, and the thunk's captures survive the pop (§8.7, Closures);
-and a frame that owns a guard, a scope or a mutation group cannot tail-call, which VLACE's frames do
-not own today.
+Step 2 landed as `X/vlace/tail_position.hpp` (new, the cross-card declarations: `lowerExprTail` and
+the per-card `lowerIfTail`, `lowerCaseTail`, `lowerLetTail`, `lowerAppTail`, `lowerDollarTail`, kept
+out of `lower_cards.hpp` as that header's own comment asks of a later addition),
+`lower_dispatch.cpp` (`lowerExprTail`'s dispatch), `lower_scalars.cpp`
+(`lowerIfCore`/`lowerIfTail`), `lower_data.cpp` (`lowerCaseCore`/`lowerCaseTail`),
+`lower_kernel.cpp` (`lowerLetCore`/`lowerLetTail`, `applyToTail`, `emitTailApplyClosure`, and
+`buildClosure`/`buildThunkClosure`/`buildLambdaClosure` lowering their own tail position through
+`lowerExprTail`), `lower_modules.cpp` (`addExtension(kTailCallExtension, true)` when a program's
+lowering used a tail row), and `lower_context.{hpp,cpp}` (`LowerContext::abandonTail` and
+`LowerState::usesTailCall`). A function body, the arms of a tail `if` and `case`, and the body of a
+`let` are each lowered by `lowerExprTail`; an application that is not a saturated constructor is the
+tail call itself (`TailApplyClosure`), built exactly as `applyTo`/`emitApplyClosure` build an
+ordinary one; every other form falls back to the ordinary `lowerExpr` + `toWhnf`. What step 1 said
+step 2 must know held: a tail row ends its frame (so the body function that already emitted
+copy-and-`ReturnFrame` unconditionally now skips both when its own tail position reported
+std::nullopt, "ended"); a tail position behind a `let` is still a tail call; and VLACE's frames own
+no guard, scope, or mutation group, so the design's standing caveat about those never applies.
+
+One gap the design did not foresee (§2 finding 8 predicted the thunk/laziness interaction correctly,
+but not this one): ending a control-flow path with a tail row can leave the structural label a
+pattern's mismatch branch or an `if`/`case` join still needs with no `+d.spin` predecessor once more
+code follows it, which `VortexCore::hasPipeline` (a structural heuristic: no predecessor, a
+successor, so this must be a parameter-pipeline head) then misreads, failing `verifyFrameWrites` as
+"an operand carries a parameter pipeline" on an ordinary branch -- found by
+`VlaceModuleTest.ThePreludeModuleFinishesIntoAContext`, since the landed prelude's `foldl`, `drop`,
+and `find` are themselves now tail-recursive. `LowerContext::abandonTail` (lower_context.cpp) closes
+it without touching the VM or the verify heuristic: the cell it leaves as the block's `tail` is a
+fresh, otherwise unreferenced one that only ever receives a `+d.spin` edge (so the next label placed
+has the predecessor `hasPipeline` expects) and is never itself `+d.spin`-reachable from the frame's
+entry (nothing points to it), so the write-safety walk never visits it and never asks whether it,
+too, looks like a pipeline head.
+
+Tests, all in `tests/xuzz/vlace_lower_kernel_test.cpp` unless named otherwise: a tail-recursive `if`
+over 100,000 iterations (`ATailRecursiveLoopRunsFarBeyondTheFrameBudget`); the same shape through a
+tail `case` and through a `let` body, and a tail-called closure's capture surviving many iterations
+(`ATailRecursiveCaseRunsFarBeyondTheFrameBudget`,
+`ATailCallThroughALetBodyRunsFarBeyondTheFrameBudget`,
+`ATailCalledClosureSeesItsCaptureAfterManyIterations`, each at 5,000 iterations, an order of
+magnitude past the 512 frame-depth budget); an unbounded tail loop still ending at the cycle budget,
+not a hang (`AnUnboundedTailLoopStillEndsAtTheCycleBudget`); and the existing non-tail-recursion
+pins preserved by reshaping the one case each that would otherwise have become a tail call itself
+(`DivergentRecursionIsABudgetErrorNotACrash`, `RunsRestoreTheVmLimitsTheyRaised`): `loop x = loop x`
+to `loop x = 1 + loop x`, so the non-tail frame-depth refusal they pin is still what runs.
+`RecursionDeeperThanTheFrameBudgetIsRefusedCleanly`'s
+`count n = if n == 0 then 0 else 1 + count (n - 1)` was already non-tail (the recursive call is an
+operand of `+`) and needed no change. `VlaceModuleTest.ThePreludeModuleFinishesIntoAContext`
+(`tests/xuzz/vlace_module_test.cpp`) now enables `ext.tail-call` before `finish`, as a host that
+wants it must.
+
+### 8.9 `ext.tail-call.cell-result` (TAILGEN-b, approved 2026-12-17)
+
+A VQL frame returns a `Stream`; a vlace closure returns a `Cell`. The plain `ApplyClosure` accepts
+either, and a tail row refused the pair, so a loop through a closure VQL cannot name (continuation
+passing, `$k($v)`) stayed one frame deep per call. Deleting the kind check is not the fix:
+`ReturnFrame` wrote each result by the *returning* frame's kind, so a Cell result would have been
+set as a reference beside the live empty stream VQL cleared at the destination, and the reader,
+which reads a stream first, would have lost it silently. The write has to follow what the caller
+expects.
+
+- **VM.** `ActivationFrame` gains `expectedKinds` (empty means the descriptor's own) and
+  `resultKind(index)`. `tailInvokeFramePrepared` accepts `(callee Cell, replaced Stream)` and pushes
+  the callee with the kinds its caller reads; a tail chain forwards the replaced frame's
+  `expectedKinds`, so a chain Stream, Cell, Cell keeps asking for a stream. `ReturnFrame` writes
+  each result in that kind: a Cell result of zero or one cell is a stream of zero or one, so the
+  adaptation is total and needs no run-time test of the data. The cardinality bound of a `Cell` port
+  is still checked on the callee's own port. The field rides the `shared_ptr<const ActivationFrame>`
+  a `ChoicePoint` snapshots, so backtracking into a choice point taken before the tail call restores
+  the frame with its kinds and no new table. The reverse pair (callee `Stream`, replaced frame
+  `Cell`) stays refused, and the refusal now names the direction ("returns a stream where the
+  replaced frame's caller reads a cell"): a stream may hold more than the one cell a Cell reader
+  takes.
+- **The extension id.** `ext.tail-call.cell-result` (`kTailCallCellResultExtension`,
+  `V/opcode_table.hpp`, beside `kTailCallExtension`). It adds no row, so `OpcodeInfo::extension`
+  names nothing and `checkOpcodeRows` has nothing to check; the gate is the module's own list. A
+  module that relies on the adaptation lists it with `required = true`, and `checkExtensions`
+  (`V/module_extensions.cpp`) refuses it by name, `Unsupported` with `ExtensionDetail`, at `finish`,
+  `verifyAndLink` and `instantiate` on a runtime that has not called
+  `Runtime::enableExtension("ext.tail-call.cell-result")`. Nothing in the VM reads the registry: a
+  bare VM with no runtime in front of it adapts unconditionally, as it runs a tail row
+  unconditionally (§8.4). `verify` cannot tell a `$f` tail row from a `$self` one (both are
+  `TailApplyClosure`), so the requirement is the producer's declaration; VQL declares it only when
+  its compile emitted a tail application of a closure other than the frame's own `$self`, so a
+  module with only `$self` and def rows is unchanged in id and cost.
+- **Version.** No `kAbiVersion` bump, no opcode, no ops-format bump, no `ModuleId` change for any
+  module that existed: the loosening is monotone (no program valid before changes meaning), and the
+  extension id, not a number, is what an older runtime refuses by name.
+- **Tests.** `TailCallCellResultTest` (`tests/xuzz/vortex_tail_call_test.cpp`): a Cell closure
+  replacing a Stream frame at `maxDepth` 1 answers a stream; a callee that answers nothing answers
+  an empty stream; a chain Stream, Cell, Cell forwards the kind; a choice point taken before the
+  tail call restores the frame; the reverse pair is refused naming the direction.
+  `TailCallModuleTest.ARuntimeWithoutCellResultRefusesTheModuleByName` pins the gate, and
+  `VQLModuleTest.AClosureTailCallRequiresTheCellResultExtension` the producer's declaration.
 
 ## 9. `ext.linked-calls` (OAF-23)
 
@@ -2033,3 +2140,7 @@ as a design that has had one reader, not as a reviewed one.
   descriptor once (the read was half of a tail loop's time); `program_export` and `held_closure`
   needed one condition each. The participating-guard and pending-validation refusals have no test of
   their own. Step 2 (the VLACE lowering) is not started. Nothing persisted changed.
+- 2026-12-17 (TAILGEN-b): `ext.tail-call.cell-result` landed (owner approval 2 of the TAILGEN card).
+  §8.9 describes it: a Cell-result callee may replace a Stream-result frame, `ReturnFrame` writes
+  the result in the kind the caller reads (`ActivationFrame::expectedKinds`), and a module that
+  relies on it requires the new id. No row, no `kAbiVersion` or format change.

@@ -168,9 +168,12 @@ TEST(VQLVariadicParityTest, EligibleRecursionRunsAndStopsAtFrameDepthLimit) {
   h.vm.setFrameLimits({.maxDepth = 8});
   const auto result =
       executor.execute("def recurse(): Int := recurse(); recurse()");
+  // A self-call in tail position replaces its frame (TAILGEN-a), so the depth
+  // limit never binds; the cycle budget ends the loop.
   ASSERT_FALSE(result);
   EXPECT_EQ(result.error().category, QueryExecutionError::Category::Budget);
-  EXPECT_NE(result.error().message.find("frame depth"), std::string::npos);
+  EXPECT_EQ(result.error().message.find("frame depth"), std::string::npos)
+      << result.error().message;
 }
 
 TEST(VQLVariadicParityTest, ReturnPromiseChecksFlattenedBodyResults) {

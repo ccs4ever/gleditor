@@ -382,9 +382,10 @@ DimensionPivot        ::= DimensionIdentifier "<=>" DimensionIdentifier
 VirtualDimensionDef   ::= SignedDimension ":=" ValueExpr
 
 ShapeLiteral          ::= "{" ( ShapeRule ( "," ShapeRule )* )? "}"
-ShapeRule             ::= BaseShapeRule | DimensionShapeRule | DimensionPivot | VirtualDimensionDef
+ShapeRule             ::= BaseShapeRule | DimensionShapeRule | DimensionDefaultRule | DimensionPivot | VirtualDimensionDef
 BaseShapeRule         ::= "*" | "!*" | VariableRef | FunctionInvocation
 DimensionShapeRule    ::= "!"? ( "+" | "-" | "~" )? DimensionIdentifier ( ":" ValueExpr )?
+DimensionDefaultRule  ::= SignedDimension "?:" ValueExpr
 
 CloneTail             ::= ( "><" CloneOperand )+
 CloneOperand          ::= PathExpression | BareCreate
@@ -928,6 +929,7 @@ neighborhood shapes:
 | `{ $shape, !d.tag }` | Shape derivation: matches `$shape` without `d.tag`                                  | Projects `$shape` with `d.tag` filtered out                        |
 | `{ func(.) }`        | Dynamic embedding: matches dynamically evaluated shape                              | Projects dynamically evaluated shape                               |
 | `{~d.tag}`           | Bidirectional check: has connections along both or either `±d.tag`                  | Preserves only negward and posward links along `d.tag`             |
+| `{ +d.tag ?: 'x' }`  | Refused: a predicate is read-only, and a default only fills in a missing edge       | Links `d.tag` to a copy of `'x'` only if `+d.tag` is absent        |
 
 - **Empty Shape (`{}`)**: Evaluated as a predicate, `{}` is true if and only if the cell has no
   incident links across any dimension in the manifold. Applied through `apply_shape($c, {})`, it
@@ -940,6 +942,22 @@ neighborhood shapes:
   base shape) before specific dimensions are added back. Hence, `{!*, +d.a, +d.b}` projects
   exclusively `+d.a` and `+d.b`, masking away all other dimensions. An unsigned dimension `d.tag` in
   an inclusion rule defaults to posward `+d.tag`.
+- **Default Rule (`+d.tag ?: v`)**: `+d.tag: v` is a set: it links `v` and overwrites any edge the
+  subject holds on that signed dimension. `+d.tag ?: v` is a default: it links a fresh copy of `v`
+  only where the subject has no edge on `+d.tag`, so a shape can fill in a missing field without
+  clobbering a present one. It is written `?:` as one glyph, is never `:=` (`?:=` and a `:=` after
+  its value refuse by name; `:=` is a computed target or a virtual dimension, §4.10.2), and is one
+  signed dimension rule (no `!`, no `~`). `v` is any closed expression: a literal, `$name`,
+  arithmetic or a call such as `now()`, but nothing relative to the subject, no closure, no path and
+  no nested shape, which refuse by name. It is evaluated where the shape is made and its one value
+  captured, as a computed target is (an empty or several-valued `v` refuses); an inline
+  `apply_shape($c, {...})` evaluates it once per application and links a fresh copy to each subject
+  that takes it. The wildcard algebra is unchanged: a default keeps its own signed edge, so
+  `{!*, +d.tag ?: 5}` keeps an existing `+d.tag`. A later set, plain rule or wildcard on the same
+  edge takes an earlier default back, a later negation of the dimension takes back a default of
+  either sign, and a default after a set or another default on its edge is dropped. An edge to a
+  cell that holds Absent is an edge, so a default does not replace it. A default is refused by name
+  in a predicate and by `project`.
 - **Shape Derivation and Composition (`{ $shape, !d.tag }`)**: A new shape can be derived from any
   existing shape expression:
   - `{ $shape, !d.tag }`: derives a shape inheriting from `$shape`, filtering out `d.tag`.
@@ -999,7 +1017,8 @@ explicit arena neighborhood edit. Bare `$subject{...}` masks the subject in plac
 the explicit form with stricter validation (nested shapes and unsupported rule kinds refuse,
 assignments are validated before the mask, and reciprocal collisions refuse), and `project` is the
 non-mutating form; the compiled path does not lower `project` yet. Shape predicates in brackets
-remain read-only tests.
+remain read-only tests. Reciprocal-collision checking counts every default as if it applied, so the
+check is the same whether or not a subject already holds the edge: a refusal never depends on data.
 
 Projection currently accepts masks only: empty, wildcard and signed dimension selection/exclusion.
 It copies the selected reachable topology with remapped cell identity, preserves referenced content
@@ -1007,10 +1026,13 @@ spans and scalar payloads, and never links back into source neighbors. Target as
 shape composition, pivots and virtual rules refuse. Snapshot construction consumes work and memory;
 it is neither an authorization boundary nor an allocation-free lens.
 
-`apply_shape` masks the subject's links and applies supported assignments explicitly. Empty shape
-isolates the subject; wildcard retains links except explicitly removed directions. Nested/dynamic
-unsupported forms refuse. Retention, promotion and source writeback are separate operations. An
-export must select a permitted versioned evidence closure: hiding links cannot erase history.
+`apply_shape` masks the subject's links and applies supported assignments explicitly: a set
+(`+d.x: v`) overwrites an existing edge and a default (`+d.x ?: v`) does not, while `project`
+refuses both. The default's existing-edge check reads through store-backed neighbours, in the state
+before the mask. Empty shape isolates the subject; wildcard retains links except explicitly removed
+directions. Nested/dynamic unsupported forms refuse. Retention, promotion and source writeback are
+separate operations. An export must select a permitted versioned evidence closure: hiding links
+cannot erase history.
 
 #### 4.8.4 The Bidirectional Tilde Operator (`~`)
 
@@ -1153,6 +1175,36 @@ bare initial invocation is distinct: it still runs once without a candidate when
 is empty. Explicit `./f()` and leading-slash relative functors retain path mapping semantics. A
 script's final executed statement determines its result even when that result is empty; emptiness
 never resurrects an earlier result.
+
+A lambda that compiles to a closure may apply itself by `$self`, the closure it was applied through
+(`vortex-closure-recursion.md` §0). `$self` is a value, so `$self(...)` is a call and `./$self` a
+path step. It names the innermost enclosing lambda; a formal or `let` named `self` shadows it, and
+an outer variable named `self` is not visible inside a lambda. Outside a lambda, or in a lambda the
+compiler treats as syntax (a lens bound where it is written), it refuses by name. The closure holds
+no reference to itself: the cell is supplied when the closure is applied. Recursion past the frame
+depth limit refuses as a `Depth` budget stop.
+
+An explicit closure application may use any expression that evaluates to a closure as its callee:
+
+```vql
+($f)(1)                         // parenthesized callee
+$m[0](1)                        // selected value, clamped to the first element
+$m[d.x](1)                      // value selected through a dimension
+($m/d.f)(1)                     // path-selected callee
+(\\($x) $x + 1)(5)              // lambda applied in place
+(\\($x) { return ($x + 1) })(5) // braced lambda applied in place
+f(a)(b)                         // chained application
+```
+
+The call-opening `(` immediately after a callee-ending `)`, `]` or `}` starts an application, unless
+the next token is `/`, in which case the existing macro-group syntax keeps its meaning. Accordingly,
+`$m/d.f(1)` remains a step-function invocation; parenthesize a selected callee to apply it as a
+closure, as in `($m/d.f)(1)`. A rootless-functor first argument in a parenthesized or chained call
+needs doubled parentheses, as in `($f)((/+d.x))`; binding that value with `let` first also works.
+
+```vql
+let $sum := \($n) { if $n > 0 return ($n + $self($n + -1)) else return (0) };
+```
 
 Function and lambda parameter lists support pattern destructuring, parameter defaults, and
 variadics:
@@ -1590,6 +1642,15 @@ return $u/+d.name
 
 - **Syntax & Scope**: Defined using `+d.dim := expr` within a shape projection.
 - **Path Transparency**: Virtual dimensions are traversed with standard path syntax (`$u/+d.age`).
+- **Default (`+d.dim ?: v`)**: beside a pivot or computed rule, a default is a read-time fallback:
+  stepping `+d.dim` through the view yields a fresh copy of `v` when the source has no edge on that
+  signed dimension, and the source's own neighbour when it has. It mints nothing and writes nothing
+  (the source and the view gain no link). Unlike `:=`, whose expression is evaluated at each step,
+  `v` is a literal captured once where the view is made (an expression refuses by name here); the
+  presence test is made at each step, so the default appears when the source's edge goes and
+  vanishes when it returns. A later `!d.dim` or `none` hides it, `:=` on the same signed dimension
+  refuses, an edge to a cell that holds Absent is an edge, and a `%` write or a bidirectional step
+  through a defaulted dimension refuses by name.
 - **Lazy Evaluation**: The expression is compiled into the step taken on the view's handle and is
   evaluated against the source cell each time the view is traversed, so it observes later edits to
   the source. Nothing is cached and nothing is written: the source gains no link on the virtual

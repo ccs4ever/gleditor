@@ -15,9 +15,10 @@
 #ifndef COMMON_XANADU_VORTEX_SHAPE_LIMITS_HPP
 #define COMMON_XANADU_VORTEX_SHAPE_LIMITS_HPP
 
+#include <array>
 #include <cstddef>
 
-#include "common/xanadu/vortex/held_closure_limits.hpp"
+#include "common/xanadu/limit_row.hpp"
 
 namespace zigzag::vortex {
 
@@ -45,20 +46,39 @@ inline constexpr std::size_t defaultPathMaxSteps = 64;
 /// setting), and one collects after every query.
 inline constexpr std::size_t defaultReclaimTriggerCells = 16384;
 
-/// Most nodes one held closure's image may hold, nested closures and a lens's
-/// put included (vortex/held_closure_limits.hpp holds the default and the
-/// reasoning). Capture and assembly are iterative, so this is a bound on
-/// memory and on the unmetered walk, not on how deep closures nest.
-inline constexpr std::size_t defaultHeldClosureNodes =
-    zigzag::vortex::defaultHeldClosureNodeLimit;
-
 struct ShapeLimits {
   std::size_t maxRules{defaultShapeMaxRules};
   std::size_t maxDepth{defaultShapeMaxDepth};
   std::size_t maxPathSteps{defaultPathMaxSteps};
   std::size_t reclaimTriggerCells{defaultReclaimTriggerCells};
-  std::size_t heldClosureNodes{defaultHeldClosureNodes};
   bool operator==(const ShapeLimits &) const = default;
+};
+
+/// The four VQL settings, in the order they are seeded. Native recursion
+/// bounds the depth rows (limits-as-settings.md §3.5); their `max` is the
+/// member type's until card L4 measures the stack.
+inline constexpr std::array kShapeLimitRows{
+    xanadu::limitRow<&ShapeLimits::maxRules>(
+        "vql.shape.max_rules", "rules",
+        "the most rules one expanded VQL shape may hold, counting the rules "
+        "of shapes it names",
+        "a larger shape is refused"),
+    xanadu::limitRow<&ShapeLimits::maxDepth>(
+        "vql.shape.max_depth", "shapes",
+        "the deepest nest of VQL shapes inside shapes",
+        "a deeper one is refused; the compiler recurses once per level"),
+    xanadu::limitRow<&ShapeLimits::maxPathSteps>(
+        "vql.path.max_steps", "steps",
+        "the most steps one rootless VQL path (a functor such as "
+        "/+d.fwd[1]) may hold",
+        "a longer one is refused when it is made and when it is walked"),
+    xanadu::limitRow<&ShapeLimits::reclaimTriggerCells>(
+        "vql.reclaim.trigger_cells", "cells",
+        "cells a VQL session's arena may grow by, above what the last "
+        "collection left, before it is collected again",
+        "the cells that no variable, result or held handle reaches are "
+        "dropped and the rest close the gap. Held cell numbers from earlier "
+        "queries are not roots"),
 };
 
 } // namespace zigzag::vortex

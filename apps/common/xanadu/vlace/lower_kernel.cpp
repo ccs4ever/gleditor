@@ -24,6 +24,7 @@
 #include <variant>
 
 #include "common/xanadu/vlace/kernel.hpp"
+#include "common/xanadu/vlace/tail_position.hpp"
 #include "common/xanadu/zigzag/arena_manifold.hpp"
 
 namespace xanadu::vlace::lower {
@@ -128,6 +129,29 @@ CellRef emitApplyClosure(LowerContext &ctx, const std::string_view label,
   }
   ctx.emitOutput(op, output);
   return op;
+}
+
+/// `TailApplyClosure(handle, explicit argument)`: as emitApplyClosure, but it
+/// replaces the active frame instead of returning to it (ext.tail-call,
+/// design/vortex-module-abi-extensions.md §8.2, §8.8), so it has no output
+/// and must have no `+d.spin` successor. Every VLace application is unary and
+/// explicit, so @p argument is never absent, unlike emitApplyClosure's.
+void emitTailApplyClosure(LowerContext &ctx, const CellRef handle,
+                          const CellRef argument) {
+  const auto context = ctx.newRegister();
+  emit(ctx, OpcodeKind::StreamClear, "#vlace_empty_closure_context", {},
+       {context.cell});
+  const auto op = ctx.emitOp(OpcodeKind::TailApplyClosure, "#vlace_tail_apply");
+  ctx.emitInput(op, handle);
+  ctx.emitInput(op, intConstant(ctx, static_cast<std::int64_t>(
+                                         ClosureCallMode::Explicit)));
+  ctx.emitInput(op, context.cell);
+  ctx.emitInput(op, intConstant(ctx, 1));
+  const auto positional = ctx.emitConstant(CellValue{std::string{}});
+  ctx.emitInput(op, positional.cell);
+  ctx.emitInput(op, argument);
+  ctx.abandonTail();
+  ctx.state().markUsesTailCall();
 }
 
 /// `out := Link(subject, dim, +1)`: the cell @p subject links to posward on
@@ -504,8 +528,12 @@ private:
   LowerContext::ScopeGuard scope_;
 };
 
-using BodyFn =
-    std::function<Lowered<Operand>(LowerContext &, std::optional<Operand>)>;
+/// @p body returns the frame's result expression in WHNF, or std::nullopt
+/// when it ended the frame itself with a tail row (ext.tail-call, design
+/// §8.8): buildClosure then skips the copy into the result register and the
+/// ReturnFrame that would otherwise close the frame a second time.
+using BodyFn = std::function<Lowered<std::optional<Operand>>(
+    LowerContext &, std::optional<Operand>)>;
 
 Lowered<Operand> toWhnf(LowerContext &ctx, Operand v, SourceLocation loc) {
   if (v.state == Evaluation::Whnf) return v;
@@ -513,8 +541,8 @@ Lowered<Operand> toWhnf(LowerContext &ctx, Operand v, SourceLocation loc) {
 }
 
 /// Build a closure frame. @p takesArgument adds one applied stream, whose
-/// single cell is handed to @p body as its Operand; @p body returns the
-/// frame's result expression, already in WHNF.
+/// single cell is handed to @p body as its Operand; @p body's result is this
+/// frame's own tail position (ext.tail-call, design §8.8).
 Lowered<BuiltClosure> buildClosure(LowerContext &ctx, bool takesArgument,
                                    const BodyFn &body, SourceLocation loc) {
   const DepthGuard depth;
@@ -527,9 +555,14 @@ Lowered<BuiltClosure> buildClosure(LowerContext &ctx, bool takesArgument,
   if (takesArgument) item = ctx.newRegister();
   auto result = body(ctx, item);
   if (!result) return std::unexpected(result.error());
+  // The result port every closure built here declares, whether or not this
+  // invocation's body writes it: a tail call that replaced the frame fills
+  // the caller's own result slots directly and never reaches this one.
   const auto returned = ctx.newRegister();
-  emitCopyReference(ctx, *result, returned);
-  emit(ctx, OpcodeKind::ReturnFrame, "#vlace_return", {*reserved});
+  if (*result) {
+    emitCopyReference(ctx, **result, returned);
+    emit(ctx, OpcodeKind::ReturnFrame, "#vlace_return", {*reserved});
+  }
 
   const auto captures   = frame.captures();
   const Block bodyBlock = frame.take();
@@ -621,11 +654,8 @@ Lowered<Operand> emitClosureCreation(LowerContext &ctx,
 Lowered<BuiltClosure> buildThunkClosure(LowerContext &ctx, const ExprNode &e) {
   return buildClosure(
       ctx, false,
-      [&e](LowerContext &c, std::optional<Operand>) -> Lowered<Operand> {
-        auto value = lowerExpr(c, e);
-        if (!value) return value;
-        return toWhnf(c, *value, e.loc);
-      },
+      [&e](LowerContext &c, std::optional<Operand>)
+          -> Lowered<std::optional<Operand>> { return lowerExprTail(c, e); },
       e.loc);
 }
 
@@ -662,18 +692,20 @@ Lowered<BuiltClosure> buildLambdaClosure(LowerContext &ctx,
                                          SourceLocation loc) {
   return buildClosure(
       ctx, true,
-      [&params, index, &body,
-       loc](LowerContext &c, std::optional<Operand> item) -> Lowered<Operand> {
+      [&params, index, &body, loc](LowerContext &c, std::optional<Operand> item)
+          -> Lowered<std::optional<Operand>> {
         if (auto bound = bindParameter(c, *params[index], *item); !bound)
           return std::unexpected(bound.error());
         if (index + 1 < params.size()) {
+          // Building the next curried closure is a value, not a call: never
+          // a tail position to replace.
           auto rest = buildLambdaClosure(c, params, index + 1, body, loc);
           if (!rest) return std::unexpected(rest.error());
-          return emitClosureCreation(c, *rest, loc);
+          auto created = emitClosureCreation(c, *rest, loc);
+          if (!created) return std::unexpected(created.error());
+          return std::optional<Operand>{*created};
         }
-        auto value = lowerExpr(c, body);
-        if (!value) return value;
-        return toWhnf(c, *value, body.loc);
+        return lowerExprTail(c, body);
       },
       loc);
 }
@@ -760,6 +792,23 @@ Lowered<Operand> applyTo(LowerContext &ctx, const ExprNode &fn,
   return applyOperand(ctx, *function, *argument, loc);
 }
 
+/// `fn arg`, in tail position (ext.tail-call, design §8.8): the callee and
+/// argument are lowered exactly as applyTo lowers them, and the call replaces
+/// the active frame instead of returning to it.
+Lowered<std::optional<Operand>> applyToTail(LowerContext &ctx,
+                                            const ExprNode &fn,
+                                            const ExprNode &arg,
+                                            SourceLocation loc) {
+  auto callee = lowerExpr(ctx, fn);
+  if (!callee) return std::unexpected(callee.error());
+  auto function = toWhnf(ctx, *callee, loc);
+  if (!function) return std::unexpected(function.error());
+  auto argument = lowerLazy(ctx, arg);
+  if (!argument) return std::unexpected(argument.error());
+  emitTailApplyClosure(ctx, function->cell, argument->cell);
+  return std::optional<Operand>{std::nullopt};
+}
+
 } // namespace
 
 void emitCopyReference(LowerContext &ctx, Operand src, Operand dst) {
@@ -767,7 +816,15 @@ void emitCopyReference(LowerContext &ctx, Operand src, Operand dst) {
        {dst.cell});
 }
 
-Lowered<Operand> lowerLet(LowerContext &ctx, const ELet &e, SourceLocation) {
+namespace {
+
+/// Shared lowering of `let`: @p tail puts the body (the `in` expression) in
+/// tail position (ext.tail-call, design §8.8), lowered by lowerExprTail; a
+/// body that tail-calls ends the frame and reports std::nullopt. Installing
+/// the bindings' thunks is never a tail position itself: it is a value, not
+/// this expression's own last step.
+Lowered<std::optional<Operand>> lowerLetCore(LowerContext &ctx, const ELet &e,
+                                             bool tail) {
   const DepthGuard depth;
   // The type checker and the evaluator this replaces both treat `let` as a
   // recursive group, so every right-hand side sees every name; `recursive` is
@@ -788,7 +845,7 @@ Lowered<Operand> lowerLet(LowerContext &ctx, const ELet &e, SourceLocation) {
     if (std::holds_alternative<ELiteral>(b.value->node)) {
       // A literal cannot refer to any name, so it needs no thunk.
       auto constant = lowerExpr(ctx, *b.value);
-      if (!constant) return constant;
+      if (!constant) return std::unexpected(constant.error());
       ctx.bind(name, *constant);
       thunks.emplace_back(std::nullopt);
       continue;
@@ -803,9 +860,26 @@ Lowered<Operand> lowerLet(LowerContext &ctx, const ELet &e, SourceLocation) {
         !installed)
       return std::unexpected(installed.error());
   }
+  if (tail) return lowerExprTail(ctx, *e.body);
   auto body = lowerExpr(ctx, *e.body);
-  if (!body) return body;
-  return toWhnf(ctx, *body, e.body->loc);
+  if (!body) return std::unexpected(body.error());
+  auto value = toWhnf(ctx, *body, e.body->loc);
+  if (!value) return std::unexpected(value.error());
+  return std::optional<Operand>{*value};
+}
+
+} // namespace
+
+Lowered<Operand> lowerLet(LowerContext &ctx, const ELet &e, SourceLocation) {
+  auto outcome = lowerLetCore(ctx, e, false);
+  if (!outcome) return std::unexpected(outcome.error());
+  // tail=false never ends the frame.
+  return **outcome;
+}
+
+Lowered<std::optional<Operand>> lowerLetTail(LowerContext &ctx, const ELet &e,
+                                             SourceLocation) {
+  return lowerLetCore(ctx, e, true);
 }
 
 Lowered<Operand> lowerLambda(LowerContext &ctx, const ELambda &e,
@@ -838,6 +912,31 @@ Lowered<Operand> lowerApp(LowerContext &ctx, const EApp &e,
 Lowered<Operand> lowerDollar(LowerContext &ctx, const EBinOp &e,
                              SourceLocation loc) {
   return applyTo(ctx, *e.lhs, *e.rhs, loc);
+}
+
+Lowered<std::optional<Operand>> lowerAppTail(LowerContext &ctx, const EApp &e,
+                                             SourceLocation loc) {
+  const DepthGuard depth;
+  if (const auto ctor = saturatedConstructor(ctx, e)) {
+    // Building a term is a value, not a call: never a tail position to
+    // replace.
+    std::vector<Operand> fields;
+    fields.reserve(ctor->args.size());
+    for (const auto *arg : ctor->args) {
+      auto field = lowerLazy(ctx, *arg);
+      if (!field) return std::unexpected(field.error());
+      fields.push_back(*field);
+    }
+    auto term = makeTerm(ctx, ctor->name, fields, loc); // L3
+    if (!term) return std::unexpected(term.error());
+    return std::optional<Operand>{*term};
+  }
+  return applyToTail(ctx, *e.fn, *e.arg, loc);
+}
+
+Lowered<std::optional<Operand>>
+lowerDollarTail(LowerContext &ctx, const EBinOp &e, SourceLocation loc) {
+  return applyToTail(ctx, *e.lhs, *e.rhs, loc);
 }
 
 Lowered<void> lowerValueDecl(LowerContext &ctx, const ValueDecl &d,

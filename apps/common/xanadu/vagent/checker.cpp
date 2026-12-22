@@ -1282,6 +1282,8 @@ std::optional<Function> Checker::function(const Expr &callee, const Decl *owner,
     if (name == "label_of") return builtin({named("Cell")}, named("Str"));
     if (name == "validate") return builtin({named("Cell")}, unit);
     if (name == "weight_of") return builtin({named("Cell")}, named("Float"));
+    if (name == "patch_heads")
+      return builtin({named("Cell")}, list(named("Cell")));
     if (name == "value_of") return builtin({named("Cell")}, any);
     if (name == "next_rand") return builtin({named("Cell")}, named("Int"));
     if (name == "register")

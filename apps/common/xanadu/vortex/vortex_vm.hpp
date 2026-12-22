@@ -10,6 +10,7 @@
 #ifndef COMMON_XANADU_VORTEX_VM_HPP
 #define COMMON_XANADU_VORTEX_VM_HPP
 
+#include <array>
 #include <atomic>
 #include <cstdint>
 #include <expected>
@@ -30,8 +31,10 @@
 
 #include <gleditor/cpp26.hpp>
 
+#include "common/xanadu/limit_row.hpp"
 #include "common/xanadu/vortex/opcode_kind.hpp"
 #include "common/xanadu/vortex/opcode_table.hpp"
+#include "common/xanadu/vortex/runtime_limits.hpp"
 #include "common/xanadu/vortex/table_undo.hpp"
 
 #include "common/xanadu/vortex/scoped_evaluation.hpp"
@@ -143,11 +146,22 @@ struct FrameDescriptor {
 };
 
 struct FrameLimits {
-  std::size_t maxDepth{128};
+  std::size_t maxDepth{defaultFrameMaxDepth};
   std::size_t maxLocalsPerFrame{4096};
   std::size_t maxDescriptorRecords{8192};
   std::size_t maxBackingCells{1'048'576};
   std::size_t maxRetainedGroupsReferences{1'048'576};
+  bool operator==(const FrameLimits &) const = default;
+};
+
+/// The `FrameLimits` settings that have a row so far (the rest are card L2's).
+inline constexpr std::array kFrameLimitRows{
+    xanadu::limitRow<&FrameLimits::maxDepth>(
+        "vortex.frame.max_depth", "frames",
+        "activation frames a VM may nest before a call stops with a depth "
+        "budget stop",
+        "a recursion that is not a tail call needs one per level. A module "
+        "ABI call stops at the smaller of this and vortex.call.max_depth"),
 };
 
 /// How ApplyClosure obtains positional actuals independently of context.
@@ -161,7 +175,11 @@ enum class ClosureInputSource : std::uint8_t {
   Context,
   AppliedPresence,
   AppliedRest,
-  AppliedRestGroups
+  AppliedRestGroups,
+  /// The closure being applied, as one cell: lets a body apply the closure it
+  /// is the body of without any cell naming itself (a closure that stored its
+  /// own root would be a cycle; this one is supplied by the call).
+  Self
 };
 
 struct ClosureFrameInput {
@@ -454,8 +472,20 @@ struct ActivationFrame {
   std::vector<CellRef> parentResultSlots;
   std::unordered_map<CellRef, CellRef> localBacking;
   std::vector<FramePort> resultPorts;
+  /// What the frame's caller reads each result port as, when that differs from
+  /// the descriptor's own kind: a tail call (ext.tail-call.cell-result) that
+  /// replaces a Stream-result frame with a Cell-result callee records Stream
+  /// here, and ReturnFrame writes the callee's result as the caller expects.
+  /// Empty means the descriptor's kinds. A chain of tail calls forwards it.
+  std::vector<FramePortKind> expectedKinds;
   std::unordered_map<CellRef, std::shared_ptr<const RetainedGroupsPayload>>
       groupsByBacking;
+
+  /// The kind the caller reads result port @p index as.
+  [[nodiscard]] FramePortKind resultKind(const std::size_t index) const {
+    return expectedKinds.empty() ? resultPorts[index].kind
+                                 : expectedKinds[index];
+  }
 };
 
 using ActivationStack    = std::vector<std::shared_ptr<const ActivationFrame>>;
@@ -655,6 +685,26 @@ public:
   /// vector, an iterator) is rewritten once and stays shared. Throws, changing
   /// nothing, unless isQuiescent().
   VortexVM *rekeyAfterReclaim(const Reclaimed &reclaimed);
+  /// What the VM's persistent tables say about one cell the program minted: its
+  /// instruction kind and its memo key. A release re-mints a cell the program's
+  /// result keeps, so a table keyed by the old number would name nothing.
+  struct CellRegistration {
+    CellRef cell{};
+    OpcodeKind kind{};
+    std::optional<std::string> memoKey;
+  };
+  /// The registrations of @p cells that have one, read before the release that
+  /// re-mints them (a cell with no instruction kind has none).
+  [[nodiscard]] std::vector<CellRegistration>
+  registrationsOf(std::span<const CellRef> cells) const;
+  /// After a release and the re-mint that followed: registers each of
+  /// @p registrations at the cell @p replacements gives its cell. The copy-out
+  /// counterpart of rekeyAfterReclaim, over the two persistent tables a body
+  /// is made of (opcodeMap_, memoizedOps_); a registration whose cell was not
+  /// replaced (it kept its number) is left as it is.
+  VortexVM *
+  adoptRegistrations(std::span<const CellRegistration> registrations,
+                     const std::unordered_map<CellRef, CellRef> &replacements);
   /// No choice point, active frame, guard, pending guard check or resume state,
   /// and no non-empty guard-scope or mutation-group stack: the control-state
   /// test the three binding sites share.
@@ -899,8 +949,8 @@ public:
   /// maxEnvironmentCellsCreated). The caps bound one program, not a VM:
   /// beginProgram() starts a program's count at nothing, so a host that keeps
   /// one VM across programs never accumulates, and the engine's own bookkeeping
-  /// after a program (assembleClosure with WorkCharge::Uncharged: settle and
-  /// reclaim) spends no program's budget.
+  /// after a program (settle and reclaim move closures without running them)
+  /// spends no program's budget.
   struct ClosureSpend {
     std::size_t values{};
     std::size_t environmentCells{};
@@ -1006,13 +1056,16 @@ private:
       std::optional<CellRef> continuation, std::optional<CellRef> failureOp);
   /// InvokeFrame once the descriptor at @p descriptorCell is parsed, so a
   /// caller that has already read it (every call reads it to check its
-  /// actuals) does not read it again.
+  /// actuals) does not read it again. @p expectedKinds is empty for an
+  /// ordinary call; a tail call that adapts the result kind passes the kinds
+  /// its caller reads (ActivationFrame::expectedKinds).
   ExecutionResult
   invokeFramePrepared(CellRef descriptorCell, const FrameDescriptor &descriptor,
                       std::span<const PreparedFrameArgument> arguments,
                       std::span<const CellRef> resultSlots, CellRef cursor,
                       std::optional<CellRef> continuation,
-                      std::optional<CellRef> failureOp);
+                      std::optional<CellRef> failureOp,
+                      std::span<const FramePortKind> expectedKinds = {});
   /// The actuals of a call by cell lists, as typed frame arguments, or why
   /// they do not fit @p descriptor. @p who names the opcode in a refusal.
   [[nodiscard]] static std::expected<std::vector<PreparedFrameArgument>,
@@ -1027,7 +1080,9 @@ private:
   /// ext.tail-call (OAF-25): replaces @p cursor's active frame with a call of
   /// @p descriptorCell, handing it the replaced frame's result slots and
   /// continuation. The callee's result ports must match the replaced frame's
-  /// in count and kind. A refusal or a failure leaves the VM as it was; the
+  /// in count and kind, except that a Cell-result callee may replace a
+  /// Stream-result frame (ext.tail-call.cell-result): its result is then
+  /// returned as a stream. A refusal or a failure leaves the VM as it was; the
   /// definition is vortex_tail_call.cpp. @p who names the opcode in a refusal.
   ExecutionResult
   tailInvokeFramePrepared(CellRef descriptorCell, const FrameDescriptor &callee,

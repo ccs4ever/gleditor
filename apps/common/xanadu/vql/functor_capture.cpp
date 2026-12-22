@@ -38,6 +38,9 @@ void chargeShapeCopyWork(const ShapeLiteral &shape, FunctorCopyCharge charge) {
     else if (const auto *dimension =
                  std::get_if<DimensionShapeRule>(&rule.rule))
       charge(dimension->dimName.size());
+    else if (const auto *fallback =
+                 std::get_if<DimensionDefaultRule>(&rule.rule))
+      charge(fallback->dimName.size());
     else if (const auto *pivot = std::get_if<DimensionPivotRule>(&rule.rule)) {
       charge(pivot->fromDim.size());
       charge(pivot->toDim.size());

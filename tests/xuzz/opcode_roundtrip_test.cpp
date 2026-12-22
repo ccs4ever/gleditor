@@ -43,7 +43,7 @@
 #include "common/xanadu/multi_store.hpp"
 #include "common/xanadu/store.hpp"
 #include "common/xanadu/user_permascroll.hpp"
-#include "common/xanadu/vortex/held_closure.hpp"
+#include "common/xanadu/vortex/lens_record.hpp"
 #include "common/xanadu/vortex/opcode_table.hpp"
 #include "common/xanadu/vortex/path_cells.hpp"
 #include "common/xanadu/vortex/program_export.hpp"
@@ -455,10 +455,9 @@ std::string joined(const std::vector<std::string> &lines) {
 // The recipes. Each is the smallest program that uses its opcode as the
 // compilers emit it and leaves something to compare.
 
-/// A closure that answers its applied stream, held by the session as a
-/// settled query leaves one (assembled outside any program area, with its
-/// witness box); with a lens record linked on it when @p lens is set, and a
-/// held put callback behind the record when @p withPut is.
+/// A closure that answers its applied stream, with a lens record linked on it
+/// when @p lens is set, and a put callback behind the record when @p withPut
+/// is.
 CellRef heldEcho(Asm &a, const bool lens, const bool withPut) {
   const auto echo = [&]() {
     const auto applied = a.env.arena.makeCell("applied");
@@ -475,13 +474,12 @@ CellRef heldEcho(Asm &a, const bool lens, const bool withPut) {
             .maxFormalCount  = 1,
             .frameInputs     = {{ClosureInputSource::Applied, 0}}});
     const auto value = a.env.vm.makeClosureValue(descriptor.value(), {});
-    const auto held  = holdClosure(a.env.vm, value.value());
-    EXPECT_TRUE(held) << (held ? "" : held.error().message);
-    return held.value();
+    EXPECT_TRUE(value) << (value ? "" : value.error().message);
+    return value.value();
   };
   const auto get = echo();
   if (!lens) return get;
-  const auto dimension = a.env.core.findOrMintDimension(heldLensDimensionName);
+  const auto dimension = a.env.core.findOrMintDimension(lensDimensionName);
   const auto record    = a.env.arena.makeCell();
   zigzag::expectWritten(
       a.env.arena.link(get, dimension, DimVector::POS, record));

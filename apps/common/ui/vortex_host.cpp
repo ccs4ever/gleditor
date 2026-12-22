@@ -61,39 +61,25 @@ VortexHostConfig VortexHostConfig::fromStore(const xanadu::Store &store) {
     return cfg;
   }
 
-  const auto budgetVals = xanadu::getSetting(store, "vortex.cycle_budget");
-  if (!budgetVals.empty() &&
-      std::holds_alternative<std::int64_t>(budgetVals[0])) {
-    cfg.schedulerCycleBudget =
-        static_cast<std::size_t>(std::get<std::int64_t>(budgetVals[0]));
-  }
-
-  const auto gcVals = xanadu::getSetting(store, "vortex.gc_interval_frames");
-  if (!gcVals.empty() && std::holds_alternative<std::int64_t>(gcVals[0])) {
-    cfg.gcIntervalFrames =
-        static_cast<std::size_t>(std::get<std::int64_t>(gcVals[0]));
-  }
-
-  const auto promptVals =
-      xanadu::getSetting(store, "vortex.command_prompt_hotkey");
+  const auto promptVals = model.getValues("vortex.command_prompt_hotkey");
   if (!promptVals.empty() &&
       std::holds_alternative<std::string>(promptVals[0])) {
     cfg.commandPromptHotkey = std::get<std::string>(promptVals[0]);
   }
 
-  const auto palVals = xanadu::getSetting(store, "vortex.palette_hotkey");
+  const auto palVals = model.getValues("vortex.palette_hotkey");
   if (!palVals.empty() && std::holds_alternative<std::string>(palVals[0])) {
     cfg.paletteHotkey = std::get<std::string>(palVals[0]);
   }
 
-  const auto bundleVals = xanadu::getSetting(store, "vortex.default_bundle");
+  const auto bundleVals = model.getValues("vortex.default_bundle");
   if (!bundleVals.empty() &&
       std::holds_alternative<std::string>(bundleVals[0])) {
     cfg.defaultBundle = std::get<std::string>(bundleVals[0]);
   }
 
   const auto workerVals =
-      xanadu::getSetting(store, xanadu::settings::kVortexWorkerThreads);
+      model.getValues(xanadu::settings::kVortexWorkerThreads);
   if (!workerVals.empty() &&
       std::holds_alternative<std::int64_t>(workerVals[0])) {
     cfg.workerThreads =
@@ -101,7 +87,7 @@ VortexHostConfig VortexHostConfig::fromStore(const xanadu::Store &store) {
   }
 
   const auto thresholdVals =
-      xanadu::getSetting(store, xanadu::settings::kVortexParallelThreshold);
+      model.getValues(xanadu::settings::kVortexParallelThreshold);
   if (!thresholdVals.empty() &&
       std::holds_alternative<std::int64_t>(thresholdVals[0])) {
     cfg.parallelThreshold =
@@ -109,75 +95,16 @@ VortexHostConfig VortexHostConfig::fromStore(const xanadu::Store &store) {
   }
 
   const auto orParVals =
-      xanadu::getSetting(store, xanadu::settings::kVortexOrParallelSearch);
+      model.getValues(xanadu::settings::kVortexOrParallelSearch);
   if (!orParVals.empty() && std::holds_alternative<bool>(orParVals[0])) {
     cfg.orParallelSearch = std::get<bool>(orParVals[0]);
   }
 
-  const auto logicVals =
-      xanadu::getSetting(store, xanadu::settings::kVortexLogicMaxCycles);
-  if (!logicVals.empty() &&
-      std::holds_alternative<std::int64_t>(logicVals[0]) &&
-      std::get<std::int64_t>(logicVals[0]) > 0) {
-    cfg.logicMaxCycles =
-        static_cast<std::size_t>(std::get<std::int64_t>(logicVals[0]));
-  }
-
-  // A ceiling of zero would refuse every shape, so only a positive setting
-  // replaces the default, as logic_max_cycles does.
-  const auto positive = [&store](const std::string_view name,
-                                 std::size_t &into) {
-    const auto values = xanadu::getSetting(store, name);
-    if (!values.empty() && std::holds_alternative<std::int64_t>(values[0]) &&
-        std::get<std::int64_t>(values[0]) > 0)
-      into = static_cast<std::size_t>(std::get<std::int64_t>(values[0]));
-  };
-  positive(xanadu::settings::kVqlShapeMaxRules, cfg.shapeLimits.maxRules);
-  positive(xanadu::settings::kVqlShapeMaxDepth, cfg.shapeLimits.maxDepth);
-  positive(xanadu::settings::kVqlPathMaxSteps, cfg.shapeLimits.maxPathSteps);
-  positive(xanadu::settings::kVqlReclaimTriggerCells,
-           cfg.shapeLimits.reclaimTriggerCells);
-  positive(xanadu::settings::kVqlHeldClosureMaxNodes,
-           cfg.shapeLimits.heldClosureNodes);
-
-  // The same rule for the module ABI limits: a ceiling of zero would refuse
-  // every call, so only a positive setting replaces the default.
-  const auto limit = [&store](const std::string_view name, auto &into) {
-    using Field       = std::remove_reference_t<decltype(into)>;
-    const auto values = xanadu::getSetting(store, name);
-    if (!values.empty() && std::holds_alternative<std::int64_t>(values[0]) &&
-        std::get<std::int64_t>(values[0]) > 0 &&
-        static_cast<std::uint64_t>(std::get<std::int64_t>(values[0])) <=
-            std::numeric_limits<Field>::max())
-      into = static_cast<Field>(std::get<std::int64_t>(values[0]));
-  };
-  auto &abi      = cfg.runtimeLimits;
-  namespace keys = xanadu::settings;
-  limit(keys::kVortexModuleMaxClosureCells, abi.moduleMaxClosureCells);
-  limit(keys::kVortexModuleMaxCompilerClosureCells,
-        abi.moduleMaxCompilerClosureCells);
-  limit(keys::kVortexModuleMaxManifestBytes, abi.moduleMaxManifestBytes);
-  limit(keys::kVortexModuleMaxDescriptorRecords,
-        abi.moduleMaxDescriptorRecords);
-  limit(keys::kVortexModuleMaxDependencies, abi.moduleMaxDependencies);
-  limit(keys::kVortexAbiMaxHandles, abi.abiMaxHandles);
-  limit(keys::kVortexAbiMaxScopeDepth, abi.abiMaxScopeDepth);
-  limit(keys::kVortexAbiReclaimCells, abi.abiReclaimCells);
-  limit(keys::kVortexCallMaxFuel, abi.callMaxFuel);
-  limit(keys::kVortexCallMaxCells, abi.callMaxCells);
-  limit(keys::kVortexCallMaxScratchBytes, abi.callMaxScratchBytes);
-  limit(keys::kVortexCallMaxDepth, abi.callMaxDepth);
-  limit(keys::kVortexCallMaxCycles, abi.callMaxCycles);
-  limit(keys::kVortexGoalMaxIterations, abi.goalMaxIterations);
-  limit(keys::kVortexMeshMaxArtifactNodes, abi.meshMaxArtifactNodes);
-
+  // Every bound with a row is read by the registry, which refuses a zero,
+  // negative, non-integer or out-of-range value and keeps the default.
+  cfg.limits = xanadu::EngineLimits::fromModel(model);
   return cfg;
 }
-
-static_assert(kDefaultLogicCycleBudget ==
-                  static_cast<std::size_t>(
-                      xanadu::settings::kVortexLogicMaxCyclesDefault),
-              "the seeded setting and the engine fallback must agree");
 
 VortexHost::VortexHost(const Manifold *baseManifold)
     : baseManifold_(baseManifold), primary_(baseManifold),
@@ -199,13 +126,16 @@ WorkerContext &VortexHost::makeWorkerContext() {
   extraContexts_.push_back(std::make_unique<WorkerContext>(baseManifold_));
   // A worker runs sealed VQL that no compiler on it ever saw.
   xanadu::vql::installContractExecutor(extraContexts_.back()->vm);
-  applyRuntimeLimits(extraContexts_.back()->stdlib);
+  config_.limits.apply(*extraContexts_.back());
   return *extraContexts_.back();
 }
 
-void VortexHost::applyRuntimeLimits(VortexStdLib &stdlib) const {
-  stdlib.setGoalIterationBound(config_.runtimeLimits.goalMaxIterations)
-      ->setModuleClosureBound(config_.runtimeLimits.moduleMaxClosureCells);
+void VortexHost::applyLimits() {
+  config_.limits.apply(primary_);
+  for (const auto &context : extraContexts_) {
+    config_.limits.apply(*context);
+  }
+  config_.limits.apply(vqlEngine_);
 }
 
 void VortexHost::initHostServices() {
@@ -271,7 +201,7 @@ void VortexHost::bindStore(xanadu::Store *store) {
 void VortexHost::loadConfigFromStore(const xanadu::Store &store) {
   config_ = VortexHostConfig::fromStore(store);
   applyParallelConfig();
-  applyRuntimeLimits(primary_.stdlib);
+  applyLimits();
 }
 
 void VortexHost::applyParallelConfig() {
@@ -289,8 +219,9 @@ void VortexHost::applyParallelConfig() {
 }
 
 std::size_t VortexHost::stepScheduler(std::optional<std::size_t> cycleBudget) {
-  const std::size_t budget = cycleBudget.value_or(config_.schedulerCycleBudget);
-  std::size_t executed     = 0;
+  const std::size_t budget =
+      cycleBudget.value_or(config_.limits.scheduler.cycleBudget);
+  std::size_t executed = 0;
   for (std::size_t i = 0; i < budget; ++i) {
     std::size_t stepCount = primary_.vm.stepScheduler();
     if (stepCount == 0) {
@@ -300,7 +231,7 @@ std::size_t VortexHost::stepScheduler(std::optional<std::size_t> cycleBudget) {
   }
 
   ++frameCount_;
-  if (frameCount_ >= config_.gcIntervalFrames) {
+  if (frameCount_ >= config_.limits.scheduler.gcIntervalFrames) {
     frameCount_ = 0;
     triggerGarbageCollection();
   }
@@ -672,7 +603,7 @@ bool VortexHost::exportLibrary(std::string_view moduleName,
     return false;
   }
   const auto bytes =
-      abi::packModule(store, librarySigner(), config_.runtimeLimits);
+      abi::packModule(store, librarySigner(), config_.limits.abi);
   if (!bytes) {
     GLEDITOR_LOG_DEBUG("vortex.library", "{}", bytes.error().message);
     return false;
@@ -722,7 +653,7 @@ bool VortexHost::importLibrary(const std::string &sourcePath) {
                           std::to_string(serial.fetch_add(1)));
   const auto removeDirectory = [&] { fs::remove_all(directory, ec); };
   auto loaded =
-      abi::loadModulePackage(bytes, directory, {}, config_.runtimeLimits);
+      abi::loadModulePackage(bytes, directory, {}, config_.limits.abi);
   if (!loaded) {
     removeDirectory();
     GLEDITOR_LOG_DEBUG("vortex.library", "{}", loaded.error().message);
@@ -914,10 +845,9 @@ VortexHost::promoteAndAttachToStore(CellRef entryOpcode,
   // cell names (and refuses, by name, what no road can carry), so the two
   // persistence roads share one relocation map instead of each growing its
   // own.
-  ProgramRelocations relocations;
   try {
     const std::array<CellRef, 1> entry{entryOpcode};
-    relocations = collectProgramRelocations(primary_.core, primary_.vm, entry);
+    (void)walkProgram(primary_.core, primary_.vm, entry);
   } catch (const std::runtime_error &refusal) {
     GLEDITOR_LOG_WARN("vortex.edit", "cannot promote program: {}",
                       refusal.what());
@@ -927,9 +857,7 @@ VortexHost::promoteAndAttachToStore(CellRef entryOpcode,
   // follows it to what it names when a link reaches the holder, so a program's
   // operands and a shape's boxes travel with it and unreachable ones are left
   // behind.
-  std::vector<CellRef> holders;
-  for (const auto &[holder, target] : relocations.referenceHolders)
-    holders.push_back(holder);
+  const auto holders = referenceHolders(primary_.arena);
   // The opcodes find their dimensions by name on the d.dims rank, which
   // export carries whole with the arena; promote has the dimensions this
   // session minted onto the store's rank so a core over the reload finds them.
@@ -942,7 +870,7 @@ VortexHost::promoteAndAttachToStore(CellRef entryOpcode,
   auto promoted =
       zigzag::promote(store, parent, primary_.arena, entryOpcode,
                       zigzag::PromotionBudget{
-                          .maxOps = config_.runtimeLimits.moduleMaxClosureCells,
+                          .maxOps = config_.limits.abi.moduleMaxClosureCells,
                           .relocatedHandles  = holders,
                           .carriedDimensions = carried});
   if (!promoted) {
@@ -1019,7 +947,7 @@ std::vector<std::vector<std::string>> VortexHost::executeVQLBatchParallel(
     WorkerContext &ctx = *contexts[i];
     prepare(ctx, i);
     xanadu::vql::VQLEngine engine(ctx.core);
-    engine.setShapeLimits(config_.shapeLimits);
+    config_.limits.apply(engine);
     xanadu::vql::QueryExecutor executor(engine, ctx.vm, vqlOptions_);
     const auto execution = executor.execute(queries[i]);
     const auto cells     = execution ? *execution : std::vector<CellRef>{};
@@ -1267,7 +1195,6 @@ VortexHost::solveLogic(std::string_view goalQuery, std::size_t maxSolutions) {
     if (query.goals.empty()) {
       return {};
     }
-    primary_.stdlib.setLogicCycleBudget(config_.logicMaxCycles);
     return primary_.stdlib.solveQuery(query.goals, compiler.customPredicates(),
                                       maxSolutions);
   } catch (const std::exception &err) {
@@ -1320,7 +1247,6 @@ VortexHost::solveLogicBatchParallel(const std::vector<std::string> &goalQueries,
         results[i] = std::vector<std::string>{};
         return;
       }
-      ctx.stdlib.setLogicCycleBudget(config_.logicMaxCycles);
       auto sols = ctx.stdlib.solveQuery(
           query.goals, compiler.customPredicates(), maxSolutions);
       rendered.reserve(sols.size());

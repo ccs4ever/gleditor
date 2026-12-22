@@ -12,6 +12,7 @@
 
 #include "common/xanadu/vlace/kernel.hpp"
 #include "common/xanadu/vlace/run_vm.hpp"
+#include "common/xanadu/vlace/tail_position.hpp"
 
 namespace xanadu::vlace::lower {
 
@@ -211,24 +212,66 @@ Lowered<Operand> lowerBinOp(LowerContext &ctx, const EBinOp &e,
   return emitBinary(ctx, *kind, *lhs, *rhs);
 }
 
-Lowered<Operand> lowerIf(LowerContext &ctx, const EIf &e, SourceLocation loc) {
+/// Shared lowering of `if`: @p tail puts the `then` and `else` arms in tail
+/// position (ext.tail-call, design §8.8), each lowered by lowerExprTail; an
+/// arm that ends the frame (std::nullopt) is not copied into the join
+/// register and does not jump to it. The join register and label are minted
+/// only once an arm actually needs them, so an `if` whose every arm tail-ends
+/// mints neither and reports std::nullopt itself.
+Lowered<std::optional<Operand>> lowerIfCore(LowerContext &ctx, const EIf &e,
+                                            SourceLocation loc, bool tail) {
   auto cond = lowerForced(ctx, *e.cond);
-  if (!cond) return cond;
+  if (!cond) return std::unexpected(cond.error());
   emitBoolGuard(ctx, *cond, loc, "'if' needs a Bool condition");
-  const auto result  = ctx.newRegister();
   const auto elseArm = ctx.mintLabel("#vlace_else");
-  const auto done    = ctx.mintLabel("#vlace_endif");
   ctx.branchIfFalse(*cond, elseArm);
-  auto thenValue = lowerForced(ctx, *e.then);
-  if (!thenValue) return thenValue;
-  emitCopyReference(ctx, *thenValue, result);
-  ctx.jumpTo(done);
+
+  std::optional<Operand> result;
+  std::optional<zigzag::CellRef> done;
+  const auto join = [&](Operand value) {
+    if (!result) result = ctx.newRegister();
+    emitCopyReference(ctx, value, *result);
+    if (!done) done = ctx.mintLabel("#vlace_endif");
+    ctx.jumpTo(*done);
+  };
+
+  if (tail) {
+    auto thenValue = lowerExprTail(ctx, *e.then);
+    if (!thenValue) return std::unexpected(thenValue.error());
+    if (*thenValue) join(**thenValue);
+  } else {
+    auto thenValue = lowerForced(ctx, *e.then);
+    if (!thenValue) return std::unexpected(thenValue.error());
+    join(*thenValue);
+  }
+
   ctx.placeLabel(elseArm);
-  auto elseValue = lowerForced(ctx, *e.elze);
-  if (!elseValue) return elseValue;
-  emitCopyReference(ctx, *elseValue, result);
-  ctx.placeLabel(done);
-  return Operand(result.cell, Evaluation::Whnf);
+
+  if (tail) {
+    auto elseValue = lowerExprTail(ctx, *e.elze);
+    if (!elseValue) return std::unexpected(elseValue.error());
+    if (*elseValue) join(**elseValue);
+  } else {
+    auto elseValue = lowerForced(ctx, *e.elze);
+    if (!elseValue) return std::unexpected(elseValue.error());
+    join(*elseValue);
+  }
+
+  if (done) ctx.placeLabel(*done);
+  if (!result) return std::optional<Operand>{std::nullopt};
+  return std::optional<Operand>{Operand(result->cell, Evaluation::Whnf)};
+}
+
+Lowered<Operand> lowerIf(LowerContext &ctx, const EIf &e, SourceLocation loc) {
+  auto outcome = lowerIfCore(ctx, e, loc, false);
+  if (!outcome) return std::unexpected(outcome.error());
+  // tail=false never ends the frame: the join register is always made.
+  return **outcome;
+}
+
+Lowered<std::optional<Operand>> lowerIfTail(LowerContext &ctx, const EIf &e,
+                                            SourceLocation loc) {
+  return lowerIfCore(ctx, e, loc, true);
 }
 
 Lowered<Operand> lowerBoolCtor(LowerContext &ctx, bool value, SourceLocation) {

@@ -11,6 +11,8 @@
 
 #include "common/xanadu/vlace/compiler.hpp"
 #include "common/xanadu/vlace/lower_context.hpp"
+#include "common/xanadu/vlace/parser.hpp"
+#include "common/xanadu/vlace/tail_position.hpp"
 #include "common/xanadu/zigzag/arena_manifold.hpp"
 
 namespace {
@@ -117,6 +119,48 @@ TEST(VlaceLowerContextTest, ScopesShadowAndCountFrames) {
   }
   EXPECT_FALSE(ctx.lookup("y").has_value());
   EXPECT_EQ(ctx.lookup("x")->operand.cell, outer.cell);
+}
+
+// -- lowerExprTail (card L0, tail_position.hpp)
+// -----------------------------------------------------------------------
+
+TEST(VlaceLowerContextTest, TailFallbackForcesToWhnfLikeLowerExprThen) {
+  // `x` alone is none of the forms lowerExprTail dispatches to a *Tail
+  // variant (if/let/case/app/$): it falls back to lowerExpr followed by
+  // toWhnf (tail_position.hpp, design §8.8). Bound here as a register whose
+  // state is Unknown (may hold a thunk), the fallback must hand back an
+  // operand it marks Whnf, exactly as lowerForced (L1) does for the same
+  // bound variable outside tail position.
+  Rig rig;
+  LowerContext ctx(rig.compiler);
+  Parser parser("x");
+  auto prog = parser.parseProgram();
+  ASSERT_TRUE(prog.has_value());
+  ASSERT_TRUE(prog->result.has_value());
+
+  const auto cell = ctx.newRegister();
+  ctx.bind("x", Operand(cell.cell, Evaluation::Unknown));
+
+  auto tail = lower::lowerExprTail(ctx, **prog->result);
+  ASSERT_TRUE(tail.has_value());
+  ASSERT_TRUE(tail->has_value());
+  EXPECT_EQ((*tail)->state, Evaluation::Whnf);
+}
+
+TEST(VlaceLowerContextTest, TailFallbackLeavesAnAlreadyWhnfOperandAlone) {
+  // The same fallback over an operand lowering already knows is Whnf (a
+  // literal) takes toWhnf's early-return path and emits no extra force.
+  Rig rig;
+  LowerContext ctx(rig.compiler);
+  Parser parser("42");
+  auto prog = parser.parseProgram();
+  ASSERT_TRUE(prog.has_value());
+  ASSERT_TRUE(prog->result.has_value());
+
+  auto tail = lower::lowerExprTail(ctx, **prog->result);
+  ASSERT_TRUE(tail.has_value());
+  ASSERT_TRUE(tail->has_value());
+  EXPECT_EQ((*tail)->state, Evaluation::Whnf);
 }
 
 TEST(VlaceLowerContextTest, CtorTableTracksRecordFields) {

@@ -926,6 +926,67 @@ TEST(SegmentedOpsSpoolTest, aVersionSevenSegmentIsRefusedNamingBothVersions) {
   EXPECT_EQ(spool.size(), 0U);
 }
 
+TEST(SegmentedOpsSpoolTest, aVersionEightSegmentIsRefusedNamingBothVersions) {
+  // Version 8 holds a closure's captures by value behind a d.vortex.held
+  // witness box; this build shares them by reference and reads no witness, so
+  // the old file must not load.
+  constexpr std::uint32_t heldWitnessVersion = 8;
+  static_assert(heldWitnessVersion < xanadu::opsSegmentFormatVersion);
+  const auto dir = scratchDir("heldwitness");
+  std::vector<CompactOpNode> nodes(1);
+
+  xanadu::OpsSegmentHeader old;
+  old.signature     = xanadu::opsSegmentSignature;
+  old.formatVersion = heldWitnessVersion;
+  old.headerBytes   = xanadu::opsSegmentHeaderBytes;
+  old.nodeSize      = sizeof(CompactOpNode);
+  old.firstOpIndex  = 1;
+  old.nodeCount     = nodes.size();
+  writeSegmentFileByHand(dir / "v8.ops", nodes, 1, old);
+
+  SegmentedOpsSpool spool;
+  try {
+    std::ignore = spool.addSealedSegment(dir / "v8.ops");
+    FAIL() << "a version 8 segment must be refused";
+  } catch (const xanadu::OpsSegmentUnreadable &e) {
+    EXPECT_THAT(std::string{e.what()},
+                testing::HasSubstr(std::to_string(heldWitnessVersion)));
+    EXPECT_THAT(std::string{e.what()}, testing::HasSubstr(std::to_string(
+                                           xanadu::opsSegmentFormatVersion)));
+  }
+  EXPECT_EQ(spool.size(), 0U);
+}
+
+TEST(SegmentedOpsSpoolTest, aVersionNineSegmentIsRefusedNamingBothVersions) {
+  // Version 9 holds a patch's head chain as head labels in text; this build
+  // follows a +d.ref to the head's own cell, so the old file must not load.
+  constexpr std::uint32_t headLabelsVersion = 9;
+  static_assert(headLabelsVersion < xanadu::opsSegmentFormatVersion);
+  const auto dir = scratchDir("headlabels");
+  std::vector<CompactOpNode> nodes(1);
+
+  xanadu::OpsSegmentHeader old;
+  old.signature     = xanadu::opsSegmentSignature;
+  old.formatVersion = headLabelsVersion;
+  old.headerBytes   = xanadu::opsSegmentHeaderBytes;
+  old.nodeSize      = sizeof(CompactOpNode);
+  old.firstOpIndex  = 1;
+  old.nodeCount     = nodes.size();
+  writeSegmentFileByHand(dir / "v9.ops", nodes, 1, old);
+
+  SegmentedOpsSpool spool;
+  try {
+    std::ignore = spool.addSealedSegment(dir / "v9.ops");
+    FAIL() << "a version 9 segment must be refused";
+  } catch (const xanadu::OpsSegmentUnreadable &e) {
+    EXPECT_THAT(std::string{e.what()},
+                testing::HasSubstr(std::to_string(headLabelsVersion)));
+    EXPECT_THAT(std::string{e.what()}, testing::HasSubstr(std::to_string(
+                                           xanadu::opsSegmentFormatVersion)));
+  }
+  EXPECT_EQ(spool.size(), 0U);
+}
+
 TEST(SegmentedOpsSpoolTest, aHeaderThisBuildDoesNotUnderstandIsRefused) {
   const auto dir = scratchDir("unknown");
   std::vector<CompactOpNode> nodes(1);

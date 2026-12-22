@@ -7,6 +7,7 @@
 #include <variant>
 
 #include "common/xanadu/vlace/lower_cards.hpp"
+#include "common/xanadu/vlace/tail_position.hpp"
 
 namespace xanadu::vlace::lower {
 
@@ -32,6 +33,12 @@ Lowered<Operand> lowerCtorExpr(LowerContext &ctx, const ECtor &e,
   if (e.name == "True") return lowerBoolCtor(ctx, true, loc);   // L1
   if (e.name == "False") return lowerBoolCtor(ctx, false, loc); // L1
   return lowerCtor(ctx, e, loc);                                // L3
+}
+
+/// A value in weak head normal form: forced unless lowering already knows it.
+Lowered<Operand> toWhnf(LowerContext &ctx, Operand value, SourceLocation loc) {
+  if (value.state == Evaluation::Whnf) return value;
+  return forceOperand(ctx, value, loc); // L2
 }
 
 } // namespace
@@ -67,6 +74,29 @@ Lowered<Operand> lowerExpr(LowerContext &ctx, const ExprNode &e) {
           return lowerRecordUpdate(ctx, node, loc); // L4 (ERecordUpdate)
       },
       e.node);
+}
+
+Lowered<std::optional<Operand>> lowerExprTail(LowerContext &ctx,
+                                              const ExprNode &e) {
+  const SourceLocation loc = e.loc;
+  if (const auto *ifExpr = std::get_if<EIf>(&e.node))
+    return lowerIfTail(ctx, *ifExpr, loc);
+  if (const auto *letExpr = std::get_if<ELet>(&e.node))
+    return lowerLetTail(ctx, *letExpr, loc);
+  if (const auto *caseExpr = std::get_if<ECase>(&e.node))
+    return lowerCaseTail(ctx, *caseExpr, loc);
+  if (const auto *appExpr = std::get_if<EApp>(&e.node))
+    return lowerAppTail(ctx, *appExpr, loc);
+  if (const auto *binOp = std::get_if<EBinOp>(&e.node);
+      binOp != nullptr && binOp->op == dollarOp)
+    return lowerDollarTail(ctx, *binOp, loc);
+  // Every other form is not a call: lower it as usual and hand it back as the
+  // ordinary (non-ending) tail outcome.
+  auto value = lowerExpr(ctx, e);
+  if (!value) return std::unexpected(value.error());
+  auto whnf = toWhnf(ctx, *value, loc);
+  if (!whnf) return std::unexpected(whnf.error());
+  return std::optional<Operand>{*whnf};
 }
 
 Lowered<void> lowerPattern(LowerContext &ctx, const PatternNode &p,

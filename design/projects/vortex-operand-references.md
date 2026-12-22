@@ -1181,7 +1181,6 @@ section 16.8 is the expected figure and is not a win claimed here. Timings are w
   fact, and the list is what made export rewrite integers. Refused; deleted.
 - A `-1` or `0` for "binding without a target": a sentinel outside wire IO. A `None` record says it.
 - Dual-reading format 6 and 7: nothing is in production (R11); bump and delete.
-||||||| parent of 2b300d9b (stage4g2: replayPatch guard is the clause cell (d.patch-clause reference); serial label derived from the ordinal cell)
 minted by mint-and-repoint so a serial never repeats), and 4f's experiment showed it is the guard that
 makes the property hold. The cell-identity alternative needs the patch record to carry a reference to
 the clause it installed (a new `+d.installed`-style edge written at install and read by replay). That
@@ -1410,7 +1409,6 @@ too), the duplicate and in-place result writes, the zigzag VQL palette (log, cat
 `ShadowedHomeNamesAStdlibCellNotTheAnswer` is F4's case: the refusal is `UnvouchedReference`, its cell
 is not the answer, and it hangs off the `d.stdlib` rank. Three existing negative tests now assert the
 reason.
-||||||| parent of f7339fca (G1: vlace thunk and string-pattern probes branch on the empty reference)
 
 ## 26. Card G7: the last numeric cells in the VM, and result rows hold arena cells (2026-12-10, branch `cardG7`)
 
@@ -1690,3 +1688,318 @@ empty cell there; resume loads a store as the arena's base, which is the path co
 false slot false; a frame local holding `Absent` survives `:export-lib`; the marker cell has no
 value; `promote` writes the marker and a second promotion adds no second one; an `Absent` row is
 skipped in a saved vquery result store; `persistedCellText` is nullopt for an absent vpl cell.
+
+## 29. Card TOMBSTONE: audit of the `fault:`/`unlearn:` label keys (2026-12-16, branch `tombstone`)
+
+### 29.1 The ask and the finding
+
+The card asked to finish §22.4 and §23.5: move VAgent's `fault:<label>` and `unlearn:<label>`
+tombstones from opaque label keys to references. The owner approved the core change on 2026-12-16.
+Read against the tree, §22.4 is closed by card G2 (§23, merged as c2ac668b) and nothing in code is
+left:
+
+- `grep` for `"fault:`, `"unlearn:`, `fault:<` and `unlearn:<` over `apps/`, `src/`, `include/`,
+  `tests/` finds no key. The remaining `unlearn:` hits in `meta.cpp` are refusal message prefixes.
+- `MetaRuntime::markUnlearned(CellRef patch)` and `markFaulted(CellRef patch, why)` call
+  `retirePatch`, which mints a cell on `d.patch-unlearn` / `d.patch-fault` whose `+d.ref` is a
+  reference cell naming the patch (`meta.cpp:327`, `records.hpp:391-414`). `patchRetired` and
+  `clauseRetired` read it by cell. `genesis.cpp:210` tombstones a dead patch the same way.
+- `unlearn` takes the clause or symbol cell (`meta.cpp:2675-2697`); no `target` text is matched.
+
+### 29.2 What §23.5 leaves
+
+Head names (`d.patch-head` chains) are registrations resolved through `d.code` at replay. They are
+neither tombstones nor unlearn targets, so they are outside this card as §23.5 ruled. Not done:
+turning a head registration into a cell reference needs a statement of what the stable cell is when
+the head is re-minted at replay, which is the same question §23.1 answered for clauses and has a
+different answer for heads (a head has no patch cell of its own). Refused alternative: guess a key
+here; a wrong identity would fail silently across genesis.
+
+### 29.3 Stale design text, not code
+
+`design/vagent-metacircular-compiler.md` (lines 301, 371, 392, 554) still specifies a
+`fault:<label>` `d.vars` record for the `register` drain. No `registration` verb or drain exists in
+code (`registerHead` is the in-process attach step only), so these lines are an unbuilt plan written
+before G2. When that verb is built, its fault record follows §23.2: a cell on an agent rank with
+`+d.ref` naming the requested head's cell, not a label-keyed `d.vars` record; the "unlabeled input
+refuses" rule in that plan existed only because of the shared `fault:` key and falls away.
+`design/vagent-actor-executor.md:152` cites "the `unlearn:` convention" for directory delisting;
+read it as the §23.2 tombstone-cell convention.
+
+### 29.4 Cost and format
+
+No code, no on-disk change, no `opsSegmentFormatVersion` bump (stays 8), no fixture regeneration, no
+new tests. G2's `UnlearnTombstoneIsThePatchCellAcrossGenesis` and
+`WherePatchFollowsTheInstallingPatchAcrossGenesis` already cover the behaviour. Stopped here rather
+than invent a head-identity change that §23.5 and this audit show is not implied by the card.
+
+
+## 30. Card RELOCDROP: `ProgramRelocations` loses its holder maps (2026-12-16, branch `relocdrop`)
+
+Owner approved 2026-12-16. Card 4h (section 21) deleted integer rewriting and left the struct that
+carried it; its header already says "no integer is rewritten". What survives has two honest jobs
+and two redundant ones.
+
+**Redundant.** `referenceHolders` (`program_export.hpp:31`) is written in two places, an operand of a
+`viaReference` control target (`program_export.cpp:281`) and then every `OpHandle` of the arena
+(`:473`). The second is a superset of the first, so the map *is* "every `OpHandle` in the arena" with
+its target beside it, which `arena.handleTarget(holder)` answers on demand. Its two readers want
+exactly that: `exportProgram` looks the target up per cell to write the persisted cell's bits
+(`:686-689`), and `promoteAndAttachToStore` copies the keys into `PromotionBudget::relocatedHandles`
+(`vortex_host.cpp:920`). `dimensionHolders` (`:477`) is a second map whose keys nobody reads
+(`program_export.cpp:581` discards `holder`; `handle_refs_test.cpp:265` is its only other reader), and
+its values are axes.
+
+**Kept, renamed.** The walk still has to run: it finds the reachable instructions, throws by name for
+what no road can carry, and refuses a reference that names no cell (`:466-471`). Its result is two
+facts, so the struct becomes `ProgramWalk { instructions; dimensions; }` and
+`collectProgramRelocations` becomes `walkProgram`. `dimensions` is the one set of dimension cells the
+program names without linking on them: constant dimension operands (was `dimensionOperands`) and the
+dimensions a reference names (was `dimensionHolders`' values). Both only ever joined `axes`.
+
+**Added.** `referenceHolders(arena)` returns every `OpHandle` cell of the arena, in cell order, in
+`program_export` beside the walk that guarantees each names a cell. It is the one scan: `exportProgram`
+and promote call it where they use it, and the walk's refusal loop uses it too.
+
+**Refused alternatives.** Keeping the map as a cache of `handleTarget` (a second copy of what the
+arena answers, which `:473` already rebuilds per call). Moving the "names no cell" refusal into the
+callers (promote would then refuse a different set than export). Giving promote its own scan for
+`OpHandle` cells (two scans that must agree). A deprecated alias for the old names (AGENTS.md: no
+shims; the callers are four files).
+
+**Format.** Nothing written changes: the same cells map to the same persisted cells, so ops format
+stays 8 and no fixture moves.
+
+**Tests.** `handle_refs_test.cpp`'s "every reference cell is one entry of the relocation map" becomes
+"`referenceHolders` is every `OpHandle` and the walk names the rule's dimension"; the throwing tests
+(`view_handle_refs_test`, `vortex_logic_test`) change only the name.
+
+## 31. Card PATCHHEAD: the head a patch installed is named by its cell (2026-12-16, branch `patchhead`)
+
+Design only; no code written. Every core change is an approval item in §31.3. §30 (RELOCDROP) landed before this was rebased; §31 follows it. (At
+the design's original base, `8e15098b`, §29 was the last section.) The owner's rulings are
+recorded in §31.7.
+
+### 31.1 What a head is, and how the name keys it today
+
+A head is the non-op indirection cell at a fragment's root (`+d.entry` to the entry op, `+d.values`
+to its descriptor, `+d.name` to its label, `+d.refs`/`+d.recipe` to its relocation and recipe
+ranks; `design/vagent-metaprogramming.md:145`). A registered head is one linked onto the agent's
+`d.code` rank by `registerHead` (`meta.cpp:2251-2265`), which `learn_*` calls on the copy it keeps
+as the durable source. The installed copy, the one on a clause's `+d.grab`/`+d.spin`, is a second
+reify of it (`learnCopies`, `meta.cpp:2237-2249`).
+
+Writers and readers of the `+d.patch-head` chain, all by head label text:
+
+| site | what it does with the name |
+| ---- | -------------------------- |
+| `mintPatch` `meta.cpp:2365-2379` | one record per head, `+d.values` to a fresh text cell of the label; the comment there rules "durable identities are names, never CellRefs" |
+| `patchHeadNames` `records.hpp:463-474` | reads the chain back as `std::vector<std::string>` |
+| `replayPatch` `genesis.cpp:236-262` | `meta.codeNamed(heads[i])`, then `reify`, to rebuild the clause's test and body |
+| `undoPatch` `meta.cpp:2594`, `2632` | `codeNamed(heads[1])` re-attaches the prior head; line 2657-2667 counts namers by text equality and unlinks the registration of a name no survivor names |
+| `priorAttachName` `meta.cpp:2305-2328` | returns `names.front()`/`names[1]` as the name to re-point to |
+| `codeNamed` `meta.cpp:249-262` | scans `d.code` for `labelOf(head) == label`, then falls through to the program-image label walk |
+
+The chain is positional (`[test, body]` for plan and handler, `[installed, prior?]` for where and
+body, `design/vagent-metaprogramming.md:154`), so index meaning is a second implicit key.
+`rebindRefs` (`genesis.cpp:428-435`) also calls `codeNamed`, but for `+d.refs` name-records, which
+are names by design (a head's relocation marks name a qualified symbol or a head label across the
+program/state split). They are not this card.
+
+What the name does not do: `registerHead` never re-mints a registered head at replay. Genesis (b)
+sweeps the `d.code` rank (`genesis.cpp:546-559`) and (e) sweeps it again (`genesis.cpp:606-613`);
+the heads are state-side cells that the fold carries. So the premise in §29.2, "the head is
+re-minted at replay", does not hold: the cell that `codeNamed` finds at replay is the very cell the
+patch recorded. Only `undoPatch` retires one (`unlinkRank(*registered, binds_.dims.code)`,
+`meta.cpp:2664-2667`), and it retires the patch in the same step.
+
+#### Failures name-keying allows
+
+1. **Rename.** `codeNamed` matches `+d.name` text. A head whose label cell is repointed (a `reify`
+   copy renamed, or `d.name` rewritten by a hand-run Vortex program) stops resolving. Genesis drops
+   the patch ("recorded head '...' no longer resolves on d.code", `genesis.cpp:249`) and tombstones
+   it. The head cell is intact; only its spelling changed. Same shape as the rename failure §22.3
+   closed for the clause.
+2. **Shadowing.** `codeNamed` falls through from `d.code` to the program-image label walk
+   (`meta.cpp:264-290`). If a registration is lost (a lineage folded before clears, a `d.code`
+   unlink), a head-shaped image cell with the same label resolves in its place. The patch replays
+   against the wrong head, silently. No failure is reported; the install is simply a different
+   fragment.
+3. **Collision.** `registerHead` refuses a second head with the same label on one agent
+   (`meta.cpp:2255-2262`), so two learns of carved-out `code"..."` heads from different modules that
+   spell the label alike refuse the second. Labels of `reify` copies are `reify:<serial>`
+   (`design/projects/vagent-actor-executor-review/r2-meta.md:14`), so this bites hand-registered
+   heads, not the common path. It is a refusal, not corruption, and cannot be fixed by scoping
+   without touching `codeNamed`'s contract (a bare label is an agent-wide space).
+4. **Export and import.** `promote` follows a reference by what it names (§22.2); text is copied
+   verbatim. A text chain is therefore stable under promotion only as long as the destination's
+   `d.code` is consistent with the source's. Two stores merged into one lineage keep both heads on
+   `d.code` but a label shared by both resolves to whichever the rank walk meets first.
+5. **Replay.** Replay uses the same lookup as the original install, so it agrees with itself unless
+   1 or 2 happens between. The replay guard for the clause is already the clause cell (§22.2); the
+   head the guard's replay reifies is still looked up by name. That is the one remaining name in
+   the replay path of a plan or handler patch.
+
+### 31.2 Options for a head's stable identity
+
+Common to every option: the head cell is already stable (§31.1), so an option that mints a new cell
+pays for it with no stability gain; a head also has several namers (the carve-out reuses a
+registered head as its own registration, `meta.cpp:2237-2241`), so an option that keys a head by
+one of its namers is circular.
+
+- **(a) Reference the registered head cell.** Each chain record carries `+d.ref` to the head, by
+  `linkReference` (`records.hpp:364-368`), in place of the `+d.values` text. No new cell, no new
+  dimension: `d.ref` already exists and the chain stays on `d.patch-head`/`d.step`. Readers change:
+  `patchHeadNames` becomes `patchHeads` returning `std::vector<CellRef>` (or a range view);
+  `replayPatch::reifyNamed` takes the cell and checks `codeRegistered`, `undoPatch`'s `stillNamed`
+  compares cells, `priorAttachName` is renamed `priorAttachHead` and returns a cell. `codeNamed`
+  stops being on the replay path; it stays for `code_named` (the user-facing lookup,
+  `prelude/meta.vagent:54`) and `rebindRefs`. Rename (1) and shadowing (2) vanish; collision (3)
+  stops mattering for patches. Cost: about 90 changed lines in `meta.{hpp,cpp}`, `genesis.cpp`,
+  `records.hpp`; one new reader helper. Format: the record shape changes (see §31.4); a bump of
+  `opsSegmentFormatVersion`. Fixtures: any checked-in store with a patch chain regenerates; the
+  tests build theirs in-process, so none was found (grep of `tests/` finds only the three
+  `vagent_*_test.cpp` builders and `vagent_plasticity_test.cpp:468`'s text reader). Export: the
+  reference promotes with the head, as clause and symbol references already do. Mesh/sealing: a
+  reference to a state cell is the same class as `d.patch-clause`; no new surface. Self-hosted
+  `.vagent` stdlib: none of the `meta.vagent` verbs exposes a chain (`prelude/meta.vagent:40-85`
+  has `plan_named`, `code_named`, `label_of`, no `patch_heads`), so nothing to change; user code
+  continues to name heads through `code_named`.
+- **(b) The defining clause or symbol cell as identity.** Refused. §23.1 shows the clause is
+  re-minted when the carried one leaves its rank, and a patch has two heads (test and body) for one
+  clause, so the clause cannot say which. A symbol has one head but a plan patch has none.
+- **(c) The first patch in the chain as identity.** Refused. A head has several namers (the
+  carve-out; a `learn_where` over a head a prior patch registered). If the first patch is
+  unlearned the head loses its identity while a later patch still names it; the fix would be a
+  head-owner back-edge, which is option (a) plus a cell.
+- **(d) Names, scoped by the module cell.** Keep `+d.values` text, add `d.target-module` as the
+  patch already has (`mintPatch`'s `module` argument, `meta.cpp:2332`). Cost: about 30 lines, no bump (the
+  data shape is a superset), but `d.code` heads carry no module (`registerHead` is agent-wide) so
+  the scope is the patch's module, not the head's. It fixes collision for module-qualified names
+  and nothing else: rename (1) and shadowing (2) remain. A second key beside the name is what §23.1
+  refused ("two keys that can drift"). Refused.
+- **(e) A new registration cell per head (the owner's "mint a head cell").** A cell on a new
+  `d.head-reg` rank carrying `+d.ref` to the head, `+d.name` display text, and a module. Gains over
+  (a): a place to hang per-registration state (a refcount, a retirement tombstone) and a rank to
+  enumerate learned heads without scanning `d.code`. Costs: a thirteenth bind-set dimension, a
+  second cell per head, a repair path when the head is unlinked behind its registration, and the
+  `stillNamed` count still has to be done against the chain. Nothing in the current code needs the
+  extra state. Refused as premature; reopen if per-head retirement is ever wanted (see Q3).
+- **(f) Leave as names; document the guarantee.** No cost; keeps failures 1 and 2. Its one
+  argument is that every other identity in the patch record is now a cell (`ordinal`, `d.patch-
+  clause`, `d.patch-symbol`, `d.patch-target`, `d.patch-over`, the two tombstone ranks), so the
+  head chain would be the sole name-keyed durable identity in the patch record, which §22/§23
+  were written to remove. Refused.
+
+### 31.3 Recommendation and approval items
+
+Take **(a)**. It is the smallest change that removes the last name key from a patch record, it
+needs no new dimension, and it reuses `linkReference`/`referenceOf` and the retired-by-cell idiom of
+§23 exactly. The ruling follows §23.1: a durable identity is a cell that every genesis finds again;
+the registered head is one.
+
+Approval items. Each is a core or on-disk change; none is taken.
+
+1. **Chain records name the head by reference.** `mintPatch`'s chain records carry `+d.ref` to the
+   registered head instead of `+d.values` text; `patchHeadNames` and its readers return
+   cells. Justification: failures 1, 2 and 5 in §31.1 and the sole remaining name key in the patch
+   record. `mintPatch` takes `std::span<const CellRef>` in place of `std::vector<std::string>`
+   (`meta.hpp:854`).
+2. **Replay and undo resolve a head by `codeRegistered(cell)`, not `codeNamed`.** A recorded head
+   that left `d.code` is a fault ("recorded head no longer on d.code"), never a fall-through to the
+   program-image walk. Justification: shadowing (2) is silent today; a refusal is the safe
+   direction. `codeNamed`'s fall-through stays for `code_named` and `rebindRefs`, whose contract
+   (§6.7 of `vagent-metaprogramming.md`) is "label, then image".
+3. **`opsSegmentFormatVersion` bump** (`segmented_ops_spool.hpp:97`, now 8) with the old text-chain
+   reader deleted, per the no-shims rule. Justification: a store with a text chain has no
+   `+d.ref` and would fail the new reader; unlike §22.2's `d.patch-clause`, whose absence
+   self-heals by one more install, a missing head reference cannot (the head is found only by the
+   name the old reader read). Sequencing is in §31.4.
+4. **The `d.patch-head` description in the vagent spec** (`vagent-metaprogramming.md:154`, `:409`,
+   `:95`) is reworded: "chain of recorded registered-head references". Documentation only; listed
+   so the spec cannot disagree with the code.
+
+Not requested: any change to `code_named`, `registerHead`'s duplicate-label refusal (it still
+guards the user-facing name space), or `d.refs` name-records.
+
+### 31.4 Tests, format and staging
+
+Format and sequencing. The new chain record shape needs a version bump (item 3). `arenamove` may
+also move `opsSegmentFormatVersion` from 8 to 9. The constant is one line; whichever branch merges
+second takes the next number, and the bump is its own last commit so a rebase edits one literal.
+The reader deletion in commit 3 is independent of the number. Generated fixtures (none found in
+`tests/`; confirm with `grep -rn 'formatVersion' tests` at the time) regenerate after the bump
+lands, not before.
+
+Tests (all in `tests/xuzz/vagent_p16_test.cpp`, beside G2's; no library test goes in `xuzz_test`
+per standing rule, and these exercise `apps/common/xanadu/vagent`, which the existing P16 file
+already covers):
+
+- `VagentP16Test.PatchHeadIsTheHeadCellNotItsLabel`: learn a plan, rename the registered head's
+  `+d.name`, run a second genesis; the patch replays (today: dropped with a fault).
+- `VagentP16Test.LostRegistrationDoesNotFallThroughToTheImage`: unlink the registered head from
+  `d.code` while a program-image head bears the same label; genesis drops the patch with the
+  fault of item 2 and installs no clause (today: replays against the image head).
+- `VagentP16Test.SharedHeadSurvivesUnlearnOfOneNamer`: two patches name one registered head (the
+  carve-out); unlearn one; the head stays on `d.code` until the second goes, by cell comparison.
+- Update `vagent_plasticity_test.cpp:468`'s reader and its two assertions (`:870`, `:891`) to read
+  `+d.ref`; the chain length contract (2 for plan/handler, 1 or 2 for where/body) stays.
+- Existing `LearnCheckpointResumeLearnCheckpointResume` and G2's two tests stay green unchanged.
+
+Acceptance: the three new tests pass; `grep -n "codeNamed" apps/common/xanadu/vagent/genesis.cpp`
+leaves only the `rebindRefs` sites (`:431`, `:435`); `grep -rn "patchHeadNames"` finds no
+`std::string` return; `make check` for the vagent test targets passes; no `d.patch-head` record in
+a freshly minted patch carries a `+d.values` cell.
+
+Staging, four commits, about 250 changed lines in all:
+
+1. Record helpers: `linkHeadReference`/`patchHeads` in `records.hpp`; `mintPatch` writes the
+   reference (still reading text), tests for the helpers. About 60 lines.
+2. Readers move: `replayPatch`, `undoPatch`, `priorAttachName`, `stillNamed`; the lost-registration
+   fault; the three tests. About 120 lines.
+3. Delete the text reader and `patchHeadNames`'s string overload; update the plasticity reader.
+   About 40 lines deleted, 10 added.
+4. Version bump and fixture regeneration (if any); spec rewording of item 4. About 30 lines.
+
+### 31.5 Interaction with the stale `fault:<label>` text
+
+`design/vagent-metacircular-compiler.md:301, 371, 392, 554` (§29.3) specify a `register` drain
+whose fault record is keyed by label. With (a), the unbuilt `register` verb has a cell to hang the
+fault on: the head it registers. When that verb is built, its fault is a tombstone cell with
+`+d.ref` naming the head (the §23.2 convention), and the "kind-registered heads" carrier
+(`vagent-metacircular-compiler.md:418-421`) should store head references, not labels, so the same
+cell is both `d.code` member, patch-chain referent and fault target. This card edits none of that
+text; the design doc is updated when `register` is built.
+
+### 31.6 Open questions for the owner
+
+1. **Version number.** Is a bump to 9 acceptable now, with `arenamove` rebasing to 10 if it lands
+   after, or should this card wait for `arenamove` and take the next number once?
+2. **Hard fault on a lost registration (item 2).** Or should a lost head re-register from the
+   patch's `d.recipe` (heads carry the recipe, so the head can be re-minted) and the patch
+   repoint to the new cell? That is a larger change (the head's cell is no longer stable) and
+   the recommendation does not take it.
+3. **Per-head tombstone.** Is a retired head ever to be tombstoned on its own, the way a retired
+   patch is? If yes, option (e) earns its rank; if no, (a) is final.
+4. **`code_named` by cell.** Should the `.vagent` stdlib gain a `patch_heads(patch: Cell):
+   List<Cell>` read, so user code can ask what a patch installed without spelling labels? Not
+   needed by the card; it would add a stdlib verb and fall under the "reuse existing stdlib" rule.
+
+### 31.7 Owner rulings (2026-12-16)
+
+- **Approval 1 approved.** Chain records reference the head by `+d.ref` to the registered head
+  cell; `mintPatch` and the readers take cells (option (a)).
+- **Approval 2 approved.** Replay and undo resolve a head with `codeRegistered(cell)`. `codeNamed`
+  is unchanged for `code_named` and `rebindRefs`. A lost head is a HARD FAULT: no re-registration
+  from `d.recipe` (Q2 answered: no) and no fall-through to the program-image walk.
+- **Approval 3 approved.** Bump `opsSegmentFormatVersion` and delete the old text-chain reader.
+  Numbering: whichever branch merges second takes the next number; `arenamove` (unmerged) takes 9
+  and `feature/vql-completion` is at 8. The bump is its own last commit, set to one above the
+  value on `origin/feature/vql-completion` when the card finishes (Q1 answered). Fixtures that
+  carry patch chains are regenerated in that commit (none were found).
+- **Approval 4 approved.** Reword `d.patch-head` in `design/vagent-metaprogramming.md`.
+- **Q4 approved.** A `patch_heads` stdlib read for `.vagent` code, placed with the existing
+  VAgent/meta reads, reusing existing stdlib functions, with arity/type rows and tests.
+- **Q3 unknown.** Whether a retired head ever needs its own tombstone is undecided. It is a
+  potential later consideration: if it does, option (e) (the `d.head-reg` rank) reopens, because a
+  tombstone needs a registration cell to hang on. (a) is not declared final.

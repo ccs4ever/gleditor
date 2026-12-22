@@ -51,10 +51,10 @@ class Store;
 namespace zigzag::vortex {
 
 /// VM cycles one logic solve may spend when no session supplies the
-/// `vortex.logic_max_cycles` setting. system_docs seeds the setting with the
-/// same number (ui/vortex_host.cpp asserts they agree); the 100000 the VM runs
-/// with by default is too small for a recursive search over a few thousand
-/// facts.
+/// `vortex.logic.max_cycles` setting. The setting's row (limits.hpp,
+/// `LogicLimits`) reads this as its default, so the seed and this fallback are
+/// one number; the 100000 the VM runs with by default is too small for a
+/// recursive search over a few thousand facts.
 inline constexpr std::size_t kDefaultLogicCycleBudget = 10'000'000;
 
 /// std:goal's string-scanning cursor rank off home: a cursor's content is

@@ -2579,6 +2579,7 @@ imported, the following are available — the reads are `pure`, the rest impure:
 | `code_named(label)`                   | `Code<Cell>` | a fragment head by its `#label`                                       |
 | `test_of(clause)` / `body_of(clause)` | `Code<Cell>` | the clause's `where` test / `spin` body wrapped as a `Code` handle    |
 | `label_of(cell)`                      | `Str`        | a head's `#label` or a learned clause's minted `patch:<n>`            |
+| `patch_heads(patch)`                   | `[Cell]`     | registered heads recorded by a patch, in chain order                  |
 | `validate(cell)`                      | `()`         | succeeds when a fragment head's graph is well formed, fails otherwise |
 | `weight_of(cell)`                     | `Float`      | the `d.weight`/`d.vars` scalar of a junction or named clause          |
 | `value_of(cell)`                      | `any`        | a `Cell`'s bits — the companion to `run` on a `Code<Cell>`            |

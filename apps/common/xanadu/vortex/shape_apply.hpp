@@ -46,9 +46,14 @@ struct ShapeAssignment {
     /// A path (path_cells.hpp), applied to the subject; it must reach one cell.
     Path
   };
+  /// A set overwrites whatever the subject holds on the signed edge; a default
+  /// links only where it holds none. Both take part in the reciprocal check as
+  /// if they applied, so a refusal never depends on which subject has an edge.
+  enum class Mode { Set, Default };
   zigzag::DimRef dimension{};
   zigzag::DimVector direction{zigzag::DimVector::POS};
   Kind kind{Kind::Scalar};
+  Mode mode{Mode::Set};
   /// The scalar cell or the path cell, a child of the handle's shape.
   zigzag::CellRef source{};
   /// The rule's dimension as written, for refusals.

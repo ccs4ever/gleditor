@@ -166,13 +166,15 @@ int main(const int argc, char **argv) {
     std::cerr << "compiler did not create an execution cursor\n";
     return 1;
   }
-  const CellRef cursor  = cursors.back();
-  const auto haltInputs = core.inputsOf(compiled.generatedOpcodes.back());
-  if (haltInputs.size() != 1) {
-    std::cerr << "compiled rank query has unexpected result register count: "
-              << haltInputs.size() << '\n';
+  const CellRef cursor = cursors.back();
+  // Halt is 0-in/0-out: the query's results travel in the compiled result
+  // slots, not in the last opcode's inputs.
+  if (compiled.resultSlots.size() != 1) {
+    std::cerr << "compiled rank query has unexpected result slot count: "
+              << compiled.resultSlots.size() << '\n';
     return 1;
   }
+  const CellRef resultSlot = compiled.resultSlots.front();
 
   std::stop_source stop;
   if (options.cancel) stop.request_stop();
@@ -202,7 +204,7 @@ int main(const int argc, char **argv) {
                           : "runtime-error");
       break;
     }
-    const auto output = vm.resultCells(haltInputs.front());
+    const auto output = vm.resultCells(resultSlot);
     if (output != expected) {
       std::cerr << "rank output mismatch on run " << runIndex << ": expected "
                 << expected.size() << " members, got " << output.size() << '\n';

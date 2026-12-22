@@ -38,12 +38,14 @@ struct Node {
   std::optional<std::uint32_t> quoteSpace;
   xanadu::ValueKind kind{xanadu::ValueKind::None};
   std::uint64_t bits{0};
+  std::optional<CellRef> names; ///< the cell a reference value names
   std::vector<Edge> edges;
 };
 
-[[nodiscard]] bool isHandle(const xanadu::ValueKind kind) noexcept {
-  return kind == xanadu::ValueKind::OpHandle ||
-         kind == xanadu::ValueKind::ExternRef ||
+/// A handle that is not a reference: it names a host object or a cell of
+/// another space, which a copy has no way to re-point.
+[[nodiscard]] bool isForeignHandle(const xanadu::ValueKind kind) noexcept {
+  return kind == xanadu::ValueKind::ExternRef ||
          kind == xanadu::ValueKind::ForeignOpHandle;
 }
 
@@ -81,7 +83,8 @@ std::expected<std::vector<CellRef>, TopologyCopyRefused>
 copyTopology(ArenaManifold &arena, const std::span<const CellRef> subjects,
              const EdgeSelection &selection, const DimRef cloneDim,
              const std::optional<DimRef> runtimeObjectClaim,
-             const std::optional<TopologyCharge> charge) {
+             const std::optional<TopologyCharge> charge,
+             std::vector<CellRef> *const mintedCells) {
   const auto refuse = [](const TopologyCopyRefusal why, const CellRef cell) {
     return std::unexpected{TopologyCopyRefused{.reason = why, .cell = cell}};
   };
@@ -111,12 +114,23 @@ copyTopology(ArenaManifold &arena, const std::span<const CellRef> subjects,
       return refuse(TopologyCopyRefusal::UnknownSubject, source);
     if (arena.isQuoteOccurrence(source))
       return refuse(TopologyCopyRefusal::QuoteOccurrence, source);
-    if (carriesRuntimeObjectClaim(arena, source, runtimeObjectClaim))
+    // An integer naming a runtime object is a number a copy would leave
+    // naming the original; the object's own cells are copied like any cell.
+    if (const auto object = runtimeObjectOf(arena, source, runtimeObjectClaim);
+        object && *object != source)
       return refuse(TopologyCopyRefusal::RuntimeObject, source);
     Node node{.source = source};
     readValue(arena, source, node);
-    if (isHandle(node.kind))
+    if (isForeignHandle(node.kind))
       return refuse(TopologyCopyRefusal::HandleValue, source);
+    if (node.kind == xanadu::ValueKind::OpHandle) {
+      // A reference names the cell it named, or the copy of it when that cell
+      // is copied too (resolved once every copy exists). It is no edge, so
+      // what it names is not pulled into the copy.
+      node.names = arena.handleTarget(source);
+      if (!node.names || !arena.contains(*node.names))
+        return refuse(TopologyCopyRefusal::HandleValue, source);
+    }
     const CellRef authority =
         arena.cloneMaster(source, cloneDim).value_or(source);
     const auto spans = arena.contentOf(authority);
@@ -184,6 +198,12 @@ copyTopology(ArenaManifold &arena, const std::span<const CellRef> subjects,
     copies.push_back(fresh);
   }
   for (std::size_t at = 0; at < nodes.size(); ++at)
+    if (nodes[at].names)
+      if (const auto copied = indexOf.find(*nodes[at].names);
+          copied != indexOf.end())
+        expectWritten(arena.setValueBits(
+            copies[at], xanadu::ValueKind::OpHandle, copies[copied->second]));
+  for (std::size_t at = 0; at < nodes.size(); ++at)
     for (const auto &edge : nodes[at].edges)
       expectWritten(
           arena.link(copies[at], edge.dim, edge.dir, copies[edge.target]));
@@ -191,6 +211,7 @@ copyTopology(ArenaManifold &arena, const std::span<const CellRef> subjects,
   std::vector<CellRef> result;
   result.reserve(roots.size());
   for (const auto root : roots) result.push_back(copies[root]);
+  if (mintedCells) *mintedCells = std::move(copies);
   return result;
 }
 

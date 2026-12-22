@@ -88,8 +88,11 @@ class RunLimits {
 public:
   explicit RunLimits(zigzag::vortex::VortexVM &vm)
       : vm_(vm), frame_(vm.frameLimits()), closure_(vm.closureLimits()) {
-    auto frame            = frame_;
-    frame.maxDepth        = evaluationNestingBudget;
+    auto frame = frame_;
+    // A lazy recursion needs more than the VM's default depth, so a run has at
+    // least `evaluationNestingBudget`; a setting that raises the depth beyond
+    // it is honoured.
+    frame.maxDepth        = std::max(frame.maxDepth, evaluationNestingBudget);
     frame.maxBackingCells = std::max(
         frame.maxBackingCells, backingCellCeiling(frame.maxLocalsPerFrame));
     vm_.setFrameLimits(frame);
@@ -216,11 +219,13 @@ std::expected<ValuePtr, EvalError> evaluateProgramOnVm(Compiler &compiler,
   return *value;
 }
 
-std::expected<DriverResult, DriverError> driverEvaluate(const Program &prog,
-                                                        DriverResult partial) {
+std::expected<DriverResult, DriverError>
+driverEvaluate(const Program &prog, DriverResult partial,
+               const EngineLimits &limits) {
   zigzag::ArenaManifold arena;
   zigzag::vortex::VortexCore core(arena);
   zigzag::vortex::VortexVM vm(core);
+  limits.apply(vm);
   Compiler compiler(core, vm);
   const auto driverFailure = [](const EvalError &e, std::string_view phase) {
     return std::unexpected(DriverError{.code   = e.code,

@@ -161,6 +161,30 @@ ExecutionResult VortexVM::executeApplyShape(const CellRef opcode,
     std::vector<std::vector<CellRef>> targets(
         assignments.size(), std::vector<CellRef>(subjects.size()));
     const zigzag::vortex::ShapeCycleCharge chargeStep{charge};
+    // A default writes only where its subject holds no edge on the signed
+    // dimension. That is read here, before anything is masked, and only
+    // decides the write: the reciprocal check below counts every default as if
+    // it applied, so a refusal never depends on which subject has an edge. The
+    // mask keeps a surviving default's own edge, so the answer is the same
+    // before and after it.
+    std::vector<std::vector<bool>> skipped(
+        assignments.size(), std::vector<bool>(subjects.size(), false));
+    for (std::size_t index = 0; index < assignments.size(); ++index) {
+      const auto &assignment = assignments[index];
+      if (assignment.mode != zigzag::vortex::ShapeAssignment::Mode::Default)
+        continue;
+      for (std::size_t at = 0; at < subjects.size(); ++at) {
+        arena.consumeWork();
+        // linkedMinting, not linked: a neighbour in a loaded store that nobody
+        // proxied is still an edge, and linked would call it absent and
+        // overwrite it. An Absent-holding neighbour is an edge too.
+        skipped[index][at] =
+            arena
+                .linkedMinting(subjects[at], assignment.dimension,
+                               assignment.direction)
+                .has_value();
+      }
+    }
     for (std::size_t index = 0; index < assignments.size(); ++index) {
       const auto &assignment = assignments[index];
       for (std::size_t at = 0; at < subjects.size(); ++at) {
@@ -241,7 +265,8 @@ ExecutionResult VortexVM::executeApplyShape(const CellRef opcode,
     }
     for (std::size_t at = 0; at < subjects.size(); ++at)
       for (std::size_t index = 0; index < assignments.size(); ++index)
-        if (!core_.setLink(subjects[at], assignments[index].dimension,
+        if (!skipped[index][at] &&
+            !core_.setLink(subjects[at], assignments[index].dimension,
                            assignments[index].direction, targets[index][at]))
           return fail(std::format(
               "ApplyShape could not link shape rule '{}' for a subject",

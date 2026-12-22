@@ -17,12 +17,14 @@
 #include <vector>
 
 #include "common/xanadu/multi_store.hpp"
-#include "common/xanadu/vortex/held_closure.hpp"
+#include "common/xanadu/vortex/lens_record.hpp"
 #include "common/xanadu/vortex/mesh_evaluator.hpp"
 #include "common/xanadu/vortex/opcode_table.hpp"
+#include "common/xanadu/vortex/view_cells.hpp"
 #include "common/xanadu/vortex/vortex_vm.hpp"
 #include "common/xanadu/vql/execution.hpp"
 #include "common/xanadu/vql/vql_engine.hpp"
+#include "common/xanadu/zigzag/arena_copy_out.hpp"
 #include "common/xanadu/zigzag/arena_manifold.hpp"
 
 namespace zigzag::vortex {
@@ -107,7 +109,7 @@ struct LensHarness {
   }
 
   CellRef makeLens(const CellRef get, const std::optional<CellRef> put) {
-    const auto dimension = core.findOrMintDimension(heldLensDimensionName);
+    const auto dimension = core.findOrMintDimension(lensDimensionName);
     const auto record    = arena.makeCell();
     EXPECT_TRUE(arena.link(get, dimension, DimVector::POS, record));
     if (put) {
@@ -229,6 +231,53 @@ TEST(ApplyLensRefusalTest, AWriteThroughAGetOnlyLensRefusesByName) {
                                  "written through"));
 }
 
+/// What a closure that was released and whose number was reused would look
+/// like: the box on its root names another epoch than the cell's own.
+void forgeStale(LensHarness &h, const CellRef root) {
+  const auto edge = h.core.findDimension(viewEpochDimension);
+  ASSERT_TRUE(edge);
+  const auto box = h.arena.linked(root, *edge, DimVector::POS);
+  ASSERT_TRUE(box);
+  const auto recorded = h.arena.asInt64(*box);
+  ASSERT_TRUE(recorded);
+  ASSERT_TRUE(h.arena.setValueBits(*box, xanadu::ValueKind::Int64,
+                                   static_cast<std::uint64_t>(*recorded + 5)));
+}
+
+// A lens is its get closure, so a read through one that is stale is refused by
+// name where the callback would have run.
+TEST(ApplyLensRefusalTest, AStaleLensRefusesByNameOnARead) {
+  LensHarness h;
+  const auto lens = h.makeLens(h.echoClosure(), std::nullopt);
+  ASSERT_TRUE(h.viaLens(lens, "x").result.success) << "control: fresh";
+  forgeStale(h, lens);
+  const auto run = h.viaLens(lens, "x");
+  ASSERT_FALSE(run.result.success);
+  EXPECT_THAT(run.result.errorMessage, testing::HasSubstr("is stale"));
+}
+
+// A write runs put, so both the lens that names it and the put are checked:
+// neither stale closure is run.
+TEST(ApplyLensRefusalTest, AStaleLensOrPutRefusesByNameOnAWrite) {
+  const auto write = [](const bool staleLens) {
+    LensHarness h;
+    const auto put  = h.echoClosure();
+    const auto lens = h.makeLens(h.echoClosure(), put);
+    forgeStale(h, staleLens ? lens : put);
+    const auto apply = h.op(OpcodeKind::ApplyLens);
+    h.core.bindInput(apply, lens);
+    h.core.bindInput(apply, h.arena.makeCell("s"));
+    h.core.bindInput(apply, h.arena.makeCell("r"));
+    h.core.bindOutput(apply, h.arena.makeCell("out"));
+    return h.vm.run(h.cursor(apply), 100);
+  };
+  for (const bool staleLens : {true, false}) {
+    const auto run = write(staleLens);
+    ASSERT_FALSE(run.success) << staleLens;
+    EXPECT_THAT(run.errorMessage, testing::HasSubstr("is stale")) << staleLens;
+  }
+}
+
 TEST(ApplyLensRefusalTest, AWrongOperandCountRefusesByName) {
   LensHarness h;
   const auto lens  = h.makeLens(h.echoClosure(), std::nullopt);
@@ -239,42 +288,6 @@ TEST(ApplyLensRefusalTest, AWrongOperandCountRefusesByName) {
   ASSERT_FALSE(run.success);
   EXPECT_THAT(run.errorMessage,
               testing::HasSubstr("ApplyLens requires a lens"));
-}
-
-TEST(ApplyLensHeldTest, ALensIsCapturedAndAssembledWithItsPutCallback) {
-  LensHarness h;
-  const auto lens  = h.makeLens(h.echoClosure(), h.echoClosure());
-  auto program     = h.arena.mark();
-  const auto image = captureClosure(h.vm, lens);
-  ASSERT_TRUE(image) << image.error().message;
-  ASSERT_TRUE(
-      std::get<HeldClosureNode>(image->nodes[image->roots.front()]).lens);
-  ASSERT_TRUE(
-      std::get<HeldClosureNode>(image->nodes[image->roots.front()]).lens->put);
-  ASSERT_TRUE(h.arena.release(program));
-  const auto held = assembleClosure(h.vm, *image);
-  ASSERT_TRUE(held) << held.error().message;
-  const auto parts = lensOf(h.core, *held);
-  ASSERT_TRUE(parts);
-  ASSERT_TRUE(parts->put);
-  // Each callback has its own witness.
-  EXPECT_FALSE(heldClosureStaleReason(h.core, *held));
-  EXPECT_FALSE(heldClosureStaleReason(h.core, *parts->put));
-  const auto dimension = heldClosureDimension(h.core);
-  ASSERT_TRUE(dimension);
-  EXPECT_TRUE(heldClosureIsCurrent(h.arena, *dimension, *held));
-  EXPECT_TRUE(heldClosureIsCurrent(h.arena, *dimension, *parts->put));
-  const auto run = h.viaLens(*held, "again");
-  ASSERT_TRUE(run.result.success) << run.result.errorMessage;
-  EXPECT_EQ(run.answer, "again");
-}
-
-TEST(ApplyLensHeldTest, AClosureThatIsNotALensCapturesWithNoLensPart) {
-  LensHarness h;
-  const auto image = captureClosure(h.vm, h.echoClosure());
-  ASSERT_TRUE(image);
-  EXPECT_FALSE(
-      std::get<HeldClosureNode>(image->nodes[image->roots.front()]).lens);
 }
 
 } // namespace
@@ -340,9 +353,9 @@ struct Session {
   }
 
   bool isHeld(const CellRef cell) const {
-    const auto dimension = zigzag::vortex::heldClosureDimension(core);
-    return dimension &&
-           zigzag::vortex::heldClosureIsCurrent(arena, *dimension, cell);
+    const auto object =
+        zigzag::runtimeObjectOf(arena, cell, core.dims().runtimeObjectClaim);
+    return object && *object == cell;
   }
 
   /// The first lens of a session names d.vortex.lens inside its program, which
@@ -646,41 +659,6 @@ TEST(ApplyLensVqlTest, AnotherEngineAppliesALensThePathCreated) {
   ASSERT_TRUE(applied) << applied.error().message;
   ASSERT_EQ(applied->size(), 1U);
   EXPECT_EQ(s.arena.textOf(applied->front()), "captured");
-}
-
-TEST(ApplyLensVqlTest, AStaleHeldLensRefusesByName) {
-  Session s;
-  s.settleTheLensDimension();
-  s.makeGarbage(10);
-  const auto itemMade = s.run(R"(let $k := "x"; return $k)");
-  ASSERT_TRUE(itemMade);
-  s.engine.setVariable("item", itemMade->front());
-  const auto firstCell = static_cast<std::uint32_t>(s.arena.cellCount());
-  const auto made      = s.run(R"(
-    let $k := "k"
-    let $l := lens(get: \(.) ./value(), put: \(cell, val) $cell/value($k + $val))
-    return $l)");
-  ASSERT_TRUE(made) << made.error().message;
-  const auto root = made->front();
-  // A collection that does not know about held closures slides the lens down;
-  // its witness still names the old epoch.
-  std::vector<CellRef> cells;
-  for (auto dense = firstCell; dense < s.arena.cellCount(); ++dense)
-    cells.push_back(zigzag::ArenaManifold::refOf(dense));
-  const auto moved = s.arena.reclaim(
-      s.engine.reclaimFloor(), cells,
-      [](CellRef, gleditor::cpp26::function_ref<void(CellRef)>) {},
-      [](CellRef) { return true; });
-  ASSERT_TRUE(moved);
-  ASSERT_TRUE(moved->moved.contains(root));
-  const auto slid = moved->moved.at(root);
-  s.makeGarbage(5);
-  s.engine.setVariable("l", slid);
-  const auto message = s.refusal("$item/$l");
-  EXPECT_THAT(message, testing::HasSubstr("ApplyLens"));
-  EXPECT_THAT(message, testing::HasSubstr("stale"));
-  EXPECT_THAT(s.refusal(R"(weave { $item/$l%"y" })"),
-              testing::HasSubstr("stale"));
 }
 
 // The refusals that stay, each by name.

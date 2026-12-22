@@ -173,11 +173,22 @@ struct VirtualDimensionDefRule {
   std::shared_ptr<ValueExpr> expr{nullptr};
 };
 
+/// `+d.x ?: expr`: links the value to the subject only where the subject has
+/// no edge on that signed dimension. A rule of its own and not a flag on
+/// DimensionShapeRule, so a consumer that has not learned it reaches its
+/// "supports only wildcard and dimension rules" refusal instead of reading a
+/// default as a set and overwriting.
+struct DimensionDefaultRule {
+  std::string dimName;
+  zigzag::DimVector direction{zigzag::DimVector::POS};
+  std::shared_ptr<ValueExpr> expr{nullptr};
+};
+
 struct ShapeRule {
   std::variant<ShapeWildcard, std::string /*VariableRef $shape*/,
                std::shared_ptr<FunctionInvocation>, DimensionShapeRule,
                DimensionPivotRule, VirtualDimensionDefRule,
-               std::shared_ptr<ShapeLiteral>>
+               std::shared_ptr<ShapeLiteral>, DimensionDefaultRule>
       rule;
 };
 

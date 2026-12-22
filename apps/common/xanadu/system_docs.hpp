@@ -124,6 +124,11 @@ inline constexpr std::string_view kDimOverlayClaims  = "d.overlay-claims";
 inline constexpr std::string_view kDimSchemas        = "d.schemas";
 inline constexpr std::string_view kDimAlternates     = "d.alternates";
 inline constexpr std::string_view kDimDefault        = "d.default";
+/// An integer schema type clone's inclusive lower and upper bound, each a cell
+/// posward from the clone like its default. They belong to the system, not the
+/// user: ensureSetting writes them from the setting's spec on every start.
+inline constexpr std::string_view kDimMin = "d.min";
+inline constexpr std::string_view kDimMax = "d.max";
 /// A setting's ordered cell arguments, hung posward from its master cell:
 /// each cell is one argument. A keymap binding keeps a routine's call
 /// arguments here, and input.modalGlobalCommands keeps one allowed command
@@ -278,9 +283,6 @@ inline constexpr std::string_view kVortexParallelThreshold =
 inline constexpr std::string_view kVortexOrParallelSearch =
     "vortex.or_parallel_search";
 inline constexpr std::string_view kVortexStdlibSource = "vortex.stdlib_source";
-inline constexpr std::string_view kVortexLogicMaxCycles =
-    "vortex.logic_max_cycles";
-inline constexpr std::int64_t kVortexLogicMaxCyclesDefault = 10'000'000;
 
 // Module ABI limits (design/vortex-module-abi.md §7.8). Their defaults are
 // zigzag::vortex::RuntimeLimits (vortex/runtime_limits.hpp).
@@ -921,9 +923,19 @@ inline constexpr std::string_view kPouchZoneScratch     = "zone.scratch";
 
 using CellValue = std::variant<double, std::int64_t, bool, std::string>;
 
+/// The inclusive integer range a schema type accepts; a bound it does not state
+/// is absent (never a sentinel). Only an integer type reads it.
+struct IntegerBounds {
+  std::optional<std::int64_t> min;
+  std::optional<std::int64_t> max;
+  bool operator==(const IntegerBounds &) const = default;
+};
+
 struct SettingSchemaShape {
   std::vector<std::string> expectedTypes;
   std::vector<CellValue> defaultValues;
+  /// One entry per expected type, or fewer: a type past the end is unbounded.
+  std::vector<IntegerBounds> bounds;
 };
 
 struct SettingSchema {
@@ -1131,7 +1143,9 @@ public:
   [[nodiscard]] std::vector<std::string>
   getStringList(std::string_view name) const;
 
-  // Validation
+  // Validation. A write is checked against the schema's integer bounds; a read
+  // is not (see fromManifold), so one out-of-range value a hand edit left
+  // behind costs its own row, which its consumer refuses, not the whole store.
   [[nodiscard]] static bool validate(const SettingSchema &schema,
                                      std::span<const CellValue> values,
                                      std::string *errOut = nullptr);

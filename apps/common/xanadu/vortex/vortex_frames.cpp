@@ -474,7 +474,8 @@ ExecutionResult VortexVM::invokeFramePrepared(
     const std::span<const PreparedFrameArgument> arguments,
     const std::span<const CellRef> resultSlots, const CellRef cursor,
     const std::optional<CellRef> continuation,
-    const std::optional<CellRef> failureOp) {
+    const std::optional<CellRef> failureOp,
+    const std::span<const FramePortKind> expectedKinds) {
   const auto fail = [failureOp](std::string message) {
     return ExecutionResult{.success       = false,
                            .failingClause = failureOp,
@@ -555,6 +556,7 @@ ExecutionResult VortexVM::invokeFramePrepared(
   frame.returnOpcode = continuation;
   frame.parentResultSlots.assign(resultSlots.begin(), resultSlots.end());
   frame.resultPorts = descriptor.resultPorts;
+  frame.expectedKinds.assign(expectedKinds.begin(), expectedKinds.end());
   // Rollback design (card VM-FRAME). A call changes: the backing cells of its
   // locals (fresh cells, but a stale key from a released arena may name one, so
   // the prior entry is still recorded), the argument slots among them, the
@@ -593,8 +595,12 @@ ExecutionResult VortexVM::invokeFramePrepared(
                           [](const FramePort &port) {
                             return port.kind != FramePortKind::Cell;
                           }) ||
-      std::ranges::any_of(descriptor.resultPorts, [](const FramePort &port) {
-        return port.kind == FramePortKind::Stream;
+      std::ranges::any_of(descriptor.resultPorts,
+                          [](const FramePort &port) {
+                            return port.kind == FramePortKind::Stream;
+                          }) ||
+      std::ranges::any_of(expectedKinds, [](const FramePortKind kind) {
+        return kind == FramePortKind::Stream;
       })) {
     if (streamCursor_ && *streamCursor_ != cursor)
       ownership = copyStreamOwnership();
@@ -871,7 +877,8 @@ ExecutionResult VortexVM::executeFrameOpcode(const OpcodeKind kind,
   };
   std::vector<ResultSnapshot> results;
   results.reserve(frame.resultPorts.size());
-  for (const auto &port : frame.resultPorts) {
+  for (std::size_t index = 0; index < frame.resultPorts.size(); ++index) {
+    const auto &port      = frame.resultPorts[index];
     const CellRef backing = frame.localBacking.at(port.slot);
     if (iteratorSlots_.contains(backing))
       return fail("ReturnFrame iterator results are unsupported");
@@ -882,7 +889,9 @@ ExecutionResult VortexVM::executeFrameOpcode(const OpcodeKind kind,
     });
     if (port.kind == FramePortKind::Cell && cells.size() > 1)
       return fail("ReturnFrame cell result contains multiple cells");
-    results.push_back({port.kind, std::move(cells)});
+    // Written as the caller reads it, which a tail call may have adapted from
+    // the callee's own kind (a Cell result is a stream of at most one).
+    results.push_back({frame.resultKind(index), std::move(cells)});
   }
 
   // Rollback design (card VM-FRAME): see InvokeFrame. A return changes the

@@ -34,6 +34,7 @@
 #include "common/xanadu/vlace/kernel.hpp"
 #include "common/xanadu/vlace/lower_cards.hpp"
 #include "common/xanadu/vlace/render_error.hpp"
+#include "common/xanadu/vlace/tail_position.hpp"
 #include "common/xanadu/zigzag/arena_manifold.hpp"
 
 namespace xanadu::vlace::lower {
@@ -734,8 +735,15 @@ Lowered<void> lowerPatTuple(LowerContext &ctx, const PTuple &p,
 
 // -- case
 
-Lowered<Operand> lowerCase(LowerContext &ctx, const ECase &e,
-                           SourceLocation loc) {
+/// Shared lowering of `case`: @p tail puts every alternative's body in tail
+/// position (ext.tail-call, design §8.8), each lowered by lowerExprTail; an
+/// alternative that ends the frame (std::nullopt) is not copied into the join
+/// register and does not jump to it. The join register and label are minted
+/// only once an alternative actually needs them, so a `case` whose every
+/// alternative tail-ends mints neither and reports std::nullopt itself; the
+/// exhaustiveness failure is still emitted regardless.
+Lowered<std::optional<Operand>> lowerCaseCore(LowerContext &ctx, const ECase &e,
+                                              SourceLocation loc, bool tail) {
   const DepthGuard depth;
   for (const auto &alt : e.alts) {
     if (auto linear = checkLinear(std::span<const Pattern>(&alt.pattern, 1));
@@ -753,10 +761,17 @@ Lowered<Operand> lowerCase(LowerContext &ctx, const ECase &e,
     if (!strict) return strict;
     return toWhnf(ctx, *strict, e.scrutinee->loc);
   }();
-  if (!scrutinee) return scrutinee;
+  if (!scrutinee) return std::unexpected(scrutinee.error());
 
-  const auto result = ctx.newRegister();
-  const auto end    = ctx.mintLabel("#vlace_case_end");
+  std::optional<Operand> result;
+  std::optional<zigzag::CellRef> end;
+  const auto join = [&](Operand value) {
+    if (!result) result = ctx.newRegister();
+    emitCopyReference(ctx, value, *result);
+    if (!end) end = ctx.mintLabel("#vlace_case_end");
+    ctx.jumpTo(*end);
+  };
+
   for (const auto &alt : e.alts) {
     const auto scope = ctx.pushScope(ScopeKind::Block);
     PatternSite site{.scrutinee = *scrutinee,
@@ -766,24 +781,43 @@ Lowered<Operand> lowerCase(LowerContext &ctx, const ECase &e,
     if (!matched) return std::unexpected(matched.error());
     if (alt.guard) {
       auto guard = lowerExpr(ctx, **alt.guard);
-      if (!guard) return guard;
+      if (!guard) return std::unexpected(guard.error());
       auto forced = toWhnf(ctx, *guard, (*alt.guard)->loc);
-      if (!forced) return forced;
+      if (!forced) return std::unexpected(forced.error());
       emitBoolGuard(ctx, *forced, (*alt.guard)->loc, "case guard must be Bool");
       ctx.branchIfFalse(*forced, site.join);
     }
-    auto body = lowerExpr(ctx, *alt.body);
-    if (!body) return body;
-    auto value = toWhnf(ctx, *body, alt.body->loc);
-    if (!value) return value;
-    emitCopyReference(ctx, *value, result);
-    ctx.jumpTo(end);
+    if (tail) {
+      auto body = lowerExprTail(ctx, *alt.body);
+      if (!body) return std::unexpected(body.error());
+      if (*body) join(**body);
+    } else {
+      auto body = lowerExpr(ctx, *alt.body);
+      if (!body) return std::unexpected(body.error());
+      auto value = toWhnf(ctx, *body, alt.body->loc);
+      if (!value) return std::unexpected(value.error());
+      join(*value);
+    }
     ctx.placeLabel(site.join);
   }
   ctx.emitRuntimeFailure(CompileError::NonExhaustiveMatch, loc,
                          "no case alternative matched the scrutinee");
-  ctx.placeLabel(end);
-  return Operand(result.cell, Evaluation::Whnf);
+  if (end) ctx.placeLabel(*end);
+  if (!result) return std::optional<Operand>{std::nullopt};
+  return std::optional<Operand>{Operand(result->cell, Evaluation::Whnf)};
+}
+
+Lowered<Operand> lowerCase(LowerContext &ctx, const ECase &e,
+                           SourceLocation loc) {
+  auto outcome = lowerCaseCore(ctx, e, loc, false);
+  if (!outcome) return std::unexpected(outcome.error());
+  // tail=false never ends the frame: the join register is always made.
+  return **outcome;
+}
+
+Lowered<std::optional<Operand>> lowerCaseTail(LowerContext &ctx, const ECase &e,
+                                              SourceLocation loc) {
+  return lowerCaseCore(ctx, e, loc, true);
 }
 
 // -- Declarations and built-ins

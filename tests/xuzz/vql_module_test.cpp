@@ -20,6 +20,7 @@
 #include "../support/vortex_abi_fixture.hpp"
 #include "common/xanadu/vortex/module_abi.hpp"
 #include "common/xanadu/vortex/module_builder.hpp"
+#include "common/xanadu/vortex/opcode_table.hpp"
 #include "common/xanadu/vql/compiler.hpp"
 #include "common/xanadu/vql/contract_executor.hpp"
 #include "common/xanadu/vql/frame_eligibility.hpp"
@@ -676,6 +677,47 @@ TEST(VQLModuleTest, AnInstanceOfAnOldGenerationKeepsItLive) {
   ASSERT_TRUE(scope);
   EXPECT_EQ(f.items(f.call(*scope, *oldCallee, {std::int64_t{1}})),
             std::vector<std::int64_t>{2});
+}
+
+// DEPTHTAIL: a def whose last call is itself exports a TailInvokeFrame, so the
+// module requires ext.tail-call and a runtime without it refuses by name; with
+// it the loop runs far past the module call's depth allowance of 128.
+TEST(VQLModuleTest, ATailRecursiveDefExportsWithTheTailCallExtension) {
+  Session f;
+  const auto defs = definitionsOf(
+      "def tailsum($n, $acc) := { if $n > 0 return tailsum($n + -1, $acc + $n) "
+      "else return ($acc) }; ##");
+  const auto refused = f.exporter.exportDefinitions(defs);
+  ASSERT_FALSE(refused);
+  EXPECT_NE(std::get<abi::Fault>(refused.error()).message.find("ext.tail-call"),
+            std::string::npos)
+      << std::get<abi::Fault>(refused.error()).message;
+  f.runtime->enableExtension(std::string{zigzag::vortex::kTailCallExtension});
+  const auto done = f.exporter.exportDefinitions(defs);
+  ASSERT_TRUE(done);
+  EXPECT_EQ(
+      f.callIn(done->set, "tailsum", {std::int64_t{1000}, std::int64_t{0}}),
+      std::vector<std::int64_t>{500500});
+}
+
+// TAILGEN-b: a def whose last act is a call of a closure formal may replace its
+// frame with a Cell-result callee, so the module requires
+// ext.tail-call.cell-result and a runtime without it refuses by name; a def
+// that only calls itself (above) lists ext.tail-call alone.
+TEST(VQLModuleTest, AClosureTailCallRequiresTheCellResultExtension) {
+  Session f;
+  const auto defs = definitionsOf(
+      "def via($g, $n) := { if $n > 0 return $g($n) else return (0) }; ##");
+  f.runtime->enableExtension(std::string{zigzag::vortex::kTailCallExtension});
+  const auto refused = f.exporter.exportDefinitions(defs);
+  ASSERT_FALSE(refused);
+  const auto &fault  = std::get<abi::Fault>(refused.error());
+  const auto *detail = std::get_if<abi::ExtensionDetail>(&fault.detail);
+  ASSERT_NE(detail, nullptr) << fault.message;
+  EXPECT_EQ(detail->id, zigzag::vortex::kTailCallCellResultExtension);
+  f.runtime->enableExtension(
+      std::string{zigzag::vortex::kTailCallCellResultExtension});
+  EXPECT_TRUE(f.exporter.exportDefinitions(defs));
 }
 
 } // namespace

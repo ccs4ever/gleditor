@@ -51,13 +51,13 @@ TEST(VortexShapeVocabularyTest, TheCanonicalDimensionNamesLiveInVortex) {
   EXPECT_EQ(shapeNestedDimension, "d.vql.nested");
   EXPECT_EQ(shapeLateDimension, "d.vql.late");
   EXPECT_EQ(shapeViaDimension, "d.vql.via");
+  EXPECT_EQ(shapeKindDefault, "default");
 
   const ShapeLimits defaults;
   EXPECT_EQ(defaults.maxRules, defaultShapeMaxRules);
   EXPECT_EQ(defaults.maxDepth, defaultShapeMaxDepth);
   EXPECT_EQ(defaults.maxPathSteps, defaultPathMaxSteps);
   EXPECT_EQ(defaults.reclaimTriggerCells, defaultReclaimTriggerCells);
-  EXPECT_EQ(defaults.heldClosureNodes, defaultHeldClosureNodes);
 }
 
 TEST(VortexShapeVocabularyTest, EnsureAndFindNameOneSetOfCells) {
