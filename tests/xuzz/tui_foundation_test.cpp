@@ -305,40 +305,112 @@ TEST(TuiFoundationTerminalDevice, ResizeChangesBufferDimensions) {
   EXPECT_EQ(device.dimensions().height, 40);
 }
 
-TEST(TuiFoundationTerminalDevice, ClipRowSpanKeepsInRangeSpans) {
-  const std::string line = "+--------+";
-  const auto interior    = clipRowSpan(line, 2, 4);
+TEST(TuiFoundationTerminalDevice, ClipRowCellsKeepsInRangeSpans) {
+  VirtualScreenBuffer buf(10, 3);
+  buf.drawBox(0, 0, 10, 3, BorderStyle::Ascii);
+  const auto interior = clipRowCells(buf, 0, 2, 4);
   ASSERT_TRUE(interior.has_value());
   EXPECT_EQ(interior->column, 2);
-  EXPECT_EQ(interior->text, "----");
+  ASSERT_EQ(interior->cells.size(), 4U);
+  for (const ScreenCell &cell : interior->cells) {
+    EXPECT_EQ(cell.codepoint, U'-');
+  }
 
-  // A span running past the end of the row stops at the row's last byte.
-  const auto overhang = clipRowSpan(line, 7, 10);
+  // A span running past the end of the row stops at the row's last cell.
+  const auto overhang = clipRowCells(buf, 0, 7, 10);
   ASSERT_TRUE(overhang.has_value());
   EXPECT_EQ(overhang->column, 7);
-  EXPECT_EQ(overhang->text, "--+");
+  ASSERT_EQ(overhang->cells.size(), 3U);
+  EXPECT_EQ(overhang->cells[2].codepoint, U'+');
 }
 
-TEST(TuiFoundationTerminalDevice, ClipRowSpanNegativeXStartsAtColumnZero) {
+TEST(TuiFoundationTerminalDevice, ClipRowCellsNegativeXStartsAtColumnZero) {
   // A box starting left of the screen syncs only its visible part, written
   // at column 0, instead of indexing the row at a negative offset.
-  const auto span = clipRowSpan("+--------+", -3, 6);
+  VirtualScreenBuffer buf(10, 1);
+  buf.putString(0, 0, "+--------+");
+  const auto span = clipRowCells(buf, 0, -3, 6);
   ASSERT_TRUE(span.has_value());
   EXPECT_EQ(span->column, 0);
-  EXPECT_EQ(span->text, "+--");
+  ASSERT_EQ(span->cells.size(), 3U);
+  EXPECT_EQ(span->cells[0].codepoint, U'+');
+  EXPECT_EQ(span->cells[1].codepoint, U'-');
+  EXPECT_EQ(span->cells[2].codepoint, U'-');
 }
 
-TEST(TuiFoundationTerminalDevice, ClipRowSpanRejectsEmptySpans) {
-  const std::string line = "+--------+";
-  EXPECT_FALSE(clipRowSpan(line, -10, 5).has_value()); // wholly left
-  EXPECT_FALSE(clipRowSpan(line, -3, 3).has_value());  // ends at column 0
-  EXPECT_FALSE(clipRowSpan(line, 10, 3).has_value());  // wholly right
-  EXPECT_FALSE(clipRowSpan(line, 0, 0).has_value());   // zero width
-  EXPECT_FALSE(clipRowSpan(line, 2, -1).has_value());  // negative width
-  EXPECT_FALSE(clipRowSpan("", 0, 5).has_value());     // trimmed blank row
-  EXPECT_FALSE(clipRowSpan(line, std::numeric_limits<int>::max(),
-                           std::numeric_limits<int>::max())
+TEST(TuiFoundationTerminalDevice, ClipRowCellsRejectsEmptySpans) {
+  VirtualScreenBuffer buf(10, 2);
+  EXPECT_FALSE(clipRowCells(buf, 0, -10, 5).has_value()); // wholly left
+  EXPECT_FALSE(clipRowCells(buf, 0, -3, 3).has_value());  // ends at column 0
+  EXPECT_FALSE(clipRowCells(buf, 0, 10, 3).has_value());  // wholly right
+  EXPECT_FALSE(clipRowCells(buf, 0, 0, 0).has_value());   // zero width
+  EXPECT_FALSE(clipRowCells(buf, 0, 2, -1).has_value());  // negative width
+  EXPECT_FALSE(clipRowCells(buf, -1, 0, 5).has_value());  // row above
+  EXPECT_FALSE(clipRowCells(buf, 2, 0, 5).has_value());   // row below
+  EXPECT_FALSE(clipRowCells(buf, 0, std::numeric_limits<int>::max(),
+                            std::numeric_limits<int>::max())
                    .has_value());
+}
+
+TEST(TuiFoundationTerminalDevice, ClipRowCellsIndexesColumnsNotBytes) {
+  // Each rounded border glyph is three UTF-8 bytes but one cell: the span
+  // lines up with screen columns, so the cell at column 9 is the corner.
+  VirtualScreenBuffer buf(12, 3);
+  buf.drawBox(0, 0, 10, 3, BorderStyle::UnicodeRounded);
+  const auto span = clipRowCells(buf, 0, 0, 10);
+  ASSERT_TRUE(span.has_value());
+  EXPECT_EQ(span->column, 0);
+  ASSERT_EQ(span->cells.size(), 10U);
+  EXPECT_EQ(span->cells[0].codepoint, U'\x256D'); // ╭
+  for (std::size_t i = 1; i < 9; ++i) {
+    EXPECT_EQ(span->cells[i].codepoint, U'\x2500'); // ─
+  }
+  EXPECT_EQ(span->cells[9].codepoint, U'\x256E'); // ╮
+}
+
+TEST(TuiFoundationTerminalDevice, ClipRowCellsKeepsEachCellsStyle) {
+  VirtualScreenBuffer buf(20, 5);
+  const Style highlight{.fg = Color::Yellow, .bold = true, .reverse = true};
+  const Style border{.fg = Color::Cyan};
+  // A styled cell drawn before the box stays inside its interior.
+  buf.putString(3, 2, "Hi", highlight);
+  buf.drawBox(1, 1, 8, 3, BorderStyle::UnicodeSingle, border, {});
+
+  const auto middle = clipRowCells(buf, 2, 1, 8);
+  ASSERT_TRUE(middle.has_value());
+  EXPECT_EQ(middle->column, 1);
+  ASSERT_EQ(middle->cells.size(), 8U);
+  EXPECT_EQ(middle->cells[0].codepoint, U'\x2502'); // │ at column 1
+  EXPECT_EQ(middle->cells[0].style, border);
+  EXPECT_EQ(middle->cells[1].codepoint, U' '); // untouched interior
+  EXPECT_EQ(middle->cells[1].style, Style{});
+  EXPECT_EQ(middle->cells[2].codepoint, U'H'); // column 3
+  EXPECT_EQ(middle->cells[2].style, highlight);
+  EXPECT_EQ(middle->cells[3].codepoint, U'i'); // column 4
+  EXPECT_EQ(middle->cells[3].style, highlight);
+  EXPECT_EQ(middle->cells[7].codepoint, U'\x2502'); // │ at column 8
+  EXPECT_EQ(middle->cells[7].style, border);
+
+  const auto top = clipRowCells(buf, 1, 1, 8);
+  ASSERT_TRUE(top.has_value());
+  for (const ScreenCell &cell : top->cells) {
+    EXPECT_EQ(cell.style, border);
+  }
+}
+
+TEST(TuiFoundationTerminalDevice, ClipRowCellsCarriesWideGlyphContinuation) {
+  // A wide glyph inside a box is one width-2 cell and a width-0 continuation;
+  // the sync writes the glyph once and skips its continuation.
+  VirtualScreenBuffer buf(10, 3);
+  buf.drawBox(0, 0, 8, 3, BorderStyle::Ascii);
+  buf.put(2, 1, U'\x4E00');
+  const auto span = clipRowCells(buf, 1, 0, 8);
+  ASSERT_TRUE(span.has_value());
+  ASSERT_EQ(span->cells.size(), 8U);
+  EXPECT_EQ(span->cells[2].codepoint, U'\x4E00');
+  EXPECT_EQ(span->cells[2].width, 2);
+  EXPECT_EQ(span->cells[3].width, 0);
+  EXPECT_EQ(span->cells[7].codepoint, U'|');
 }
 
 TEST(TuiFoundationTerminalDevice, DrawBoxWithNegativeXSyncsVisiblePart) {
@@ -350,16 +422,42 @@ TEST(TuiFoundationTerminalDevice, DrawBoxWithNegativeXSyncsVisiblePart) {
 
   // The box spans columns -3..6; only columns 0..6 are on screen.
   device.drawBox(-3, 0, 10, 3, BorderStyle::Ascii);
-  const std::string top = device.screen().line(0);
-  EXPECT_EQ(top, "------+");
+  EXPECT_EQ(device.screen().line(0), "------+");
   EXPECT_EQ(device.screen().line(1), "      |");
   EXPECT_EQ(device.screen().line(2), "------+");
 
   // The span the curses sync copies for that row is the visible part.
-  const auto span = clipRowSpan(top, -3, 10);
+  const auto span = clipRowCells(device.screen(), 0, -3, 10);
   ASSERT_TRUE(span.has_value());
   EXPECT_EQ(span->column, 0);
-  EXPECT_EQ(span->text, "------+");
+  ASSERT_EQ(span->cells.size(), 7U);
+  EXPECT_EQ(span->cells[0].codepoint, U'-');
+  EXPECT_EQ(span->cells[6].codepoint, U'+');
+}
+
+TEST(TuiFoundationTerminalDevice, DrawBoxKeepsStyledCellsInSyncedRegion) {
+  TerminalDevice::Options opts;
+  opts.forceHeadless = true;
+  opts.defaultWidth  = 20;
+  opts.defaultHeight = 5;
+  TerminalDevice device(opts);
+
+  const Style label{.fg = Color::Green, .underline = true};
+  const Style border{.fg = Color::Magenta, .dim = true};
+  device.print(2, 1, "ok", label);
+  device.drawBox(0, 0, 6, 3, BorderStyle::UnicodeRounded, border, {});
+
+  const auto span = clipRowCells(device.screen(), 1, 0, 6);
+  ASSERT_TRUE(span.has_value());
+  ASSERT_EQ(span->cells.size(), 6U);
+  EXPECT_EQ(span->cells[0].codepoint, U'\x2502');
+  EXPECT_EQ(span->cells[0].style, border);
+  EXPECT_EQ(span->cells[2].codepoint, U'o');
+  EXPECT_EQ(span->cells[2].style, label);
+  EXPECT_EQ(span->cells[3].codepoint, U'k');
+  EXPECT_EQ(span->cells[3].style, label);
+  EXPECT_EQ(span->cells[5].codepoint, U'\x2502');
+  EXPECT_EQ(span->cells[5].style, border);
 }
 
 } // namespace

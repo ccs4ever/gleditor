@@ -9,8 +9,14 @@
 #include <clocale>
 #include <cstdlib>
 #include <cstring>
+#include <limits>
 #include <unistd.h>
 
+// TerminalDevice::drawBox syncs cells through the wide-character API
+// (cchar_t, setcchar, mvwadd_wch) that ncursesw provides.
+#ifndef NCURSES_WIDECHAR
+#define NCURSES_WIDECHAR 1
+#endif
 #include <curses.h>
 
 // Undefine conflicting ncurses macros
@@ -71,17 +77,40 @@ int toCursesAttrs(Style style) {
   return attrs;
 }
 
+/// The wchar_t curses is given for @p cp. A 16-bit wchar_t (Windows) cannot
+/// hold a supplementary-plane codepoint, which degrades to '?'.
+wchar_t toCursesWchar(char32_t cp) noexcept {
+  if (cp > static_cast<char32_t>(std::numeric_limits<wchar_t>::max())) {
+    return L'?';
+  }
+  return static_cast<wchar_t>(cp);
+}
+
+/// Writes @p cell to stdscr at (@p x, @p y) with its own character and style.
+void putCursesCell(int x, int y, const ScreenCell &cell) {
+  const wchar_t text[2] = {toCursesWchar(cell.codepoint), L'\0'};
+  // setcchar takes the colour pair separately from the video attributes.
+  const attr_t attrs = static_cast<attr_t>(toCursesAttrs(cell.style)) &
+                       ~static_cast<attr_t>(A_COLOR);
+  const auto pair    = static_cast<short>(colorPairId(cell.style.fg));
+  cchar_t wcval{};
+  if (setcchar(&wcval, text, attrs, pair, nullptr) == OK) {
+    mvwadd_wch(stdscr, y, x, &wcval);
+  }
+}
+
 } // namespace
 
-std::optional<RowSpan> clipRowSpan(std::string_view line, int x,
-                                   int w) noexcept {
+std::optional<CellSpan> clipRowCells(const VirtualScreenBuffer &screen, int y,
+                                     int x, int w) noexcept {
+  const std::span<const ScreenCell> cells = screen.row(y);
   const long long start = std::max<long long>(x, 0);
   const long long end   = std::min<long long>(static_cast<long long>(x) + w,
-                                            static_cast<long long>(line.size()));
+                                            static_cast<long long>(cells.size()));
   if (start >= end) return std::nullopt;
-  return RowSpan{static_cast<int>(start),
-                 line.substr(static_cast<std::size_t>(start),
-                             static_cast<std::size_t>(end - start))};
+  return CellSpan{static_cast<int>(start),
+                  cells.subspan(static_cast<std::size_t>(start),
+                                static_cast<std::size_t>(end - start))};
 }
 
 struct TerminalDevice::CursesState {
@@ -169,13 +198,19 @@ void TerminalDevice::drawBox(int x, int y, int w, int h, BorderStyle border,
                              Style style, std::string_view title) {
   screen_.drawBox(x, y, w, h, border, style, title);
   if (!headless_ && cursesState_ && cursesState_->initialized) {
-    // Sync rendered box region to curses
+    // Sync the rendered box region to curses cell by cell, so every cell
+    // keeps its own character and style from the virtual screen, including
+    // cells inside the box that were styled before it was drawn.
     for (int row = y; row < y + h; ++row) {
-      if (row < 0 || row >= screen_.height()) continue;
-      const std::string lineStr = screen_.line(row);
-      if (const auto span = clipRowSpan(lineStr, x, w)) {
-        mvwaddnstr(stdscr, row, span->column, span->text.data(),
-                   static_cast<int>(span->text.size()));
+      const auto span = clipRowCells(screen_, row, x, w);
+      if (!span) continue;
+      for (std::size_t i = 0; i < span->cells.size(); ++i) {
+        const ScreenCell &cell = span->cells[i];
+        // A width-0 cell is the continuation of a wide glyph, which curses
+        // draws along with the glyph, or a control character that has no
+        // rendering (VirtualScreenBuffer::line skips both).
+        if (cell.width == 0) continue;
+        putCursesCell(span->column + static_cast<int>(i), row, cell);
       }
     }
   }
