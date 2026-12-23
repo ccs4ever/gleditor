@@ -321,8 +321,7 @@ std::string PublicationDiscovery::submitLinks(std::vector<std::string> keys) {
     throw LimitStop("Links and responses request",
                     publication_key::discoveryLinkKeys,
                     static_cast<std::int64_t>(maxKeys));
-  if (keys.empty() ||
-      std::ranges::any_of(keys, [](const auto &key) {
+  if (keys.empty() || std::ranges::any_of(keys, [](const auto &key) {
         return key.empty() || key.size() > 256 ||
                key.find_first_of("\r\n") != std::string::npos;
       }))

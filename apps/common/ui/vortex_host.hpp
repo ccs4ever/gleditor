@@ -380,7 +380,8 @@ public:
    * an empty vector means the query ran and had no solutions.
    */
   std::expected<std::vector<LogicSolution>, LogicQueryError>
-  solveLogic(std::string_view goalQuery, std::optional<std::size_t> maxSolutions = std::nullopt);
+  solveLogic(std::string_view goalQuery,
+             std::optional<std::size_t> maxSolutions = std::nullopt);
 
   /// Stage 5 (vortex-multithreading-study.md §6.4,
   /// design/vicon-andor-parallelism.md): opt-in OR-parallel logic search. Runs
@@ -397,8 +398,9 @@ public:
   /// serial vprolog behaviour is unchanged. First-solution-wins is submission
   /// order: query 0's solutions precede query 1's.
   std::vector<std::expected<std::vector<std::string>, LogicQueryError>>
-  solveLogicBatchParallel(const std::vector<std::string> &goalQueries,
-                          std::optional<std::size_t> maxSolutions = std::nullopt);
+  solveLogicBatchParallel(
+      const std::vector<std::string> &goalQueries,
+      std::optional<std::size_t> maxSolutions = std::nullopt);
 
   /**
    * @brief Persists a named macro into the active sovereign Store

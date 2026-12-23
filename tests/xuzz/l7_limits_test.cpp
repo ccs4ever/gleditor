@@ -128,9 +128,8 @@ TEST(L7LimitsTest, ALoweredReaderRowRefusesTheFileByKeyAndKeepsIt) {
   const auto file = dir.path() / "reader.prefs";
   {
     xanadu::ReaderLinkPackages written(file);
-    ASSERT_TRUE(written.setEnabled(xanadu::InfoHash::fromHex(
-                                       std::string(40, 'a')),
-                                   false));
+    ASSERT_TRUE(written.setEnabled(
+        xanadu::InfoHash::fromHex(std::string(40, 'a')), false));
   }
   std::ifstream before(file, std::ios::binary);
   const std::string kept{std::istreambuf_iterator<char>(before),

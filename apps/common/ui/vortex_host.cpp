@@ -1203,10 +1203,9 @@ VortexHost::solveLogic(std::string_view goalQuery,
     if (query.goals.empty()) {
       return {};
     }
-    return primary_.stdlib.solveQuery(query.goals, compiler.customPredicates(),
-                                      maxSolutions.value_or(
-                                          xanadu::interactionLimits()
-                                              .host.maxSolutions));
+    return primary_.stdlib.solveQuery(
+        query.goals, compiler.customPredicates(),
+        maxSolutions.value_or(xanadu::interactionLimits().host.maxSolutions));
   } catch (const std::exception &err) {
     GLEDITOR_LOG_DEBUG("vortex.logic", "solveLogic failed: {}", err.what());
     return std::unexpected(LogicQueryError{err.what()});

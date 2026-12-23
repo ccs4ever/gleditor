@@ -66,7 +66,8 @@ inline constexpr std::string_view hostSolutions = "ui.query.max_solutions";
 inline constexpr std::string_view duplicatePromoteOps =
     "ui.duplicate.max_promote_ops";
 
-inline constexpr std::string_view agentDefaultTurns = "vagent.run.default_turns";
+inline constexpr std::string_view agentDefaultTurns =
+    "vagent.run.default_turns";
 } // namespace interaction_key
 
 /// How far a transductive view walks one rank.

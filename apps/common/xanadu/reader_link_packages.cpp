@@ -31,7 +31,8 @@ ReaderLinkPackages::ReaderLinkPackages(std::filesystem::path path)
       throw std::runtime_error("symlink preferences");
     if (!std::filesystem::exists(file)) return;
     if (std::filesystem::file_size(file) > readerLimits().maxPreferencesBytes)
-      throw std::runtime_error(stopText("byte limit", interaction_key::readerBytes,
+      throw std::runtime_error(stopText("byte limit",
+                                        interaction_key::readerBytes,
                                         readerLimits().maxPreferencesBytes));
     std::ifstream input(file, std::ios::binary);
     if (!input) throw std::runtime_error("unreadable preferences");
@@ -89,16 +90,16 @@ ReaderLinkPackages::retain(const LinkPackage &package,
       entry != authorities.end() && entry->second != hash)
     throw std::invalid_argument("Package activity authority collision");
   if (!retained.contains(hash) && retained.size() >= readerLimits().maxChoices)
-    throw std::invalid_argument(stopText(
-        "Retained package limit", interaction_key::readerChoices,
-        readerLimits().maxChoices));
+    throw std::invalid_argument(stopText("Retained package limit",
+                                         interaction_key::readerChoices,
+                                         readerLimits().maxChoices));
   std::size_t total = enabled(hash) ? members(package) : 0;
   for (const auto &[other, pkg] : retained)
     if (other != hash && enabled(other)) total += members(pkg);
   if (total > readerLimits().maxEnabledMembers)
-    throw std::invalid_argument(
-        stopText("Enabled package member limit", interaction_key::readerMembers,
-                 readerLimits().maxEnabledMembers));
+    throw std::invalid_argument(stopText("Enabled package member limit",
+                                         interaction_key::readerMembers,
+                                         readerLimits().maxEnabledMembers));
   retained.insert_or_assign(hash, package);
   authorities.insert_or_assign(keyOf(hash, 0).authority.str(), hash);
   return this;
@@ -127,9 +128,9 @@ ReaderLinkPackages::setEnabled(const InfoHash &hash, bool on) try {
   for (const auto &[key, package] : retained)
     if (next.contains(key) && next.at(key)) total += members(package);
   if (total > readerLimits().maxEnabledMembers)
-    throw std::invalid_argument(
-        stopText("Enabled package member limit", interaction_key::readerMembers,
-                 readerLimits().maxEnabledMembers));
+    throw std::invalid_argument(stopText("Enabled package member limit",
+                                         interaction_key::readerMembers,
+                                         readerLimits().maxEnabledMembers));
   if (!file.empty()) {
     if (std::filesystem::is_symlink(file) ||
         std::filesystem::is_symlink(file.string() + ".partial"))
