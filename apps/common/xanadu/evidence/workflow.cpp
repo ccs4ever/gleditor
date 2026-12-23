@@ -15,6 +15,16 @@
 
 namespace xanadu::evidence {
 namespace {
+
+/// A workflow bound that stopped an operation: the row and its number.
+EvidenceLimitExceeded exceeded(const std::string_view key,
+                               const std::string_view what,
+                               const std::size_t bound) {
+  return EvidenceLimitExceeded(key, std::string(what) + " (" +
+                                        std::string(key) + " = " +
+                                        std::to_string(bound) + ")");
+}
+
 std::string recordIdText(RecordId id) { return std::to_string(id); }
 
 RecordId parseRecordId(std::string_view text) {
@@ -185,6 +195,9 @@ struct WorkflowJournal::Impl {
         !configured.maxInputs || !configured.maxTransitions ||
         !configured.maxMetadataBytes || !configured.maxEvidenceRecords)
       throw std::invalid_argument("workflow limits must be positive");
+    if (const auto *over = firstOverMax(kWorkflowLimitRows, configured))
+      throw EvidenceLimitRefused(over->key,
+                                 overMaxText(*over, over->get(configured)));
     return configured;
   }
 
@@ -192,7 +205,8 @@ struct WorkflowJournal::Impl {
                                std::size_t maximum) {
     const auto page = active.recordIds(maximum);
     if (!page.complete)
-      throw std::length_error("cannot identify an unbounded evidence case");
+      throw exceeded(evidence_key::workflow_maxEvidenceRecords,
+                     "cannot identify an unbounded evidence case", maximum);
     std::optional<RecordId> found;
     for (const auto id : page.ids) {
       if (active.inspect(id).kind != "case") continue;
@@ -206,7 +220,9 @@ struct WorkflowJournal::Impl {
   std::vector<Record> scan() const {
     const auto page = evidence->recordIds(limits.maxEvidenceRecords);
     if (!page.complete)
-      throw std::length_error("workflow evidence scan limit exceeded");
+      throw exceeded(evidence_key::workflow_maxEvidenceRecords,
+                     "workflow evidence scan limit exceeded",
+                     limits.maxEvidenceRecords);
     std::vector<Record> result;
     result.reserve(page.ids.size());
     for (const auto id : page.ids) result.push_back(evidence->inspect(id));
@@ -224,12 +240,16 @@ struct WorkflowJournal::Impl {
   void ensureCapacity(std::size_t existing, std::size_t adding) const {
     if (adding > limits.maxEvidenceRecords -
                      std::min(existing, limits.maxEvidenceRecords))
-      throw std::length_error("workflow evidence record budget exceeded");
+      throw exceeded(evidence_key::workflow_maxEvidenceRecords,
+                     "workflow evidence record budget exceeded",
+                     limits.maxEvidenceRecords);
   }
 
   void ensureMetadata(std::size_t bytes) const {
     if (bytes > limits.maxMetadataBytes)
-      throw std::length_error("workflow metadata byte budget exceeded");
+      throw exceeded(evidence_key::workflow_maxMetadataBytes,
+                     "workflow metadata byte budget exceeded",
+                     limits.maxMetadataBytes);
   }
 
   RecordId currentDocument(const std::vector<Record> &records) const {
@@ -285,7 +305,9 @@ struct WorkflowJournal::Impl {
             .key = record.attributes.at("decision-key"), .label = record.label};
         const auto count = parseSize(record.attributes.at("choice-count"));
         if (count > limits.maxSteps)
-          throw std::length_error("workflow decision choice limit exceeded");
+          throw exceeded(evidence_key::workflow_maxSteps,
+                         "workflow decision choice limit exceeded",
+                         limits.maxSteps);
         for (std::size_t i = 0; i < count; ++i)
           decision.choices.push_back(
               record.attributes.at("choice-" + std::to_string(i)));
@@ -307,11 +329,16 @@ struct WorkflowJournal::Impl {
   void validateDefinition(const WorkflowDefinitionInput &definition,
                           const std::unordered_map<RecordId, Record> &records,
                           std::size_t &metadata) const {
-    if (!validName(definition.name) || definition.steps.empty() ||
-        definition.steps.size() > limits.maxSteps ||
-        definition.dependencies.size() > limits.maxDependencies ||
-        definition.decisions.size() > limits.maxSteps)
+    if (!validName(definition.name) || definition.steps.empty())
       throw std::invalid_argument("workflow definition exceeds its bounds");
+    if (definition.steps.size() > limits.maxSteps ||
+        definition.decisions.size() > limits.maxSteps)
+      throw exceeded(evidence_key::workflow_maxSteps,
+                     "workflow definition exceeds its bounds", limits.maxSteps);
+    if (definition.dependencies.size() > limits.maxDependencies)
+      throw exceeded(evidence_key::workflow_maxDependencies,
+                     "workflow definition exceeds its bounds",
+                     limits.maxDependencies);
     metadata = checkedBytes(definition.name.size(), 128);
     std::unordered_map<std::string, std::size_t> steps;
     for (std::size_t i = 0; i < definition.steps.size(); ++i) {
@@ -416,7 +443,9 @@ struct WorkflowJournal::Impl {
                        std::size_t adding) const {
     if (adding > limits.maxTransitions - std::min(runEventCount(records, runId),
                                                   limits.maxTransitions))
-      throw std::length_error("workflow run transition budget exceeded");
+      throw exceeded(evidence_key::workflow_maxTransitions,
+                     "workflow run transition budget exceeded",
+                     limits.maxTransitions);
   }
 };
 
@@ -851,8 +880,13 @@ RecordId WorkflowJournal::finishStep(const WorkflowRun &run, RecordId attemptId,
     throw std::runtime_error("workflow attempt is no longer active");
   if (outputs.size() > impl_->limits.maxInputs ||
       detail.size() > impl_->limits.maxMetadataBytes)
-    throw std::length_error(
-        "workflow result exceeds its input or metadata bound");
+    throw exceeded(outputs.size() > impl_->limits.maxInputs
+                       ? evidence_key::workflow_maxInputs
+                       : evidence_key::workflow_maxMetadataBytes,
+                   "workflow result exceeds its input or metadata bound",
+                   outputs.size() > impl_->limits.maxInputs
+                       ? impl_->limits.maxInputs
+                       : impl_->limits.maxMetadataBytes);
   for (const auto output : outputs)
     static_cast<void>(requiredRecord(indexed, output));
   impl_->ensureCapacity(records.size(), outputs.size() + 1);

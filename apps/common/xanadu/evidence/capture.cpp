@@ -235,6 +235,7 @@ CaptureResult captureSqlite(const Source &source,
         declaredType.size() > remaining - columnName.size()) {
       result.state    = CaptureState::Partial;
       result.coverage = "column metadata exceeded byte limit";
+      result.limit    = std::string(evidence_key::capture_maxBytes);
       break;
     }
     result.columns.push_back(
@@ -246,6 +247,9 @@ CaptureResult captureSqlite(const Source &source,
       retainedBytes > source.limits.maxBytes) {
     result.state    = CaptureState::Partial;
     result.coverage = "column or byte limit reached";
+    result.limit    = std::string(retainedBytes > source.limits.maxBytes
+                                      ? evidence_key::capture_maxBytes
+                                      : evidence_key::capture_maxColumns);
     result.columns.resize(
         std::min(result.columns.size(), source.limits.maxColumns));
     if (retainedBytes > source.limits.maxBytes) {
@@ -268,6 +272,8 @@ CaptureResult captureSqlite(const Source &source,
             cancel.load() ? CaptureState::Cancelled : CaptureState::Partial;
         result.error =
             cancel.load() ? "capture cancelled" : "capture time limit reached";
+        if (!cancel.load())
+          result.limit = std::string(evidence_key::capture_timeoutMs);
         break;
       }
       const int step = sqlite3_step(statement.get());
@@ -287,6 +293,7 @@ CaptureResult captureSqlite(const Source &source,
       if (result.rows.size() >= source.limits.maxRows) {
         result.state    = CaptureState::Partial;
         result.coverage = "row limit reached; source may contain more rows";
+        result.limit    = std::string(evidence_key::capture_maxRows);
         break;
       }
       CapturedRow row;
@@ -351,6 +358,7 @@ CaptureResult captureSqlite(const Source &source,
                          std::min(retainedBytes, source.limits.maxBytes)) {
         result.state    = CaptureState::Partial;
         result.coverage = "byte limit reached; final row omitted";
+        result.limit    = std::string(evidence_key::capture_maxBytes);
         break;
       }
       retainedBytes += rowBytes;
@@ -474,6 +482,9 @@ std::optional<std::string> validateSource(const Source &source) {
       source.limits.maxPages > std::vector<Page>{}.max_size() ||
       source.limits.maxBytes > std::string{}.max_size()) {
     return "capture limit exceeds the supported container range";
+  }
+  if (const auto *over = firstOverMax(kCaptureLimitRows, source.limits)) {
+    return overMaxText(*over, over->get(source.limits));
   }
   if (source.kind == SourceKind::SQLite) {
     if (source.locator.empty() ||
@@ -774,6 +785,8 @@ CaptureResult captureRest(const Source &source,
           cancel.load() ? CaptureState::Cancelled : CaptureState::Partial;
       result.error =
           cancel.load() ? "capture cancelled" : "capture time limit reached";
+      if (!cancel.load())
+        result.limit = std::string(evidence_key::capture_timeoutMs);
       break;
     }
     CURL *handle = curl_easy_init();
@@ -839,7 +852,11 @@ CaptureResult captureRest(const Source &source,
                      : result.pages.size() == 1 ? CaptureState::Failed
                                                 : CaptureState::Partial;
       result.error = result.pages.back().error;
-      partial      = true;
+      if (response.tooLarge)
+        result.limit = std::string(evidence_key::capture_maxBytes);
+      else if (transfer == CURLE_OPERATION_TIMEDOUT)
+        result.limit = std::string(evidence_key::capture_timeoutMs);
+      partial = true;
       break;
     }
     if (response.malformedNext) {
@@ -875,12 +892,14 @@ CaptureResult captureRest(const Source &source,
     if (pageIndex + 1 == source.limits.maxPages) {
       result.state    = CaptureState::Partial;
       result.coverage = "page limit reached; more source pages may exist";
+      result.limit    = std::string(evidence_key::capture_maxPages);
       partial         = true;
     }
   }
   if (source.limits.maxPages == 0) {
     result.state    = CaptureState::Partial;
     result.coverage = "page limit is zero";
+    result.limit    = std::string(evidence_key::capture_maxPages);
   }
   if (result.coverage.empty()) {
     result.coverage =

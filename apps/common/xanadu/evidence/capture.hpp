@@ -9,6 +9,8 @@
 #include <variant>
 #include <vector>
 
+#include "common/xanadu/evidence/evidence_limits.hpp"
+
 namespace xanadu::evidence {
 
 enum class SourceKind { SQLite, Rest };
@@ -21,16 +23,6 @@ struct Binary {
 };
 using Value =
     std::variant<std::monostate, std::int64_t, double, std::string, Binary>;
-
-struct CaptureLimits {
-  // Retained capture budgets, rather than promises of unbounded source
-  // coverage.
-  std::size_t maxRows{1000};
-  std::size_t maxColumns{64};
-  std::size_t maxPages{16};
-  std::size_t maxBytes{1024 * 1024};
-  long timeoutMs{5000};
-};
 
 struct Source {
   std::string name;
@@ -77,6 +69,9 @@ struct CaptureResult {
   std::string finishedAt;
   std::string coverage;
   std::string error;
+  // The `evidence.capture.*` row whose bound stopped this capture short, as
+  // data; empty when no row did. A message never carries it.
+  std::string limit;
   std::vector<Column> columns;
   std::vector<CapturedRow> rows;
   std::vector<Page> pages;

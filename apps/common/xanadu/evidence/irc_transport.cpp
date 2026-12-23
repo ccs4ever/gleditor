@@ -172,24 +172,37 @@ std::optional<std::string> canonicalAuthorityInput(std::string_view authority) {
   return canonical;
 }
 
+/// The IRC rows a configuration carries, so it is checked against them.
+IrcLimits ircLimitsOf(const IrcConnectionConfig &config) {
+  IrcLimits limits;
+  limits.maxLineBytes      = config.maxLineBytes;
+  limits.maxTagBytes       = config.maxTagBytes;
+  limits.maxBatchDepth     = config.maxBatchDepth;
+  limits.maxEvents         = config.maxEvents;
+  limits.maxReadTargets    = config.maxReadTargets;
+  limits.maxPendingReads   = config.maxPendingReads;
+  limits.maxPendingRecords = config.maxPendingRecords;
+  limits.maxPendingBytes   = config.maxPendingBytes;
+  limits.timeoutMs = static_cast<std::uint32_t>(std::clamp<std::int64_t>(
+      config.timeout.count(), 0, std::numeric_limits<std::uint32_t>::max()));
+  return limits;
+}
+
 std::optional<std::string>
 connectionProblem(const IrcConnectionConfig &config) {
+  const auto asked = ircLimitsOf(config);
+  if (const auto *over = firstOverMax(kIrcLimitRows, asked))
+    return overMaxText(*over, over->get(asked));
+  if (const auto *under = firstBelowMin(kIrcLimitRows, asked))
+    return underMinText(*under, under->get(asked));
   if (!validHost(config.host) || !config.port || !singleIrcToken(config.nick) ||
       (!config.username.empty() && !singleIrcToken(config.username)) ||
       hasLineBreak(config.realName) || config.host.size() > 253 ||
       config.serverAuthority.size() > 512 ||
       config.networkIncarnation.size() > 256 ||
       !validAccountScope(config.accountScope, true) ||
-      config.caBundlePath.size() > 4096 || config.maxLineBytes < 64 ||
-      config.maxLineBytes > 65536 || config.maxTagBytes > config.maxLineBytes ||
-      !config.maxBatchDepth || config.maxBatchDepth > 64 || !config.maxEvents ||
-      config.maxEvents > 16384 || !config.maxReadTargets ||
-      config.maxReadTargets > 4096 || !config.maxPendingReads ||
-      config.maxPendingReads > 1024 || !config.maxPendingRecords ||
-      config.maxPendingRecords > 65536 || !config.maxPendingBytes ||
-      config.maxPendingBytes > 64 * 1024 * 1024 ||
-      config.timeout <= std::chrono::milliseconds::zero() ||
-      config.timeout > std::chrono::minutes(5))
+      config.caBundlePath.size() > 4096 ||
+      config.maxTagBytes > config.maxLineBytes)
     return "invalid IRC connection configuration";
   if (std::any_of(
           config.requestedCapabilities.begin(),

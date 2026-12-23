@@ -11,18 +11,9 @@
 
 #include "common/xanadu/evidence/capture.hpp"
 #include "common/xanadu/evidence/evidence_case.hpp"
+#include "common/xanadu/evidence/evidence_limits.hpp"
 
 namespace xanadu::evidence {
-
-struct CommunicationBounds {
-  // Limits on retained communication records and their source-derived text.
-  // Store operation and indexing overhead is not part of maxBytes.
-  std::size_t maxRecords{4096};
-  std::size_t maxBytes{8 * 1024 * 1024};
-  std::size_t maxStringBytes{1024 * 1024};
-  std::size_t maxParts{256};
-  std::size_t maxPartDepth{24};
-};
 
 struct MailHeaderOccurrence {
   std::string name;

@@ -7,6 +7,7 @@
 #include <vector>
 
 #include "common/xanadu/evidence/evidence_case.hpp"
+#include "common/xanadu/evidence/evidence_limits.hpp"
 #include "common/xanadu/vql/relations.hpp"
 
 namespace xanadu::evidence {
@@ -19,15 +20,20 @@ struct SqliteObservationJoinRequest {
   vql::RelationJoinKind kind{vql::RelationJoinKind::Inner};
   vql::RelationCardinality cardinality{vql::RelationCardinality::Many};
   vql::RelationNullMatchPolicy nullMatch{vql::RelationNullMatchPolicy::Never};
-  std::size_t maxScanRecords{100000};
-  std::size_t maxRetainedRecords{10000};
-  std::size_t maxMetadataBytes{1024 * 1024};
-  vql::RelationJoinLimits joinLimits{.maxInputRows   = 10000,
-                                     .maxKeyBytes    = 1024 * 1024,
-                                     .maxOutputPairs = 1000,
-                                     .maxWork        = 1000000};
-  std::size_t maxScanBytes{8 * 1024 * 1024};
+  std::size_t maxScanRecords{QueryCompositionLimits{}.maxScanRecords};
+  std::size_t maxRetainedRecords{QueryCompositionLimits{}.maxRetainedRecords};
+  std::size_t maxMetadataBytes{QueryCompositionLimits{}.maxMetadataBytes};
+  vql::RelationJoinLimits joinLimits{
+      .maxInputRows   = QueryCompositionLimits{}.joinMaxInputRows,
+      .maxKeyBytes    = QueryCompositionLimits{}.joinMaxKeyBytes,
+      .maxOutputPairs = QueryCompositionLimits{}.joinMaxOutputPairs,
+      .maxWork        = QueryCompositionLimits{}.joinMaxWork};
+  std::size_t maxScanBytes{QueryCompositionLimits{}.maxScanBytes};
 };
+
+/// @p request with the join bounds in force now (`evidence.query.*`): what a
+/// join made now is bounded by.
+void applyQueryLimitsInForce(SqliteObservationJoinRequest &request);
 
 enum class QueryCompositionErrorCode {
   InvalidRequest,
@@ -49,7 +55,14 @@ enum class QueryCompositionErrorCode {
 struct QueryCompositionError {
   QueryCompositionErrorCode code{QueryCompositionErrorCode::InvalidRequest};
   std::string message;
+  // The `evidence.query.*` row whose bound caused this error, as data; empty
+  // when no row did. A message never carries it and is never read for it.
+  std::string_view limit;
 };
+
+/// The row a limit-exceeded @p code is the bound of; empty for any other.
+[[nodiscard]] std::string_view
+limitKeyOf(QueryCompositionErrorCode code) noexcept;
 
 // Worker-safe value data contains no Store, CellRef, RecordId or EvidenceCase.
 struct SqliteJoinEvaluation {

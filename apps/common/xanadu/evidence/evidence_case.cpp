@@ -38,7 +38,6 @@
 
 namespace xanadu::evidence {
 namespace {
-constexpr std::size_t maximumReferenceDimensions = 4096;
 
 bool validReferenceDimension(std::string_view name) {
   return !name.empty() && name.size() <= 128 &&
@@ -392,6 +391,10 @@ struct EvidenceCase::Impl {
 
   std::shared_ptr<UserPermascroll> permascroll;
   SavePhaseHookForTesting savePhaseHook;
+  // `evidence.case.max_reference_dimensions` as it was when this case was
+  // made or opened: an edit reaches the next case, not this one.
+  const std::size_t maximumReferenceDimensions{
+      evidenceLimits().caseStore.maxReferenceDimensions};
   std::unique_ptr<CaseOwnerLock> ownerLock;
   std::unique_ptr<Store> store;
   std::filesystem::path directory;
@@ -723,7 +726,11 @@ struct EvidenceCase::Impl {
       dimensions.emplace(std::string(name), *found);
     }
     if (folded.dimensions().size() > maximumReferenceDimensions)
-      throw std::runtime_error("evidence reference dimension budget exceeded");
+      throw EvidenceLimitExceeded(
+          evidence_key::caseStore_maxReferenceDimensions,
+          "evidence reference dimension budget exceeded (" +
+              std::string(evidence_key::caseStore_maxReferenceDimensions) +
+              " = " + std::to_string(maximumReferenceDimensions) + ")");
     for (const auto dimension : folded.dimensions()) {
       const auto name = folded.textOf(dimension, *store);
       if (validReferenceDimension(name)) dimensions.emplace(name, dimension);
@@ -1133,10 +1140,14 @@ RecordId EvidenceCase::appendRecord(
       newDimensions.push_back(dimension);
     static_cast<void>(impl_->readRecord(target));
   }
-  if (newDimensions.size() > maximumReferenceDimensions ||
+  if (newDimensions.size() > impl_->maximumReferenceDimensions ||
       impl_->manifold().dimensions().size() >
-          maximumReferenceDimensions - newDimensions.size())
-    throw std::length_error("evidence reference dimension budget exceeded");
+          impl_->maximumReferenceDimensions - newDimensions.size())
+    throw EvidenceLimitExceeded(
+        evidence_key::caseStore_maxReferenceDimensions,
+        "evidence reference dimension budget exceeded (" +
+            std::string(evidence_key::caseStore_maxReferenceDimensions) +
+            " = " + std::to_string(impl_->maximumReferenceDimensions) + ")");
   if (attributes.contains("parent-id")) {
     throw std::invalid_argument("parent-id is a reserved evidence attribute");
   }

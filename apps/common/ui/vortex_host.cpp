@@ -139,6 +139,7 @@ void VortexHost::applyLimits() {
   config_.limits.applyMesh();
   config_.limits.applyArena();
   config_.limits.applyQuotation();
+  config_.limits.applyEvidence();
   config_.limits.apply(vqlOptions_);
 }
 

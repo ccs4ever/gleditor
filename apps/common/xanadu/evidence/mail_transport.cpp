@@ -397,13 +397,13 @@ int CurlProgressContext::callback(void *context, curl_off_t, curl_off_t,
 
 namespace {
 
-constexpr std::size_t maxImapMessages     = 4096;
-constexpr std::size_t maxImapMessageBytes = 32 * 1024 * 1024;
-constexpr std::size_t maxImapTotalBytes   = 128 * 1024 * 1024;
-constexpr long maxImapTimeoutMilliseconds = 300000;
+// The retained records one fetched message needs at least: the observation, a
+// gap and a message record. A retention budget below it cannot hold a read.
+constexpr std::size_t minImapRetentionRecords = 8;
+// The shortest string budget that can hold a server's authority or scope.
+constexpr std::size_t minImapRetentionStringBytes = 64;
 
 #ifdef GLEDITOR_HAVE_MAIL
-constexpr std::size_t maxImapControlBytes = 1024 * 1024;
 
 struct CurlCloser {
   void operator()(CURL *handle) const {
@@ -748,6 +748,17 @@ bool validLeaseFor(State &state, const MailEndpoint &endpoint,
          state.scope.accountScope == accountScope;
 }
 
+// The IMAP rows a request carries, so the request is checked against them.
+// `maxControlBytes` is not part of a request and is read when the read runs.
+ImapLimits imapLimitsOf(const ImapReadRequest &request) {
+  ImapLimits limits;
+  limits.maxMessages     = request.maxMessages;
+  limits.maxMessageBytes = request.maxMessageBytes;
+  limits.maxTotalBytes   = request.maxTotalBytes;
+  limits.timeoutMs       = request.timeoutMilliseconds;
+  return limits;
+}
+
 std::optional<std::string>
 imapProblem(const ImapReadProfile &profile, const ImapReadRequest &request,
             std::optional<MailEndpoint> *resolvedEndpoint = nullptr) {
@@ -757,27 +768,24 @@ imapProblem(const ImapReadProfile &profile, const ImapReadRequest &request,
       profile.serverUrl.size() > 4096 ||
       profile.serverUrl.size() > request.retentionBounds.maxStringBytes ||
       profile.caBundlePath.size() > 4096 || !request.maxMessages ||
-      request.maxMessages > maxImapMessages ||
-      request.retentionBounds.maxRecords < 8 ||
-      request.retentionBounds.maxRecords > maxImapMessages ||
+      request.retentionBounds.maxRecords < minImapRetentionRecords ||
       !request.retentionBounds.maxBytes ||
-      request.retentionBounds.maxBytes > 8 * 1024 * 1024 ||
-      request.retentionBounds.maxStringBytes < 64 ||
-      request.retentionBounds.maxStringBytes > 1024 * 1024 ||
+      request.retentionBounds.maxStringBytes < minImapRetentionStringBytes ||
       !request.retentionBounds.maxParts ||
-      request.retentionBounds.maxParts > 256 ||
-      !request.retentionBounds.maxPartDepth ||
-      request.retentionBounds.maxPartDepth > 24 || !request.maxMessageBytes ||
-      request.maxMessageBytes > maxImapMessageBytes || !request.maxTotalBytes ||
-      request.maxTotalBytes > maxImapTotalBytes ||
+      !request.retentionBounds.maxPartDepth || !request.maxMessageBytes ||
+      !request.maxTotalBytes ||
       request.maxMessageBytes > request.retentionBounds.maxStringBytes ||
       request.maxTotalBytes > request.retentionBounds.maxBytes ||
       profile.serverAuthority.size() > request.retentionBounds.maxStringBytes ||
       profile.accountScope.size() > request.retentionBounds.maxStringBytes ||
       profile.mailbox.size() > request.retentionBounds.maxStringBytes ||
-      request.timeoutMilliseconds <= 0 ||
-      request.timeoutMilliseconds > maxImapTimeoutMilliseconds)
+      request.timeoutMilliseconds <= 0)
     return "invalid IMAP endpoint, mailbox or capture bounds";
+  if (const auto *over = firstOverMax(kImapLimitRows, imapLimitsOf(request)))
+    return overMaxText(*over, over->get(imapLimitsOf(request)));
+  if (const auto *over =
+          firstOverMax(kCommunicationLimitRows, request.retentionBounds))
+    return overMaxText(*over, over->get(request.retentionBounds));
   if (!endpoint->secure && (!profile.allowCleartextLoopbackWithoutCredentials ||
                             !isLiteralLoopback(endpoint->host)))
     return "cleartext IMAP is restricted to unauthenticated loopback tests";
@@ -909,6 +917,9 @@ MailObservation readImapMailbox(const ImapReadProfile &profile,
   observation.serverAuthority = endpoint.authority;
   observation.accountScope    = profile.accountScope;
   observation.mailbox         = profile.mailbox;
+  // The mailbox read is one job: the bounds that are not in its request are
+  // read once, here, and an edit made while it runs reaches the next read.
+  const auto jobLimits = evidenceLimits();
 
   auto lease               = MailCredentialInternalAccess::state(credential);
   const bool hasCredential = static_cast<bool>(lease);
@@ -967,7 +978,8 @@ MailObservation readImapMailbox(const ImapReadProfile &profile,
   curl_easy_setopt(handle.get(), CURLOPT_NETRC, CURL_NETRC_IGNORED);
   curl_easy_setopt(handle.get(), CURLOPT_CONNECT_ONLY, 1L);
   curl_easy_setopt(handle.get(), CURLOPT_CONNECTTIMEOUT_MS,
-                   std::min<long>(request.timeoutMilliseconds, 15000));
+                   std::min<long>(request.timeoutMilliseconds,
+                                  jobLimits.mailConnect.connectTimeoutMs));
   curl_easy_setopt(handle.get(), CURLOPT_TIMEOUT_MS,
                    request.timeoutMilliseconds);
   curl_easy_setopt(handle.get(), CURLOPT_NOSIGNAL, 1L);
@@ -997,13 +1009,14 @@ MailObservation readImapMailbox(const ImapReadProfile &profile,
     return observation;
   }
 
-  auto streamContext           = std::make_unique<CurlMailStreamContext>();
-  streamContext->easy          = handle.get();
-  streamContext->socket        = activeSocket;
-  streamContext->cancel        = &cancellation;
-  streamContext->deadline      = deadline;
-  streamContext->preflight     = preflight;
-  streamContext->wireByteLimit = request.maxTotalBytes + maxImapControlBytes;
+  auto streamContext       = std::make_unique<CurlMailStreamContext>();
+  streamContext->easy      = handle.get();
+  streamContext->socket    = activeSocket;
+  streamContext->cancel    = &cancellation;
+  streamContext->deadline  = deadline;
+  streamContext->preflight = preflight;
+  streamContext->wireByteLimit =
+      request.maxTotalBytes + jobLimits.imap.maxControlBytes;
   auto *low = mailstream_low_new(streamContext.get(), &curlMailStreamDriver);
   if (!low) {
     addGap("transport", "IMAP parser stream allocation failed");
@@ -1462,7 +1475,7 @@ MailObservation readImapMailbox(const ImapReadProfile &profile,
     mimeLimits.maxParts        = request.retentionBounds.maxParts;
     mimeLimits.maxDepth        = request.retentionBounds.maxPartDepth;
     mimeLimits.maxDecodedBytes = request.retentionBounds.maxStringBytes;
-    mimeLimits.maxHeaders      = 4096;
+    mimeLimits.maxHeaders      = jobLimits.mime.maxHeaders;
     mimeLimits.maxRecipients   = request.retentionBounds.maxRecords;
     try {
       auto message            = parseMimeMessage(body.bytes, uidValidity, uid,

@@ -13,20 +13,31 @@
 namespace xanadu::evidence {
 namespace {
 
+/// A refusal that names the `evidence.communication.*` row and its number.
+[[noreturn]] void refuse(const std::string_view key, const std::string &what,
+                         const std::size_t bound) {
+  throw EvidenceLimitRefused(key, what + " (" + std::string(key) + " = " +
+                                      std::to_string(bound) + ")");
+}
+
 class Budget {
 public:
   explicit Budget(const CommunicationBounds &bounds) : bounds_(bounds) {}
 
   void record() {
     if (records_ == bounds_.maxRecords)
-      throw std::invalid_argument("communication record limit exceeded");
+      refuse(evidence_key::communication_maxRecords,
+             "communication record limit exceeded", bounds_.maxRecords);
     ++records_;
   }
 
   void bytes(const std::string_view value) {
-    if (value.size() > bounds_.maxStringBytes ||
-        value.size() > bounds_.maxBytes - std::min(bytes_, bounds_.maxBytes))
-      throw std::invalid_argument("communication byte limit exceeded");
+    if (value.size() > bounds_.maxStringBytes)
+      refuse(evidence_key::communication_maxStringBytes,
+             "communication string limit exceeded", bounds_.maxStringBytes);
+    if (value.size() > bounds_.maxBytes - std::min(bytes_, bounds_.maxBytes))
+      refuse(evidence_key::communication_maxBytes,
+             "communication byte limit exceeded", bounds_.maxBytes);
     bytes_ += value.size();
   }
 
@@ -61,6 +72,9 @@ void validateBounds(const CommunicationBounds &bounds) {
       bounds.maxPartDepth == 0) {
     throw std::invalid_argument("communication bounds must be positive");
   }
+  if (const auto *over = firstOverMax(kCommunicationLimitRows, bounds))
+    throw EvidenceLimitRefused(over->key,
+                               overMaxText(*over, over->get(bounds)));
 }
 
 class RecordPlan {
@@ -68,7 +82,8 @@ public:
   explicit RecordPlan(const std::size_t limit) : limit_(limit) {}
   void add(const std::size_t count = 1) {
     if (count > limit_ - std::min(count_, limit_)) {
-      throw std::invalid_argument("communication record limit exceeded");
+      refuse(evidence_key::communication_maxRecords,
+             "communication record limit exceeded", limit_);
     }
     count_ += count;
   }
@@ -157,7 +172,9 @@ retainMailObservation(EvidenceCase &evidence,
   charge(budget, observation.mailboxIncarnation);
   if (observation.messages.size() + observation.gaps.size() >
       observation.bounds.maxRecords) {
-    throw std::invalid_argument("mail observation item limit exceeded");
+    refuse(evidence_key::communication_maxRecords,
+           "mail observation item limit exceeded",
+           observation.bounds.maxRecords);
   }
 
   std::set<std::pair<std::uint64_t, std::uint32_t>> messageIds;
@@ -217,7 +234,8 @@ retainMailObservation(EvidenceCase &evidence,
       }
     }
     if (message.parts.size() > observation.bounds.maxParts) {
-      throw std::invalid_argument("mail MIME part limit exceeded");
+      refuse(evidence_key::communication_maxParts,
+             "mail MIME part limit exceeded", observation.bounds.maxParts);
     }
     for (const auto &part : message.parts) {
       recordPlan.add(1 + static_cast<std::size_t>(!part.rawBytes.empty()) +
@@ -270,7 +288,9 @@ retainMailObservation(EvidenceCase &evidence,
         }
         parent = parts.at(*parent)->parentKey;
         if (++depth > observation.bounds.maxPartDepth) {
-          throw std::invalid_argument("mail MIME part depth limit exceeded");
+          refuse(evidence_key::communication_maxPartDepth,
+                 "mail MIME part depth limit exceeded",
+                 observation.bounds.maxPartDepth);
         }
       }
     }
@@ -481,7 +501,9 @@ CommunicationRetention retainIrcObservation(EvidenceCase &evidence,
   charge(budget, observation.connectionIncarnation);
   if (observation.messages.size() + observation.gaps.size() >
       observation.bounds.maxRecords) {
-    throw std::invalid_argument("IRC observation item limit exceeded");
+    refuse(evidence_key::communication_maxRecords,
+           "IRC observation item limit exceeded",
+           observation.bounds.maxRecords);
   }
   for (const auto &capability : observation.capabilities)
     charge(budget, capability);
@@ -632,7 +654,9 @@ retainFediverseObservation(EvidenceCase &evidence,
       observation.actors.size() + observation.objects.size() +
       observation.activities.size() + observation.deliveries.size();
   if (inputCount > observation.bounds.maxRecords) {
-    throw std::invalid_argument("fediverse observation item limit exceeded");
+    refuse(evidence_key::communication_maxRecords,
+           "fediverse observation item limit exceeded",
+           observation.bounds.maxRecords);
   }
   const auto priorRecords = evidence.records();
   std::unordered_map<std::string, Record> priorActors;

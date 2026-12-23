@@ -37,6 +37,19 @@ std::vector<std::string> arguments(std::string_view command) {
   return result;
 }
 
+/// The longest session credential lease now allowed
+/// (`evidence.credential.max_lease_ms`).
+std::chrono::milliseconds maxLease() {
+  return std::chrono::milliseconds{evidenceLimits().credential.maxLeaseMs};
+}
+
+/// The range a lease lifetime may take, as the user is told it: the numbers
+/// and the row, never the lifetime they typed.
+std::string leaseRange() {
+  return "1 to " + std::to_string(maxLease().count()) + " ms; " +
+         std::string(evidence_key::credential_maxLeaseMs);
+}
+
 template <class T> T number(std::string_view text) {
   T value{};
   const auto [end, error] =
@@ -218,6 +231,8 @@ struct EvidenceController::Impl {
   std::optional<SpanSelection> span;
   std::optional<RecordId> spanTarget;
   std::string status{"Create or open a private evidence case"};
+  // The `evidence.*` row behind the current status, when a bound caused it.
+  std::string limit;
   std::vector<std::string> details;
 
   Record mailConnection(std::string_view name) const {
@@ -327,7 +342,7 @@ struct EvidenceController::Impl {
 
   static ImapReadRequest mailRequest(const Record &record) {
     const auto &attributes = record.attributes;
-    ImapReadRequest request;
+    auto request           = imapRequestInForce();
     request.maxMessages = number<std::size_t>(attributes.at("message-budget"));
     request.maxMessageBytes =
         number<std::size_t>(attributes.at("message-byte-budget"));
@@ -414,9 +429,9 @@ bool EvidenceController::bindMailReadCredential(
   try {
     if (!impl_->evidence.isOpen())
       throw std::invalid_argument("Open a private case first");
-    if (lifetime <= std::chrono::milliseconds::zero() ||
-        lifetime > std::chrono::minutes(15))
-      throw std::invalid_argument("Read lease lifetime must be 1–900000 ms");
+    if (lifetime <= std::chrono::milliseconds::zero() || lifetime > maxLease())
+      throw EvidenceLimitRefused(evidence_key::credential_maxLeaseMs,
+                                 "Read lease lifetime must be " + leaseRange());
     const auto connection = impl_->mailConnection(connectionName);
     const auto profile    = Impl::mailProfile(connection);
     auto lease            = impl_->mailBroker.issue(
@@ -433,7 +448,8 @@ bool EvidenceController::bindMailReadCredential(
     // Broker diagnostics must not echo credential input into persisted or UI
     // evidence. Connection definitions remain inspectable independently.
     impl_->status = "Cannot bind IMAP credential: check connection, fields and "
-                    "lease lifetime (1–900000 ms)";
+                    "lease lifetime (" +
+                    leaseRange() + ")";
     return false;
   }
 }
@@ -444,9 +460,10 @@ bool EvidenceController::bindMailSubmitCredential(
   try {
     if (!impl_->evidence.isOpen())
       throw std::invalid_argument("Open a private case first");
-    if (lifetime <= std::chrono::milliseconds::zero() ||
-        lifetime > std::chrono::minutes(15))
-      throw std::invalid_argument("Submit lease lifetime must be 1–900000 ms");
+    if (lifetime <= std::chrono::milliseconds::zero() || lifetime > maxLease())
+      throw EvidenceLimitRefused(evidence_key::credential_maxLeaseMs,
+                                 "Submit lease lifetime must be " +
+                                     leaseRange());
     auto &runtime      = impl_->work();
     const auto request = runtime.request(intent);
     if (request.kind != EffectKind::MailSubmit || !request.mailSubmit)
@@ -467,7 +484,8 @@ bool EvidenceController::bindMailSubmitCredential(
   } catch (const std::exception &) {
     impl_->status =
         "Cannot bind SMTP credential: check intent, fields and lease lifetime "
-        "(1–900000 ms)";
+        "(" +
+        leaseRange() + ")";
     return false;
   }
 }
@@ -487,9 +505,9 @@ bool EvidenceController::bindIrcSaslCredential(
   try {
     if (!impl_->evidence.isOpen())
       throw std::invalid_argument("Open a private case first");
-    if (lifetime <= std::chrono::milliseconds::zero() ||
-        lifetime > std::chrono::minutes(15))
-      throw std::invalid_argument("SASL lease lifetime must be 1–900000 ms");
+    if (lifetime <= std::chrono::milliseconds::zero() || lifetime > maxLease())
+      throw EvidenceLimitRefused(evidence_key::credential_maxLeaseMs,
+                                 "SASL lease lifetime must be " + leaseRange());
     const auto connection = impl_->ircConnection(connectionName);
     auto config           = Impl::ircConfig(connection);
     if (const auto problem = ircConnectionProblem(config))
@@ -508,7 +526,8 @@ bool EvidenceController::bindIrcSaslCredential(
     return true;
   } catch (const std::exception &) {
     impl_->status = "Cannot bind IRC credential: check connection, fields and "
-                    "lease lifetime (1–900000 ms)";
+                    "lease lifetime (" +
+                    leaseRange() + ")";
     return false;
   }
 }
@@ -532,6 +551,7 @@ bool EvidenceController::revokeIrcSaslCredential(
 }
 
 bool EvidenceController::execute(std::string_view command) {
+  impl_->limit.clear();
   try {
     auto args = arguments(command);
     if (args.empty() || args.front() == "help") {
@@ -655,6 +675,7 @@ bool EvidenceController::execute(std::string_view command) {
             "or rest \"name\" \"URL\"");
       }
       Source source;
+      source.limits  = evidenceLimits().capture;
       source.name    = args[1];
       source.kind    = op == "sqlite" ? SourceKind::SQLite : SourceKind::Rest;
       source.locator = args[2];
@@ -682,7 +703,7 @@ bool EvidenceController::execute(std::string_view command) {
                                     .mailbox         = args[4],
                                     .caBundlePath =
                                         args.size() == 6 ? args[5] : ""};
-      const ImapReadRequest request;
+      const auto request = imapRequestInForce();
       if (const auto problem = imapReadProblem(profile, request))
         throw std::invalid_argument(*problem);
       for (const auto &record : impl_->evidence.records())
@@ -729,9 +750,13 @@ bool EvidenceController::execute(std::string_view command) {
             "Use an SMTP submission URL without credentials, query, or "
             "fragment");
       const auto timeout = number<long>(args[4]);
-      if (timeout <= 0 || timeout > 5000)
-        throw std::invalid_argument(
-            "SMTP timeout must be 1–5000 ms to fit effect limits");
+      if (const auto effectMax =
+              static_cast<long>(evidenceLimits().effect.timeoutMs);
+          timeout <= 0 || timeout > effectMax)
+        throw EvidenceLimitRefused(evidence_key::effect_timeoutMs,
+                                   "SMTP timeout must be 1 to " +
+                                       std::to_string(effectMax) +
+                                       " ms to fit the effect limit");
       const SmtpSubmissionProfile profile{.serverUrl       = args[2],
                                           .serverAuthority = *authority,
                                           .accountScope    = args[3],
@@ -863,8 +888,9 @@ bool EvidenceController::execute(std::string_view command) {
         throw std::invalid_argument("Connect this IRC session first");
       const auto lifetime = args.size() == 4 ? number<std::int64_t>(args[3])
                                              : std::int64_t{300000};
-      if (lifetime <= 0 || lifetime > 900000)
-        throw std::invalid_argument("IRC JOIN lease must be 1–900000 ms");
+      if (lifetime <= 0 || lifetime > maxLease().count())
+        throw EvidenceLimitRefused(evidence_key::credential_maxLeaseMs,
+                                   "IRC JOIN lease must be " + leaseRange());
       const auto identity = session->second->identity();
       auto revoked        = std::make_shared<std::atomic_bool>(false);
       IrcJoinAuthority authority{identity.serverAuthority,
@@ -1055,7 +1081,8 @@ bool EvidenceController::execute(std::string_view command) {
             "Connection fields must be nonempty and bounded");
       FediverseReadRequest request{.instanceOrigin  = args[2],
                                    .accountId       = args[3],
-                                   .accountActorUri = args[4]};
+                                   .accountActorUri = args[4],
+                                   .limits          = fediverseLimitsInForce()};
       if (const auto problem =
               fediverseReadProblem(request, impl_->communicationPolicy))
         throw std::invalid_argument(*problem);
@@ -1136,6 +1163,7 @@ bool EvidenceController::execute(std::string_view command) {
       request.nullMatch = args[7] == "never"
                               ? vql::RelationNullMatchPolicy::Never
                               : vql::RelationNullMatchPolicy::Equal;
+      applyQueryLimitsInForce(request);
       std::set<std::string> options;
       for (std::size_t index = 8; index < args.size(); ++index) {
         const auto equal = args[index].find('=');
@@ -1188,6 +1216,7 @@ bool EvidenceController::execute(std::string_view command) {
       if (impl_->pendingJoin || impl_->join.busy())
         throw std::invalid_argument("A join is still pending; poll it first");
       SqliteObservationWindowRequest request;
+      applyWindowLimitsInForce(request);
       request.observation = number<RecordId>(args[1]);
       if (args[2] == "event") {
         request.timeBasis  = vql::WindowTimeBasis::EventTime;
@@ -1235,29 +1264,28 @@ bool EvidenceController::execute(std::string_view command) {
         const auto limit = number<std::size_t>(value);
         if (!limit)
           throw std::invalid_argument("window limits must be positive");
-        if (key == "input" && limit <= 10000)
+        if (key == "input")
           request.maxInputOccurrences = limit;
-        else if (key == "gaps" && limit <= 1000)
+        else if (key == "gaps")
           request.maxSourceGaps = limit;
-        else if (key == "gap-bytes" && limit <= 1024 * 1024)
+        else if (key == "gap-bytes")
           request.maxSourceGapBytes = limit;
-        else if (key == "key-bytes" && limit <= 1024 * 1024)
+        else if (key == "key-bytes")
           request.maxKeyBytes = limit;
-        else if (key == "output" && limit <= 10000)
+        else if (key == "output")
           request.maxOutputOccurrences = limit;
-        else if (key == "work" && limit <= 1000000)
+        else if (key == "work")
           request.maxWork = limit;
-        else if (key == "scan" && limit <= 100000)
+        else if (key == "scan")
           request.maxScanRecords = limit;
-        else if (key == "scan-bytes" && limit <= 8 * 1024 * 1024)
+        else if (key == "scan-bytes")
           request.maxScanBytes = limit;
-        else if (key == "retain" && limit <= 50000)
+        else if (key == "retain")
           request.maxRetainedRecords = limit;
-        else if (key == "metadata" && limit <= 1024 * 1024)
+        else if (key == "metadata")
           request.maxMetadataBytes = limit;
         else
-          throw std::invalid_argument(
-              "unknown or excessive window resource option");
+          throw std::invalid_argument("unknown window resource option");
       }
       auto prepared = prepareSqliteObservationWindow(impl_->evidence, request);
       if (!prepared) throw std::invalid_argument(prepared.error().message);
@@ -1528,6 +1556,14 @@ bool EvidenceController::execute(std::string_view command) {
       throw std::invalid_argument("Unknown evidence command: " + op);
     }
     return true;
+  } catch (const EvidenceLimitRefused &error) {
+    impl_->status = error.what();
+    impl_->limit  = error.key();
+    return false;
+  } catch (const EvidenceLimitExceeded &error) {
+    impl_->status = error.what();
+    impl_->limit  = error.key();
+    return false;
   } catch (const std::exception &error) {
     impl_->status = error.what();
     return false;
@@ -1557,6 +1593,7 @@ bool EvidenceController::poll() {
       impl_->status = "Join cancelled; no result retained";
     } else if (!completion->result) {
       impl_->status = "Join failed: " + completion->result.error().message;
+      impl_->limit  = std::string(completion->result.error().limit);
     } else {
       try {
         const auto &result  = *completion->result;
@@ -1609,6 +1646,7 @@ bool EvidenceController::poll() {
         }
       } else {
         impl_->status = "Window evaluation failed: " + error.message;
+        impl_->limit  = std::string(error.limit);
       }
     } else {
       try {
@@ -1863,6 +1901,7 @@ Snapshot EvidenceController::snapshot() const {
       .title      = impl_->evidence.title(),
       .path       = impl_->evidence.path().string(),
       .status     = impl_->status,
+      .limit      = impl_->limit,
       .records    = {},
       .selected   = impl_->selected,
       .details    = impl_->details,

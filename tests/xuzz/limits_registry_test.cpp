@@ -168,6 +168,111 @@ constexpr Seeded kMigrated[]{
     {"quotation.preview.max_op_bytes", 10'485'760},
     {"quotation.overlay.max_cells", 200},
     {"quotation.overlay.max_op_bytes", 1'048'576},
+    // L8: the evidence adapters, each value written from the code before L8.
+    // capture.hpp CaptureLimits (before L8)
+    {"evidence.capture.max_rows", 1000},
+    {"evidence.capture.max_columns", 64},
+    {"evidence.capture.max_pages", 16},
+    {"evidence.capture.max_bytes", 1024 * 1024},
+    {"evidence.capture.timeout_ms", 5000},
+    // effect_adapter.hpp EffectLimits
+    {"evidence.effect.timeout_ms", 5000},
+    {"evidence.effect.max_output_bytes", 1024 * 1024},
+    {"evidence.effect.max_input_bytes", 64 * 1024},
+    {"evidence.effect.max_fields", 4096},
+    {"evidence.effect.terminate_grace_ms", 100},
+    // communications.hpp CommunicationBounds
+    {"evidence.communication.max_records", 4096},
+    {"evidence.communication.max_bytes", 8 * 1024 * 1024},
+    {"evidence.communication.max_string_bytes", 1024 * 1024},
+    {"evidence.communication.max_parts", 256},
+    {"evidence.communication.max_part_depth", 24},
+    // mime.hpp MimeParseLimits
+    {"evidence.mime.max_message_bytes", 8 * 1024 * 1024},
+    {"evidence.mime.max_parts", 256},
+    {"evidence.mime.max_depth", 24},
+    {"evidence.mime.max_decoded_bytes", 8 * 1024 * 1024},
+    {"evidence.mime.max_headers", 4096},
+    {"evidence.mime.max_recipients", 1024},
+    // subscription.hpp SubscriptionLimits
+    {"evidence.subscription.max_subscriptions", 256},
+    {"evidence.subscription.max_batch_occurrences", 4096},
+    {"evidence.subscription.max_batch_gaps", 256},
+    {"evidence.subscription.max_references_per_occurrence", 64},
+    {"evidence.subscription.max_string_bytes", 4096},
+    {"evidence.subscription.max_metadata_bytes", 1024 * 1024},
+    {"evidence.subscription.max_evidence_records", 100000},
+    // workflow.hpp WorkflowLimits
+    {"evidence.workflow.max_steps", 128},
+    {"evidence.workflow.max_dependencies", 512},
+    {"evidence.workflow.max_inputs", 1024},
+    {"evidence.workflow.max_transitions", 10000},
+    {"evidence.workflow.max_metadata_bytes", 65536},
+    {"evidence.workflow.max_evidence_records", 10000},
+    // fediverse_transport.hpp (limits) and its connect cap, min(timeout, 3000L)
+    {"evidence.fediverse.max_pages", 16},
+    {"evidence.fediverse.timeout_ms", 5000},
+    {"evidence.fediverse.max_header_bytes", 64 * 1024},
+    {"evidence.fediverse.connect_timeout_ms", 3000},
+    // irc_transport.hpp IrcConnectionConfig, IrcHistoryRequest::limit,
+    // irc_read_job.hpp
+    {"evidence.irc.max_line_bytes", 8192},
+    {"evidence.irc.max_tag_bytes", 4096},
+    {"evidence.irc.max_batch_depth", 16},
+    {"evidence.irc.max_events", 4096},
+    {"evidence.irc.max_read_targets", 256},
+    {"evidence.irc.max_pending_reads", 64},
+    {"evidence.irc.max_pending_records", 4096},
+    {"evidence.irc.max_pending_bytes", 1024 * 1024},
+    {"evidence.irc.timeout_ms", 10000},
+    {"evidence.irc.max_history_messages", 1000},
+    {"evidence.irc.max_read_messages", 100},
+    // mail_transport.hpp ImapReadRequest, mail_transport.cpp
+    // maxImapControlBytes
+    {"evidence.imap.max_messages", 100},
+    {"evidence.imap.max_message_bytes", 1024 * 1024},
+    {"evidence.imap.max_total_bytes", 8 * 1024 * 1024},
+    {"evidence.imap.timeout_ms", 15000},
+    {"evidence.imap.max_control_bytes", 1024 * 1024},
+    // smtp_transport.cpp and mail_transport.hpp SmtpSubmissionProfile;
+    // maxDraftBytes 32 MiB and maxSerializedBytes 32 MiB are one row, as are
+    // the two 1024 recipient caps
+    {"evidence.smtp.timeout_ms", 30000},
+    {"evidence.smtp.max_message_bytes", 32 * 1024 * 1024},
+    {"evidence.smtp.max_recipients", 1024},
+    {"evidence.smtp.max_address_bytes", 4096},
+    // mail_draft.cpp
+    {"evidence.mail_draft.max_field_bytes", 1024 * 1024},
+    {"evidence.mail_draft.max_references", 256},
+    {"evidence.mail_draft.max_attachments", 256},
+    // min(request timeout, 15000) in both mail_transport.cpp and
+    // smtp_transport.cpp
+    {"evidence.mail.connect_timeout_ms", 15000},
+    // query_composition.hpp
+    {"evidence.query.max_scan_records", 100000},
+    {"evidence.query.max_retained_records", 10000},
+    {"evidence.query.max_metadata_bytes", 1024 * 1024},
+    {"evidence.query.max_scan_bytes", 8 * 1024 * 1024},
+    {"evidence.query.max_join_input_rows", 10000},
+    {"evidence.query.max_join_key_bytes", 1024 * 1024},
+    {"evidence.query.max_join_output_pairs", 1000},
+    {"evidence.query.max_join_work", 1000000},
+    // window_composition.hpp
+    {"evidence.window.max_input_occurrences", 10000},
+    {"evidence.window.max_source_gaps", 1000},
+    {"evidence.window.max_source_gap_bytes", 1024 * 1024},
+    {"evidence.window.max_key_bytes", 1024 * 1024},
+    {"evidence.window.max_output_occurrences", 1000},
+    {"evidence.window.max_work", 1000000},
+    {"evidence.window.max_scan_records", 100000},
+    {"evidence.window.max_scan_bytes", 8 * 1024 * 1024},
+    {"evidence.window.max_retained_records", 10000},
+    {"evidence.window.max_metadata_bytes", 1024 * 1024},
+    // sql_patch.cpp busy(): priorAttempts >= 1000; evidence_case.cpp;
+    // evidence_controller.cpp minutes(15)
+    {"evidence.sql_patch.max_busy_retries", 1000},
+    {"evidence.case.max_reference_dimensions", 4096},
+    {"evidence.credential.max_lease_ms", 15 * 60 * 1000},
 };
 
 /// The default `system://settings` store, with @p edits applied.

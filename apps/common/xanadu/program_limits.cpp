@@ -263,6 +263,7 @@ void ProgramLimits::layerOverrides() {
   limits_.applyMesh();
   limits_.applyArena();
   limits_.applyQuotation();
+  limits_.applyEvidence();
 }
 
 bool ProgramLimits::refresh() {

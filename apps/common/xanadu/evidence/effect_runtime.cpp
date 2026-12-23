@@ -1143,7 +1143,7 @@ void EffectRuntime::recover() {
 std::vector<RecordId> EffectRuntime::importHistory(std::string_view history,
                                                    std::string_view source) {
   impl_->requireActive();
-  const CaptureLimits limits;
+  const auto &limits = evidenceLimits().capture;
   if (history.size() > limits.maxBytes || source.size() > limits.maxBytes)
     throw std::invalid_argument("history exceeds import byte budget");
   const auto occurrences = std::count(history.begin(), history.end(), '\n') +

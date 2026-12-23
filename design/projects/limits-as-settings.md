@@ -1,7 +1,7 @@
 # Limits as settings: every bound in the engine and the language runtimes, and how a program reads it
 
-Status: **approved 2026-12-17** (every §5 approval, rulings under §0 and §6); cards L0, L0b, L1, L2, L5 and
-L6 are built (§7) and the later cards are not started. The inventory below is design-time: nothing in
+Status: **approved 2026-12-17** (every §5 approval, rulings under §0 and §6); cards L0, L0b, L1, L2, L5, L6 and
+L8 are built (§7) and the later cards are not started. The inventory below is design-time: nothing in
 §1 to §3 was measured, and L0's measurements are recorded in §7. Author's method: every claim cites
 `path:line` at `feature/vql-completion` tip `03b506f8`; no measurement was taken (no build was run),
 and every cost below is an estimate that says so. Inventory is by grep over `apps/common/xanadu/**`
@@ -260,15 +260,25 @@ evaluator, actor, ABI), covered by the §1.2 and §1.7 rows.
 
 ### 1.10 Evidence adapters (`apps/common/xanadu/evidence/`)
 
-`CaptureLimits` (`capture.hpp:25-31`: rows 1000, columns 64, pages 16, bytes 1 MiB, timeout 5 s;
-N=5), `EffectLimits` (`effect_adapter.hpp:37-42`: timeout 5 s, output 1 MiB, input 64 KiB, fields
-4096, grace 100 ms; N=5), `SubscriptionLimits` (`subscription.hpp:22-29`: 7 fields, N=7),
-`CommunicationBounds` (`communications.hpp:17-22`: 5, N=5), `MimeParseLimits` (`mime.hpp:12-18`: 6,
-N=6), `WorkflowLimits` (`workflow.hpp:66-72`: 6, N=6), `FediverseTransportLimits`
-(`fediverse_transport.hpp:18-21`: 3, N=3), `IrcPendingReadBounds` (`irc_transport.hpp:130`: 3, N=3),
-the composer's scan/retain/join values (`query_composition.hpp:22-28`: 100'000, 10'000 and
-`RelationJoinLimits` 10'000 / 1 MiB / 1000 / 1M; N=6), IMAP timeout 300'000 ms
-(`mail_transport.cpp:426`, N=1). All **no**.
+First pass (design time): `CaptureLimits` (rows 1000, columns 64, pages 16, bytes 1 MiB, timeout
+5 s), `EffectLimits` (timeout 5 s, output 1 MiB, input 64 KiB, fields 4096, grace 100 ms),
+`SubscriptionLimits` (7), `CommunicationBounds` (5), `MimeParseLimits` (6), `WorkflowLimits` (6),
+`FediverseTransportLimits` (3), `IrcPendingReadBounds` (3), the composer's scan/retain/join values
+(6) and the IMAP timeout (1). All **no**.
+
+**1.10a Bounds the inventory missed (found by card L8, all now rows).** The structs above were only
+the defaults; the adapters also enforced these as file-level constants or literals, which the
+grep for `max*` structs did not meet: the MIME header count (4096) and recipient count (1024);
+IMAP message count (100), per-message bytes (1 MiB), total bytes (8 MiB), the control-line cap
+(1 MiB) and its timeout ceiling (300'000 ms); the connect timeout (15'000 ms, IMAP and SMTP); the
+SMTP timeout (30'000 ms), message bytes (32 MiB), recipient count (1024) and address bytes (4096);
+the mail draft's field bytes (1 MiB), reference count (256) and attachment count (256); the Fediverse connect cap (3000 ms, `min(timeout, 3000L)`); the IRC
+line, tag, batch-depth, event, read-target, pending-read, pending-record and pending-byte budgets,
+its timeout, and the history (100) and live-read (100) message defaults; the effect and window
+composers' per-request ceilings in the controller (window input 10'000, gaps 1000, output 10'000,
+retain 50'000; the join flags had no ceiling at all); the window composer's own twelve values
+(`window.*`, ten rows); the SQL patch busy-retry cap (1000); the case's reference-dimension cap
+(4096); and the credential lease ceiling (15 minutes). Eighty-three rows in all (§7.8).
 
 ### 1.11 Who enforces, in one line
 
@@ -535,7 +545,7 @@ L1 on, per card, §4.2).
 | L5 (**built**, §7.6) | mesh and actors (§1.7)                                                                                                                                                                                                                                                                                                         | M    | `vortex/mesh_*`                                                                                                                 |
 | L6 (**built**, §7.7) | ZigZag/arena and quotation (§1.8, the quotation entries of §1.9)                                                                                                                                                                                                                                                                             | M    | `zigzag/*`, `quoted_structure.hpp`, `quotation_builder.hpp`                                                                     |
 | L7   | store, publication, swarm, identity, view, UI (§1.9 rest) and the hostile-input class                                                                                                                                                                                                                                          | M    | `publication_*`, `swarm.cpp`, `identity/*`, `session_container.cpp`, `resolver.hpp`, `ui/xanadoc/*`                             |
-| L8   | evidence adapters (§1.10)                                                                                                                                                                                                                                                                                                      | M    | `evidence/*`                                                                                                                    |
+| L8 (**built**, §7.8) | evidence adapters (§1.10)                                                                                                                                                                                                                                                                                                      | M    | `evidence/*`                                                                                                                    |
 | L9   | **deferred, manual (R10), not part of this run.** Prune pass: decide, among other criteria, which settings are safe for a user to tweak; merge rows that bound the same resource; delete the dead ones (R1's "prune later")                                                                                                    | S    | after L2..L8 land, by the owner                                                                                                 |
 
 ### 4.1 Order and parallelism (two at a time)
@@ -1060,3 +1070,114 @@ stops at an edited op-bytes row and carries its key), `quoted_structure_test.cpp
 (`theResolveRowsBiteAtAnEditedValueAndTheSkipNamesTheRow`), `limits_registry_test.cpp` (the rows
 are in `kMigrated`), `standalone_limits_test.cpp` (`--show-limits` lists them in every program and
 `--limit arena.prefix.max_slots=5` takes), and `sqlite_backend_test.cpp` (the blob row at open).
+
+### 7.8 Card L8 (built 2026-12-23, branch `l8`)
+
+What exists. Eighty-three rows join the registry in seventeen groups (`evidence/evidence_limits.hpp`,
+each table beside its struct, the keys named once in `evidence_key`), each seeded with the value its
+constant held and each with a `Role: ... (unit: ...)` note that ends "read when a job is made and
+kept by it; an edit reaches jobs started after it". `EngineLimits` gained one member, `evidence`,
+and one publisher, `applyEvidence()`, called beside `applyQuotation()` by `VortexHost::applyLimits`
+and `ProgramLimits::layerOverrides`.
+
+| group | rows | defaults |
+| ----- | ---- | -------- |
+| `evidence.capture.*` | 5 | rows 1000, columns 64, pages 16, bytes 1 MiB, timeout 5000 ms |
+| `evidence.effect.*` | 5 | timeout 5000 ms, output 1 MiB, input 64 KiB (max 512 MiB: a mail submit's input is the whole serialized draft), fields 4096, grace 100 ms |
+| `evidence.communication.*` | 5 | records 4096, bytes 8 MiB, string 1 MiB, parts 256, part depth 24 |
+| `evidence.mime.*` | 6 | message 8 MiB, parts 256, depth 24, decoded 8 MiB, headers 4096, recipients 1024 |
+| `evidence.subscription.*` | 7 | 256, 4096, 256, 64, 4096, 1 MiB, 100'000 |
+| `evidence.workflow.*` | 6 | steps 128, dependencies 512, inputs 1024, transitions 10'000, metadata 64 KiB, evidence records 10'000 |
+| `evidence.fediverse.*` | 4 | pages 16, timeout 5000 ms, header bytes 64 KiB, connect timeout 3000 ms |
+| `evidence.irc.*` | 11 | line 8192, tag 4096, batch depth 16, events 4096, read targets 256, pending reads 64, records 4096, bytes 1 MiB, timeout 10'000 ms, history 1000, live read 100 |
+| `evidence.imap.*` | 5 | messages 100, per message 1 MiB, total 8 MiB, timeout 15'000 ms, control bytes 1 MiB |
+| `evidence.smtp.*` | 4 | timeout 30'000 ms, message 32 MiB, recipients 1024, address 4096 |
+| `evidence.mail_draft.*` | 3 | field bytes 1 MiB, references 256, attachments 256 |
+| `evidence.mail.connect_timeout_ms` | 1 | 15'000 |
+| `evidence.query.*` | 8 | scan 100'000, retain 10'000, metadata 1 MiB, scan bytes 8 MiB, join rows 10'000, key bytes 1 MiB, pairs 1000, work 1M |
+| `evidence.window.*` | 10 | input 10'000, gaps 1000, gap bytes 1 MiB, key bytes 1 MiB, output 1000, work 1M, scan 100'000, scan bytes 8 MiB, retain 10'000, metadata 1 MiB |
+| `evidence.sql_patch.max_busy_retries` | 1 | 1000 |
+| `evidence.case.max_reference_dimensions` | 1 | 4096 |
+| `evidence.credential.max_lease_ms` | 1 | 900'000 (15 minutes) |
+
+**The hostile-input rule.** These adapters read untrusted bytes, so every row has a finite `max`:
+the larger of 16 times its default (`hostileBounds`, now in `limit_row.hpp`, shared with L6) and
+the ceiling the adapter already enforced. The two rows that bound native recursion (MIME part depth
+and the communication part depth) use 4 times the default (96) because a deeper tree is a stack
+risk, not a memory cost (§3.5, L4 will measure). `min` is 1 for every row (48 for the subscription
+string cap and 64 for the IRC line cap, below which no message is representable), so zero or a
+missing row never means unlimited. A validator that took a struct from a caller now also checks the
+upper side against the row's `max`, so a caller cannot exceed the ceiling by constructing the
+struct itself; what zero means in each validator (a finite "none") is unchanged.
+
+**The running-job rule (one rule for every adapter).** A job, session, journal or request takes the
+bounds in force when it is made and keeps them to its end: requests are built from
+`evidenceLimits()` (`imapRequestInForce`, `fediverseLimitsInForce`, `ircConfigInForce`,
+`applyQueryLimitsInForce`, `applyWindowLimitsInForce`), a mailbox read or SMTP submission copies the
+rows once at its start, a case reads the dimension cap when it is constructed, a subscription or
+workflow journal when it is constructed. An edit therefore reaches the next job, never one in
+flight; a capture's bounds are also recorded in the evidence it produced, so what bounded a record is
+never lost with the setting. The limit values that the panel prefills (IRC budgets, SMTP timeout,
+window and join budgets, history and live-read counts) come from the rows in force when the panel
+is made; the user may still type a smaller number per connection (those numbers are recorded in the
+case as provenance), and a larger one up to the row's `max`.
+
+**A refusal carries its row, and never the input.** `EvidenceLimitExceeded` (a `length_error`) and
+`EvidenceLimitRefused` (an `invalid_argument`) carry `key()`; both are thrown in place of the bare
+standard exceptions by MIME, the draft builder, communications, subscriptions, workflow, the case
+and the credential lease. `CaptureResult`, `EffectResult`, `QueryCompositionError` and
+`WindowCompositionError` carry a `limit` field (`limitKeyOf(code)` for the two compositions), and
+`Snapshot::limit` carries the row behind the controller's status so the standalone programs can
+print it through `namingTheRow`. A validator that returns text names the row and the numbers (what
+the bound is, what was asked) and nothing from the input: no address, credential, host, header or
+message text.
+
+**Skipped, on purpose.** Protocol values: the Mastodon page size 40 (the server's cap). Syntax,
+not budgets: the host (253), authority (512), network incarnation (256), IRC target and
+`afterMessageId` (512), URL (4096), password (65'536), username (4096), mailbox (1024), idempotency
+key (256) and name (128) lengths, which validate a field's form. Buffers and polling: process and
+IRC read buffers (8192 and 2048), the hash block (16'384), the mail stream buffer (4096), the SQLite
+progress-handler intervals (500 and 1000) and the 5 ms busy sleep, the IRC poll slice (100 ms).
+Defaults of optional arguments, not bounds: the IRC join lease (300'000 ms) and the panel lease
+defaults. VQL's `RelationJoinLimits::maxPolicyBytes` (4096) is card L3's.
+
+Findings.
+
+1. **The controller held its own ceilings.** The window command refused `input` over 10'000,
+   `retain` over 50'000 and so on, and the join command accepted any number: two more tables
+   beside the structs. They are gone; the ceiling is the row's `max`, so a window request that
+   used to be refused for `input=20000` is now accepted up to 160'000, and a join request is now
+   bounded where it had no bound.
+1. **Mail-gated code is not built here.** gmime and libetpan are absent from the default
+   `pkg-config` path, so `mime.cpp`, `mail_draft.cpp` and the real half of `mail_transport.cpp`
+   compile as refusing stubs and their tests are filtered out of `xuzz_test`. The three files were
+   syntax-checked against the headers under `~/local/usr` with the mail macros defined, and their
+   rows are covered by the registry test; no runtime test of the real paths was possible.
+1. **Validators that return text carry the key in the text**, not as a typed field (they return
+   `optional<string>`); changing them to a struct would touch every caller. The data-carrying
+   forms are the exceptions and results above.
+1. **Effective behaviour that changed though a default matches.** Ceilings that were absent or
+   equal to the default are now the row's `max` (16 times the default, 4 times for the two depth
+   rows): capture, effect, workflow, Fediverse, MIME and communication bounds were unbounded
+   (only `max_size()`), and are now finite; the IMAP retention ceilings (8 MiB, 1 MiB, 256) and
+   the subscription ceilings were the defaults or close to them and are now 16 times. The
+   controller's window flag ceilings moved to the row max, while the request default and the
+   panel prefill stay at the row default (input 10'000): input 10'000 to 160'000, output 10'000 to
+   16'000, retain 50'000 to 160'000; join flags had none. Workflow step and dependency counts and
+   the SMTP timeout over the effect limit now throw the keyed `EvidenceLimitExceeded` or
+   `EvidenceLimitRefused` instead of `invalid_argument`. The panel's IRC history prefill stays 100
+   (the live-read row) though `IrcHistoryRequest::limit` defaulted to 1000.
+1. **A SMTP submit's input bound had to be raised.** `evidence.effect.max_input_bytes` bounds the
+   serialized draft for a mail submit, which is as large as the SMTP message cap (32 MiB), so its
+   `max` is 512 MiB rather than 16 times 64 KiB.
+
+Tests. `tests/xuzz/evidence_limits_test.cpp`: `EveryRowIsFiniteReadsOnJobStartAndNamesItsUnit`,
+`EveryRowsGetAndSetReachTheLiveStruct`, `AnEngineLimitsEditReachesTheProcessCopy`,
+`ACaptureStopsAtTheEditedRowAndNamesIt`, `ASourceOverTheRowCeilingIsRefusedWithoutItsText`,
+`AnEffectOverTheRowCeilingIsRefusedWithoutItsText`, `AnIrcConnectionOverTheCeilingNamesTheRowOnly`,
+`AnIrcConfigTakesTheRowsInForceWhenItIsMade`, `AnImapRequestOverTheCeilingNamesTheRowOnly`,
+`AnImapRequestIsMadeFromTheRowsInForce`, `AnSmtpTimeoutOverTheCeilingNamesTheRowOnly`,
+`AFediverseReadTakesTheRowsInForceAndRefusesOverMax`, `AJournalKeepsTheBoundsItWasMadeWith`,
+`AJournalOverTheRowCeilingIsRefusedByKey`, `QueryAndWindowRequestsTakeTheRowsWhenMade`; and
+`LimitsRegistryTest.TheRegistryHoldsExactlyTheMigratedRows` and
+`EveryMigratedRowIsSeededWithItsOldDefaultAndKey` now list all eighty-three, each value written from the code before L8.
