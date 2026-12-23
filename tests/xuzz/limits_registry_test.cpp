@@ -146,6 +146,28 @@ constexpr Seeded kMigrated[]{
     {"vpl.run.max_cycles", 100'000},
     {"vlace.run.max_cycles", 100'000'000},
     {"vlace.eval.max_depth", 512},
+    // Card L6.
+    {"arena.dimension_lookup.max_directory_cells", 4'096},
+    {"arena.dimension_lookup.max_content_spans", 4'096},
+    {"arena.dimension_lookup.max_bytes", 1'048'576},
+    {"arena.dimension_lookup.max_work", 16'384},
+    {"arena.prefix.max_slots", 1'000'000},
+    {"arena.prefix.max_links", 4'000'000},
+    {"arena.prefix.max_content_runs", 4'000'000},
+    {"arena.prefix.max_shadows", 1'000'000},
+    {"arena.prefix.max_dimensions", 100'000},
+    {"arena.runtime_object.max_root_relations", 64},
+    {"arena.runtime_object.max_mapping_work", 4'096},
+    {"arena.frontier.max_steps", 100},
+    {"lens.sqlite.max_blob_bytes", 65'536},
+    {"lens.sqlite.statement_slice_ms", 5'000},
+    {"lens.sqlite.busy_wait_ms", 250},
+    {"quotation.resolve.max_cells", 10'000},
+    {"quotation.resolve.max_op_bytes", 10'485'760},
+    {"quotation.preview.max_cells", 500},
+    {"quotation.preview.max_op_bytes", 10'485'760},
+    {"quotation.overlay.max_cells", 200},
+    {"quotation.overlay.max_op_bytes", 1'048'576},
 };
 
 /// The default `system://settings` store, with @p edits applied.

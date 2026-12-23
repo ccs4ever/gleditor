@@ -4,6 +4,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <expected>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <variant>
@@ -33,25 +34,42 @@ inline constexpr std::string_view vortexBindingsDescriptorTag =
 inline constexpr std::string_view runtimeObjectClaimDimensionName =
     "d.runtime-object";
 
-struct RuntimeObjectReadLimits {
-  std::size_t maxRootRelations{64};
-  std::size_t maxMappingWork{4096};
-};
-
 enum class RuntimeObjectClaimResult {
   NoClaim,
   Claimed,
-  ProbeLimitExceeded,
+  /// The root or its claim candidate carries more relations than
+  /// `arena.runtime_object.max_root_relations`.
+  RootRelationsExceeded,
+  /// The metadata mapping needed more work than
+  /// `arena.runtime_object.max_mapping_work`.
+  MappingWorkExceeded,
   FuelExhausted,
   Unreadable,
 };
 
+/// The `system://settings` row a classification ran out of, as data; nothing
+/// for a result that is not a bound (`FuelExhausted` is the caller's own fuel).
+[[nodiscard]] constexpr std::optional<std::string_view>
+limitKeyOf(const RuntimeObjectClaimResult result) noexcept {
+  switch (result) {
+  case RuntimeObjectClaimResult::RootRelationsExceeded:
+    return arena_key::objectRootRelations;
+  case RuntimeObjectClaimResult::MappingWorkExceeded:
+    return arena_key::objectMappingWork;
+  case RuntimeObjectClaimResult::NoClaim:
+  case RuntimeObjectClaimResult::Claimed:
+  case RuntimeObjectClaimResult::FuelExhausted:
+  case RuntimeObjectClaimResult::Unreadable:
+    break;
+  }
+  return std::nullopt;
+}
+
 /// Recognise a structural Vortex runtime object marker. Text alone never
 /// claims an object; the root must also carry the reserved positive claim edge.
-[[nodiscard]] RuntimeObjectClaimResult
-classifyRuntimeObjectRoot(const ArenaManifold &arena, CellRef root,
-                          DimRef claimDimension,
-                          RuntimeObjectReadLimits limits = {});
+[[nodiscard]] RuntimeObjectClaimResult classifyRuntimeObjectRoot(
+    const ArenaManifold &arena, CellRef root, DimRef claimDimension,
+    RuntimeObjectReadLimits limits = zigzagLimits().runtimeObject);
 
 /// Resolve clone and foreign identity, then read typed bits or untyped text.
 /// The runtime-object claim dimension is resolved once by VortexCore. Text
@@ -59,7 +77,7 @@ classifyRuntimeObjectRoot(const ArenaManifold &arena, CellRef root,
 [[nodiscard]] std::expected<QueryScalar, QueryScalarReadError>
 readQueryScalar(ArenaManifold &arena, CellRef cell, DimRef cloneDimension,
                 DimRef runtimeObjectClaimDimension,
-                RuntimeObjectReadLimits limits = {});
+                RuntimeObjectReadLimits limits = zigzagLimits().runtimeObject);
 
 } // namespace zigzag
 

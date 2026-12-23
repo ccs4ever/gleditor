@@ -117,9 +117,12 @@ std::optional<std::string> claimedTag(const VortexCore &core,
   const auto claim = zigzag::classifyRuntimeObjectRoot(
       arena, root, *dimension,
       {.maxRootRelations = relationLimit,
-       .maxMappingWork   = byteLimit > SIZE_MAX / 4
-                               ? SIZE_MAX
-                               : std::max<std::size_t>(4096, byteLimit * 4)});
+       .maxMappingWork =
+           byteLimit > SIZE_MAX / 4
+               ? SIZE_MAX
+               : std::max<std::size_t>(
+                     zigzag::zigzagLimits().runtimeObject.maxMappingWork,
+                     byteLimit * 4)});
   if (claim == zigzag::RuntimeObjectClaimResult::FuelExhausted)
     throw zigzag::BudgetExhausted("Vortex evaluation work budget exhausted");
   if (claim != zigzag::RuntimeObjectClaimResult::Claimed) return std::nullopt;
@@ -496,8 +499,11 @@ readClosureActualNames(ArenaManifold &arena,
           "closure actual names exceed their aggregate byte limit"));
     if (*name == zigzag::runtimeObjectProbeText && runtimeObjectClaim) {
       const std::size_t mappingWork =
-          byteLimit > SIZE_MAX / 4 ? SIZE_MAX
-                                   : std::max<std::size_t>(4096, byteLimit * 4);
+          byteLimit > SIZE_MAX / 4
+              ? SIZE_MAX
+              : std::max<std::size_t>(
+                    zigzag::zigzagLimits().runtimeObject.maxMappingWork,
+                    byteLimit * 4);
       const auto claim = zigzag::classifyRuntimeObjectRoot(
           arena, slot, *runtimeObjectClaim,
           {.maxRootRelations = relationLimit, .maxMappingWork = mappingWork});
