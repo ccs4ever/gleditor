@@ -9,6 +9,7 @@
 #include <deque>
 #include <memory>
 #include <optional>
+#include <span>
 #include <string>
 #include <string_view>
 
@@ -16,6 +17,48 @@
 #include "common/ui/tui/tui_types.hpp"
 
 namespace xanadu::ui::tui {
+
+/// A horizontal span of a row's cells, clipped to the screen's extent.
+struct CellSpan {
+  int column{0}; ///< Screen column of the first cell; never negative.
+  std::span<const ScreenCell> cells; ///< The row's cells covered by the span.
+};
+
+/// Clips the columns [@p x, @p x + @p w) of row @p y of @p screen to
+/// [0, screen.width()), as the curses sync in TerminalDevice::drawBox does
+/// when copying a rendered box row cell by cell, each with its own character
+/// and style. A box that starts left of the screen (negative @p x) keeps only
+/// its visible part, starting at column 0. Returns std::nullopt when @p y is
+/// off screen or nothing of the span lies within the row.
+[[nodiscard]] std::optional<CellSpan>
+clipRowCells(const VirtualScreenBuffer &screen, int y, int x, int w) noexcept;
+
+/// The number of curses colour pairs TerminalDevice uses: pair 0 (the
+/// terminal's own colours) and one pair for every other combination of a
+/// foreground and a background Color.
+inline constexpr int kColorPairCount = 81;
+
+/// The foreground and background a TerminalDevice colour pair stands for.
+struct ColorPairColors {
+  Color fg{Color::Default};
+  Color bg{Color::Default};
+
+  bool operator==(const ColorPairColors &) const = default;
+};
+
+/// The curses colour pair TerminalDevice draws text in @p fg on @p bg with,
+/// out of the first @p availablePairs pairs (curses' COLOR_PAIRS). Pair 0 is
+/// the terminal's own colours, and every other combination has its own pair;
+/// those on the terminal's own background come first, so where the terminal
+/// has too few pairs for @p fg on @p bg, the text keeps @p fg on the
+/// terminal's own background, and where it has none, its own colours.
+[[nodiscard]] int colorPairFor(Color fg, Color bg,
+                               int availablePairs = kColorPairCount) noexcept;
+
+/// The foreground and background TerminalDevice initialises colour pair
+/// @p pair with; the inverse of colorPairFor. A pair outside
+/// [0, kColorPairCount) is the terminal's own colours.
+[[nodiscard]] ColorPairColors colorPairColors(int pair) noexcept;
 
 class TerminalDevice {
 public:

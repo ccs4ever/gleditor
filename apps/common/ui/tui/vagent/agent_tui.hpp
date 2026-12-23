@@ -188,6 +188,15 @@ public:
   [[nodiscard]] const std::vector<std::string> &queryResults() const noexcept {
     return queryResults_;
   }
+  /// Submitted queries, oldest first, bounded by `TuiSettings::historySize`.
+  [[nodiscard]] const std::vector<std::string> &queryHistory() const noexcept {
+    return queryHistory_;
+  }
+  /// Submitted commands, oldest first, bounded by `TuiSettings::historySize`.
+  [[nodiscard]] const std::vector<std::string> &
+  commandHistory() const noexcept {
+    return commandHistory_;
+  }
   [[nodiscard]] const std::vector<BeliefRecord> &
   inspectedBeliefs() const noexcept {
     return cachedBeliefs_;
