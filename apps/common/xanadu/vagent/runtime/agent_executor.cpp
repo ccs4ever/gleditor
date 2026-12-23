@@ -656,8 +656,7 @@ AgentExecutor::runtimeOptions(const AgentSettings &settings) {
   if (!settings.epistemic.validate()) {
     throw std::invalid_argument("invalid epistemic admission limits");
   }
-  auto options            = withFloors();
-  options.valueOperations = settings.valueOperations;
+  auto options = withFloors();
   return options;
 }
 
@@ -5954,9 +5953,8 @@ AgentExecutor::checkpoint(const identity::ActorPid &pid) {
   if (!continuation) {
     return std::unexpected(CheckpointRefusal::PublishFailed);
   }
-  const auto &id = *checkpointIdentity_;
-  zigzag::vortex::mesh::ValueLimits limits;
-  limits.operations = settings_.valueOperations;
+  const auto &id    = *checkpointIdentity_;
+  const auto limits = zigzag::vortex::mesh::meshLimits()->value;
   xanadu::Store store;
   auto seed = zigzag::vortex::mesh::publishValue(
       store, {}, view->arena, view->root, id.keys, id.origin, id.provenance,
@@ -6016,8 +6014,7 @@ TransferRefusal runtimeRefusal(TransferRoute route, ActorError error) {
 
 std::expected<zigzag::vortex::mesh::ReceivedValue, TransferRefusal>
 AgentExecutor::fetchImage(const AgentCheckpoint &checkpoint) const {
-  zigzag::vortex::mesh::ValueLimits limits;
-  limits.operations = settings_.valueOperations;
+  const auto limits = zigzag::vortex::mesh::meshLimits()->value;
   auto received     = zigzag::vortex::mesh::fetchValue(
       checkpoint.seed.carrier.hash, *checkpoint.source,
       std::make_shared<xanadu::UserPermascroll>(), limits);
@@ -7078,13 +7075,6 @@ AgentSettings AgentSettings::fromModel(const xanadu::SystemStoreModel &model) {
                      static_cast<std::int64_t>(settings.compactEvery));
   if (compact >= 0) {
     settings.compactEvery = static_cast<std::size_t>(compact);
-  }
-
-  const auto valOps =
-      model.getInt64(xanadu::settings::kVagentValueOperations,
-                     static_cast<std::int64_t>(settings.valueOperations));
-  if (valOps > 0 && valOps <= std::numeric_limits<std::uint32_t>::max()) {
-    settings.valueOperations = static_cast<std::uint32_t>(valOps);
   }
 
   const auto stamp =

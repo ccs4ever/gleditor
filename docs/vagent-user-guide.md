@@ -2781,20 +2781,20 @@ notes entries. These are not source-level constants or a new YAML configuration 
 and live integration must be implemented before treating the following design defaults as knobs in
 an executing vagent binary.
 
-| Setting                      | Design default | What to consider                                                                        |
-| ---------------------------- | -------------- | --------------------------------------------------------------------------------------- |
-| `vagent.max_actors`          | 128            | Live actor budget after reaping is implemented. Children consume their issuer's budget. |
-| `vagent.max_mailbox`         | 128            | Queue capacity; window fan-out instead of flooding it.                                  |
-| `vagent.max_deliveries`      | 4096           | Outstanding transport sends, distinct from a receiver's mailbox.                        |
-| `vagent.value_operations`    | 65,536         | Checkpoint value operation bound, subject to the actor grant.                           |
-| `vagent.belief_event_depth`  | 16             | Settle rounds in one turn; cyclic reactions can exhaust it.                             |
-| `vagent.condition_fuel`      | 1,000 steps    | Isolated condition/applicability/await-guard evaluation.                                |
-| `vagent.maintain_backoff`    | 30s            | Retry delay after a failed/dropped restorer.                                            |
-| `vagent.send_retries`        | 5              | Delivery redeliveries before abandonment.                                               |
-| `vagent.send_retry_interval` | 1s             | Spacing of redelivery attempts.                                                         |
-| `vagent.renew_fraction`      | 0.8            | Fraction of lease elapsed when renewal starts.                                          |
-| `vagent.ready_per_message`   | 4              | Wake ceiling between messages; P4 must also provide finite service.                     |
-| `vagent.compact_every`       | 0 (off)        | Dead-link-run compaction, not whole-arena garbage collection; 64 turns if unset.        |
+| Setting                             | Design default | What to consider                                                                        |
+| ----------------------------------- | -------------- | --------------------------------------------------------------------------------------- |
+| `vagent.max_actors`                 | 128            | Live actor budget after reaping is implemented. Children consume their issuer's budget. |
+| `vagent.max_mailbox`                | 128            | Queue capacity; window fan-out instead of flooding it.                                  |
+| `vagent.max_deliveries`             | 4096           | Outstanding transport sends, distinct from a receiver's mailbox.                        |
+| `mesh.value.max_operations`         | 65,536         | Checkpoint value operation bound, subject to the actor grant.                           |
+| `vagent.belief_event_depth`         | 16             | Settle rounds in one turn; cyclic reactions can exhaust it.                             |
+| `vagent.condition_fuel`             | 1,000 steps    | Isolated condition/applicability/await-guard evaluation.                                |
+| `vagent.maintain_backoff`           | 30s            | Retry delay after a failed/dropped restorer.                                            |
+| `vagent.executor.send_retries`      | 5              | Delivery redeliveries before abandonment.                                               |
+| `vagent.send_retry_interval`        | 1s             | Spacing of redelivery attempts.                                                         |
+| `vagent.renew_fraction`             | 0.8            | Fraction of lease elapsed when renewal starts.                                          |
+| `vagent.executor.ready_per_message` | 4              | Wake ceiling between messages; P4 must also provide finite service.                     |
+| `vagent.executor.compact_every`     | 64 turns       | Dead-link-run compaction, not whole-arena garbage collection; 64 turns if unset.        |
 
 Inline messages and answers have a 32 KiB limit; per-turn constructed string budget is also capped
 by the actor grant at at most 32 KiB. Lists and maps are copied when stored, and queries/rank

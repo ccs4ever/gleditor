@@ -176,7 +176,7 @@ Two adopted additions:
   is a tombstone `d.vars` record *on the agent cell* (state-side `Clears`), the §23.2 tombstone-cell
   convention. Payoff unchanged: `cells"##/+d.dirs/+d.agents"` reaches the whole mind.
 - **`d.seen`** (owner-ratified): bounded ringrank — append posward, evict the head at capacity K
-  (`vagent.journal_size` tunable; K is a rolling window, not per-turn). Written in-graph —
+  (`vagent.executor.journal_size` tunable; K is a rolling window, not per-turn). Written in-graph —
   `Link`/`Break`/`Linked` opcodes suffice (`vortex_vm.cpp:745-829`), packaged as a std:agent
   fragment so the writer is emitted and testable. **The ring closes through the agent cell**: the
   rank head is the agent cell itself (agent `+d.seen → first`; last `+d.seen → agent`), or
@@ -284,7 +284,7 @@ weight → 0.0), evaluate `where` per candidate in that order under per-candidat
 from the turn's aggregate account, first applicable untried wins; **rank position breaks weight
 ties** (the deterministic fallback — no unordered-container order ever reaches a decision). Spec
 §6.3's "first applicable in rank order" is amended to this; §9.3's `set_weight`/`weight_of` now
-actually drive selection. Clauses-per-goal is bounded by `vagent.max_clauses_per_goal` (a
+actually drive selection. Clauses-per-goal is bounded by `vagent.executor.max_clauses_per_goal` (a
 learned-plan population cap — §4.2), so "small buffer" is stated, not hoped.
 
 ### 3.5 Intentions — data, not cursors
@@ -423,14 +423,15 @@ calls).
 ### 4.2 Turn budget discipline
 
 - Turn fuel covers **all** constituents — dispatch, handlers, every settle-round condition,
-  selection `where`s — one aggregate `vagent.condition_turn_fuel` account, not 1000 steps per
-  condition × 16 rounds.
+  selection `where`s — one aggregate `vagent.executor.condition_turn_fuel` account, not 1000 steps
+  per condition × 16 rounds.
 - Nested `runFragment` `maxCycles` draws **from the turn's remaining fuel**, never a fresh 100k.
 - `fail_step` recovery runs on **reserved fuel** held back at turn start.
 - Cooperative deadline check *between* `run()` constituents → ordinary hard-failure path.
-- Population caps (`vagent.max_intentions`, `vagent.max_timers`, `vagent.max_pending`,
-  `vagent.max_host_deliveries`, `vagent.max_clauses_per_predicate`, `vagent.max_clauses_per_goal`)
-  are named settings — the arbitration bound's finiteness depends on them.
+- Population caps (`vagent.executor.max_intentions`, `vagent.executor.max_timers`,
+  `vagent.executor.max_pending`, `vagent.executor.max_host_deliveries`,
+  `vagent.executor.max_clauses_per_predicate`, `vagent.executor.max_clauses_per_goal`) are named
+  settings — the arbitration bound's finiteness depends on them.
 - **Settings home (r1-corrected):** the `vagent.*` tunables land in the system settings mechanism —
   P9 `defaultSettingSpecs` rows + the `system` xanadoc/yaml layer — never `ActorOptions`, which is a
   mesh-level struct with no business carrying language policy. Actor-visible reads flow through
@@ -463,14 +464,14 @@ callback returns — a violation is an adapter bug, not a user fault.
 
 ### 4.6 Memory — the stated invariant
 
-`liveCells(turn boundary) ≤ vagent.max_live_cells`, measured where `checkpointView` would accept.
-Both halves are **owed, not cited** (r1-corrected — `grant.maxLiveCells` does not exist,
+`liveCells(turn boundary) ≤ vagent.executor.max_live_cells`, measured where `checkpointView` would
+accept. Both halves are **owed, not cited** (r1-corrected — `grant.maxLiveCells` does not exist,
 `mesh_actor.hpp:55-65`): the grant gains a `maxLiveCells` field, and the arena gains a live-cell
 counter (`liveCells()` — minted-minus-reaped against the durable base), M0.5 work items. Enforcement
 path: drain-mode GC (pause ingress → wakes to quiescence → checkpoint+resume) now; same-pid context
 replacement (U-A1) when it lands — needs only a turn boundary, which is guaranteed after every turn.
-Until then, quiescence inside `vagent.reclaim_deadline` is a **named host duty** escalated via
-`$stats` — not an environmental hope. "Bounded memory" without this is struck from the claims.
+Until then, quiescence inside `vagent.executor.reclaim_deadline` is a **named host duty** escalated
+via `$stats` — not an environmental hope. "Bounded memory" without this is struck from the claims.
 
 ### 4.7 Determinism/replay
 
@@ -629,8 +630,8 @@ payloads (U-A3); agent-authored xanadocs (U-A9); turn journal to `system://activ
 - **M2**: `believe`/`revise`/`forget` host-verb round-trip through a turn with `holds believes`
   read-back of the bank (the `believes` *query* is the phantom of §3.4 — never a host step);
   provenance edges present; fuel-cliff fault (not silent staleness) at
-  `vagent.max_clauses_per_predicate`; fragment-position `believes` lowers and evaluates in-arena; a
-  statement-position host step round-trips through the ABI.
+  `vagent.executor.max_clauses_per_predicate`; fragment-position `believes` lowers and evaluates
+  in-arena; a statement-position host step round-trips through the ABI.
 - **M3**: weight-informed selection order asserted; tie-break = rank position; `learn_where` affects
   the *next* selection; adopted intentions only — suspension tests wait for M4.
 - **M4**: suspend→wake→resume across an effect; `await` evidence link survives a checkpoint → resume

@@ -25,7 +25,6 @@ TEST(VagentSettingsTest, DefaultFallbacksFromEmptyStore) {
   EXPECT_DOUBLE_EQ(settings.renewFraction, 0.8);
   EXPECT_EQ(settings.readyPerMessage, 4U);
   EXPECT_EQ(settings.compactEvery, 64U);
-  EXPECT_EQ(settings.valueOperations, 65536U);
   EXPECT_EQ(settings.spawnStamp, "vagent-local-spawn");
 
   EXPECT_EQ(settings.epistemic.maxSources, 128U);
@@ -127,8 +126,6 @@ TEST(VagentSettingsTest, CustomizedValuesFromStoreAndManifold) {
   v = setSetting(store, v, settings::kVagentRenewFraction, 0.65);
   v = setSetting(store, v, settings::kVagentReadyPerMessage, std::int64_t{7});
   v = setSetting(store, v, settings::kVagentCompactEvery, std::int64_t{128});
-  v = setSetting(store, v, settings::kVagentValueOperations,
-                 std::int64_t{100000});
   v = setSetting(store, v, settings::kVagentSpawnStamp,
                  std::string{"custom-spawn-stamp"});
   v = setSetting(store, v, settings::kVagentMaxInstructions,
@@ -167,7 +164,6 @@ TEST(VagentSettingsTest, CustomizedValuesFromStoreAndManifold) {
   EXPECT_DOUBLE_EQ(s.renewFraction, 0.65);
   EXPECT_EQ(s.readyPerMessage, 7U);
   EXPECT_EQ(s.compactEvery, 128U);
-  EXPECT_EQ(s.valueOperations, 100000U);
   EXPECT_EQ(s.spawnStamp, "custom-spawn-stamp");
 
   EXPECT_EQ(s.epistemic.maxSources, 256U);

@@ -332,8 +332,6 @@ inline constexpr std::string_view kVagentMaxActors  = "vagent.max_actors";
 inline constexpr std::string_view kVagentMaxMailbox = "vagent.max_mailbox";
 inline constexpr std::string_view kVagentMaxDeliveries =
     "vagent.max_deliveries";
-inline constexpr std::string_view kVagentValueOperations =
-    "vagent.value_operations";
 inline constexpr std::string_view kVagentBeliefEventDepth =
     "vagent.belief_event_depth";
 inline constexpr std::string_view kVagentConditionFuel =

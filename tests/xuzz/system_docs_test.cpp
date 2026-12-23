@@ -194,7 +194,6 @@ TEST(SystemDocsTest, VagentSettingsSeedWithDesignDefaults) {
       {"vagent.max_actors", std::int64_t{128}},
       {"vagent.max_mailbox", std::int64_t{128}},
       {"vagent.max_deliveries", std::int64_t{4096}},
-      {"vagent.value_operations", std::int64_t{65536}},
       {"vagent.belief_event_depth", std::int64_t{16}},
       {"vagent.condition_fuel", std::int64_t{1000}},
       {"vagent.maintain_backoff", 30.0},

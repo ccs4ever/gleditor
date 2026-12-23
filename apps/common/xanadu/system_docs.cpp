@@ -110,8 +110,6 @@ std::string defaultSystemDocSchema(const SystemDocKind kind) {
            "vagent.max_mailbox: Queued messages per agent. Default is 128.\n"
            "vagent.max_deliveries: Outstanding sends per runtime. Default is "
            "4096.\n"
-           "vagent.value_operations: Operations in one value checkpoint. "
-           "Default is 65536.\n"
            "vagent.belief_event_depth: Settle rounds per turn. Default is 16.\n"
            "vagent.condition_fuel: VM steps per where or await-guard "
            "condition. Default is 1000.\n"
@@ -1099,11 +1097,6 @@ std::vector<SettingSpec> defaultSettingSpecs(const SystemDocKind kind) {
          .notes   = "vagent: outstanding sends per runtime; positive",
          .schemas = {{.expectedTypes = {"integer"},
                       .defaultValues = {std::int64_t{4096}}}}},
-        {.name = std::string(settings::kVagentValueOperations),
-         .notes =
-             "vagent: operations allowed in one value checkpoint; positive",
-         .schemas = {{.expectedTypes = {"integer"},
-                      .defaultValues = {std::int64_t{65536}}}}},
         {.name    = std::string(settings::kVagentBeliefEventDepth),
          .notes   = "vagent: settle rounds per turn; positive",
          .schemas = {{.expectedTypes = {"integer"},
@@ -1208,7 +1201,7 @@ std::vector<SettingSpec> defaultSettingSpecs(const SystemDocKind kind) {
                           {vagent::runtime::kDefaultEpistemicOutcomeLog}}}},
         {.name  = std::string(settings::kVagentEpistemicCells),
          .notes = "vagent: positive ceiling on the epistemic cells an actor "
-                  "keeps, below vagent.value_operations so a full budget "
+                  "keeps, below mesh.value.max_operations so a full budget "
                   "still checkpoints",
          .schemas =
              {{.expectedTypes = {"integer"},

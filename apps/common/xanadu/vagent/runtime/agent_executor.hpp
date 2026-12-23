@@ -80,10 +80,6 @@ struct AgentSettings {
   double renewFraction{0.8};
   std::size_t readyPerMessage{4};
   std::size_t compactEvery{64};
-  /// `vagent.value_operations`: operations one checkpoint may mint, and the
-  /// most `resume` will rebuild (P5). An agent that grows past it cannot be
-  /// moved or have its dead cells reclaimed.
-  std::uint32_t valueOperations{65536};
   /// The validator wants a hashcash stamp on a spawn and the runtime does not
   /// check one, so a spawn the host itself issues carries this fixed text.
   std::string spawnStamp{"vagent-local-spawn"};
@@ -803,8 +799,10 @@ public:
   bool setDeliveryDeadline(std::string_view requestId,
                            std::chrono::system_clock::time_point deadline);
 
-  /// Runtime options with `floorOf` set and the checkpoint bound taken from
-  /// @p settings (`vagent.value_operations`, P5).
+  /// Runtime options with `floorOf` set. The checkpoint bound is the mesh row
+  /// `mesh.value.max_operations` (P5), read live where a checkpoint is made
+  /// and where `resume` rebuilds one: an agent that grows past it cannot be
+  /// moved or have its dead cells reclaimed.
   [[nodiscard]] static zigzag::vortex::mesh::ActorOptions
   runtimeOptions(const AgentSettings &settings);
 

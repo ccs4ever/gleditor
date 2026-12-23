@@ -38,7 +38,7 @@ inline constexpr std::int64_t kDefaultEpistemicIngressQueue          = 64;
 inline constexpr std::int64_t kDefaultEpistemicIngressQueuePerSource = 8;
 inline constexpr std::int64_t kDefaultEpistemicOutcomeLog            = 64;
 /// A checkpoint encodes about two operations per epistemic cell, so this
-/// stays under vagent.value_operations (65536) with the rest of the agent:
+/// stays under mesh.value.max_operations (65536) with the rest of the agent:
 /// measured, 24k cells checkpoint and 32k do not.
 inline constexpr std::int64_t kDefaultEpistemicCells = 24576;
 /// About 20 ms of ingestion per wake at the measured 4.3k cycles a turn, so
@@ -563,7 +563,7 @@ struct EpistemicLimits {
   /// source of an actor, so no source's flood evicts another's.
   std::size_t outcomeLog{static_cast<std::size_t>(kDefaultEpistemicOutcomeLog)};
   /// `vagent.epistemic_cells`: maintained epistemic cell ceiling, kept below
-  /// vagent.value_operations so a full budget still checkpoints.
+  /// mesh.value.max_operations so a full budget still checkpoints.
   std::size_t cells{static_cast<std::size_t>(kDefaultEpistemicCells)};
   /// `vagent.epistemic_ingest_per_wake`: ingestion turns one wake runs before
   /// the pump moves on to other actors.
