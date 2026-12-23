@@ -17,6 +17,7 @@
 #include "common/xanadu/zigzag/manifold.hpp"
 
 #include <gleditor/logging.hpp>
+#include <openssl/crypto.h>
 #include <random>
 
 #include "common/xanadu/vortex/mesh_checkpoint.hpp"
@@ -84,6 +85,25 @@ constexpr std::string_view kCauseLease     = "lease";
 /// `Moved{name}` (§4.5): an agent that resumed elsewhere tells its peers.
 constexpr std::string_view kEventMoved = "Moved";
 constexpr std::string_view kMovedName  = "name";
+/// The link's continuity secret a `Moved` carries (`kWireSpawnLink`). The `$`
+/// keeps it apart from any field a program can declare; the receiver strips
+/// it before the event is dispatched.
+constexpr std::string_view kMovedLink = "$link";
+
+/// Whether @p offered is the link secret @p held, compared in constant time.
+bool sameLinkSecret(std::string_view held, std::string_view offered) noexcept {
+  return !held.empty() && held.size() == offered.size() &&
+         CRYPTO_memcmp(held.data(), offered.data(), held.size()) == 0;
+}
+
+/// Removes the field @p name from @p record, if it has one.
+void eraseField(WireRecord &record, std::string_view name) {
+  const auto found = std::ranges::find(record.names, name);
+  if (found == record.names.end()) return;
+  const auto at = std::distance(record.names.begin(), found);
+  record.names.erase(found);
+  record.values.erase(record.values.begin() + at);
+}
 /// The resume request's own name prefix, so its ids cannot meet a launch's.
 constexpr std::string_view kResumeSuffix = "/resume";
 
@@ -852,7 +872,10 @@ std::optional<AgentExecutor::SpawnInfo> AgentExecutor::readSpawn(
   info.agentType  = textField(kWireSpawnAgent).value_or(std::string{});
   info.parentName = textField(kWireSpawnParent).value_or(std::string{});
   // A top-level agent's request comes from the host, which is no parent.
-  if (!info.parentName.empty()) info.parent = request.source;
+  if (!info.parentName.empty()) {
+    info.parent = request.source;
+    info.link   = textField(kWireSpawnLink).value_or(std::string{});
+  }
   if (const auto *args = dictionary->find(kWireSpawnArgs)) {
     if (const auto *record = std::get_if<WireRecord>(&args->data)) {
       info.args = *record;
@@ -1019,6 +1042,11 @@ bool AgentExecutor::prepare(State &state, WorkerContext &context,
         state.adopted = hint->second;
         resumeAdopted_.erase(hint);
       }
+      if (const auto carried = resumeLinks_.find(pidKey(state.pid));
+          carried != resumeLinks_.end()) {
+        state.links = std::move(carried->second);
+        resumeLinks_.erase(carried);
+      }
     }
     state.prefix = senderPrefix(state.name);
 
@@ -1031,6 +1059,9 @@ bool AgentExecutor::prepare(State &state, WorkerContext &context,
           peers && state.parentPid) {
         setField(arena, vd, *peers, state.parentName,
                  arena.makeCell(std::string_view(pidToText(*state.parentPid))));
+      }
+      if (info && state.parentPid && !info->link.empty()) {
+        state.links[state.parentName] = info->link;
       }
       if (info) {
         for (std::size_t i = 0; i < info->args.names.size(); ++i) {
@@ -1253,6 +1284,7 @@ bool AgentExecutor::removeChild(State &state, std::string_view name) {
   if (const auto space = innerSpace(state)) {
     removeFromRank(arena, *space, state.dims.member, named);
   }
+  state.links.erase(std::string(name));
   // A stopped sender will send no later envelope carrying a floor, so its
   // last remembered ids would stay for good without this (P14).
   (void)runtime_.forgetSender(state.pid, senderPrefix(name));
@@ -1375,8 +1407,15 @@ AgentExecutor::handleSend(State &state, const ActorExecution &execution,
   }
 
   if (!envelope.relaySpace && envelope.type == kEventMoved) {
-    applyMoved(state, message, envelope);
+    // An unproven claim to a peer's name is not a move: dropped whole, so
+    // `on Moved` does not hear it either.
+    if (!applyMoved(state, message, envelope)) {
+      bumpStat(state, kStatMovedRefused);
+      return std::string{};
+    }
   }
+  // The link secret has done its work; no handler or cell keeps it.
+  if (envelope.type == kEventMoved) eraseField(decoded->fields, kMovedLink);
 
   const bool relayed = envelope.relaySpace.has_value();
   if (relayed && *envelope.relaySpace != kSpaceInner) {
@@ -1443,6 +1482,7 @@ void AgentExecutor::adoptByLauncher(State &state) {
     removeFromRank(arena, *peers, vd.vars, named);
   }
   (void)runtime_.forgetSender(state.pid, senderPrefix(state.parentName));
+  state.links.erase(state.parentName);
   state.parentName.clear();
   state.parentPid.reset();
   state.adopted = true;
@@ -3005,11 +3045,15 @@ void AgentExecutor::spawnChild(State &state, WorkerContext &context,
                                std::uint64_t turn, std::uint64_t &position,
                                const OutboxItem &item) {
   auto &arena = context.arena;
+  // The link's continuity secret (§4.5): only this agent and the child hold
+  // it, so a later `Moved` between the two can prove which peer it is from.
+  auto secret = mintAudienceToken();
   WireRecord params;
   params.set(std::string(kWireSpawnName), WireValue::text(item.childName));
   params.set(std::string(kWireSpawnParent), WireValue::text(state.name));
   params.set(std::string(kWireSpawnArgs), WireValue::record(item.args));
   params.set(std::string(kWireSpawnAgent), WireValue::text(item.agentType));
+  if (secret) params.set(std::string(kWireSpawnLink), WireValue::text(*secret));
   auto parameters   = encodeValue(WireValue::record(std::move(params)));
   const auto failed = [&] {
     bumpStat(state, kStatSpawnFailed);
@@ -3017,7 +3061,7 @@ void AgentExecutor::spawnChild(State &state, WorkerContext &context,
     fields.set(std::string(kChildField), WireValue::text(item.childName));
     raise(state, kSpawnFailed, std::move(fields));
   };
-  if (!parameters || position > kMaxRequestPosition) {
+  if (!secret || !parameters || position > kMaxRequestPosition) {
     failed();
     return;
   }
@@ -3062,6 +3106,7 @@ void AgentExecutor::spawnChild(State &state, WorkerContext &context,
     setField(arena, state.vd, *peers, item.childName,
              arena.makeCell(std::string_view(pidToText(*pid))));
   }
+  state.links[item.childName] = std::move(*secret);
 }
 
 void AgentExecutor::routeEvent(State &state, WorkerContext &,
@@ -5786,41 +5831,64 @@ void AgentExecutor::announceMoved(State &state) {
   const auto peers =
       fieldValue(arena, state.vd, state.agent.agentCell, kFieldPeers);
   if (!peers) return;
-  std::vector<identity::ActorPid> targets;
+  std::vector<std::pair<identity::ActorPid, std::string>> targets;
   for (const auto &[nameCell, valueCell] : fieldsOf(arena, state.vd, *peers)) {
     if (!valueCell) continue;
-    if (const auto pid = pidFromText(text(arena, *valueCell))) {
-      targets.push_back(*pid);
+    const auto pid = pidFromText(text(arena, *valueCell));
+    if (!pid) continue;
+    // Without the link's secret the peer would refuse the notice (§4.5).
+    const auto secret = state.links.find(text(arena, nameCell));
+    if (secret == state.links.end()) {
+      GLEDITOR_LOG_DEBUG(kLog, "{} holds no link secret for {}", state.name,
+                         text(arena, nameCell));
+      continue;
     }
+    targets.emplace_back(*pid, secret->second);
   }
   const std::uint64_t turn = counter(state, kFieldTurnCount);
   std::uint64_t position   = 0;
-  for (const auto &pid : targets) {
+  for (const auto &[pid, secret] : targets) {
     Envelope envelope;
     envelope.kind = std::string(kKindEvent);
     envelope.type = std::string(kEventMoved);
     envelope.from = state.name;
     envelope.fields.set(std::string(kMovedName), WireValue::text(state.name));
+    envelope.fields.set(std::string(kMovedLink), WireValue::text(secret));
     sendEnvelope(state, turn, position, pid, std::move(envelope));
   }
   // The ids above are spent; no later turn may mint them again.
   setCounter(state, kFieldTurnCount, turn + 1);
 }
 
-void AgentExecutor::applyMoved(State &state, const ActorMessage &message,
+bool AgentExecutor::applyMoved(State &state, const ActorMessage &message,
                                const Envelope &envelope) {
   const auto *named = envelope.fields.find(kMovedName);
   const auto *name  = named ? std::get_if<std::string>(&named->data) : nullptr;
+  const auto *offered = envelope.fields.find(kMovedLink);
+  const auto *secret =
+      offered ? std::get_if<std::string>(&offered->data) : nullptr;
   // Only an agent can announce its own move, and only a peer we know of.
-  if (!name || *name != envelope.from || !message.source) return;
+  if (!name || *name != envelope.from || !message.source || !secret) {
+    return false;
+  }
+  // `from` and `name` are the sender's word. What ties the claimed peer to
+  // the authenticated `message.source` is the secret of this agent's link to
+  // that peer, which only the peer's incarnations and this agent hold.
+  const auto held = state.links.find(*name);
+  if (held == state.links.end() || !sameLinkSecret(held->second, *secret)) {
+    GLEDITOR_LOG_DEBUG(kLog, "{} refuses an unproven move of {}", state.name,
+                       *name);
+    return false;
+  }
   auto &arena = state.context->arena;
   const auto peers =
       fieldValue(arena, state.vd, state.agent.agentCell, kFieldPeers);
-  if (!peers || !fieldNameCell(arena, state.vd, *peers, *name)) return;
+  if (!peers || !fieldNameCell(arena, state.vd, *peers, *name)) return false;
   setField(arena, state.vd, *peers, *name,
            arena.makeCell(std::string_view(pidToText(*message.source))));
   if (*name == state.parentName) state.parentPid = message.source;
   GLEDITOR_LOG_DEBUG(kLog, "{} learns that {} moved", state.name, *name);
+  return true;
 }
 
 AgentExecutor *AgentExecutor::setCheckpointIdentity(CheckpointIdentity id) {
@@ -5890,6 +5958,7 @@ AgentExecutor::checkpoint(const identity::ActorPid &pid) {
   out.parentName = state.parentName;
   out.programRef = std::string(state.program->programRef());
   out.adopted    = state.adopted;
+  out.links      = state.links;
   out.source     = std::make_shared<xanadu::DirectoryContentSource>();
   for (const auto &payload : seed->payloads) {
     out.source->add(payload.torrent.file, payload.path.string());
@@ -6057,6 +6126,7 @@ AgentExecutor::resume(const AgentCheckpoint &checkpoint) {
   if (!pid)
     return std::unexpected(runtimeRefusal(TransferRoute::Resume, pid.error()));
   resumeAdopted_[pidKey(*pid)] = checkpoint.adopted;
+  resumeLinks_[pidKey(*pid)]   = checkpoint.links;
   needsFirstTurn_.push_back(*pid);
   return *pid;
 }

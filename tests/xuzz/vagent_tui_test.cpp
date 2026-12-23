@@ -5,9 +5,12 @@
  */
 #include <gtest/gtest.h>
 
+#include <algorithm>
 #include <chrono>
 #include <memory>
 #include <string>
+#include <string_view>
+#include <variant>
 #include <vector>
 
 #include "common/ui/tui/vagent/agent_tui.hpp"
@@ -19,6 +22,7 @@
 #include "common/xanadu/vagent/runtime/parser.hpp"
 #include "common/xanadu/vagent/runtime/program.hpp"
 #include "common/xanadu/vagent/runtime/runtime_abi.hpp"
+#include "common/xanadu/vagent/runtime/wire.hpp"
 #include "common/xanadu/vortex/mesh_actor.hpp"
 #include "common/xanadu/vprolog/compiler.hpp"
 #include "common/xanadu/vprolog/parser.hpp"
@@ -258,6 +262,46 @@ TEST(AgentTuiTest, QueryingPaneBeliefsAndVlogDeduction) {
   EXPECT_TRUE(actor->screen().contains("Vlog Deductive Query REPL"));
 }
 
+TEST(AgentTuiTest, QueryErrorReplacesStaleResultsAndMarksDirty) {
+  auto compiled = CompiledProgram::fromSource(kTestAgentSrc, "tracker.va");
+  ASSERT_TRUE(compiled.has_value()) << compiled.error();
+
+  LocalHost::Options hostOpts;
+  hostOpts.manualClock = true;
+  LocalHost host(std::move(*compiled), std::move(hostOpts));
+
+  auto spawnResult = host.launch("Tracker", "tracker-1");
+  ASSERT_TRUE(spawnResult.has_value());
+  const auto pid = *spawnResult;
+  host.pump();
+
+  NCursesActor::Options actorOpts;
+  actorOpts.forceHeadless = true;
+  auto actor              = std::make_shared<NCursesActor>(actorOpts);
+
+  AgentTui tui(host.runtime(), host.executor(), actor);
+  tui.setPane(Pane::Querying);
+
+  // A successful query against the agent populates the results pane.
+  tui.selectActor(pid);
+  auto ok = tui.queryVlog("true.");
+  ASSERT_FALSE(ok.empty());
+  EXPECT_EQ(tui.queryResults(), ok);
+
+  // The host TUI actor is native and has no execution context: the error must
+  // replace the previous results and schedule a redraw.
+  tui.selectActor(actor->pid());
+  ASSERT_EQ(tui.selectedActor(), actor->pid());
+  tui.clearDirty();
+
+  auto err = tui.queryVlog("true.");
+  ASSERT_EQ(err.size(), 1U);
+  EXPECT_EQ(err[0], "Error: Selected actor has no execution context");
+  EXPECT_EQ(tui.queryResults(), err);
+  EXPECT_TRUE(tui.isDirty());
+  EXPECT_TRUE(tui.queryPagination().solutionBuffer.empty());
+}
+
 // -- 4. AgentTui Orchestrating Pane & Commands Tests -------------------------
 
 TEST(AgentTuiTest, OrchestratingPaneCommandsAndLifecycle) {
@@ -324,6 +368,111 @@ TEST(AgentTuiTest, OrchestratingPaneCommandsAndLifecycle) {
   tui.render();
   EXPECT_TRUE(actor->screen().contains("Orchestration Action Log"));
   EXPECT_TRUE(actor->screen().contains("Command Input"));
+}
+
+TEST(AgentTuiTest, AdvanceCommandAppliesMillisecondSuffix) {
+  auto compiled = CompiledProgram::fromSource(kTestAgentSrc, "tracker.va");
+  ASSERT_TRUE(compiled.has_value()) << compiled.error();
+
+  LocalHost::Options hostOpts;
+  hostOpts.manualClock = true;
+  LocalHost host(std::move(*compiled), std::move(hostOpts));
+
+  NCursesActor::Options actorOpts;
+  actorOpts.forceHeadless = true;
+  auto actor              = std::make_shared<NCursesActor>(actorOpts);
+
+  AgentTui tui(host.runtime(), host.executor(), actor);
+  tui.setPane(Pane::Orchestrating);
+
+  const auto logMentions = [&](std::string_view needle) {
+    return std::ranges::any_of(tui.actionLog(), [&](const auto &entry) {
+      return entry.find(needle) != std::string::npos;
+    });
+  };
+
+  // An ms suffix must be parsed, not silently replaced by the 1000ms default.
+  auto msRes = tui.executeCommand("advance 250ms");
+  ASSERT_TRUE(msRes.has_value()) << msRes.error();
+  EXPECT_EQ(*msRes, "Advanced 250ms");
+  EXPECT_TRUE(logMentions("Advanced clock by 250ms"));
+  EXPECT_FALSE(logMentions("Advanced clock by 1000ms"));
+
+  // The s suffix and bare numbers keep their existing meaning.
+  auto sRes = tui.executeCommand("advance 2s");
+  ASSERT_TRUE(sRes.has_value()) << sRes.error();
+  EXPECT_EQ(*sRes, "Advanced 2000ms");
+
+  auto bareRes = tui.executeCommand("advance 75");
+  ASSERT_TRUE(bareRes.has_value()) << bareRes.error();
+  EXPECT_EQ(*bareRes, "Advanced 75ms");
+}
+
+TEST(AgentTuiTest, QuotedCommandFieldValuesStayText) {
+  auto compiled = CompiledProgram::fromSource(kTestAgentSrc, "tracker.va");
+  ASSERT_TRUE(compiled.has_value()) << compiled.error();
+
+  LocalHost::Options hostOpts;
+  hostOpts.manualClock = true;
+  LocalHost host(std::move(*compiled), std::move(hostOpts));
+
+  // Record the fields of every Ping the agents are told.
+  std::vector<WireRecord> heard;
+  host.executor().setTurnObserver(
+      [&](const auto &, const auto &ctx, auto event) {
+        const auto value = readValue(ctx.arena, valueDims(ctx.core), event);
+        if (!value) return;
+        if (const auto *record = std::get_if<WireRecord>(&value->data)) {
+          if (record->type == "Ping") heard.push_back(*record);
+        }
+      });
+
+  NCursesActor::Options actorOpts;
+  actorOpts.forceHeadless = true;
+  auto actor              = std::make_shared<NCursesActor>(actorOpts);
+
+  AgentTui tui(host.runtime(), host.executor(), actor);
+  tui.setPane(Pane::Orchestrating);
+
+  // A quoted positional argument keeps its spaces and loses its quotes.
+  auto spawnRes = tui.executeCommand(R"(spawn Tracker "scout two")");
+  ASSERT_TRUE(spawnRes.has_value()) << spawnRes.error();
+  auto rows    = tui.refreshActorTable();
+  auto scoutIt = std::ranges::find_if(
+      rows, [](const auto &r) { return r.name == "scout two"; });
+  ASSERT_NE(scoutIt, rows.end());
+  host.pump();
+  heard.clear();
+
+  auto sendRes = tui.executeCommand(
+      R"(send "scout two" Ping num="123" flag="true" real="1.5" )"
+      R"(whole="key=7" greeting="hello world" empty="" )"
+      R"(bareNum=123 bareFlag=true bareReal=1.5 bareText=abc)");
+  ASSERT_TRUE(sendRes.has_value()) << sendRes.error();
+  host.pump();
+
+  ASSERT_EQ(heard.size(), 1U);
+  const auto &fields = heard.front();
+  const auto fieldOf = [&](std::string_view name) {
+    const auto *value = fields.find(name);
+    EXPECT_NE(value, nullptr) << name;
+    return value ? *value : WireValue::unit();
+  };
+
+  // Quoted values are text even when they look like numbers or booleans.
+  EXPECT_EQ(fieldOf("num"), WireValue::text("123"));
+  EXPECT_EQ(fieldOf("flag"), WireValue::text("true"));
+  EXPECT_EQ(fieldOf("real"), WireValue::text("1.5"));
+  EXPECT_EQ(fieldOf("whole"), WireValue::text("key=7"));
+  EXPECT_EQ(fieldOf("greeting"), WireValue::text("hello world"));
+  // An empty Str reads back from its cell as `()` (see `readValue`).
+  EXPECT_EQ(fieldOf("empty"), WireValue::unit());
+
+  // Unquoted values keep their inferred types.
+  EXPECT_EQ(fieldOf("bareNum"), WireValue::integer(123));
+  EXPECT_EQ(fieldOf("bareFlag"), WireValue::boolean(true));
+  EXPECT_EQ(fieldOf("bareReal"), WireValue::real(1.5));
+  EXPECT_EQ(fieldOf("bareText"), WireValue::text("abc"));
 }
 
 // -- 5. Keyboard Navigation & Pane Switching Tests ---------------------------
@@ -713,6 +862,153 @@ TEST(AgentTuiSettings, FromModelOverridesDefaultsAndDashboardHonorsThem) {
   EXPECT_EQ(tui.actionLog().size(),
             3U); // bounded by overridden max_log_entries
   EXPECT_EQ(tui.actionLog().back(), "e-50");
+}
+
+TEST(AgentTuiSettings, ZeroMaxLogEntriesDropsEntriesWithoutUndefinedBehavior) {
+  // vagent.tui.max_log_entries = 0 disables the action log: appending must
+  // neither erase past the end of the empty log nor retain any entry.
+  TuiSettings s;
+  s.maxLogEntries = 0;
+
+  auto compiled = CompiledProgram::fromSource(kTestAgentSrc, "tracker.va");
+  ASSERT_TRUE(compiled.has_value());
+  LocalHost host(std::move(*compiled));
+
+  NCursesActor::Options actorOpts;
+  actorOpts.forceHeadless = true;
+  auto actor              = std::make_shared<NCursesActor>(actorOpts);
+
+  AgentTui tui(host.runtime(), host.executor(), actor, s);
+  EXPECT_EQ(tui.settings().maxLogEntries, 0U);
+
+  for (int i = 1; i <= 5; ++i) {
+    tui.appendActionLog(std::format("z-{}", i));
+  }
+  EXPECT_TRUE(tui.actionLog().empty());
+}
+
+TEST(AgentTuiSettings, HistorySizeBoundsSubmissionHistoriesAndRecall) {
+  // vagent.tui.history_size bounds both the query and the command history:
+  // the oldest submissions are evicted and Up/Down recall stays within the
+  // retained entries.
+  TuiSettings s;
+  s.historySize = 2;
+
+  auto compiled = CompiledProgram::fromSource(kTestAgentSrc, "tracker.va");
+  ASSERT_TRUE(compiled.has_value());
+  LocalHost host(std::move(*compiled));
+
+  NCursesActor::Options actorOpts;
+  actorOpts.forceHeadless = true;
+  auto actor              = std::make_shared<NCursesActor>(actorOpts);
+
+  AgentTui tui(host.runtime(), host.executor(), actor, s);
+  const auto feed = [&](std::string_view text) {
+    actor->injectInput(text);
+    while (auto ev = actor->pollInput()) {
+      tui.handleInput(*ev);
+    }
+  };
+  const auto press = [&](KeyCode code, int times) {
+    for (int i = 0; i < times; ++i) {
+      tui.handleInput(KeyEvent{code, '\0'});
+    }
+  };
+
+  // Command history.
+  tui.setPane(Pane::Orchestrating);
+  tui.handleInput(KeyEvent{KeyCode::Char, ':'});
+  ASSERT_EQ(tui.inputMode(), InputMode::Edit);
+  feed("alpha\nbeta\ngamma\n");
+  EXPECT_EQ(tui.commandHistory(), (std::vector<std::string>{"beta", "gamma"}));
+
+  // Pressing Up past the oldest retained entry stops on it.
+  press(KeyCode::Up, 5);
+  feed("\n");
+  EXPECT_EQ(tui.commandHistory(), (std::vector<std::string>{"gamma", "beta"}));
+
+  // Down past the newest entry restores the (empty) draft: Enter submits
+  // nothing.
+  press(KeyCode::Up, 1);
+  press(KeyCode::Down, 5);
+  const auto logSize = tui.actionLog().size();
+  feed("\n");
+  EXPECT_EQ(tui.actionLog().size(), logSize);
+  EXPECT_EQ(tui.commandHistory(), (std::vector<std::string>{"gamma", "beta"}));
+
+  // Query history.
+  tui.setPane(Pane::Querying);
+  tui.handleInput(KeyEvent{KeyCode::Char, ':'});
+  ASSERT_EQ(tui.inputMode(), InputMode::Edit);
+  feed("a.\nb.\nc.\n");
+  EXPECT_EQ(tui.queryHistory(), (std::vector<std::string>{"b.", "c."}));
+  EXPECT_EQ(tui.queryPagination().activeQuery, "c.");
+
+  press(KeyCode::Up, 5);
+  feed("\n");
+  EXPECT_EQ(tui.queryPagination().activeQuery, "b.");
+  EXPECT_EQ(tui.queryHistory(), (std::vector<std::string>{"c.", "b."}));
+
+  press(KeyCode::Up, 1);
+  press(KeyCode::Down, 5);
+  feed("\n");
+  EXPECT_EQ(tui.queryPagination().activeQuery, "b.");
+  EXPECT_EQ(tui.queryHistory(), (std::vector<std::string>{"c.", "b."}));
+}
+
+TEST(AgentTuiSettings, ZeroHistorySizeKeepsNoSubmissionHistory) {
+  // vagent.tui.history_size = 0 disables recall: submissions still run, no
+  // entry is retained, and Up/Down leave the typed input untouched.
+  TuiSettings s;
+  s.historySize = 0;
+
+  auto compiled = CompiledProgram::fromSource(kTestAgentSrc, "tracker.va");
+  ASSERT_TRUE(compiled.has_value());
+  LocalHost host(std::move(*compiled));
+
+  NCursesActor::Options actorOpts;
+  actorOpts.forceHeadless = true;
+  auto actor              = std::make_shared<NCursesActor>(actorOpts);
+
+  AgentTui tui(host.runtime(), host.executor(), actor, s);
+  EXPECT_EQ(tui.settings().historySize, 0U);
+  const auto feed = [&](std::string_view text) {
+    actor->injectInput(text);
+    while (auto ev = actor->pollInput()) {
+      tui.handleInput(*ev);
+    }
+  };
+
+  // Command history.
+  tui.setPane(Pane::Orchestrating);
+  tui.handleInput(KeyEvent{KeyCode::Char, ':'});
+  ASSERT_EQ(tui.inputMode(), InputMode::Edit);
+  feed("alpha\nbeta\n");
+  EXPECT_TRUE(tui.commandHistory().empty());
+  EXPECT_NE(std::ranges::find(tui.actionLog(), "> beta"),
+            tui.actionLog().end());
+
+  feed("x");
+  tui.handleInput(KeyEvent{KeyCode::Up, '\0'});
+  tui.handleInput(KeyEvent{KeyCode::Down, '\0'});
+  feed("\n");
+  EXPECT_NE(std::ranges::find(tui.actionLog(), "> x"), tui.actionLog().end());
+  EXPECT_TRUE(tui.commandHistory().empty());
+
+  // Query history.
+  tui.setPane(Pane::Querying);
+  tui.handleInput(KeyEvent{KeyCode::Char, ':'});
+  ASSERT_EQ(tui.inputMode(), InputMode::Edit);
+  feed("a.\nb.\n");
+  EXPECT_TRUE(tui.queryHistory().empty());
+  EXPECT_EQ(tui.queryPagination().activeQuery, "b.");
+
+  feed("c.");
+  tui.handleInput(KeyEvent{KeyCode::Up, '\0'});
+  tui.handleInput(KeyEvent{KeyCode::Down, '\0'});
+  feed("\n");
+  EXPECT_EQ(tui.queryPagination().activeQuery, "c.");
+  EXPECT_TRUE(tui.queryHistory().empty());
 }
 
 TEST(AgentTuiTest, TheTuiPrintsTheTypedReason) {

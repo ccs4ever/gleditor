@@ -399,13 +399,16 @@ InlangCheckResult runInlangChecker(zigzag::ArenaManifold &arena,
   const CellRef paramsArg = hasParams ? *params : r1Root;
 
   constexpr std::size_t kCheckCycleBudget = 10'000'000;
-  const auto outcome                      = meta.runFragment(
-      head,
-      {CellValue{zigzag::vortex::CellReference{r1Root}},
-                            CellValue{zigzag::vortex::CellReference{paramsArg}},
-                            CellValue{static_cast<std::int64_t>(hasParams ? 1 : 0)},
-                            CellValue{static_cast<std::int64_t>(importStdMeta ? 1 : 0)}},
-      std::nullopt, kCheckCycleBudget);
+  // Built as a named vector, not a braced list in the call: GCC 15 at -O3
+  // reports the list's string alternatives as maybe used uninitialized.
+  std::vector<CellValue> checkArgs;
+  checkArgs.reserve(4);
+  checkArgs.emplace_back(zigzag::vortex::CellReference{r1Root});
+  checkArgs.emplace_back(zigzag::vortex::CellReference{paramsArg});
+  checkArgs.emplace_back(static_cast<std::int64_t>(hasParams ? 1 : 0));
+  checkArgs.emplace_back(static_cast<std::int64_t>(importStdMeta ? 1 : 0));
+  const auto outcome =
+      meta.runFragment(head, checkArgs, std::nullopt, kCheckCycleBudget);
 
   if (outcome.refusal != MetaRunOutcome::Refusal::None) {
     result.error = outcome.detail.empty() ? "checker.vagent execution refused"

@@ -19,17 +19,16 @@ in `vagent/`; `vagent check` continues to use them, including stdin, multiple fi
 metaprogramming constructs (`cells"..."`, `code"..."`, `splice`, `static`). `vagent check-runtime`
 and `vagent run` (default `--engine=runtime`) use the imported actor frontend, while
 `vagent run --engine=lineage` drives the single-node lineage/metaprogramming runner over
-`MeshActorRuntime` and `VagentAdapter`. These ASTs remain separate. The
-historical iteration table below records the earlier frontend work, rather than a new conformance
-claim about every imported runtime feature. P18/P19, the REPL, and complete initial-release
-conformance remain open; companion proposals specify [native agents](vagent-native-agent.md)
-(P20.1–P20.8, owner-approved) and [cluster packaging](vagent-cluster-packaging.md) (P21.1–P21.8) for
-sandboxed native modules, bundled shared library dependencies, and content-addressed swarm
-distribution. The unified CLI reads `EngineLimits` from the settings store and maps the matching
-scheduling and compaction values into runtime `AgentSettings`; runtime-only settings still use their
-built-in defaults. Run `make -j$(nproc) test/vagent-actor` for the combined
-engine-side vagent tests, alongside the frontend, syntax, scalar compiler, fragment, mutation,
-lineage, and genesis targets.
+`MeshActorRuntime` and `VagentAdapter`. These ASTs remain separate. The historical iteration table
+below records the earlier frontend work, rather than a new conformance claim about every imported
+runtime feature. P18/P19, the REPL, and complete initial-release conformance remain open; companion
+proposals specify [native agents](vagent-native-agent.md) (P20.1–P20.8, owner-approved) and
+[cluster packaging](vagent-cluster-packaging.md) (P21.1–P21.8) for sandboxed native modules, bundled
+shared library dependencies, and content-addressed swarm distribution. The unified CLI reads
+`EngineLimits` from the settings store and maps the matching scheduling and compaction values into
+runtime `AgentSettings`; runtime-only settings still use their built-in defaults. Run
+`make -j$(nproc) test/vagent-actor` for the combined engine-side vagent tests, alongside the
+frontend, syntax, scalar compiler, fragment, mutation, lineage, and genesis targets.
 
 ### Integration validation (2026-10-27)
 
