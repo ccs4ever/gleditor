@@ -626,9 +626,11 @@ struct Context::Impl : std::enable_shared_from_this<Context::Impl> {
   }
 
   /// Drops the scratch instances a plain run used, once no instance's code
-  /// is running.
+  /// is running and no choice point is left that could resume into one (a
+  /// plain run that answers one at a time, as Vicon's driver does, resumes
+  /// across runs).
   void releaseScratch() {
-    if (!activeRoots.empty()) return;
+    if (!activeRoots.empty() || vm().choiceDepth() != 0) return;
     for (const CellRef module : scratchUsed) scratch.erase(module);
     scratchUsed.clear();
   }

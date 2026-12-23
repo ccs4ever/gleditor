@@ -20,6 +20,7 @@
 #include <functional>
 #include <iterator>
 #include <optional>
+#include <stdexcept>
 #include <string>
 #include <type_traits>
 #include <unordered_map>
@@ -162,7 +163,15 @@ recursiveProcedure(const Program &program) {
 } // namespace
 
 Compiler::Compiler(zigzag::vortex::VortexCore &core)
-    : core_(core), vm_(core), stdlib_(core, vm_) {}
+    : core_(core), ownedVm_(std::in_place, core), vm_(*ownedVm_),
+      stdlib_(core, vm_) {}
+
+Compiler::Compiler(zigzag::vortex::VortexCore &core,
+                   zigzag::vortex::VortexVM &vm)
+    : core_(core), vm_(vm), stdlib_(core, vm_) {
+  if (&vm.core() != &core)
+    throw std::invalid_argument("vicon: the compiler's VM runs another core");
+}
 
 // -- Emission helpers ---------------------------------------------------------
 

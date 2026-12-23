@@ -540,6 +540,62 @@ TEST(PolyglotModuleTest, AnImageCalleeAnswersAnArgumentOfOneValue) {
 /// here reads.
 constexpr std::string_view kSeq = "procedure seqn(n) 1 to n end\nseqn(1)";
 
+TEST(PolyglotModuleTest, PlainViconAndVprologProgramsCallImageCode) {
+  // Given the context's VM, the Vicon and Vprolog compilers' plain programs
+  // get a scratch instance as the other frontends' do; a Vicon program
+  // resumes across runs, so the instance stays while a choice point could
+  // resume into it.
+  Polyglot f;
+  publishIcon(f, kSeq, "lib:seq");
+  std::vector<std::int64_t> icon;
+  {
+    xanadu::vicon::Compiler compiler(f.core, f.vm);
+    auto program = compiler.compileSource("import \"lib:seq\" (seqn)\nseqn(3)");
+    ASSERT_TRUE(program) << program.error().detail;
+    const auto valueOf = [&](const CellRef cell) -> std::int64_t {
+      const auto value = f.core.render(cell);
+      if (!value) return -1;
+      if (const auto *i = std::get_if<std::int64_t>(&*value)) return *i;
+      if (const auto *ref = std::get_if<zigzag::vortex::CellReference>(&*value))
+        return f.arena.asInt64(ref->cell).value_or(-1);
+      return -1;
+    };
+    // The resume loop by hand: each run ends at the program's halt with one
+    // result, and a resume fails back into the generator. A program that
+    // calls an import owns the stream cursor, which no choice point may sit
+    // under, so the drain ends when a resume finds no choice point left.
+    const CellRef cursor = f.vm.spawnCursor(program->entry, "vicon:plain");
+    while (icon.size() < 10) {
+      const auto run = f.vm.run(cursor, 100'000);
+      if (!run.success) {
+        EXPECT_NE(run.errorMessage.find("no remaining choice points"),
+                  std::string::npos)
+            << run.errorMessage;
+        break;
+      }
+      if (f.vm.getCursorOpcode(cursor) != program->haltOp) break;
+      icon.push_back(valueOf(program->resultCell));
+      f.vm.setCursorOpcode(cursor, program->failOp);
+    }
+    // The drained program gives the stream cursor back for the next run.
+    f.vm.clearChoicePoints();
+    f.vm.setCursorOpcode(cursor, std::nullopt);
+    f.vm.setStreamOwner(std::nullopt);
+  }
+  EXPECT_EQ(icon, (std::vector<std::int64_t>{1, 2, 3}));
+
+  xanadu::vprolog::Compiler logic(f.core, f.vm);
+  xanadu::vprolog::Parser parser(":- import(\"lib:seq\", [seqn]).\n");
+  logic.compileProgram(parser.parseProgram());
+  const auto solutions = logic.solve(logic.compileQuery("seqn(3, X)"));
+  std::vector<std::string> xs;
+  for (const auto &solution : solutions)
+    if (const auto x = solution.formatted.find("X");
+        x != solution.formatted.end())
+      xs.push_back(x->second);
+  EXPECT_EQ(xs, (std::vector<std::string>{"1", "2", "3"}));
+}
+
 TEST(PolyglotModuleTest, ARetryPullsAViconGeneratorOneAnswerAtATime) {
   // A Vprolog goal over a linked generator takes one answer per retry: the
   // generator runs only as far as the answers read, so a hundred million

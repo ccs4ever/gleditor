@@ -21,7 +21,15 @@
 namespace xanadu::vprolog {
 
 Compiler::Compiler(zigzag::vortex::VortexCore &core)
-    : core_(core), vm_(core), vlog_(core.vlog()), stdlib_(core, vm_) {}
+    : core_(core), ownedVm_(std::in_place, core), vm_(*ownedVm_),
+      vlog_(core.vlog()), stdlib_(core, vm_) {}
+
+Compiler::Compiler(zigzag::vortex::VortexCore &core,
+                   zigzag::vortex::VortexVM &vm)
+    : core_(core), vm_(vm), vlog_(core.vlog()), stdlib_(core, vm_) {
+  if (&vm.core() != &core)
+    throw std::invalid_argument("vprolog: the compiler's VM runs another core");
+}
 
 zigzag::CellRef Compiler::getOrCreatePredicate(std::string_view functor,
                                                std::size_t arity) {

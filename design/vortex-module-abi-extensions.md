@@ -1468,9 +1468,11 @@ cell of its own (no manifest), and the VM's `preparePlainImage` asks the context
 for a scratch instance of the callee's module, unconfined and with no grants, its initializers run.
 The planner, finding no running instance, uses the scratch instance whose closure holds the callee,
 and when the outermost run that used it ends (`setRunEndHook`) the context drops it, so the next run
-gets a fresh one. A module that requires capabilities is refused there, since only an instance the
-host makes is granted any, and so is a VM no context runs (the Vicon and Vprolog compilers' own
-VMs).
+gets a fresh one, unless a choice point is left that could resume into it (a Vicon program
+answers one result per run, resumed across runs), in which case it waits for a run that leaves
+none. A module that requires capabilities is refused there, since only an instance the host makes
+is granted any, and so is a VM no context runs. The Vicon and Vprolog compilers make a VM of their
+own unless they are given one; given the context's, their plain programs call image code too.
 
 Still refused at link as `Unsupported`, naming the kind: `ClosureTemplate`, `GraphEntry`,
 `PredicateSet`, `Data`, `View`, a routine that takes captures, and an image routine with an
