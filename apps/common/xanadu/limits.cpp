@@ -122,6 +122,20 @@ std::vector<LimitEntry> buildRegistry() {
   add(entries, &EngineLimits::vql, vql::kVqlRunLimitRows);
   add(entries, &EngineLimits::vpl, vpl::kVplRunLimitRows);
   add(entries, &EngineLimits::vlace, vlace::kVlaceLimitRows);
+  // L6 rows, grouped.
+  using zigzag::ZigzagLimits;
+  const auto arena = &EngineLimits::arena;
+  add(entries, arena, &ZigzagLimits::dimensionLookup,
+      zigzag::kDimensionLookupLimitRows);
+  add(entries, arena, &ZigzagLimits::prefix, zigzag::kArenaPrefixLimitRows);
+  add(entries, arena, &ZigzagLimits::runtimeObject,
+      zigzag::kRuntimeObjectLimitRows);
+  add(entries, arena, &ZigzagLimits::frontier, zigzag::kFrontierLimitRows);
+  add(entries, arena, &ZigzagLimits::sqlite, zigzag::kSqliteLimitRows);
+  const auto quotation = &EngineLimits::quotation;
+  add(entries, quotation, &QuotationLimits::resolve, kResolveLimitRows);
+  add(entries, quotation, &QuotationLimits::preview, kPreviewLimitRows);
+  add(entries, quotation, &QuotationLimits::overlay, kOverlayLimitRows);
   return entries;
 }
 
@@ -252,6 +266,14 @@ void EngineLimits::applyMesh() const {
   limits.syntax.artifactNodes = abi.meshMaxArtifactNodes;
   zigzag::vortex::mesh::setMeshLimits(std::move(limits));
 }
+
+void EngineLimits::applyArena() const {
+  auto limits           = arena;
+  limits.promotionCells = stdlib.promoteMaxCells;
+  zigzag::setZigzagLimits(std::move(limits));
+}
+
+void EngineLimits::applyQuotation() const { setQuotationLimits(quotation); }
 
 void EngineLimits::apply(vql::QueryExecutionOptions &options) const {
   options.maxCycles = vql.maxCycles;

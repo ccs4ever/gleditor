@@ -23,6 +23,7 @@
 #include <gleditor/ranges.hpp>
 
 #include "common/xanadu/extern_ref.hpp"
+#include "common/xanadu/quotation_limits.hpp"
 #include "common/xanadu/scroll.hpp"
 #include "common/xanadu/zigzag/arena_manifold.hpp"
 #include "common/xanadu/zigzag/manifold.hpp"
@@ -103,13 +104,67 @@ enum class QuotationState : std::uint8_t {
  * @brief Budget constraints bounding foreign fetch, fold, and evaluation.
  */
 struct QuotationBudget {
-  std::uint32_t maxCells{10000};
+  std::uint32_t maxCells{ResolveCeilings{}.maxCells};
   std::uint32_t maxDepth{100};
-  std::uint64_t maxOpBytes{10 * 1024 * 1024};
+  std::uint64_t maxOpBytes{ResolveCeilings{}.maxOpBytes};
   std::uint64_t maxDescriptorBytes{1024 * 1024};
   std::uint64_t maxSessionBytes{50 * 1024 * 1024};
   std::uint64_t maxMaterializedProxies{10000};
   std::chrono::milliseconds deadline{5000};
+  /// The `system://settings` rows `maxCells` and `maxOpBytes` were taken
+  /// from, so a stop at either carries its row as data; empty for a budget
+  /// whose numbers a caller wrote by hand.
+  std::string_view cellsLimit;
+  std::string_view opBytesLimit;
+};
+
+/// The budget `resolveQuotations` runs under: the `quotation.resolve.*` rows in
+/// force now.
+[[nodiscard]] inline QuotationBudget resolveBudget() {
+  const auto &in = quotationLimits().resolve;
+  return {.maxCells     = in.maxCells,
+          .maxOpBytes   = in.maxOpBytes,
+          .cellsLimit   = quotation_key::resolveCells,
+          .opBytesLimit = quotation_key::resolveOpBytes};
+}
+
+/// The budget a builder's preview runs under when its caller names none: the
+/// `quotation.preview.*` rows in force now (depth and deadline are declared
+/// by the budget and read by nothing).
+[[nodiscard]] inline QuotationBudget previewBudget() {
+  const auto &in = quotationLimits().preview;
+  return {.maxCells     = in.maxCells,
+          .maxDepth     = 50,
+          .maxOpBytes   = in.maxOpBytes,
+          .cellsLimit   = quotation_key::previewCells,
+          .opBytesLimit = quotation_key::previewOpBytes};
+}
+
+/// The budget the quotation-builder overlay's preview runs under: the
+/// `quotation.overlay.*` rows in force now.
+[[nodiscard]] inline QuotationBudget overlayBudget() {
+  const auto &in = quotationLimits().overlay;
+  return {.maxCells     = in.maxCells,
+          .maxDepth     = 10,
+          .maxOpBytes   = in.maxOpBytes,
+          .deadline     = std::chrono::milliseconds(500),
+          .cellsLimit   = quotation_key::overlayCells,
+          .opBytesLimit = quotation_key::overlayOpBytes};
+}
+
+/// Where an evaluation stopped: its state, and when a budget row stopped it,
+/// that row's key as data.
+struct QuotationStop {
+  QuotationState state{QuotationState::Resolved};
+  std::string_view limit;
+};
+
+/// A quotation `resolveQuotations` left unresolved because a budget row
+/// stopped it.
+struct QuotationSkip {
+  zigzag::CellRef quotation{zigzag::noCell};
+  QuotationState state{QuotationState::TooLarge};
+  std::string_view limit;
 };
 
 /**
@@ -255,12 +310,12 @@ readQuotation(const zigzag::Manifold &manifold, zigzag::CellRef qCell);
 evaluateSelector(const Selector &selector,
                  const zigzag::Manifold &foreignManifold,
                  const Store &foreignStore, const QuotationBudget &budget,
-                 QuotationState &outState);
+                 QuotationStop &outStop);
 
 [[nodiscard]] std::vector<zigzag::CellRef>
 evaluateSelector(const Selector &selector,
                  const zigzag::Manifold &foreignManifold,
-                 const QuotationBudget &budget, QuotationState &outState);
+                 const QuotationBudget &budget, QuotationStop &outStop);
 
 /**
  * @brief Resolves all quotations in @p base into @p arena.
@@ -271,10 +326,11 @@ evaluateSelector(const Selector &selector,
  * local rank while preserving successors. Navigation writes nothing to local
  * store (R8).
  */
-void resolveQuotations(zigzag::ArenaManifold &arena,
-                       const zigzag::Manifold &base, const Store &localStore,
-                       IForeignSource &source, QuotationBudget budget,
-                       std::uint32_t viewEpoch = 0);
+std::vector<QuotationSkip>
+resolveQuotations(zigzag::ArenaManifold &arena, const zigzag::Manifold &base,
+                  const Store &localStore, IForeignSource &source,
+                  QuotationBudget budget  = resolveBudget(),
+                  std::uint32_t viewEpoch = 0);
 
 } // namespace xanadu
 

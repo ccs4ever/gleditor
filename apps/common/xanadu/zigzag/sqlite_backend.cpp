@@ -31,9 +31,6 @@ namespace {
 // Check the VM periodically so the elapsed-time limit can interrupt long
 // statements without invoking the callback for every SQLite opcode.
 constexpr int kProgressInstructionInterval{8192};
-// Let short-lived writer locks clear, then return control instead of waiting
-// indefinitely while a read lens is used from the UI.
-constexpr auto kSqliteBusyWait = std::chrono::milliseconds{250};
 // NULLS FIRST/LAST syntax and the read-only hot-WAL fallback both require
 // SQLite 3.30 or newer.
 constexpr int kMinimumSqliteVersion{3'030'000};
@@ -170,8 +167,10 @@ std::string quoteLiteral(std::string_view s) {
 /// SwarmCatalogIndex::Impl pattern, spec §2.3).
 class SqliteBackend final : public SqlBackend {
 public:
-  SqliteBackend(sqlite3 *db, SqliteOpenOptions opts, std::string journalMode)
-      : db_(db), opts_(opts), journalMode_(std::move(journalMode)) {
+  SqliteBackend(sqlite3 *db, SqliteOpenOptions opts, SqliteLimits limits,
+                std::string journalMode)
+      : db_(db), opts_(opts), limits_(limits),
+        journalMode_(std::move(journalMode)) {
     sqlite3_progress_handler(db_, kProgressInstructionInterval,
                              &SqliteBackend::progressThunk, this);
   }
@@ -320,8 +319,8 @@ public:
     case SQLITE_BLOB: {
       const auto *p  = sqlite3_column_blob(st, i);
       const auto n   = sqlite3_column_bytes(st, i);
-      const auto cap = static_cast<int>(
-          std::min<std::size_t>(opts_.blobBytes, static_cast<std::size_t>(n)));
+      const auto cap = static_cast<int>(std::min<std::size_t>(
+          limits_.maxBlobBytes, static_cast<std::size_t>(n)));
       std::vector<std::byte> bytes(static_cast<std::size_t>(cap));
       if (cap > 0 && p) {
         std::memcpy(bytes.data(), p, static_cast<std::size_t>(cap));
@@ -405,7 +404,7 @@ public:
         return std::vector<std::vector<SqlValue>>{};
       }
       be_->deadline_ = std::chrono::steady_clock::now() +
-                       std::chrono::milliseconds(be_->opts_.progressSliceMs);
+                       std::chrono::milliseconds(be_->limits_.statementSliceMs);
       std::vector<std::vector<SqlValue>> rows;
       const int ncols = sqlite3_column_count(st_);
       while (rows.size() < limit) {
@@ -701,6 +700,8 @@ public:
 
   sqlite3 *db_;
   SqliteOpenOptions opts_;
+  /// The `lens.sqlite.*` rows as they stood when the database was opened.
+  SqliteLimits limits_;
   std::string journalMode_;
   bool internal_{false};
   bool windowCursorLive_{false};
@@ -768,7 +769,12 @@ openSqliteBackend(std::string_view path, const SqliteOpenOptions &opts) {
     }
     return std::unexpected(err);
   }
-  sqlite3_busy_timeout(db, static_cast<int>(kSqliteBusyWait.count()));
+  // The rows in force now, kept for this database's life (they apply to a
+  // database opened after an edit). A short busy wait lets writer locks clear
+  // and then returns control instead of waiting while a read lens is used
+  // from the UI.
+  const SqliteLimits limits = zigzagLimits().sqlite;
+  sqlite3_busy_timeout(db, static_cast<int>(limits.busyWaitMs));
   auto mode = openPragmas(db, opts.writable);
   if (!mode) {
     std::string err = mode.error();
@@ -776,7 +782,7 @@ openSqliteBackend(std::string_view path, const SqliteOpenOptions &opts) {
     return std::unexpected(err);
   }
   auto be = std::unique_ptr<SqliteBackend>(
-      new SqliteBackend(db, opts, std::move(*mode)));
+      new SqliteBackend(db, opts, limits, std::move(*mode)));
   be->installAuthorizer();
   return be;
 }

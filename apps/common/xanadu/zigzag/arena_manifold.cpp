@@ -505,13 +505,14 @@ CellRef ArenaManifold::proxyFor(const std::uint32_t space,
       }
       return true;
     };
-    DimensionLookupBudget lookupBudget{dimensionLookupLimits_};
+    DimensionLookupBudget lookupBudget{dimensionLookupLimits()};
     const auto chargeProbe = [&](const Manifold &manifold,
                                  const CellRef owner) {
       const std::size_t amount = 1 + manifold.dimensionsOf(owner).size();
       if (amount > lookupBudget.workRemaining || !chargeLookupWork(amount)) {
         throw BudgetExhausted(
-            "proxy collision edge probe exhausted its configured budget");
+            "proxy collision edge probe exhausted its configured budget",
+            arena_key::lookupWork);
       }
       lookupBudget.workRemaining -= amount;
     };
@@ -918,7 +919,7 @@ ArenaManifold::snapshotLinks(
 
   std::size_t workRemaining     = limits.maxWork;
   std::size_t candidateAttempts = 0;
-  DimensionLookupBudget nameBudget{dimensionLookupLimits_};
+  DimensionLookupBudget nameBudget{dimensionLookupLimits()};
   std::vector<DimRef> candidates;
   auto spend = [&](const std::size_t amount = 1) {
     if (amount > workRemaining) {
@@ -1513,11 +1514,12 @@ ArenaManifold::boundDimensionSet(const DimRef dim) const noexcept {
   return gleditor::cpp26::nullopt;
 }
 
-ArenaManifold *ArenaManifold::materializeFrontier(const std::uint32_t space,
-                                                  const CellRef foreignHead,
-                                                  const DimRef foreignDim,
-                                                  const DimVector dir,
-                                                  const std::size_t maxSteps) {
+ArenaManifold *ArenaManifold::materializeFrontier(
+    const std::uint32_t space, const CellRef foreignHead,
+    const DimRef foreignDim, const DimVector dir,
+    const std::optional<std::size_t> maxStepsOverride) {
+  const std::size_t maxSteps =
+      maxStepsOverride.value_or(zigzagLimits().frontier.maxSteps);
   const auto s = spaceAt(space);
   if (!s || !s->manifold) {
     return this;
@@ -4542,13 +4544,20 @@ struct PrefixRunRange {
   std::uint64_t end{0};
 };
 
-struct ArenaPrefixCodecLimits {
-  static constexpr std::uint32_t maxSlots   = 1'000'000;
-  static constexpr std::uint32_t maxLinks   = 4'000'000;
-  static constexpr std::uint32_t maxContent = 4'000'000;
-  static constexpr std::uint32_t maxShadows = 1'000'000;
-  static constexpr std::uint32_t maxDims    = 100'000;
-};
+/// The key of the first `arena.prefix.*` row a prefix of these sizes runs into,
+/// against the limits in force; nothing when it fits.
+std::optional<std::string_view>
+prefixLimitKey(const std::size_t slots, const std::size_t links,
+               const std::size_t content, const std::size_t shadows,
+               const std::size_t dimensions) noexcept {
+  const auto &limits = zigzagLimits().prefix;
+  if (slots > limits.maxSlots) return arena_key::prefixSlots;
+  if (links > limits.maxLinks) return arena_key::prefixLinks;
+  if (content > limits.maxContent) return arena_key::prefixContent;
+  if (shadows > limits.maxShadows) return arena_key::prefixShadows;
+  if (dimensions > limits.maxDimensions) return arena_key::prefixDimensions;
+  return std::nullopt;
+}
 
 bool disjointRuns(std::vector<PrefixRunRange> &ranges) {
   std::ranges::sort(ranges, {}, &PrefixRunRange::begin);
@@ -4574,13 +4583,16 @@ bool prefixHasRepresentableSizes(
          });
 }
 
+std::optional<std::string_view>
+prefixSnapshotLimitKey(const ArenaManifold::PrefixSnapshot &snapshot) noexcept {
+  return prefixLimitKey(snapshot.slots.size(), snapshot.links.size(),
+                        snapshot.content.size(), snapshot.shadowOrder.size(),
+                        snapshot.arenaDims.size());
+}
+
 bool prefixWithinCodecLimits(
     const ArenaManifold::PrefixSnapshot &snapshot) noexcept {
-  return snapshot.slots.size() <= ArenaPrefixCodecLimits::maxSlots &&
-         snapshot.links.size() <= ArenaPrefixCodecLimits::maxLinks &&
-         snapshot.content.size() <= ArenaPrefixCodecLimits::maxContent &&
-         snapshot.shadowOrder.size() <= ArenaPrefixCodecLimits::maxShadows &&
-         snapshot.arenaDims.size() <= ArenaPrefixCodecLimits::maxDims &&
+  return !prefixSnapshotLimitKey(snapshot) &&
          snapshot.scratch.size() <= std::numeric_limits<std::uint32_t>::max() &&
          std::ranges::all_of(snapshot.arenaDims, [&](const auto &entry) {
            return entry.first.size() <=
@@ -4723,6 +4735,17 @@ bool ArenaManifold::hasUnsupportedUntrackedPrefixIdentity() const noexcept {
          authorshipRoot_.has_value() || storesRankTail_.has_value();
 }
 
+std::optional<std::string_view>
+ArenaManifold::prefixLimitStop(const Mark &m) const {
+  const auto dimensions =
+      std::ranges::count_if(arenaDims_, [&](const auto &entry) {
+        const DimRef dim = entry.second;
+        return !isEphemeral(dim) || (dim & ~ephemeralBit) < m.cellCount;
+      });
+  return prefixLimitKey(m.cellCount, m.linkSize, m.contentSize, m.shadowCount,
+                        static_cast<std::size_t>(dimensions));
+}
+
 std::expected<ArenaManifold::PrefixSnapshot, ArenaRefusal>
 ArenaManifold::exportPrefix(const Mark &m) const {
   if (m.cellCount > slots_.size() || m.linkSize > links_.size() ||
@@ -4742,11 +4765,8 @@ ArenaManifold::exportPrefix(const Mark &m) const {
         const DimRef dim = entry.second;
         return !isEphemeral(dim) || (dim & ~ephemeralBit) < m.cellCount;
       });
-  if (m.cellCount > ArenaPrefixCodecLimits::maxSlots ||
-      m.linkSize > ArenaPrefixCodecLimits::maxLinks ||
-      m.contentSize > ArenaPrefixCodecLimits::maxContent ||
-      m.shadowCount > ArenaPrefixCodecLimits::maxShadows ||
-      prefixDimCount > ArenaPrefixCodecLimits::maxDims ||
+  if (prefixLimitKey(m.cellCount, m.linkSize, m.contentSize, m.shadowCount,
+                     static_cast<std::size_t>(prefixDimCount)) ||
       m.scratchSize > std::numeric_limits<std::uint32_t>::max()) {
     return std::unexpected{ArenaRefusal::PrefixLimitExceeded};
   }
@@ -5012,7 +5032,9 @@ bool readStr(std::string_view &in, std::string &out) {
 std::string encodeArenaPrefix(const ArenaManifold::PrefixSnapshot &snapshot) {
   if (!prefixHasRepresentableSizes(snapshot) ||
       !prefixWithinCodecLimits(snapshot) || !prefixWireSize(snapshot)) {
-    throw std::length_error("arena prefix exceeds APF2 codec limits");
+    throw LimitExceeded(
+        "arena prefix exceeds APF2 codec limits",
+        prefixSnapshotLimitKey(snapshot).value_or(std::string_view{}));
   }
   std::string out;
   out.append("APF2", 4);
@@ -5073,13 +5095,14 @@ std::string encodeArenaPrefix(const ArenaManifold::PrefixSnapshot &snapshot) {
   return out;
 }
 
-std::optional<ArenaManifold::PrefixSnapshot>
+std::expected<ArenaManifold::PrefixSnapshot, PrefixDecodeRefusal>
 decodeArenaPrefix(std::string_view bytes) {
   if (bytes.size() > std::numeric_limits<std::uint32_t>::max() ||
       bytes.size() < 4 || bytes.substr(0, 4) != "APF2") {
-    return std::nullopt;
+    return std::unexpected{PrefixDecodeRefusal{}};
   }
   bytes.remove_prefix(4);
+  const auto &limits = zigzagLimits().prefix;
 
   ArenaManifold::PrefixSnapshot out{};
   if (!readU32(bytes, out.mark.cellCount) ||
@@ -5095,13 +5118,15 @@ decodeArenaPrefix(std::string_view bytes) {
       !readU32(bytes, out.mark.proxyShadowedEdgeCount) ||
       !readU32(bytes, out.mark.quoteSpaceCount) ||
       !readU32(bytes, out.mark.dimensionCount)) {
-    return std::nullopt;
+    return std::unexpected{PrefixDecodeRefusal{}};
   }
 
   std::uint32_t slotCount = 0;
-  if (!readU32(bytes, slotCount) ||
-      slotCount > ArenaPrefixCodecLimits::maxSlots) {
-    return std::nullopt;
+  if (!readU32(bytes, slotCount)) {
+    return std::unexpected{PrefixDecodeRefusal{}};
+  }
+  if (slotCount > limits.maxSlots) {
+    return std::unexpected{PrefixDecodeRefusal{arena_key::prefixSlots}};
   }
   out.slots.resize(slotCount);
   for (std::uint32_t i = 0; i < slotCount; ++i) {
@@ -5111,70 +5136,79 @@ decodeArenaPrefix(std::string_view bytes) {
         !readU32(bytes, s.lastOp) || !readU32(bytes, s.linkOffset) ||
         !readU16(bytes, s.linkCount) || !readU8(bytes, s.valueKind) ||
         !readU8(bytes, s.flags) || !readU64(bytes, s.valueBits)) {
-      return std::nullopt;
+      return std::unexpected{PrefixDecodeRefusal{}};
     }
   }
 
   std::uint32_t linkCount = 0;
-  if (!readU32(bytes, linkCount) ||
-      linkCount > ArenaPrefixCodecLimits::maxLinks) {
-    return std::nullopt;
+  if (!readU32(bytes, linkCount)) {
+    return std::unexpected{PrefixDecodeRefusal{}};
+  }
+  if (linkCount > limits.maxLinks) {
+    return std::unexpected{PrefixDecodeRefusal{arena_key::prefixLinks}};
   }
   out.links.resize(linkCount);
   for (std::uint32_t i = 0; i < linkCount; ++i) {
     auto &l = out.links[i];
     if (!readU32(bytes, l.dim) || !readU32(bytes, l.pos) ||
         !readU32(bytes, l.neg)) {
-      return std::nullopt;
+      return std::unexpected{PrefixDecodeRefusal{}};
     }
   }
 
   std::uint32_t contentCount = 0;
-  if (!readU32(bytes, contentCount) ||
-      contentCount > ArenaPrefixCodecLimits::maxContent) {
-    return std::nullopt;
+  if (!readU32(bytes, contentCount)) {
+    return std::unexpected{PrefixDecodeRefusal{}};
+  }
+  if (contentCount > limits.maxContent) {
+    return std::unexpected{PrefixDecodeRefusal{arena_key::prefixContent}};
   }
   out.content.resize(contentCount);
   for (std::uint32_t i = 0; i < contentCount; ++i) {
     auto &c = out.content[i];
     if (!readU32(bytes, c.scroll) || !readU64(bytes, c.start) ||
         !readU64(bytes, c.length)) {
-      return std::nullopt;
+      return std::unexpected{PrefixDecodeRefusal{}};
     }
   }
 
   if (!readStr(bytes, out.scratch)) {
-    return std::nullopt;
+    return std::unexpected{PrefixDecodeRefusal{}};
   }
 
   std::uint32_t shadowCount = 0;
-  if (!readU32(bytes, shadowCount) ||
-      shadowCount > ArenaPrefixCodecLimits::maxShadows) {
-    return std::nullopt;
+  if (!readU32(bytes, shadowCount)) {
+    return std::unexpected{PrefixDecodeRefusal{}};
+  }
+  if (shadowCount > limits.maxShadows) {
+    return std::unexpected{PrefixDecodeRefusal{arena_key::prefixShadows}};
   }
   out.shadowOrder.resize(shadowCount);
   for (std::uint32_t i = 0; i < shadowCount; ++i) {
     if (!readU32(bytes, out.shadowOrder[i])) {
-      return std::nullopt;
+      return std::unexpected{PrefixDecodeRefusal{}};
     }
   }
 
   std::uint32_t dimCount = 0;
-  if (!readU32(bytes, dimCount) || dimCount > ArenaPrefixCodecLimits::maxDims) {
-    return std::nullopt;
+  if (!readU32(bytes, dimCount)) {
+    return std::unexpected{PrefixDecodeRefusal{}};
+  }
+  if (dimCount > limits.maxDimensions) {
+    return std::unexpected{PrefixDecodeRefusal{arena_key::prefixDimensions}};
   }
   for (std::uint32_t i = 0; i < dimCount; ++i) {
     std::string name;
     DimRef dim = noCell;
     if (!readStr(bytes, name) || !readU32(bytes, dim)) {
-      return std::nullopt;
+      return std::unexpected{PrefixDecodeRefusal{}};
     }
     if (!out.arenaDims.emplace(std::move(name), dim).second) {
-      return std::nullopt;
+      return std::unexpected{PrefixDecodeRefusal{}};
     }
   }
   if (!bytes.empty()) {
-    return std::nullopt;
+    return std::unexpected{PrefixDecodeRefusal{}};
   }
   return out;
 }

@@ -130,7 +130,7 @@ classifyRuntimeObjectRoot(const ArenaManifold &arena, const CellRef root,
   if (rootTextResult == TextReadResult::FuelExhausted)
     return RuntimeObjectClaimResult::FuelExhausted;
   if (rootTextResult == TextReadResult::LimitExceeded)
-    return RuntimeObjectClaimResult::ProbeLimitExceeded;
+    return RuntimeObjectClaimResult::MappingWorkExceeded;
   if (rootTextResult == TextReadResult::Unreadable)
     return RuntimeObjectClaimResult::Unreadable;
   if (rootText != runtimeObjectProbeText)
@@ -142,7 +142,7 @@ classifyRuntimeObjectRoot(const ArenaManifold &arena, const CellRef root,
         foreign->space, claimDimension, mappingWork, chargeWork);
     if (!mapped)
       return fuelExhausted ? RuntimeObjectClaimResult::FuelExhausted
-                           : RuntimeObjectClaimResult::ProbeLimitExceeded;
+                           : RuntimeObjectClaimResult::MappingWorkExceeded;
     workRemaining = mappingWork;
     if (*mapped) {
       source.claimDimension = **mapped;
@@ -155,7 +155,7 @@ classifyRuntimeObjectRoot(const ArenaManifold &arena, const CellRef root,
           runtimeObjectClaimDimensionName, *source.reader, budget, chargeWork);
       if (!named)
         return fuelExhausted ? RuntimeObjectClaimResult::FuelExhausted
-                             : RuntimeObjectClaimResult::ProbeLimitExceeded;
+                             : RuntimeObjectClaimResult::MappingWorkExceeded;
       if (!*named) return RuntimeObjectClaimResult::NoClaim;
       source.claimDimension = **named;
       workRemaining         = budget.workRemaining;
@@ -166,7 +166,7 @@ classifyRuntimeObjectRoot(const ArenaManifold &arena, const CellRef root,
                              ? source.manifold->dimensionsOf(source.root)
                              : arena.dimensionsOf(source.root);
   if (relations.size() > limits.maxRootRelations)
-    return RuntimeObjectClaimResult::ProbeLimitExceeded;
+    return RuntimeObjectClaimResult::RootRelationsExceeded;
 
   std::optional<CellRef> candidate;
   for (const auto &relation : relations) {
@@ -174,7 +174,7 @@ classifyRuntimeObjectRoot(const ArenaManifold &arena, const CellRef root,
     if (spent == InspectionSpend::FuelExhausted)
       return RuntimeObjectClaimResult::FuelExhausted;
     if (spent == InspectionSpend::LocalLimit)
-      return RuntimeObjectClaimResult::ProbeLimitExceeded;
+      return RuntimeObjectClaimResult::MappingWorkExceeded;
     if (relation.dim != source.claimDimension) continue;
     if (candidate) return RuntimeObjectClaimResult::Unreadable;
     const auto positive = relation.neighbor(DimVector::POS);
@@ -191,7 +191,7 @@ classifyRuntimeObjectRoot(const ArenaManifold &arena, const CellRef root,
       source.manifold != nullptr ? source.manifold->dimensionsOf(*candidate)
                                  : arena.dimensionsOf(*candidate);
   if (candidateRelations.size() > limits.maxRootRelations)
-    return RuntimeObjectClaimResult::ProbeLimitExceeded;
+    return RuntimeObjectClaimResult::RootRelationsExceeded;
   bool sawClaimDimension = false;
   bool hasBacklink       = false;
   for (const auto &relation : candidateRelations) {
@@ -199,7 +199,7 @@ classifyRuntimeObjectRoot(const ArenaManifold &arena, const CellRef root,
     if (spent == InspectionSpend::FuelExhausted)
       return RuntimeObjectClaimResult::FuelExhausted;
     if (spent == InspectionSpend::LocalLimit)
-      return RuntimeObjectClaimResult::ProbeLimitExceeded;
+      return RuntimeObjectClaimResult::MappingWorkExceeded;
     if (relation.dim != source.claimDimension) continue;
     if (sawClaimDimension) return RuntimeObjectClaimResult::Unreadable;
     sawClaimDimension = true;
@@ -219,7 +219,7 @@ classifyRuntimeObjectRoot(const ArenaManifold &arena, const CellRef root,
   if (targetTextResult == TextReadResult::FuelExhausted)
     return RuntimeObjectClaimResult::FuelExhausted;
   if (targetTextResult == TextReadResult::LimitExceeded)
-    return RuntimeObjectClaimResult::ProbeLimitExceeded;
+    return RuntimeObjectClaimResult::MappingWorkExceeded;
   if (targetTextResult == TextReadResult::Unreadable)
     return RuntimeObjectClaimResult::Unreadable;
   if (targetText == closureDescriptorKind || targetText == closureValueTag ||
@@ -285,7 +285,8 @@ readQueryScalar(ArenaManifold &arena, const CellRef cell,
       break;
     case RuntimeObjectClaimResult::Claimed:
       return std::unexpected(QueryScalarReadError::UnsupportedHandle);
-    case RuntimeObjectClaimResult::ProbeLimitExceeded:
+    case RuntimeObjectClaimResult::RootRelationsExceeded:
+    case RuntimeObjectClaimResult::MappingWorkExceeded:
     case RuntimeObjectClaimResult::Unreadable:
       return std::unexpected(QueryScalarReadError::Unreadable);
     case RuntimeObjectClaimResult::FuelExhausted:

@@ -384,7 +384,9 @@ constexpr ShadowCommit &operator&=(ShadowCommit &a,
 }
 
 struct PromotionBudget {
-  std::uint32_t maxOps{65536}; ///< reachable-cell bound (NOT an op count)
+  /// Reachable-cell bound (NOT an op count). The default is the promotion
+  /// bound in force (`vortex.promote.max_cells`), read when a budget is made.
+  std::uint32_t maxOps{zigzagLimits().promotionCells};
   /// Per-cell emission policy for shadowed persistent cells.
   /// std::nullopt (the default) is the legacy additive-everything path,
   /// bit-identical to the behavior before this field existed. When set, it
@@ -567,8 +569,12 @@ public:
                  const xanadu::SpanReader *reader = nullptr) const;
   [[nodiscard]] std::optional<DimRef>
   dimensionNamed(std::string_view name, const xanadu::SpanReader &reader) const;
+  /// The bounds of this arena's dimension-name lookups: the ones its owner
+  /// set for a known larger source, else the `arena.dimension_lookup.*` rows
+  /// in force now, read at each lookup so an edit reaches an arena that
+  /// already exists.
   [[nodiscard]] DimensionLookupLimits dimensionLookupLimits() const noexcept {
-    return dimensionLookupLimits_;
+    return dimensionLookupLimits_.value_or(zigzagLimits().dimensionLookup);
   }
   ArenaManifold *
   setDimensionLookupLimits(DimensionLookupLimits limits) noexcept {
@@ -741,10 +747,10 @@ public:
 
   /// Pre-mints a frontier of canonical proxies along @p foreignDim starting at
   /// @p foreignHead.
-  ArenaManifold *materializeFrontier(std::uint32_t space, CellRef foreignHead,
-                                     DimRef foreignDim,
-                                     DimVector dir        = DimVector::POS,
-                                     std::size_t maxSteps = 100);
+  ArenaManifold *
+  materializeFrontier(std::uint32_t space, CellRef foreignHead,
+                      DimRef foreignDim, DimVector dir = DimVector::POS,
+                      std::optional<std::size_t> maxSteps = std::nullopt);
 
   /// Limits remain active across choice-point rollback: failed work costs fuel.
   ArenaManifold *setExecutionLimits(std::uint32_t cells, std::size_t work,
@@ -1321,6 +1327,10 @@ public:
   /// represent.
   [[nodiscard]] std::expected<PrefixSnapshot, ArenaRefusal>
   exportPrefix(const Mark &m) const;
+  /// The `arena.prefix.*` row the prefix at @p m runs past, as data, when
+  /// `exportPrefix` refuses it as `ArenaRefusal::PrefixLimitExceeded`.
+  [[nodiscard]] std::optional<std::string_view>
+  prefixLimitStop(const Mark &m) const;
 
   /// Hydrate a mark-free arena with a parent's prefix snapshot, rebuilding
   /// overlay_ from shadowed base cells and installing one synthetic, evictable
@@ -1521,7 +1531,7 @@ private:
   const xanadu::SpanReader *defaultReader_{nullptr};
   mutable std::optional<std::size_t> workRemaining_;
   std::optional<std::size_t> scratchLimit_;
-  DimensionLookupLimits dimensionLookupLimits_{};
+  std::optional<DimensionLookupLimits> dimensionLookupLimits_;
 };
 
 /**
@@ -1596,7 +1606,15 @@ promote(xanadu::Store &store, const xanadu::MicroversionId &parent,
 [[nodiscard]] std::string
 encodeArenaPrefix(const ArenaManifold::PrefixSnapshot &snapshot);
 
-[[nodiscard]] std::optional<ArenaManifold::PrefixSnapshot>
+/// Why an encoded arena prefix was not decoded: @p limit is the
+/// `arena.prefix.*` row its sizes ran past, as data, or empty when the bytes
+/// are malformed.
+struct PrefixDecodeRefusal {
+  std::optional<std::string_view> limit;
+  bool operator==(const PrefixDecodeRefusal &) const = default;
+};
+
+[[nodiscard]] std::expected<ArenaManifold::PrefixSnapshot, PrefixDecodeRefusal>
 decodeArenaPrefix(std::string_view bytes);
 
 } // namespace zigzag

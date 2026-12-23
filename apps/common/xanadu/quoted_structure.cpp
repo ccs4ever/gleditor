@@ -273,8 +273,8 @@ std::vector<zigzag::CellRef>
 evaluateSelector(const Selector &selector,
                  const zigzag::Manifold &foreignManifold,
                  const Store &foreignStore, const QuotationBudget &budget,
-                 QuotationState &outState) {
-  outState = QuotationState::Resolved;
+                 QuotationStop &outStop) {
+  outStop = {QuotationState::Resolved, {}};
   std::vector<zigzag::CellRef> results;
 
   switch (selector.kind) {
@@ -300,7 +300,7 @@ evaluateSelector(const Selector &selector,
       visited.insert(cur);
       results.push_back(cur);
       if (results.size() >= budget.maxCells) {
-        outState = QuotationState::TooLarge;
+        outStop = {QuotationState::TooLarge, budget.cellsLimit};
         return results;
       }
       const auto next = foreignManifold.linked(cur, *selector.rankDim,
@@ -328,7 +328,7 @@ evaluateSelector(const Selector &selector,
       results.push_back(u);
 
       if (results.size() >= budget.maxCells) {
-        outState = QuotationState::TooLarge;
+        outStop = {QuotationState::TooLarge, budget.cellsLimit};
         return results;
       }
 
@@ -348,7 +348,7 @@ evaluateSelector(const Selector &selector,
 
   case Selector::Kind::Query: {
     if (selector.queryLanguageVersion != kSupportedVqlLanguageVersion) {
-      outState = QuotationState::Unintelligible;
+      outStop = {QuotationState::Unintelligible, {}};
       return {};
     }
 
@@ -359,13 +359,13 @@ evaluateSelector(const Selector &selector,
       vql::QueryExecutor executor(engine, vm);
       const auto execution = executor.execute(selector.query);
       if (!execution) {
-        outState = QuotationState::Unintelligible;
+        outStop = {QuotationState::Unintelligible, {}};
         return {};
       }
       results = *execution;
 
       if (results.size() >= budget.maxCells) {
-        outState = QuotationState::TooLarge;
+        outStop = {QuotationState::TooLarge, budget.cellsLimit};
         return results;
       }
 
@@ -381,7 +381,7 @@ evaluateSelector(const Selector &selector,
             });
       }
     } catch (...) {
-      outState = QuotationState::Unintelligible;
+      outStop = {QuotationState::Unintelligible, {}};
       return {};
     }
     break;
@@ -402,24 +402,24 @@ std::optional<Quotation> readQuotation(const zigzag::Manifold &manifold,
 std::vector<zigzag::CellRef>
 evaluateSelector(const Selector &selector,
                  const zigzag::Manifold &foreignManifold,
-                 const QuotationBudget &budget, QuotationState &outState) {
+                 const QuotationBudget &budget, QuotationStop &outStop) {
   if (const auto *store = foreignManifold.store()) {
-    return evaluateSelector(selector, foreignManifold, *store, budget,
-                            outState);
+    return evaluateSelector(selector, foreignManifold, *store, budget, outStop);
   }
-  outState = QuotationState::Unintelligible;
+  outStop = {QuotationState::Unintelligible, {}};
   return {};
 }
 
-void resolveQuotations(zigzag::ArenaManifold &arena,
-                       const zigzag::Manifold &base, const Store &localStore,
-                       IForeignSource &source, const QuotationBudget budget,
-                       const std::uint32_t viewEpoch) {
+std::vector<QuotationSkip>
+resolveQuotations(zigzag::ArenaManifold &arena, const zigzag::Manifold &base,
+                  const Store &localStore, IForeignSource &source,
+                  const QuotationBudget budget, const std::uint32_t viewEpoch) {
   (void)viewEpoch;
+  std::vector<QuotationSkip> skipped;
   const auto dimQuotes      = base.dimensionNamed(kDimQuotes, localStore);
   const auto dimQuotesState = base.dimensionNamed(kDimQuotesState, localStore);
   if (!dimQuotes || !dimQuotesState) {
-    return;
+    return skipped;
   }
 
   // Find all reachable quotation heads across base
@@ -467,6 +467,7 @@ void resolveQuotations(zigzag::ArenaManifold &arena,
     // Preselection budget check: op path size
     if (foreignDoc.store->opCount() * sizeof(CompactOpNode) >
         budget.maxOpBytes) {
+      skipped.push_back({qCell, QuotationState::TooLarge, budget.opBytesLimit});
       continue;
     }
 
@@ -517,11 +518,14 @@ void resolveQuotations(zigzag::ArenaManifold &arena,
       }
     }
 
-    QuotationState qState = QuotationState::Resolved;
-    const auto selected   = evaluateSelector(selector, *foreignFold,
-                                             *foreignDoc.store, budget, qState);
+    QuotationStop stop;
+    const auto selected = evaluateSelector(selector, *foreignFold,
+                                           *foreignDoc.store, budget, stop);
 
-    if (qState != QuotationState::Resolved || selected.empty()) {
+    if (stop.state != QuotationState::Resolved || selected.empty()) {
+      if (stop.state == QuotationState::TooLarge) {
+        skipped.push_back({qCell, stop.state, stop.limit});
+      }
       continue;
     }
 
@@ -606,6 +610,7 @@ void resolveQuotations(zigzag::ArenaManifold &arena,
       }
     }
   }
+  return skipped;
 }
 
 } // namespace xanadu

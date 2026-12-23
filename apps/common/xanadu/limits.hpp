@@ -30,6 +30,7 @@
 #include <vector>
 
 #include "common/xanadu/limit_row.hpp"
+#include "common/xanadu/quotation_limits.hpp"
 #include "common/xanadu/store.hpp"
 #include "common/xanadu/system_docs.hpp"
 #include "common/xanadu/user_permascroll.hpp"
@@ -45,6 +46,7 @@
 #include "common/xanadu/vortex/vortex_vm.hpp"
 #include "common/xanadu/vpl/run_limits.hpp"
 #include "common/xanadu/vql/run_limits.hpp"
+#include "common/xanadu/zigzag/arena_limits.hpp"
 
 namespace zigzag::vortex {
 struct WorkerContext;
@@ -99,6 +101,9 @@ struct EngineLimits {
   vql::VqlRunLimits vql{};
   vpl::VplRunLimits vpl{};
   vlace::VlaceLimits vlace{};
+  // L6: the ZigZag arena and its readers, and quotation resolution.
+  zigzag::ZigzagLimits arena{};
+  QuotationLimits quotation{};
 
   bool operator==(const EngineLimits &) const = default;
 
@@ -145,6 +150,16 @@ struct EngineLimits {
   /// module ABI row `vortex.mesh.max_artifact_nodes`. Called by the host's
   /// live reload and by a program's start and refresh.
   void applyMesh() const;
+  /// Puts the arena limits in force for the process (`setZigzagLimits`): an
+  /// arena, decoder or reader checks them where it checks, so one made before
+  /// this call sees the new values at its next check. `promotionCells`
+  /// follows the row `vortex.promote.max_cells`. The `lens.sqlite.*` rows
+  /// reach a database opened after the call. Called by the host's live reload
+  /// and by a program's start and refresh.
+  void applyArena() const;
+  /// Puts the quotation limits in force for the process
+  /// (`setQuotationLimits`), the same way.
+  void applyQuotation() const;
   /// The VQL run ceiling of one executor's options.
   void apply(vql::QueryExecutionOptions &options) const;
   /// The VPL cycle budget of one engine.

@@ -304,8 +304,10 @@ TEST(SqliteBackendTest, SnapshotRequiresWal) {
 
 TEST(SqliteBackendTest, BlobBudgetTruncatesButDoesNotFail) {
   FixtureDb f("wal");
-  auto be =
-      openSqliteBackend(f.path.string(), SqliteOpenOptions{.blobBytes = 2});
+  auto limits                = zigzag::zigzagLimits();
+  limits.sqlite.maxBlobBytes = 2;
+  const zigzag::ScopedZigzagLimits edited{limits};
+  auto be = openSqliteBackend(f.path.string());
   ASSERT_TRUE(be.has_value()) << be.error();
   auto cur = (*be)->prepare("SELECT note FROM invoices WHERE id=1", {});
   ASSERT_TRUE(cur.has_value()) << cur.error();

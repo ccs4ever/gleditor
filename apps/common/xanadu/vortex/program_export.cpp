@@ -82,10 +82,14 @@ void collectClosureReferences(const VortexCore &core, const VortexVM &vm,
   const auto metadataBytes = vm.closureLimits().maxMetadataBytes;
   const auto claim         = zigzag::classifyRuntimeObjectRoot(
       core.arena(), root, *dimension,
-      {.maxRootRelations = 64,
-               .maxMappingWork   = metadataBytes > SIZE_MAX / 4
-                                       ? SIZE_MAX
-                                       : std::max<std::size_t>(4096, metadataBytes * 4)});
+      {.maxRootRelations =
+                   zigzag::zigzagLimits().runtimeObject.maxRootRelations,
+               .maxMappingWork =
+           metadataBytes > SIZE_MAX / 4
+                       ? SIZE_MAX
+                       : std::max<std::size_t>(
+                     zigzag::zigzagLimits().runtimeObject.maxMappingWork,
+                     metadataBytes * 4)});
   if (claim == zigzag::RuntimeObjectClaimResult::FuelExhausted)
     throw std::runtime_error("Vortex evaluation work budget exhausted");
   if (claim != zigzag::RuntimeObjectClaimResult::Claimed)
