@@ -1288,7 +1288,7 @@ dimension, no version bump and no reader change beyond reading a double where an
 `SettingSchemaShape` gained `realBounds` beside `bounds`; the editor, the refresh of stored min/max
 (`refreshBounds`) and `EngineLimits::load` handle both.
 
-**Moved in (17 rows, the old channel deleted).** The seven real-valued epistemic thresholds,
+**Moved in (12 rows, the old channel deleted).** The seven real-valued epistemic thresholds,
 `vagent.epistemic.suspect_fraction`, `time_suspect_fraction`, `freeze_majority`,
 `gate_suspect_fraction`, `gate_fault_fraction`, `gate_slow_fraction` and `clock_repair_fraction`;
 `vagent.renew_fraction`, `vagent.maintain_backoff` and `vagent.send_retry_interval` (seconds); and,
