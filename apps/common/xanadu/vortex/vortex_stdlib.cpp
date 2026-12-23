@@ -4942,12 +4942,8 @@ std::optional<std::string> VortexStdLib::ioReadFile(std::string_view path) {
     return std::nullopt;
   }
   const auto size = file.tellg();
-  if (size < 0) {
+  if (size < 0 || static_cast<std::size_t>(size) > stdLimits_.maxInputBytes) {
     return std::nullopt;
-  }
-  if (static_cast<std::size_t>(size) > stdLimits_.maxInputBytes) {
-    throw zigzag::LimitExceeded("std:io input exceeds its byte limit",
-                                limit_key::kIoMaxInputBytes);
   }
   chargeWork(core_.arena(), static_cast<std::size_t>(size));
   file.seekg(0, std::ios::beg);
@@ -4968,8 +4964,7 @@ std::optional<std::string> VortexStdLib::ioReadStdin() {
     if (count <= 0) break;
     if (result.size() + static_cast<std::size_t>(count) >
         stdLimits_.maxInputBytes) {
-      throw zigzag::LimitExceeded("std:io input exceeds its byte limit",
-                                  limit_key::kIoMaxInputBytes);
+      return std::nullopt;
     }
     chargeWork(core_.arena(), static_cast<std::size_t>(count));
     result.append(buffer.data(), static_cast<std::size_t>(count));

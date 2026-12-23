@@ -508,7 +508,7 @@ L1 on, per card, §4.2).
 | L0   | `limits.{hpp,cpp}`, `limit_row.hpp` (the std-only `LimitRow`), `EngineLimits`, `fromStore`, `set`, `seedLimitSpecs`, `apply`, live re-application; migrate the 34 existing rows (renaming three, R7) and delete `VortexHostConfig`'s hand copies; the `readSettingsStore` reader; measure open cost and concurrent-writer read | L    | `apps/common/xanadu/limits.*`, `system_docs.*`, `ui/vortex_host.*`                                                              |
 | L0b  | **built** (§7.3): integer `min`/`max` in `SettingSchemaShape` (approval 4): on-disk version bump, old reader deleted, the editor refuses at write time, the row's notes show the range, taken from the registry's `min`/`max`                                                                                                                    | M    | `system_docs.*`, `ui/xanadoc/*` (editor), `tests/xuzz/`                                                                         |
 | L1 (**built**, §7.4) | standalone discovery: `--settings`, default discovery, refusal text names the row, `:limits`/`--show-limits`, `--limit key=value` per-row override (R4), REPL re-read on a changed store version; the ten mains                                                                                                                | M    | `apps/{vquery,vpl,vprolog,vlace,vicon,vagent,vqueryc,vplc,vlacec,viconc}/main.cpp`, `tests/xuzz/`                               |
-| L2   | Vortex VM structs (§1.1), logic/OR-parallel (§1.3), the four cycle rows (R5) with `vlace` seeded at 100'000'000 and its measurement recorded in §7 (R3), `vprolog` solutions, both arity rows `kMaxRelationArity`/`kMaxProviderArity` (R8)                                                                                     | L    | `vortex/vortex_vm.hpp`, `vortex_stdlib.hpp`, `logic_*`, `or_parallel.*`, `vql/execution.*`, `vpl/execution.*`, `vlace/run_vm.*` |
+| L2 (**built**, §7.5) | Vortex VM structs (§1.1), logic/OR-parallel (§1.3), the four cycle rows (R5) with `vlace` seeded at 100'000'000 and its measurement recorded in §7 (R3), `vprolog` solutions, both arity rows `kMaxRelationArity`/`kMaxProviderArity` (R8)                                                                                     | L    | `vortex/vortex_vm.hpp`, `vortex_stdlib.hpp`, `logic_*`, `or_parallel.*`, `vql/execution.*`, `vpl/execution.*`, `vlace/run_vm.*` |
 | L3   | VQL compile and static ceilings (§1.4 rest), vlace nesting, vagent checker/parser (§1.5, §1.6), `intention_backoff`, replace `settingReader`                                                                                                                                                                                   | M    | `vql/compiler.hpp`, `contract_cells`, `static_functor_program`, `frame_eligibility`, `vlace/lower_*`, `vagent/*`                |
 | L4   | native-stack row `max`es: measure and set (§3.5); parser nesting audit for VQL/VPL/vprolog, **and a nesting-bound limit row added to every parser that lacks one** (R9)                                                                                                                                                        | M    | measure, plus the parsers that lack a bound (`vql/parser.cpp`, `vpl/*`, `vprolog/parser.hpp`) and their rows                    |
 | L5   | mesh and actors (§1.7)                                                                                                                                                                                                                                                                                                         | M    | `vortex/mesh_*`                                                                                                                 |
@@ -771,3 +771,97 @@ Findings:
    `settingReader` until L3. A behavioural stop is tested for `vquery` (frame depth), `vlace`
    (frame depth) and `vprolog` (logic cycles); the other programs' pickup is tested by
    `--show-limits`, because their registered rows have no stop reachable from a short program.
+
+### 7.5 Card L2 (built 2026-12-23, branch `l2`)
+
+What exists. Fifty-nine rows join the registry (95 in all), each seeded with the value it had as a
+constant and each with a `Role: ... (unit: ...)` note. Groups, by the struct that owns them (all
+default to the old constant; a row's range is `1` to its member's type, except where noted):
+
+- **VM frame and step** (`vortex_vm.hpp`): `vortex.frame.max_{locals_per_frame 4096,
+  descriptor_records 8192, backing_cells 1'048'576, retained_groups_references 1'048'576}` beside the
+  existing `max_depth`; `vortex.step.max_{parameter_pipeline 1000, name_bytes 65'536}`;
+  `vortex.run.max_cycles 100'000` (what `VortexVM::run` takes when its caller names none).
+- **Closure, guard, choice, bindings, projection**: `vortex.closure.*` (11), `vortex.guard.*` (7),
+  `vortex.choice.*` (2), `vortex.bindings.*` (9), `vortex.projection.*` (4), at the values in §1.1.
+  The three closure rows over the fixed arrays (`max_capture_streams`, `max_applied_streams`,
+  `max_metadata_relations`) have max 64, the size of `closureStreamCapacity` and
+  `closureMetadataRelationCapacity`.
+- **Logic and solver** (`logic_limits.hpp`): `vortex.logic.max_frame_depth 1'000'000`,
+  `vortex.logic.max_locals_per_frame 65'536`, `vprolog.solve.max_solutions 100` (`-m` is its short
+  spelling for one run), beside `vortex.logic.max_cycles 10'000'000`. A logic solve used to raise
+  the VM's frame limits with `max(...)`; it now sets them, so a lower row also lowers the solve.
+- **Arity**: `vortex.logic.max_relation_arity 8` and `vortex.logic.max_provider_arity 5`. Neither
+  sizes a table (each bounds a lookup loop in `logic_compile_core.cpp` and `logic_relations.cpp`),
+  so the rows' max is 255, the opcode operand ceiling, not the 8 and 5 §1.0 feared.
+- **OR-parallel**: `vortex.or_parallel.max_cycles 100'000`, `vortex.or_parallel.max_path_steps
+  65'535` (max 65'535: a path is encoded as 16-bit steps).
+- **Run cycles, one per language** (R5): `vql.run.max_cycles 100'000`, `vpl.run.max_cycles 100'000`,
+  `vlace.run.max_cycles 100'000'000`, and vprolog's is the existing `vortex.logic.max_cycles`. A
+  caller that names its own cycles (a Compiler-level `setCycleLimit`) still wins, never above the
+  row.
+- **vlace depth** (`vlace.eval.max_depth 512`): vlace's own row. `RunLimits` sets the VM's depth to
+  it for the run, with no `max(setting, 512)`, so it can go below 512 as well as above, and the stop
+  names `vlace.eval.max_depth`, not `vortex.frame.max_depth`. `evaluationNestingBudget`,
+  `defaultMaxCycles`, `Driver::limitsInForce` and `kStopRows` are deleted.
+- **Misses** (§1.5a): `vortex.io.max_input_bytes 64 MiB` (one source for the two copies; an oversize read still returns `nullopt`, as before, so it carries no key),
+  `vortex.promote.max_cells 65'536` (`zzPromote`'s default), `vortex.epistemic.*` (6).
+
+How a stop carries its key. `zigzag::BudgetExhausted` gained a constructor taking the row's key
+and a sibling `zigzag::LimitExceeded` (a `length_error`) carries one for size stops; both are read
+through `zigzag::limitKeyOf(exception)`, which dispatches on the type. `ExecutionResult::limitKey`
+(and `Refusal`, and the descriptor errors) carries it as data, set at the throw or return site from
+the same constant (`vortex/limit_keys.hpp`) the row is declared with, so a row and the stop that
+names it cannot drift apart. `VortexVM::run` takes the caller's cycle key and attaches it to a
+cycles stop. The front ends copy it into their own error (`QueryExecutionError`, vpl
+`ExecutionError`, vlace `EvalError`/`DriverError`), and `namingTheRow(message, key, limits)` reads
+only the key; `kStopRows` and the text match are gone. A stop that raised a limit for its own run
+(a logic solve, a vlace run) names the row in force (`FrameLimits::maxDepthRow`). Sample:
+
+```text
+Query failed: Exceeded max cycles (vql.run.max_cycles = 3; raise it with --limit or in system://settings)
+```
+
+Reworded text: `ACycleStopAndAFuelStopAreToldApartByDataNotWords` and
+`NamingTheRowReadsTheKeyAndNeverTheMessage` rewrite the message and show the key unchanged. Two
+consumers that decided by text now read data: `isVmFuelFailure` in `agent_executor.cpp` and the
+`kVmMaxCycles` compare there and in `reconciler.cpp` (a narrow exception to leaving `vagent/` to L3)
+use `ExecutionResult::budgetDimension()` (cycles; fuel, scratch bytes or cells). A logic solve that
+ran out of something other than cycles used to be reported as the cycle budget whatever it ran out
+of; it now says what it ran out of.
+
+Not keyed, and why. Module ABI `Fault` structs and `ArenaManifold` fuel/cell throws have no row (the
+arena is L6); scoped-evaluation refusals are enum-typed; a failed `zzPromote` returns `nullopt`; the
+effective-link snapshot cannot say which of its three caps tripped and is attributed to
+`vortex.projection.max_snapshot_work`; vicon's stops are compile errors, not VM limit stops.
+
+Measurement (the cycle ceiling, R3). A divergent tail loop `letrec loop = fn n => loop (n + 1) in
+loop 0` under `build/vlace --no-settings --limit vlace.run.max_cycles=N`, `-O3`, load average 3 to 7
+(the machine was otherwise idle):
+
+| cycles      | wall   | peak RSS |
+| ----------- | ------ | -------- |
+| 1'000'000   | 5.2 s  | 100 MB   |
+| 10'000'000  | 51.8 s | 687 MB   |
+| 100'000'000 | 528.9 s | 9.7 GB  |
+
+About 5 microseconds and 97 bytes a cycle, linear. The seed (100'000'000) is therefore nine minutes
+and 9.7 GB to refuse a runaway. What comes near it: nothing in the tree. The deepest recursion a
+test runs (`count 1500`) takes about 127'000 cycles, 0.1 percent of the ceiling; no vlace test or
+sample needs a thousandth of it. **Recommendation, not applied:** 10'000'000 (52 s, under 1 GB)
+still has 80 times the headroom of any program in the tree; the owner decides.
+
+VM benchmark (`VortexBenchmarkTest.VMInstructionExecutionRate`, three alternating runs each on
+the merge base 1df35cfc and this branch, load average 2, one other test process running):
+746'640, 748'661, 721'327 instructions/s before (mean 738'900); 742'390, 737'263, 732'484 after
+(mean 737'400). No slowdown beyond noise (-0.2 percent): the key is an optional `string_view`
+beside the fault, written only on a stop. The memoization and operand-fetch benchmarks agree.
+
+Findings.
+
+1. Both arity limits only bound loops; no table is sized by them (§1.0's caution did not hold).
+1. The vlace 512 floor hid a logic floor of the same kind: `FrameLimitScope` raised the VM's
+   limits with `max`, so a setting could never lower a logic solve's depth. Both now set.
+1. `isVmFuelFailure` and `kVmMaxCycles` matched message text; they read the counter now.
+1. Other text-matching of a VM stop in the tree: none found (`zzcore.cpp:20` searches a log). The
+   `vql` and `vlace` compile ceilings, `vagent/` and the arena remain L3 and L6.
