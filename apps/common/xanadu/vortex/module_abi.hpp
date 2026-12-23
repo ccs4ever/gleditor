@@ -13,6 +13,7 @@
 #pragma once
 
 #include <array>
+#include <chrono>
 #include <compare>
 #include <cstddef>
 #include <cstdint>
@@ -342,6 +343,90 @@ struct ModuleOrigin {
   friend bool operator==(const ModuleOrigin &, const ModuleOrigin &) = default;
 };
 
+// -- Capability scopes (ext.capabilities, extensions §5, OAF-36) ------------
+
+/// What a scope is over. The ordinal of each enumerator is the `Scope`
+/// variant's index, so `kindOf` casts one to the other.
+enum class ScopeKind : std::uint8_t {
+  Store,
+  Publication,
+  Span,
+  Endpoint,
+  Service,
+  Target
+};
+enum class Access : std::uint8_t { Read, Write }; // Write includes Read
+enum class Scheme : std::uint8_t { Https, Tcp, Udp };
+
+/// A structured scope: no field is a prefix or a pattern. @p store is the
+/// host's own name for a store.
+struct StoreScope {
+  std::string store;
+  Access access{Access::Read};
+  friend bool operator==(const StoreScope &, const StoreScope &) = default;
+};
+struct PublicationScope {
+  std::string publisher; ///< 64 lowercase hex characters
+  std::string salt;
+  Access access{Access::Read};
+  friend bool operator==(const PublicationScope &,
+                         const PublicationScope &) = default;
+};
+struct SpanScope {
+  std::string scroll;
+  std::uint64_t start{};
+  std::uint64_t length{};
+  Access access{Access::Read};
+  friend bool operator==(const SpanScope &, const SpanScope &) = default;
+};
+struct EndpointScope {
+  Scheme scheme{Scheme::Https};
+  std::string host;
+  std::uint16_t port{};
+  friend bool operator==(const EndpointScope &,
+                         const EndpointScope &) = default;
+};
+struct ServiceScope {
+  std::string service;
+  friend bool operator==(const ServiceScope &, const ServiceScope &) = default;
+};
+struct TargetScope {
+  std::string target; ///< an ext.targets id (extensions §6)
+  friend bool operator==(const TargetScope &, const TargetScope &) = default;
+};
+/// Order matches ScopeKind's ordinals.
+using Scope = std::variant<StoreScope, PublicationScope, SpanScope,
+                           EndpointScope, ServiceScope, TargetScope>;
+static_assert(std::variant_size_v<Scope> ==
+              static_cast<std::size_t>(ScopeKind::Target) + 1);
+
+[[nodiscard]] constexpr ScopeKind kindOf(const Scope &scope) noexcept {
+  return static_cast<ScopeKind>(scope.index());
+}
+
+/// What a module asks for, read from a module-level payload (§5.2): advisory
+/// only, never a grant. @p required makes an unenforceable kind Unsupported
+/// at instantiate; an optional one is recorded and never satisfied.
+struct CapabilityRequest {
+  Scope scope;
+  bool required{};
+  friend bool operator==(const CapabilityRequest &,
+                         const CapabilityRequest &) = default;
+};
+/// What a host granted, chosen at instantiate: the context assigns the id.
+struct ScopeGrant {
+  std::uint64_t id{};
+  Scope scope;
+  std::optional<std::uint64_t> parent; ///< the live grant it was narrowed from
+  std::optional<std::chrono::system_clock::time_point> expiresAt;
+};
+/// What a host asks the context to grant at instantiate.
+struct GrantSpec {
+  Scope scope;
+  std::optional<std::uint64_t> parent;
+  std::optional<std::chrono::system_clock::time_point> expiresAt;
+};
+
 /// A read-only snapshot of a module's records (§7.13).
 struct ModuleInfo {
   std::optional<ModuleId> id; ///< absent before the id row is written
@@ -362,6 +447,10 @@ struct ModuleInfo {
   /// payload block of that namespace), in the order declared; empty for a
   /// module with no declaration, which is written for `vortex.vm`.
   std::vector<std::string> targets;
+  /// The module's capability requests (`ext.capabilities`, module-level
+  /// payload block of that namespace), in the order declared; empty for a
+  /// module with no request, which has the ModuleId it had before OAF-36.
+  std::vector<CapabilityRequest> capabilityRequests;
 };
 
 // -- Faults (§7.7) -----------------------------------------------------------
@@ -386,6 +475,11 @@ enum class RefusalReason : std::uint8_t {
   OpcodeForbidden,
   /// ext.sandbox: an opcode row reaches a service the profile does not list.
   ServiceForbidden,
+  /// ext.capabilities: a GrantSpec or a required CapabilityRequest names a
+  /// ScopeKind this runtime has not registered (Runtime::enableScope).
+  ScopeNotEnforced,
+  /// ext.capabilities: a GrantSpec's scope is not contained in its parent's.
+  NotAttenuated,
 };
 
 /// Legal on Refused, Malformed and Unsupported.
@@ -686,6 +780,12 @@ struct InstanceOptions {
   /// Set on a runtime that has not enabled ext.sandbox, instantiate is
   /// Unsupported and nothing runs: never an unconfined instance.
   std::optional<SandboxProfile> sandbox;
+  /// What the host grants this instance (ext.capabilities, extensions §5): a
+  /// GrantSpec of a ScopeKind this runtime has not registered
+  /// (Runtime::enableScope) is Refused{ScopeNotEnforced}; one with a parent
+  /// not contained in it is Refused{NotAttenuated}. Nothing is instantiated
+  /// on either refusal.
+  std::vector<GrantSpec> grants;
 };
 /// With replaceExistingPath the `base` handle is consumed (§6.7, §7.14).
 struct PublishOptions {
@@ -884,6 +984,16 @@ public:
   /// OpenScope while any scope or stream is open.
   [[nodiscard]] Result<void> unload(InstanceHandle instance) noexcept;
 
+  // -- capabilities (ext.capabilities, extensions §5, OAF-36) --------------
+  /// Marks @p grant and every grant narrowed from it, in whichever instance,
+  /// revoked. The effect is at the next entry (arm re-reads the instance's
+  /// grants); a call already running is not interrupted. InvalidHandle for a
+  /// grant id this context never assigned.
+  [[nodiscard]] Result<void> revokeGrant(std::uint64_t grant) noexcept;
+  /// The grants instantiate assigned to @p instance, in the order granted.
+  [[nodiscard]] std::vector<ScopeGrant>
+  grants(InstanceHandle instance) const noexcept;
+
   // -- scopes and calls ---------------------------------------------------
   [[nodiscard]] Result<CallScope>
   beginScope(const ScopeOptions &options) noexcept;
@@ -1045,6 +1155,16 @@ public:
   /// std::invalid_argument for an empty id. Call before creating contexts.
   Runtime *enableTarget(TargetInfo target);
   [[nodiscard]] bool hasTarget(std::string_view id) const noexcept;
+  /// Marks @p kind as enforced (ext.capabilities, extensions §5): a
+  /// GrantSpec of an unregistered kind is Refused{ScopeNotEnforced} at
+  /// instantiate, and so is a required CapabilityRequest of one, as
+  /// Unsupported with an ExtensionDetail. Enabling "ext.capabilities"
+  /// registers ScopeKind::Service, the one kind this runtime enforces today
+  /// (extensions §5.1); call enableScope directly for any other kind, which
+  /// is accepted and attenuated but enforces nothing beyond bookkeeping.
+  /// Call before creating contexts.
+  Runtime *enableScope(ScopeKind kind);
+  [[nodiscard]] bool hasScope(ScopeKind kind) const noexcept;
   ~Runtime();
   Runtime(const Runtime &)            = delete;
   Runtime &operator=(const Runtime &) = delete;

@@ -14,6 +14,7 @@
 #include <algorithm>
 #include <cstdint>
 #include <expected>
+#include <format>
 #include <limits>
 #include <optional>
 #include <string>
@@ -447,49 +448,128 @@ TEST(VqlTailCallTest, ATailApplyAndAPlainApplyAnswerAlike) {
 }
 
 TEST(VqlTailCallTest, AnAnonymousCalleeIsATailCallToo) {
-  // The parser reads only `$name(...)` as a closure call, so the callee is
-  // swapped in the tree: `spin` applies the closure the def `id` returns, an
-  // expression no name stands for. The lowering reads the closure handle
-  // whatever produced it, and the loop through `spin` and the lambda is flat.
   Session s;
-  s.depth    = 8;
-  auto query = Parser(R"(
+  s.depth                           = 8;
+  constexpr std::string_view source = R"(
       def id($h) := $h;
-      def spin($g, $n) := $g($g, $n);
+      def spin($g, $n) := id($g)($g, $n);
       let $g := \($g, $n) {
         if $n > 0 return spin($g, $n + -1) else return (0)
       };
-      return spin($g, 300))")
-                   .parseQuery();
-  const auto spin =
-      std::ranges::find(query.defs, "spin", &DefDeclaration::name);
-  ASSERT_NE(spin, query.defs.end());
-  const auto &body = *std::get<std::shared_ptr<ValueExpr>>(spin->body);
-  auto &call = *std::get<std::shared_ptr<RuntimeClosureInvocation>>(body.kind);
-  call.callee =
-      ValueExpr{.kind = std::make_shared<FunctionInvocation>(FunctionInvocation{
-                    .name     = "id",
-                    .args     = {ValueExpr{.kind = std::string{"g"}}},
-                    .argNames = {""}})};
+      return spin($g, 80))";
+  std::string message;
+  EXPECT_EQ(s.number(source, &message), std::optional<std::int64_t>{0})
+      << message;
+  EXPECT_GT(s.opcodes(source, OpcodeKind::TailApplyClosure), 0U);
+}
 
-  zigzag::vortex::VortexVM vm{s.core};
-  vm.setFrameLimits(s.limits());
-  QueryExecutor executor(s.engine, vm, {.maxCycles = 10'000'000});
-  const auto result = executor.execute(query);
-  ASSERT_TRUE(result) << result.error().message;
-  ASSERT_EQ(result->size(), 1U);
-  EXPECT_EQ(s.arena.asInt64(result->front()), std::optional<std::int64_t>{0});
+TEST(VqlTailCallTest, PostfixApplicationsUsePlainCallsAsOperands) {
+  for (const std::string_view source : {
+           R"(let $f := \($x) $x + 1; return (($f)(5) + 1))",
+           R"(let $f := \($x) $x + 1; return ($f[0](5) + 1))",
+           R"(return ((\($x) $x + 1)(5) + 1))",
+           R"(return (\($x) { return ($x + 1) }(5) + 1))",
+           R"(let $maker := \($n) \($x) $x + $n; return ($maker(1)(5) + 1))",
+       }) {
+    SCOPED_TRACE(source);
+    Session s;
+    std::string message;
+    EXPECT_EQ(s.number(source, &message), std::optional<std::int64_t>{7})
+        << message;
+    EXPECT_GT(s.opcodes(source, OpcodeKind::ApplyClosure), 0U);
+    EXPECT_EQ(s.opcodes(source, OpcodeKind::TailApplyClosure), 0U);
+  }
+}
 
-  zigzag::vortex::VortexVM counting{s.core};
-  VQLCompiler compiler(s.coordinator, counting);
-  const auto compiled = compiler.compile(query, {});
-  ASSERT_TRUE(compiled.success) << compiled.errorMessage;
-  EXPECT_GT(std::ranges::count_if(compiled.generatedOpcodes,
-                                  [&](const CellRef op) {
-                                    return counting.getOpcodeKind(op) ==
-                                           OpcodeKind::TailApplyClosure;
-                                  }),
-            0);
+TEST(VqlTailCallTest, ParenthesisedAndIndexedCalleesRunFlat) {
+  for (const std::string_view call : {"($self)", "$self[0]"}) {
+    SCOPED_TRACE(call);
+    Session s;
+    s.depth           = 8;
+    const auto source = std::format(
+        R"(let $f := \($n, $acc) {{
+             if $n > 0 return {}($n + -1, $acc + $n) else return ($acc)
+           }}; return $f(80, 0))",
+        call);
+    std::string message;
+    EXPECT_EQ(s.number(source, &message), std::optional<std::int64_t>{sum(80)})
+        << message;
+    EXPECT_GT(s.opcodes(source, OpcodeKind::TailApplyClosure), 0U);
+  }
+}
+
+TEST(VqlTailCallTest, DimensionSelectedCalleesRunFlatAndWorkAsOperands) {
+  for (const std::string_view callee : {"($box/d.callee)", "$box[d.callee]"}) {
+    SCOPED_TRACE(callee);
+    Session s;
+    s.depth                = 8;
+    s.cycles               = 1'000'000;
+    const auto dimension   = s.coordinator.resolveDimension("d.callee");
+    const auto box         = s.arena.makeCell();
+    const auto declaration = std::format(
+        R"(let $f := \($box, $n) {{
+             if $n > 0 return {}($box, $n + -1) else return (7)
+           }}; return $f)",
+        callee);
+    zigzag::vortex::VortexVM vm{s.core};
+    vm.setFrameLimits(s.limits());
+    QueryExecutor executor(s.engine, vm);
+    const auto closure = executor.execute(declaration);
+    ASSERT_TRUE(closure) << closure.error().message;
+    ASSERT_EQ(closure->size(), 1U);
+    ASSERT_TRUE(
+        s.arena.link(box, dimension, zigzag::DimVector::POS, closure->front()));
+    s.engine.setVariable("box", box);
+    const auto tail  = std::format("return {}($box, 80)", callee);
+    const auto plain = std::format("return ({}($box, 80) + 1)", callee);
+    std::string message;
+    EXPECT_EQ(s.number(tail, &message), std::optional<std::int64_t>{7})
+        << message;
+    EXPECT_EQ(s.number(plain, &message), std::optional<std::int64_t>{8})
+        << message;
+    EXPECT_GT(s.opcodes(declaration, OpcodeKind::TailApplyClosure), 0U);
+    EXPECT_GT(s.opcodes(plain, OpcodeKind::ApplyClosure, {{"box", {box}}}), 0U);
+  }
+}
+
+TEST(VqlTailCallTest, ImmediateLambdaCalleesRunFlat) {
+  for (const std::string_view callee : {
+           R"((\($i) spin($i + -1)))",
+           R"(\($i) { return spin($i + -1) })",
+       }) {
+    SCOPED_TRACE(callee);
+    Session s;
+    s.depth           = 8;
+    s.cycles          = 1'000'000;
+    const auto source = std::format(
+        R"(def spin($n) := {{
+             if $n > 0 return {}($n) else return (0)
+           }}; return spin(80))",
+        callee);
+    std::string message;
+    EXPECT_EQ(s.number(source, &message), std::optional<std::int64_t>{0})
+        << message;
+    EXPECT_GT(s.opcodes(source, OpcodeKind::TailApplyClosure), 0U);
+  }
+}
+
+TEST(VqlTailCallTest, APostfixCallRefusesAValueThatIsNotAClosure) {
+  Session s;
+  std::string message;
+  EXPECT_FALSE(s.number("return (42)(5)", &message));
+  EXPECT_THAT(message, HasSubstr("closure"));
+}
+
+TEST(VqlTailCallTest, DoubledParenthesesPassARootlessFunctor) {
+  Session s;
+  constexpr std::string_view setup = R"(let $f := \($ignored, $x) $x;
+                                      for $root in ## return )";
+  std::string message;
+  const auto ordinary = s.number(std::string{setup} + "$f(/+d.x, 5)", &message);
+  ASSERT_EQ(ordinary, std::optional<std::int64_t>{5}) << message;
+  EXPECT_EQ(s.number(std::string{setup} + "($f)((/+d.x), 5)", &message),
+            ordinary)
+      << message;
 }
 
 TEST(VqlTailCallTest, AClosureCallInAFrameWithAReturnTypeStaysPlain) {

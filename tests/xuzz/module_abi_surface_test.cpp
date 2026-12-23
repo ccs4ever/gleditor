@@ -43,9 +43,13 @@ std::string codeOf(const std::string &path) {
 
 TEST(ModuleAbiSurfaceTest, TheConsumerHeaderNamesNoEngineType) {
   const auto code = codeOf("apps/common/xanadu/vortex/module_abi.hpp");
+  // "Store" is not banned: ext.capabilities (OAF-36) mints its own
+  // ScopeKind::Store and StoreScope, a structured scope naming the host's
+  // own name for a store (a std::string field), unrelated to the engine's
+  // xanadu::Store, which this header still never names.
   for (const char *word :
        {"CellRef", "DimRef", "VortexVM", "VortexCore", "ArenaManifold",
-        "CompactOpNode", "Store", "WorkerContext", "ExecutionResult"}) {
+        "CompactOpNode", "WorkerContext", "ExecutionResult"}) {
     const std::regex use{std::string{"\\b"} + word + "\\b"};
     EXPECT_FALSE(std::regex_search(code, use))
         << "module_abi.hpp names " << word;

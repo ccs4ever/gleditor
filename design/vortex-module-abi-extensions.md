@@ -11,9 +11,11 @@ design text was executed: the round had no build slot. A claim about the code wa
 it, with the file and line given; a claim about behavior that only a run can settle is marked
 "argued, not run" and has a test in the card that settles it. On 2026-12-14 the owner approved every
 register entry below (`PR-25` to `PR-30`, PR-30 being the optional wire change) and accepted E-Q1,
-the foundation card. **OAF-34, OAF-35, OAF-19, OAF-37, and both steps of OAF-25 have landed** (§3.7,
-§4.8, §6.7, §8.8, §11), and §3, §4, §6, §8, and §11 now describe the code and not the design; the
-other cards stay "designed" until each lands, in the order of §12.1, one opcode-row card at a time.
+the foundation card. **OAF-34, OAF-35, OAF-19, OAF-37, OAF-36, and both steps of OAF-25 have landed**
+(§3.7, §4.8, §5.7, §6.7, §8.8, §11), and §3, §4, §5, §6, §8, and §11 now describe the code and not
+the design; the other cards stay "designed" until each lands, in the order of §12.1, one opcode-row
+card at a time.
+
 Revision 2 (the consumer card OAF-40) adds `PR-31` and `PR-32`, which are pending the owner. OAF-25
 step 2 (the VLACE lowering, §8.7's "VLACE (step 2)" row and §8.8) landed after revision 2 was
 written; it needed no register entry and no VM change, as the design said, but found and fixed one
@@ -734,6 +736,10 @@ change (it stays 1), no ops format change, no `ModuleId` change for a module wit
 
 ### 5.6 Tests
 
+As landed: `tests/xuzz/module_capability_test.cpp` (new, 12 cases in five suites). The attenuation
+vectors are a pure-function test over `isContained` (no runtime); enforcement covers only
+`ScopeKind::Service`, the one kind this card registers (§5.2).
+
 | Area          | Required case                                                                                                                                              |
 | ------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | Round trip    | A module with one request of each kind builds, packages, imports, and `inspect` returns the same six records; its `ModuleId` differs from the one without. |
@@ -746,10 +752,20 @@ change (it stays 1), no ops format change, no `ModuleId` change for a module wit
 
 ### 5.7 Card
 
-**OAF-36 — `ext.capabilities` (M).** Depends on OAF-34 and OAF-35. Files: new
-`V/module_capability.{hpp,cpp}`, `V/module_abi.hpp`, `V/module_descriptor.{hpp,cpp}` (two dimension
-names, the request records), `V/module_runtime.cpp`; `tests/xuzz/module_capability_test.cpp`. It
-touches no existing core file, so it has no register entry.
+**OAF-36 — `ext.capabilities` (M). Status: landed 12444e82.** Depends on OAF-34 and OAF-35. Files,
+as landed: new `V/module_capability.{hpp,cpp}`; `V/module_abi.hpp` (`ScopeKind`, `Access`, `Scheme`,
+the six `Scope` variants, `CapabilityRequest`, `ScopeGrant`, `GrantSpec`,
+`ModuleInfo::capabilityRequests`, `InstanceOptions::grants`, `RefusalReason::ScopeNotEnforced` and
+`NotAttenuated`, `Context::revokeGrant` and `grants`, `Runtime::enableScope` and `hasScope`);
+`V/module_descriptor.{hpp,cpp}` (the two dimension names, the request records);
+`V/module_runtime.cpp` (the scope registry in `Runtime::Shared`, the grant table on `Context::Impl`,
+the reduction to a service list and the containment check in `instantiate`, `revokeGrant` and
+`grants`); `tests/xuzz/module_capability_test.cpp`. It touches no existing core file, so it has no
+register entry. Two existing tests changed for the two new module dimension names
+(`module_descriptor_test.cpp`'s vocabulary count, 33 to 35) and for the one bare word this card adds
+to `module_abi.hpp` legitimately (`module_abi_surface_test.cpp`'s banned-word list drops `"Store"`:
+`ScopeKind::Store` and `StoreScope` are distinct from the engine's `xanadu::Store`, which the header
+still never names).
 
 ## 6. `ext.targets` (OAF-37)
 

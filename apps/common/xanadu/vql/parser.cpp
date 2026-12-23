@@ -60,7 +60,8 @@ Token Parser::peekToken() {
 }
 
 Token Parser::advance() {
-  Token prev = current_;
+  Token prev    = current_;
+  previousKind_ = prev.kind;
   if (hasLookahead_) {
     current_      = lookahead_;
     hasLookahead_ = false;
@@ -175,15 +176,21 @@ Statement Parser::parseStatement() {
       check(TokenKind::KwIf) || check(TokenKind::KwReturn)) {
     return parseExecutionBlock();
   }
-  if (check(TokenKind::Variable) && peekToken().is(TokenKind::OpenParen)) {
-    ValueExpr expression = parseValueOrComparisonExpr();
-    ReturnClause returned;
-    returned.items.push_back(
-        ReturnItem{.item = ReturnValue{.expression = std::move(expression)}});
-    return ExecutionBlock{.action =
-                              ActionClause{.clause = std::move(returned)}};
+  std::variant<PathExpression, ValueExpr> expression;
+  if ((check(TokenKind::Variable) && peekToken().is(TokenKind::OpenParen)) ||
+      (check(TokenKind::OpenParen) && !peekToken().is(TokenKind::Slash) &&
+       !peekToken().is(TokenKind::CloseParen))) {
+    expression = parseValueOrComparisonExpr();
+  } else {
+    expression = parsePathOrApplication();
   }
-  return parsePathExpression();
+  if (auto *path = std::get_if<PathExpression>(&expression))
+    return std::move(*path);
+  ReturnClause returned;
+  returned.items.push_back(ReturnItem{
+      .item = ReturnValue{.expression =
+                              std::get<ValueExpr>(std::move(expression))}});
+  return ExecutionBlock{.action = ActionClause{.clause = std::move(returned)}};
 }
 
 WeaveStatement Parser::parseWeaveStatement() {
@@ -1288,7 +1295,7 @@ LetClause Parser::parseLetClause() {
        (peekToken().is(TokenKind::Slash) || peekToken().is(TokenKind::Dot) ||
         peekToken().is(TokenKind::GreaterThan) ||
         peekToken().is(TokenKind::CloneJoin)))) {
-    target = parsePathExpression();
+    target = parsePathOrApplication();
   } else {
     target = parseValueExpr();
   }
@@ -1328,6 +1335,7 @@ ReturnClause Parser::parseReturnClause() {
       const Token closeParen =
           consume(TokenKind::CloseParen,
                   "Expected ')' after parenthesized return value");
+      expression = applyWhileCalled(std::move(expression));
       // Newlines separate statements. On the same line, require an item or
       // clause boundary so a value suffix cannot become a second path query.
       if (current_.loc.line == closeParen.loc.line &&
@@ -1354,7 +1362,14 @@ ReturnClause Parser::parseReturnClause() {
       items.push_back(
           ReturnItem{.item = FieldWeave{.steps = std::move(steps)}});
     } else {
-      items.push_back(ReturnItem{.item = parsePathExpression()});
+      auto expression = parsePathOrApplication();
+      if (auto *path = std::get_if<PathExpression>(&expression)) {
+        items.push_back(ReturnItem{.item = std::move(*path)});
+      } else {
+        items.push_back(
+            ReturnItem{.item = ReturnValue{.expression = std::get<ValueExpr>(
+                                               std::move(expression))}});
+      }
     }
 
     if (!match(TokenKind::Comma)) {
@@ -1570,7 +1585,13 @@ ValueExpr Parser::parseValueAtom() {
                          std::make_shared<ShapeLiteral>(parseShapeLiteral())};
   }
   if (match(TokenKind::Backslash)) {
-    return ValueExpr{.kind = std::make_shared<PathLambda>(parsePathLambda())};
+    auto lambda = std::make_shared<PathLambda>(parsePathLambda());
+    const bool braced =
+        std::holds_alternative<std::shared_ptr<ScriptBody>>(lambda->body);
+    ValueExpr value{.kind = std::move(lambda)};
+    // An unbraced body ends at an expression it may itself apply, so only a
+    // braced lambda is applied in place; `(\($x) $x + 1)(5)` parenthesises.
+    return braced ? applyWhileCalled(std::move(value)) : value;
   }
   if (check(TokenKind::MicroversionLiteral) ||
       check(TokenKind::TypedVersionLiteral)) {
@@ -1596,32 +1617,35 @@ ValueExpr Parser::parseValueAtom() {
   }
   if (check(TokenKind::Variable)) {
     if (peekToken().is(TokenKind::OpenParen)) return parseRuntimeClosureValue();
+    if (auto indexed = parseIndexedCallee())
+      return applyWhileCalled(std::move(*indexed));
     if (peekToken().is(TokenKind::Slash) || peekToken().is(TokenKind::Dot) ||
         peekToken().is(TokenKind::OpenBrace) ||
         peekToken().is(TokenKind::GreaterThan) ||
         peekToken().is(TokenKind::CloneJoin)) {
-      return ValueExpr{
-          .kind = std::make_shared<PathExpression>(parsePathExpression())};
+      return applyWhileCalled(ValueExpr{
+          .kind = std::make_shared<PathExpression>(parsePathExpression())});
     }
     Token vTok = advance();
     return ValueExpr{.kind = vTok.stringValue};
   }
   if ((check(TokenKind::Identifier) || check(TokenKind::KwFind)) &&
       peekToken().is(TokenKind::OpenParen)) {
-    return ValueExpr{.kind = std::make_shared<FunctionInvocation>(
-                         parseFunctionInvocation())};
+    return applyWhileCalled(ValueExpr{
+        .kind =
+            std::make_shared<FunctionInvocation>(parseFunctionInvocation())});
   }
 
   if (match(TokenKind::OpenParen)) {
     ValueExpr inner = parseValueOrComparisonExpr();
     consume(TokenKind::CloseParen,
             "Expected ')' after parenthesized expression");
-    return inner;
+    return applyWhileCalled(std::move(inner));
   }
 
   // Fallback: PathExpression
-  return ValueExpr{.kind =
-                       std::make_shared<PathExpression>(parsePathExpression())};
+  return applyWhileCalled(ValueExpr{
+      .kind = std::make_shared<PathExpression>(parsePathExpression())});
 }
 
 ValueExpr Parser::parseValueOrComparisonExpr() {
@@ -1700,6 +1724,12 @@ std::shared_ptr<RuntimeClosureInvocation>
 Parser::parseRuntimeClosureInvocation() {
   Token calleeToken =
       consume(TokenKind::Variable, "Expected variable closure callee");
+  return parseClosureArguments(
+      ValueExpr{.kind = std::move(calleeToken.stringValue)});
+}
+
+std::shared_ptr<RuntimeClosureInvocation>
+Parser::parseClosureArguments(ValueExpr callee) {
   consume(TokenKind::OpenParen, "Expected '(' after closure callee");
   std::vector<ValueExpr> args;
   std::vector<std::string> names;
@@ -1717,14 +1747,91 @@ Parser::parseRuntimeClosureInvocation() {
   }
   consume(TokenKind::CloseParen, "Expected ')' after closure arguments");
   return std::make_shared<RuntimeClosureInvocation>(RuntimeClosureInvocation{
-      .callee   = ValueExpr{.kind = std::move(calleeToken.stringValue)},
+      .callee   = std::move(callee),
       .args     = std::move(args),
       .argNames = std::move(names),
   });
 }
 
+std::variant<PathExpression, ValueExpr> Parser::parsePathOrApplication() {
+  if (auto indexed = parseIndexedCallee())
+    return applyWhileCalled(std::move(*indexed));
+  const bool startsWithLambda = check(TokenKind::Backslash);
+  auto path                   = parsePathExpression();
+  if (!startsApplication()) return path;
+
+  // Only a bare braced lambda can switch from a path step to a closure
+  // literal. A lambda on a path still runs on that path's input.
+  if (startsWithLambda && path.steps.size() == 1 && !path.shapeProjection &&
+      previousKind_ == TokenKind::CloseBrace) {
+    const auto &lambda =
+        std::get<std::shared_ptr<PathLambda>>(path.steps.front().selector);
+    if (std::holds_alternative<std::shared_ptr<ScriptBody>>(lambda->body))
+      return applyWhileCalled(ValueExpr{.kind = lambda});
+  }
+  return applyWhileCalled(
+      ValueExpr{.kind = std::make_shared<PathExpression>(std::move(path))});
+}
+
+std::optional<ValueExpr> Parser::parseIndexedCallee() {
+  if (!check(TokenKind::Variable) || !peekToken().is(TokenKind::OpenBracket))
+    return std::nullopt;
+
+  // An ordinary anchor predicate keeps its existing meaning. Recognise a
+  // selector here only when the closing bracket introduces an application.
+  Parser probe = *this;
+  auto anchor  = probe.parseAnchorNode();
+  PathStep step;
+  try {
+    Parser item = probe;
+    item.advance();
+    const bool signedItem =
+        item.check(TokenKind::Minus) || item.check(TokenKind::Plus);
+    if (item.check(TokenKind::IntegerLiteral) ||
+        (signedItem && item.peekToken().is(TokenKind::IntegerLiteral))) {
+      // An empty macro passes its input through to the ordinary stream clamp.
+      step.selector   = std::make_shared<MacroDimensionGroup>();
+      step.rangeClamp = probe.parseRangeClamp();
+    } else {
+      if (signedItem || item.check(TokenKind::Tilde)) item.advance();
+      if (!item.check(TokenKind::Identifier) ||
+          !item.peekToken().is(TokenKind::CloseBracket))
+        return std::nullopt;
+      probe.advance();
+      step.selector = probe.parseStepSelector();
+      if (!std::holds_alternative<SignedDimensionStep>(step.selector))
+        return std::nullopt;
+      probe.consume(TokenKind::CloseBracket, "Expected ']' after dimension");
+    }
+  } catch (const ParseError &) {
+    return std::nullopt;
+  }
+  if (!probe.startsApplication()) return std::nullopt;
+  *this = std::move(probe);
+  return ValueExpr{
+      .kind = std::make_shared<PathExpression>(PathExpression{
+          .anchor = std::move(anchor), .steps = {std::move(step)}})};
+}
+
+bool Parser::startsApplication() {
+  // '(/' starts a macro group even immediately after a callee-ending token.
+  return (previousKind_ == TokenKind::CloseParen ||
+          previousKind_ == TokenKind::CloseBracket ||
+          previousKind_ == TokenKind::CloseBrace) &&
+         check(TokenKind::OpenParen) && !peekToken().is(TokenKind::Slash);
+}
+
+ValueExpr Parser::applyWhileCalled(ValueExpr callee) {
+  while (startsApplication())
+    callee = ValueExpr{.kind = parseClosureArguments(std::move(callee))};
+  return callee;
+}
+
 ValueExpr Parser::parseRuntimeClosureValue() {
-  auto invocation            = parseRuntimeClosureInvocation();
+  ValueExpr applied =
+      applyWhileCalled(ValueExpr{.kind = parseRuntimeClosureInvocation()});
+  auto invocation =
+      std::get<std::shared_ptr<RuntimeClosureInvocation>>(applied.kind);
   const auto pathStepStarter = [](const TokenKind kind) {
     switch (kind) {
     case TokenKind::Home:
