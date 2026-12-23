@@ -172,6 +172,32 @@ std::vector<LimitEntry> buildRegistry() {
       evidence::kCaseLimitRows);
   add(entries, evidenceGroup, &evidence::EvidenceLimits::credential,
       evidence::kCredentialLimitRows);
+  // L7.
+  add(entries, store, &StoreLimits::sessionContainer,
+      kSessionContainerLimitRows);
+  add(entries, store, &StoreLimits::pieceCache, kPieceCacheLimitRows);
+  add(entries, store, &StoreLimits::lmdbCache, kLmdbCacheLimitRows);
+  add(entries, publication, &PublicationLimits::inbox, kInboxLimitRows);
+  add(entries, publication, &PublicationLimits::outbox, kOutboxLimitRows);
+  add(entries, publication, &PublicationLimits::discovery,
+      kDiscoveryLimitRows);
+  add(entries, publication, &PublicationLimits::subscription,
+      kSubscriptionLimitRows);
+  add(entries, publication, &PublicationLimits::linkExchange,
+      kLinkExchangeLimitRows);
+  add(entries, swarm, &SwarmLimits::session, kSwarmSessionLimitRows);
+  add(entries, swarm, &SwarmLimits::peer, kSwarmPeerLimitRows);
+  add(entries, swarm, &SwarmLimits::rendezvous, kSwarmRendezvousLimitRows);
+  add(entries, swarm, &SwarmLimits::wait, kSwarmWaitLimitRows);
+  add(entries, swarm, &SwarmLimits::bencode, kBencodeLimitRows);
+  add(entries, peerIdentity, &identity::IdentityLimits::hashcash,
+      identity::kHashcashLimitRows);
+  add(entries, peerIdentity, &identity::IdentityLimits::actorQueue,
+      identity::kActorQueueLimitRows);
+  add(entries, interaction, &InteractionLimits::view, kViewLimitRows);
+  add(entries, interaction, &InteractionLimits::link, kLinkLimitRows);
+  add(entries, interaction, &InteractionLimits::collaborator,
+      kCollaboratorLimitRows);
   return entries;
 }
 
@@ -313,6 +339,14 @@ void EngineLimits::applyQuotation() const { setQuotationLimits(quotation); }
 
 void EngineLimits::applyEvidence() const {
   evidence::setEvidenceLimits(evidence);
+}
+
+void EngineLimits::applyStoreAndNetwork() const {
+  setStoreLimits(store);
+  setPublicationLimits(publication);
+  setSwarmLimits(swarm);
+  identity::setIdentityLimits(peerIdentity);
+  setInteractionLimits(interaction);
 }
 
 void EngineLimits::apply(vql::QueryExecutionOptions &options) const {

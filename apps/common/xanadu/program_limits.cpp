@@ -264,6 +264,7 @@ void ProgramLimits::layerOverrides() {
   limits_.applyArena();
   limits_.applyQuotation();
   limits_.applyEvidence();
+  limits_.applyStoreAndNetwork();
 }
 
 bool ProgramLimits::refresh() {

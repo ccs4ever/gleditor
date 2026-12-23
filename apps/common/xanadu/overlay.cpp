@@ -10,6 +10,7 @@
 #include <stdexcept>
 #include <tuple>
 
+#include "common/xanadu/interaction_limits.hpp"
 #include "common/xanadu/torrent.hpp"
 #include <gleditor/sentinel.hpp>
 
@@ -490,8 +491,10 @@ OverlayComposition &OverlayComposition::compose() & {
            overlays_[b.overlayIndex].publicationKey;
   });
 
-  if (publicList.size() > maxPublicOverlays_) {
-    publicList.resize(maxPublicOverlays_);
+  const auto publicBound = maxPublicOverlays_.value_or(
+      interactionLimits().link.maxPublicOverlays);
+  if (publicList.size() > publicBound) {
+    publicList.resize(publicBound);
   }
 
   activeOverlays.clear();

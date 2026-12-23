@@ -1,5 +1,6 @@
 #include "publication_discovery.hpp"
 
+#include "limit_stop.hpp"
 #include "publication_inbox.hpp"
 #include <algorithm>
 #include <condition_variable>
@@ -89,7 +90,8 @@ public:
             std::ranges::any_of(scrollKeys, [&](const auto &key) {
               return hash.bytes == linkPackageRendezvousTarget(key).bytes;
             });
-        if (!wanted || result.size() >= 64) continue;
+        if (!wanted || result.size() >= publicationLimits().discovery.maxCatalogs)
+          continue;
         try {
           const auto catalog = decodeAuthorCatalog(bytes);
           if (!std::ranges::any_of(catalog.entries, [&](const auto &entry) {
@@ -207,8 +209,11 @@ struct PublicationDiscovery::Impl {
         else
           encoded = transport->topic(status.query, stop);
         checkStop(stop);
-        if (encoded.size() > 64)
-          throw std::runtime_error("Discovery response count exceeds limit");
+        if (const auto most = publicationLimits().discovery.maxCatalogs;
+            encoded.size() > most)
+          throw LimitStop("Discovery response count exceeds the limit",
+                          publication_key::discoveryCatalogs,
+                          static_cast<std::int64_t>(most));
         status.catalogs.clear();
         std::map<PublicKey, SignedAuthorCatalog> accepted;
         for (const auto &bytes : encoded) {
@@ -279,8 +284,10 @@ std::string PublicationDiscovery::submit(std::string_view query, bool author) {
     return id;
   if (found == impl_->jobs.end() &&
       impl_->jobs.size() >= impl_->options.maximumRequests)
-    throw std::runtime_error(
-        "Discovery request limit reached; restart before adding more topics");
+    throw LimitStop("Discovery request limit reached; restart before adding "
+                    "more topics",
+                    publication_key::discoveryRequests,
+                    static_cast<std::int64_t>(impl_->options.maximumRequests));
   auto &status = impl_->jobs[id];
   if (author) {
     const auto key = *PublicKey::parseHex(canonical);
@@ -326,7 +333,9 @@ std::string PublicationDiscovery::submitLinks(std::vector<std::string> keys) {
     return id;
   if (found == impl_->jobs.end() &&
       impl_->jobs.size() >= impl_->options.maximumRequests)
-    throw std::runtime_error("Discovery request limit reached");
+    throw LimitStop("Discovery request limit reached",
+                    publication_key::discoveryRequests,
+                    static_cast<std::int64_t>(impl_->options.maximumRequests));
   auto &status      = impl_->jobs[id];
   status.query      = "Links and responses";
   status.author     = false;

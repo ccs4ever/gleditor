@@ -1,6 +1,7 @@
 #ifndef XUDU_PUBLICATION_SUBSCRIPTIONS_HPP
 #define XUDU_PUBLICATION_SUBSCRIPTIONS_HPP
 
+#include "limit_stop.hpp"
 #include "publication_inbox.hpp"
 
 namespace xanadu {
@@ -36,9 +37,18 @@ struct PublicationSubscriptionStatus {
   std::string error;
   std::vector<PublicationUpdateNotice> notices;
 };
-class PublicationSubscriptionsUnreadable : public std::runtime_error {
+class PublicationSubscriptionsUnreadable : public std::runtime_error,
+                                           public LimitKeyHolder {
 public:
-  using std::runtime_error::runtime_error;
+  explicit PublicationSubscriptionsUnreadable(const std::string &what)
+      : std::runtime_error(what), LimitKeyHolder({}) {}
+  explicit PublicationSubscriptionsUnreadable(const char *what)
+      : std::runtime_error(what), LimitKeyHolder({}) {}
+  /// A store refused because a count in it is over the row @p key; the text
+  /// names the row, and nothing in the store is changed.
+  PublicationSubscriptionsUnreadable(const std::string &what,
+                                     const std::string_view key)
+      : std::runtime_error(what), LimitKeyHolder(key) {}
 };
 /// One polling worker resolves signed names; the inbox verifies and retains
 /// independent snapshots. Neither polling nor opening repoints an edition.
@@ -50,9 +60,13 @@ public:
     std::function<std::unique_ptr<PublicationDownloadTransport>()>
         makeTransport;
     std::chrono::milliseconds pollInterval{std::chrono::seconds{30}};
-    std::chrono::milliseconds retryInterval{std::chrono::seconds{5}};
-    std::size_t maximumSubscriptions{128};
-    std::size_t maximumNotices{128};
+    /// The defaults are the rows `publication.subscription.*`, read when the
+    /// options are made.
+    std::chrono::milliseconds retryInterval{
+        publicationLimits().subscription.retryIntervalMs};
+    std::size_t maximumSubscriptions{
+        publicationLimits().subscription.maxSubscriptions};
+    std::size_t maximumNotices{publicationLimits().subscription.maxNotices};
   };
   explicit PublicationSubscriptions(Options options);
   ~PublicationSubscriptions();

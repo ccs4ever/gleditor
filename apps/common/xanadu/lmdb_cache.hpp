@@ -19,7 +19,8 @@
 #ifndef XUDU_LMDB_CACHE_HPP
 #define XUDU_LMDB_CACHE_HPP
 
-#include "spool.hpp"   // for PrimediaSpan, ScrollId
+#include "spool.hpp" // for PrimediaSpan, ScrollId
+#include "store_limits.hpp"
 #include "torrent.hpp" // for InfoHash
 #include <algorithm>
 #include <array>
@@ -92,9 +93,9 @@ struct CekRecord {
 
 class LMDBContentCache {
 public:
-  explicit LMDBContentCache(const std::filesystem::path &cache_dir,
-                            std::size_t map_size_bytes = 1024ULL * 1024 *
-                                                         1024) {
+  explicit LMDBContentCache(
+      const std::filesystem::path &cache_dir,
+      std::size_t map_size_bytes = storeLimits().lmdbCache.mapBytes) {
     // This holds Content Encryption Keys bought with real micropayments, and
     // the plaintext they unlock. Owner-only, both on the directory and on the
     // files LMDB creates inside it: 0644 would hand another local account

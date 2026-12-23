@@ -7,6 +7,9 @@
 #include <string_view>
 #include <utility>
 
+#include "limit_stop.hpp"
+#include "swarm_limits.hpp"
+
 namespace xanadu::bencode {
 
 namespace {
@@ -163,8 +166,12 @@ std::string Value::encode() const {
 Value decode(const std::string_view input, std::size_t &pos,
              const std::size_t depth) {
   // Unauthenticated network metadata must not turn nesting into stack use.
-  constexpr std::size_t maximumNestingDepth = 128;
-  if (depth > maximumNestingDepth) fail("nesting limit exceeded", pos);
+  const auto maximumNestingDepth = swarmLimits().bencode.maxDepth;
+  if (depth > maximumNestingDepth)
+    throw LimitStop("bencode: nesting limit exceeded at offset " +
+                        std::to_string(pos),
+                    swarm_key::bencodeDepth,
+                    static_cast<std::int64_t>(maximumNestingDepth));
   if (pos >= input.size()) {
     fail("unexpected end of input", pos);
   }

@@ -2076,8 +2076,8 @@ void LinkBeams::drawFrame(gleditor::FrameContext &ctx) {
         // Overflow shares lanes but never discards a relation. The chooser
         // retains complete endsets when the physical gutter cannot fit them.
         const auto capacity =
-            std::max(1, std::min(marginLaneLimit,
-                                 static_cast<int>(std::floor(gap / pitch))));
+            std::max(1, std::min(static_cast<int>(interactionLimits().link.maxMarginLanes),
+                     static_cast<int>(std::floor(gap / pitch))));
         const auto count      = std::min<std::ptrdiff_t>(capacity, end - begin);
         const auto lane       = (at - begin) % count;
         const float laneWidth = gap / static_cast<float>(count);
@@ -2529,7 +2529,7 @@ void LinkBeams::drawFrame(gleditor::FrameContext &ctx) {
                                         beamConfig_.stubMinOfLine,
                                         beamConfig_.bracketWidthOfLine));
         }
-        const auto lanes = assignAnchorLanes(extents, marginLaneLimit);
+        const auto lanes = assignAnchorLanes(extents);
 
         for (std::size_t k = 0; k < sideAnchors.size(); ++k) {
           const auto &anchor = allAnchors[sideAnchors[k]];

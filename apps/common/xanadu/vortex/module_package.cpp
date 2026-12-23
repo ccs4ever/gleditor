@@ -223,7 +223,7 @@ Result<xanadu::SessionPackage> buildModulePackage(const xanadu::Store &store,
     return std::unexpected(fault(
         FaultKind::Internal,
         std::string{"cannot sign the module package: "} +
-            std::string{xanadu::validationErrorToString(signedOk.error())}));
+            xanadu::validationErrorText(signedOk.error())));
   return pkg;
 }
 
@@ -237,7 +237,7 @@ Result<std::vector<std::uint8_t>> packModule(const xanadu::Store &store,
     return std::unexpected(
         fault(FaultKind::Internal,
               std::string{"cannot serialize the module package: "} +
-                  std::string{xanadu::validationErrorToString(bytes.error())}));
+                  xanadu::validationErrorText(bytes.error())));
   return std::move(*bytes);
 }
 
@@ -256,7 +256,7 @@ loadModulePackage(const std::span<const std::uint8_t> bytes,
                                         trust.passphrase);
   if (!imported)
     return std::unexpected(packageFault(
-        1, std::string{xanadu::validationErrorToString(imported.error())}));
+        1, xanadu::validationErrorText(imported.error())));
   const xanadu::SessionPackage &pkg = *imported;
   if (pkg.rawManifest.size() > limits.moduleMaxManifestBytes)
     return std::unexpected(packageFault(
@@ -265,7 +265,7 @@ loadModulePackage(const std::span<const std::uint8_t> bytes,
   auto manifest = xanadu::SessionManifest::parse(pkg.rawManifest);
   if (!manifest)
     return std::unexpected(packageFault(
-        1, std::string{xanadu::validationErrorToString(manifest.error())}));
+        1, xanadu::validationErrorText(manifest.error())));
 
   // Check 2: the module section. Every module_* key is known, once.
   std::map<std::string, std::string, std::less<>> keys;

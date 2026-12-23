@@ -2,6 +2,7 @@
 #define XUDU_PUBLICATION_DISCOVERY_HPP
 
 #include "author_catalog.hpp"
+#include "publication_limits.hpp"
 #include <chrono>
 #include <functional>
 #include <memory>
@@ -36,7 +37,9 @@ public:
     std::filesystem::path directory;
     std::function<std::unique_ptr<PublicationDiscoveryTransport>()>
         makeTransport;
-    std::size_t maximumRequests{128};
+    /// The default is the row `publication.discovery.max_requests`, read when
+    /// the options are made.
+    std::size_t maximumRequests{publicationLimits().discovery.maxRequests};
   };
   explicit PublicationDiscovery(Options options);
   ~PublicationDiscovery();
@@ -59,6 +62,7 @@ publicationDiscoverySwarmTransport(
     SwarmContentSource::Options options,
     std::vector<std::pair<std::string, std::uint16_t>> nodes,
     std::filesystem::path scratchDirectory,
-    std::chrono::milliseconds timeout = std::chrono::seconds{30});
+    std::chrono::milliseconds timeout =
+        std::chrono::milliseconds{publicationLimits().discovery.timeoutMs});
 } // namespace xanadu
 #endif

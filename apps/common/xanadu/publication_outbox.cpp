@@ -24,10 +24,16 @@
 namespace xanadu {
 namespace {
 
-// Fixed scheduling cadence for refreshing already-published names and
-// retrying the author catalog; publication retry intervals remain Options.
-constexpr auto kNameRefreshInterval      = std::chrono::seconds{5};
-constexpr auto kCatalogRetryInterval     = std::chrono::seconds{2};
+// The cadence for refreshing already-published names and retrying the author
+// catalog. They are the rows `publication.outbox.*`, read where they are used
+// so an edit applies at the next announcement; the publication retry interval
+// is an Options field whose default is the third row.
+std::chrono::milliseconds nameRefreshInterval() {
+  return std::chrono::milliseconds{publicationLimits().outbox.nameRefreshMs};
+}
+std::chrono::milliseconds catalogRetryInterval() {
+  return std::chrono::milliseconds{publicationLimits().outbox.catalogRetryMs};
+}
 constexpr auto kOutboxWorkerWaitInterval = std::chrono::milliseconds{50};
 
 std::string jobId(const Publication &pub) {
@@ -168,7 +174,7 @@ public:
     source_.publishMutable(keys_, next->first, next->second.first,
                            next->second.second);
     lastRefresh_ = next->first;
-    nextRefresh_ = now + kNameRefreshInterval;
+    nextRefresh_ = now + nameRefreshInterval();
   }
   void announcePackage(const LinkPackage &pkg, const InfoHash &hash) override {
     Publication name;
@@ -221,7 +227,7 @@ public:
       for (const auto &[host, port] : nodes_) source_.addDhtNode(host, port);
       source_.publishMutable(keys_, "catalog", catalogHash_,
                              catalog_->sequence);
-      nextCatalogAttempt_ = now + kCatalogRetryInterval;
+      nextCatalogAttempt_ = now + catalogRetryInterval();
     }
     return false;
   }
@@ -235,7 +241,7 @@ private:
   std::map<std::string, std::pair<InfoHash, std::int64_t>> announcements_;
   std::string lastRefresh_;
   std::chrono::steady_clock::time_point nextRefresh_{
-      std::chrono::steady_clock::now() + kNameRefreshInterval};
+      std::chrono::steady_clock::now() + nameRefreshInterval()};
   std::vector<std::pair<std::string, std::uint16_t>> nodes_;
   std::set<InfoHash> seeded_;
   std::filesystem::path catalogDirectory_;

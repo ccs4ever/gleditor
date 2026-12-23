@@ -1,4 +1,5 @@
 #include "common/xanadu/shallow_alignment.hpp"
+#include "common/xanadu/interaction_limits.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -7,7 +8,6 @@
 
 namespace xanadu {
 namespace {
-constexpr std::size_t maximumCandidateBudget = 129;
 
 auto keyOf(const SlopeFragment &fragment) {
   return std::tuple(fragment.link, fragment.right, fragment.occurrence,
@@ -45,7 +45,8 @@ preferShallowAlignment(const std::span<const SlopeFragment> fragments,
       !finite(params.minimumImprovement) || params.minimumImprovement < 0 ||
       !finite(params.gatheringShare) || params.gatheringShare <= 0 ||
       params.gatheringShare >= .5 || params.candidates < 3 ||
-      params.candidates > maximumCandidateBudget ||
+      params.candidates >
+          interactionLimits().link.maxAlignmentCandidates ||
       params.maximumFragments == 0) {
     return std::unexpected(ShallowAlignmentError::InvalidParameters);
   }

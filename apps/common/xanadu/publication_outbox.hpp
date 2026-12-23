@@ -12,6 +12,7 @@
 #include <vector>
 
 #include "publication.hpp"
+#include "publication_limits.hpp"
 #include "retained_content.hpp"
 
 namespace xanadu {
@@ -99,7 +100,10 @@ class PublicationOutbox {
 public:
   struct Options {
     std::filesystem::path directory;
-    std::chrono::milliseconds retryInterval{std::chrono::seconds{2}};
+    /// The default is the row `publication.outbox.retry_interval_ms`, read
+    /// when the options are made.
+    std::chrono::milliseconds retryInterval{
+        publicationLimits().outbox.retryIntervalMs};
     std::function<PublicationIdentity(const Publication &)> verifyIdentity;
     std::function<std::unique_ptr<PublicationTransport>()> makeTransport;
   };

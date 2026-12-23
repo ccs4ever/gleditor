@@ -1,13 +1,15 @@
 #include "common/xanadu/view/transductive_view.hpp"
+#include "common/xanadu/interaction_limits.hpp"
 #include <algorithm>
 
 namespace xanadu::view {
 
 CycleBoundedRankIterator::CycleBoundedRankIterator(
     const ViewManifold &viewManifold, std::optional<zigzag::CellRef> start,
-    std::optional<zigzag::DimRef> dim, std::size_t maxSteps)
+    std::optional<zigzag::DimRef> dim,
+    std::optional<std::size_t> maxSteps)
     : viewManifold_(viewManifold), current_(start), dim_(dim),
-      maxSteps_(maxSteps) {
+      maxSteps_(maxSteps.value_or(interactionLimits().view.maxSteps)) {
   if (current_.has_value() && *current_ != zigzag::noCell) {
     visited_.insert(*current_);
   } else {
@@ -142,7 +144,8 @@ std::optional<ViewCellRef> TransductiveView::materializeSorted(
 
 std::optional<ViewCellRef> TransductiveView::materializeUnion(
     std::span<const std::pair<zigzag::CellRef, zigzag::DimRef>> ranks,
-    std::string_view dimName, std::size_t maxStepsPerRank) {
+    std::string_view dimName,
+    std::optional<std::size_t> maxStepsPerRank) {
   if (ranks.empty()) {
     return std::nullopt;
   }
@@ -156,7 +159,9 @@ std::optional<ViewCellRef> TransductiveView::materializeUnion(
     if (head == zigzag::noCell || dim == zigzag::noCell) {
       continue;
     }
-    CycleBoundedRankIterator it(viewManifold_, head, dim, maxStepsPerRank);
+    CycleBoundedRankIterator it(viewManifold_, head, dim,
+                              maxStepsPerRank.value_or(
+                                  interactionLimits().view.maxStepsPerRank));
     while (it.hasNext()) {
       const auto c = it.next();
       if (c.has_value() && seen.insert(*c).second) {

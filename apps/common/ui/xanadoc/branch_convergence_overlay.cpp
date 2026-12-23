@@ -381,14 +381,14 @@ BranchConvergenceOverlay::dispatchAction(std::string_view action) {
         encryptPackage_, packagePassphrase_, selectedPkgs);
     if (!pkgRes) {
       return std::unexpected(
-          std::string(validationErrorToString(pkgRes.error())));
+          validationErrorText(pkgRes.error()));
     }
 
     const auto exportPath = std::filesystem::path("convergence_export.xuzzpkg");
     auto expRes           = exportPackage(*pkgRes, exportPath);
     if (!expRes) {
       return std::unexpected(
-          std::string(validationErrorToString(expRes.error())));
+          validationErrorText(expRes.error()));
     }
     return {};
   }

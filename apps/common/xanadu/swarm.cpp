@@ -22,6 +22,7 @@
 
 #include "author_catalog.hpp"
 #include "identity/identity_network_controller.hpp"
+#include "limit_stop.hpp"
 #include "link_package.hpp"
 #include <libtorrent/alert_types.hpp>
 #include <libtorrent/bdecode.hpp>
@@ -46,21 +47,16 @@ namespace xanadu {
 
 namespace {
 
-// Resource and retry budgets bound work per swarm pump/session. Keep these
-// implementation policies distinct from wire limits and user preferences.
-constexpr int kPeerReconnectMinimumSeconds = 1;
-constexpr int kPeerReconnectFailureLimit   = 31;
-constexpr int kSessionConnectionLimit      = 128;
-constexpr std::size_t kRememberedPeerLimit = 128;
-constexpr int kPublicationTopicConnections = 16;
+// Resource and retry budgets bound work per swarm pump/session. They are the
+// rows `swarm.*` (swarm_limits.hpp), read where they are used; the pump and
+// alert-wait granularity below is tuning, not a bound a user meets.
+constexpr auto kRendezvousPumpInterval = std::chrono::seconds{1};
+constexpr auto kAlertWaitInterval      = std::chrono::milliseconds{50};
 
-constexpr auto kPeerConnectRetryInterval = std::chrono::milliseconds{250};
-constexpr auto kMutableNameRetryInterval = std::chrono::seconds{2};
-constexpr auto kRendezvousPumpInterval   = std::chrono::seconds{1};
-constexpr auto kEarlyRendezvousWindow    = std::chrono::seconds{30};
-constexpr auto kEarlyRendezvousInterval  = std::chrono::seconds{2};
-constexpr auto kSteadyRendezvousInterval = std::chrono::seconds{60};
-constexpr auto kAlertWaitInterval        = std::chrono::milliseconds{50};
+/// A millisecond row as a duration.
+std::chrono::milliseconds millisecondsOf(const std::uint32_t row) {
+  return std::chrono::milliseconds{row};
+}
 
 /// One of ours for libtorrent's v1 hash.
 InfoHash fromLt(const lt::sha1_hash &hash) {
@@ -274,8 +270,9 @@ struct SwarmContentSource::Impl {
     // port must retry within a second rather than waiting libtorrent's 60s
     // default backoff or exhausting its 3-attempt failcount cap.
     pack.set_int(lt::settings_pack::min_reconnect_time,
-                 kPeerReconnectMinimumSeconds);
-    pack.set_int(lt::settings_pack::max_failcount, kPeerReconnectFailureLimit);
+                 static_cast<int>(swarmLimits().peer.reconnectMinSeconds));
+    pack.set_int(lt::settings_pack::max_failcount,
+                 static_cast<int>(swarmLimits().peer.maxReconnectFailures));
     // Only the alerts that are acted on. The default set is chatty enough that
     // pumping it would be most of the cost of a read.
     pack.set_int(lt::settings_pack::alert_mask,
@@ -287,7 +284,8 @@ struct SwarmContentSource::Impl {
       throw std::invalid_argument("DHT packet allowance must be positive");
     pack.set_int(lt::settings_pack::dht_block_ratelimit,
                  options.dhtPacketsPerSecond);
-    pack.set_int(lt::settings_pack::connections_limit, kSessionConnectionLimit);
+    pack.set_int(lt::settings_pack::connections_limit,
+                 static_cast<int>(swarmLimits().session.maxConnections));
     pack.set_str(lt::settings_pack::user_agent, "xanadu/0.1");
     return pack;
   }
@@ -338,7 +336,8 @@ struct SwarmContentSource::Impl {
         continue;
       }
       if (status.num_peers > 0 ||
-          now - swarm.lastPeerConnect < kPeerConnectRetryInterval) {
+          now - swarm.lastPeerConnect <
+              millisecondsOf(swarmLimits().peer.connectRetryMs)) {
         continue;
       }
       swarm.lastPeerConnect = now;
@@ -367,7 +366,8 @@ struct SwarmContentSource::Impl {
       return;
     }
     const auto now = std::chrono::steady_clock::now();
-    if (now - lastNameQuery < kMutableNameRetryInterval) {
+    if (now - lastNameQuery <
+        millisecondsOf(swarmLimits().rendezvous.mutableNameRetryMs)) {
       return;
     }
     lastNameQuery = now;
@@ -465,9 +465,11 @@ struct SwarmContentSource::Impl {
       for (std::size_t remaining = swarms.size(); remaining; --remaining) {
         if (current == swarms.end()) current = swarms.begin();
         auto &[hash, swarm] = *current++;
-        const auto interval = now - swarm.created < kEarlyRendezvousWindow
-                                  ? kEarlyRendezvousInterval
-                                  : kSteadyRendezvousInterval;
+        const auto &timing  = swarmLimits().rendezvous;
+        const auto interval = now - swarm.created <
+                                      millisecondsOf(timing.earlyWindowMs)
+                                  ? millisecondsOf(timing.earlyIntervalMs)
+                                  : millisecondsOf(timing.steadyIntervalMs);
         if (now - swarm.lastDhtQuery < interval) continue;
         session.dht_announce(toLt(hash), session.listen_port());
         session.dht_get_peers(toLt(hash));
@@ -515,7 +517,8 @@ struct SwarmContentSource::Impl {
         const auto found = swarms.find(fromLt(peers->info_hash));
         if (found != swarms.end())
           for (const auto &peer : peers->peers())
-            if (found->second.wantedPeers.size() < kRememberedPeerLimit &&
+            if (found->second.wantedPeers.size() <
+                    swarmLimits().session.maxRememberedPeers &&
                 std::ranges::find(found->second.wantedPeers, peer) ==
                     found->second.wantedPeers.end())
               found->second.wantedPeers.push_back(peer);
@@ -1055,7 +1058,10 @@ void SwarmContentSource::joinCatalogRendezvous(const InfoHash &hash,
     throw std::invalid_argument("Publication catalog exceeds wire byte limit");
   if (!impl->publicationTopics.contains(hash) &&
       impl->publicationTopics.size() >= impl->options.maximumPublicationTopics)
-    throw std::runtime_error("Publication topic connection limit reached");
+    throw LimitStop("Publication topic connection limit reached",
+                    swarm_key::maxPublicationTopics,
+                    static_cast<std::int64_t>(
+                        impl->options.maximumPublicationTopics));
   {
     const std::scoped_lock lock(impl->catalogMutex);
     auto &payload = impl->topicCatalogs[hash];
@@ -1065,7 +1071,7 @@ void SwarmContentSource::joinCatalogRendezvous(const InfoHash &hash,
   if (impl->publicationTopics.insert(hash).second) {
     (void)addMagnet("magnet:?xt=urn:btih:" + hash.hex(), dataRoot, true);
     impl->swarms.at(hash).handle.set_max_connections(
-        kPublicationTopicConnections);
+        static_cast<int>(swarmLimits().session.publicationTopicConnections));
   }
 }
 std::vector<std::pair<InfoHash, std::string>>

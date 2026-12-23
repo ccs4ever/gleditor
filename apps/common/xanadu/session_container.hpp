@@ -53,7 +53,11 @@ enum class SessionValidationError : std::uint8_t {
   DecryptionFailed,
   PayloadHashMismatch,
   CorruptStoreTables,
-  WrongPackageKind
+  WrongPackageKind,
+  /// The package expands past `store.session_container.max_decompressed_bytes`.
+  DecompressedTooLarge,
+  /// The package file is over `store.session_container.max_package_bytes`.
+  PackageTooLarge
 };
 
 using ValidationError = SessionValidationError;
@@ -115,9 +119,22 @@ validationErrorToString(SessionValidationError err) noexcept {
     return "store.tables corrupted or unreadable";
   case SessionValidationError::WrongPackageKind:
     return "Package is a module package, not a session package";
+  case SessionValidationError::DecompressedTooLarge:
+    return "Package expands past the configured size limit";
+  case SessionValidationError::PackageTooLarge:
+    return "Package file is over the configured size limit";
   }
   return "Unknown error";
 }
+
+/// The `system://settings` row whose bound refused @p err, or nothing when the
+/// refusal is not a limit. Read from the code, never from its text.
+[[nodiscard]] std::optional<std::string_view>
+limitKeyOf(SessionValidationError err) noexcept;
+
+/// `validationErrorToString`, and for a refusal by a limit the row, its value
+/// and where to raise it. What a person is shown; the package is untouched.
+[[nodiscard]] std::string validationErrorText(SessionValidationError err);
 
 /// Minimal contiguous byte interval within a scroll.
 struct ScrollInterval {

@@ -17,15 +17,20 @@
 #include <gleditor/spatial.hpp>
 #include <utility>
 
+#include "common/xanadu/interaction_limits.hpp"
 #include "session.hpp"
 
 namespace xanadu {
 namespace {
 
-constexpr auto kCollaboratorLifetime            = std::chrono::seconds{15};
 constexpr float kCollaboratorFadeStartSeconds   = 10.0F;
 constexpr float kCollaboratorFadeDurationSecs   = 5.0F;
-constexpr std::size_t kVisibleCollaboratorLimit = 16;
+
+/// How long a collaborator stays after its last sighting: the row
+/// `ui.collaborator.lifetime_ms`, read at each use.
+std::chrono::milliseconds collaboratorLifetime() {
+  return std::chrono::milliseconds{interactionLimits().collaborator.lifetimeMs};
+}
 
 } // namespace
 
@@ -155,17 +160,17 @@ void CollaboratorCaretOverlay::drawFrame(gleditor::FrameContext &ctx) {
   std::erase_if(visuals_, [&](const auto &entry) {
     const auto found = collaborators.find(entry.first);
     return found == collaborators.end() ||
-           now - found->second.lastSeen >= kCollaboratorLifetime;
+           now - found->second.lastSeen >= collaboratorLifetime();
   });
   std::size_t renderedCount = 0;
   for (const auto &[key, collab] : collaborators) {
-    if (renderedCount >= kVisibleCollaboratorLimit) {
+    if (renderedCount >= interactionLimits().collaborator.maxVisible) {
       break;
     }
     const float idleSec =
         std::chrono::duration<float>(now - collab.lastSeen).count();
     if (idleSec >=
-        std::chrono::duration<float>(kCollaboratorLifetime).count()) {
+        std::chrono::duration<float>(collaboratorLifetime()).count()) {
       continue;
     }
     float targetAlpha = 1.0F;

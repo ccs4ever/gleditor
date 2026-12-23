@@ -916,24 +916,37 @@ bool IdentityNetworkController::dispatchActorMessage(
 
 bool IdentityNetworkController::sendActorMessage(const Fingerprint &identity,
                                                  const ActorMessage &message) {
-  constexpr std::size_t maximumQueuedMessages = 1024;
-  constexpr std::size_t maximumQueuedPerPeer  = 128;
+  const auto &queue = identityLimits().actorQueue;
+  const auto maximumQueuedMessages = queue.maxMessages;
+  const auto maximumQueuedPerPeer  = queue.maxPerPeer;
   if (!identity.isValid() || !encodeActorMessage(message)) return false;
   std::scoped_lock lock(actorMutex_);
-  if (actorOutgoingCount_ >= maximumQueuedMessages) return false;
-  auto &queue = actorOutgoing_[identity];
-  if (queue.size() >= maximumQueuedPerPeer) return false;
-  queue.push_back(message);
+  if (actorOutgoingCount_ >= maximumQueuedMessages) {
+    ++actorQueueRefusals_[identity_key::queueMessages];
+    return false;
+  }
+  auto &outgoing = actorOutgoing_[identity];
+  if (outgoing.size() >= maximumQueuedPerPeer) {
+    ++actorQueueRefusals_[identity_key::queuePerPeer];
+    return false;
+  }
+  outgoing.push_back(message);
   ++actorOutgoingCount_;
   return true;
+}
+
+std::vector<std::pair<std::string_view, std::uint64_t>>
+IdentityNetworkController::actorQueueRefusals() const {
+  const std::scoped_lock lock(actorMutex_);
+  return {actorQueueRefusals_.begin(), actorQueueRefusals_.end()};
 }
 
 void IdentityNetworkController::pumpActorMessages(IdentityPeerPlugin &peer) {
   if (!peer.isAuthenticated() || peer.isIsolated() ||
       !peer.authenticatedIdentity())
     return;
-  constexpr std::size_t maximumMessagesPerTick = 16;
-  const auto identity                          = *peer.authenticatedIdentity();
+  const auto maximumMessagesPerTick = identityLimits().actorQueue.maxPerTick;
+  const auto identity               = *peer.authenticatedIdentity();
   for (std::size_t i = 0; i < maximumMessagesPerTick; ++i) {
     std::optional<ActorMessage> message;
     {

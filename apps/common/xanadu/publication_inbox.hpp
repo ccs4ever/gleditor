@@ -6,10 +6,12 @@
 #include <functional>
 #include <memory>
 #include <optional>
+#include <stdexcept>
 #include <stop_token>
 #include <string>
 #include <vector>
 
+#include "publication_limits.hpp"
 #include "publication_outbox.hpp"
 
 namespace xanadu {
@@ -38,6 +40,19 @@ struct PublicationDownloadStatus {
   std::optional<std::int64_t> sequence;
   InfoHash manifestHash;
   std::string error;
+  /// The `system://settings` row whose bound failed the download, as data;
+  /// empty when the failure was not a limit. `error` names it as well.
+  std::string limit;
+};
+
+/// A transport's refusal of a torrent whose size is over the byte budget the
+/// caller passed to `fetch`. The caller knows which row the budget came from
+/// and turns this into the keyed stop.
+class ByteBudgetExceeded : public std::runtime_error {
+public:
+  ByteBudgetExceeded()
+      : std::runtime_error("Publication download exceeds configured byte "
+                           "limit") {}
 };
 
 /// Constructed, called and destroyed on the inbox worker. Cancellation must
@@ -60,9 +75,13 @@ class PublicationInbox {
 public:
   struct Options {
     std::filesystem::path directory;
-    std::uint64_t maximumManifestBytes{16 * 1024 * 1024};
-    std::uint64_t maximumDependencyBytes{1024ULL * 1024 * 1024};
-    std::size_t maximumDependencies{4096};
+    /// The defaults are the rows `publication.inbox.*`, read when the options
+    /// are made.
+    std::uint64_t maximumManifestBytes{
+        publicationLimits().inbox.maxManifestBytes};
+    std::uint64_t maximumDependencyBytes{
+        publicationLimits().inbox.maxDependencyBytes};
+    std::size_t maximumDependencies{publicationLimits().inbox.maxDependencies};
     std::function<std::unique_ptr<PublicationDownloadTransport>()>
         makeTransport;
   };
@@ -96,7 +115,8 @@ publicationDownloadSwarmTransport(
     SwarmContentSource::Options options,
     std::vector<std::pair<std::string, std::uint16_t>> nodes,
     std::vector<std::pair<std::string, std::uint16_t>> peers = {},
-    std::chrono::milliseconds timeout = std::chrono::seconds{60});
+    std::chrono::milliseconds timeout =
+        std::chrono::milliseconds{publicationLimits().inbox.timeoutMs});
 
 } // namespace xanadu
 #endif
