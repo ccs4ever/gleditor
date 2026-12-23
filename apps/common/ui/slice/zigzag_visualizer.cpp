@@ -2480,6 +2480,27 @@ void ZigzagVisualizer::drawFrame(gleditor::FrameContext &ctx) {
   hudCanvas_->draw(ctx.state, ortho, 1.0F);
 }
 
+void ZigzagVisualizer::refreshSettingsOutline() {
+  if (!engine_) {
+    settingsOutline_.reset();
+    return;
+  }
+  const auto document = documentId();
+  const auto head     = engine_->head();
+  if (settingsOutline_ && settingsOutline_->document == document &&
+      settingsOutline_->version == head)
+    return;
+  auto model = std::make_shared<const xanadu::SystemStoreModel>(
+      xanadu::SystemStoreModel::fromStore(engine_->store()));
+  if (!model->isValid() || model->groups().empty()) {
+    settingsOutline_ = SettingsOutlineCache{document, head, nullptr, {}};
+    return;
+  }
+  auto groups      = xanadu::settingsOutline(*model);
+  settingsOutline_ = SettingsOutlineCache{document, head, std::move(model),
+                                          std::move(groups)};
+}
+
 void ZigzagVisualizer::describe(gleditor::a11y::Builder &into) {
   if (!presentation_visible_) return;
   std::vector<std::uint64_t> rootChildren;
@@ -2493,11 +2514,36 @@ void ZigzagVisualizer::describe(gleditor::a11y::Builder &into) {
   const auto document = documentId();
   if (accessibilityDocument_ != document) {
     accessibilityDocument_ = document;
+    accessibilityGroupIds_.clear();
     accessibilityIds_.clear();
     accessibilityTargets_.clear();
   }
   accessibilityTargets_.clear();
   if (engine_) accessibilityVersion_ = engine_->head();
+  // A settings store reads as nested, headed groups; every other store stays
+  // the flat list of cells. A setting's notes ride on its cell's label.
+  refreshSettingsOutline();
+  std::unordered_map<CellRef, std::string> settingNotes;
+  const auto *outline = settingsOutline_ && settingsOutline_->model
+                            ? &settingsOutline_->groups
+                            : nullptr;
+  if (outline) {
+    const auto note = [&](const xanadu::SettingEntry &entry) {
+      std::string text = " [Setting " + entry.name;
+      if (!entry.notes.empty()) text += ": " + entry.notes;
+      text += "]";
+      return text;
+    };
+    const auto collect = [&](this const auto &self,
+                             const xanadu::SettingsOutlineGroup &group) -> void {
+      for (const auto *entry : group.settings) {
+        settingNotes[entry->cloneCell] = note(*entry);
+        settingNotes.try_emplace(entry->nameCell, note(*entry));
+      }
+      for (const auto &child : group.children) self(child);
+    };
+    for (const auto &group : *outline) collect(group);
+  }
   auto identity = [&](CellRef cell) {
     auto [entry, made] =
         accessibilityIds_.try_emplace(cell, nextAccessibilityId_);
@@ -2569,6 +2615,10 @@ void ZigzagVisualizer::describe(gleditor::a11y::Builder &into) {
       if (cellInfo.is_clone) {
         desc += std::format(" [Clone of #{}]", cellInfo.clone_master_id);
       }
+      if (const auto noted = settingNotes.find(slot.birthOp);
+          noted != settingNotes.end()) {
+        desc += noted->second;
+      }
       if (isFocus) {
         desc += " (Focused)";
       }
@@ -2610,6 +2660,41 @@ void ZigzagVisualizer::describe(gleditor::a11y::Builder &into) {
       }
       describeCellBounds(cellNode, focusRef);
     }
+  }
+
+  if (outline) {
+    // Each group is a node holding its settings' cells and its subgroups, and
+    // a cell it holds leaves the root: a node has one parent.
+    std::unordered_set<std::uint64_t> claimed;
+    const auto groupNode = [&](this const auto &self,
+                               const xanadu::SettingsOutlineGroup &group)
+        -> std::uint64_t {
+      auto [slot, made] =
+          accessibilityGroupIds_.try_emplace(group.path, nextAccessibilityId_);
+      if (made) ++nextAccessibilityId_;
+      std::vector<std::uint64_t> children;
+      for (const auto *entry : group.settings) {
+        for (const auto cell : {entry->cloneCell, entry->nameCell}) {
+          const auto at = accessibilityIds_.find(cell);
+          if (at == accessibilityIds_.end()) continue;
+          if (claimed.insert(into.id(at->second)).second)
+            children.push_back(into.id(at->second));
+          break;
+        }
+      }
+      for (const auto &child : group.children)
+        children.push_back(into.id(self(child)));
+      auto &node    = into.add(slot->second, gleditor::a11y::Role::Group);
+      node.label    = group.heading;
+      node.children = std::move(children);
+      return slot->second;
+    };
+    std::vector<std::uint64_t> groups;
+    for (const auto &group : *outline) groups.push_back(into.id(groupNode(group)));
+    std::erase_if(rootChildren, [&](const std::uint64_t child) {
+      return claimed.contains(child);
+    });
+    rootChildren.insert(rootChildren.end(), groups.begin(), groups.end());
   }
 
   auto &rootNode    = into.add(1, gleditor::a11y::Role::Group);
