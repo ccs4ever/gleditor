@@ -294,9 +294,26 @@ void VirtualScreenBuffer::drawVLine(int x, int y, int h, BorderStyle border,
 
 void VirtualScreenBuffer::fillRect(int x, int y, int w, int h,
                                    char32_t fillChar, Style style) {
-  for (int row = y; row < y + h; ++row) {
-    for (int col = x; col < x + w; ++col) {
+  if (w <= 0 || h <= 0) return;
+  // Clip to the screen so tiling starts on a visible cell and no visible
+  // part of the rectangle is left unfilled.
+  const int left   = std::max(x, 0);
+  const int right  = std::min(x + w, width_);
+  const int top    = std::max(y, 0);
+  const int bottom = std::min(y + h, height_);
+  // A double-width glyph occupies its cell and the continuation cell after
+  // it, so step past both rather than overwriting the continuation (which
+  // would erase the glyph just written).
+  const int advance = std::max(1, codepointWidth(fillChar));
+  for (int row = top; row < bottom; ++row) {
+    int col = left;
+    for (; col + advance <= right; col += advance) {
       put(col, row, fillChar, style);
+    }
+    // A trailing cell too narrow for a wide glyph is padded with a space
+    // rather than spilling the glyph past the rectangle.
+    for (; col < right; ++col) {
+      put(col, row, U' ', style);
     }
   }
 }

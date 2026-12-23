@@ -118,6 +118,62 @@ TEST(TuiFoundationScreenBuffer, WideGlyphOverlappingWideGlyphClearsOrphan) {
   EXPECT_EQ(buf.line(0), "\xe4\xba\x8c"); // 二 U+4E8C
 }
 
+TEST(TuiFoundationScreenBuffer, FillRectWideGlyphKeepsContinuationCells) {
+  VirtualScreenBuffer buf(10, 2);
+  // U+4E00 fills a six-cell-wide rectangle as three glyphs, each followed by
+  // its width-0 continuation rather than being overwritten by the next one.
+  buf.fillRect(0, 0, 6, 2, U'\x4E00');
+  for (int row = 0; row < 2; ++row) {
+    for (int col = 0; col < 6; col += 2) {
+      EXPECT_EQ(buf.at(col, row).codepoint, U'\x4E00');
+      EXPECT_EQ(buf.at(col, row).width, 2);
+      EXPECT_EQ(buf.at(col + 1, row).width, 0);
+    }
+    EXPECT_EQ(buf.at(6, row).codepoint, U' ');
+    EXPECT_EQ(buf.at(6, row).width, 1);
+    EXPECT_EQ(buf.line(row), "\xE4\xB8\x80\xE4\xB8\x80\xE4\xB8\x80");
+  }
+}
+
+TEST(TuiFoundationScreenBuffer, FillRectWideGlyphPadsOddTrailingCell) {
+  VirtualScreenBuffer buf(10, 1);
+  buf.putString(0, 0, "abcdefg");
+  // Five cells hold two U+4E00 glyphs; the fifth cell is padded with a space
+  // so the fill never spills into the 'g' just past the rectangle.
+  buf.fillRect(1, 0, 5, 1, U'\x4E00');
+  EXPECT_EQ(buf.at(0, 0).codepoint, U'a');
+  EXPECT_EQ(buf.at(1, 0).codepoint, U'\x4E00');
+  EXPECT_EQ(buf.at(2, 0).width, 0);
+  EXPECT_EQ(buf.at(3, 0).codepoint, U'\x4E00');
+  EXPECT_EQ(buf.at(4, 0).width, 0);
+  EXPECT_EQ(buf.at(5, 0).codepoint, U' ');
+  EXPECT_EQ(buf.at(5, 0).width, 1);
+  EXPECT_EQ(buf.at(6, 0).codepoint, U'g');
+  EXPECT_EQ(buf.line(0), "a\xE4\xB8\x80\xE4\xB8\x80 g");
+}
+
+TEST(TuiFoundationScreenBuffer, FillRectWideGlyphClipsToScreen) {
+  VirtualScreenBuffer buf(5, 1);
+  // A rectangle hanging off both edges tiles from column 0 and pads the last
+  // visible cell, which cannot hold a wide glyph's continuation.
+  buf.fillRect(-1, 0, 10, 1, U'\x4E00');
+  EXPECT_EQ(buf.at(0, 0).codepoint, U'\x4E00');
+  EXPECT_EQ(buf.at(1, 0).width, 0);
+  EXPECT_EQ(buf.at(2, 0).codepoint, U'\x4E00');
+  EXPECT_EQ(buf.at(3, 0).width, 0);
+  EXPECT_EQ(buf.at(4, 0).codepoint, U' ');
+  EXPECT_EQ(buf.at(4, 0).width, 1);
+  EXPECT_EQ(buf.line(0), "\xE4\xB8\x80\xE4\xB8\x80");
+}
+
+TEST(TuiFoundationScreenBuffer, FillRectNarrowGlyphFillsEveryCell) {
+  VirtualScreenBuffer buf(6, 2);
+  buf.fillRect(1, 0, 4, 2, U'#');
+  EXPECT_EQ(buf.line(0), " ####");
+  EXPECT_EQ(buf.line(1), " ####");
+  EXPECT_EQ(buf.at(5, 0).codepoint, U' ');
+}
+
 TEST(TuiFoundationScreenBuffer, DirtyFlagTransitionsAndFrameCount) {
   VirtualScreenBuffer buf(10, 2);
   buf.clearDirty();
