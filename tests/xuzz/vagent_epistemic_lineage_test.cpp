@@ -1015,27 +1015,23 @@ TEST(VagentEpistemicLineageSettings, TheTwoSettingsShipWithTheirDefaults) {
   EXPECT_EQ(settings.epistemic.steadyDriftPpm, 200);
   EXPECT_EQ(settings.epistemic.wallSyncUncertaintyMs, 100);
 
-  auto ver = xanadu::setSetting(store, store.primaryCurrentVersion(),
-                                xanadu::settings::kVagentEpistemicClockLineage,
-                                std::int64_t{3});
+  auto ver =
+      xanadu::setSetting(store, store.primaryCurrentVersion(),
+                         "vagent.epistemic_clock_lineage", std::int64_t{3});
   store.repointCurrentVersion(ver);
-  ver = xanadu::setSetting(store, store.primaryCurrentVersion(),
-                           xanadu::settings::kVagentEpistemicSteadyDriftPpm,
-                           std::int64_t{0});
+  ver =
+      xanadu::setSetting(store, store.primaryCurrentVersion(),
+                         "vagent.epistemic_steady_drift_ppm", std::int64_t{0});
   store.repointCurrentVersion(ver);
   const auto changed =
       AgentSettings::fromModel(xanadu::SystemStoreModel::fromStore(store));
   EXPECT_EQ(changed.epistemic.clockLineage, 3);
   EXPECT_EQ(changed.epistemic.steadyDriftPpm, 0);
 
-  // One value out of its range keeps every default.
-  ver = xanadu::setSetting(store, store.primaryCurrentVersion(),
-                           xanadu::settings::kVagentEpistemicClockLineage,
-                           std::int64_t{1});
-  store.repointCurrentVersion(ver);
-  EXPECT_EQ(AgentSettings::fromModel(xanadu::SystemStoreModel::fromStore(store))
-                .epistemic,
-            EpistemicLimits{});
+  // One value outside its row's range is refused by the editor.
+  EXPECT_ANY_THROW((void)xanadu::setSetting(
+      store, store.primaryCurrentVersion(), "vagent.epistemic_clock_lineage",
+      std::int64_t{1}));
 }
 
 TEST(VagentEpistemicLineageSettings, SystemSteadyClockUsesBoottimeOnLinux) {

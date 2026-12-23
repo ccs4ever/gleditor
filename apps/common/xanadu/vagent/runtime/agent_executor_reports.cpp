@@ -141,15 +141,15 @@ AgentExecutor::submitDeviceReport(const identity::ActorPid &target,
   }
 
   // SEC-3: enforce strict pending caps — at most 1 in-flight report per
-  // (pid, principal) and at most `kMaxPendingDeviceReports` per actor,
-  // separate from operator `healthPending`.
+  // (pid, principal) and at most `vagent.runtime.max_pending_device_reports`
+  // per actor, separate from operator `healthPending`.
   if (const auto byIt = ingress_->pendingReportsBy.find(source);
       byIt != ingress_->pendingReportsBy.end() && byIt->second >= 1) {
     return failReport(EpistemicRefusal::ReportRateLimited);
   }
   if (const auto actIt = ingress_->pendingReports.find(pid);
       actIt != ingress_->pendingReports.end() &&
-      actIt->second >= Ingress::kMaxPendingDeviceReports) {
+      actIt->second >= Ingress::maxPendingDeviceReports()) {
     return failReport(EpistemicRefusal::IngressBackpressure);
   }
 

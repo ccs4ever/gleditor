@@ -112,7 +112,8 @@ VQLCompiler::queueModuleExports(const CompilationOptions::ModuleBuild &build) {
     }
     if (frameDefinitions_.size() >= maxNamedFrameVariants_)
       throw QueryRefusal(QueryErrorCategory::Budget,
-                         "named frame variant budget exhausted for " + name);
+                         "named frame variant budget exhausted for " + name,
+                         limit::compileMaxFrameVariants);
     const auto reserved = vm_.reserveFrameDescriptor();
     if (!reserved) throw std::invalid_argument(reserved.error().message);
     frameDefinitions_.emplace(

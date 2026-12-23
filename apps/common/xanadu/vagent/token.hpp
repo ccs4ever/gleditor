@@ -101,6 +101,10 @@ struct Diagnostic {
   // outermost first — the src:m:l:c+o:c convention. Built by code_path's
   // innerDiagnostic; empty for every other diagnostic.
   std::vector<SourceLocation> inner;
+  // The `system://settings` row a limit stop names; empty for any diagnostic
+  // that is not a limit stop. Data, so rewording `detail` cannot change which
+  // row a program tells the author to raise.
+  std::string_view limitKey{};
 };
 
 [[nodiscard]] std::string_view diagnosticCodeName(DiagnosticCode code) noexcept;

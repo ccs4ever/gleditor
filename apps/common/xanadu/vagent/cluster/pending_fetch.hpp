@@ -17,15 +17,10 @@
 
 #include "common/xanadu/identity/identity_layout.hpp"
 #include "common/xanadu/torrent.hpp"
+#include "common/xanadu/vagent/vagent_limits.hpp"
 #include "common/xanadu/vortex/mesh_actor.hpp"
 
 namespace xanadu::vagent::cluster {
-
-inline constexpr std::size_t kDefaultMaxPendingFetches        = 32;
-inline constexpr std::size_t kDefaultMaxPendingFetchesPerPeer = 4;
-inline constexpr std::chrono::milliseconds kDefaultFetchTimeout{30000}; // 30s
-inline constexpr std::uint64_t kDefaultMaxPackageBytes =
-    64ULL * 1024 * 1024; // 64 MiB
 
 struct AuthenticatedActorEvent {
   xanadu::identity::ActorMessage message;
@@ -43,10 +38,13 @@ struct PendingProgramFetch {
 };
 
 struct PendingFetchConfig {
-  std::size_t maxPendingFetches{kDefaultMaxPendingFetches};
-  std::size_t maxPendingFetchesPerPeer{kDefaultMaxPendingFetchesPerPeer};
-  std::chrono::milliseconds fetchTimeout{kDefaultFetchTimeout};
-  std::uint64_t maxPackageBytes{kDefaultMaxPackageBytes};
+  std::size_t maxPendingFetches{
+      static_cast<std::size_t>(vagentLimits()->cluster.maxPendingFetches)};
+  std::size_t maxPendingFetchesPerPeer{static_cast<std::size_t>(
+      vagentLimits()->cluster.maxPendingFetchesPerPeer)};
+  std::chrono::milliseconds fetchTimeout{
+      static_cast<std::int64_t>(vagentLimits()->cluster.fetchTimeoutMs)};
+  std::uint64_t maxPackageBytes{vagentLimits()->cluster.maxPackageBytes};
 };
 
 class PendingFetchQueue {

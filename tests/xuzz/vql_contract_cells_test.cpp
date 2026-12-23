@@ -15,6 +15,7 @@
 #include "common/xanadu/vortex/shape_cells.hpp"
 #include "common/xanadu/vql/contracts.hpp"
 #include "common/xanadu/zigzag/arena_manifold.hpp"
+#include "common/xanadu/zigzag/budget_exhausted.hpp"
 #include "contract_cells_test_support.hpp"
 
 namespace {
@@ -224,10 +225,17 @@ TEST(VQLContractCellsTest, DepthAndSizeAreBoundedWhileReading) {
   Harness h;
   const auto root = mintContractCells(
       h.core, contract_test::typeOf("Stream<Stream<Stream<Int>>>"));
-  EXPECT_THROW((void)readContractCells(h.core, root, {.maxNesting = 1}),
-               ContractDescriptorError);
-  EXPECT_THROW((void)readContractCells(h.core, root, {.maxNodes = 3}),
-               ContractDescriptorError);
+  // A stop at a row names the row as data (card L3).
+  const auto stopKey = [&](const ContractLimits limits) {
+    try {
+      (void)readContractCells(h.core, root, limits);
+    } catch (const zigzag::BudgetExhausted &stop) {
+      return std::string{stop.limitKey().value_or("")};
+    }
+    return std::string{};
+  };
+  EXPECT_EQ(stopKey({.maxNesting = 1}), "vql.contract.max_nesting");
+  EXPECT_EQ(stopKey({.maxNodes = 3}), "vql.contract.max_nodes");
   EXPECT_NO_THROW((void)readContractCells(h.core, root));
 }
 
@@ -239,7 +247,7 @@ TEST(VQLContractCellsTest, ALoopOfTypesEndsAtTheNodeBound) {
       root, *h.core.findDimension(contractMemberDimension), DimVector::POS);
   zigzag::expectWritten(h.arena.link(
       member, *h.core.findDimension(shapeNestedDimension), false, root));
-  EXPECT_THROW((void)readContractCells(h.core, root), ContractDescriptorError);
+  EXPECT_THROW((void)readContractCells(h.core, root), zigzag::BudgetExhausted);
 }
 
 TEST(VQLContractCellsTest, VortexIncludesNoVqlParser) {

@@ -15,15 +15,21 @@
 #include <vector>
 
 #include "common/xanadu/vql/ast.hpp"
+#include "common/xanadu/vql/compile_limits.hpp"
 #include "common/xanadu/vql/static_functor_program.hpp"
 
 namespace xanadu::vql {
 
+/// The defaults are the `vql.frame_eligibility.*` settings in force when the
+/// struct is made (compile_limits.hpp); a caller that names a bound still wins.
 struct FrameEligibilityLimits {
-  std::size_t maxNodes{100'000};
-  std::size_t maxDepth{256};
+  std::size_t maxNodes{vqlCompileLimits()->frameEligibilityMaxNodes};
+  std::size_t maxDepth{vqlCompileLimits()->frameEligibilityMaxDepth};
   /// Total AST-node and copied metadata units for one bounded scope walk.
-  std::size_t maxWork{1'000'000};
+  std::size_t maxWork{vqlCompileLimits()->frameEligibilityMaxWork};
+  /// The row a stop of `maxWork` names: a caller that hands this walk the
+  /// unspent part of another budget names that budget's row.
+  std::string_view workKey{limit::frameEligibilityMaxWork};
 };
 
 struct FunctorApplicationScope {
@@ -63,6 +69,8 @@ struct FrameEligibilityError {
   std::string message;
   /// True when the traversal budget ran out, as against a form it refuses.
   bool budgetExhausted{false};
+  /// The row the budget that ran out is, when it is one.
+  std::optional<std::string_view> limitKey;
 };
 
 /// One named call encountered while analyzing a closure body. The visible

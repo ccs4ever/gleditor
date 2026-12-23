@@ -36,6 +36,7 @@
 
 #include "common/xanadu/vortex/vortex_core.hpp"
 #include "common/xanadu/vql/ast.hpp"
+#include "common/xanadu/vql/compile_limits.hpp"
 
 namespace xanadu::vql {
 
@@ -63,9 +64,12 @@ public:
 };
 
 /// Bounds are checked while walking, before an imported tree allocates an AST.
+/// The defaults are the `vql.contract.*` settings in force when the struct is
+/// made (compile_limits.hpp). A tree over either bound stops with that row's
+/// key, as a `zigzag::BudgetExhausted`.
 struct ContractLimits {
-  std::size_t maxNodes{64 * 1024};
-  std::size_t maxNesting{128};
+  std::size_t maxNodes{vqlCompileLimits()->contractMaxNodes};
+  std::size_t maxNesting{vqlCompileLimits()->contractMaxNesting};
 };
 
 /// Whether a default anywhere in the type is computed rather than a literal.

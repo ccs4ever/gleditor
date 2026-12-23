@@ -1,6 +1,8 @@
 #include "common/xanadu/vagent/runtime/agent_executor.hpp"
+#include "common/xanadu/limits.hpp"
 #include "common/xanadu/vagent/runtime/agent_executor_internal.hpp"
 #include "common/xanadu/vagent/runtime/epistemic_abi_liveness.hpp"
+#include "common/xanadu/vagent/vagent_limits.hpp"
 
 #include "common/xanadu/provenance.hpp"
 #include "common/xanadu/store.hpp"
@@ -113,19 +115,28 @@ constexpr std::string_view kStopType = "Stop";
 /// A host event that raises another keeps the actor busy; this many rounds of
 /// them run in one executor call and the rest wait for the next tick, so a
 /// handler that provokes its own event cannot hold the owner thread.
-constexpr std::size_t kMaxHostEventRounds = 8;
+[[nodiscard]] std::size_t maxHostEventRounds() {
+  return static_cast<std::size_t>(vagentLimits()->runtime.maxHostEventRounds);
+}
 
 /// A periodic timer that fell far behind (a suspended host, a long manual
 /// advance) delivers at most this many missed periods at once and skips the
 /// rest, so a tick cannot be turned into an unbounded burst of turns.
-constexpr std::int64_t kMaxTimerCatchUp = 64;
+[[nodiscard]] std::int64_t maxTimerCatchUp() {
+  return vagentLimits()->runtime.maxTimerCatchUp;
+}
 
 /// A sender's floor is tracked per sender prefix; a peer cannot be allowed to
 /// grow the table without bound by inventing prefixes.
-constexpr std::size_t kMaxTrackedFloors = 4096;
+[[nodiscard]] std::size_t maxTrackedFloors() {
+  return static_cast<std::size_t>(vagentLimits()->runtime.maxTrackedFloors);
+}
 
-/// ActorMessage::isValid caps `value` here.
-constexpr std::size_t kMaxMessageValue = 32768;
+/// `ActorMessage::isValid` caps `value` here
+/// (`vagent.runtime.max_message_value_bytes`).
+[[nodiscard]] std::size_t maxMessageValue() {
+  return static_cast<std::size_t>(vagentLimits()->runtime.maxMessageValueBytes);
+}
 
 constexpr std::string_view kFailCycles     = "cycles";
 constexpr std::string_view kFailFuel       = "fuel";
@@ -646,8 +657,7 @@ AgentExecutor::runtimeOptions(const AgentSettings &settings) {
   if (!settings.epistemic.validate()) {
     throw std::invalid_argument("invalid epistemic admission limits");
   }
-  auto options            = withFloors();
-  options.valueOperations = settings.valueOperations;
+  auto options = withFloors();
   return options;
 }
 
@@ -1345,7 +1355,7 @@ AgentExecutor::handleSend(State &state, const ActorExecution &execution,
       envelope.floor.starts_with(prefix)) {
     auto known = state.floors.find(prefix);
     if (known == state.floors.end() &&
-        state.floors.size() < kMaxTrackedFloors) {
+        state.floors.size() < maxTrackedFloors()) {
       known = state.floors.emplace(prefix, envelope.floor).first;
     } else if (known != state.floors.end() && known->second < envelope.floor) {
       known->second = envelope.floor;
@@ -2205,7 +2215,7 @@ void AgentExecutor::settle(State &state, CellRef cursor,
                            const ActorGrant &grant, WorkerContext &context) {
   std::size_t ingested     = 0;
   std::size_t controlTurns = 0;
-  for (std::size_t round = 0; round < kMaxHostEventRounds && state.context &&
+  for (std::size_t round = 0; round < maxHostEventRounds() && state.context &&
                               !state.hostEvents.empty();
        ++round) {
     auto batch = std::exchange(state.hostEvents, {});
@@ -2977,7 +2987,7 @@ bool AgentExecutor::fireDueTimers(State &state, std::int64_t nowMillis) {
       WireRecord fields;
       fields.names  = body->names;
       fields.values = body->values;
-      for (std::int64_t n = 0; n < std::min(missed, kMaxTimerCatchUp); ++n) {
+      for (std::int64_t n = 0; n < std::min(missed, maxTimerCatchUp()); ++n) {
         raise(state, body->type, fields);
         fired = true;
       }
@@ -3204,7 +3214,7 @@ bool AgentExecutor::sendEnvelope(State &state, std::uint64_t turn,
   }
   envelope.floor   = floorFor(state, turn);
   const auto bytes = encodeEnvelope(envelope);
-  if (!bytes || bytes->size() > kMaxMessageValue) {
+  if (!bytes || bytes->size() > maxMessageValue()) {
     bumpStat(state, kStatSendFailed);
     return false;
   }
@@ -5250,7 +5260,9 @@ std::chrono::system_clock::time_point fromMillis(std::int64_t millis) {
 
 /// Bound on `$cancelled`: a peer that cancels ids that never arrive must not
 /// grow the list for the life of the agent.
-constexpr std::size_t kMaxCancelled = 1024;
+[[nodiscard]] std::size_t maxCancelled() {
+  return static_cast<std::size_t>(vagentLimits()->runtime.maxCancelled);
+}
 
 bool expired(const WireValue &entry, std::int64_t nowMillis) {
   const auto *r = std::get_if<WireRecord>(&entry.data);
@@ -5493,7 +5505,7 @@ void AgentExecutor::receiveCancel(State &state, const Envelope &envelope) {
   auto list = readCancelled(state);
   std::erase_if(
       list, [&](const WireValue &entry) { return expired(entry, nowMillis); });
-  while (list.size() >= kMaxCancelled) list.erase(list.begin());
+  while (list.size() >= maxCancelled()) list.erase(list.begin());
   WireRecord entry;
   entry.type = std::string(kCancelledRecord);
   entry.set(std::string(kCancelledId), WireValue::text(id));
@@ -5527,7 +5539,7 @@ AgentExecutor::answerAsk(State &state, const ActorExecution &execution,
   const auto bytes = encodeReply(Reply{outcome.answer, {}});
   if (!bytes) return fault(kFaultRemote);
   // The answer rides in one message (§7.1).
-  if (bytes->size() > kMaxMessageValue) return fault(kFaultTooLarge);
+  if (bytes->size() > maxMessageValue()) return fault(kFaultTooLarge);
   return *bytes;
 }
 
@@ -5942,9 +5954,8 @@ AgentExecutor::checkpoint(const identity::ActorPid &pid) {
   if (!continuation) {
     return std::unexpected(CheckpointRefusal::PublishFailed);
   }
-  const auto &id = *checkpointIdentity_;
-  zigzag::vortex::mesh::ValueLimits limits;
-  limits.operations = settings_.valueOperations;
+  const auto &id    = *checkpointIdentity_;
+  const auto limits = zigzag::vortex::mesh::meshLimits()->value;
   xanadu::Store store;
   auto seed = zigzag::vortex::mesh::publishValue(
       store, {}, view->arena, view->root, id.keys, id.origin, id.provenance,
@@ -6004,8 +6015,7 @@ TransferRefusal runtimeRefusal(TransferRoute route, ActorError error) {
 
 std::expected<zigzag::vortex::mesh::ReceivedValue, TransferRefusal>
 AgentExecutor::fetchImage(const AgentCheckpoint &checkpoint) const {
-  zigzag::vortex::mesh::ValueLimits limits;
-  limits.operations = settings_.valueOperations;
+  const auto limits = zigzag::vortex::mesh::meshLimits()->value;
   auto received     = zigzag::vortex::mesh::fetchValue(
       checkpoint.seed.carrier.hash, *checkpoint.source,
       std::make_shared<xanadu::UserPermascroll>(), limits);
@@ -6888,10 +6898,16 @@ AgentExecutor::upgrade(const identity::ActorPid &pid,
     newGrant = *state.grant;
   } else {
     newGrant.maxInstructions = 10'000'000;
-    newGrant.maxCells        = 1U << 22;
-    newGrant.maxOutputBytes  = 32768;
-    newGrant.maxSolutions    = 1U << 12;
-    newGrant.maxMailboxBytes = 1U << 20;
+    // The local host's grant defaults are rows, the same ones `program.cpp`
+    // grants a fresh agent: the output ceiling is
+    // `mesh.actor.max_grant_output_bytes`, which is also the turn's scratch
+    // allowance above what the arena already holds.
+    const auto limits = vagentLimits();
+    newGrant.maxCells = limits->runtime.localMaxCells;
+    newGrant.maxOutputBytes =
+        zigzag::vortex::mesh::meshLimits()->actor.maxGrantOutputBytes;
+    newGrant.maxSolutions    = limits->runtime.localMaxSolutions;
+    newGrant.maxMailboxBytes = limits->runtime.localMaxMailboxBytes;
     newGrant.expiresAt       = wallNow() + std::chrono::hours(24);
     newGrant.immutable       = true;
   }
@@ -6957,19 +6973,15 @@ AgentExecutor::upgrade(const identity::ActorPid &pid,
 AgentSettings AgentSettings::fromModel(const xanadu::SystemStoreModel &model) {
   AgentSettings settings;
 
-  const auto depth =
-      model.getInt64(xanadu::settings::kVagentBeliefEventDepth,
-                     static_cast<std::int64_t>(settings.beliefEventDepth));
-  if (depth > 0) {
-    settings.beliefEventDepth = static_cast<std::size_t>(depth);
-  }
-
-  const auto fuel =
-      model.getInt64(xanadu::settings::kVagentConditionFuel,
-                     static_cast<std::int64_t>(settings.conditionFuel));
-  if (fuel > 0) {
-    settings.conditionFuel = static_cast<std::size_t>(fuel);
-  }
+  // The integer bounds are registry rows (`vagent_limits.hpp`), read through
+  // the one reader every program uses.
+  const auto limits = xanadu::EngineLimits::fromModel(model).vagent;
+  settings.beliefEventDepth =
+      static_cast<std::size_t>(limits.runtime.beliefEventDepth);
+  settings.conditionFuel =
+      static_cast<std::size_t>(limits.runtime.conditionFuel);
+  settings.admissionPause =
+      std::chrono::milliseconds(limits.runtime.admissionPauseMs);
 
   const auto msEntry  = model.find(xanadu::settings::kVagentMaintainBackoffMs);
   const auto secEntry = model.find(xanadu::settings::kVagentMaintainBackoff);
@@ -7068,135 +7080,31 @@ AgentSettings AgentSettings::fromModel(const xanadu::SystemStoreModel &model) {
     settings.compactEvery = static_cast<std::size_t>(compact);
   }
 
-  const auto valOps =
-      model.getInt64(xanadu::settings::kVagentValueOperations,
-                     static_cast<std::int64_t>(settings.valueOperations));
-  if (valOps > 0 && valOps <= std::numeric_limits<std::uint32_t>::max()) {
-    settings.valueOperations = static_cast<std::uint32_t>(valOps);
-  }
-
   const auto stamp =
       model.getString(xanadu::settings::kVagentSpawnStamp, settings.spawnStamp);
   if (!stamp.empty()) {
     settings.spawnStamp = stamp;
   }
 
-  const auto pauseMs = model.getInt64(xanadu::settings::kVagentAdmissionPauseMs,
-                                      kDefaultAdmissionPauseMs);
-  if (pauseMs >= kMinAdmissionPauseMs && pauseMs <= kMaxAdmissionPauseMs)
-    settings.admissionPause = std::chrono::milliseconds(pauseMs);
-  else
-    GLEDITOR_LOG_WARN(kLog,
-                      "admission pause {} ms is outside {} to {}; keeping the "
-                      "default",
-                      pauseMs, kMinAdmissionPauseMs, kMaxAdmissionPauseMs);
-
-  auto ep                 = settings.epistemic;
-  const auto loadPositive = [&](const std::string_view name,
-                                std::size_t &target) {
-    const auto val = model.getInt64(name, static_cast<std::int64_t>(target));
-    if (val > 0) {
-      target = static_cast<std::size_t>(val);
-    }
-  };
-
-  loadPositive(xanadu::settings::kVagentMaxSources, ep.maxSources);
-  loadPositive(xanadu::settings::kVagentMaxCandidates, ep.maxCandidates);
-  loadPositive(xanadu::settings::kVagentScopeDepth, ep.maxScopeDepth);
-  loadPositive(xanadu::settings::kVagentNestedScopes, ep.maxNestedScopes);
-  loadPositive(xanadu::settings::kVagentEpistemicHistory, ep.history);
-  loadPositive(xanadu::settings::kVagentEpistemicDedup, ep.dedup);
-  loadPositive(xanadu::settings::kVagentEpistemicKeysPerSource,
-               ep.keysPerSource);
-  loadPositive(xanadu::settings::kVagentEpistemicIngressQueue, ep.ingressQueue);
-  loadPositive(xanadu::settings::kVagentEpistemicIngressQueuePerSource,
-               ep.ingressQueuePerSource);
-  loadPositive(xanadu::settings::kVagentEpistemicOutcomeLog, ep.outcomeLog);
-  loadPositive(xanadu::settings::kVagentEpistemicCells, ep.cells);
-  loadPositive(xanadu::settings::kVagentEpistemicIngestPerWake,
-               ep.ingestPerWake);
-  loadPositive(xanadu::settings::kVagentEpistemicArenaSlots, ep.arenaSlots);
-  // The health fields are signed counts so that a value past its domain
-  // reaches validate() and is named, instead of wrapping in a size_t.
-  const auto loadSigned = [&](const std::string_view name,
-                              std::int64_t &target) {
-    const auto val = model.getInt64(name, target);
-    if (val > 0) target = val;
-  };
-  loadSigned(xanadu::settings::kVagentEpistemicHealthHalfLife,
-             ep.healthHalfLife);
+  // The six real-valued thresholds are not integers, so they stay documented
+  // settings read here.
+  auto ep = limits.epistemic;
   // A non-finite value is kept as read so validate() refuses it by name.
   ep.suspectFraction = model.getDouble(
       xanadu::settings::kVagentEpistemicSuspectFraction, ep.suspectFraction);
-  loadSigned(xanadu::settings::kVagentEpistemicSuspectMinEvents,
-             ep.suspectMinEvents);
-  loadSigned(xanadu::settings::kVagentEpistemicHealthReplayRing,
-             ep.healthReplayRing);
-  loadSigned(xanadu::settings::kVagentEpistemicHealthSequenceGap,
-             ep.healthSequenceGap);
-  loadSigned(xanadu::settings::kVagentEpistemicHealthPending, ep.healthPending);
-  loadSigned(xanadu::settings::kVagentEpistemicHealthPendingPerGrant,
-             ep.healthPendingPerGrant);
-  loadSigned(xanadu::settings::kVagentEpistemicControlPerWake,
-             ep.controlPerWake);
-  loadSigned(xanadu::settings::kVagentEpistemicHealthReasons, ep.healthReasons);
-  loadSigned(xanadu::settings::kVagentEpistemicHealthDeviceReasons,
-             ep.healthDeviceReasons);
-  loadSigned(xanadu::settings::kVagentEpistemicHealthEvidenceReasons,
-             ep.healthEvidenceReasons);
-  loadSigned(xanadu::settings::kVagentEpistemicHealthActions, ep.healthActions);
-  // Zero disables report rate limiting, so read directly without clamping.
-  ep.reportIntervalMs = model.getInt64(
-      xanadu::settings::kVagentEpistemicReportIntervalMs, ep.reportIntervalMs);
-  loadSigned(xanadu::settings::kVagentEpistemicTimeClassHalfLife,
-             ep.timeClassHalfLife);
   ep.timeSuspectFraction =
       model.getDouble(xanadu::settings::kVagentEpistemicTimeSuspectFraction,
                       ep.timeSuspectFraction);
-  loadSigned(xanadu::settings::kVagentEpistemicCommonCauseSources,
-             ep.commonCauseSources);
-  loadSigned(xanadu::settings::kVagentEpistemicCommonCauseWindowMs,
-             ep.commonCauseWindowMs);
-  loadSigned(xanadu::settings::kVagentEpistemicClockLineage, ep.clockLineage);
-  // Zero is a legal value of both, so they are not clamped to positive.
-  ep.steadyDriftPpm = model.getInt64(
-      xanadu::settings::kVagentEpistemicSteadyDriftPpm, ep.steadyDriftPpm);
-  ep.wallSyncUncertaintyMs =
-      model.getInt64(xanadu::settings::kVagentEpistemicWallSyncUncertaintyMs,
-                     ep.wallSyncUncertaintyMs);
-  loadSigned(xanadu::settings::kVagentEpistemicHeartbeatFloorMs,
-             ep.heartbeatFloorMs);
-  loadSigned(xanadu::settings::kVagentEpistemicFreezeMinReadings,
-             ep.freezeMinReadings);
   ep.freezeMajority = model.getDouble(
       xanadu::settings::kVagentEpistemicFreezeMajority, ep.freezeMajority);
-  loadSigned(xanadu::settings::kVagentEpistemicGateHalfLife, ep.gateHalfLife);
   ep.gateSuspectFraction =
       model.getDouble(xanadu::settings::kVagentEpistemicGateSuspectFraction,
                       ep.gateSuspectFraction);
-  loadSigned(xanadu::settings::kVagentEpistemicGateSuspectMinEvents,
-             ep.gateSuspectMinEvents);
   ep.gateFaultFraction =
       model.getDouble(xanadu::settings::kVagentEpistemicGateFaultFraction,
                       ep.gateFaultFraction);
-  loadSigned(xanadu::settings::kVagentEpistemicGateFaultMinEvents,
-             ep.gateFaultMinEvents);
-  loadSigned(xanadu::settings::kVagentEpistemicGateSlowHalfLife,
-             ep.gateSlowHalfLife);
   ep.gateSlowFraction = model.getDouble(
       xanadu::settings::kVagentEpistemicGateSlowFraction, ep.gateSlowFraction);
-  loadSigned(xanadu::settings::kVagentEpistemicGateSlowMinEvents,
-             ep.gateSlowMinEvents);
-  loadSigned(xanadu::settings::kVagentEpistemicLedgerCap, ep.ledgerCap);
-  loadSigned(xanadu::settings::kVagentEpistemicLedgerGlobalCap,
-             ep.ledgerGlobalCap);
-  loadSigned(xanadu::settings::kVagentEpistemicTokenCap, ep.tokenCap);
-  loadSigned(xanadu::settings::kVagentEpistemicTokenRetentionTurns,
-             ep.tokenRetentionTurns);
-  loadSigned(xanadu::settings::kVagentEpistemicVerifyPendingLifeTurns,
-             ep.verifyPendingLifeTurns);
-  loadSigned(xanadu::settings::kVagentEpistemicVerifyRetransmitBoundTurns,
-             ep.verifyRetransmitBoundTurns);
 
   if (const auto checked = ep.validate(); checked.has_value()) {
     settings.epistemic = ep;

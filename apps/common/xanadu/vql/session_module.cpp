@@ -57,7 +57,8 @@ SessionModuleExporter::exportDefinitions(
   if (!compiled.success)
     return std::unexpected(QueryError{
         .category = compiled.category.value_or(QueryErrorCategory::Unsupported),
-        .message  = compiled.errorMessage});
+        .message  = compiled.errorMessage,
+        .limitKey = compiled.limitKey});
 
   // Retire before publish. A VQL module holds closure descriptors, which are
   // runtime objects a collection never moves (reclaim_roots.hpp), so the old

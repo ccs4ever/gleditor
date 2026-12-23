@@ -15,17 +15,25 @@
 #include <vector>
 
 #include "common/xanadu/vql/ast.hpp"
+#include "common/xanadu/vql/compile_limits.hpp"
 
 namespace xanadu::vql {
 
+/// The defaults are the `vql.static_functor.*` settings in force when the
+/// struct is made (compile_limits.hpp); a caller that names a bound still wins.
 struct StaticFunctorProgramLimits {
-  std::size_t maxNodes{100'000};
-  std::size_t maxDepth{256};
-  std::size_t maxWork{1'000'000};
+  std::size_t maxNodes{vqlCompileLimits()->staticFunctorMaxNodes};
+  std::size_t maxDepth{vqlCompileLimits()->staticFunctorMaxDepth};
+  std::size_t maxWork{vqlCompileLimits()->staticFunctorMaxWork};
+  /// The row a stop of `maxWork` names: a caller that hands this program the
+  /// unspent part of another budget names that budget's row.
+  std::string_view workKey{limit::staticFunctorMaxWork};
 };
 
 struct StaticFunctorProgramError {
   std::string message;
+  /// The row the budget that ran out is, when it is one.
+  std::optional<std::string_view> limitKey;
 };
 
 struct StaticFunctorProgramKey {

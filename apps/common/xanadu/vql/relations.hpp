@@ -12,6 +12,8 @@
 
 #include <gleditor/cpp26.hpp>
 
+#include "common/xanadu/vql/compile_limits.hpp"
+
 namespace xanadu::vql {
 
 enum class RelationJoinKind : std::uint8_t { Inner, Left };
@@ -37,7 +39,8 @@ struct RelationJoinLimits {
   std::size_t maxKeyBytes{};
   std::size_t maxOutputPairs{};
   std::size_t maxWork{};
-  std::size_t maxPolicyBytes{4096};
+  /// The `vql.join.max_policy_bytes` setting in force when the struct is made.
+  std::size_t maxPolicyBytes{vqlCompileLimits()->joinMaxPolicyBytes};
 };
 
 struct RelationJoinRequest {
@@ -91,6 +94,8 @@ struct RelationJoinError {
   std::string message;
   std::optional<std::size_t> leftOccurrence;
   std::optional<std::size_t> rightOccurrence;
+  /// The row a limit refusal names, as data.
+  std::optional<std::string_view> limitKey;
 };
 
 using RelationKeyAt = gleditor::cpp26::function_ref<RelationKey(std::size_t)>;

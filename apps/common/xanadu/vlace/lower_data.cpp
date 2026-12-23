@@ -95,19 +95,19 @@ constexpr std::string_view tupleTag = "Tuple";
 /// How deeply `case` and nested constructor expressions may nest before
 /// lowering is refused. Lowering recurses on the host stack and the parser does
 /// not bound nesting; the figure matches the kernel's expression budget.
-constexpr std::size_t maxLoweringDepth = 1000;
 
 thread_local std::size_t loweringDepth = 0;
 
 class DepthGuard {
 public:
   DepthGuard() {
-    if (++loweringDepth > maxLoweringDepth) {
+    if (++loweringDepth > maxExprNesting()) {
       --loweringDepth;
       throw LoweringBudgetExceeded(EvalError{
-          .code   = CompileError::BudgetExhausted,
-          .detail = "Vlace evaluation budget exhausted: expression nesting",
-          .loc    = {}});
+          .code     = CompileError::BudgetExhausted,
+          .detail   = "Vlace evaluation budget exhausted: expression nesting",
+          .loc      = {},
+          .limitKey = kVlaceExprMaxNestingKey});
     }
   }
   DepthGuard(const DepthGuard &)            = delete;

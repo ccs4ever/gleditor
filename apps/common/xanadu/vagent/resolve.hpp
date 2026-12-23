@@ -9,6 +9,7 @@
 #include <vector>
 
 #include "common/xanadu/vagent/ast.hpp"
+#include "common/xanadu/vagent/vagent_limits.hpp"
 
 namespace xanadu::vagent {
 
@@ -16,10 +17,14 @@ struct ResolveLimits {
   // Lookups, scope copies and minted bindings — the same accounting role as
   // CheckLimits::maxResolutionWork, budgeted separately so resolve can be
   // bounded on its own when the pipeline calls it.
-  std::size_t maxResolutionWork{1'000'000};
+  // The same rows as CheckLimits: one row each, not two.
+  std::size_t maxResolutionWork{
+      static_cast<std::size_t>(vagentLimits()->check.maxResolutionWork)};
   // Public-AST callers do not necessarily pass through the parser's limits.
-  std::size_t maxExpressionDepth{256};
-  std::size_t maxDeclarationDepth{256};
+  std::size_t maxExpressionDepth{
+      static_cast<std::size_t>(vagentLimits()->check.maxExpressionDepth)};
+  std::size_t maxDeclarationDepth{
+      static_cast<std::size_t>(vagentLimits()->check.maxDeclarationDepth)};
 };
 
 // The env snapshot at one code"…" literal's position — the bindings its

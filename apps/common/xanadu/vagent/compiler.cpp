@@ -328,8 +328,9 @@ public:
 
 private:
   [[noreturn]] static void refuse(const Expr &expression, DiagnosticCode code,
-                                  std::string detail) {
-    throw Diagnostic{code, std::move(detail), expression.loc};
+                                  std::string detail,
+                                  std::string_view limitKey = {}) {
+    throw Diagnostic{code, std::move(detail), expression.loc, {}, limitKey};
   }
 
   static bool isBuiltinCall(std::string_view name) {
@@ -760,7 +761,8 @@ private:
                         const std::optional<Type> &rich, std::size_t depth) {
     if (depth >= limits_.maxDepth)
       refuse(pattern, DiagnosticCode::InvalidDeclaration,
-             "match pattern nesting exceeds the syntax budget");
+             "match pattern nesting exceeds the syntax budget",
+             limit::kCompileMaxDepth);
     switch (pattern.kind) {
     case ExprKind::WildcardPattern:
       return;
@@ -921,7 +923,7 @@ private:
                    ResultUse use = ResultUse::Value) {
     if (depth >= limits_.maxDepth || ++nodeCount_ > limits_.maxNodes)
       refuse(expression, DiagnosticCode::InvalidDeclaration,
-             "scalar compiler syntax budget exceeded");
+             "scalar compiler syntax budget exceeded", limit::kCompileMaxNodes);
     // `let Pattern := expr else …` stores its else-block in `recovery`;
     // every other expression metadata form stays refused here.
     const bool patternLet =
@@ -1005,7 +1007,8 @@ private:
             !operand.annotation && operand.names.empty()) {
           if (depth + 1 >= limits_.maxDepth || ++nodeCount_ > limits_.maxNodes)
             refuse(operand, DiagnosticCode::InvalidDeclaration,
-                   "scalar compiler syntax budget exceeded");
+                   "scalar compiler syntax budget exceeded",
+                   limit::kCompileMaxNodes);
           literals_[&expression] = std::numeric_limits<std::int64_t>::min();
           type                   = Scalar::Int;
           break;

@@ -40,6 +40,7 @@
 #include "common/xanadu/vagent/runtime/epistemic_adapter_verify.hpp"
 #include "common/xanadu/vagent/runtime/epistemic_ingress.hpp"
 #include "common/xanadu/vagent/runtime/epistemic_limits.hpp"
+#include "common/xanadu/vagent/vagent_limits.hpp"
 
 namespace xanadu {
 class SystemStoreModel;
@@ -52,7 +53,9 @@ class AgentExecutor;
 /// Pending observations the adapter waits on before it notes their headers
 /// for step 4. Past it the oldest is dropped unnoted, which costs a later
 /// replay a full verify and nothing else.
-inline constexpr std::size_t kMaxPendingSettles = 4096;
+[[nodiscard]] inline std::size_t maxPendingSettles() {
+  return static_cast<std::size_t>(vagentLimits()->runtime.maxPendingSettles);
+}
 
 enum class AdapterLimitError : std::uint8_t {
   InvalidSignedIngress,

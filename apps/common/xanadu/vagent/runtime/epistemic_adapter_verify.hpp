@@ -39,6 +39,7 @@
 
 #include "common/xanadu/identity/identity_engine.hpp"
 #include "common/xanadu/vagent/runtime/epistemic_adapter_wire.hpp"
+#include "common/xanadu/vagent/vagent_limits.hpp"
 
 namespace xanadu {
 class MerkleLedger;
@@ -49,7 +50,9 @@ namespace xanadu::vagent::runtime {
 /// Budgets kept for transport peers at once. The host admits its peers, so
 /// this is far above any honest count; past it a new peer is refused rather
 /// than letting a peer that mints identities grow the table (3.7).
-inline constexpr std::size_t kMaxPeerBudgets = 4096;
+[[nodiscard]] inline std::size_t maxPeerBudgets() {
+  return static_cast<std::size_t>(vagentLimits()->runtime.maxPeerBudgets);
+}
 
 enum class SignedIngressLimitError : std::uint8_t {
   InvalidSignedMessageBytes,

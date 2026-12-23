@@ -6,6 +6,7 @@
  *        difference.
  */
 #include "common/xanadu/vagent/runtime/agent_executor_internal.hpp"
+#include "common/xanadu/vagent/vagent_limits.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -19,8 +20,10 @@ namespace {
 
 constexpr const char *kIngressLog = "vagent.ingress";
 /// Answers the rebase test surface keeps; older ones are dropped.
-constexpr std::size_t kMaxRebaseAnswers = 64;
-constexpr double kMillisPerSecond       = 1e3;
+[[nodiscard]] std::size_t maxRebaseAnswers() {
+  return static_cast<std::size_t>(vagentLimits()->runtime.maxRebaseAnswers);
+}
+constexpr double kMillisPerSecond = 1e3;
 
 // The signed checks run in 128-bit integers: a device chooses every operand,
 // and a wrapped sum would turn a refusal into a pass.
@@ -400,7 +403,7 @@ AgentExecutor::requestClockRebase(const identity::ActorPid &target,
   fields.set(std::string(kTurnClockRebase),
              WireValue::record(std::move(request)));
   ingress_->rebases.emplace(id, std::nullopt);
-  while (ingress_->rebases.size() > kMaxRebaseAnswers)
+  while (ingress_->rebases.size() > maxRebaseAnswers())
     ingress_->rebases.erase(ingress_->rebases.begin());
   PostBox::Item item;
   item.pid       = target;

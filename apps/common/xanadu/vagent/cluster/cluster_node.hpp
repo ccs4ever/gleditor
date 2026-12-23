@@ -19,6 +19,7 @@
 
 #include "common/xanadu/identity/identity_layout.hpp"
 #include "common/xanadu/vagent/runtime/program.hpp"
+#include "common/xanadu/vagent/vagent_limits.hpp"
 
 namespace xanadu::vagent::cluster {
 
@@ -39,11 +40,15 @@ enum class ClusterNodeError {
 
 [[nodiscard]] std::string_view clusterNodeErrorName(ClusterNodeError err);
 
-inline constexpr std::uint32_t kMaxClusterMessageBytes =
-    64 * 1024 * 1024; // 64 MiB
-inline constexpr std::size_t kMaxPeerEgressBufferBytes =
-    16 * 1024 * 1024; // 16 MiB
-inline constexpr std::size_t kMaxTurnsPerPoll = 16;
+[[nodiscard]] inline std::uint32_t maxClusterMessageBytes() {
+  return static_cast<std::uint32_t>(vagentLimits()->cluster.maxMessageBytes);
+}
+[[nodiscard]] inline std::size_t maxPeerEgressBufferBytes() {
+  return static_cast<std::size_t>(vagentLimits()->cluster.egressBufferBytes);
+}
+[[nodiscard]] inline std::size_t maxTurnsPerPoll() {
+  return static_cast<std::size_t>(vagentLimits()->cluster.turnsPerPoll);
+}
 
 struct PeerEndpoint {
   std::string nodeId;

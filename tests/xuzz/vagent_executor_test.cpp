@@ -173,10 +173,9 @@ TEST(VagentExecutorTest, WakeTurnBumpsTurnAndLeavesNoResiduals) {
 
 TEST(VagentExecutorTest, MessageTurnJournalsThePerceptAndDispatches) {
   ExecutorHarness h;
-  VagentExecutor exec{[](std::string_view key) -> std::optional<std::int64_t> {
-    if (key == "vagent.journal_size") return 2;
-    return std::nullopt;
-  }};
+  auto pinned                 = xanadu::vagent::VagentLimits{};
+  pinned.executor.journalSize = 2;
+  VagentExecutor exec{pinned};
   const auto image = h.lower("module demo\nevent Tick\nevent Tock\nagent A { "
                              "on Tick { } on Tock { } }");
   ASSERT_TRUE(image);
@@ -7192,11 +7191,10 @@ TEST(VagentExecutorTest, FaultBackoffRetriesThenDropWhenCancels) {
   ExecutorHarness h;
   // backoff=0 turns the park into a next-turn retry; the cap of two
   // faults reaches the drop boundary on the third settle.
-  VagentExecutor exec{[](std::string_view key) -> std::optional<std::int64_t> {
-    if (key == "vagent.intention_backoff") return 0;
-    if (key == "vagent.max_intention_faults") return 2;
-    return std::nullopt;
-  }};
+  auto pinned                           = xanadu::vagent::VagentLimits{};
+  pinned.executor.intentionBackoffTurns = 0;
+  pinned.executor.maxIntentionFaults    = 2;
+  VagentExecutor exec{pinned};
   const auto image = h.lower("module demo\nevent Tick\n"
                              "goal Work() perform { drop when 1 == 1 }\n"
                              "goal Missing() perform\n"
@@ -8329,10 +8327,9 @@ TEST(VagentExecutorTest, GoalAchievedRaiseDispatchesOnRetire) {
 
 TEST(VagentExecutorTest, PlanFailedRaiseCarriesTheFaultCause) {
   ExecutorHarness h;
-  VagentExecutor exec{[](std::string_view key) -> std::optional<std::int64_t> {
-    if (key == "vagent.intention_backoff") return 0;
-    return std::nullopt;
-  }};
+  auto pinned                           = xanadu::vagent::VagentLimits{};
+  pinned.executor.intentionBackoffTurns = 0;
+  VagentExecutor exec{pinned};
   const auto image =
       h.lower("module demo\nevent Start\nevent PF\n"
               "goal Work() perform\n"
@@ -8358,11 +8355,10 @@ TEST(VagentExecutorTest, PlanFailedRaiseCarriesTheFaultCause) {
 
 TEST(VagentExecutorTest, GoalFailedRaisesOnceAtTheFaultCap) {
   ExecutorHarness h;
-  VagentExecutor exec{[](std::string_view key) -> std::optional<std::int64_t> {
-    if (key == "vagent.intention_backoff") return 0;
-    if (key == "vagent.max_intention_faults") return 2;
-    return std::nullopt;
-  }};
+  auto pinned                           = xanadu::vagent::VagentLimits{};
+  pinned.executor.intentionBackoffTurns = 0;
+  pinned.executor.maxIntentionFaults    = 2;
+  VagentExecutor exec{pinned};
   const auto image =
       h.lower("module demo\nevent Start\nevent GF\n"
               "goal Work() perform\n"
@@ -13494,13 +13490,12 @@ TEST(VagentExecutorTest, AstVocabularyValidationPass) {
 
 TEST(VagentExecutorTest, StdMetaHostVerbsExecuteAndDrainPendingRegisters) {
   ExecutorHarness h;
-  VagentExecutor exec{[](std::string_view key) -> std::optional<std::int64_t> {
-    if (key == "vagent.max_register_ops") return 512;
-    if (key == "vagent.max_pending_registers") return 64;
-    if (key == "vagent.max_registered_heads") return 256;
-    if (key == "vagent.max_register_replay_failures") return 1;
-    return std::nullopt;
-  }};
+  auto pinned                               = xanadu::vagent::VagentLimits{};
+  pinned.executor.maxRegisterOps            = 512;
+  pinned.executor.maxPendingRegisters       = 64;
+  pinned.executor.maxRegisteredHeads        = 256;
+  pinned.executor.maxRegisterReplayFailures = 1;
+  VagentExecutor exec{pinned};
   auto &arena = h.ctx.arena;
 
   const auto image = h.lower("module demo\n"

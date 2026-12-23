@@ -125,7 +125,8 @@ void VQLCompiler::chargeClosedFunctorTemplateWork(const std::size_t amount) {
   if (amount > remainingClosedFunctorTemplateWork_)
     throw QueryRefusal(
         QueryErrorCategory::Budget,
-        "compiled VQL closed functor template work budget exhausted");
+        "compiled VQL closed functor template work budget exhausted",
+        limit::compileMaxTemplateWork);
   remainingClosedFunctorTemplateWork_ -= amount;
 }
 

@@ -7,6 +7,7 @@
 #include "common/xanadu/vagent/pattern_vars.hpp"
 #include "common/xanadu/vagent/records.hpp"
 #include "common/xanadu/vagent/term_args.hpp"
+#include "common/xanadu/vagent/vagent_limits.hpp"
 
 #include <algorithm>
 #include <bit>
@@ -71,12 +72,6 @@ constexpr std::string_view kCloneDimName = "d.clone";
 /// engine arm is plain unsigned wraparound, which is defined.
 constexpr std::uint64_t kLcgA = 6364136223846793005ULL;
 constexpr std::uint64_t kLcgC = 1442695040888963407ULL;
-
-/// `graphRoot`'s `+d.entry` chain bound: wrapper heads delegate to
-/// their attach head (see `wrap`), so resolution hops until an op or
-/// a dead end — the bound turns a malformed cycle into a miss rather
-/// than a hang.
-constexpr std::size_t kMaxEntryChain = 16;
 
 template <std::ranges::input_range R> [[nodiscard]] auto collect(R &&range) {
   return std::ranges::to<std::vector>(std::forward<R>(range));
@@ -324,7 +319,13 @@ std::optional<CellRef> MetaRuntime::graphRoot(CellRef attach) const {
   // attach's), so it delegates to the attach head and the chain
   // resolves onward to the op. Bounded against link cycles.
   auto current = attach;
-  for (std::size_t hops = 0; hops <= kMaxEntryChain; ++hops) {
+  // `vagent.meta.max_entry_chain` bounds the `+d.entry` chain: wrapper heads
+  // delegate to their attach head (see `wrap`), so resolution hops until an
+  // op or a dead end; the bound turns a malformed cycle into a miss rather
+  // than a hang.
+  const auto maxEntryChain =
+      static_cast<std::size_t>(vagentLimits()->meta.maxEntryChain);
+  for (std::size_t hops = 0; hops <= maxEntryChain; ++hops) {
     if (isOpCell(current)) return current;
     const auto next = arena().linked(current, binds_.dims.entry, Posward);
     if (!next || !arena().contains(*next)) return std::nullopt;

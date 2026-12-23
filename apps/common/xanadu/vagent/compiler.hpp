@@ -9,6 +9,7 @@
 #include <vector>
 
 #include "common/xanadu/vagent/ast.hpp"
+#include "common/xanadu/vagent/vagent_limits.hpp"
 #include "common/xanadu/vortex/vortex_core.hpp"
 #include "common/xanadu/vortex/vortex_vm.hpp"
 
@@ -59,12 +60,15 @@ using OwnerFields = std::map<std::string, Type, std::less<>>;
 enum class ResultUse { Value, Discard };
 
 struct ScalarCompilerLimits {
-  std::size_t maxNodes{65'536};
-  std::size_t maxDepth{256};
+  std::size_t maxNodes{
+      static_cast<std::size_t>(vagentLimits()->compile.maxNodes)};
+  std::size_t maxDepth{
+      static_cast<std::size_t>(vagentLimits()->compile.maxDepth)};
   // §5.5's staged-evaluation budget: the sibling of CheckLimits' bounds —
   // a divergent `static` would otherwise loop the compile forever. Passed
   // to VortexVM::run as the operand's cycle bound per `static` node.
-  std::size_t staticFuel{100'000};
+  std::size_t staticFuel{
+      static_cast<std::size_t>(vagentLimits()->compile.staticFuel)};
 };
 
 struct CompiledStatement {

@@ -38,7 +38,7 @@ inline constexpr std::int64_t kDefaultEpistemicIngressQueue          = 64;
 inline constexpr std::int64_t kDefaultEpistemicIngressQueuePerSource = 8;
 inline constexpr std::int64_t kDefaultEpistemicOutcomeLog            = 64;
 /// A checkpoint encodes about two operations per epistemic cell, so this
-/// stays under vagent.value_operations (65536) with the rest of the agent:
+/// stays under mesh.value.max_operations (65536) with the rest of the agent:
 /// measured, 24k cells checkpoint and 32k do not.
 inline constexpr std::int64_t kDefaultEpistemicCells = 24576;
 /// About 20 ms of ingestion per wake at the measured 4.3k cycles a turn, so
@@ -366,6 +366,99 @@ enum class EpistemicLimitError : std::uint8_t {
   InvalidVerifyRetransmitBoundTurns,
 };
 
+/// The row a refusal of `validate()` names: the setting an author edits to
+/// clear it (for a relation between rows, the row that has to move).
+[[nodiscard]] constexpr std::string_view
+epistemicLimitErrorKey(EpistemicLimitError error) noexcept {
+  switch (error) {
+  case EpistemicLimitError::InvalidSources:
+    return "vagent.max_sources";
+  case EpistemicLimitError::InvalidCandidates:
+    return "vagent.max_candidates";
+  case EpistemicLimitError::InvalidScopeDepth:
+    return "vagent.epistemic_scope_depth";
+  case EpistemicLimitError::InvalidNestedScopes:
+    return "vagent.epistemic_nested_scopes";
+  case EpistemicLimitError::InvalidIngestionBound:
+    return "vagent.epistemic_ingress_queue_per_source";
+  case EpistemicLimitError::InvalidHealthHalfLife:
+    return "vagent.epistemic_health_half_life";
+  case EpistemicLimitError::InvalidSuspectFraction:
+    return "vagent.epistemic_suspect_fraction";
+  case EpistemicLimitError::InvalidSuspectMinEvents:
+    return "vagent.epistemic_suspect_min_events";
+  case EpistemicLimitError::InvalidHealthReplayRing:
+    return "vagent.epistemic_health_replay_ring";
+  case EpistemicLimitError::InvalidHealthSequenceGap:
+    return "vagent.epistemic_health_sequence_gap";
+  case EpistemicLimitError::InvalidHealthPending:
+    return "vagent.epistemic_health_pending";
+  case EpistemicLimitError::InvalidHealthPendingPerGrant:
+    return "vagent.epistemic_health_pending_per_grant";
+  case EpistemicLimitError::InvalidControlPerWake:
+    return "vagent.epistemic_control_per_wake";
+  case EpistemicLimitError::InvalidHealthReasons:
+    return "vagent.epistemic_health_reasons";
+  case EpistemicLimitError::InvalidHealthDeviceReasons:
+    return "vagent.epistemic_health_device_reasons";
+  case EpistemicLimitError::InvalidHealthEvidenceReasons:
+    return "vagent.epistemic_health_evidence_reasons";
+  case EpistemicLimitError::InvalidHealthActions:
+    return "vagent.epistemic_health_actions";
+  case EpistemicLimitError::InvalidReportInterval:
+    return "vagent.epistemic_report_interval_ms";
+  case EpistemicLimitError::InvalidTimeClassHalfLife:
+    return "vagent.epistemic_time_class_half_life";
+  case EpistemicLimitError::InvalidTimeSuspectFraction:
+    return "vagent.epistemic_time_suspect_fraction";
+  case EpistemicLimitError::InvalidCommonCauseSources:
+    return "vagent.epistemic_common_cause_sources";
+  case EpistemicLimitError::InvalidCommonCauseWindow:
+    return "vagent.epistemic_common_cause_window_ms";
+  case EpistemicLimitError::InvalidClockLineage:
+    return "vagent.epistemic_clock_lineage";
+  case EpistemicLimitError::InvalidSteadyDrift:
+    return "vagent.epistemic_steady_drift_ppm";
+  case EpistemicLimitError::InvalidWallSyncUncertainty:
+    return "vagent.epistemic_wall_sync_uncertainty_ms";
+  case EpistemicLimitError::InvalidHeartbeatFloor:
+    return "vagent.epistemic_heartbeat_floor_ms";
+  case EpistemicLimitError::InvalidFreezeMinReadings:
+    return "vagent.epistemic_freeze_min_readings";
+  case EpistemicLimitError::InvalidFreezeMajority:
+    return "vagent.epistemic_freeze_majority";
+  case EpistemicLimitError::InvalidGateHalfLife:
+    return "vagent.epistemic_gate_half_life";
+  case EpistemicLimitError::InvalidGateSuspectFraction:
+    return "vagent.epistemic_gate_suspect_fraction";
+  case EpistemicLimitError::InvalidGateSuspectMinEvents:
+    return "vagent.epistemic_gate_suspect_min_events";
+  case EpistemicLimitError::InvalidGateFaultFraction:
+    return "vagent.epistemic_gate_fault_fraction";
+  case EpistemicLimitError::InvalidGateFaultMinEvents:
+    return "vagent.epistemic_gate_fault_min_events";
+  case EpistemicLimitError::InvalidGateSlowHalfLife:
+    return "vagent.epistemic_gate_slow_half_life";
+  case EpistemicLimitError::InvalidGateSlowFraction:
+    return "vagent.epistemic_gate_slow_fraction";
+  case EpistemicLimitError::InvalidGateSlowMinEvents:
+    return "vagent.epistemic_gate_slow_min_events";
+  case EpistemicLimitError::InvalidLedgerCap:
+    return "vagent.epistemic_ledger_cap";
+  case EpistemicLimitError::InvalidLedgerGlobalCap:
+    return "vagent.epistemic_ledger_global_cap";
+  case EpistemicLimitError::InvalidTokenCap:
+    return "vagent.epistemic_token_cap";
+  case EpistemicLimitError::InvalidTokenRetentionTurns:
+    return "vagent.epistemic_token_retention_turns";
+  case EpistemicLimitError::InvalidVerifyPendingLifeTurns:
+    return "vagent.epistemic_verify_pending_life_turns";
+  case EpistemicLimitError::InvalidVerifyRetransmitBoundTurns:
+    return "vagent.epistemic_verify_retransmit_bound_turns";
+  }
+  return {};
+}
+
 [[nodiscard]] constexpr std::string_view
 epistemicLimitErrorName(EpistemicLimitError error) noexcept {
   switch (error) {
@@ -563,7 +656,7 @@ struct EpistemicLimits {
   /// source of an actor, so no source's flood evicts another's.
   std::size_t outcomeLog{static_cast<std::size_t>(kDefaultEpistemicOutcomeLog)};
   /// `vagent.epistemic_cells`: maintained epistemic cell ceiling, kept below
-  /// vagent.value_operations so a full budget still checkpoints.
+  /// mesh.value.max_operations so a full budget still checkpoints.
   std::size_t cells{static_cast<std::size_t>(kDefaultEpistemicCells)};
   /// `vagent.epistemic_ingest_per_wake`: ingestion turns one wake runs before
   /// the pump moves on to other actors.

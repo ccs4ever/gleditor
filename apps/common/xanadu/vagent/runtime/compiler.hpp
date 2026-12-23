@@ -37,6 +37,7 @@
 #include "common/xanadu/vagent/runtime/ast.hpp"
 #include "common/xanadu/vagent/runtime/runtime_abi.hpp"
 #include "common/xanadu/vagent/runtime/token.hpp"
+#include "common/xanadu/vagent/vagent_limits.hpp"
 #include "common/xanadu/vortex/vortex_core.hpp"
 #include "common/xanadu/vortex/vortex_vm.hpp"
 
@@ -87,12 +88,12 @@ public:
   [[nodiscard]] std::expected<CompiledAgent, CompileFailure>
   compileAgent(const Unit &unit, std::string_view agentType);
 
-  /// `vagent.belief_event_depth` (§4.2): settle rounds allowed per turn before
-  /// the turn fails hard. Applies to agents compiled afterwards.
+  /// `vagent.runtime.belief_event_depth` (§4.2): settle rounds allowed per turn
+  /// before the turn fails hard. Applies to agents compiled afterwards.
   Compiler *setBeliefEventDepth(std::size_t rounds) noexcept;
 
-  /// `vagent.condition_fuel` (§6.3, §6.4): step/call/loop budget for one
-  /// isolated goal/plan/`await` condition.
+  /// `vagent.runtime.condition_fuel` (§6.3, §6.4): step/call/loop budget for
+  /// one isolated goal/plan/`await` condition.
   Compiler *setConditionFuel(std::size_t fuel) noexcept;
 
   /// `vagent.maintain_backoff` (§6.3, §6.4): backoff in milliseconds when a
@@ -116,8 +117,10 @@ public:
 private:
   zigzag::vortex::VortexCore &core_;
   zigzag::vortex::VortexVM vm_;
-  std::size_t beliefEventDepth_{kDefaultBeliefEventDepth};
-  std::size_t conditionFuel_{kDefaultConditionFuel};
+  std::size_t beliefEventDepth_{
+      static_cast<std::size_t>(vagentLimits()->runtime.beliefEventDepth)};
+  std::size_t conditionFuel_{
+      static_cast<std::size_t>(vagentLimits()->runtime.conditionFuel)};
   std::int64_t maintainBackoffMs_{kDefaultMaintainBackoffMs};
   std::map<std::string, FrameBody, std::less<>> frameBodies_;
   std::map<std::string, std::string, std::less<>> predicateSignatures_;
