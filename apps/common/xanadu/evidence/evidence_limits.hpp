@@ -142,6 +142,8 @@ inline constexpr std::string_view fediverse_timeoutMs =
     "evidence.fediverse.timeout_ms";
 inline constexpr std::string_view fediverse_maxHeaderBytes =
     "evidence.fediverse.max_header_bytes";
+inline constexpr std::string_view fediverse_connectTimeoutMs =
+    "evidence.fediverse.connect_timeout_ms";
 inline constexpr std::string_view irc_maxLineBytes =
     "evidence.irc.max_line_bytes";
 inline constexpr std::string_view irc_maxTagBytes =
@@ -469,6 +471,10 @@ struct FediverseWireLimits {
   std::size_t maxPages{16};
   long timeoutMs{5000};
   std::size_t maxHeaderBytes{64 * 1024};
+  // The connect phase of one request: it never waits longer than this, nor
+  // than `timeoutMs`. Read when the request is made, not part of a caller's
+  // `FediverseTransportLimits`.
+  long connectTimeoutMs{3000};
   bool operator==(const FediverseWireLimits &) const = default;
 };
 
@@ -486,6 +492,10 @@ inline constexpr std::array kFediverseLimitRows{
         evidence_key::fediverse_maxHeaderBytes, "bytes",
         "bytes of response headers one request accepts", kJobRule,
         xanadu::hostileBounds(64 * 1024)),
+    xanadu::limitRow<&FediverseWireLimits::connectTimeoutMs>(
+        evidence_key::fediverse_connectTimeoutMs, "milliseconds",
+        "wall time the connect phase of one Fediverse request may take",
+        kJobRule, xanadu::hostileBounds(3000)),
 };
 
 /// What one IRC session may parse, buffer and wait for.

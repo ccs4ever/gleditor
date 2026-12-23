@@ -295,8 +295,9 @@ HttpResponse perform(
   curl_easy_setopt(handle.get(), CURLOPT_SSL_VERIFYPEER, 1L);
   curl_easy_setopt(handle.get(), CURLOPT_SSL_VERIFYHOST, 2L);
   curl_easy_setopt(handle.get(), CURLOPT_PROXY, "");
-  curl_easy_setopt(handle.get(), CURLOPT_CONNECTTIMEOUT_MS,
-                   std::min(timeoutMs, 3000L));
+  curl_easy_setopt(
+      handle.get(), CURLOPT_CONNECTTIMEOUT_MS,
+      std::min(timeoutMs, evidenceLimits().fediverse.connectTimeoutMs));
   curl_easy_setopt(handle.get(), CURLOPT_TIMEOUT_MS, timeoutMs);
   curl_easy_setopt(handle.get(), CURLOPT_NOSIGNAL, 1L);
   curl_easy_setopt(handle.get(), CURLOPT_HTTPHEADER, headers.value);

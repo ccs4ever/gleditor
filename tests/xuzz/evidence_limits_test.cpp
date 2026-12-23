@@ -50,7 +50,7 @@ std::vector<const LimitEntry *> evidenceRows() {
 
 TEST(EvidenceLimitsTest, EveryRowIsFiniteReadsOnJobStartAndNamesItsUnit) {
   const auto rows = evidenceRows();
-  EXPECT_EQ(rows.size(), 82U);
+  EXPECT_EQ(rows.size(), 83U);
   for (const auto *row : rows) {
     // Zero or a missing row never means unlimited: the floor is positive, the
     // ceiling is finite and holds the default.

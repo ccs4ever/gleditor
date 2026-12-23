@@ -272,13 +272,13 @@ grep for `max*` structs did not meet: the MIME header count (4096) and recipient
 IMAP message count (100), per-message bytes (1 MiB), total bytes (8 MiB), the control-line cap
 (1 MiB) and its timeout ceiling (300'000 ms); the connect timeout (15'000 ms, IMAP and SMTP); the
 SMTP timeout (30'000 ms), message bytes (32 MiB), recipient count (1024) and address bytes (4096);
-the mail draft's field bytes (1 MiB), reference count (256) and attachment count (256); the IRC
+the mail draft's field bytes (1 MiB), reference count (256) and attachment count (256); the Fediverse connect cap (3000 ms, `min(timeout, 3000L)`); the IRC
 line, tag, batch-depth, event, read-target, pending-read, pending-record and pending-byte budgets,
 its timeout, and the history (100) and live-read (100) message defaults; the effect and window
 composers' per-request ceilings in the controller (window input 10'000, gaps 1000, output 10'000,
 retain 50'000; the join flags had no ceiling at all); the window composer's own twelve values
 (`window.*`, ten rows); the SQL patch busy-retry cap (1000); the case's reference-dimension cap
-(4096); and the credential lease ceiling (15 minutes). Eighty-two rows in all (§7.8).
+(4096); and the credential lease ceiling (15 minutes). Eighty-three rows in all (§7.8).
 
 ### 1.11 Who enforces, in one line
 
@@ -1073,7 +1073,7 @@ are in `kMigrated`), `standalone_limits_test.cpp` (`--show-limits` lists them in
 
 ### 7.8 Card L8 (built 2026-12-23, branch `l8`)
 
-What exists. Eighty-two rows join the registry in seventeen groups (`evidence/evidence_limits.hpp`,
+What exists. Eighty-three rows join the registry in seventeen groups (`evidence/evidence_limits.hpp`,
 each table beside its struct, the keys named once in `evidence_key`), each seeded with the value its
 constant held and each with a `Role: ... (unit: ...)` note that ends "read when a job is made and
 kept by it; an edit reaches jobs started after it". `EngineLimits` gained one member, `evidence`,
@@ -1088,7 +1088,7 @@ and `ProgramLimits::layerOverrides`.
 | `evidence.mime.*` | 6 | message 8 MiB, parts 256, depth 24, decoded 8 MiB, headers 4096, recipients 1024 |
 | `evidence.subscription.*` | 7 | 256, 4096, 256, 64, 4096, 1 MiB, 100'000 |
 | `evidence.workflow.*` | 6 | steps 128, dependencies 512, inputs 1024, transitions 10'000, metadata 64 KiB, evidence records 10'000 |
-| `evidence.fediverse.*` | 3 | pages 16, timeout 5000 ms, header bytes 64 KiB |
+| `evidence.fediverse.*` | 4 | pages 16, timeout 5000 ms, header bytes 64 KiB, connect timeout 3000 ms |
 | `evidence.irc.*` | 11 | line 8192, tag 4096, batch depth 16, events 4096, read targets 256, pending reads 64, records 4096, bytes 1 MiB, timeout 10'000 ms, history 1000, live read 100 |
 | `evidence.imap.*` | 5 | messages 100, per message 1 MiB, total 8 MiB, timeout 15'000 ms, control bytes 1 MiB |
 | `evidence.smtp.*` | 4 | timeout 30'000 ms, message 32 MiB, recipients 1024, address 4096 |
@@ -1156,6 +1156,17 @@ Findings.
 1. **Validators that return text carry the key in the text**, not as a typed field (they return
    `optional<string>`); changing them to a struct would touch every caller. The data-carrying
    forms are the exceptions and results above.
+1. **Effective behaviour that changed though a default matches.** Ceilings that were absent or
+   equal to the default are now the row's `max` (16 times the default, 4 times for the two depth
+   rows): capture, effect, workflow, Fediverse, MIME and communication bounds were unbounded
+   (only `max_size()`), and are now finite; the IMAP retention ceilings (8 MiB, 1 MiB, 256) and
+   the subscription ceilings were the defaults or close to them and are now 16 times. The
+   controller's window flag ceilings moved to the row max, while the request default and the
+   panel prefill stay at the row default (input 10'000): input 10'000 to 160'000, output 10'000 to
+   16'000, retain 50'000 to 160'000; join flags had none. Workflow step and dependency counts and
+   the SMTP timeout over the effect limit now throw the keyed `EvidenceLimitExceeded` or
+   `EvidenceLimitRefused` instead of `invalid_argument`. The panel's IRC history prefill stays 100
+   (the live-read row) though `IrcHistoryRequest::limit` defaulted to 1000.
 1. **A SMTP submit's input bound had to be raised.** `evidence.effect.max_input_bytes` bounds the
    serialized draft for a mail submit, which is as large as the SMTP message cap (32 MiB), so its
    `max` is 512 MiB rather than 16 times 64 KiB.
@@ -1169,4 +1180,4 @@ Tests. `tests/xuzz/evidence_limits_test.cpp`: `EveryRowIsFiniteReadsOnJobStartAn
 `AFediverseReadTakesTheRowsInForceAndRefusesOverMax`, `AJournalKeepsTheBoundsItWasMadeWith`,
 `AJournalOverTheRowCeilingIsRefusedByKey`, `QueryAndWindowRequestsTakeTheRowsWhenMade`; and
 `LimitsRegistryTest.TheRegistryHoldsExactlyTheMigratedRows` and
-`EveryMigratedRowIsSeededWithItsOldDefaultAndKey` now list all eighty-two.
+`EveryMigratedRowIsSeededWithItsOldDefaultAndKey` now list all eighty-three, each value written from the code before L8.

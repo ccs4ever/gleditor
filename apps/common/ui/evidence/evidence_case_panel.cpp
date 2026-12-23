@@ -271,20 +271,22 @@ EvidenceCasePanel::EvidenceCasePanel(
   ircPendingRecordBudget_ = std::to_string(irc.maxPendingRecords);
   ircPendingByteBudget_   = std::to_string(irc.maxPendingBytes);
   ircMessageLimit_        = std::to_string(limits.irc.maxReadMessages);
-  ircHistoryLimit_        = std::to_string(limits.irc.maxHistoryMessages);
-  windowOutput_           = std::to_string(limits.window.maxOutputOccurrences);
-  windowRetained_         = std::to_string(limits.window.maxRetainedRecords);
-  windowWork_             = std::to_string(limits.window.maxWork);
-  windowScan_             = std::to_string(limits.window.maxScanRecords);
-  windowScanBytes_        = std::to_string(limits.window.maxScanBytes);
-  joinPairs_     = std::to_string(joinDefaults.joinLimits.maxOutputPairs);
-  joinWork_      = std::to_string(joinDefaults.joinLimits.maxWork);
-  joinRows_      = std::to_string(joinDefaults.joinLimits.maxInputRows);
-  joinBytes_     = std::to_string(joinDefaults.joinLimits.maxKeyBytes);
-  joinScan_      = std::to_string(joinDefaults.maxScanRecords);
-  joinScanBytes_ = std::to_string(joinDefaults.maxScanBytes);
-  joinRetained_  = std::to_string(joinDefaults.maxRetainedRecords);
-  joinMetadata_  = std::to_string(joinDefaults.maxMetadataBytes);
+  // The panel always offered the live-read count for history too (100); the
+  // history row (1000) is only the default of a bare request.
+  ircHistoryLimit_ = std::to_string(limits.irc.maxReadMessages);
+  windowOutput_    = std::to_string(limits.window.maxOutputOccurrences);
+  windowRetained_  = std::to_string(limits.window.maxRetainedRecords);
+  windowWork_      = std::to_string(limits.window.maxWork);
+  windowScan_      = std::to_string(limits.window.maxScanRecords);
+  windowScanBytes_ = std::to_string(limits.window.maxScanBytes);
+  joinPairs_       = std::to_string(joinDefaults.joinLimits.maxOutputPairs);
+  joinWork_        = std::to_string(joinDefaults.joinLimits.maxWork);
+  joinRows_        = std::to_string(joinDefaults.joinLimits.maxInputRows);
+  joinBytes_       = std::to_string(joinDefaults.joinLimits.maxKeyBytes);
+  joinScan_        = std::to_string(joinDefaults.maxScanRecords);
+  joinScanBytes_   = std::to_string(joinDefaults.maxScanBytes);
+  joinRetained_    = std::to_string(joinDefaults.maxRetainedRecords);
+  joinMetadata_    = std::to_string(joinDefaults.maxMetadataBytes);
   setVisible(false);
   setActionHandler([this](const ui::WidgetAction &action) { handle(action); });
   rebuild();
