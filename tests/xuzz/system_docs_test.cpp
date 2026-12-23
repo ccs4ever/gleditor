@@ -191,11 +191,8 @@ TEST(SystemDocsTest, VagentSettingsSeedWithDesignDefaults) {
         specs, [&](const auto &spec) { return spec.name == name; });
   };
   const std::vector<std::pair<std::string_view, xanadu::CellValue>> expected{
-      {"vagent.max_actors", std::int64_t{128}},
-      {"vagent.max_mailbox", std::int64_t{128}},
-      {"vagent.max_deliveries", std::int64_t{4096}},
-      {"vagent.belief_event_depth", std::int64_t{16}},
-      {"vagent.condition_fuel", std::int64_t{1000}},
+      {"vagent.runtime.belief_event_depth", std::int64_t{16}},
+      {"vagent.runtime.condition_fuel", std::int64_t{1000}},
       {"vagent.maintain_backoff", 30.0},
       {"vagent.executor.send_retries", std::int64_t{5}},
       {"vagent.send_retry_interval", 1.0},
@@ -244,7 +241,7 @@ TEST(SystemDocsTest, VagentSettingsSeedWithDesignDefaults) {
       {"vagent.epistemic_token_retention_turns", std::int64_t{256}},
       {"vagent.epistemic_verify_pending_life_turns", std::int64_t{128}},
       {"vagent.epistemic_verify_retransmit_bound_turns", std::int64_t{64}},
-      {"vagent.admission_pause_ms", std::int64_t{30000}},
+      {"vagent.runtime.admission_pause_ms", std::int64_t{30000}},
   };
   for (const auto &[name, value] : expected) {
     const auto it = find(name);

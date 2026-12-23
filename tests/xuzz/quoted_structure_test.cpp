@@ -503,9 +503,9 @@ TEST(QuotedStructureTest, aRankSelectorCanWalkEitherWayAroundARing) {
       .rankDim       = dimRing,
       .rankDirection = zigzag::DimVector::POS,
   };
-  QuotationState statePos = QuotationState::Resolved;
-  const auto resPos       = evaluateSelector(selPos, aliceFold, *alice.store,
-                                             QuotationBudget{}, statePos);
+  QuotationStop statePos;
+  const auto resPos = evaluateSelector(selPos, aliceFold, *alice.store,
+                                       QuotationBudget{}, statePos);
   ASSERT_EQ(resPos.size(), 3U);
   EXPECT_EQ(resPos[0], cB);
   EXPECT_EQ(resPos[1], cC);
@@ -518,9 +518,9 @@ TEST(QuotedStructureTest, aRankSelectorCanWalkEitherWayAroundARing) {
       .rankDim       = dimRing,
       .rankDirection = zigzag::DimVector::NEG,
   };
-  QuotationState stateNeg = QuotationState::Resolved;
-  const auto resNeg       = evaluateSelector(selNeg, aliceFold, *alice.store,
-                                             QuotationBudget{}, stateNeg);
+  QuotationStop stateNeg;
+  const auto resNeg = evaluateSelector(selNeg, aliceFold, *alice.store,
+                                       QuotationBudget{}, stateNeg);
   ASSERT_EQ(resNeg.size(), 3U);
   EXPECT_EQ(resNeg[0], cB);
   EXPECT_EQ(resNeg[1], cA);
@@ -607,10 +607,10 @@ TEST(QuotedStructureTest, aQuerySelectorAnswersWhatVqlAnswers) {
       .queryLanguageVersion = 13,
       .orderPolicy          = "identity",
   };
-  QuotationState state = QuotationState::Resolved;
-  const auto res       = evaluateSelector(selQuery, aliceFold, *alice.store,
-                                          QuotationBudget{}, state);
-  EXPECT_EQ(state, QuotationState::Resolved);
+  QuotationStop stop;
+  const auto res = evaluateSelector(selQuery, aliceFold, *alice.store,
+                                    QuotationBudget{}, stop);
+  EXPECT_EQ(stop.state, QuotationState::Resolved);
   EXPECT_EQ(res.size(), 2U);
   EXPECT_EQ(res[0], c1);
   EXPECT_EQ(res[1], c2);
@@ -626,10 +626,10 @@ TEST(QuotedStructureTest, aQueryFromAnUnknownLanguageVersionIsRefusedByNumber) {
       .query                = "/home",
       .queryLanguageVersion = 999, // Unknown version
   };
-  QuotationState state = QuotationState::Resolved;
-  const auto res       = evaluateSelector(selQuery, aliceFold, *alice.store,
-                                          QuotationBudget{}, state);
-  EXPECT_EQ(state, QuotationState::Unintelligible);
+  QuotationStop stop;
+  const auto res = evaluateSelector(selQuery, aliceFold, *alice.store,
+                                    QuotationBudget{}, stop);
+  EXPECT_EQ(stop.state, QuotationState::Unintelligible);
   EXPECT_TRUE(res.empty());
 }
 
@@ -915,6 +915,48 @@ TEST(QuotedStructureTest, preselectionBudgetsBoundTheForeignFold) {
   resolveQuotations(arena, bobFold, *bob.store, source, tightBudget);
 
   // Q should not have resolved occurrences due to budget
+  EXPECT_EQ(arena.linked(q.quotationCell, dimB, zigzag::DimVector::POS),
+            std::nullopt);
+}
+
+// 17b. theResolveRowsBiteAtAnEditedValueAndTheSkipNamesTheRow
+TEST(QuotedStructureTest,
+     theResolveRowsBiteAtAnEditedValueAndTheSkipNamesTheRow) {
+  TestStore alice("btpk:aaaa:alice");
+  TestStore bob("btpk:bbbb:bob");
+  bob.head       = bob.store->registerScroll(bob.head, alice.scrollKey);
+  const auto sId = *bob.store->scrollRegistry().scrollIdForKey(alice.scrollKey);
+  const auto dimB = bob.makeDim("d.vars");
+  const GlobalDocumentState pin{.scroll  = alice.scrollKey,
+                                .version = alice.head};
+  const ExternOpRef refRoot{.scroll = sId,
+                            .produces =
+                                alice.store->segmentedOps()
+                                    .idOf(alice.store->homeCell().value())
+                                    .value()};
+  SelectorSpec spec{.kind = Selector::Kind::Cell, .rootRef = refRoot};
+  const auto q = bob.store->quote(bob.head, bob.store->homeCell().value(), dimB,
+                                  "Q", pin, spec);
+  bob.head     = q.version;
+  InMemoryForeignSource source;
+  source.registerDocument(pin, alice.store.get(), nullptr);
+  const auto bobFold = bob.store->rebuildManifold(bob.head);
+
+  // Under the rows as seeded the quotation resolves and nothing is skipped.
+  {
+    zigzag::ArenaManifold arena(&bobFold, bob.store.get());
+    EXPECT_TRUE(resolveQuotations(arena, bobFold, *bob.store, source).empty());
+    EXPECT_TRUE(arena.linked(q.quotationCell, dimB, zigzag::DimVector::POS));
+  }
+  // The same call, with no budget named, stops at an edited op-bytes row.
+  auto edited               = quotationLimits();
+  edited.resolve.maxOpBytes = 1;
+  const ScopedQuotationLimits scope{edited};
+  zigzag::ArenaManifold arena(&bobFold, bob.store.get());
+  const auto skipped = resolveQuotations(arena, bobFold, *bob.store, source);
+  ASSERT_EQ(skipped.size(), 1U);
+  EXPECT_EQ(skipped.front().state, QuotationState::TooLarge);
+  EXPECT_EQ(skipped.front().limit, quotation_key::resolveOpBytes);
   EXPECT_EQ(arena.linked(q.quotationCell, dimB, zigzag::DimVector::POS),
             std::nullopt);
 }

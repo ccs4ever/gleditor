@@ -312,6 +312,17 @@ struct RuntimeBounds {
   std::uint64_t localMaxCells{std::uint64_t{1} << 22};
   std::uint64_t localMaxSolutions{std::uint64_t{1} << 12};
   std::uint64_t localMaxMailboxBytes{std::uint64_t{1} << 20};
+  /// Settle rounds one turn may run (was `vagent.belief_event_depth`).
+  std::uint64_t beliefEventDepth{16};
+  /// VM steps granted to one `where` or await-guard condition (was
+  /// `vagent.condition_fuel`).
+  std::uint64_t conditionFuel{1000};
+  /// Per-turn instruction budget the local host grants each agent (was
+  /// `vagent.max_instructions`).
+  std::uint64_t maxInstructions{10'000'000};
+  /// How long `pauseAdmission` closes a door when given no ttl (was
+  /// `vagent.admission_pause_ms`).
+  std::int64_t admissionPauseMs{runtime::kDefaultAdmissionPauseMs};
   bool operator==(const RuntimeBounds &) const = default;
 };
 
@@ -366,6 +377,25 @@ inline constexpr std::array kRuntimeLimitRows{
     limitRow<&RuntimeBounds::localMaxMailboxBytes>(
         "vagent.runtime.local_max_mailbox_bytes", "bytes",
         "mailbox bytes the local host grants an agent"),
+    limitRow<&RuntimeBounds::beliefEventDepth>(
+        "vagent.runtime.belief_event_depth", "rounds",
+        "settle rounds one turn may run before the turn fails; compiled into "
+        "an agent when it is instantiated"),
+    limitRow<&RuntimeBounds::conditionFuel>(
+        "vagent.runtime.condition_fuel", "steps",
+        "VM steps granted to each where or await-guard condition; compiled "
+        "into an agent when it is instantiated"),
+    limitRow<&RuntimeBounds::maxInstructions>(
+        "vagent.runtime.max_instructions", "instructions",
+        "per-turn instruction budget the local host grants each agent"),
+    limitRow<&RuntimeBounds::admissionPauseMs>(
+        "vagent.runtime.admission_pause_ms", "milliseconds",
+        "how long pauseAdmission closes an actor's door when it is not given "
+        "a ttl; the pause lapses by itself, so a forgotten one cannot close a "
+        "source for ever",
+        "",
+        LimitBounds{.min = runtime::kMinAdmissionPauseMs,
+                    .max = runtime::kMaxAdmissionPauseMs}),
 };
 
 /// The cluster node's bounds (`vagent/cluster/`).

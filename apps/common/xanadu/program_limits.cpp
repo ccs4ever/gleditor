@@ -294,6 +294,8 @@ void ProgramLimits::layerOverrides() {
   // mesh objects read them where they check, not from a copy.
   limits_.applyMesh();
   limits_.applyLanguages();
+  limits_.applyArena();
+  limits_.applyQuotation();
 }
 
 bool ProgramLimits::refresh() {

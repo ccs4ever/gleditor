@@ -116,8 +116,9 @@ TEST(VagentSettingsTest, CustomizedValuesFromStoreAndManifold) {
   initializeSystemStore(store, SystemDocKind::Settings);
 
   auto v = store.primaryCurrentVersion();
-  v = setSetting(store, v, settings::kVagentBeliefEventDepth, std::int64_t{32});
-  v = setSetting(store, v, settings::kVagentConditionFuel, std::int64_t{5000});
+  v      = setSetting(store, v, "vagent.runtime.belief_event_depth",
+                      std::int64_t{32});
+  v = setSetting(store, v, "vagent.runtime.condition_fuel", std::int64_t{5000});
   v = setSetting(store, v, settings::kVagentMaintainBackoffMs,
                  std::int64_t{12000});
   v = setSetting(store, v, settings::kVagentSendRetries, std::int64_t{9});
@@ -128,7 +129,7 @@ TEST(VagentSettingsTest, CustomizedValuesFromStoreAndManifold) {
   v = setSetting(store, v, settings::kVagentCompactEvery, std::int64_t{128});
   v = setSetting(store, v, settings::kVagentSpawnStamp,
                  std::string{"custom-spawn-stamp"});
-  v = setSetting(store, v, settings::kVagentMaxInstructions,
+  v = setSetting(store, v, "vagent.runtime.max_instructions",
                  std::int64_t{25'000'000});
   v = setSetting(store, v, "vagent.max_sources", std::int64_t{256});
   v = setSetting(store, v, "vagent.max_candidates", std::int64_t{2048});
@@ -222,15 +223,16 @@ TEST(VagentSettingsTest, InvalidValuesFallBackToDefaults) {
   initializeSystemStore(store, SystemDocKind::Settings);
 
   auto v = store.primaryCurrentVersion();
-  // Non-positive depth and fuel
-  v = setSetting(store, v, settings::kVagentBeliefEventDepth,
-                 std::int64_t{-10});
-  v = setSetting(store, v, settings::kVagentConditionFuel, std::int64_t{0});
+  // Non-positive depth, fuel and instruction limit are rows with a range, so
+  // the editor refuses them and the defaults stay.
+  EXPECT_ANY_THROW(setSetting(store, v, "vagent.runtime.belief_event_depth",
+                              std::int64_t{-10}));
+  EXPECT_ANY_THROW(
+      setSetting(store, v, "vagent.runtime.condition_fuel", std::int64_t{0}));
+  EXPECT_ANY_THROW(setSetting(store, v, "vagent.runtime.max_instructions",
+                              std::int64_t{-500}));
   // Out-of-bounds fraction
   v = setSetting(store, v, settings::kVagentRenewFraction, 1.5);
-  // Non-positive instruction limit
-  v = setSetting(store, v, settings::kVagentMaxInstructions,
-                 std::int64_t{-500});
   // Inconsistent epistemic bounds: per-source queue larger than total queue
   v = setSetting(store, v, "vagent.epistemic_ingress_queue", std::int64_t{10});
   v = setSetting(store, v, "vagent.epistemic_ingress_queue_per_source",
@@ -265,16 +267,16 @@ TEST(VagentSettingsTest, TheAdmissionPauseLoadsWithinItsRange) {
   EXPECT_EQ(AgentSettings{}.admissionPause, std::chrono::milliseconds(30000));
   const auto load = [](std::int64_t ms) {
     return healthSettings([ms](Store &store, auto v) {
-      return setSetting(store, v, settings::kVagentAdmissionPauseMs, ms);
+      return setSetting(store, v, "vagent.runtime.admission_pause_ms", ms);
     });
   };
   EXPECT_EQ(load(5000).admissionPause, std::chrono::milliseconds(5000));
   EXPECT_EQ(load(1000).admissionPause, std::chrono::milliseconds(1000));
   EXPECT_EQ(load(600000).admissionPause, std::chrono::milliseconds(600000));
-  // Out of range keeps the default rather than closing doors for ever or
-  // never.
-  EXPECT_EQ(load(999).admissionPause, std::chrono::milliseconds(30000));
-  EXPECT_EQ(load(600001).admissionPause, std::chrono::milliseconds(30000));
+  // Out of range is refused by the editor rather than closing doors for ever
+  // or never.
+  EXPECT_ANY_THROW(load(999));
+  EXPECT_ANY_THROW(load(600001));
 }
 
 TEST(VagentSettingsTest, HealthSettingsLoadEachField) {

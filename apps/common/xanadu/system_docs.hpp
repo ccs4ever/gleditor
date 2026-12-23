@@ -328,14 +328,6 @@ inline constexpr std::string_view kVagentReadyPerMessage =
     "vagent.executor.ready_per_message";
 inline constexpr std::string_view kVagentCompactEvery =
     "vagent.executor.compact_every";
-inline constexpr std::string_view kVagentMaxActors  = "vagent.max_actors";
-inline constexpr std::string_view kVagentMaxMailbox = "vagent.max_mailbox";
-inline constexpr std::string_view kVagentMaxDeliveries =
-    "vagent.max_deliveries";
-inline constexpr std::string_view kVagentBeliefEventDepth =
-    "vagent.belief_event_depth";
-inline constexpr std::string_view kVagentConditionFuel =
-    "vagent.condition_fuel";
 inline constexpr std::string_view kVagentMaintainBackoff =
     "vagent.maintain_backoff";
 inline constexpr std::string_view kVagentMaintainBackoffMs =
@@ -348,11 +340,7 @@ inline constexpr std::string_view kVagentSendRetryIntervalMs =
     "vagent.send_retry_interval_ms";
 inline constexpr std::string_view kVagentRenewFraction =
     "vagent.renew_fraction";
-inline constexpr std::string_view kVagentMaxInstructions =
-    "vagent.max_instructions";
 inline constexpr std::string_view kVagentSpawnStamp = "vagent.spawn_stamp";
-inline constexpr std::string_view kVagentAdmissionPauseMs =
-    "vagent.admission_pause_ms";
 inline constexpr std::string_view kVagentEpistemicSuspectFraction =
     "vagent.epistemic_suspect_fraction";
 inline constexpr std::string_view kVagentEpistemicClockRepairFraction =

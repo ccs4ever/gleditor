@@ -6973,19 +6973,15 @@ AgentExecutor::upgrade(const identity::ActorPid &pid,
 AgentSettings AgentSettings::fromModel(const xanadu::SystemStoreModel &model) {
   AgentSettings settings;
 
-  const auto depth =
-      model.getInt64(xanadu::settings::kVagentBeliefEventDepth,
-                     static_cast<std::int64_t>(settings.beliefEventDepth));
-  if (depth > 0) {
-    settings.beliefEventDepth = static_cast<std::size_t>(depth);
-  }
-
-  const auto fuel =
-      model.getInt64(xanadu::settings::kVagentConditionFuel,
-                     static_cast<std::int64_t>(settings.conditionFuel));
-  if (fuel > 0) {
-    settings.conditionFuel = static_cast<std::size_t>(fuel);
-  }
+  // The integer bounds are registry rows (`vagent_limits.hpp`), read through
+  // the one reader every program uses.
+  const auto limits = xanadu::EngineLimits::fromModel(model).vagent;
+  settings.beliefEventDepth =
+      static_cast<std::size_t>(limits.runtime.beliefEventDepth);
+  settings.conditionFuel =
+      static_cast<std::size_t>(limits.runtime.conditionFuel);
+  settings.admissionPause =
+      std::chrono::milliseconds(limits.runtime.admissionPauseMs);
 
   const auto msEntry  = model.find(xanadu::settings::kVagentMaintainBackoffMs);
   const auto secEntry = model.find(xanadu::settings::kVagentMaintainBackoff);
@@ -7090,20 +7086,9 @@ AgentSettings AgentSettings::fromModel(const xanadu::SystemStoreModel &model) {
     settings.spawnStamp = stamp;
   }
 
-  const auto pauseMs = model.getInt64(xanadu::settings::kVagentAdmissionPauseMs,
-                                      kDefaultAdmissionPauseMs);
-  if (pauseMs >= kMinAdmissionPauseMs && pauseMs <= kMaxAdmissionPauseMs)
-    settings.admissionPause = std::chrono::milliseconds(pauseMs);
-  else
-    GLEDITOR_LOG_WARN(kLog,
-                      "admission pause {} ms is outside {} to {}; keeping the "
-                      "default",
-                      pauseMs, kMinAdmissionPauseMs, kMaxAdmissionPauseMs);
-
-  // The integer bounds are registry rows (`vagent_limits.hpp`), read through
-  // the one reader every program uses; the six real-valued thresholds are not
-  // integers, so they stay documented settings read here.
-  auto ep = xanadu::EngineLimits::fromModel(model).vagent.epistemic;
+  // The six real-valued thresholds are not integers, so they stay documented
+  // settings read here.
+  auto ep = limits.epistemic;
   // A non-finite value is kept as read so validate() refuses it by name.
   ep.suspectFraction = model.getDouble(
       xanadu::settings::kVagentEpistemicSuspectFraction, ep.suspectFraction);

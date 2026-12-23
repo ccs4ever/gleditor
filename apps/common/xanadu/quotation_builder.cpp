@@ -95,6 +95,7 @@ QuotationBuilder *QuotationBuilder::setVqlQuery(std::string query,
 
 QuotationBuilder *
 QuotationBuilder::recomputePreview(const QuotationBudget &budget) {
+  preview_.limit = {};
   if (nullptr == foreignStore_ || nullptr == foreignFold_) {
     preview_.isValid       = false;
     preview_.state         = QuotationState::NotFetched;
@@ -109,6 +110,7 @@ QuotationBuilder::recomputePreview(const QuotationBudget &budget) {
     preview_.isValid       = false;
     preview_.state         = QuotationState::TooLarge;
     preview_.statusMessage = "Foreign store exceeds op-path byte budget";
+    preview_.limit         = budget.opBytesLimit;
     preview_.cells.clear();
     return this;
   }
@@ -155,8 +157,11 @@ QuotationBuilder::recomputePreview(const QuotationBudget &budget) {
     }
   }
 
-  const auto selected = evaluateSelector(
-      selector, *foreignFold_, *foreignStore_, budget, preview_.state);
+  QuotationStop stop;
+  const auto selected =
+      evaluateSelector(selector, *foreignFold_, *foreignStore_, budget, stop);
+  preview_.state = stop.state;
+  preview_.limit = stop.limit;
 
   if (preview_.state != QuotationState::Resolved) {
     preview_.isValid = false;

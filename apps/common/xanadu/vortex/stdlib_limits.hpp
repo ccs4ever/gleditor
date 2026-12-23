@@ -26,7 +26,7 @@ struct StdLibLimits {
   std::size_t maxInputBytes{64 * 1024 * 1024};
   /// Cells one `std:zz` promote may reach when its caller names no bound. It
   /// is the arena's own promotion default, so the two are one number.
-  std::uint32_t promoteMaxCells{PromotionBudget{}.maxOps};
+  std::uint32_t promoteMaxCells{kDefaultPromotionCells};
   /// The floor of the traversal work a scored epistemic call is granted, and
   /// the work it is granted per VM step above that floor.
   std::size_t epistemicMinTraversalWork{65'536};

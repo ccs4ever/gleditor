@@ -70,6 +70,9 @@ struct QuotationPreviewState {
   bool isValid{false};
   QuotationState state{QuotationState::NotFetched};
   std::string statusMessage;
+  /// The `system://settings` row that stopped the preview, when a budget row
+  /// did (state `TooLarge`); empty otherwise.
+  std::string_view limit;
   std::vector<PreviewCell> cells;
   std::size_t focusedIndex{0};
   std::uint64_t totalOpBytes{0};
@@ -132,11 +135,7 @@ public:
   }
 
   QuotationBuilder *
-  recomputePreview(const QuotationBudget &budget = QuotationBudget{
-                       .maxCells   = 500,
-                       .maxDepth   = 50,
-                       .maxOpBytes = 10 * 1024 * 1024,
-                   });
+  recomputePreview(const QuotationBudget &budget = previewBudget());
 
   QuotationBuilder *focusPreviewCell(std::size_t index) noexcept;
   QuotationBuilder *navigatePreview(int delta) noexcept;

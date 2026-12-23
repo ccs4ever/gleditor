@@ -261,12 +261,7 @@ void QuotationBuilderOverlay::recomputePreview() {
     builder_.setVqlQuery(vqlQueryText_);
   }
 
-  QuotationBudget budget{
-      .maxCells   = 200U,
-      .maxDepth   = 10U,
-      .maxOpBytes = 1024U * 1024U,
-      .deadline   = std::chrono::milliseconds(500),
-  };
+  const auto budget = overlayBudget();
   builder_.recomputePreview(budget);
   observedLocalOps_  = localStore_.opCount();
   observedTargetOps_ = st->opCount();

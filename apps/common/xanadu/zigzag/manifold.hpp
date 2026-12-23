@@ -40,6 +40,7 @@
 #include "common/xanadu/extern_ref.hpp"
 #include "common/xanadu/ops.hpp"
 #include "common/xanadu/spool.hpp"
+#include "common/xanadu/zigzag/arena_limits.hpp"
 #include "common/xanadu/zigzag/dim_vector.hpp"
 #include "common/xanadu/zigzag/manifold_lookup.hpp"
 #include "common/xanadu/zigzag/prepared_u32_unordered_map.hpp"
@@ -60,19 +61,30 @@ enum class DimensionLookupRefusal : std::uint8_t {
   FuelLimitExceeded,
 };
 
-/// Keep collision diagnostics finite for authored manifolds with large or
-/// malformed dimension directories. Work also charges copied bytes, so it can
-/// stop a lookup before the independent directory/span/byte ceilings; callers
-/// may raise these limits on an arena for a known larger source.
-struct DimensionLookupLimits {
-  std::size_t directoryCells{4096};
-  std::size_t contentSpans{4096};
-  std::size_t bytes{1'048'576};
-  std::size_t work{16'384};
-};
+/// The `system://settings` row a refused dimension lookup ran out of, as data
+/// (`arena.dimension_lookup.*`); nothing for a refusal that is not a bound of
+/// the lookup (a malformed request, or the caller's own fuel).
+[[nodiscard]] constexpr std::optional<std::string_view>
+limitKeyOf(const DimensionLookupRefusal refusal) noexcept {
+  switch (refusal) {
+  case DimensionLookupRefusal::DirectoryLimitExceeded:
+    return arena_key::lookupDirectoryCells;
+  case DimensionLookupRefusal::ContentSpanLimitExceeded:
+    return arena_key::lookupContentSpans;
+  case DimensionLookupRefusal::ByteLimitExceeded:
+    return arena_key::lookupBytes;
+  case DimensionLookupRefusal::WorkLimitExceeded:
+    return arena_key::lookupWork;
+  case DimensionLookupRefusal::InvalidRequest:
+  case DimensionLookupRefusal::FuelLimitExceeded:
+    break;
+  }
+  return std::nullopt;
+}
 
 struct DimensionLookupBudget {
-  explicit DimensionLookupBudget(DimensionLookupLimits configured = {})
+  explicit DimensionLookupBudget(
+      DimensionLookupLimits configured = zigzagLimits().dimensionLookup)
       : limits(configured), directoryCellsRemaining(configured.directoryCells),
         contentSpansRemaining(configured.contentSpans),
         bytesRemaining(configured.bytes), workRemaining(configured.work) {}

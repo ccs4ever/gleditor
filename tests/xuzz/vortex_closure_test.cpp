@@ -1733,7 +1733,7 @@ TEST(VortexClosureTest,
     EXPECT_EQ(classifyRuntimeObjectRoot(
                   h.arena, descriptor, claimDim,
                   {.maxRootRelations = 0, .maxMappingWork = 4096}),
-              RuntimeObjectClaimResult::ProbeLimitExceeded);
+              RuntimeObjectClaimResult::RootRelationsExceeded);
 
     h.arena.setExecutionLimits(4096, 0, 1'048'576);
     EXPECT_EQ(classifyRuntimeObjectRoot(h.arena, descriptor, claimDim),

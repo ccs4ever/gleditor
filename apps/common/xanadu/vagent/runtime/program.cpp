@@ -4,6 +4,7 @@
 #include <format>
 #include <random>
 
+#include "common/xanadu/limits.hpp"
 #include "common/xanadu/merkle_ledger.hpp"
 #include "common/xanadu/store.hpp"
 #include "common/xanadu/system_docs.hpp"
@@ -290,12 +291,8 @@ LocalHost::Options
 LocalHost::Options::fromModel(const xanadu::SystemStoreModel &model) {
   Options options;
   options.settings = AgentSettings::fromModel(model);
-  const auto maxInst =
-      model.getInt64(xanadu::settings::kVagentMaxInstructions,
-                     static_cast<std::int64_t>(options.maxInstructions));
-  if (maxInst > 0) {
-    options.maxInstructions = static_cast<std::uint64_t>(maxInst);
-  }
+  options.maxInstructions =
+      xanadu::EngineLimits::fromModel(model).vagent.runtime.maxInstructions;
   return options;
 }
 

@@ -424,9 +424,9 @@ the local wake of P4. Both kinds run the same steps:
    `pushChoicePoint` extends on every choice point and `cut` never shortens, then push a base choice
    point whose alternative is `std:agent`'s step-failure routine.
 1. **Dispatch.** Run the dispatcher (§6.5) for an event, or continue the ready intention.
-1. **Settle.** Repeat until nothing changes, at most `vagent.belief_event_depth` rounds in total:
-   drain `d.pending`, then reconsider live intentions and maintain goals (§6.4). Each condition runs
-   isolated, so none can fail the turn.
+1. **Settle.** Repeat until nothing changes, at most `vagent.runtime.belief_event_depth` rounds in
+   total: drain `d.pending`, then reconsider live intentions and maintain goals (§6.4). Each
+   condition runs isolated, so none can fail the turn.
 1. **Commit or undo.** On success: `clearChoicePoints()`, then `discard(m0)`; the writes stand. On a
    hard failure: `clearChoicePoints()`, `release(m0)`, reset the cursor's opcode, and run the
    recovery below.
@@ -447,7 +447,7 @@ violation becomes an ordinary plan or handler failure with cause `contract`. A r
 has not reached its halt opcode after `maxCycles` steps is cycle exhaustion. `run` also reports
 `Assertion failed` and `no remaining choice points` with no contract violation set; the first is a
 statement failure, and the base choice point makes the second unreachable. The first and last, and
-exceeding `vagent.belief_event_depth`, are hard failures.
+exceeding `vagent.runtime.belief_event_depth`, are hard failures.
 
 **Recovery after a hard failure.** The arena is back where it was, but the message or wake that
 caused the turn is consumed. If the turn was running an intention, the adapter runs a short turn of
@@ -986,11 +986,11 @@ hold. Blind and open-minded modifiers are deferred (U-A5).
 Three rules keep reconsideration safe:
 
 - **Isolation.** Each condition (and each `where`, and each await guard) runs under its own choice
-  point with a fuel slice (`vagent.condition_fuel`). A condition that fails is "does not hold". One
-  that runs out of fuel or violates a contract is "unchanged" (no drop, no success, no restorer) and
-  raises `ConditionFault{intention, cause}` once, recording the condition in `faulted` until it next
-  evaluates cleanly. So one faulty condition cannot fail the turn, and does not raise an event every
-  turn.
+  point with a fuel slice (`vagent.runtime.condition_fuel`). A condition that fails is "does not
+  hold". One that runs out of fuel or violates a contract is "unchanged" (no drop, no success, no
+  restorer) and raises `ConditionFault{intention, cause}` once, recording the condition in `faulted`
+  until it next evaluates cleanly. So one faulty condition cannot fail the turn, and does not raise
+  an event every turn.
 - **Effects in flight.** `succeed when` is not tested while the intention waits on an effect,
   because the plan owns the action; it is tested when the effect ends.
 - **Drop takes effect at a boundary.** A plan that drops itself or an ancestor finishes its current
@@ -2251,20 +2251,20 @@ def parse(s: Str): MicroVersion
 
 Settings, read from `system://settings` by the launcher and the adapter once P9 adds them:
 
-| Setting                             | Default                | Bounds what                                    |
-| ----------------------------------- | ---------------------- | ---------------------------------------------- |
-| `vagent.max_actors`                 | 128 (`ActorOptions`)   | agents per runtime, once P7 reaps              |
-| `vagent.max_mailbox`                | 128 (`ActorOptions`)   | queued messages per agent                      |
-| `vagent.max_deliveries`             | 4096 (`ActorOptions`)  | outstanding sends per runtime                  |
-| `mesh.value.max_operations`         | 65,536 (`ValueLimits`) | checkpoint size, once P5 lands                 |
-| `vagent.belief_event_depth`         | 16                     | settle rounds per turn                         |
-| `vagent.condition_fuel`             | 1,000 steps            | each condition, `where` and await guard        |
-| `vagent.maintain_backoff`           | 30s                    | re-adoption after a failed or dropped restorer |
-| `vagent.executor.send_retries`      | 5                      | redeliveries before a delivery is abandoned    |
-| `vagent.send_retry_interval`        | 1s                     | spacing of redeliveries                        |
-| `vagent.renew_fraction`             | 0.8                    | when lease renewal starts                      |
-| `vagent.executor.ready_per_message` | 4                      | wake turns run between two message turns       |
-| `vagent.executor.compact_every`     | 64                     | turns between `compact()` calls                |
+| Setting                                 | Default                | Bounds what                                         |
+| --------------------------------------- | ---------------------- | --------------------------------------------------- |
+| `mesh.actor.max_actors`                 | 128                    | agents per runtime, once P7 reaps (shared mesh row) |
+| `mesh.actor.max_mailbox_messages`       | 128                    | queued messages per agent (shared mesh row)         |
+| `mesh.actor.max_outstanding_deliveries` | 4096                   | outstanding sends per runtime (shared mesh row)     |
+| `mesh.value.max_operations`             | 65,536 (`ValueLimits`) | checkpoint size, once P5 lands                      |
+| `vagent.runtime.belief_event_depth`     | 16                     | settle rounds per turn                              |
+| `vagent.runtime.condition_fuel`         | 1,000 steps            | each condition, `where` and await guard             |
+| `vagent.maintain_backoff`               | 30s                    | re-adoption after a failed or dropped restorer      |
+| `vagent.executor.send_retries`          | 5                      | redeliveries before a delivery is abandoned         |
+| `vagent.send_retry_interval`            | 1s                     | spacing of redeliveries                             |
+| `vagent.renew_fraction`                 | 0.8                    | when lease renewal starts                           |
+| `vagent.executor.ready_per_message`     | 4                      | wake turns run between two message turns            |
+| `vagent.executor.compact_every`         | 64                     | turns between `compact()` calls                     |
 
 ______________________________________________________________________
 

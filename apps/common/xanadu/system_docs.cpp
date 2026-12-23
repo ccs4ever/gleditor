@@ -106,13 +106,6 @@ std::string defaultSystemDocSchema(const SystemDocKind kind) {
            "committed. Default is 5.\n"
            "theme: Color scheme palette identifier (system, light, dark). "
            "Default is system.\n"
-           "vagent.max_actors: Agents per runtime. Default is 128.\n"
-           "vagent.max_mailbox: Queued messages per agent. Default is 128.\n"
-           "vagent.max_deliveries: Outstanding sends per runtime. Default is "
-           "4096.\n"
-           "vagent.belief_event_depth: Settle rounds per turn. Default is 16.\n"
-           "vagent.condition_fuel: VM steps per where or await-guard "
-           "condition. Default is 1000.\n"
            "vagent.maintain_backoff: Seconds before a maintain intention is "
            "re-adopted after its restorer failed or was dropped. Default is "
            "30.\n"
@@ -124,8 +117,6 @@ std::string defaultSystemDocSchema(const SystemDocKind kind) {
            "Default is 1000.\n"
            "vagent.renew_fraction: Fraction of a lease elapsed before renewal "
            "starts, in (0, 1). Default is 0.8.\n"
-           "vagent.max_instructions: Per-turn instruction budget granted to "
-           "each agent. Default is 10000000.\n"
            "vagent.spawn_stamp: Fixed hashcash stamp for host-issued spawns. "
            "Default is vagent-local-spawn.\n";
   case SystemDocKind::Layout:
@@ -1081,27 +1072,6 @@ std::vector<SettingSpec> defaultSettingSpecs(const SystemDocKind kind) {
          .schemas = {{.expectedTypes = {"integer"},
                       .defaultValues = {static_cast<std::int64_t>(
                           zigzag::vortex::defaultReclaimTriggerCells)}}}},
-        {.name    = std::string(settings::kVagentMaxActors),
-         .notes   = "vagent: agents per runtime; positive",
-         .schemas = {{.expectedTypes = {"integer"},
-                      .defaultValues = {std::int64_t{128}}}}},
-        {.name    = std::string(settings::kVagentMaxMailbox),
-         .notes   = "vagent: queued messages per agent; positive",
-         .schemas = {{.expectedTypes = {"integer"},
-                      .defaultValues = {std::int64_t{128}}}}},
-        {.name    = std::string(settings::kVagentMaxDeliveries),
-         .notes   = "vagent: outstanding sends per runtime; positive",
-         .schemas = {{.expectedTypes = {"integer"},
-                      .defaultValues = {std::int64_t{4096}}}}},
-        {.name    = std::string(settings::kVagentBeliefEventDepth),
-         .notes   = "vagent: settle rounds per turn; positive",
-         .schemas = {{.expectedTypes = {"integer"},
-                      .defaultValues = {std::int64_t{16}}}}},
-        {.name    = std::string(settings::kVagentConditionFuel),
-         .notes   = "vagent: VM steps granted to each where or await-guard "
-                    "condition; positive",
-         .schemas = {{.expectedTypes = {"integer"},
-                      .defaultValues = {std::int64_t{1000}}}}},
         {.name    = std::string(settings::kVagentMaintainBackoff),
          .notes   = "vagent: seconds before a maintain intention is re-adopted "
                     "after its restorer failed or was dropped",
@@ -1124,11 +1094,6 @@ std::vector<SettingSpec> defaultSettingSpecs(const SystemDocKind kind) {
          .notes   = "vagent: fraction of a lease that elapses before renewal "
                     "starts; range 0 to 1 exclusive",
          .schemas = {{.expectedTypes = {"float"}, .defaultValues = {0.8}}}},
-        {.name  = std::string(settings::kVagentMaxInstructions),
-         .notes = "vagent: per-turn instruction budget granted to each agent; "
-                  "positive",
-         .schemas = {{.expectedTypes = {"integer"},
-                      .defaultValues = {std::int64_t{10'000'000}}}}},
         {.name    = std::string(settings::kVagentSpawnStamp),
          .notes   = "vagent: fixed hashcash stamp for host-issued spawns",
          .schemas = {{.expectedTypes = {"string"},
@@ -1192,15 +1157,6 @@ std::vector<SettingSpec> defaultSettingSpecs(const SystemDocKind kind) {
              {{.expectedTypes = {"float"},
                .defaultValues =
                    {vagent::runtime::kDefaultEpistemicGateSlowFraction}}}},
-        {.name  = std::string(settings::kVagentAdmissionPauseMs),
-         .notes = "vagent: milliseconds `pauseAdmission` closes an actor's "
-                  "door for when it is not given a ttl, 1000 to 600000. The "
-                  "pause lapses by itself, so a forgotten one cannot close "
-                  "a source for ever; `upgradeQuiescing` renews it across "
-                  "its drain",
-         .schemas =
-             {{.expectedTypes = {"integer"},
-               .defaultValues = {vagent::runtime::kDefaultAdmissionPauseMs}}}},
         {.name    = std::string(settings::kVagentTuiBorders),
          .notes   = "vagent tui: border glyphs; rounded, single or ascii. "
                     "Unset picks unicode where the locale is UTF-8",

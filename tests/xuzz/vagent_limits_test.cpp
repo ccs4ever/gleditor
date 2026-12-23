@@ -9,6 +9,8 @@
 #include <gmock/gmock.h>
 #include <gtest/gtest.h>
 
+#include <algorithm>
+#include <chrono>
 #include <cstdint>
 #include <sstream>
 #include <string>
@@ -16,10 +18,13 @@
 
 #include "common/xanadu/limits.hpp"
 #include "common/xanadu/program_limits.hpp"
+#include "common/xanadu/store.hpp"
 #include "common/xanadu/system_docs.hpp"
 #include "common/xanadu/vagent/frontend.hpp"
 #include "common/xanadu/vagent/parser.hpp"
+#include "common/xanadu/vagent/runtime/agent_executor.hpp"
 #include "common/xanadu/vagent/runtime/parser.hpp"
+#include "common/xanadu/vagent/runtime/program.hpp"
 #include "common/xanadu/vagent/vagent_limits.hpp"
 
 namespace {
@@ -69,6 +74,10 @@ constexpr Seeded kSeeded[]{
     {"vagent.runtime.local_max_cells", 1 << 22},
     {"vagent.runtime.local_max_solutions", 1 << 12},
     {"vagent.runtime.local_max_mailbox_bytes", 1 << 20},
+    {"vagent.runtime.belief_event_depth", 16},
+    {"vagent.runtime.condition_fuel", 1000},
+    {"vagent.runtime.max_instructions", 10'000'000},
+    {"vagent.runtime.admission_pause_ms", 30'000},
     {"vagent.cluster.max_message_bytes", 64LL * 1024 * 1024},
     {"vagent.cluster.egress_buffer_bytes", 16LL * 1024 * 1024},
     {"vagent.cluster.turns_per_poll", 16},
@@ -290,3 +299,36 @@ TEST(VagentLimitsTest, TheAdapterAndTheExecutorShareTheEpistemicRows) {
 }
 
 } // namespace
+
+TEST(VagentLimitsTest, TheFourMovedRuntimeSettingsAreRowsTheLoaderReads) {
+  xanadu::Store store;
+  store.setSystem(true);
+  xanadu::initializeSystemStore(store, xanadu::SystemDocKind::Settings);
+  auto v = store.primaryCurrentVersion();
+  v      = xanadu::setSetting(store, v, "vagent.runtime.belief_event_depth",
+                              std::int64_t{32});
+  v      = xanadu::setSetting(store, v, "vagent.runtime.condition_fuel",
+                              std::int64_t{5000});
+  v      = xanadu::setSetting(store, v, "vagent.runtime.max_instructions",
+                              std::int64_t{25'000'000});
+  v      = xanadu::setSetting(store, v, "vagent.runtime.admission_pause_ms",
+                              std::int64_t{5000});
+  store.repointCurrentVersion(v);
+  const auto settings =
+      xanadu::vagent::runtime::AgentSettings::fromStore(store);
+  EXPECT_EQ(settings.beliefEventDepth, 32U);
+  EXPECT_EQ(settings.conditionFuel, 5000U);
+  EXPECT_EQ(settings.admissionPause, std::chrono::milliseconds(5000));
+  EXPECT_EQ(xanadu::vagent::runtime::LocalHost::Options::fromStore(store)
+                .maxInstructions,
+            25'000'000U);
+  // The three that duplicated mesh rows are gone, not renamed.
+  const auto specs =
+      xanadu::defaultSettingSpecs(xanadu::SystemDocKind::Settings);
+  for (const auto *gone :
+       {"vagent.max_actors", "vagent.max_mailbox", "vagent.max_deliveries"})
+    EXPECT_EQ(std::ranges::count(specs, std::string{gone},
+                                 &xanadu::SettingSpec::name),
+              0)
+        << gone;
+}

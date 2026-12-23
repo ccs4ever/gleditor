@@ -11,15 +11,16 @@
 #include <string>
 #include <string_view>
 
+#include "common/xanadu/zigzag/arena_limits.hpp"
+
 namespace zigzag {
 
-/// Open-time knobs. blobBytes is the per-value fetch budget (spec §3.5);
-/// progressSliceMs bounds any single statement's wall time before the
-/// progress handler interrupts it (a runaway query returns unexpected, not a
-/// hang).
+/// Open-time knobs. The per-value fetch budget (spec §3.5), the wall time of
+/// one statement before the progress handler interrupts it (a runaway query
+/// returns unexpected, not a hang) and the busy wait are the `lens.sqlite.*`
+/// rows of `system://settings`, read when a database is opened
+/// (`SqliteLimits`, arena_limits.hpp).
 struct SqliteOpenOptions {
-  std::size_t blobBytes{64 * 1024};
-  unsigned progressSliceMs{5000};
   /// Open READWRITE and let execWrite() through the authorizer's
   /// UPDATE/INSERT/DELETE rungs. Off: the layered read-only
   /// guarantee (spec section 7.2) is unchanged.
