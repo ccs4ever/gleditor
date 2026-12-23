@@ -511,7 +511,7 @@ L1 on, per card, §4.2).
 | L2 (**built**, §7.5) | Vortex VM structs (§1.1), logic/OR-parallel (§1.3), the four cycle rows (R5) with `vlace` seeded at 100'000'000 and its measurement recorded in §7 (R3), `vprolog` solutions, both arity rows `kMaxRelationArity`/`kMaxProviderArity` (R8)                                                                                     | L    | `vortex/vortex_vm.hpp`, `vortex_stdlib.hpp`, `logic_*`, `or_parallel.*`, `vql/execution.*`, `vpl/execution.*`, `vlace/run_vm.*` |
 | L3   | VQL compile and static ceilings (§1.4 rest), vlace nesting, vagent checker/parser (§1.5, §1.6), `intention_backoff`, replace `settingReader`                                                                                                                                                                                   | M    | `vql/compiler.hpp`, `contract_cells`, `static_functor_program`, `frame_eligibility`, `vlace/lower_*`, `vagent/*`                |
 | L4   | native-stack row `max`es: measure and set (§3.5); parser nesting audit for VQL/VPL/vprolog, **and a nesting-bound limit row added to every parser that lacks one** (R9)                                                                                                                                                        | M    | measure, plus the parsers that lack a bound (`vql/parser.cpp`, `vpl/*`, `vprolog/parser.hpp`) and their rows                    |
-| L5   | mesh and actors (§1.7)                                                                                                                                                                                                                                                                                                         | M    | `vortex/mesh_*`                                                                                                                 |
+| L5 (**built**, §7.6) | mesh and actors (§1.7)                                                                                                                                                                                                                                                                                                         | M    | `vortex/mesh_*`                                                                                                                 |
 | L6   | ZigZag/arena and quotation (§1.8, §1.9 first four)                                                                                                                                                                                                                                                                             | M    | `zigzag/*`, `quoted_structure.hpp`, `quotation_builder.hpp`                                                                     |
 | L7   | store, publication, swarm, identity, view, UI (§1.9 rest) and the hostile-input class                                                                                                                                                                                                                                          | M    | `publication_*`, `swarm.cpp`, `identity/*`, `session_container.cpp`, `resolver.hpp`, `ui/xanadoc/*`                             |
 | L8   | evidence adapters (§1.10)                                                                                                                                                                                                                                                                                                      | M    | `evidence/*`                                                                                                                    |
@@ -865,3 +865,66 @@ Findings.
 1. `isVmFuelFailure` and `kVmMaxCycles` matched message text; they read the counter now.
 1. Other text-matching of a VM stop in the tree: none found (`zzcore.cpp:20` searches a log). The
    `vql` and `vlace` compile ceilings, `vagent/` and the arena remain L3 and L6.
+
+
+### 7.6 Card L5 (built 2026-12-22, branch `l5`)
+
+What exists: `apps/common/xanadu/vortex/mesh_limits.hpp/.cpp` holds the 49 `mesh.*` rows in tables
+beside their structs (`ActorLimits`, `HostLimits`, `JobLimits`, `TransportLimits`, `SyntaxLimits`,
+`ValueLimits`, `ResultReadLimits`, `CheckpointLimits`, `LensLimits`, `CliLimits`, gathered in
+`MeshLimits`); `EngineLimits::mesh` registers them. The old option fields and constants are gone,
+with no alias (`ActorOptions`, `MeshHostOptions`, `JobWorkerOptions`, `MeshTransportOptions` keep
+only non-limit members, plus `ActorOptions::valueOperations`, the VAgent override below).
+
+**Live application.** `meshLimits()` returns the process-wide snapshot (an atomic
+`shared_ptr<const MeshLimits>`); every check reads it at the check, never at construction, and default
+arguments such as `ValueLimits limits = meshLimits()->value` are evaluated per call. So a runtime,
+scheduler, host loop or transport built before an edit sees it on its next check.
+`EngineLimits::applyMesh()` publishes the snapshot; `VortexHost::applyLimits()` (every
+`loadConfigFromStore`) and `ProgramLimits::layerOverrides()` (every standalone program, open and
+refresh) call it. One caveat: the ZeroMQ router `socket_hwm` is fixed when the transport is built;
+dealer sockets, made per peer, take the edit. The lens channel stops by state (Disconnected) and has
+no error value to carry a key.
+
+**A refusal carries its row as data.** `MeshRefusal` (a `std::string` with a `limit` key),
+`ActorFault` (an `ActorError` plus the key; converts to `ActorError`, so code reading the code is
+unchanged), `LimitStopError` for decoders that throw, `HostFutureSnapshot::limit` and
+`FutureSnapshot::limit` for a failed job. Nothing matches text. The message ends `(<key> = <value>;
+raise it with --limit or in system://settings)`. Token and nesting stops of the four source
+frontends reach `frontend_runner` as a typed `SourceBudgetStop`.
+
+Rows not in §1.7: `mesh.actor.max_grant_output_bytes` (the hard-coded 32768, three sites),
+`heartbeat_interval_ms`, `lease_ms`, `max_heartbeat_samples`, `mesh.job.max_envelope_bytes`,
+`mesh.host.worker_credits`, the transport's `max_peer_hints`, `max_dedupe_keys`, `socket_hwm`,
+`max_lane_queue`, `max_frames_per_poll`, `mesh.syntax.max_artifact_nesting` (a hard-coded
+`min(nesting, 16)`), `max_dimension_name_bytes`, `mesh.result.max_metadata_text_bytes`, the two
+checkpoint rows, the two lens rows and the three CLI rows. The floor map added by the VAgent branch
+(`ActorOptions::floorOf`) shares `mesh.actor.max_remembered_messages`.
+
+Skipped, on purpose: `suspectPhi` (a threshold, not a bound); wire and format constants (request id
+size 128, epoch journal record 256, secret read 129, bencode integer length 20, `kMaxPayloadBytes`,
+`kSpoolMerkleLeafBytes`, hashcash difficulty 255, port 65535); the 1024-byte error-text truncation;
+`mesh_cli`'s 10 ms poll sleep; the native-stack bounds in `frontend_runner.cpp` (VPL enclosure depth
+64, Prolog result 512, Vlace nesting 512), which are L4's.
+
+Findings:
+
+1. **Grant-supplied budgets are not rows.** Evaluation cycles, cells and output bytes come from the
+   signed grant and stop inside the VM with the VM's own error text; the mesh layer cannot attach a
+   key to them without a core change (L2's question). The grant-output ceiling is a row.
+1. **VAgent keeps its own value-operations setting.** `vagent.value_operations` (AgentSettings) used to
+   overwrite `ActorOptions::valueLimits.operations`; it now maps to `ActorOptions::valueOperations`,
+   which replaces `mesh.value.max_operations` for that runtime. Folding the two is a later vagent card.
+1. **The grant-output ceiling** is checked on its own after the other grant checks in spawn, resume,
+   renew and both upgrades; each returns `NotAuthorized` as before, now with `mesh.actor.max_grant_output_bytes`
+   as data. The caller has already passed the authorizer (or is local), so this reveals nothing new.
+1. **A grant's budget is not a setting.** Mesh evaluation's cycles, cells and output bytes come from the
+   signed grant; their stops carry no key (`MeshLimitsTest.AGrantsBudgetIsNotASettingAndIsNeverNamedAsOne`),
+   so `namingTheRow` never tells a user to raise `vortex.run.max_cycles` for them.
+1. **A pre-existing dead function** (`isVmFuelFailure` in `vagent/runtime/reconciler.cpp`) failed
+   clang's `-Werror=unused-function` on the merge base; it is removed.
+
+Tests: `tests/xuzz/mesh_limits_test.cpp` (all 49 rows seeded, a snapshot replaced by an edit, source
+byte and token stops naming their rows), `mesh_actor_test.cpp` (an edit reaches an existing runtime;
+the actor ceiling bites and names its row), `mesh_jobs_test.cpp` (token, retained and queued stops
+name their rows), `standalone_limits_test.cpp` (`--show-limits` lists the rows, `--limit` overrides).

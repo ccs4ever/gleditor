@@ -6,13 +6,14 @@
 
 namespace zigzag::vortex::mesh {
 
-[[nodiscard]] std::expected<std::string, std::string>
+[[nodiscard]] std::expected<std::string, MeshRefusal>
 encodeContinuation(const ActorContinuation &continuation);
-[[nodiscard]] std::expected<ActorContinuation, std::string>
-decodeContinuation(std::string_view bytes, std::size_t maximumRecords = 4096);
+[[nodiscard]] std::expected<ActorContinuation, MeshRefusal> decodeContinuation(
+    std::string_view bytes,
+    std::size_t maximumRecords = meshLimits()->checkpoint.maxRecords);
 
 struct CheckpointBackend {
-  std::function<std::expected<void, std::string>(
+  std::function<std::expected<void, MeshRefusal>(
       const xanadu::MutableKeys &, const std::string &,
       const xanadu::InfoHash &, std::int64_t)>
       publish;
@@ -37,7 +38,7 @@ struct CheckpointStatus {
 class CheckpointPublisher {
 public:
   explicit CheckpointPublisher(CheckpointBackend backend);
-  [[nodiscard]] std::expected<CheckpointStatus, std::string>
+  [[nodiscard]] std::expected<CheckpointStatus, MeshRefusal>
   begin(const PublishedValue &value, const xanadu::InfoHash &seededCarrier,
         const xanadu::MutableKeys &keys, std::string salt,
         std::int64_t previousSequence);
@@ -55,11 +56,12 @@ struct ResumedCheckpoint {
 };
 /// Resolves the signed mutable pointer afresh and verifies all sealed state.
 /// Actor reactivation must still pass the new host's capability admission.
-[[nodiscard]] std::expected<ResumedCheckpoint, std::string>
+[[nodiscard]] std::expected<ResumedCheckpoint, MeshRefusal>
 resolveCheckpoint(const xanadu::MutableLink &name,
                   MeshSwarmTransport &transport,
                   std::shared_ptr<xanadu::UserPermascroll> reader,
-                  std::chrono::milliseconds timeout, ValueLimits limits = {});
+                  std::chrono::milliseconds timeout,
+                  ValueLimits limits = meshLimits()->value);
 
 } // namespace zigzag::vortex::mesh
 #endif

@@ -646,8 +646,8 @@ AgentExecutor::runtimeOptions(const AgentSettings &settings) {
   if (!settings.epistemic.validate()) {
     throw std::invalid_argument("invalid epistemic admission limits");
   }
-  auto options                   = withFloors();
-  options.valueLimits.operations = settings.valueOperations;
+  auto options            = withFloors();
+  options.valueOperations = settings.valueOperations;
   return options;
 }
 

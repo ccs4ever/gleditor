@@ -277,6 +277,29 @@ TEST_F(StandaloneLimitsTest, LimitOverridesBothTheStoreAndTheDefault) {
   }
 }
 
+TEST_F(StandaloneLimitsTest, EveryProgramListsTheMeshRowsAndTakesAnOverride) {
+  for (const auto &[name] : kPrograms) {
+    auto ran = run(name, "--show-limits");
+    ASSERT_EQ(ran.exitCode, 0) << name << ": " << ran.output;
+    for (const std::string_view key :
+         {"mesh.actor.max_actors", "mesh.host.max_requests",
+          "mesh.job.max_queued", "mesh.transport.max_lane_queue",
+          "mesh.syntax.max_bytes", "mesh.value.max_manifest_bytes",
+          "mesh.result.max_items", "mesh.checkpoint.max_records",
+          "mesh.lens.frontier_depth", "mesh.cli.max_run_seconds"}) {
+      const auto row = rowOf(ran.output, key);
+      ASSERT_EQ(row.size(), 4U) << name << " " << key << ": " << ran.output;
+      EXPECT_EQ(row[3], "default") << name << " " << key;
+    }
+    ran = run(name, "--limit mesh.actor.max_actors=3 --show-limits");
+    ASSERT_EQ(ran.exitCode, 0) << name << ": " << ran.output;
+    const auto row = rowOf(ran.output, "mesh.actor.max_actors");
+    ASSERT_EQ(row.size(), 4U) << name;
+    EXPECT_EQ(row[1], "3") << name;
+    EXPECT_EQ(row[3], "command line") << name;
+  }
+}
+
 TEST_F(StandaloneLimitsTest, ABadKeyIsRefusedByName) {
   for (const auto &[name] : kPrograms) {
     const auto ran = run(name, "--limit vql.no.such_row=3 --show-limits");

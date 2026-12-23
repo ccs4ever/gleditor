@@ -28,20 +28,20 @@ public:
          ResultReadLimits limits)
       : graph_(graph), spanReader_(spanReader), limits_(limits) {}
 
-  std::expected<std::string, std::string> text(CellRef ref) {
+  std::expected<std::string, MeshRefusal> text(CellRef ref) {
     if (!graph_.contains(ref))
       return std::unexpected("mesh result: missing metadata cell");
     std::size_t length = 0;
     for (const auto &span : graph_.contentOf(ref)) {
-      if (!charge())
-        return std::unexpected("mesh result: metadata work budget exceeded");
+      if (!charge()) return std::unexpected(workBudget());
       const auto remaining = limits_.maxMetadataTextBytes - textBytes_;
       if (span.length > remaining || length > remaining - span.length)
-        return std::unexpected("mesh result: metadata text budget exceeded");
+        return std::unexpected(
+            limitStop(limit::resultMaxText, limits_.maxMetadataTextBytes,
+                      "mesh result: metadata text budget exceeded"));
       length += static_cast<std::size_t>(span.length);
     }
-    if (!chargeWork(length))
-      return std::unexpected("mesh result: metadata work budget exceeded");
+    if (!chargeWork(length)) return std::unexpected(workBudget());
     textBytes_ += length;
     if constexpr (std::same_as<Graph, ArenaManifold>)
       return graph_.textOf(ref, spanReader_);
@@ -49,12 +49,11 @@ public:
       return graph_.textOf(ref, *spanReader_);
   }
 
-  std::expected<std::optional<DimRef>, std::string>
+  std::expected<std::optional<DimRef>, MeshRefusal>
   optionalDimension(CellRef owner, std::string_view name) {
     std::optional<DimRef> match;
     for (const auto &edge : graph_.dimensionsOf(owner)) {
-      if (!charge())
-        return std::unexpected("mesh result: metadata work budget exceeded");
+      if (!charge()) return std::unexpected(workBudget());
       auto label = text(edge.dim);
       if (!label) return std::unexpected(label.error());
       if (*label != name) continue;
@@ -65,7 +64,7 @@ public:
     return match;
   }
 
-  std::expected<CellRef, std::string> occurrence(CellRef wrapper) {
+  std::expected<CellRef, MeshRefusal> occurrence(CellRef wrapper) {
     if (!graph_.contains(wrapper) ||
         graph_.valueKindOf(wrapper) != ValueKind::OpHandle)
       return std::unexpected("mesh result: value wrapper is not an OpHandle");
@@ -76,8 +75,7 @@ public:
     if (!relocation) return std::unexpected(relocation.error());
     if (!*relocation)
       return std::unexpected("mesh result: occurrence marker is missing");
-    if (!charge())
-      return std::unexpected("mesh result: metadata work budget exceeded");
+    if (!charge()) return std::unexpected(workBudget());
     const auto marker = graph_.linked(wrapper, **relocation, DimVector::POS);
     if (!marker || graph_.linked(wrapper, **relocation, DimVector::NEG) ||
         graph_.linked(*marker, **relocation, DimVector::POS) ||
@@ -88,6 +86,12 @@ public:
     if (*markerText != cellRelocationMarker)
       return std::unexpected("mesh result: invalid occurrence marker");
     return *target;
+  }
+
+  /// The refusal of a read that touched more relations than the row allows.
+  [[nodiscard]] MeshRefusal workBudget() const {
+    return limitStop(limit::resultMaxRelations, limits_.maxMetadataRelations,
+                     "mesh result: metadata work budget exceeded");
   }
 
   bool chargeWork(std::size_t units = 1) {
@@ -111,7 +115,7 @@ private:
 };
 
 template <typename Graph>
-std::expected<std::vector<CellRef>, std::string>
+std::expected<std::vector<CellRef>, MeshRefusal>
 readCells(const Graph &graph, CellRef root,
           const xanadu::SpanReader *spanReader, ResultReadLimits limits) {
   if (!graph.contains(root))
@@ -133,21 +137,25 @@ readCells(const Graph &graph, CellRef root,
       graph.linked(*countCell, **count, DimVector::POS))
     return std::unexpected("mesh result: missing or malformed item count");
   const auto countValue = graph.asInt64(*countCell);
-  if (!countValue || *countValue < 0 ||
-      static_cast<std::uint64_t>(*countValue) > limits.maxItems)
+  if (!countValue || *countValue < 0)
     return std::unexpected("mesh result: item count limit or type failure");
+  if (static_cast<std::uint64_t>(*countValue) > limits.maxItems)
+    return std::unexpected(
+        limitStop(limit::resultMaxItems, limits.maxItems,
+                  "mesh result: item count limit or type failure"));
   const auto expectedItems = static_cast<std::size_t>(*countValue);
   if (expectedItems > limits.maxMetadataRelations ||
       !reader.chargeWork(expectedItems))
-    return std::unexpected("mesh result: item count work budget exceeded");
+    return std::unexpected(
+        limitStop(limit::resultMaxRelations, limits.maxMetadataRelations,
+                  "mesh result: item count work budget exceeded"));
 
   auto items = reader.optionalDimension(root, itemsName);
   if (!items) return std::unexpected(items.error());
   if (expectedItems != 0 && !*items)
     return std::unexpected("mesh result: item dimension is missing");
 
-  if (!reader.charge())
-    return std::unexpected("mesh result: metadata work budget exceeded");
+  if (!reader.charge()) return std::unexpected(reader.workBudget());
   CellRef previous = root;
   auto row         = *items ? graph.linked(root, **items, DimVector::POS)
                             : std::optional<CellRef>{};
@@ -161,8 +169,7 @@ readCells(const Graph &graph, CellRef root,
   std::unordered_set<CellRef> rows;
   std::unordered_set<CellRef> wrappers;
   for (std::size_t index = 0; index < expectedItems; ++index) {
-    if (!reader.charge())
-      return std::unexpected("mesh result: metadata work budget exceeded");
+    if (!reader.charge()) return std::unexpected(reader.workBudget());
     if (!row || !graph.contains(*row))
       return std::unexpected("mesh result: item rank is shorter than declared");
     if (!rows.insert(*row).second)
@@ -197,7 +204,7 @@ readCells(const Graph &graph, CellRef root,
 }
 
 template <typename Graph>
-std::expected<CellRef, std::string>
+std::expected<CellRef, MeshRefusal>
 occurrenceTarget(const Graph &graph, CellRef wrapper,
                  const xanadu::SpanReader *spanReader,
                  ResultReadLimits limits) {
@@ -210,20 +217,20 @@ template <typename Function> auto catchingReader(Function &&function) {
     return function();
   } catch (const std::exception &error) {
     using Result = decltype(function());
-    return Result{std::unexpected(std::string(error.what()))};
+    return Result{std::unexpected(meshErrorOf(error))};
   }
 }
 
 } // namespace
 
-std::expected<CellRef, std::string>
+std::expected<CellRef, MeshRefusal>
 readOccurrenceTarget(const ArenaManifold &arena, CellRef wrapper,
                      ResultReadLimits limits) {
   return catchingReader(
       [&] { return occurrenceTarget(arena, wrapper, nullptr, limits); });
 }
 
-std::expected<CellRef, std::string>
+std::expected<CellRef, MeshRefusal>
 readOccurrenceTarget(const Manifold &manifold, CellRef wrapper,
                      const xanadu::SpanReader &reader,
                      ResultReadLimits limits) {
@@ -231,21 +238,21 @@ readOccurrenceTarget(const Manifold &manifold, CellRef wrapper,
       [&] { return occurrenceTarget(manifold, wrapper, &reader, limits); });
 }
 
-std::expected<std::vector<CellRef>, std::string>
+std::expected<std::vector<CellRef>, MeshRefusal>
 readResultCells(const ArenaManifold &arena, CellRef root,
                 ResultReadLimits limits) {
   return catchingReader(
       [&] { return readCells(arena, root, nullptr, limits); });
 }
 
-std::expected<std::vector<CellRef>, std::string>
+std::expected<std::vector<CellRef>, MeshRefusal>
 readResultCells(const Manifold &manifold, CellRef root,
                 const xanadu::SpanReader &reader, ResultReadLimits limits) {
   return catchingReader(
       [&] { return readCells(manifold, root, &reader, limits); });
 }
 
-std::expected<std::vector<CellRef>, std::string>
+std::expected<std::vector<CellRef>, MeshRefusal>
 readResultCells(const EvaluatedValue &value, ResultReadLimits limits) {
   if (!value.context)
     return std::unexpected("mesh result: evaluation context is absent");

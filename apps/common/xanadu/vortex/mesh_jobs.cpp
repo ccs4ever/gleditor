@@ -12,7 +12,6 @@ namespace zigzag::vortex::mesh {
 namespace {
 using V                                = xanadu::bencode::Value;
 constexpr std::string_view programFile = "vortex-program";
-constexpr std::size_t maxEnvelope      = 16 * 1024;
 
 V number(std::uint64_t n) { return V::string(std::to_string(n)); }
 const V &field(const V &v, std::string_view key) {
@@ -92,8 +91,10 @@ V grantBody(const CapabilityGrant &g) {
                           {"difficulty", number(g.proof.difficultyBits)}})}});
 }
 V envelope(std::string_view bytes, std::size_t count) {
+  const auto maxEnvelope = meshLimits()->job.maxEnvelopeBytes;
   if (bytes.size() > maxEnvelope)
-    throw std::runtime_error("mesh job: envelope budget exceeded");
+    throw LimitStopError(limitStop(limit::jobMaxEnvelope, maxEnvelope,
+                                   "mesh job: envelope budget exceeded"));
   auto v = xanadu::bencode::decode(bytes);
   shape(v, count);
   if (v.encode() != bytes || !field(v, "version").isInteger() ||
@@ -117,7 +118,7 @@ std::string encodeJob(const ImmutableJob &job) {
 std::string jobHash(const ImmutableJob &job) {
   return xanadu::sha256Hex("xanadu:vortex-job:1:" + encodeJob(job));
 }
-std::expected<ImmutableJob, std::string> decodeJob(std::string_view bytes) {
+std::expected<ImmutableJob, MeshRefusal> decodeJob(std::string_view bytes) {
   try {
     const auto v = envelope(bytes, 7);
     ImmutableJob job;
@@ -140,10 +141,10 @@ std::expected<ImmutableJob, std::string> decodeJob(std::string_view bytes) {
           "mesh job: noncanonical job or parent without base");
     return job;
   } catch (const std::exception &e) {
-    return std::unexpected(e.what());
+    return std::unexpected(meshErrorOf(e));
   }
 }
-std::expected<ProgramSeed, std::string>
+std::expected<ProgramSeed, MeshRefusal>
 publishProgram(std::string_view source, const std::filesystem::path &seedRoot) {
   try {
     if (seedRoot.empty() || source.empty())
@@ -154,7 +155,7 @@ publishProgram(std::string_view source, const std::filesystem::path &seedRoot) {
     const auto path = xanadu::writeTorrentSeed(seedRoot, torrent, files);
     return ProgramSeed{std::move(torrent), path};
   } catch (const std::exception &e) {
-    return std::unexpected(e.what());
+    return std::unexpected(meshErrorOf(e));
   }
 }
 std::string grantSigningBuffer(const CapabilityGrant &grant) {
@@ -165,7 +166,7 @@ std::string encodeGrant(const CapabilityGrant &grant) {
   fields.emplace("signature", V::string(grant.signature.hex()));
   return V::dict(std::move(fields)).encode();
 }
-std::expected<CapabilityGrant, std::string>
+std::expected<CapabilityGrant, MeshRefusal>
 decodeGrant(std::string_view bytes) {
   try {
     const auto v = envelope(bytes, 9);
@@ -190,10 +191,10 @@ decodeGrant(std::string_view bytes) {
       throw std::runtime_error("mesh job: noncanonical grant");
     return g;
   } catch (const std::exception &e) {
-    return std::unexpected(e.what());
+    return std::unexpected(meshErrorOf(e));
   }
 }
-std::expected<void, std::string>
+std::expected<void, MeshRefusal>
 verifyGrant(const ImmutableJob &job, const CapabilityGrant &grant,
             const NodeId &worker, const xanadu::identity::Fingerprint &peer,
             const DelegatedKeyVerifier &delegation,
@@ -219,7 +220,7 @@ verifyGrant(const ImmutableJob &job, const CapabilityGrant &grant,
           "mesh job: issuer trust/payment authorization refused");
     return {};
   } catch (const std::exception &e) {
-    return std::unexpected(e.what());
+    return std::unexpected(meshErrorOf(e));
   }
 }
 
@@ -230,7 +231,7 @@ FutureScheduler::~FutureScheduler() {
   thread_.request_stop();
   ready_.notify_all();
 }
-std::expected<std::string, std::string>
+std::expected<std::string, MeshRefusal>
 FutureScheduler::submit(const ImmutableJob &job, const CapabilityGrant &grant,
                         const xanadu::identity::Fingerprint &peer,
                         std::uint64_t now) {
@@ -248,9 +249,16 @@ FutureScheduler::submit(const ImmutableJob &job, const CapabilityGrant &grant,
       options_.keys.publicKey.hex() != options_.node.deviceKey)
     return std::unexpected(
         "mesh job: worker publication/seed configuration refused");
-  if (queue_.size() >= options_.maxQueued ||
-      retained_.size() >= options_.maxRetained)
-    return std::unexpected("mesh job: queue or retained budget exceeded");
+  const auto limits = meshLimits();
+  if (queue_.size() >= limits->job.maxQueued)
+    return std::unexpected(limitStop(limit::jobMaxQueued, limits->job.maxQueued,
+                                     "mesh job: queue or retained budget "
+                                     "exceeded"));
+  if (retained_.size() >= limits->job.maxRetained)
+    return std::unexpected(limitStop(limit::jobMaxRetained,
+                                     limits->job.maxRetained,
+                                     "mesh job: queue or retained budget "
+                                     "exceeded"));
   if (grant.proof.resource != hash ||
       !hashcash_.verify(hash, grant.proof.timestamp, grant.proof.nonce,
                         grant.proof.difficultyBits, options_.hashcashDifficulty,
@@ -284,15 +292,19 @@ bool FutureScheduler::forget(std::string_view hash) {
   retained_.erase(found);
   return true;
 }
-std::expected<ValueSeed, std::string>
+std::expected<ValueSeed, MeshRefusal>
 FutureScheduler::execute(const ImmutableJob &job) {
   try {
-    const auto meta = options_.source->metainfo(job.program);
+    const auto limits = meshLimits();
+    const auto meta   = options_.source->metainfo(job.program);
     if (!meta || meta->hash() != job.program || meta->files().size() != 1 ||
-        meta->files().front().path != programFile ||
-        meta->totalLength() > options_.maxProgramBytes)
+        meta->files().front().path != programFile)
       return std::unexpected(
           "mesh job: program metadata missing or over budget");
+    if (meta->totalLength() > limits->job.maxProgramBytes)
+      return std::unexpected(
+          limitStop(limit::jobMaxProgram, limits->job.maxProgramBytes,
+                    "mesh job: program metadata missing or over budget"));
     const auto &file = meta->files().front();
     xanadu::Resolver resolver(options_.source.get());
     const auto program = resolver.resolve(
@@ -306,7 +318,7 @@ FutureScheduler::execute(const ImmutableJob &job) {
     xanadu::Store *store = nullptr;
     if (job.base) {
       auto received = fetchValue(*job.base, *options_.source,
-                                 options_.permascroll, options_.values);
+                                 options_.permascroll, limits->value);
       if (!received) return std::unexpected(received.error());
       if (received->value.publication.version != job.parent)
         return std::unexpected("mesh job: base parent mismatch");
@@ -318,18 +330,18 @@ FutureScheduler::execute(const ImmutableJob &job) {
     }
     auto answer =
         evaluate(options_.sources, job.frontend, program.text, job.budget,
-                 base ? base->manifold.get() : nullptr, store, options_.syntax);
+                 base ? base->manifold.get() : nullptr, store, limits->syntax);
     if (!answer) return std::unexpected(answer.error());
     auto result = publishValue(
         *store, job.parent, answer->context->arena, answer->root, options_.keys,
-        options_.node, options_.provenance, options_.seedRoot, options_.values,
+        options_.node, options_.provenance, options_.seedRoot, limits->value,
         jobHash(job), {}, options_.primediaProvenance);
     if (!result) return std::unexpected(result.error());
     if (auto seeded = options_.seed(*result); !seeded)
       return std::unexpected(seeded.error());
     return result;
   } catch (const std::exception &e) {
-    return std::unexpected(e.what());
+    return std::unexpected(meshErrorOf(e));
   }
 }
 void FutureScheduler::work(std::stop_token stop) {
@@ -345,10 +357,10 @@ void FutureScheduler::work(std::stop_token stop) {
       entry.snapshot.state = FutureState::Running;
       admitted             = entry;
     }
-    auto result = [&]() -> std::expected<ValueSeed, std::string> {
+    auto result = [&]() -> std::expected<ValueSeed, MeshRefusal> {
       try {
         const auto &admission = *admitted;
-        std::optional<std::string> refusal;
+        std::optional<MeshRefusal> refusal;
         const auto elapsed = std::chrono::duration_cast<std::chrono::seconds>(
                                  options_.monotonicNow() - admission.admittedAt)
                                  .count();
@@ -364,11 +376,11 @@ void FutureScheduler::work(std::stop_token stop) {
                    !verified) {
           refusal = verified.error();
         }
-        return refusal ? std::expected<ValueSeed, std::string>(
+        return refusal ? std::expected<ValueSeed, MeshRefusal>(
                              std::unexpected(*refusal))
                        : execute(admission.job);
       } catch (const std::exception &error) {
-        return std::unexpected(error.what());
+        return std::unexpected(meshErrorOf(error));
       }
     }();
     std::lock_guard lock(mutex_);
@@ -377,12 +389,14 @@ void FutureScheduler::work(std::stop_token stop) {
       entry.seed            = std::make_shared<ValueSeed>(std::move(*result));
       entry.snapshot.result = entry.seed->carrier.hash;
       entry.snapshot.value  = entry.seed->value;
-      if (auto bundle = packSpoolSliceBundle(*entry.seed, options_.values)) {
+      if (auto bundle =
+              packSpoolSliceBundle(*entry.seed, meshLimits()->value)) {
         entry.snapshot.spoolBundle = encodeSpoolSliceBundle(*bundle);
       }
       entry.snapshot.state = FutureState::Succeeded;
     } else {
       entry.snapshot.error = result.error();
+      entry.snapshot.limit = result.error().limit;
       entry.snapshot.state = FutureState::Failed;
     }
   }

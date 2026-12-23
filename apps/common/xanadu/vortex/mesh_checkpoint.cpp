@@ -10,8 +10,7 @@
 
 namespace zigzag::vortex::mesh {
 namespace {
-using V                                        = xanadu::bencode::Value;
-constexpr std::size_t maximumContinuationBytes = 4 * 1024 * 1024;
+using V = xanadu::bencode::Value;
 
 const V &field(const V &value, std::string_view name) {
   if (!value.isDict())
@@ -40,7 +39,7 @@ std::uint64_t number(const V &value, std::string_view name) {
     throw std::runtime_error("checkpoint: invalid counter");
   return out;
 }
-std::expected<ActorMessage, std::string> message(const std::string &encoded) {
+std::expected<ActorMessage, MeshRefusal> message(const std::string &encoded) {
   auto parsed = xanadu::identity::decodeActorMessage(
       {reinterpret_cast<const std::uint8_t *>(encoded.data()), encoded.size()});
   if (!parsed) return std::unexpected("checkpoint: invalid remembered message");
@@ -48,7 +47,7 @@ std::expected<ActorMessage, std::string> message(const std::string &encoded) {
 }
 } // namespace
 
-std::expected<std::string, std::string>
+std::expected<std::string, MeshRefusal>
 encodeContinuation(const ActorContinuation &value) {
   if (!value.pid.isValid() || value.programRef.empty() ||
       value.baseRef.empty() || !value.spawnRequest.isValid() ||
@@ -85,16 +84,22 @@ encodeContinuation(const ActorContinuation &value) {
                           {"spawn", V::string(*spawn)},
                           {"completed", V::list(std::move(records))}})
                      .encode();
-  if (encoded.size() > maximumContinuationBytes)
-    return std::unexpected("checkpoint: continuation byte budget exceeded");
+  if (const auto cap = meshLimits()->checkpoint.maxContinuationBytes;
+      encoded.size() > cap)
+    return std::unexpected(limitStop(limit::checkpointMaxBytes, cap,
+                                     "checkpoint: continuation byte budget "
+                                     "exceeded"));
   return encoded;
 }
 
-std::expected<ActorContinuation, std::string>
+std::expected<ActorContinuation, MeshRefusal>
 decodeContinuation(std::string_view bytes, std::size_t maximumRecords) {
   try {
-    if (bytes.size() > maximumContinuationBytes)
-      return std::unexpected("checkpoint: continuation byte budget exceeded");
+    if (const auto cap = meshLimits()->checkpoint.maxContinuationBytes;
+        bytes.size() > cap)
+      return std::unexpected(limitStop(limit::checkpointMaxBytes, cap,
+                                       "checkpoint: continuation byte budget "
+                                       "exceeded"));
     const auto value = xanadu::bencode::decode(bytes);
     if (!value.isDict() || value.asDict().size() != 7 ||
         value.encode() != bytes || field(value, "version").asInteger() != 1 ||
@@ -113,7 +118,9 @@ decodeContinuation(std::string_view bytes, std::size_t maximumRecords) {
                           {}};
     const auto &completed = field(value, "completed").asList();
     if (completed.size() > maximumRecords)
-      return std::unexpected("checkpoint: dedup budget exceeded");
+      return std::unexpected(limitStop(limit::checkpointMaxRecords,
+                                       maximumRecords,
+                                       "checkpoint: dedup budget exceeded"));
     std::set<std::string> seen;
     for (const auto &record : completed) {
       if (!record.isDict() || record.asDict().size() != 3)
@@ -142,7 +149,7 @@ decodeContinuation(std::string_view bytes, std::size_t maximumRecords) {
 
 CheckpointBackend checkpointBackend(xanadu::SwarmContentSource &swarm) {
   return {[&swarm](const auto &keys, const auto &salt, const auto &hash,
-                   auto sequence) -> std::expected<void, std::string> {
+                   auto sequence) -> std::expected<void, MeshRefusal> {
             try {
               swarm.publishMutable(keys, salt, hash, sequence);
               return {};
@@ -158,7 +165,7 @@ CheckpointBackend checkpointBackend(xanadu::SwarmContentSource &swarm) {
 CheckpointPublisher::CheckpointPublisher(CheckpointBackend backend)
     : backend_(std::move(backend)) {}
 
-std::expected<CheckpointStatus, std::string>
+std::expected<CheckpointStatus, MeshRefusal>
 CheckpointPublisher::begin(const PublishedValue &value,
                            const xanadu::InfoHash &carrier,
                            const xanadu::MutableKeys &keys, std::string salt,
@@ -197,7 +204,7 @@ std::optional<CheckpointStatus> CheckpointPublisher::poll() {
   return current_;
 }
 
-std::expected<ResumedCheckpoint, std::string>
+std::expected<ResumedCheckpoint, MeshRefusal>
 resolveCheckpoint(const xanadu::MutableLink &name,
                   MeshSwarmTransport &transport,
                   std::shared_ptr<xanadu::UserPermascroll> reader,

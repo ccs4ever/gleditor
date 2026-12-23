@@ -258,6 +258,9 @@ void ProgramLimits::layerOverrides() {
         limitRegistry().begin());
     sources_[index] = LimitSource::CommandLine;
   }
+  // Every program that reads limits has the mesh rows in force from here on:
+  // mesh objects read them where they check, not from a copy.
+  limits_.applyMesh();
 }
 
 bool ProgramLimits::refresh() {

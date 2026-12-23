@@ -19,13 +19,16 @@ namespace {
 // The bytes and zero checks are the core's; a source route's token count is
 // its own front end's (SourceFrontend::checkSyntax), so the runtime includes
 // no tokenizer.
-std::expected<void, std::string> checkSource(const SourceRoutes &routes,
+std::expected<void, MeshRefusal> checkSource(const SourceRoutes &routes,
                                              Frontend frontend,
                                              std::string_view source,
                                              SyntaxLimits limits) {
   const bool artifact = frontend == Frontend::Vortex;
-  if (source.size() > limits.bytes || !limits.nesting ||
-      !(artifact ? limits.artifactNodes : limits.tokens))
+  if (source.size() > limits.bytes) {
+    return std::unexpected(limitStop(limit::syntaxMaxBytes, limits.bytes,
+                                     "Source parsing budget exhausted"));
+  }
+  if (!limits.nesting || !(artifact ? limits.artifactNodes : limits.tokens))
     return std::unexpected("Source parsing budget exhausted");
   if (artifact) return {};
   const auto *route = routes.find(frontend);
@@ -40,7 +43,11 @@ using Wire = xanadu::bencode::Value;
 // The decoder is recursive; scan its complete token/depth cost without
 // allocating a Value tree first. Byte strings are skipped as opaque payloads.
 void artifactPreflight(std::string_view bytes, SyntaxLimits limits) {
-  if (bytes.size() > limits.bytes || !limits.artifactNodes || !limits.nesting)
+  if (bytes.size() > limits.bytes) {
+    throw LimitStopError(limitStop(limit::syntaxMaxBytes, limits.bytes,
+                                   "Vortex artifact decode budget exhausted"));
+  }
+  if (!limits.artifactNodes || !limits.artifactNesting)
     throw std::runtime_error("Vortex artifact decode budget exhausted");
   const auto tokenLimit =
       limits.artifactNodes > std::numeric_limits<std::size_t>::max() / 32
@@ -49,11 +56,15 @@ void artifactPreflight(std::string_view bytes, SyntaxLimits limits) {
   std::size_t tokens = 0, depth = 0;
   for (std::size_t at = 0; at < bytes.size();) {
     if (++tokens > tokenLimit)
-      throw std::runtime_error("Vortex artifact token budget exhausted");
+      throw LimitStopError(limitStop(zigzag::vortex::kMeshMaxArtifactNodesKey,
+                                     limits.artifactNodes,
+                                     "Vortex artifact token budget exhausted"));
     const char c = bytes[at++];
     if (c == 'l' || c == 'd') {
-      if (++depth > std::min<std::size_t>(limits.nesting, 16))
-        throw std::runtime_error("Vortex artifact nesting budget exhausted");
+      if (++depth > limits.artifactNesting)
+        throw LimitStopError(
+            limitStop(limit::syntaxMaxArtifactNesting, limits.artifactNesting,
+                      "Vortex artifact nesting budget exhausted"));
     } else if (c == 'e') {
       if (!depth--) throw std::runtime_error("Invalid Vortex artifact nesting");
     } else if (c == 'i') {
@@ -121,26 +132,34 @@ std::vector<std::size_t> ordinals(const Wire &value) {
 bool pureOpcode(OpcodeKind opcode) { return opcodeInfo(opcode).meshRunnable; }
 
 void validateProgram(const VortexProgram &program, SyntaxLimits limits) {
-  if (program.cells.empty() || program.cells.size() > limits.artifactNodes ||
-      program.instructions.empty() ||
+  if (program.cells.size() > limits.artifactNodes ||
       program.instructions.size() > limits.artifactNodes ||
       program.outputs.size() > limits.artifactNodes)
+    throw LimitStopError(limitStop(
+        zigzag::vortex::kMeshMaxArtifactNodesKey, limits.artifactNodes,
+        "Vortex artifact cell/instruction budget exhausted"));
+  if (program.cells.empty() || program.instructions.empty())
     throw std::runtime_error(
         "Vortex artifact cell/instruction budget exhausted");
   const auto cellIndex = [&](std::size_t cell) {
     if (cell >= program.cells.size())
       throw std::runtime_error("Vortex artifact reference is out of range");
   };
-  const auto dimensionName = [](std::string_view name) {
-    if (name.empty() || name.size() > 256 ||
-        name.find('\0') != std::string_view::npos)
+  const auto dimensionName = [&](std::string_view name) {
+    if (name.size() > limits.dimensionNameBytes)
+      throw LimitStopError(limitStop(limit::syntaxMaxDimensionName,
+                                     limits.dimensionNameBytes,
+                                     "Invalid Vortex artifact dimension name"));
+    if (name.empty() || name.find('\0') != std::string_view::npos)
       throw std::runtime_error("Invalid Vortex artifact dimension name");
   };
   std::set<std::size_t> instructions;
   std::size_t edges = 0;
   const auto charge = [&] {
     if (++edges > limits.artifactNodes)
-      throw std::runtime_error("Vortex artifact edge budget exhausted");
+      throw LimitStopError(limitStop(zigzag::vortex::kMeshMaxArtifactNodesKey,
+                                     limits.artifactNodes,
+                                     "Vortex artifact edge budget exhausted"));
   };
   for (const auto &instruction : program.instructions) {
     cellIndex(instruction.cell);
@@ -315,8 +334,9 @@ VortexProgram decodeProgram(std::string_view bytes, SyntaxLimits limits) {
   const auto &instructions = required(value, "instructions").asList();
   if (cells.size() > limits.artifactNodes ||
       instructions.size() > limits.artifactNodes)
-    throw std::runtime_error(
-        "Vortex artifact cell/instruction budget exhausted");
+    throw LimitStopError(limitStop(
+        zigzag::vortex::kMeshMaxArtifactNodesKey, limits.artifactNodes,
+        "Vortex artifact cell/instruction budget exhausted"));
   VortexProgram program;
   program.entry = ordinal(required(value, "entry"));
   for (const auto &item : cells) {
@@ -618,10 +638,6 @@ void executeProgram(ResultBuilder &builder, WorkerContext &context,
 
 } // namespace
 
-SyntaxLimits syntaxLimitsFor(const RuntimeLimits &limits) {
-  return {.artifactNodes = limits.meshMaxArtifactNodes};
-}
-
 ResultBuilder::ResultBuilder(ArenaManifold &arena, CellRef root)
     : arena_(arena), root_(root), items_(arena.makeCell("d.mesh.items")),
       value_(arena.makeCell("d.mesh.value")),
@@ -683,7 +699,7 @@ const SourceFrontend *SourceRoutes::find(Frontend frontend) const {
   return found == routes_.end() ? nullptr : found->second.get();
 }
 
-std::expected<std::string, std::string>
+std::expected<std::string, MeshRefusal>
 sealVortexProgram(const VortexProgram &program, SyntaxLimits limits) {
   try {
     validateProgram(program, limits);
@@ -697,11 +713,11 @@ sealVortexProgram(const VortexProgram &program, SyntaxLimits limits) {
     (void)decodeProgram(bytes, limits);
     return bytes;
   } catch (const std::exception &error) {
-    return std::unexpected(std::string(error.what()));
+    return std::unexpected(meshErrorOf(error));
   }
 }
 
-std::expected<EvaluatedValue, std::string>
+std::expected<EvaluatedValue, MeshRefusal>
 evaluate(const SourceRoutes &routes, Frontend frontend, std::string_view source,
          EvaluationBudget budget, const Manifold *snapshot,
          const xanadu::SpanReader *reader, SyntaxLimits syntax) {
@@ -763,11 +779,11 @@ evaluate(const SourceRoutes &routes, Frontend frontend, std::string_view source,
     }
     return EvaluatedValue{.context = std::move(context), .root = root};
   } catch (const std::exception &error) {
-    return std::unexpected(std::string(error.what()));
+    return std::unexpected(meshErrorOf(error));
   }
 }
 
-std::expected<EvaluatedValue, std::string>
+std::expected<EvaluatedValue, MeshRefusal>
 evaluateArtifact(std::string_view bytes, EvaluationBudget budget,
                  const Manifold *snapshot, const xanadu::SpanReader *reader,
                  SyntaxLimits syntax) {

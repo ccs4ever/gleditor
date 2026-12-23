@@ -125,7 +125,7 @@ public:
                   std::string_view bundleBytes) override {
     return transport_->sendBundle(peer, bundleBytes);
   }
-  std::expected<void, std::string> ingestBundle(std::string_view bundleBytes,
+  std::expected<void, MeshRefusal> ingestBundle(std::string_view bundleBytes,
                                                 ValueLimits limits) override {
     return transport_->ingestBundle(bundleBytes, limits);
   }
@@ -135,19 +135,19 @@ public:
   std::vector<JobAnnouncement> takeAnnouncements() override {
     return transport_->takeAnnouncements();
   }
-  std::expected<void, std::string> announce(const ImmutableJob &j,
+  std::expected<void, MeshRefusal> announce(const ImmutableJob &j,
                                             const CapabilityGrant &g) override {
     return transport_->announce(j, g);
   }
-  std::expected<void, std::string> prepare(const ImmutableJob &j, ValueLimits v,
+  std::expected<void, MeshRefusal> prepare(const ImmutableJob &j, ValueLimits v,
                                            std::size_t b) override {
     return transport_->prepare(j, v, b);
   }
-  std::expected<void, std::string> prepareValue(const xanadu::InfoHash &h,
+  std::expected<void, MeshRefusal> prepareValue(const xanadu::InfoHash &h,
                                                 ValueLimits v) override {
     return transport_->prepareValue(h, v);
   }
-  std::expected<void, std::string> seed(const ValueSeed &v) override {
+  std::expected<void, MeshRefusal> seed(const ValueSeed &v) override {
     return transport_->seed(v);
   }
 
@@ -186,7 +186,7 @@ struct MeshHost::Incoming {
   bool cutPruned{};
   std::uint64_t heartbeatSeq{0};
   std::chrono::steady_clock::time_point nextHeartbeatAt{};
-  std::optional<std::string> error;
+  std::optional<MeshRefusal> error;
 };
 struct MeshHost::OwnerRequest {
   std::function<void()> execute;
@@ -195,10 +195,7 @@ struct MeshHost::OwnerRequest {
 
 MeshHost::MeshHost(MeshHostOptions options) : options_(std::move(options)) {
   if (!options_.transport || options_.resultRoot.empty() ||
-      !options_.worker.permascroll || options_.worker.node.arenaEpoch == 0 ||
-      options_.maximumRequests == 0 || options_.maximumCommands == 0 ||
-      options_.maximumWorkersPerJob == 0 || options_.maximumInboundJobs == 0 ||
-      options_.tick.count() <= 0 || options_.retry.count() <= 0)
+      !options_.worker.permascroll || options_.worker.node.arenaEpoch == 0)
     throw std::invalid_argument(
         "mesh host: identity, content, storage and queue limits required");
   if (options_.identity) {
@@ -224,17 +221,22 @@ MeshHost::~MeshHost() {
   // Join before destroying the request queues borrowed by the worker's seeder.
   owner_.join();
 }
-std::expected<std::string, std::string>
+std::expected<std::string, MeshRefusal>
 MeshHost::dispatch(const ImmutableJob &job, const CapabilityGrant &worker,
                    bool announce) {
   return dispatch(job, std::vector<CapabilityGrant>{worker}, announce);
 }
-std::expected<std::string, std::string>
+std::expected<std::string, MeshRefusal>
 MeshHost::dispatch(const ImmutableJob &job,
                    std::vector<CapabilityGrant> workers, bool announce) {
+  const auto limits = meshLimits();
   if (!decodeJob(encodeJob(job)) || job.requester != options_.worker.node ||
-      workers.empty() || workers.size() > options_.maximumWorkersPerJob)
+      workers.empty())
     return std::unexpected("mesh host: invalid requester or worker set");
+  if (workers.size() > limits->host.maxWorkersPerJob)
+    return std::unexpected(
+        limitStop(limit::hostMaxWorkers, limits->host.maxWorkersPerJob,
+                  "mesh host: invalid requester or worker set"));
   const auto hash = jobHash(job);
   std::ranges::sort(workers, {}, [](const auto &g) { return g.worker.str(); });
   std::string assignment;
@@ -259,10 +261,14 @@ MeshHost::dispatch(const ImmutableJob &job,
       return std::unexpected("mesh host: closed worker set mismatch");
     return hash;
   }
-  if (snapshots_.size() >= options_.maximumRequests ||
-      dispatches_.size() >= options_.maximumCommands)
+  if (snapshots_.size() >= limits->host.maxRequests)
     return std::unexpected(
-        "mesh host: retained request/command limit exceeded");
+        limitStop(limit::hostMaxRequests, limits->host.maxRequests,
+                  "mesh host: retained request/command limit exceeded"));
+  if (dispatches_.size() >= limits->host.maxCommands)
+    return std::unexpected(
+        limitStop(limit::hostMaxCommands, limits->host.maxCommands,
+                  "mesh host: retained request/command limit exceeded"));
   assignments_[hash] = std::move(assignment);
   snapshots_[hash]   = {.job = hash, .expectedWorkers = workers.size()};
   GLEDITOR_LOG_DEBUG("xanadu.mesh.host", "Dispatch queued job {} workers {}",
@@ -307,7 +313,7 @@ bool MeshHost::pruneSubtree(std::string_view job,
   request->cancel = [] {};
   {
     std::lock_guard lock(mutex_);
-    if (stopping_ || ownerRequests_.size() >= options_.maximumCommands)
+    if (stopping_ || ownerRequests_.size() >= meshLimits()->host.maxCommands)
       return false;
     ownerRequests_.push_back(std::move(request));
   }
@@ -316,6 +322,7 @@ bool MeshHost::pruneSubtree(std::string_view job,
 }
 
 void MeshHost::setSnapshot(Client &client) {
+  const auto limits = meshLimits();
   client.snapshot.leases.clear();
   client.snapshot.leases.reserve(client.grants.size());
   for (const auto &grant : client.grants) {
@@ -324,7 +331,7 @@ void MeshHost::setSnapshot(Client &client) {
     const auto credIt           = workerCredits_.find(workerStr);
     const std::uint64_t credits = credIt != workerCredits_.end()
                                       ? credIt->second
-                                      : options_.defaultWorkerCredits;
+                                      : limits->host.workerCredits;
     client.snapshot.leases.push_back(WorkerLeaseStatus{
         .worker     = workerStr,
         .state      = lease.state,
@@ -336,16 +343,17 @@ void MeshHost::setSnapshot(Client &client) {
   std::lock_guard lock(mutex_);
   snapshots_[client.snapshot.job] = client.snapshot;
 }
-void MeshHost::fail(Client &client, std::string error) {
+void MeshHost::fail(Client &client, MeshRefusal error) {
   client.snapshot.state = FutureState::Failed;
+  client.snapshot.limit = error.limit;
   client.snapshot.error = std::move(error);
   setSnapshot(client);
 }
-std::expected<void, std::string> MeshHost::seed(const ValueSeed &value) {
+std::expected<void, MeshRefusal> MeshHost::seed(const ValueSeed &value) {
   try {
     auto request = std::make_shared<OwnerRequest>();
     auto completion =
-        std::make_shared<std::promise<std::expected<void, std::string>>>();
+        std::make_shared<std::promise<std::expected<void, MeshRefusal>>>();
     auto future      = completion->get_future();
     request->execute = [this, &value, completion] {
       try {
@@ -359,8 +367,12 @@ std::expected<void, std::string> MeshHost::seed(const ValueSeed &value) {
     };
     {
       std::lock_guard lock(mutex_);
-      if (stopping_ || ownerRequests_.size() >= options_.maximumCommands)
+      if (stopping_)
         return std::unexpected("mesh host: seed owner queue refused");
+      if (ownerRequests_.size() >= meshLimits()->host.maxCommands)
+        return std::unexpected(
+            limitStop(limit::hostMaxCommands, meshLimits()->host.maxCommands,
+                      "mesh host: seed owner queue refused"));
       ownerRequests_.push_back(std::move(request));
     }
     changed_.notify_one();
@@ -392,7 +404,7 @@ void MeshHost::accept(const AuthenticatedActorEvent &event, std::uint64_t now) {
     incoming_.at(m.requestId)->replied = false;
     return;
   }
-  if (incoming_.size() >= options_.maximumInboundJobs) return;
+  if (incoming_.size() >= meshLimits()->host.maxInboundJobs) return;
   // Proof admission is retained even when metadata preparation fails.
   if (grant->proof.resource != m.requestId ||
       !admission_.verify(m.requestId, grant->proof.timestamp,
@@ -405,8 +417,9 @@ void MeshHost::accept(const AuthenticatedActorEvent &event, std::uint64_t now) {
   incoming_.emplace(m.requestId, std::move(entry));
   GLEDITOR_LOG_DEBUG("xanadu.mesh.host", "Preparing immutable inputs for {}",
                      m.requestId);
-  auto prepared = options_.transport->prepare(*job, options_.worker.values,
-                                              options_.worker.maxProgramBytes);
+  const auto limits = meshLimits();
+  auto prepared     = options_.transport->prepare(*job, limits->value,
+                                                  limits->job.maxProgramBytes);
   GLEDITOR_LOG_DEBUG("xanadu.mesh.host",
                      "Immutable inputs prepared for {} accepted {}",
                      m.requestId, prepared.has_value());
@@ -421,7 +434,8 @@ void MeshHost::accept(const AuthenticatedActorEvent &event, std::uint64_t now) {
   if (!accepted) admitted->error = accepted.error();
 }
 void MeshHost::result(const AuthenticatedActorEvent &event) {
-  const auto found = clients_.find(event.message.requestId);
+  const auto limits = meshLimits();
+  const auto found  = clients_.find(event.message.requestId);
   if (found == clients_.end()) return;
   auto &client = *found->second;
   if (client.snapshot.state == FutureState::Succeeded ||
@@ -443,15 +457,13 @@ void MeshHost::result(const AuthenticatedActorEvent &event) {
       fail(client, "mesh host: worker substituted a second result");
     return;
   }
-  auto prepared =
-      options_.transport->prepareValue(*hash, options_.worker.values);
+  auto prepared = options_.transport->prepareValue(*hash, meshLimits()->value);
   if (!prepared) {
     fail(client, prepared.error());
     return;
   }
-  auto received =
-      fetchValue(*hash, options_.transport->source(),
-                 options_.worker.permascroll, options_.worker.values);
+  auto received = fetchValue(*hash, options_.transport->source(),
+                             options_.worker.permascroll, meshLimits()->value);
   if (!received) {
     fail(client, received.error());
     return;
@@ -465,10 +477,10 @@ void MeshHost::result(const AuthenticatedActorEvent &event) {
   const auto workerStr           = worker->worker.str();
   client.leases[workerStr].state = FrontierTaskState::Solved;
   auto &credits =
-      workerCredits_.try_emplace(workerStr, options_.defaultWorkerCredits)
+      workerCredits_.try_emplace(workerStr, limits->host.workerCredits)
           .first->second;
   credits = std::min<std::uint64_t>(
-      credits + 1, std::max<std::uint64_t>(1, options_.defaultWorkerCredits));
+      credits + 1, std::max<std::uint64_t>(1, limits->host.workerCredits));
   client.values.emplace(
       workerStr,
       std::pair{*hash, std::make_unique<ReceivedValue>(std::move(*received))});
@@ -481,15 +493,15 @@ void MeshHost::commit(Client &client) {
   std::unique_ptr<xanadu::Store> empty;
   xanadu::Store *store{};
   if (client.job.base) {
-    auto prepared = options_.transport->prepareValue(*client.job.base,
-                                                     options_.worker.values);
+    auto prepared =
+        options_.transport->prepareValue(*client.job.base, meshLimits()->value);
     if (!prepared) {
       fail(client, prepared.error());
       return;
     }
     auto received =
         fetchValue(*client.job.base, options_.transport->source(),
-                   options_.worker.permascroll, options_.worker.values);
+                   options_.worker.permascroll, meshLimits()->value);
     if (!received) {
       fail(client, received.error());
       return;
@@ -511,7 +523,7 @@ void MeshHost::commit(Client &client) {
     values.push_back(value.second.get());
   }
   auto merged =
-      mergeValues(*store, client.job.parent, values, options_.worker.values);
+      mergeValues(*store, client.job.parent, values, meshLimits()->value);
   if (!merged) {
     fail(client, merged.error());
     return;
@@ -533,6 +545,7 @@ void MeshHost::commit(Client &client) {
 }
 void MeshHost::receive(const AuthenticatedActorEvent &event,
                        std::uint64_t now) {
+  const auto limits = meshLimits();
   if (!event.message.isValid()) return;
   const auto &m = event.message;
   GLEDITOR_LOG_DEBUG("xanadu.mesh.host",
@@ -583,9 +596,10 @@ void MeshHost::receive(const AuthenticatedActorEvent &event,
     if (m.type == MessageType::ActorLeaseHeartbeat &&
         m.source == pid(grant.worker, m.requestId) &&
         m.target == pid(client.job.requester, m.requestId)) {
-      auto &lease          = client.leases[workerStr];
-      lease.heartbeats     = std::max(lease.heartbeats + 1, m.sequence);
-      lease.leaseExpiresAt = monotonic + options_.leaseTimeout;
+      auto &lease      = client.leases[workerStr];
+      lease.heartbeats = std::max(lease.heartbeats + 1, m.sequence);
+      lease.leaseExpiresAt =
+          monotonic + std::chrono::milliseconds{limits->host.leaseTimeoutMs};
       setSnapshot(client);
       return;
     }
@@ -608,7 +622,7 @@ void MeshHost::run(std::stop_token stop) {
   OwnerPost post = [this](std::function<void()> execute,
                           std::function<void()> cancel) {
     std::lock_guard lock(mutex_);
-    if (stopping_ || ownerRequests_.size() >= options_.maximumCommands)
+    if (stopping_ || ownerRequests_.size() >= meshLimits()->host.maxCommands)
       return false;
     ownerRequests_.push_back(std::make_shared<OwnerRequest>(
         OwnerRequest{std::move(execute), std::move(cancel)}));
@@ -620,6 +634,8 @@ void MeshHost::run(std::stop_token stop) {
   worker.seed = [this](const ValueSeed &value) { return seed(value); };
   scheduler_  = std::make_unique<FutureScheduler>(std::move(worker));
   while (!stop.stop_requested()) {
+    // Re-read each pass: an edit reaches a host that is already running.
+    const auto limits = meshLimits();
     try {
       std::deque<std::shared_ptr<OwnerRequest>> requests;
       std::deque<Dispatch> dispatches;
@@ -637,7 +653,7 @@ void MeshHost::run(std::stop_token stop) {
         for (const auto &grant : client->grants) {
           const auto workerStr      = grant.worker.str();
           client->leases[workerStr] = Client::Lease{};
-          workerCredits_.try_emplace(workerStr, options_.defaultWorkerCredits);
+          workerCredits_.try_emplace(workerStr, limits->host.workerCredits);
         }
         client->snapshot = {.job             = hash,
                             .state           = FutureState::Running,
@@ -688,7 +704,9 @@ void MeshHost::run(std::stop_token stop) {
             hb.target    = incoming->request.source;
             hb.sequence  = ++incoming->heartbeatSeq;
             static_cast<void>(options_.transport->send(incoming->peer, hb));
-            incoming->nextHeartbeatAt = monotonic + options_.heartbeatInterval;
+            incoming->nextHeartbeatAt =
+                monotonic +
+                std::chrono::milliseconds{limits->host.heartbeatIntervalMs};
           }
           continue;
         }
@@ -718,7 +736,7 @@ void MeshHost::run(std::stop_token stop) {
           credit.type      = MessageType::ActorCreditUpdate;
           credit.requestId = hash;
           credit.source    = pid(options_.worker.node, hash);
-          credit.sequence  = options_.defaultWorkerCredits;
+          credit.sequence  = limits->host.workerCredits;
           static_cast<void>(options_.transport->send(incoming->peer, credit));
         }
         GLEDITOR_LOG_DEBUG(
@@ -748,17 +766,18 @@ void MeshHost::run(std::stop_token stop) {
             // SQS visibility lease expired without completion or renewal.
             auto &credits =
                 workerCredits_
-                    .try_emplace(workerStr, options_.defaultWorkerCredits)
+                    .try_emplace(workerStr, limits->host.workerCredits)
                     .first->second;
             credits = std::min<std::uint64_t>(
                 credits + 1,
-                std::max<std::uint64_t>(1, options_.defaultWorkerCredits));
-            if (lease.attempts >= options_.maxAttempts) {
+                std::max<std::uint64_t>(1, limits->host.workerCredits));
+            if (lease.attempts >= limits->host.maxAttempts) {
               lease.state = FrontierTaskState::DeadLetter;
               client->snapshot.deadLetters.push_back(workerStr);
               fail(*client,
-                   "mesh host: worker lease exceeded maxAttempts (dead-letter "
-                   "quarantine)");
+                   limitStop(limit::hostMaxAttempts, limits->host.maxAttempts,
+                             "mesh host: worker lease exceeded maxAttempts "
+                             "(dead-letter quarantine)"));
               break;
             }
             lease.state  = FrontierTaskState::Ready;
@@ -767,15 +786,17 @@ void MeshHost::run(std::stop_token stop) {
           if (lease.state == FrontierTaskState::Ready) {
             auto &credits =
                 workerCredits_
-                    .try_emplace(workerStr, options_.defaultWorkerCredits)
+                    .try_emplace(workerStr, limits->host.workerCredits)
                     .first->second;
             if (credits == 0) continue;
             --credits;
             ++lease.attempts;
             lease.state          = FrontierTaskState::InFlight;
-            lease.leaseExpiresAt = monotonic + options_.leaseTimeout;
-            lease.nextSendAt     = monotonic + options_.retry;
-            stateChanged         = true;
+            lease.leaseExpiresAt = monotonic + std::chrono::milliseconds{
+                                                   limits->host.leaseTimeoutMs};
+            lease.nextSendAt =
+                monotonic + std::chrono::milliseconds{limits->host.retryMs};
+            stateChanged = true;
             if (const auto peer =
                     Fingerprint::fromString(grant.worker.authorKey)) {
               const bool queued =
@@ -787,7 +808,8 @@ void MeshHost::run(std::stop_token stop) {
             }
           } else if (lease.state == FrontierTaskState::InFlight &&
                      monotonic >= lease.nextSendAt) {
-            lease.nextSendAt = monotonic + options_.retry;
+            lease.nextSendAt =
+                monotonic + std::chrono::milliseconds{limits->host.retryMs};
             if (const auto peer =
                     Fingerprint::fromString(grant.worker.authorKey)) {
               static_cast<void>(
@@ -803,13 +825,14 @@ void MeshHost::run(std::stop_token stop) {
       for (auto &[hash, client] : clients_) {
         static_cast<void>(hash);
         if (client->snapshot.state == FutureState::Running)
-          fail(*client, std::string("mesh host: owner failure: ") + e.what());
+          fail(*client, MeshRefusal{std::string("mesh host: owner failure: ") +
+                                    e.what()});
       }
     }
     std::unique_lock lock(mutex_);
-    changed_.wait_for(lock, stop, options_.tick, [this] {
-      return !ownerRequests_.empty() || !dispatches_.empty();
-    });
+    changed_.wait_for(
+        lock, stop, std::chrono::milliseconds{limits->host.tickMs},
+        [this] { return !ownerRequests_.empty() || !dispatches_.empty(); });
   }
   {
     std::lock_guard lock(mutex_);
@@ -819,7 +842,7 @@ void MeshHost::run(std::stop_token stop) {
   }
   scheduler_.reset();
 }
-std::expected<std::unique_ptr<MeshHost>, std::string> startSwarmHost(
+std::expected<std::unique_ptr<MeshHost>, MeshRefusal> startSwarmHost(
     MeshHostOptions options,
     std::shared_ptr<xanadu::identity::IdentityNetworkController> identity,
     MeshTransportOptions transport,

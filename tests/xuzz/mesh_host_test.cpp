@@ -105,14 +105,14 @@ public:
     std::lock_guard lock(hardware->mutex);
     return hardware->announcements;
   }
-  std::expected<void, std::string>
+  std::expected<void, MeshRefusal>
   announce(const ImmutableJob &job, const CapabilityGrant &grant) override {
     check();
     std::lock_guard lock(hardware->mutex);
     hardware->announcements.push_back({job, grant});
     return {};
   }
-  std::expected<void, std::string> prepare(const ImmutableJob &job, ValueLimits,
+  std::expected<void, MeshRefusal> prepare(const ImmutableJob &job, ValueLimits,
                                            std::size_t maximum) override {
     check();
     ++prepared;
@@ -121,14 +121,14 @@ public:
       return std::unexpected("hardware: missing program");
     return {};
   }
-  std::expected<void, std::string> prepareValue(const xanadu::InfoHash &h,
+  std::expected<void, MeshRefusal> prepareValue(const xanadu::InfoHash &h,
                                                 ValueLimits) override {
     check();
     if (!source().metainfo(h))
       return std::unexpected("hardware: missing result");
     return {};
   }
-  std::expected<void, std::string> seed(const ValueSeed &value) override {
+  std::expected<void, MeshRefusal> seed(const ValueSeed &value) override {
     check();
     hardware->source.add(
         value.history.torrentFile,
@@ -178,6 +178,14 @@ private:
 };
 class MeshHostTest : public testing::Test {
 protected:
+  /// A fast tick and retry for the test's hosts: the `mesh.host.*` rows, which
+  /// a running host reads at each pass.
+  ScopedMeshLimits limits_{[] {
+    auto limits         = meshDefaults();
+    limits.host.tickMs  = 2;
+    limits.host.retryMs = 20;
+    return limits;
+  }()};
   xanadu::MutableKeys requesterKeys = xanadu::createMutableKeys(),
                       workerKeys    = xanadu::createMutableKeys();
   Fingerprint requesterIdentity =
@@ -223,8 +231,6 @@ protected:
                                 const CapabilityGrant &g) {
       return g.issuer == requesterKeys.publicKey;
     };
-    o.tick  = 2ms;
-    o.retry = 20ms;
     return o;
   }
   ImmutableJob job(Frontend frontend        = Frontend::Vpl,
@@ -367,8 +373,12 @@ TEST_F(MeshHostTest, RefusingComputePolicyNeverPreparesUntrustedContent) {
 
 TEST_F(MeshHostTest,
        ClosedWorkerSetAndRetentionBoundsAreEnforcedBeforeNetworkDispatch) {
-  auto o            = options(requester, requesterKeys, requesterLink);
-  o.maximumRequests = 1;
+  auto edited             = meshDefaults();
+  edited.host.tickMs      = 2;
+  edited.host.retryMs     = 20;
+  edited.host.maxRequests = 1;
+  const ScopedMeshLimits one{edited};
+  auto o = options(requester, requesterKeys, requesterLink);
   MeshHost host(o);
   auto j = job();
   auto g = grant(j);
@@ -431,7 +441,12 @@ TEST_F(MeshHostTest, FailureFromAnotherWorkerEpochCannotFailTheExpectedFuture) {
 
 TEST(MeshHostSocketTest,
      AuthenticatedTwoHostFutureFetchesProgramsAndResultsOverRealPeerSockets) {
-  namespace identity = xanadu::identity;
+  namespace identity                       = xanadu::identity;
+  auto socketLimits                        = meshDefaults();
+  socketLimits.host.tickMs                 = 5;
+  socketLimits.host.retryMs                = 100;
+  socketLimits.transport.metadataTimeoutMs = 10'000;
+  const ScopedMeshLimits scope{socketLimits};
   xanadu::MutableKeys keys;
   keys.publicKey =
       xanadu::PublicKey::fromHex(xanadu::testing::kTestDevicePublicKeyHex);
@@ -467,7 +482,6 @@ TEST(MeshHostSocketTest,
     o.swarm.allowManyConnectionsPerAddress = true;
     o.swarm.readTimeout                    = 10s;
     o.swarm.metadataTimeout                = 10s;
-    o.metadataTimeout                      = 10s;
     return o;
   };
   auto requesterTransport = std::make_shared<MeshSwarmTransport>(
@@ -521,8 +535,6 @@ TEST(MeshHostSocketTest,
         o.transport  = makeSwarmHostTransport(std::move(transport));
         o.identity   = std::move(identity);
         o.resultRoot = root / name / "results";
-        o.tick       = 5ms;
-        o.retry      = 100ms;
         return o;
       };
   auto requesting = std::make_unique<MeshHost>(

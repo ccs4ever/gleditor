@@ -28,11 +28,29 @@ using mesh::Frontend;
 using mesh::ResultBuilder;
 using mesh::SyntaxLimits;
 
+/// A source refusal as the mesh layer's own error: the ceiling that stopped
+/// the source names its row (`mesh.syntax.max_tokens`, `max_nesting`) as data.
+mesh::MeshRefusal meshRefusal(const SourceBudgetStop &stop,
+                              const SyntaxLimits &limits) {
+  using Bound = SourceBudgetStop::Bound;
+  switch (stop.bound) {
+  case Bound::Tokens:
+    return mesh::limitStop(mesh::limit::syntaxMaxTokens, limits.tokens, stop);
+  case Bound::Nesting:
+    return mesh::limitStop(mesh::limit::syntaxMaxNesting, limits.nesting, stop);
+  case Bound::None:
+    break;
+  }
+  return mesh::MeshRefusal{std::string{stop}};
+}
+
 template <class Lexer>
-std::expected<void, std::string> checkTokens(std::string_view source,
-                                             SyntaxLimits limits) {
+std::expected<void, mesh::MeshRefusal> checkTokens(std::string_view source,
+                                                   SyntaxLimits limits) {
   return xanadu::checkTokenBudget<Lexer>(
-      source, {.tokens = limits.tokens, .nesting = limits.nesting});
+             source, {.tokens = limits.tokens, .nesting = limits.nesting})
+      .transform_error(
+          [&](const auto &stop) { return meshRefusal(stop, limits); });
 }
 
 std::optional<CellRef> vplCell(ResultBuilder &builder, const vpl::VplView &view,
@@ -196,7 +214,7 @@ CellRef materializeLace(ResultBuilder &builder, vlace::Compiler &compiler,
 
 class VplRoute final : public mesh::SourceFrontend {
 public:
-  std::expected<void, std::string>
+  std::expected<void, mesh::MeshRefusal>
   checkSyntax(std::string_view source, SyntaxLimits limits) const override {
     return checkTokens<vpl::Lexer>(source, limits);
   }
@@ -215,9 +233,11 @@ class VqueryRoute final : public mesh::SourceFrontend {
 public:
   // VQL's token check lives with its lexer, so this layer does not include
   // the VQL tokenizer either.
-  std::expected<void, std::string>
+  std::expected<void, mesh::MeshRefusal>
   checkSyntax(std::string_view source, SyntaxLimits limits) const override {
-    return vql::checkSourceSyntax(source, limits.tokens, limits.nesting);
+    return vql::checkSourceSyntax(source, limits.tokens, limits.nesting)
+        .transform_error(
+            [&](const auto &stop) { return meshRefusal(stop, limits); });
   }
   // QueryExecutor installs VQL's contract executor on the worker VM (§7.9).
   void evaluate(WorkerContext &context, ResultBuilder &result, CellRef &tail,
@@ -235,7 +255,7 @@ public:
 
 class VprologRoute final : public mesh::SourceFrontend {
 public:
-  std::expected<void, std::string>
+  std::expected<void, mesh::MeshRefusal>
   checkSyntax(std::string_view source, SyntaxLimits limits) const override {
     return checkTokens<vprolog::Lexer>(source, limits);
   }
@@ -296,7 +316,7 @@ public:
 
 class VlaceRoute final : public mesh::SourceFrontend {
 public:
-  std::expected<void, std::string>
+  std::expected<void, mesh::MeshRefusal>
   checkSyntax(std::string_view source, SyntaxLimits limits) const override {
     return checkTokens<vlace::Lexer>(source, limits);
   }
@@ -332,7 +352,7 @@ const mesh::SourceRoutes &sourceRoutes() {
   return routes;
 }
 
-std::expected<mesh::EvaluatedValue, std::string>
+std::expected<mesh::EvaluatedValue, mesh::MeshRefusal>
 evaluate(Frontend frontend, std::string_view source, EvaluationBudget budget,
          const Manifold *snapshot, const xanadu::SpanReader *reader,
          SyntaxLimits syntax) {

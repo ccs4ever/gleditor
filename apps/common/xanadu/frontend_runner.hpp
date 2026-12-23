@@ -20,12 +20,14 @@ namespace xanadu::frontend_runner {
 [[nodiscard]] const zigzag::vortex::mesh::SourceRoutes &sourceRoutes();
 
 /// mesh::evaluate over sourceRoutes().
-[[nodiscard]] std::expected<zigzag::vortex::mesh::EvaluatedValue, std::string>
+[[nodiscard]] std::expected<zigzag::vortex::mesh::EvaluatedValue,
+                            zigzag::vortex::mesh::MeshRefusal>
 evaluate(zigzag::vortex::mesh::Frontend frontend, std::string_view source,
          zigzag::vortex::mesh::EvaluationBudget budget,
-         const zigzag::Manifold *snapshot          = nullptr,
-         const xanadu::SpanReader *reader          = nullptr,
-         zigzag::vortex::mesh::SyntaxLimits syntax = {});
+         const zigzag::Manifold *snapshot = nullptr,
+         const xanadu::SpanReader *reader = nullptr,
+         zigzag::vortex::mesh::SyntaxLimits syntax =
+             zigzag::vortex::mesh::meshLimits()->syntax);
 
 } // namespace xanadu::frontend_runner
 

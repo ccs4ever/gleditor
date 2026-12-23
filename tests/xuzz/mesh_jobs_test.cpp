@@ -251,15 +251,17 @@ TEST_F(MeshJobsTest, AWorkerRunsOnlyTheRoutesAndLimitsItWasGiven) {
     EXPECT_EQ(settled.error, "No source route is installed for frontend 1");
   }
   {
-    auto o          = options();
-    o.syntax.tokens = 2;
-    FutureScheduler scheduler(std::move(o));
+    auto edited          = meshDefaults();
+    edited.syntax.tokens = 2;
+    const ScopedMeshLimits scope{edited};
+    FutureScheduler scheduler(options());
     auto accepted = scheduler.submit(j, g, peer, now);
     ASSERT_TRUE(accepted) << accepted.error();
     const auto settled = finish(scheduler, *accepted);
     EXPECT_EQ(settled.state, FutureState::Failed);
     EXPECT_NE(settled.error.find("token budget"), std::string::npos)
         << settled.error;
+    EXPECT_EQ(settled.limit, limit::syntaxMaxTokens);
   }
 }
 
@@ -300,10 +302,11 @@ TEST_F(
     UnknownProgramsFailRatherThanPublishingEmptyAnswersAndDedupRemainsBounded) {
   auto j = job();
   j.program.bytes[0] ^= 1;
-  auto g        = grant(j);
-  auto o        = options();
-  o.maxRetained = 1;
-  FutureScheduler scheduler(std::move(o));
+  auto g                 = grant(j);
+  auto edited            = meshDefaults();
+  edited.job.maxRetained = 1;
+  const ScopedMeshLimits scope{edited};
+  FutureScheduler scheduler(options());
   auto accepted = scheduler.submit(j, g, peer, now);
   ASSERT_TRUE(accepted) << accepted.error();
   auto settled = finish(scheduler, *accepted);
@@ -316,7 +319,9 @@ TEST_F(
   nextGrant.requester = next.requester;
   nextGrant.signature =
       xanadu::signMutableItem(grantSigningBuffer(nextGrant), requesterKeys);
-  EXPECT_FALSE(scheduler.submit(next, nextGrant, peer, now));
+  const auto refused = scheduler.submit(next, nextGrant, peer, now);
+  ASSERT_FALSE(refused);
+  EXPECT_EQ(refused.error().limit, limit::jobMaxRetained);
   EXPECT_EQ(*scheduler.submit(j, g, peer, now), *accepted);
   EXPECT_TRUE(scheduler.forget(*accepted));
   EXPECT_FALSE(scheduler.poll(*accepted));
@@ -364,16 +369,13 @@ TEST_F(MeshJobsTest,
   auto gate     = std::make_shared<GateSource>();
   gate->backing = source;
   std::promise<void> release;
-  gate->release = release.get_future().share();
-  auto entered  = gate->entered.get_future();
-  auto o        = options();
-  o.source      = gate;
-  o.maxQueued   = 0;
-  {
-    FutureScheduler full(o);
-    EXPECT_FALSE(full.submit(j, g, peer, now));
-  }
-  o.maxQueued = 1;
+  gate->release        = release.get_future().share();
+  auto entered         = gate->entered.get_future();
+  auto o               = options();
+  o.source             = gate;
+  auto edited          = meshDefaults();
+  edited.job.maxQueued = 1;
+  const ScopedMeshLimits scope{edited};
   FutureScheduler scheduler(o);
   // Release on every assertion exit before joining the scheduler thread.
   struct Release {
@@ -404,7 +406,9 @@ TEST_F(MeshJobsTest,
   thirdGrant.requester = third.requester;
   thirdGrant.signature =
       xanadu::signMutableItem(grantSigningBuffer(thirdGrant), requesterKeys);
-  EXPECT_FALSE(scheduler.submit(third, thirdGrant, peer, now));
+  const auto refused = scheduler.submit(third, thirdGrant, peer, now);
+  ASSERT_FALSE(refused);
+  EXPECT_EQ(refused.error().limit, limit::jobMaxQueued);
   EXPECT_FALSE(scheduler.forget(*submitted));
 }
 

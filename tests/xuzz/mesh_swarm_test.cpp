@@ -48,9 +48,11 @@ TEST(MeshSwarmTest, AuthenticatedControlSharesTheVerifiedContentListener) {
     options.swarm.allowManyConnectionsPerAddress = true;
     options.swarm.readTimeout                    = 3s;
     options.swarm.metadataTimeout                = 3s;
-    options.metadataTimeout                      = 3s;
     return options;
   };
+  auto edited                        = meshDefaults();
+  edited.transport.metadataTimeoutMs = 3000;
+  const ScopedMeshLimits scope{edited};
   MeshSwarmTransport a(aIdentity, options("a")), b(bIdentity, options("b"));
   auto program = publishProgram("1 + 2", directory / "program");
   ASSERT_TRUE(program) << program.error();

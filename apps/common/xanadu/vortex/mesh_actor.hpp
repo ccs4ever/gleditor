@@ -2,6 +2,7 @@
 
 #include "common/xanadu/identity/identity_layout.hpp"
 #include "common/xanadu/vortex/actor_scheduler.hpp"
+#include "common/xanadu/vortex/mesh_limits.hpp"
 #include "common/xanadu/vortex/mesh_value.hpp"
 #include "common/xanadu/vortex/module_builder.hpp"
 #include "common/xanadu/vortex/worker_context.hpp"
@@ -63,6 +64,24 @@ enum class ActorError {
   ProgramPending,
 };
 
+/// An actor-layer refusal: the `ActorError` and, when a limit row stopped the
+/// work, the key of that row as data (never matched out of text). Converts to
+/// its `ActorError`, so code that reads only the code is unchanged.
+struct ActorFault {
+  ActorError code;
+  /// The `system://settings` key of the row that refused, or empty.
+  std::string_view limit{};
+
+  constexpr ActorFault(const ActorError c,
+                       const std::string_view key = {}) noexcept
+      : code(c), limit(key) {}
+  constexpr operator ActorError() const noexcept { return code; }
+  [[nodiscard]] friend constexpr bool operator==(const ActorFault &fault,
+                                                 const ActorError error) {
+    return fault.code == error;
+  }
+};
+
 /// The verifier checks these against the signed capability, authenticated
 /// identity and immutable program/base references before returning the grant.
 struct ActorGrant {
@@ -93,19 +112,19 @@ struct FloorMark {
   std::string floorId;
 };
 
+/// What an actor runtime is made with. Its bounds (actors, mailbox, remembered
+/// messages, deliveries, monitors, heartbeat interval, lease) are the
+/// `mesh.actor.*` rows (`ActorLimits`), read from `meshLimits()` where each is
+/// checked, so an edit reaches a runtime that already exists.
 struct ActorOptions {
   /// Interprets a message that carries a floor; the runtime knows no wire
   /// grammar for it, so the layer that defines request ids supplies this.
   std::function<std::optional<FloorMark>(const ActorMessage &)> floorOf;
-  /// Bounds on rehydrating a checkpoint in resume(); clamped to the grant.
-  ValueLimits valueLimits{};
-  std::size_t maxActors{128};
-  std::size_t maxMailboxMessages{128};
-  std::size_t maxRememberedMessages{4096};
-  std::size_t maxOutstandingDeliveries{4096};
-  std::size_t maxMonitors{4096};
-  std::chrono::milliseconds initialHeartbeatInterval{1000};
-  std::chrono::milliseconds leaseDuration{60000};
+  /// Replaces `mesh.value.max_operations` when rehydrating a checkpoint in
+  /// resume() (still clamped to the grant); the VAgent composition root maps
+  /// its own setting here, so the mesh row stays the default for every other
+  /// language.
+  std::optional<std::uint32_t> valueOperations;
   double suspectPhi{8.0};
   /// Consecutive mailbox services before one queued local wake is forced,
   /// so wakes cannot starve behind a busy mailbox. Positive. A language's
@@ -265,7 +284,7 @@ public:
   ///        must already carry the filed vocabulary. A `lineage->base`
   ///        with no `store()` attached is refused: first-resolution would
   ///        mint dimension twins the next filing can never file.
-  [[nodiscard]] std::expected<ActorPid, ActorError>
+  [[nodiscard]] std::expected<ActorPid, ActorFault>
   spawn(const xanadu::identity::Fingerprint &identity,
         const ActorMessage &request,
         std::chrono::system_clock::time_point wallNow,
@@ -281,7 +300,7 @@ public:
   /// instructions, live cells — so recursive image spawns cannot
   /// multiply resources; the other grant fields cap at the parent's own
   /// grant values.
-  [[nodiscard]] std::expected<ActorPid, ActorError>
+  [[nodiscard]] std::expected<ActorPid, ActorFault>
   spawnImage(const xanadu::identity::Fingerprint &identity,
              const ActorMessage &request,
              std::chrono::system_clock::time_point wallNow,
@@ -290,7 +309,7 @@ public:
   /// Re-admit a signed message-boundary checkpoint under a fresh capability.
   /// The new grant must name the exact checkpoint content hash as its base.
   /// The owned source lease pins lazy verified span reads for the actor's life.
-  [[nodiscard]] std::expected<ActorPid, ActorError>
+  [[nodiscard]] std::expected<ActorPid, ActorFault>
   resume(const xanadu::identity::Fingerprint &identity,
          const ActorMessage &request, ReceivedValue checkpoint,
          std::shared_ptr<const xanadu::ContentSource> sourceLease,
@@ -302,7 +321,7 @@ public:
 
   /// Identity is supplied only by an authenticated transport. This boundary
   /// rechecks the peer owning each PID, independent of wire shape validation.
-  [[nodiscard]] std::expected<void, ActorError>
+  [[nodiscard]] std::expected<void, ActorFault>
   receive(const xanadu::identity::Fingerprint &identity,
           const ActorMessage &message, ActorTime now,
           std::chrono::system_clock::time_point wallNow);
@@ -346,7 +365,7 @@ public:
 
   /// Replaces the grant of a live (or lease-expired) actor under a fresh
   /// capability for the same program; pid, arena and mailbox are kept.
-  [[nodiscard]] std::expected<void, ActorError>
+  [[nodiscard]] std::expected<void, ActorFault>
   renew(const ActorPid &pid, const xanadu::identity::Fingerprint &identity,
         const ActorMessage &request,
         std::chrono::system_clock::time_point wallNow);
@@ -354,11 +373,11 @@ public:
   /// Live upgrade: atomically validates newGrant and transitions an actor
   /// in-place at a quiescent turn boundary to the new program manifold,
   /// executing reconciler to migrate state into newContext.
-  [[nodiscard]] std::expected<void, ActorError>
+  [[nodiscard]] std::expected<void, ActorFault>
   upgrade(const ActorPid &pid, const ActorGrant &newGrant,
           std::chrono::system_clock::time_point wallNow,
           const StateReconciler &reconciler);
-  [[nodiscard]] std::expected<void, ActorError>
+  [[nodiscard]] std::expected<void, ActorFault>
   upgrade(const ActorPid &pid, const ActorGrant &newGrant,
           std::chrono::system_clock::time_point wallNow,
           const PreparedStateReconciler &reconciler);
@@ -372,7 +391,7 @@ public:
   [[nodiscard]] std::expected<std::size_t, ActorError>
   forgetSender(const ActorPid &pid, std::string_view prefix);
 
-  [[nodiscard]] std::expected<void, ActorError>
+  [[nodiscard]] std::expected<void, ActorFault>
   send(std::string destinationNode, ActorMessage message);
   [[nodiscard]] std::expected<void, ActorError>
   retry(std::string_view requestId);
@@ -385,10 +404,10 @@ public:
   [[nodiscard]] bool deliveryAcknowledged(std::string_view requestId) const;
   [[nodiscard]] std::size_t deliveryCount() const noexcept;
 
-  [[nodiscard]] std::expected<void, ActorError>
+  [[nodiscard]] std::expected<void, ActorFault>
   monitor(const ActorPid &watcher, const ActorPid &target, ActorTime now);
   /// Link semantics deliberately reduce to a monitor; no kill propagation.
-  [[nodiscard]] std::expected<void, ActorError>
+  [[nodiscard]] std::expected<void, ActorFault>
   link(const ActorPid &watcher, const ActorPid &target, ActorTime now);
   void heartbeat(const ActorPid &target, ActorTime now);
   void observe(const ActorPid &target, ActorDiscoveryEvidence evidence);
@@ -436,14 +455,14 @@ private:
   static std::string pidKey(const ActorPid &pid);
   Actor *find(const ActorPid &pid);
   const Actor *find(const ActorPid &pid) const;
-  std::expected<void, ActorError> enqueue(Actor &actor,
+  std::expected<void, ActorFault> enqueue(Actor &actor,
                                           const ActorMessage &message);
   bool emit(std::string_view node, const ActorMessage &message);
   /// The shared admit path behind spawn()/spawnImage(): validation,
   /// authorization, dedup, context mint, limits, cursor, genesis. @p
   /// parentBudget, when non-null, attenuates the issued grant to that
   /// actor's remaining budget before the actor is stored.
-  std::expected<ActorPid, ActorError>
+  std::expected<ActorPid, ActorFault>
   spawnAdmitted(const xanadu::identity::Fingerprint &identity,
                 const ActorMessage &request,
                 std::chrono::system_clock::time_point wallNow,
